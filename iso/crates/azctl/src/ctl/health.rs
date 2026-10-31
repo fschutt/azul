@@ -83,11 +83,11 @@ pub fn smart_flags(rows: &[DiskRow]) -> Vec<SmartFlag> {
             }
             _ => {}
         }
-        if r.pending > 0 {
-            what.push(format!("{} pending sectors", r.pending));
+        if let Some(n) = r.pending.filter(|n| *n > 0) {
+            what.push(format!("{n} pending sectors"));
         }
-        if r.reallocated > 0 {
-            what.push(format!("{} reallocated sectors", r.reallocated));
+        if let Some(n) = r.reallocated.filter(|n| *n > 0) {
+            what.push(format!("{n} reallocated sectors"));
         }
         if r.io_errors > 0 {
             what.push(format!("{} I/O errors", r.io_errors));

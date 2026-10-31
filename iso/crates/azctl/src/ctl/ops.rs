@@ -942,41 +942,7 @@ impl Ops {
         let rows = self.ctl.rows("select d.node_id, d.disk, d.at, d.healthy, d.reallocated, d.pending, d.temp_c, d.power_on_hours, d.io_errors from disk_health d join (select node_id, disk, max(at) as at from disk_health group by node_id, disk) m on d.node_id = m.node_id and d.disk = m.disk and d.at = m.at", vec![]).await?;
         let mut disks: Vec<DiskRow> = rows
             .iter()
-            .map(|r| {
-                let nid = int(r, "node_id");
-                let disk = col(r, "disk");
-                let failed = statuses
-                    .iter()
-                    .find(|s| s.node_id == nid)
-                    .map(|s| split_list(s.failed_disks.as_deref()).contains(&disk))
-                    .unwrap_or(false);
-                let pending = int(r, "pending");
-                let reallocated = int(r, "reallocated");
-                let healthy = r
-                    .get("healthy")
-                    .map(|h| h == "1" || h == "true")
-                    .unwrap_or(false);
-                DiskRow {
-                    node: name_of(&nodes, nid),
-                    node_id: nid,
-                    disk,
-                    state: if failed {
-                        "failed"
-                    } else if healthy {
-                        "ok"
-                    } else {
-                        "unhealthy"
-                    }
-                    .into(),
-                    pending,
-                    reallocated,
-                    temp_c: opt_int(r, "temp_c"),
-                    power_on_hours: opt_int(r, "power_on_hours"),
-                    io_errors: int(r, "io_errors"),
-                    at: int(r, "at"),
-                    score: disk_score(failed, healthy, pending, reallocated),
-                }
-            })
+            .map(|r| disk_row(r, &nodes, &statuses))
             .collect();
         sort_disks(&mut disks);
         Ok(DisksDoc { disks })
@@ -2122,8 +2088,9 @@ pub struct DiskRow {
     pub disk: String,
     /// `failed` (the node says so) | `unhealthy` (SMART) | `ok`.
     pub state: String,
-    pub pending: i64,
-    pub reallocated: i64,
+    /// SMART 197 and 5; none when the row does not hold them (unknown, never 0: K5).
+    pub pending: Option<i64>,
+    pub reallocated: Option<i64>,
     pub temp_c: Option<i64>,
     pub power_on_hours: Option<i64>,
     pub io_errors: i64,
@@ -2131,11 +2098,60 @@ pub struct DiskRow {
     pub score: i64,
 }
 
-/// How bad a disk is: failed before unhealthy before pending and reallocated sectors.
-pub fn disk_score(failed: bool, healthy: bool, pending: i64, reallocated: i64) -> i64 {
+/// One `disk_health` row as `disks` shows it. A SMART count the row does not hold (the disk did
+/// not report it, or its reading did not read) is unknown, never 0 (K5: a disk whose SMART did
+/// not read looked clean).
+pub fn disk_row(
+    r: &BTreeMap<String, String>,
+    nodes: &[Node],
+    statuses: &[azlin_proto::control::NodeStatus],
+) -> DiskRow {
+    let nid = int(r, "node_id");
+    let disk = col(r, "disk");
+    let failed = statuses
+        .iter()
+        .find(|s| s.node_id == nid)
+        .map(|s| split_list(s.failed_disks.as_deref()).contains(&disk))
+        .unwrap_or(false);
+    let pending = opt_int(r, "pending");
+    let reallocated = opt_int(r, "reallocated");
+    let healthy = r
+        .get("healthy")
+        .map(|h| h == "1" || h == "true")
+        .unwrap_or(false);
+    DiskRow {
+        node: name_of(nodes, nid),
+        node_id: nid,
+        disk,
+        state: if failed {
+            "failed"
+        } else if healthy {
+            "ok"
+        } else {
+            "unhealthy"
+        }
+        .into(),
+        pending,
+        reallocated,
+        temp_c: opt_int(r, "temp_c"),
+        power_on_hours: opt_int(r, "power_on_hours"),
+        io_errors: int(r, "io_errors"),
+        at: int(r, "at"),
+        score: disk_score(failed, healthy, pending, reallocated),
+    }
+}
+
+/// How bad a disk is: failed before unhealthy before pending and reallocated sectors. An unknown
+/// count orders as none (the order only: the row shows it as unknown).
+pub fn disk_score(
+    failed: bool,
+    healthy: bool,
+    pending: Option<i64>,
+    reallocated: Option<i64>,
+) -> i64 {
     let failed = if failed { 1_000_000 } else { 0 };
     let unhealthy = if healthy { 0 } else { 100_000 };
-    failed + unhealthy + pending * 100 + reallocated
+    failed + unhealthy + pending.unwrap_or(0) * 100 + reallocated.unwrap_or(0)
 }
 
 /// Worst first; equal scores by node name.
@@ -2155,8 +2171,12 @@ pub fn disks_text(doc: &DisksDoc) -> String {
                 "unhealthy" => "UNHEALTHY",
                 _ => "ok",
             },
-            d.pending,
-            d.reallocated,
+            d.pending
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "-".into()),
+            d.reallocated
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "-".into()),
             d.temp_c
                 .map(|t| t.to_string())
                 .unwrap_or_else(|| "-".into()),

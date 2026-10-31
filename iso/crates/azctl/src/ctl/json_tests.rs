@@ -513,8 +513,8 @@ fn disks_are_listed_worst_first() {
         node_id: 1,
         disk: "azlin-data0".into(),
         state: state.into(),
-        pending,
-        reallocated,
+        pending: Some(pending),
+        reallocated: Some(reallocated),
         temp_c: None,
         power_on_hours: None,
         io_errors: 0,
@@ -522,8 +522,8 @@ fn disks_are_listed_worst_first() {
         score: ops::disk_score(
             state == "failed",
             state != "unhealthy",
-            pending,
-            reallocated,
+            Some(pending),
+            Some(reallocated),
         ),
     };
     let mut rows = vec![
@@ -535,6 +535,43 @@ fn disks_are_listed_worst_first() {
     ops::sort_disks(&mut rows);
     let order: Vec<&str> = rows.iter().map(|r| r.node.as_str()).collect();
     assert_eq!(order, vec!["n4", "n3", "n2", "n1"]);
+}
+
+/// K5 (TESTREVIEW27 model_tests.rs:309, azctl's side): a `disk_health` row without its SMART
+/// counts (the disk did not report them, or its reading did not read) shows them as unknown,
+/// never 0. Before the fix `int(..)` made them 0 and AzCtl never saw the null it now shows as
+/// "-".
+#[test]
+fn an_unreported_smart_count_is_unknown_not_0() {
+    let row = |pending: Option<&str>| -> std::collections::BTreeMap<String, String> {
+        let mut r: std::collections::BTreeMap<String, String> = [
+            ("node_id", "1"),
+            ("disk", "azlin-data0"),
+            ("healthy", "1"),
+            ("io_errors", "0"),
+            ("at", "1"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        if let Some(p) = pending {
+            r.insert("pending".into(), p.into());
+            r.insert("reallocated".into(), p.into());
+        }
+        r
+    };
+    let known = ops::disk_row(&row(Some("3")), &[], &[]);
+    assert_eq!((known.pending, known.reallocated), (Some(3), Some(3)), "setup");
+    let unknown = ops::disk_row(&row(None), &[], &[]);
+    assert_eq!(
+        (unknown.pending, unknown.reallocated),
+        (None, None),
+        "K5: an unreported SMART count reads as 0"
+    );
+    let text = ops::disks_text(&ops::DisksDoc {
+        disks: vec![unknown],
+    });
+    assert!(text.contains("pending -"), "{text}");
 }
 
 #[test]
