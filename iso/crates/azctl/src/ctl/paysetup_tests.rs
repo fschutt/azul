@@ -147,3 +147,137 @@ fn a_test_webhook_is_signed_the_providers_way_and_carries_no_event() {
     assert!(!test_request(&stripe, None, 0).2);
     assert!(!test_request(&provider("komoju").unwrap(), Some("x"), 0).2);
 }
+
+/// A control database that answers nothing: the webhook test's answers come before any read.
+struct NoDb;
+
+impl azlin_proto::hrana::HttpPost for NoDb {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        _body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        Box::pin(async { Err("no database in this test".to_string()) })
+    }
+}
+
+/// Keys the token server takes for provider `id` in test mode, with `hook` as its webhook
+/// secret.
+fn token_server_keys(id: &str, hook: &str) -> azlin_token::providers::Secrets {
+    use azlin_token::providers::{Mode, Secrets};
+    let (secret, public, methods, login, trans): (&str, Option<&str>, Vec<&str>, _, _) = match id {
+        "stripe" => ("sk_test_paysetup", Some("pk_test_paysetup"), vec![], None, None),
+        "gocardless" => ("sandbox_paysetup", None, vec![], None, None),
+        "dlocal" => (
+            "dlocal-secret",
+            None,
+            vec!["pix"],
+            Some("dlocal-login"),
+            Some("dlocal-trans"),
+        ),
+        "ebanx" => ("ebanx-integration-key", None, vec!["pix"], None, None),
+        "komoju" => ("komoju-secret", None, vec!["konbini"], None, None),
+        other => panic!("no keys for {other}"),
+    };
+    Secrets {
+        id: id.into(),
+        mode: Mode::Test,
+        secret_key: secret.into(),
+        webhook_secrets: vec![hook.into()],
+        public: public.map(str::to_string),
+        api_base: None,
+        fields_page: None,
+        test_clocks: false,
+        methods: methods.into_iter().map(str::to_string).collect(),
+        login: login.map(|l: &str| l.into()),
+        trans_key: trans.map(|t: &str| t.into()),
+        timeout_secs: None,
+        page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
+    }
+}
+
+/// TESTREVIEW27 paysetup_tests.rs:109: the webhook test's verdicts read the token server's own
+/// answers, not a hand-kept copy of them. Per provider, the refusal status azctl expects is the
+/// one its adapter refuses with; and a test webhook sent through the token server's router (the
+/// route `/v1/webhook/<id>` and the adapter's signature check) signed with the server's secret
+/// reads as SecretMatches, signed with another as SecretDiffers, unsigned as Reachable. Before,
+/// a drift of either told the operator "secret matches" for webhooks that would all be refused.
+#[tokio::test]
+async fn the_webhook_test_verdict_matches_the_token_servers_answer() {
+    use azlin_token::providers::Providers;
+    let now = 1_790_000_000;
+    let hook_of = |id: &str| match id {
+        "stripe" => "whsec_paysetup_server".to_string(),
+        "ebanx" => "ebanx-hook-token-0123456789".to_string(),
+        other => format!("{other}-paysetup-server"),
+    };
+    let other_of = |id: &str| match id {
+        "stripe" => "whsec_paysetup_another".to_string(),
+        other => format!("{other}-paysetup-another"),
+    };
+    for p in PROVIDERS {
+        let keys = token_server_keys(p.id, &hook_of(p.id));
+        let list = Providers::build(vec![keys], false, "https://pay.example.com")
+            .unwrap_or_else(|e| panic!("{}: {e}", p.id));
+        assert_eq!(list.list.len(), 1, "{}", p.id);
+        assert_eq!(
+            list.list[0].adapter.refusal_status(),
+            p.refusal,
+            "{}: azctl's refusal is not the adapter's",
+            p.id
+        );
+        let cfg = azlin_token::Config {
+            token_master: [7u8; 32].into(),
+            token_masters: Vec::new(),
+            dev: false,
+            long_lived: false,
+            issuer_keys: Default::default(),
+            base_url: String::new(),
+            state_dir: None,
+            year: 0,
+            webhook_secret: None,
+            cash: None,
+        };
+        let db = azlin_proto::hrana::Client::new(NoDb, "http://db.invalid", None);
+        let svc = azlin_token::Service::new(db, cfg).with_providers(list, None);
+        let send = |secret: Option<String>| {
+            let svc = &svc;
+            async move {
+                let (body, headers, signed) = test_request(&p, secret.as_deref(), now);
+                let req = azlin_token::Request {
+                    method: "POST".into(),
+                    path: format!("/v1/webhook/{}", p.id),
+                    query: None,
+                    headers,
+                    body,
+                    client_ip: Some("192.0.2.1".into()),
+                };
+                let status = svc.handle(req, now).await.status;
+                (signed, verdict(&p, signed, Some(status)), status)
+            }
+        };
+        let (signed, v, status) = send(None).await;
+        assert!(!signed);
+        assert_eq!(v, Verdict::Reachable, "{} unsigned: {status}", p.id);
+        let (signed, v, status) = send(Some(hook_of(p.id))).await;
+        if signed {
+            assert_eq!(v, Verdict::SecretMatches, "{} with its secret: {status}", p.id);
+            let (_, v, status) = send(Some(other_of(p.id))).await;
+            assert_eq!(v, Verdict::SecretDiffers, "{} with another: {status}", p.id);
+        } else {
+            // a scheme of the provider's own keys: the test cannot sign it
+            assert_eq!(v, Verdict::Reachable, "{}: {status}", p.id);
+        }
+    }
+    // the two the test signs are signed
+    for id in ["stripe", "gocardless"] {
+        assert!(test_request(&provider(id).unwrap(), Some("x"), now).2, "{id}");
+    }
+}
