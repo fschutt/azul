@@ -469,6 +469,44 @@ fn a_directory_standing_in_for_a_disk_is_judged_as_that_disk() {
     assert_eq!(vm.admit_disk(&qemu), Verdict::Admit { weight_milli: 1000 });
 }
 
+/// K10 (TESTREVIEW27): the map counts a hardware disk by its size, rounded down to whole GB;
+/// only a stand-in (a process-mode directory, or any disk of a node whose disks are virtual)
+/// counts as the fixed 16 TB.
+#[test]
+fn k10_a_hardware_disk_counts_its_size_and_only_a_stand_in_counts_16_tb() {
+    let seed = Seed::generate();
+    let server = t640(&seed);
+    let big = InvDisk {
+        size_bytes: 18_000_999_999_999,
+        ..hdd(&seed, 0, "WDC WUH721818ALE6L4")
+    };
+    assert_eq!(
+        server.map_capacity_gb(&big),
+        18_000,
+        "its size, rounded down"
+    );
+    let small = InvDisk {
+        size_bytes: 4_000_000_000_000,
+        ..hdd(&seed, 1, "WDC WUH721816ALE6L4")
+    };
+    assert_eq!(server.map_capacity_gb(&small), 4_000);
+    let dir = InvDisk {
+        transport: "dir".into(),
+        size_bytes: 64 * 1024 * 1024 * 1024,
+        ..hdd(&seed, 2, "")
+    };
+    let stand_in = crate::inventory::STAND_IN_DISK_GB;
+    assert_eq!(server.map_capacity_gb(&dir), stand_in, "a directory");
+    let mut vm = t640(&seed);
+    vm.virtual_disks = true;
+    assert_eq!(
+        vm.map_capacity_gb(&big),
+        stand_in,
+        "a VM's disk, whatever its size"
+    );
+    assert_ne!(stand_in, 18_000);
+}
+
 /// model is refused as at admission, but it has no SMART reading yet (init reads data disks), so
 /// that part waits for the burn-in. A blank disk reports its role as blank.
 #[test]
