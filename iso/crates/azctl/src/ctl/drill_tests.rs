@@ -88,7 +88,7 @@ fn a_step_stands_by_its_newest_result() {
 #[test]
 fn the_copy_passes_under_a_minute_behind_and_without_an_error() {
     let copy = |lag: Option<i64>, error: Option<&str>| OffsiteStatus {
-        lag_secs: lag,
+        lag_secs: lag.and_then(azlin_proto::units::Secs::from_i64),
         last_error: error.map(String::from),
         ..Default::default()
     };

@@ -107,11 +107,11 @@ fn every_restore_state_reads_back_as_itself() {
 fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
     let st = OffsiteStatus {
         target: Some("https://box.example/azlin/".into()),
-        lag_secs: Some(3),
+        lag_secs: Some(crate::units::Secs::new(3)),
         waiting: Some(false),
         last_error: None,
         copied_objects: Some(12),
-        copied_bytes: Some(3000),
+        copied_bytes: Some(crate::units::ByteSize::new(3000)),
         snapshot_index: Some(40),
         unreadable: Some(0),
         updated_at: Some(1_700_000_000),

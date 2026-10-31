@@ -26,6 +26,7 @@ use crate::inventory::BurnInResult;
 use crate::master::{Refusal, TrustMode};
 use crate::placement::liveness::{Liveness, Subject};
 use crate::placement::sign::MapRefusal;
+use crate::units::{ByteSize, Secs};
 
 /// The off-site restore (`POST /admin/offsite/restore`) as `/admin/offsite` `restore` and
 /// `/admin/status` `store_v1.offsite.restore` report it. `state` names the variant on the wire.
@@ -185,7 +186,7 @@ pub struct OffsiteStatus {
     /// The copy's base URL without its credentials; None when no copy is configured.
     pub target: Option<String>,
     /// The age of the oldest version not copied yet.
-    pub lag_secs: Option<i64>,
+    pub lag_secs: Option<Secs>,
     /// A version waits for the copier (None: the node cannot say). Exact where the lag is an
     /// age in whole seconds: a version written this second waits with a lag of 0.
     pub waiting: Option<bool>,
@@ -193,7 +194,7 @@ pub struct OffsiteStatus {
     pub last_error: Option<String>,
     /// Totals since the copy began.
     pub copied_objects: Option<u64>,
-    pub copied_bytes: Option<u64>,
+    pub copied_bytes: Option<ByteSize>,
     /// The newest Raft snapshot in the copy.
     pub snapshot_index: Option<u64>,
     /// Versions the copier set aside because their bytes did not read; each round tries them.

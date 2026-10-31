@@ -368,7 +368,7 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
 /// Whether the copier's state passes step 2: its lag under a minute and no error.
 #[must_use]
 pub fn copy_passes(status: &OffsiteStatus) -> (bool, String) {
-    let lag = status.lag_secs;
+    let lag = status.lag_secs.map(azlin_proto::units::Secs::to_i64);
     let error = status.last_error.as_deref().filter(|e| !e.is_empty());
     match (lag, error) {
         (_, Some(e)) => (false, format!("the copy reports an error: {e}")),

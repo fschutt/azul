@@ -3030,7 +3030,8 @@ async fn k8_2_the_restore_reads_the_sidecar_of_an_object_over_180_gb() {
     let path = object_path("b", "big", 7);
     c.put_meta(&sidecar_path(&path), &json).await.unwrap();
     let dir = path.split('/').nth(1).unwrap().to_string();
-    let sides = bucket_sidecars(&c, &dir).await.unwrap();
+    let (sides, unread) = bucket_sidecars(&c, &dir).await.unwrap();
+    assert!(unread.is_empty(), "{unread:?}");
     assert_eq!(sides.len(), 1, "the restore read the big sidecar");
     assert_eq!(sides[0].chunks.len(), n as usize);
 }

@@ -387,7 +387,10 @@ pub async fn block_buckets(ops: &Ops, node: &str) -> anyhow::Result<Vec<(String,
 /// The copier's lag from the servers' `/admin/offsite` documents: the worst one a server reports
 /// (only the leader copies; the others report none). None when no server copies.
 pub fn lag_of(docs: &[OffsiteStatus]) -> Option<i64> {
-    docs.iter().filter_map(|d| d.lag_secs).max()
+    docs.iter()
+        .filter_map(|d| d.lag_secs)
+        .max()
+        .map(azlin_proto::units::Secs::to_i64)
 }
 
 /// `offsite status`'s text.
@@ -398,9 +401,9 @@ pub fn status_text(v: &OffsiteStatus) -> String {
     format!(
         "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}restore {}\n",
         show(&v.target),
-        show(&v.lag_secs),
+        show(&v.lag_secs.map(azlin_proto::units::Secs::get)),
         show(&v.copied_objects),
-        show(&v.copied_bytes),
+        show(&v.copied_bytes.map(azlin_proto::units::ByteSize::get)),
         show(&v.snapshot_index),
         show(&v.last_error),
         audit_text(v.audit.as_ref()),
@@ -535,7 +538,7 @@ mod tests {
     #[test]
     fn the_check_takes_the_copiers_lag_from_the_server_that_copies() {
         let lag = |l: Option<i64>| OffsiteStatus {
-            lag_secs: l,
+            lag_secs: l.and_then(azlin_proto::units::Secs::from_i64),
             ..Default::default()
         };
         let docs = vec![lag(None), lag(Some(120)), OffsiteStatus::default()];

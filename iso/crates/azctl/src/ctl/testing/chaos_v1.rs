@@ -2427,7 +2427,8 @@ async fn wait_copied(r: &Run<'_>, timeout: Duration) -> Result<String, String> {
         if waiting == Some(false) && unreadable == Some(0) {
             return Ok(format!(
                 "every version copied (lag {} s)",
-                copy.and_then(|o| o.lag_secs).unwrap_or(-1)
+                copy.and_then(|o| o.lag_secs)
+                    .map_or(-1, azlin_proto::units::Secs::to_i64)
             ));
         }
         if Instant::now() > deadline {
@@ -2449,7 +2450,11 @@ async fn wait_lag(
     let deadline = Instant::now() + timeout;
     loop {
         let st = r.status().await;
-        let lag = st.offsite.as_ref().and_then(|o| o.lag_secs).unwrap_or(-1);
+        let lag = st
+            .offsite
+            .as_ref()
+            .and_then(|o| o.lag_secs)
+            .map_or(-1, azlin_proto::units::Secs::to_i64);
         if ok(lag) {
             return Ok(format!("lag {lag} s"));
         }
