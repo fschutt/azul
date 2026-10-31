@@ -302,17 +302,18 @@ async fn r27_one_disk_slow_to_open_does_not_keep_the_others_closed() {
     put(&store, 2, chunk(2), 0, 9_000).await;
 }
 
-/// R31: an error at the index's open that says nothing about the file (EMFILE, EIO, BUSY; here EACCES, the
-/// one a test can cause portably) counts as a broken index: the good index is moved aside and restored from
-/// its copy (R02's path) or rebuilt from the needles (about a day on a full disk). Only a failed quick check,
-/// another layout or CORRUPT/NOTADB may count as broken; other errors keep the disk out and retry.
+/// R31: an error at the index's open that says nothing about the file (EMFILE, EIO, BUSY; here
+/// CANTOPEN, a directory where the file is, which a test can cause as root too) counts as a broken
+/// index: the good index is moved aside and restored from its copy (R02's path) or rebuilt from
+/// the needles (about a day on a full disk). Only a failed quick check, another layout or
+/// CORRUPT/NOTADB may count as broken; other errors keep the disk out and retry.
 ///
-/// Fixed by 19dee1fa: `Index::open` moves an index aside only when it is damaged; any other error leaves it as
-/// it is and the disk out, and the next open takes it as it was.
+/// Fixed by 19dee1fa: `Index::open` moves an index aside only when it is damaged; any other error
+/// leaves it as it is and the disk out, and the next open takes it as it was. (TESTREVIEW27: the
+/// test made its error with mode 000, which root opens anyway, so as root it passed untested.)
 #[cfg(unix)]
 #[tokio::test]
 async fn r31_an_index_that_cannot_be_opened_for_a_passing_reason_is_not_moved_aside() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     {
         let store = open(dir.path(), &[1, 2], cfg());
@@ -321,13 +322,13 @@ async fn r31_an_index_that_cannot_be_opened_for_a_passing_reason_is_not_moved_as
     }
     let shards = volume::shard_dir(&dir.path().join("azlin-data2"));
     let ix = shards.join("index.db");
-    std::fs::set_permissions(&ix, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::File::open(&ix).is_ok() {
-        // root opens it anyway: the error cannot be made this way
-        std::fs::set_permissions(&ix, std::fs::Permissions::from_mode(0o644)).unwrap();
-        eprintln!("R31: the index opens despite mode 000 (root); nothing to test");
-        return;
-    }
+    let kept = shards.join("index.db.kept-by-test");
+    std::fs::rename(&ix, &kept).unwrap();
+    std::fs::create_dir(&ix).unwrap();
+    assert!(
+        rusqlite::Connection::open(&ix).is_err(),
+        "setup: the index does not open (the fault fired)"
+    );
     let opened = ShardStore::open(
         specs(dir.path(), &[1, 2]),
         key(),
@@ -335,9 +336,9 @@ async fn r31_an_index_that_cannot_be_opened_for_a_passing_reason_is_not_moved_as
         cfg(),
     );
     drop(opened);
-    if ix.exists() {
-        std::fs::set_permissions(&ix, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    // the fault goes; a directory moved aside (the bug) is found below by its name
+    let _ = std::fs::remove_dir(&ix);
+    std::fs::rename(&kept, &ix).unwrap();
     let aside: Vec<String> = std::fs::read_dir(&shards)
         .unwrap()
         .flatten()
