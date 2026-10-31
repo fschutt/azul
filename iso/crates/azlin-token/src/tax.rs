@@ -318,6 +318,14 @@ pub async fn provisional<H: HttpPost>(
     now: i64,
 ) -> Result<Provisional, Response> {
     let evidence = checkout_evidence(req, body);
+    // sanctions bind whatever the booking says: a business's EU VAT ID (booked by its prefix's
+    // country) or an EU item of evidence never sells to a payer who declares, or orders from, a
+    // sanctioned country
+    for c in [evidence.declared, evidence.ip].into_iter().flatten() {
+        if azlin_tax::jurisdictions::sanctioned(c.as_str()) {
+            refuse_country(db, c).await?;
+        }
+    }
     let day = Day::from_unix(now);
     let ctx = context(db, day).await.map_err(db_err)?;
     let business_vat_id = body.get("business_vat_id").and_then(Json::as_str);

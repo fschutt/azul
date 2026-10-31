@@ -1623,6 +1623,50 @@ fn the_order_screen_shows_the_vat_rate_the_checkout_books() {
     }
 }
 
+#[test]
+fn a_sanctioned_buyer_with_an_eu_vat_id_is_refused_at_the_checkout() {
+    // a business's VAT ID is booked by its prefix's country (DE: domestic), which once skipped the
+    // country check: the payer's own country and the order's address still decide sanctions
+    let cases = [
+        ("RU", Some("RU"), "DE123456789"),
+        ("DE", Some("RU"), "DE123456789"),
+        ("BY", None, "FR12345678901"),
+    ];
+    for (declared, ip, vat_id) in cases {
+        let (svc, sent, _) = server_with(frozen_ladder(), vec![], vec![]);
+        let mut req = checkout(json!({"vat_country": declared, "country": declared,
+                                      "business_vat_id": vat_id}));
+        if let Some(ip) = ip {
+            req.headers
+                .push(("CF-IPCountry".to_string(), ip.to_string()));
+        }
+        let r = ready(svc.handle(req, T0));
+        let body = body_of(&r);
+        assert_eq!(
+            (r.status, body["error"].as_str()),
+            (403, Some("blocked_country")),
+            "{declared}/{ip:?}/{vat_id}: {body}"
+        );
+        assert!(
+            !sqls(&sent)
+                .iter()
+                .any(|s| s.starts_with("insert into checkouts")),
+            "{declared}/{ip:?}: no checkout is stored"
+        );
+    }
+    // the same business in Germany, ordering from Germany, is sold to
+    let (svc, sent, _) = server_with(frozen_ladder(), vec![], vec![]);
+    let mut req = checkout(json!({"vat_country": "DE", "country": "DE",
+                                  "business_vat_id": "DE123456789"}));
+    req.headers
+        .push(("CF-IPCountry".to_string(), "DE".to_string()));
+    let r = ready(svc.handle(req, T0));
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    assert!(sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("insert into checkouts")));
+}
+
 /// A ladder frozen into pesos too: a currency neither the ECB nor the BMF quotes.
 fn peso_ladder() -> azlin_proto::prices::Ladder {
     let conv = azul_pay_methods::currency::CurrencyConverter::default();
