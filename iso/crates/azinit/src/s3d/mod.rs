@@ -3333,196 +3333,130 @@ mod tests {
         assert!(!s3::auth::is_presigned(None));
     }
 
-    /// Source text with its `//` comments and every `#[cfg(test)]` item taken out: the attribute
-    /// and the one item it marks (`mod t;`, or an item up to its closing brace), the code after it
-    /// kept (TESTREVIEW27 report 5: the gate cut each file at its first `#[cfg(test)]`, and most
-    /// of s3/mod.rs went unscanned).
-    fn rf4_code(src: &str) -> String {
-        let code: String = src
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut out = String::new();
-        let mut rest = code.as_str();
-        while let Some(at) = rest.find("#[cfg(test)]") {
-            out.push_str(&rest[..at]);
-            let item = &rest[at + "#[cfg(test)]".len()..];
-            // the item ends at its first `;` when that comes before any `{`, else at the brace
-            // that closes its first `{`
-            let semi = item.find(';');
-            let open = item.find('{');
-            let end = match (semi, open) {
-                (Some(s), Some(o)) if s < o => s + 1,
-                (Some(s), None) => s + 1,
-                (_, Some(o)) => {
-                    let mut depth = 0usize;
-                    let mut close = item.len();
-                    for (i, c) in item[o..].char_indices() {
-                        match c {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    close = o + i + 1;
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    close
-                }
-                (None, None) => item.len(),
-            };
-            rest = &item[end..];
-        }
-        out.push_str(rest);
-        out
+    /// RF4's needles: what reaches the Raft log, each with the lines it must find and the lines it
+    /// must not (the shared gate of `azlin_proto::pins::gate`).
+    fn rf4_needles() -> Vec<azlin_proto::pins::gate::Needle> {
+        use azlin_proto::pins::gate::Needle;
+        vec![
+            Needle::text(
+                "raft.propose(",
+                &["    node.raft.propose(req).await?;"],
+                &["    node.propose(req).await?;"],
+            ),
+            Needle::text(
+                ".propose_local(",
+                &["    node.propose_local(req, 1, None).await?;"],
+                &["    node.propose(req).await?;"],
+            ),
+            Needle::text(
+                "client_write(",
+                &["    r.handle().client_write(e).await?;"],
+                &["    r.handle().client_read().await?;"],
+            ),
+        ]
     }
 
-    /// RF4's gate over `files` (path below s3d/, source): the places that reach the Raft log
-    /// past the leader's checks. `raft.propose(` (the log) only in mod.rs's propose_local,
-    /// `.propose_local(` only from mod.rs's propose and /rpc/propose arm, openraft's
-    /// `client_write(` only in raft/mod.rs's RaftNode::propose; and the arm checks the authority
-    /// table before it proposes. Empty: no bypass.
-    fn rf4_bypasses(files: &[(String, String)]) -> Vec<String> {
-        let allowed = |path: &str, needle: &str| match (path, needle) {
-            ("mod.rs", "raft.propose(") => 1,
-            ("mod.rs", ".propose_local(") => 2,
-            ("raft/mod.rs", "client_write(") => 1,
-            _ => 0,
-        };
-        let mut out = Vec::new();
-        for (path, src) in files {
-            let code = rf4_code(src);
-            for needle in ["raft.propose(", ".propose_local(", "client_write("] {
-                let n = code.matches(needle).count();
-                if n > allowed(path, needle) {
-                    out.push(format!("{path}: {n} x {needle}"));
-                }
+    /// Where RF4's needles stand: the log only from propose_local (mod.rs) and RaftNode::propose
+    /// (raft/mod.rs); propose_local only from propose and the /rpc/propose arm.
+    const RF4_ALLOWS: &[azlin_proto::pins::gate::Allow] = &[
+        azlin_proto::pins::gate::Allow::exactly(
+            "iso/crates/azinit/src/s3d/mod.rs",
+            "raft.propose(",
+            1,
+            "propose_local, where the leader seals what it logs",
+        ),
+        azlin_proto::pins::gate::Allow::exactly(
+            "iso/crates/azinit/src/s3d/mod.rs",
+            ".propose_local(",
+            2,
+            "propose and the /rpc/propose arm (after the authority check)",
+        ),
+        azlin_proto::pins::gate::Allow::exactly(
+            "iso/crates/azinit/src/s3d/raft/mod.rs",
+            "client_write(",
+            1,
+            "RaftNode::propose",
+        ),
+    ];
+
+    /// Whether mod.rs's code (`azlin_proto::pins::gate::code`) checks the authority table in the
+    /// /rpc/propose arm before it calls propose_local.
+    fn rf4_arm_checked(code: &str) -> bool {
+        let arm = code
+            .find("(\"POST\", \"/rpc/propose\")")
+            .map(|at| &code[at..])
+            .map(|a| &a[..a.find("(\"POST\", \"/rpc/meta/get\")").unwrap_or(a.len())]);
+        arm.is_some_and(|a| {
+            match (
+                a.find("cluster::caller::authorize("),
+                a.find(".propose_local("),
+            ) {
+                (Some(auth), Some(local)) => auth < local,
+                _ => false,
             }
-            if path == "mod.rs" {
-                let arm = code
-                    .find("(\"POST\", \"/rpc/propose\")")
-                    .map(|at| &code[at..])
-                    .map(|a| &a[..a.find("(\"POST\", \"/rpc/meta/get\")").unwrap_or(a.len())]);
-                let checked = arm.is_some_and(|a| {
-                    match (
-                        a.find("cluster::caller::authorize("),
-                        a.find(".propose_local("),
-                    ) {
-                        (Some(auth), Some(local)) => auth < local,
-                        _ => false,
-                    }
-                });
-                if !checked {
-                    out.push(
-                        "mod.rs: /rpc/propose proposes without the authority check first".into(),
-                    );
-                }
-            }
-        }
-        out
+        })
     }
 
-    /// Every `.rs` file below `dir`, as (path below the s3d directory, source).
-    fn rf4_sources(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, String)>) {
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        entries.sort();
-        for p in entries {
-            if p.is_dir() {
-                rf4_sources(&p, base, out);
-            } else if p.extension().is_some_and(|e| e == "rs") {
-                let rel = p
-                    .strip_prefix(base)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.push((rel, std::fs::read_to_string(&p).unwrap()));
-            }
-        }
-    }
-
-    /// RF4's gate (bypass count 0, TESTREVIEW27 report 2 P1): over every source file of s3d,
-    /// a peer's proposal reaches the leader's log only through the /rpc/propose arm, which checks
-    /// the authority table before propose_local; propose_local is called from that arm and from
-    /// propose alone; the log (`raft.propose(`, openraft's `client_write(`) only from
+    /// RF4's gate (bypass count 0, TESTREVIEW27 report 2 P1): over every file azinit compiles
+    /// (the shared gate: test items and comments left out by the lexer, every file read or the
+    /// gate fails), a peer's proposal reaches the leader's log only through the /rpc/propose arm,
+    /// which checks the authority table before propose_local; propose_local is called from that
+    /// arm and from propose alone; the log (`raft.propose(`, openraft's `client_write(`) only from
     /// propose_local and RaftNode::propose, where the leader seals what it logs.
     #[test]
     fn rf4_every_proposal_passes_the_authority_table_and_the_leader_s_checks() {
-        let base = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/s3d"));
-        let mut files = Vec::new();
-        rf4_sources(base, base, &mut files);
-        assert!(files.len() > 50, "s3d's sources: {}", files.len());
-        assert!(files.iter().any(|(p, _)| p == "mod.rs"));
-        let found = rf4_bypasses(&files);
+        use azlin_proto::pins::gate::{self, Gate, Root};
+        const ROOTS: &[Root] = &[Root {
+            dir: "iso/crates/azinit/src",
+            min_files: 100,
+        }];
+        Gate {
+            name: "RF4: entries reach the log past the leader's checks",
+            roots: ROOTS,
+            needles: rf4_needles(),
+            allows: RF4_ALLOWS,
+        }
+        .run();
+        let files = gate::files(ROOTS);
+        let m = files
+            .iter()
+            .find(|f| f.rel == "iso/crates/azinit/src/s3d/mod.rs")
+            .expect("the gate reads s3d/mod.rs");
         assert!(
-            found.is_empty(),
-            "RF4: entries reach the log past the leader's checks: {found:?}"
+            rf4_arm_checked(&m.text),
+            "mod.rs: /rpc/propose proposes without the authority check first"
         );
     }
 
-    /// The gate's self-test: one planted line per needle is found, a comment or a test module
-    /// mentioning one is not, and an arm that proposes before (or without) the authority check
-    /// is.
+    /// The gate's self-test: every needle finds its planted line, and not in a test module, a
+    /// comment or its clean line; an arm that proposes before (or without) the authority check is
+    /// found, also when a test module mentions the check.
     #[test]
     fn rf4_the_bypass_gate_finds_every_planted_bypass() {
-        let file = |p: &str, s: &str| (p.to_string(), s.to_string());
-        let arm_ok = "(\"POST\", \"/rpc/propose\") => { cluster::caller::authorize(x)?; self.propose_local(r, f, i) } (\"POST\", \"/rpc/meta/get\")\n fn propose() { self.propose_local(r, f, i) }\n fn propose_local() { self.raft.propose(req) }";
-        assert!(
-            rf4_bypasses(&[file("mod.rs", arm_ok)]).is_empty(),
-            "the allowed shape"
-        );
-        for (path, planted, what) in [
-            (
-                "placed.rs",
-                "fn x() { node.raft.propose(req) }",
-                "raft.propose(",
-            ),
-            (
-                "compaction.rs",
-                "fn y() { r.handle().client_write(e) }",
-                "client_write(",
-            ),
-            (
-                "repair.rs",
-                "fn z() { node.propose_local(req, 1, None) }",
-                ".propose_local(",
-            ),
-        ] {
-            let found = rf4_bypasses(&[file("mod.rs", arm_ok), file(path, planted)]);
-            assert_eq!(found.len(), 1, "{path} {what}: {found:?}");
-            assert!(found[0].contains(what), "{found:?}");
-        }
-        let extra = format!("{arm_ok}\n fn more() {{ self.raft.propose(x) }}");
-        assert_eq!(
-            rf4_bypasses(&[file("mod.rs", &extra)]).len(),
-            1,
-            "a second raft.propose in mod.rs"
-        );
+        use azlin_proto::pins::gate;
+        gate::self_test(&rf4_needles());
+        let arm_ok = "(\"POST\", \"/rpc/propose\") => { cluster::caller::authorize(x)?; self.propose_local(r, f, i) } (\"POST\", \"/rpc/meta/get\")";
+        assert!(rf4_arm_checked(&gate::code(arm_ok)), "the allowed shape");
         let unchecked = arm_ok.replace("cluster::caller::authorize(x)?;", "");
-        assert_eq!(
-            rf4_bypasses(&[file("mod.rs", &unchecked)]).len(),
-            1,
+        assert!(
+            !rf4_arm_checked(&gate::code(&unchecked)),
             "no authority check"
         );
         let late = arm_ok.replace(
             "cluster::caller::authorize(x)?; self.propose_local(r, f, i)",
             "self.propose_local(r, f, i); cluster::caller::authorize(x)?;",
         );
-        assert_eq!(
-            rf4_bypasses(&[file("mod.rs", &late)]).len(),
-            1,
+        assert!(
+            !rf4_arm_checked(&gate::code(&late)),
             "the check after the proposal"
         );
-        let quiet = "// node.raft.propose(req)\n#[cfg(test)]\nfn t() { node.raft.propose(req) }";
+        let commented = arm_ok.replace(
+            "cluster::caller::authorize(x)?;",
+            "// cluster::caller::authorize(x)?;\n",
+        );
         assert!(
-            rf4_bypasses(&[file("mod.rs", arm_ok), file("gc.rs", quiet)]).is_empty(),
-            "comments and test modules"
+            !rf4_arm_checked(&gate::code(&commented)),
+            "a check in a comment is none"
         );
         // code after a test item is scanned (TESTREVIEW27 report 5: a file was cut at its first
         // #[cfg(test)], and s3/mod.rs declares one at its top)
@@ -3531,7 +3465,8 @@ mod tests {
             "#[cfg(test)]\nmod t {\n fn x() { if a { b() } }\n}\nfn later() { node.raft.propose(x) }",
             "#[cfg(test)]\n#[path = \"t.rs\"]\nmod t;\nfn later() { node.raft.propose(x) }",
         ] {
-            let found = rf4_bypasses(&[file("mod.rs", arm_ok), file("s3/mod.rs", planted)]);
+            let code = gate::code(planted);
+            let found: Vec<usize> = rf4_needles().iter().flat_map(|n| n.find(&code)).collect();
             assert_eq!(found.len(), 1, "after a test item: {planted:?} {found:?}");
         }
     }
