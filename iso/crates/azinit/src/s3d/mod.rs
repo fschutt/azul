@@ -1879,21 +1879,38 @@ pub const CONTROL_CACHE_FILE: &str = "control-cache.json";
 /// mounted there. Under init an SSD that did not mount leaves an empty directory on the root file
 /// system (RAM): then the metadata goes on from its mirror on the data disks, with an event.
 fn mounted_meta(meta: &azlin_proto::node_toml::MetaToml) -> azlin_proto::node_toml::MetaToml {
+    let (usable, unmounted) = meta_as_mounted(meta, upgrade::under_init(), is_mount_point);
+    if let Some(dir) = unmounted {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "the metadata SSD ({dir}, label azlin-meta) is not mounted: the metadata goes on from its mirror on the data disks until it is back"
+        );
+    }
+    usable
+}
+
+/// [`mounted_meta`] with its probes given: whether this runs under init, and whether a path is
+/// a mount point. The `[meta]` to use, and the SSD's directory when it is not mounted (then `dir`
+/// is none: meta.db and the Raft log never go to the RAM root, R01).
+fn meta_as_mounted(
+    meta: &azlin_proto::node_toml::MetaToml,
+    under_init: bool,
+    mounted: impl Fn(&std::path::Path) -> bool,
+) -> (azlin_proto::node_toml::MetaToml, Option<String>) {
     let Some(dir) = meta.dir.as_deref().filter(|d| !d.trim().is_empty()) else {
-        return meta.clone();
+        return (meta.clone(), None);
     };
-    if !upgrade::under_init() || is_mount_point(std::path::Path::new(dir)) {
-        return meta.clone();
+    if !under_init || mounted(std::path::Path::new(dir)) {
+        return (meta.clone(), None);
     }
-    crate::event!(
-        log::Level::Error,
-        "meta_corrupt",
-        "the metadata SSD ({dir}, label azlin-meta) is not mounted: the metadata goes on from its mirror on the data disks until it is back"
-    );
-    azlin_proto::node_toml::MetaToml {
-        dir: None,
-        mirror: meta.mirror.clone(),
-    }
+    (
+        azlin_proto::node_toml::MetaToml {
+            dir: None,
+            mirror: meta.mirror.clone(),
+        },
+        Some(dir.to_string()),
+    )
 }
 
 /// Whether `p` is a mount point: it is on another device than its parent.
@@ -2804,6 +2821,52 @@ mod tests {
                 "{name} is not carried to the state home (the state::StateFile registry)"
             );
         }
+    }
+
+    /// R01's last guard: under init an SSD that did not mount leaves an empty directory on the RAM
+    /// root (mount_meta makes it before the mount). meta.db and the Raft log must not go there:
+    /// `[meta] dir` is dropped (the mirror on the data disks goes on) and the start says so. Out of
+    /// init (process mode) the directory is taken as it is. No test covered the fallback.
+    #[test]
+    fn an_unmounted_meta_dir_under_init_falls_back_to_the_mirror() {
+        let meta = azlin_proto::node_toml::MetaToml {
+            dir: Some("/meta".into()),
+            mirror: Some("/data/azlin-data1".into()),
+        };
+        let (usable, unmounted) = meta_as_mounted(&meta, true, |_| false);
+        assert_eq!(usable.dir, None, "the metadata on the RAM root");
+        assert_eq!(usable.mirror, meta.mirror);
+        assert_eq!(
+            unmounted.as_deref(),
+            Some("/meta"),
+            "said: the start's event"
+        );
+        let seen = std::cell::RefCell::new(Vec::new());
+        let (usable, unmounted) = meta_as_mounted(&meta, true, |p| {
+            seen.borrow_mut().push(p.to_path_buf());
+            true
+        });
+        assert_eq!(usable, meta, "a mounted SSD is used");
+        assert_eq!(unmounted, None);
+        assert_eq!(
+            seen.into_inner(),
+            vec![std::path::PathBuf::from("/meta")],
+            "the SSD's own directory is probed"
+        );
+        // process mode: no probe, the directory as it is
+        let (usable, unmounted) = meta_as_mounted(&meta, false, |_| panic!("probed"));
+        assert_eq!((usable, unmounted), (meta.clone(), None));
+        // no SSD named: nothing to fall back from
+        let none = azlin_proto::node_toml::MetaToml::default();
+        assert_eq!(
+            meta_as_mounted(&none, true, |_| false),
+            (none.clone(), None)
+        );
+        // the probe itself: a plain directory is on its parent's device
+        let d = tempfile::tempdir().unwrap();
+        let plain = d.path().join("meta");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(!is_mount_point(&plain));
     }
 
     /// R04: a core a storage failure stopped keeps its last leader in the metrics; `/health`

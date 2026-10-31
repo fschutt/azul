@@ -177,7 +177,7 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
     if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {
         initwarn!("{DATA_ROOT}: {e}");
     }
-    let mut found: Vec<(String, String)> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
+    let found: Vec<(String, String)> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
         .into_iter()
         .filter_map(|(d, label)| {
             if !label.starts_with("azlin-data") {
@@ -190,8 +190,15 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
             Some((label, d))
         })
         .collect();
-    found.sort();
-    for (label, dev) in found {
+    let (plan, doubled) = plan_data_mounts(found);
+    for (label, devs) in doubled {
+        initwarn!(
+            "{} devices carry the label {label} ({}): neither is mounted, which one holds the disk's data is not known",
+            devs.len(),
+            devs.join(", ")
+        );
+    }
+    for (label, dev) in plan {
         let target = format!("{DATA_ROOT}/{label}");
         if is_mounted(&target) {
             continue;
@@ -225,6 +232,46 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
     mounts
 }
 
+/// The data disks to mount, `(label, device)` in label order, from the probed `(label, device)`
+/// pairs, and the labels several devices carry with their devices. Such a label mounts on none of
+/// them: mounting the first by kernel name would be mounting by the order the disks appear (R01),
+/// and the other copy may be the one with the disk's data.
+pub fn plan_data_mounts(
+    mut found: Vec<(String, String)>,
+) -> (Vec<(String, String)>, Vec<(String, Vec<String>)>) {
+    found.sort();
+    let mut plan: Vec<(String, String)> = Vec::new();
+    let mut doubled: Vec<(String, Vec<String>)> = Vec::new();
+    for (label, dev) in found {
+        if let Some((_, devs)) = doubled.iter_mut().find(|(l, _)| *l == label) {
+            devs.push(dev);
+            continue;
+        }
+        if let Some(i) = plan.iter().position(|(l, _)| *l == label) {
+            let (_, first) = plan.remove(i);
+            doubled.push((label, vec![first, dev]));
+            continue;
+        }
+        plan.push((label, dev));
+    }
+    (plan, doubled)
+}
+
+/// The device to mount as the metadata SSD among the devices carrying [`META_LABEL`]: none when
+/// there is none, and an error (said) when several carry it: which one holds the group is not
+/// known, and mounting the first would be mounting by order (R01).
+pub fn plan_meta_mount(found: &[String]) -> Result<Option<String>, String> {
+    match found {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        many => Err(format!(
+            "{} devices carry the label {META_LABEL} ({}): none is mounted",
+            many.len(),
+            many.join(", ")
+        )),
+    }
+}
+
 /// The metadata SSD's XFS label (REVIEW27 R01): `node provision --meta-disk` formats it, init
 /// mounts it at `/data/azlin-meta` for s3d (node.toml `[meta] dir`: the Raft log, meta.db, its
 /// snapshots and the data disks' indexes). Never a data disk: s3d gets no `--data-dir` for it.
@@ -244,14 +291,15 @@ pub fn mount_meta(uid: u32) -> Option<String> {
         .filter(|(_, label)| label == META_LABEL)
         .map(|(dev, _)| dev)
         .collect();
-    let dev = found.first()?.clone();
-    if found.len() > 1 {
-        initwarn!(
-            "{} devices carry the label {META_LABEL} ({}): /dev/{dev} is mounted",
-            found.len(),
-            found.join(", ")
-        );
-    }
+    // no directory is made before a device is chosen: an SSD that is not there leaves none on the
+    // RAM root for s3d to take for its metadata
+    let dev = match plan_meta_mount(&found) {
+        Ok(dev) => dev?,
+        Err(why) => {
+            initwarn!("{why}; the metadata stays on the data disks");
+            return None;
+        }
+    };
     if let Err(e) = std::fs::create_dir_all(&target) {
         initwarn!("{target}: {e}");
         return None;
@@ -459,6 +507,60 @@ pub fn unmount_all(mounts: &[String]) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// R01: a disk is mounted by its label, never by the order the disks appear. Two devices
+    /// with one label (a data label or the metadata SSD's) mount neither, and say so; before,
+    /// the first by kernel name was mounted (the meta SSD with a warning, a data disk silently).
+    #[test]
+    fn two_devices_with_one_label_mount_neither_and_say_so() {
+        let found = vec![
+            ("azlin-data1".to_string(), "sdc".to_string()),
+            ("azlin-data0".to_string(), "sdb".to_string()),
+            ("azlin-data1".to_string(), "sda".to_string()),
+        ];
+        let (plan, doubled) = plan_data_mounts(found);
+        assert_eq!(plan, vec![("azlin-data0".to_string(), "sdb".to_string())]);
+        assert_eq!(
+            doubled,
+            vec![(
+                "azlin-data1".to_string(),
+                vec!["sda".to_string(), "sdc".to_string()]
+            )]
+        );
+        // three of one label are all named
+        let (plan, doubled) = plan_data_mounts(vec![
+            ("azlin-data2".into(), "sdd".into()),
+            ("azlin-data2".into(), "sde".into()),
+            ("azlin-data2".into(), "sdf".into()),
+        ]);
+        assert!(plan.is_empty());
+        assert_eq!(doubled[0].1.len(), 3);
+        let why = plan_meta_mount(&["nvme0n1".into(), "nvme1n1".into()]).unwrap_err();
+        assert!(why.contains("nvme0n1") && why.contains("nvme1n1"), "{why}");
+        assert_eq!(
+            plan_meta_mount(&["nvme0n1".into()]),
+            Ok(Some("nvme0n1".to_string()))
+        );
+    }
+
+    /// A server without a metadata SSD gets no mount and no directory for one: the plan names no
+    /// device, and mount_meta makes its directory only after a device is chosen.
+    #[test]
+    fn no_meta_ssd_creates_no_directory() {
+        assert_eq!(plan_meta_mount(&[]), Ok(None));
+        let src = include_str!("disks.rs");
+        let body = src
+            .split("pub fn mount_meta(")
+            .nth(1)
+            .and_then(|b| b.split("\n}\n").next())
+            .unwrap();
+        let planned = body.find("plan_meta_mount(").unwrap();
+        let made = body.find("create_dir_all(").unwrap();
+        assert!(
+            planned < made,
+            "the directory is made before a device is chosen"
+        );
+    }
 
     fn slow(dev: &str) -> Option<String> {
         if dev == "sdb" {

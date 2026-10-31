@@ -155,3 +155,115 @@ async fn the_scrub_s_place_survives_a_restart_and_a_deep_run_is_due_every_four_w
         .unwrap();
     assert!(next.deep, "the operator asked for a deep run");
 }
+
+/// The volume a shard path names (`v<8 hex>.dat`).
+fn volume_of(path: &Path) -> u32 {
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    u32::from_str_radix(&name[1..9], 16).unwrap()
+}
+
+/// One step of `disk`'s scrub with `state` (the engine's, or a fresh one after a restart).
+async fn step_with(s: &Stage0, state: &ScrubState, disk: u32, now: i64) -> Step {
+    step(&s.store, state, s.engine.budgets.clone(), disk, now)
+        .await
+        .unwrap()
+}
+
+/// R02 at the scrub: a step on a sealed volume whose file is gone forgets its rows (its shards
+/// read as missing and are rebuilt) and moves on to the next volume, instead of failing at it
+/// every step. A disk that lost its `DISK` id file (gone from its mount point) forgets nothing:
+/// its volumes may be whole on a disk that is merely not mounted.
+#[tokio::test]
+async fn a_scrub_step_on_a_lost_volume_forgets_its_rows_and_moves_on_but_an_unmounted_disk_forgets_nothing(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let disk = s.placement(chunk(4).pg).disks[0];
+    fill(&s, disk, 40).await;
+    let sealed: Vec<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|v| v.sealed)
+        .map(|v| v.id)
+        .collect();
+    assert!(sealed.len() >= 3, "volumes to lose: {sealed:?}");
+    let (dir, _) = s.store.paths(disk).unwrap();
+    // a shard the first sealed volume holds
+    let mut in_first = None;
+    for i in 0..40u32 {
+        let c = chunk(10_000 + i);
+        let (path, _, _) = s.store.locate(disk, &skey(&c, 0)).await.unwrap();
+        if volume_of(&path) == sealed[0] {
+            in_first = Some(skey(&c, 0));
+            break;
+        }
+    }
+    let lost = in_first.expect("a shard in the first sealed volume");
+    std::fs::remove_file(volume_path(&dir, sealed[0])).unwrap();
+    let st = step_with(&s, &s.engine.scrub, disk, NOW).await;
+    assert_eq!(st.volume, Some(sealed[0]));
+    assert!(st.forgotten > 0, "the lost volume's rows stayed: {st:?}");
+    let held = s.store.peek(disk, vec![lost]).await.unwrap();
+    assert_eq!(
+        held[0],
+        Held::Absent,
+        "a shard of the lost volume still listed"
+    );
+    let next = step_with(&s, &s.engine.scrub, disk, NOW + 1).await;
+    assert!(
+        next.volume.is_some_and(|v| v > sealed[0]),
+        "the round stood still: {next:?}"
+    );
+    // the disk's id file is gone: a volume that looks lost is not forgotten
+    std::fs::remove_file(dir.join(crate::s3d::store::shard::DISK_ID_FILE)).unwrap();
+    let last = *sealed.last().unwrap();
+    std::fs::remove_file(volume_path(&dir, last)).unwrap();
+    assert!(
+        s.store.forget_volume(disk, last).await.is_err(),
+        "an unmounted disk's volume was forgotten"
+    );
+    let named: Vec<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    assert!(named.contains(&last), "its rows went: {named:?}");
+}
+
+/// The scrub's place after a partial round survives a restart: a fresh state (read from the
+/// disk's scrub.json) goes on at the next volume with the deep run it was in, instead of starting
+/// it over at volume 0, which on a large disk restarted weekly would never end.
+#[tokio::test]
+async fn a_restart_mid_round_resumes_at_the_next_volume() {
+    let s = Stage0::with_volume(64 * 1024);
+    let disk = s.placement(chunk(5).pg).disks[0];
+    fill(&s, disk, 40).await;
+    let first = step_with(&s, &s.engine.scrub, disk, NOW).await;
+    let second = step_with(&s, &s.engine.scrub, disk, NOW + 1).await;
+    assert!(first.deep && second.deep, "the first run is deep");
+    let (a, b) = (first.volume.unwrap(), second.volume.unwrap());
+    assert!(b > a);
+    let (dir, _) = s.store.paths(disk).unwrap();
+    let kept = ScrubState::default().get(disk, &dir);
+    assert_eq!(kept.deep_started_at, Some(NOW));
+    assert_eq!(kept.deep_volume, b);
+    assert!(kept.deep_bytes_done > 0, "the run's progress is kept");
+    // the restart
+    let fresh = ScrubState::default();
+    let third = step_with(&s, &fresh, disk, NOW + 2).await;
+    assert!(third.deep, "the deep run was dropped");
+    assert!(
+        third.volume.is_some_and(|v| v > b),
+        "the run started over: {third:?} after volume {b}"
+    );
+    assert_eq!(
+        fresh.get(disk, &dir).deep_started_at,
+        Some(NOW),
+        "a new run began"
+    );
+}
