@@ -153,14 +153,17 @@ fn a_failed_carry_removes_nothing_and_marks_nothing() {
     let d0 = tempfile::tempdir().unwrap();
     put(d0.path(), StateFile::ControlSticky, "revocations");
     put(d0.path(), StateFile::ControlCache, "{}");
-    // the cache's place in the home is taken by a non-empty directory: its copy fails
-    let blocker = ssd
-        .path()
-        .join(format!("{}.new", StateFile::ControlCache.name()));
-    std::fs::create_dir(&blocker).unwrap();
-    std::fs::write(blocker.join("x"), b"x").unwrap();
+    // the cache's copy into the home fails (a disk that does not take the write)
     let home = StateHome::at(ssd.path());
+    *crate::util::durable::FAIL_STAGE_AT.lock().unwrap() = Some(home.file(StateFile::ControlCache));
     let s = settle(&home, &[d0.path().to_path_buf()], 1_000);
+    assert!(
+        crate::util::durable::FAIL_STAGE_AT
+            .lock()
+            .unwrap()
+            .is_none(),
+        "the fault never fired"
+    );
     assert!(!s.problems.is_empty());
     assert_eq!(read_marker(ssd.path()), None);
     assert_eq!(
@@ -286,4 +289,29 @@ fn the_registry_walks_every_state_file() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), StateFile::ALL.len(), "two files share a name");
+}
+
+/// Each replace stages in a file of its own, so a crash between a write and its rename leaves one
+/// behind; the start removes the ones of the home's files and nothing else.
+#[test]
+fn the_start_removes_the_staging_files_a_crash_left_in_the_home() {
+    let ssd = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    put(ssd.path(), StateFile::ControlSticky, "kept");
+    let left = ssd.path().join("control-sticky.json.4242.7.new");
+    std::fs::write(&left, b"half").unwrap();
+    let other = ssd.path().join("unrelated.4242.7.new");
+    std::fs::write(&other, b"not ours").unwrap();
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[], 200);
+    assert!(s.removed.contains(&left), "{:?}", s.removed);
+    assert!(!left.exists());
+    assert!(
+        other.exists(),
+        "a file that is no staging of the home's was removed"
+    );
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some("kept")
+    );
 }

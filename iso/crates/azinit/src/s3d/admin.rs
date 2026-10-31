@@ -552,15 +552,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn k3_7_a_node_toml_change_is_all_or_nothing_across_the_esps() {
+        use crate::util::durable::FAIL_STAGE_AT;
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
         let first = node_toml(a.path(), "old");
         let second = node_toml(b.path(), "old");
         let before = std::fs::read(&first).unwrap();
-        // the second ESP's staged file cannot be made: a non-empty directory holds its name
-        let blocker = b.path().join("node.toml.new");
-        std::fs::create_dir(&blocker).unwrap();
-        std::fs::write(blocker.join("x"), b"x").unwrap();
+        // the second ESP does not take the write
+        *FAIL_STAGE_AT.lock().unwrap() = Some(second.clone());
         let req = ConfigRequest {
             id: "r9".into(),
             admin_token_sha256: Some(hash("new")),
@@ -568,6 +567,10 @@ mod tests {
             ..Default::default()
         };
         let r = apply_all(&[first.clone(), second.clone()], &req);
+        assert!(
+            FAIL_STAGE_AT.lock().unwrap().is_none(),
+            "the fault never fired"
+        );
         assert!(r.is_err(), "{r:?}");
         assert_eq!(
             std::fs::read(&first).unwrap(),
@@ -576,15 +579,52 @@ mod tests {
         );
         assert_eq!(read(&first).admin_token_sha256, Some(hash("old")));
         assert_eq!(read(&second).admin_token_sha256, Some(hash("old")));
-        assert!(
-            !a.path().join("node.toml.new").exists(),
-            "a staged file stayed"
-        );
-        // with the blocker gone the same change lands on both
-        std::fs::remove_dir_all(&blocker).unwrap();
+        let staged = std::fs::read_dir(a.path())
+            .unwrap()
+            .flatten()
+            .any(|e| crate::util::durable::is_staging(&e.file_name().to_string_lossy()));
+        assert!(!staged, "a staged file stayed");
+        // once the ESP takes writes the same change lands on both
         assert_eq!(apply_all(&[first.clone(), second.clone()], &req), Ok(2));
         assert_eq!(read(&first).admin_token_sha256, Some(hash("new")));
         assert_eq!(read(&second).admin_token_sha256, Some(hash("new")));
+    }
+
+    /// K3-7's last case: every new node.toml was written, the first renamed into place, and the
+    /// second's rename failed. The first is put back to its old text, so the 409 still means
+    /// "nothing changed" and AzCtl's dropping the new token is right.
+    #[test]
+    fn k3_7_a_rename_that_fails_after_another_puts_the_old_node_toml_back() {
+        use crate::util::durable::FAIL_RENAME_TO;
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let first = node_toml(a.path(), "old");
+        let second = node_toml(b.path(), "old");
+        let before = std::fs::read(&first).unwrap();
+        *FAIL_RENAME_TO.lock().unwrap() = Some(second.clone());
+        let req = ConfigRequest {
+            id: "r10".into(),
+            admin_token_sha256: Some(hash("new")),
+            admin_token_set_at: Some(1_700_000_000),
+            ..Default::default()
+        };
+        let r = apply_all(&[first.clone(), second.clone()], &req);
+        assert!(
+            FAIL_RENAME_TO.lock().unwrap().is_none(),
+            "the fault never fired"
+        );
+        let why = r.expect_err("the second rename failed");
+        assert!(why.contains("after 1 file(s) were replaced"), "{why}");
+        assert!(
+            !why.contains("may have written"),
+            "the rollback failed: {why}"
+        );
+        assert_eq!(
+            std::fs::read(&first).unwrap(),
+            before,
+            "the first ESP keeps the new token: AzCtl drops it on the 409"
+        );
+        assert_eq!(read(&second).admin_token_sha256, Some(hash("old")));
     }
 
     #[test]

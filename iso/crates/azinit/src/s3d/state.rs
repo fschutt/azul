@@ -166,6 +166,25 @@ pub struct Settled {
     pub problems: Vec<String>,
 }
 
+/// Removes the staging files a crash left in the home (`<file>.<pid>.<n>.new` of a registry file):
+/// nothing writes there yet when the start settles it, and each replace stages in a file of its
+/// own, so they would pile up crash after crash.
+fn remove_staging_left(home: &StateHome, s: &mut Settled) {
+    let Ok(rd) = std::fs::read_dir(home.dir()) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let ours = StateFile::ALL
+            .iter()
+            .any(|f| crate::util::durable::is_staging_of(&name, f.name()))
+            || crate::util::durable::is_staging_of(&name, MARKER);
+        if ours && std::fs::remove_file(e.path()).is_ok() {
+            s.removed.push(e.path());
+        }
+    }
+}
+
 /// Copies `from` into the home's `f` (a durable replace, mode 0600).
 fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> {
     let to = DurableFile::secret(home.file(f));
@@ -180,6 +199,7 @@ fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> 
 /// the copies left on the other disks are removed, except the release floor's.
 pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
     let mut s = Settled::default();
+    remove_staging_left(home, &mut s);
     let others: Vec<&Path> = dirs
         .iter()
         .map(PathBuf::as_path)

@@ -169,15 +169,18 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
-        // and an atomic replace leaves no temporary behind, whatever was planted at its name
+        // and an atomic replace of a planted link replaces the link, leaving no temporary behind
         let conf = d.path().join("limine.conf");
-        std::fs::write(&conf, "old").unwrap();
-        std::os::unix::fs::symlink(&victim, d.path().join("limine.conf.new")).unwrap();
+        std::os::unix::fs::symlink(&victim, &conf).unwrap();
         crate::util::durable::DurableFile::new(&conf)
             .replace(b"new")
             .unwrap();
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "intact");
-        assert!(!d.path().join("limine.conf.new").exists());
+        let staged = std::fs::read_dir(d.path())
+            .unwrap()
+            .flatten()
+            .any(|e| crate::util::durable::is_staging(&e.file_name().to_string_lossy()));
+        assert!(!staged, "a staging file stayed");
     }
 }

@@ -56,7 +56,7 @@ pub struct StateMachine {
     epoch: u64,
 }
 
-use crate::util::durable::rename_synced;
+use crate::util::durable::{rename_synced, DurableFile};
 
 /// Tests: the meta.db whose next snapshot install fails at its rename over meta.db (R35, as root
 /// too, where a read-only directory does not stop the rename). Keyed by the path, so a test
@@ -227,10 +227,7 @@ fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo) {
     };
     let res = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(m)?;
-        let tmp = m.join("incoming-copy.db");
-        std::fs::copy(file, &tmp)?;
-        std::fs::File::open(&tmp)?.sync_all()?;
-        rename_synced(&tmp, &m.join(&info.file))?;
+        DurableFile::new(m.join(&info.file)).replace_with_copy_of(file)?;
         rotate_snapshots(m, info)
     })();
     if let Err(e) = res {
@@ -446,12 +443,7 @@ impl StateMachine {
                 if file_blake3(&source).ok().as_deref() != Some(want.as_str()) {
                     continue;
                 }
-                let copied = (|| -> std::io::Result<()> {
-                    let tmp = to.join("healing-copy.db");
-                    std::fs::copy(&source, &tmp)?;
-                    std::fs::File::open(&tmp)?.sync_all()?;
-                    rename_synced(&tmp, &target)
-                })();
+                let copied = DurableFile::new(&target).replace_with_copy_of(&source);
                 match copied {
                     Ok(()) => {
                         let what = format!(
@@ -590,10 +582,7 @@ impl StateMachine {
 
         let opened = match found {
             Some((info, v)) => {
-                let tmp = dir.join("meta.db.restoring");
-                std::fs::copy(&v.path, &tmp)?;
-                std::fs::File::open(&tmp)?.sync_all()?;
-                rename_synced(&tmp, db_path)?;
+                DurableFile::new(db_path).replace_with_copy_of(&v.path)?;
                 crate::event!(
                     log::Level::Warn,
                     "meta_restored",
@@ -835,7 +824,8 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             }
             let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
-            std::fs::copy(&incoming, &kept)?;
+            // the kept snapshot is what current.json names: on the disk whole before it is named
+            DurableFile::new(&kept).replace_with_copy_of(&incoming)?;
             let kept_hash = file_blake3(&kept)?;
             // Replace the state machine under the lock: close it, drop the old WAL (it must never
             // be replayed onto the new file), then one rename over meta.db, so a crash leaves the

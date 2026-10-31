@@ -134,7 +134,8 @@ fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
     );
     let sm = code(include_str!("../meta/sm.rs"));
     assert!(
-        sm.contains("use crate::util::durable::rename_synced;"),
+        sm.lines()
+            .any(|l| l.starts_with("use crate::util::durable::") && l.contains("rename_synced")),
         "meta/sm.rs renames through the helper that syncs the directory"
     );
     assert!(

@@ -269,13 +269,15 @@ impl Store {
             let Some(name) = path.file_name() else {
                 continue;
             };
-            std::fs::copy(&path, self.dir.join(name))?;
+            crate::util::durable::DurableFile::new(self.dir.join(name))
+                .replace_with_copy_of(&path)?;
             std::fs::remove_file(&path)?;
             moved += 1;
         }
         let status = other.join(STATUS_FILE);
         if status.exists() {
-            std::fs::copy(&status, self.dir.join(STATUS_FILE))?;
+            crate::util::durable::DurableFile::new(self.dir.join(STATUS_FILE))
+                .replace_with_copy_of(&status)?;
             std::fs::remove_file(&status)?;
         }
         Ok(moved)

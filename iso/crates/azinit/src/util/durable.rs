@@ -82,23 +82,87 @@ impl DurableFile {
         sync_dir(parent_of(&self.path))
     }
 
-    /// Writes `body` to `<name>.new` and syncs it; the staged file's path.
+    /// Replaces the file with a copy of the file at `from` (a snapshot kept, a log segment moved,
+    /// an index put back from its copy), as [`DurableFile::replace`] does with bytes: a new file
+    /// beside it, synced, renamed, the directory synced.
+    pub fn replace_with_copy_of(&self, from: &Path) -> io::Result<()> {
+        let tmp = staging_path(&self.path)?;
+        let staged = (|| {
+            let mut src = std::fs::File::open(from)?;
+            let mut f = safe_fs::create_new_file_mode(&tmp, self.mode)?;
+            trace(|| format!("create {}", tmp.display()));
+            io::copy(&mut src, &mut f)?;
+            f.sync_all()?;
+            trace(|| format!("sync {}", tmp.display()));
+            Ok(())
+        })();
+        if let Err(e) = staged {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        rename_synced(&tmp, &self.path)
+    }
+
+    /// Writes `body` to a staging file of its own beside the file and syncs it; its path. A
+    /// failed write leaves no staging file behind.
     fn stage(&self, body: &[u8]) -> io::Result<PathBuf> {
-        let tmp = safe_fs::temp_beside(&self.path)?;
-        let mut f = safe_fs::create_new_file_mode(&tmp, self.mode)?;
-        trace(|| format!("create {}", tmp.display()));
-        f.write_all(body)?;
-        f.sync_all()?;
-        trace(|| format!("sync {}", tmp.display()));
+        #[cfg(test)]
+        if fail_stage_here(&self.path) {
+            return Err(io::Error::other(format!(
+                "injected: {} could not be written",
+                self.path.display()
+            )));
+        }
+        let tmp = staging_path(&self.path)?;
+        let staged = (|| {
+            let mut f = safe_fs::create_new_file_mode(&tmp, self.mode)?;
+            trace(|| format!("create {}", tmp.display()));
+            f.write_all(body)?;
+            f.sync_all()?;
+            trace(|| format!("sync {}", tmp.display()));
+            Ok(())
+        })();
+        if let Err(e) = staged {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         Ok(tmp)
     }
 }
 
-/// Whether `name` is a [`DurableFile`]'s file on its way in (`<name>.new`, renamed over `<name>`
-/// once synced). A reader of a request directory leaves it alone: it is not a request yet, and
-/// taking it away would fail the writer's rename.
+/// The staging files' sequence in this process.
+static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A staging file of its own for one replace of `path`: `<name>.<pid>.<n>.new`. Two replaces of
+/// one file at once (two tasks, two processes) never share it: with one fixed name the second
+/// unlinked the first's file while it was written, and the first renamed the second's half-written
+/// one into place and answered Ok.
+fn staging_path(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: no file name", path.display()),
+        )
+    })?;
+    let n = STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut tmp = name.to_os_string();
+    tmp.push(format!(".{}.{n}.new", std::process::id()));
+    Ok(path.with_file_name(tmp))
+}
+
+/// Whether `name` is a [`DurableFile`]'s file on its way in (`<name>.<pid>.<n>.new`, renamed over
+/// `<name>` once synced). A reader of a request directory leaves it alone: it is not a request
+/// yet, and taking it away would fail the writer's rename.
 pub fn is_staging(name: &str) -> bool {
     name.ends_with(".new")
+}
+
+/// Whether `name` is a staging file of a replace of `of` (one a crash left behind).
+pub fn is_staging_of(name: &str, of: &str) -> bool {
+    is_staging(name)
+        && name
+            .strip_prefix(of)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// The directory a file is in (`.` for a bare name).
@@ -126,6 +190,13 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 /// directories of both: a power cut after it can neither bring the old name back nor lose the new
 /// file while the node went on as if it were there (R36).
 pub fn rename_synced(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if fail_rename_here(to) {
+        return Err(io::Error::other(format!(
+            "injected: the rename to {} failed",
+            to.display()
+        )));
+    }
     std::fs::rename(from, to)?;
     trace(|| format!("rename {} -> {}", from.display(), to.display()));
     let (a, b) = (parent_of(from), parent_of(to));
@@ -134,6 +205,36 @@ pub fn rename_synced(from: &Path, to: &Path) -> io::Result<()> {
         sync_dir(a)?;
     }
     Ok(())
+}
+
+/// Tests: the next rename to this path fails (taking the fault: it fires once). Keyed by the
+/// path, so a test running beside it never sees the fault.
+#[cfg(test)]
+pub(crate) static FAIL_RENAME_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Tests: the next replace of this path fails while its new file is written (a full disk, an ESP
+/// that does not take the write).
+#[cfg(test)]
+pub(crate) static FAIL_STAGE_AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(test)]
+fn fail_stage_here(path: &Path) -> bool {
+    let mut at = FAIL_STAGE_AT.lock().unwrap_or_else(|p| p.into_inner());
+    if at.as_deref() == Some(path) {
+        *at = None;
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+fn fail_rename_here(to: &Path) -> bool {
+    let mut at = FAIL_RENAME_TO.lock().unwrap_or_else(|p| p.into_inner());
+    if at.as_deref() == Some(to) {
+        *at = None;
+        return true;
+    }
+    false
 }
 
 /// [`replace_all`] failed after `renamed` of its files were replaced already.
@@ -158,7 +259,7 @@ impl std::fmt::Display for PartlyReplaced {
     }
 }
 
-/// Replaces every one of `files` or none: each new file is written to its `<name>.new` and synced
+/// Replaces every one of `files` or none: each new file is written to its staging file and synced
 /// before the first rename, so a full disk, an ESP that does not take the write or a target that
 /// does not open leaves every file as it was (the staged ones are removed). Only a rename itself
 /// failing can leave some files replaced: `renamed` says how many, so the caller can put the old

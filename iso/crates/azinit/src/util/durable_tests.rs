@@ -11,7 +11,14 @@ fn k3_11_a_replace_syncs_the_file_then_renames_then_syncs_the_directory() {
     std::fs::write(&p, b"old").unwrap();
     let f = DurableFile::new(&p);
     let ops = record(|| f.replace(b"new").unwrap());
-    let tmp = d.path().join("release-floor.json.new");
+    // the staging file's name is its own (pid and sequence): read it from the first step
+    let tmp = ops
+        .first()
+        .and_then(|op| op.strip_prefix("create "))
+        .map(PathBuf::from)
+        .expect("a staging file was made");
+    let name = tmp.file_name().unwrap().to_string_lossy().to_string();
+    assert!(is_staging_of(&name, "release-floor.json"), "{name}");
     assert_eq!(
         ops,
         vec![
@@ -24,6 +31,75 @@ fn k3_11_a_replace_syncs_the_file_then_renames_then_syncs_the_directory() {
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"new");
     assert!(!tmp.exists(), "the staged file stayed");
+}
+
+/// Two replaces of one file at once (two tasks, two processes) each stage in a file of their
+/// own. With one fixed `<name>.new` the second unlinked the first's file while it was written, and
+/// the first renamed the second's half-written file into place and answered Ok; the second's
+/// rename then failed. Every replace answers Ok here, and the file is one whole body.
+#[test]
+fn concurrent_replaces_of_one_file_never_tear_it() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("control-cache.json");
+    let bodies: Vec<Vec<u8>> = (0u8..8).map(|i| vec![b'a' + i; 256 * 1024]).collect();
+    let threads: Vec<_> = bodies
+        .iter()
+        .cloned()
+        .map(|body| {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                (0..20)
+                    .map(|_| {
+                        DurableFile::new(&p)
+                            .replace(&body)
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for t in threads {
+        for r in t.join().unwrap() {
+            assert_eq!(r, Ok(()), "a replace failed under a concurrent one");
+        }
+    }
+    let now = std::fs::read(&p).unwrap();
+    assert!(
+        bodies.iter().any(|b| *b == now),
+        "the file is torn: {} bytes, not one whole body",
+        now.len()
+    );
+    let left: Vec<String> = std::fs::read_dir(d.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| is_staging(n))
+        .collect();
+    assert!(left.is_empty(), "staging files stayed: {left:?}");
+}
+
+/// A copy is put in place as bytes are: staged, synced, renamed, the directory synced (the
+/// snapshot kept at an install, a log segment moved to the disk, an index back from its copy).
+#[test]
+fn a_copy_is_replaced_whole_and_synced() {
+    let d = tempfile::tempdir().unwrap();
+    let from = d.path().join("incoming.db");
+    std::fs::write(&from, b"snapshot bytes").unwrap();
+    let to = d.path().join("snap-9.db");
+    std::fs::write(&to, b"old").unwrap();
+    let f = DurableFile::new(&to);
+    let ops = record(|| f.replace_with_copy_of(&from).unwrap());
+    assert_eq!(std::fs::read(&to).unwrap(), b"snapshot bytes");
+    assert_eq!(ops.len(), 4, "{ops:?}");
+    assert!(ops[1].starts_with("sync ") && ops[3] == format!("sync dir {}", d.path().display()));
+    // a source that is not there changes nothing and leaves nothing
+    assert!(f.replace_with_copy_of(&d.path().join("gone")).is_err());
+    assert_eq!(std::fs::read(&to).unwrap(), b"snapshot bytes");
+    let staged = std::fs::read_dir(d.path())
+        .unwrap()
+        .flatten()
+        .any(|e| is_staging(&e.file_name().to_string_lossy()));
+    assert!(!staged, "a staging file stayed");
 }
 
 /// The secret mode holds from the first byte: node.toml with the seed, the TLS key.
@@ -39,7 +115,7 @@ fn a_secret_is_never_readable_by_others() {
     assert_eq!(mode, 0o600);
 }
 
-/// A link planted at the file's name or at its staging name is replaced, never written through.
+/// A link planted at the file's name is replaced, never written through.
 #[test]
 fn a_replace_never_writes_through_a_planted_link() {
     let d = tempfile::tempdir().unwrap();
@@ -47,7 +123,6 @@ fn a_replace_never_writes_through_a_planted_link() {
     std::fs::write(&victim, "intact").unwrap();
     let p = d.path().join("control-cache.json");
     std::os::unix::fs::symlink(&victim, &p).unwrap();
-    std::os::unix::fs::symlink(&victim, d.path().join("control-cache.json.new")).unwrap();
     DurableFile::new(&p).replace(b"{}").unwrap();
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "intact");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "{}");
@@ -76,8 +151,17 @@ fn a_remove_syncs_the_directory_and_a_missing_file_is_fine() {
     f.remove().unwrap();
 }
 
-/// K3-7: several targets change all or nothing. A target whose new file cannot be made leaves
-/// every target as it was and no staged file behind.
+/// Whether `dir` holds a staging file (a replace left one behind).
+fn staging_left(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .any(|e| is_staging(&e.file_name().to_string_lossy()))
+}
+
+/// K3-7: several targets change all or nothing. A target whose new file cannot be made (a full
+/// ESP, one that does not take the write: the fault) leaves every target as it was and no staged
+/// file behind.
 #[test]
 fn k3_7_replace_all_changes_nothing_when_one_target_cannot_be_staged() {
     let d = tempfile::tempdir().unwrap();
@@ -85,17 +169,17 @@ fn k3_7_replace_all_changes_nothing_when_one_target_cannot_be_staged() {
     let b = DurableFile::secret(d.path().join("esp1-node.toml"));
     std::fs::write(a.path(), b"old a").unwrap();
     std::fs::write(b.path(), b"old b").unwrap();
-    // b's staging name is a non-empty directory: its new file cannot be made
-    let blocker = d.path().join("esp1-node.toml.new");
-    std::fs::create_dir(&blocker).unwrap();
-    std::fs::write(blocker.join("x"), b"x").unwrap();
+    *FAIL_STAGE_AT.lock().unwrap() = Some(b.path().to_path_buf());
     let r = replace_all(&[(&a, b"new a".as_slice()), (&b, b"new b".as_slice())]);
+    assert!(
+        FAIL_STAGE_AT.lock().unwrap().is_none(),
+        "the fault never fired"
+    );
     let e = r.expect_err("b cannot be staged");
     assert_eq!(e.renamed, 0);
     assert_eq!(std::fs::read(a.path()).unwrap(), b"old a");
     assert_eq!(std::fs::read(b.path()).unwrap(), b"old b");
-    assert!(!d.path().join("esp0-node.toml.new").exists());
-    std::fs::remove_dir_all(&blocker).unwrap();
+    assert!(!staging_left(d.path()), "a's staged file stayed");
     replace_all(&[(&a, b"new a".as_slice()), (&b, b"new b".as_slice())]).unwrap();
     assert_eq!(std::fs::read(a.path()).unwrap(), b"new a");
     assert_eq!(std::fs::read(b.path()).unwrap(), b"new b");
@@ -107,17 +191,21 @@ fn k3_7_replace_all_changes_nothing_when_one_target_cannot_be_staged() {
 fn k3_7_a_failed_rename_says_how_many_targets_were_replaced() {
     let d = tempfile::tempdir().unwrap();
     let a = DurableFile::new(d.path().join("a"));
-    // b is a non-empty directory: its new file is made, but cannot be renamed over it
-    let b_path = d.path().join("b");
-    std::fs::create_dir(&b_path).unwrap();
-    std::fs::write(b_path.join("x"), b"x").unwrap();
-    let b = DurableFile::new(&b_path);
+    let b = DurableFile::new(d.path().join("b"));
     std::fs::write(a.path(), b"old").unwrap();
+    std::fs::write(b.path(), b"old").unwrap();
+    // b's new file is made, but its rename fails
+    *FAIL_RENAME_TO.lock().unwrap() = Some(b.path().to_path_buf());
     let e = replace_all(&[(&a, b"new".as_slice()), (&b, b"new".as_slice())])
         .expect_err("b's rename fails");
+    assert!(
+        FAIL_RENAME_TO.lock().unwrap().is_none(),
+        "the fault never fired"
+    );
     assert_eq!(e.renamed, 1);
     assert_eq!(std::fs::read(a.path()).unwrap(), b"new");
-    assert!(!d.path().join("b.new").exists(), "a staged file stayed");
+    assert_eq!(std::fs::read(b.path()).unwrap(), b"old");
+    assert!(!staging_left(d.path()), "a staged file stayed");
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -165,9 +253,9 @@ fn a_damaged_durable_file_is_the_default_and_a_problem() {
     assert!(problem.is_some_and(|w| w.contains("fact.json")));
 }
 
-/// Non-state sinks that write a file without [`DurableFile`]: each one counted, each with its
-/// reason. A new raw write anywhere else fails the gate below.
-const NOT_STATE: [(&str, &str, usize, &str); 3] = [
+/// What writes a file without [`DurableFile`] and is no file of state: each one counted, each
+/// with its reason. A new raw write anywhere else fails the gate below, and so does one more here.
+const NOT_STATE: [(&str, &str, usize, &str); 14] = [
     (
         "init/sys.rs",
         "fs::write(",
@@ -188,21 +276,89 @@ const NOT_STATE: [(&str, &str, usize, &str); 3] = [
         "scratch: a snapshot downloaded from the copy, streamed and synced, checked by its \
          BLAKE3 before it is installed",
     ),
+    ("init/panic.rs", OPEN, 1, "/dev/kmsg, a device"),
+    ("init/log.rs", OPEN, 2, "the console and /dev/kmsg, devices"),
+    ("init/watchdog.rs", OPEN, 1, "/dev/watchdog, a device"),
+    (
+        "init/ring.rs",
+        OPEN,
+        2,
+        "the boot log's segment, appended and synced by the ring (a log, not a replace)",
+    ),
+    (
+        "s3d/burnin.rs",
+        OPEN,
+        1,
+        "a burn-in's pattern file, written and read back to test the disk",
+    ),
+    (
+        "s3d/meta/sm.rs",
+        OPEN,
+        2,
+        "the snapshot Raft streams in, synced and quick-checked before its install renames it",
+    ),
+    (
+        "s3d/store/faults.rs",
+        OPEN,
+        1,
+        "the chaos fault layer cutting a file back to what was synced",
+    ),
+    (
+        "s3d/store/volume.rs",
+        OPEN,
+        1,
+        "the block store's volumes: data, appended and synced by their writer",
+    ),
+    (
+        "s3d/store/shard/recover.rs",
+        OPEN,
+        1,
+        "a shard volume opened again to sync it",
+    ),
+    (
+        "s3d/store/shard/volume.rs",
+        OPEN,
+        4,
+        "the shard volumes: data, appended and synced by the writer's batches",
+    ),
+    (
+        "util/safe_fs.rs",
+        OPEN,
+        1,
+        "create_new_file_mode, the new file DurableFile stages in",
+    ),
 ];
 
-/// What writes, renames or creates a file around [`DurableFile`].
-const RAW: [&str; 7] = [
+/// A line that opens a file to write (`OpenOptions` with write, append or create).
+const OPEN: &str = "open for writing";
+
+/// What writes, copies, renames or creates a file around [`DurableFile`].
+const RAW: [&str; 8] = [
     "write_atomic",
     "fs::write(",
     "fs::rename(",
+    "fs::copy(",
     "File::create(",
     "safe_fs::create_new(",
     "fn rename_synced",
     "fn sync_dir",
 ];
 
-/// The code of `src` without its test modules (a `#[cfg(test)]` or `#[cfg(all(test, ..))]` module
-/// with a body runs to the end of the file in this crate) and without comment lines.
+/// Whether `line` opens a file to write.
+fn opens_to_write(line: &str) -> bool {
+    [
+        ".write(true)",
+        ".append(true)",
+        ".create(true)",
+        ".create_new(true)",
+    ]
+    .iter()
+    .any(|o| line.contains(o))
+}
+
+/// The code of `src` without its test modules and without comment lines. A test module is a
+/// `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) `mod name {`, wherever it is in the file; it ends at
+/// the `}` of its own indentation (rustfmt's layout), and the code after it is scanned again.
 fn code_of(src: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
@@ -210,12 +366,20 @@ fn code_of(src: &str) -> Vec<(usize, String)> {
     while i < lines.len() {
         let t = lines[i].trim();
         if t.starts_with("#[cfg(") && t.contains("test") {
-            let next = lines[i + 1..]
-                .iter()
-                .map(|l| l.trim())
-                .find(|l| !l.starts_with("#["));
-            if next.is_some_and(|l| l.starts_with("mod ") && l.ends_with('{')) {
-                break;
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].trim().starts_with("#[") {
+                j += 1;
+            }
+            let m = lines.get(j).copied().unwrap_or("");
+            if m.trim().starts_with("mod ") && m.trim().ends_with('{') {
+                let indent = m.len() - m.trim_start().len();
+                let close = format!("{}}}", " ".repeat(indent));
+                let mut k = j + 1;
+                while k < lines.len() && lines[k].trim_end() != close {
+                    k += 1;
+                }
+                i = k + 1;
+                continue;
             }
         }
         if !t.starts_with("//") {
@@ -237,9 +401,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The RF3 gate (ARCH27 Acceptance): no file of node state is written, renamed or created in
-/// azinit except through [`DurableFile`] and [`rename_synced`] here. Test files, test modules and
-/// the counted non-state sinks ([`NOT_STATE`]) aside, the bypass count is 0.
+/// The RF3 gate (ARCH27 Acceptance): no file of node state is written, copied, renamed, created
+/// or opened to write in azinit except through [`DurableFile`] and [`rename_synced`] here. Test
+/// files, test modules and the counted non-state sinks ([`NOT_STATE`]) aside, the bypass count is 0.
 #[test]
 fn no_state_file_is_written_outside_durable_file() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -264,10 +428,15 @@ fn no_state_file_is_written_outside_durable_file() {
         }
         let src = std::fs::read_to_string(&p).unwrap();
         for (n, line) in code_of(&src) {
-            for pat in RAW {
-                if !line.contains(pat) {
-                    continue;
-                }
+            let mut hits: Vec<&str> = RAW
+                .iter()
+                .copied()
+                .filter(|pat| line.contains(pat))
+                .collect();
+            if opens_to_write(&line) {
+                hits.push(OPEN);
+            }
+            for pat in hits {
                 let sink = NOT_STATE
                     .iter()
                     .find(|(f, what, _, _)| *f == rel && *what == pat);
@@ -291,18 +460,18 @@ fn no_state_file_is_written_outside_durable_file() {
     }
 }
 
-/// The gate finds what it looks for: a raw write in a module's code counts, the same in its test
-/// module does not.
+/// The gate finds what it looks for: a raw write, copy or open to write in a module's code counts,
+/// also after a test module in the middle of a file; the same in a test module does not.
 #[test]
 fn the_gate_sees_a_raw_write_and_skips_test_modules() {
-    let src = "fn save() {\n    std::fs::write(p, b)?;\n}\n#[cfg(test)]\nmod tests {\n    fn t() { std::fs::write(p, b).unwrap(); }\n}\n";
+    let src = "fn save() {\n    std::fs::write(p, b)?;\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        std::fs::write(p, b).unwrap();\n        let s = \"{\";\n    }\n}\nfn later() {\n    std::fs::copy(a, b)?;\n    OpenOptions::new().append(true).open(p)?;\n}\n";
     let code = code_of(src);
     let hits: Vec<usize> = code
         .iter()
-        .filter(|(_, l)| l.contains("fs::write("))
+        .filter(|(_, l)| RAW.iter().any(|p| l.contains(p)) || opens_to_write(l))
         .map(|(n, _)| *n)
         .collect();
-    assert_eq!(hits, vec![2]);
+    assert_eq!(hits, vec![2, 12, 13]);
 }
 
 /// A request directory's reader (init's disk and SMART request loops) leaves a request that is
@@ -310,10 +479,24 @@ fn the_gate_sees_a_raw_write_and_skips_test_modules() {
 /// a request name is not one.
 #[test]
 fn a_staged_request_is_known_as_staging_and_a_request_is_not() {
-    let staged = safe_fs::temp_beside(Path::new("/run/azlin/disks/rescan")).unwrap();
+    let staged = staging_path(Path::new("/run/azlin/disks/rescan")).unwrap();
     let name = staged.file_name().unwrap().to_string_lossy().to_string();
-    assert!(is_staging(&name), "{name}");
-    for request in ["rescan", "format-sdb", "health-azlin-data3", "selftest-long-azlin-data0"] {
+    assert!(
+        is_staging(&name) && is_staging_of(&name, "rescan"),
+        "{name}"
+    );
+    assert!(!is_staging_of(&name, "resc"), "{name}");
+    // each replace stages in a file of its own
+    assert_ne!(
+        staging_path(Path::new("/run/azlin/disks/rescan")).unwrap(),
+        staged
+    );
+    for request in [
+        "rescan",
+        "format-sdb",
+        "health-azlin-data3",
+        "selftest-long-azlin-data0",
+    ] {
         assert!(!is_staging(request), "{request}");
     }
 }

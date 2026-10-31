@@ -723,8 +723,9 @@ pub fn write_resolv_conf(dns: &[String]) -> Vec<String> {
         s.push_str(&format!("nameserver {d}\n"));
     }
     s.push_str("options timeout:2 attempts:3\n");
-    if let Err(e) =
-        std::fs::create_dir_all("/etc").and_then(|()| std::fs::write("/etc/resolv.conf", s))
+    // replaced whole: the resolver reads it at any moment
+    if let Err(e) = crate::util::durable::DurableFile::new("/etc/resolv.conf")
+        .replace_creating_dirs(s.as_bytes())
     {
         initwarn!("/etc/resolv.conf: {e}");
     } else {

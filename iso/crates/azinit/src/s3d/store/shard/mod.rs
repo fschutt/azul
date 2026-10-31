@@ -679,7 +679,7 @@ fn from_copy(
 ) -> io::Result<(Index, bool)> {
     drop(fresh);
     index::remove(path)?;
-    std::fs::copy(copy, path)?;
+    crate::util::durable::DurableFile::new(path).replace_with_copy_of(copy)?;
     let (ix, rebuild) = Index::open(path, cfg)?;
     if rebuild {
         crate::event!(
