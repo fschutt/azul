@@ -391,7 +391,11 @@ impl Ctl {
             .collect())
     }
 
-    /// Creates a block with a fresh X25519 key; the secret half goes to the keychain (`<env>/block/<name>`).
+    /// Creates a block with a fresh X25519 key; the secret half goes to the keychain
+    /// (`<env>/block/<name>/box-secret`) - stored before the block's row names its public half
+    /// (ARCH27 K3-5, stash then publish): a run that stops in between leaves a pending secret no
+    /// row names, never a row whose secret exists nowhere. A run again after a stop past the row
+    /// finishes it ([`Ctl::finish_rekey`]) and answers the block.
     pub async fn block_create(
         &self,
         name: &str,
@@ -400,16 +404,38 @@ impl Ctl {
         m: u32,
         backend: &str,
     ) -> anyhow::Result<(Block, BoxKey)> {
-        let key = BoxKey::generate();
         let master = self.token_master()?;
-        self.client
+        if let Ok(existing) = self.block_by_name(name).await {
+            // a run that stopped after its row: its pending key is the row's
+            self.finish_rekey(&existing)?;
+            return match self.block_key(name) {
+                Ok(k) if k.public_b64() == existing.box_pubkey.trim() => Ok((existing, k)),
+                _ => Err(super::out::err(
+                    super::out::REFUSED,
+                    format!("block {name} exists already"),
+                )),
+            };
+        }
+        let key = BoxKey::generate();
+        let pending = secret_name(&self.env, &format!("block/{name}/box-secret-pending"));
+        keychain::set(&pending, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        let inserted = self
+            .client
             .execute("insert into blocks(name, endpoint, box_pubkey, k, m, backend, created_at) values(?,?,?,?,?,?,?)", args![name, endpoint, key.public_b64(), k, m, backend, now()])
-            .await?;
+            .await;
+        if let Err(e) = inserted {
+            // no row names it: the pending key goes (the error said nothing went in)
+            if !e.maybe_applied() {
+                let _ = keychain::delete(&pending);
+            }
+            return Err(e.into());
+        }
         keychain::set(
             &secret_name(&self.env, &format!("block/{name}/box-secret")),
             &key.to_b64(),
         )
-        .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("keychain (the key is kept as box-secret-pending): {e}"))?;
+        let _ = keychain::delete(&pending);
         let block = self.block_by_name(name).await?;
         // signed (AZLINSEC17 fix 5): nodes refuse a block row no generation signed
         rowsig::sign_block(&self.client, &master, block.id).await?;
@@ -732,14 +758,18 @@ impl Ctl {
     /// left (a rekey that has not committed, or never will; the next one replaces it).
     pub fn finish_rekey(&self, block: &Block) -> anyhow::Result<()> {
         let name = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
-        let Some(next) = keychain::get(&name("box-secret-next")) else {
-            return Ok(());
-        };
-        let key = BoxKey::from_b64(&next)
-            .map_err(|e| anyhow::anyhow!("box-secret-next of block {}: {e}", block.name))?;
-        if key.public_b64() == block.box_pubkey.trim() {
-            keychain::set(&name("box-secret"), &next).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-            let _ = keychain::delete(&name("box-secret-next"));
+        // a rekey's next key, or a new block's pending one (`block create`, K3-5)
+        for leaf in ["box-secret-next", "box-secret-pending"] {
+            let Some(next) = keychain::get(&name(leaf)) else {
+                continue;
+            };
+            let key = BoxKey::from_b64(&next)
+                .map_err(|e| anyhow::anyhow!("{leaf} of block {}: {e}", block.name))?;
+            if key.public_b64() == block.box_pubkey.trim() {
+                keychain::set(&name("box-secret"), &next)
+                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+                let _ = keychain::delete(&name(leaf));
+            }
         }
         Ok(())
     }
