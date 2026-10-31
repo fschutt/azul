@@ -2098,13 +2098,14 @@ pub fn copied_headers(got: &[(String, String)]) -> (String, Vec<(String, String)
 }
 
 /// How long the source stays read-only before the final pass (RC4): past two control polls of its
-/// nodes (2 s in the dev environment, 10 s elsewhere), so every node refuses writes, plus the time
-/// a write that began before may take to commit.
+/// nodes (their own interval: [`super::dev::DEV_POLL_SECS`] in the dev environment, the node's
+/// default elsewhere), so every node refuses writes, plus the time a write that began before may
+/// take to commit. ARCH27 K1-7: it said 30 s for "two polls of 10 s" while nodes poll every 30 s.
 pub fn freeze_secs(env: &str) -> u64 {
     if super::dev::is_dev(env) {
-        6
+        2 * super::dev::DEV_POLL_SECS + 2
     } else {
-        30
+        2 * azinit::s3d::poll_interval(None).as_secs() + 10
     }
 }
 
@@ -2540,8 +2541,10 @@ pub fn switch_row(x: &mut azlin_proto::control::Bucket, block_id: i64) {
 /// How long a move waits for every node of both blocks to speak
 /// [`azlin_proto::raft::MOVE_PROTOCOL`] before it gives up, nothing changed.
 const MOVE_PROTOCOL_WAIT_SECS: u64 = 30 * 60;
-/// A heartbeat older than this says nothing about its node's protocol (they come every 30 s).
-const HEARTBEAT_FRESH_SECS: i64 = 300;
+/// A heartbeat older than this says nothing about its node's protocol (they come every 30 s);
+/// nor does one stamped further ahead (a clock ahead: it would count as fresh long after its
+/// node went quiet).
+const HEARTBEAT_FRESH_SECS: u64 = 300;
 /// The sweep's tries after a switch, this far apart; one not done after them stays pending.
 const SWEEP_TRIES: u32 = 10;
 const SWEEP_RETRY_SECS: u64 = 30;
@@ -2560,7 +2563,7 @@ pub fn blocks_speak(
     azlin_proto::raft::protocol_gate(azlin_proto::raft::MOVE_PROTOCOL, members, |id| {
         let id = i64::try_from(id).ok()?;
         said.get(&id)
-            .filter(|(_, at)| now.saturating_sub(*at) <= HEARTBEAT_FRESH_SECS)
+            .filter(|(_, at)| now.abs_diff(*at) <= HEARTBEAT_FRESH_SECS)
             .and_then(|(p, _)| *p)
     })
 }
@@ -3398,6 +3401,45 @@ mod move_tests {
         assert_eq!(sweep_step(None, None, frozen), None);
     }
 
+    /// TESTREVIEW27 (fleet.rs:3364): a key the old block still has from before the freeze, which
+    /// the new block no longer has, was deleted there by a client after the switch: the sweep
+    /// leaves it deleted. Only a write from the freeze's own second on is carried over, and only
+    /// where the new block has nothing (`If-None-Match: *`).
+    #[test]
+    fn a_client_delete_after_the_switch_is_not_resurrected_by_the_sweep() {
+        let frozen = 1_000;
+        for at in [0, 900, frozen - 1] {
+            assert_eq!(
+                sweep_step(Some(&obj("k", "e1", at)), None, frozen),
+                None,
+                "written at {at}, before the freeze: copied by the passes, deleted since"
+            );
+        }
+        // the freeze's own second may be after it: carried, never over a version there
+        let create_only = Some((
+            MoveStep::Copy,
+            vec![("if-none-match".to_string(), "*".to_string())],
+        ));
+        assert_eq!(
+            sweep_step(Some(&obj("k", "e2", frozen)), None, frozen),
+            create_only
+        );
+        assert_eq!(
+            sweep_step(Some(&obj("k", "e2", frozen + 1)), None, frozen),
+            create_only
+        );
+        // the client's own write on the new block after the switch, over a pre-freeze key: the
+        // old block's older version is not copied over it
+        assert_eq!(
+            sweep_step(
+                Some(&obj("k", "e1", frozen - 1)),
+                Some(&obj("k", "e9", frozen + 50)),
+                frozen
+            ),
+            None
+        );
+    }
+
     /// Every copy the mover writes carries its mark, and a moved object's old mark is not copied
     /// as one of its headers: the mark is the move's own.
     #[test]
@@ -3486,6 +3528,33 @@ mod move_tests {
         );
         assert!(blocks_speak(&[1, 5], &said, now).is_err(), "says nothing");
         assert!(blocks_speak(&[1, 6], &said, now).is_err(), "no heartbeat");
+    }
+
+    /// TESTREVIEW27 (fleet.rs:3471): a heartbeat stamped in the future counted as fresh forever
+    /// (`saturating_sub` gives 0), so a node gone quiet with its clock ahead kept a move's gate
+    /// open. The bound holds both ways, and exactly at it the heartbeat is still fresh.
+    #[test]
+    fn a_future_heartbeat_does_not_count_as_fresh() {
+        let now = 10_000;
+        let p = Some(azlin_proto::raft::MOVE_PROTOCOL);
+        let fresh = i64::try_from(HEARTBEAT_FRESH_SECS).unwrap();
+        let said = std::collections::BTreeMap::from([
+            (1, (p, now)),
+            (2, (p, now - fresh)),
+            (3, (p, now - fresh - 1)),
+            (4, (p, now + 3_600)),
+            (5, (p, now + fresh)),
+        ]);
+        assert!(blocks_speak(&[1, 2], &said, now).is_ok(), "at the bound");
+        assert!(
+            blocks_speak(&[1, 3], &said, now).is_err(),
+            "one second past it"
+        );
+        assert!(blocks_speak(&[1, 4], &said, now).is_err(), "an hour ahead");
+        assert!(
+            blocks_speak(&[1, 5], &said, now).is_ok(),
+            "ahead by the bound"
+        );
     }
 
     /// A sweep that did not finish stays pending in the move's freeze knob, never dropped: a
@@ -3593,9 +3662,23 @@ mod move_tests {
         );
     }
 
+    /// ARCH27 K1-7, TESTREVIEW27 (fleet.rs:3597): the freeze was pinned against a 10 s poll the
+    /// nodes do not have (they poll every 30 s): one poll, no slack. Counted from the nodes' own
+    /// intervals, with room for a write that began before it.
     #[test]
-    fn the_write_freeze_outlasts_two_control_polls() {
-        assert!(freeze_secs("dev") > 2 * 2, "dev nodes poll every 2 s");
-        assert!(freeze_secs("live") >= 2 * 10 + 5, "a node polls every 10 s");
+    fn the_freeze_outlasts_two_polls_of_the_nodes_own_interval() {
+        let live_poll = azinit::s3d::poll_interval(None).as_secs();
+        assert!(
+            live_poll >= 30,
+            "the node's default interval: {live_poll} s"
+        );
+        assert!(
+            freeze_secs("live") > 2 * live_poll,
+            "{}",
+            freeze_secs("live")
+        );
+        assert!(freeze_secs("prod") > 2 * live_poll);
+        let dev_poll = azinit::s3d::poll_interval(Some(crate::ctl::dev::DEV_POLL_SECS)).as_secs();
+        assert!(freeze_secs("dev") > 2 * dev_poll, "{}", freeze_secs("dev"));
     }
 }
