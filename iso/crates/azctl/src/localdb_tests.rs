@@ -852,3 +852,69 @@ fn c04_a_token_with_permissions_that_do_not_read_is_refused() {
         "{v}"
     );
 }
+
+/// ARCH27 K2-7 (C36): a node sends its event batch again after a lost answer or a failed
+/// statement of the batch (control-db-slow saw node_events written twice, so alerts and rollups
+/// counted them twice). Sent whole again, or only in part, each event is in node_events once;
+/// the plain insert of before writes it again.
+#[tokio::test]
+async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
+    use azlin_proto::stmts::{node_event, node_event_once};
+    let db = standin();
+    let c = client(&db, Some(rw()));
+    c.apply_schema(include_str!("../../../schema/control.sql"))
+        .await
+        .unwrap();
+    let batch = [
+        node_event_once(7, 1_000, "warn", "slow_disk", "sda: 900 ms", 3),
+        node_event_once(7, 1_000, "warn", "slow_disk", "sdb: 900 ms", 1),
+        node_event_once(7, 1_001, "warn", "slow_disk", "sda: 900 ms", 3),
+        node_event_once(8, 1_000, "warn", "slow_disk", "sda: 900 ms", 3),
+    ];
+    c.execute_many(&batch).await.unwrap();
+    // the answer was lost: the whole batch again, then its tail once more
+    c.execute_many(&batch).await.unwrap();
+    c.execute_many(&batch[2..]).await.unwrap();
+    let count = |sql: &'static str| {
+        let c = &c;
+        async move {
+            c.query(sql, vec![])
+                .await
+                .unwrap()
+                .first()
+                .map(|r| r.i64("n"))
+        }
+    };
+    assert_eq!(
+        count("select count(*) as n from node_events").await,
+        Some(4)
+    );
+    assert_eq!(
+        count("select sum(count) as n from node_events where node_id = 7").await,
+        Some(7),
+        "3 + 1 + 3, each once"
+    );
+    // the same event with another count is another row: the queue folded more repeats into it
+    c.execute_many(&[node_event_once(
+        7,
+        1_000,
+        "warn",
+        "slow_disk",
+        "sda: 900 ms",
+        4,
+    )])
+    .await
+    .unwrap();
+    assert_eq!(
+        count("select count(*) as n from node_events").await,
+        Some(5)
+    );
+    // what the node sent before: the retry writes the row again
+    let plain = node_event(9, 1_000, "warn", "slow_disk", "sda: 900 ms", 3);
+    c.execute_many(&[plain.clone()]).await.unwrap();
+    c.execute_many(&[plain]).await.unwrap();
+    assert_eq!(
+        count("select count(*) as n from node_events where node_id = 9").await,
+        Some(2)
+    );
+}

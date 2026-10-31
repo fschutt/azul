@@ -43,6 +43,26 @@ pub fn node_event(
     )
 }
 
+/// A `node_events` row as [`node_event`], written once however often it is sent (ARCH27 K2-7): a
+/// node sends its events again after a lost answer or a failed statement of the batch, and a
+/// row it already wrote (the same node, time, level, kind, message and count) is not written
+/// twice, so the watcher's alerts and the rollups count each event once.
+pub fn node_event_once(
+    node_id: i64,
+    at: i64,
+    level: &str,
+    kind: &str,
+    message: &str,
+    count: i64,
+) -> Stmt {
+    Stmt::new(
+        "insert into node_events(node_id, at, level, kind, message, count) \
+         select ?1, ?2, ?3, ?4, ?5, ?6 where not exists (select 1 from node_events \
+         where node_id = ?1 and at = ?2 and level = ?3 and kind = ?4 and message = ?5 and count = ?6)",
+        args![node_id, at, level, kind, message, count],
+    )
+}
+
 /// A `lockdown_log` row (§18.7; `ctl incident drive <id>` reads them): what happened to the drive,
 /// who asked (`ctl`, a member, `recovery`, `ban`, ...; the column is `not null`) and what with.
 pub fn lockdown_log(

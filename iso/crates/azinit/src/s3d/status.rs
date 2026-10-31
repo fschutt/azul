@@ -2093,7 +2093,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let rows: Vec<Stmt> = batch
             .iter()
             .map(|q| {
-                azlin_proto::stmts::node_event(
+                // sent again after a lost answer or a failed statement: each row once (K2-7)
+                azlin_proto::stmts::node_event_once(
                     node.node_id as i64,
                     q.at,
                     &q.level,
