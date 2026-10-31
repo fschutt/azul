@@ -158,7 +158,8 @@ impl DLocal {
         body: Option<String>,
         now: i64,
     ) -> Result<Value, AdapterError> {
-        let (Some(login), Some(trans_key)) = (s.login.as_deref(), s.trans_key.as_deref()) else {
+        let trans_key = s.trans_key.as_ref().map(|t| t.expose().as_str());
+        let (Some(login), Some(trans_key)) = (s.login.as_deref(), trans_key) else {
             return Err(AdapterError::Unsupported(
                 "dLocal needs its X-Login and X-Trans-Key",
             ));
@@ -166,7 +167,7 @@ impl DLocal {
         let date = x_date(now);
         let bytes = body.map(String::into_bytes);
         let sig = signature(
-            &s.secret_key,
+            s.secret_key.expose(),
             login,
             &date,
             bytes.as_deref().unwrap_or_default(),
@@ -375,7 +376,7 @@ impl ProviderAdapter for DLocal {
             .ok_or(WebhookError::BadSignature)?;
         let ok = s.webhook_secrets.iter().any(|secret| {
             azlin_proto::ct_eq(
-                signature(secret, login, date, &req.body).as_bytes(),
+                signature(secret.expose(), login, date, &req.body).as_bytes(),
                 given.as_bytes(),
             )
         });

@@ -292,7 +292,10 @@ fn a_node_token_comes_from_turso_or_the_local_seed_and_is_never_empty() {
 fn the_turso_platform_needs_its_token_its_org_and_its_database() {
     let some = |s: &str| Some(s.to_string());
     let p = secrets::turso_platform_from(some("t"), some("azlin"), some("azlin-trial")).unwrap();
-    assert_eq!((p.api_token.as_str(), p.org.as_str()), ("t", "azlin"));
+    assert_eq!(
+        (p.api_token.expose().as_str(), p.org.as_str()),
+        ("t", "azlin")
+    );
     assert_eq!(p.database, "azlin-trial");
     assert_eq!(p.base, None);
     assert!(secrets::turso_platform_from(some("t"), None, some("azlin-trial")).is_none());

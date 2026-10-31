@@ -739,7 +739,7 @@ pub fn turso_platform_from(
 ) -> Option<azlin_token::upkeep::TursoPlatform> {
     let given = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     Some(azlin_token::upkeep::TursoPlatform {
-        api_token: given(api_token)?,
+        api_token: given(api_token)?.into(),
         org: given(org)?,
         database: given(database)?,
         base: None,

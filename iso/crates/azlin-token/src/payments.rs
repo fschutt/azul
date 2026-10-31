@@ -1378,9 +1378,9 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     let secret = svc.config().webhook_secret;
     let signature = req.header(SIGNATURE_HEADER);
     // the dev provider is one adapter among the others (providers::fake)
-    let secrets: Vec<String> = secret.iter().cloned().collect();
+    let secrets: Vec<azlin_proto::Secret<String>> = secret.iter().cloned().collect();
     if !crate::providers::fake::signature_ok(&secrets, &req.body, signature) {
-        if secret.as_deref().is_none_or(str::is_empty) {
+        if secret.as_ref().is_none_or(|s| s.is_empty()) {
             crate::log_err("webhook: no webhook secret configured: every event is refused");
         }
         return Err(Response::error(

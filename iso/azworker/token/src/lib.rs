@@ -503,11 +503,12 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     // parse_list answers at least one master (else an error), newest first
     let token_master = masters
         .first()
-        .map(|m| *m.key.expose())
+        .map(|m| m.key.clone())
         .ok_or_else(|| worker::Error::RustError("TOKEN_MASTER: no master".into()))?;
-    let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
+    let token_masters: Vec<azlin_proto::Secret<String>> =
+        masters.iter().map(|m| m.entry().into()).collect();
     // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"
-    let issuer_keys: BTreeMap<String, String> = match var(env, "ISSUER_KEYS") {
+    let issuer_keys: BTreeMap<String, azlin_proto::Secret<String>> = match var(env, "ISSUER_KEYS") {
         // serde's message without the values it quotes: they are the private issuer keys (K11)
         Some(j) => serde_json::from_str(&j).map_err(|e| {
             worker::Error::RustError(format!(
@@ -537,7 +538,8 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         year,
         webhook_secret: var(env, "WEBHOOK_SECRET")
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
+            .filter(|s| !s.is_empty())
+            .map(Into::into),
         // cash by post (CONTRACT cash v1): the codes' key and the operator's postal address; a
         // broken address turns cash off (and says so), not the whole server
         cash: azlin_token::cash::CashConfig::from_parts(
@@ -567,7 +569,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         var(env, "TURSO_DATABASE"),
     ) {
         (Some(api_token), Some(org), Some(database)) => Some(azlin_token::upkeep::TursoPlatform {
-            api_token,
+            api_token: api_token.into(),
             org,
             database,
             base: None,

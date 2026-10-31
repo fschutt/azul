@@ -184,7 +184,7 @@ impl Komoju {
                 "Authorization",
                 format!(
                     "Basic {}",
-                    azlin_proto::b64(format!("{}:", s.secret_key).as_bytes())
+                    azlin_proto::b64(format!("{}:", s.secret_key.expose()).as_bytes())
                 ),
             ),
             ("X-KOMOJU-API-VERSION", VERSION.to_string()),
@@ -393,7 +393,10 @@ impl ProviderAdapter for Komoju {
             .map(|h| h.trim().to_ascii_lowercase())
             .ok_or(WebhookError::BadSignature)?;
         let ok = s.webhook_secrets.iter().any(|secret| {
-            azlin_proto::ct_eq(signature(secret, &req.body).as_bytes(), given.as_bytes())
+            azlin_proto::ct_eq(
+                signature(secret.expose(), &req.body).as_bytes(),
+                given.as_bytes(),
+            )
         });
         if !ok {
             return Err(WebhookError::BadSignature);

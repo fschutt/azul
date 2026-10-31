@@ -33,7 +33,9 @@ pub const PLATFORM_API: &str = "https://api.turso.tech";
 /// environment's database (the secrets repo's `<env>/token-server.turso_*`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TursoPlatform {
-    pub api_token: String,
+    /// A Platform API token that may mint for the database: a [`Secret`](azlin_proto::Secret).
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub api_token: azlin_proto::Secret<String>,
     /// The organization's slug.
     pub org: String,
     /// The database's name (`azlin-trial`).
@@ -130,7 +132,7 @@ pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, days: u32) -> Result
     let url = mint_url(p, days);
     let body = node_permissions().to_string().into_bytes();
     let (status, body) = http
-        .post_json(&url, Some(p.api_token.as_str()), body)
+        .post_json(&url, Some(p.api_token.expose().as_str()), body)
         .await
         .map_err(|e| format!("Turso Platform API: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -181,7 +183,7 @@ pub async fn mint_export<P: HttpPost>(
 ) -> Result<String, String> {
     let url = export_mint_url(p, days);
     let (status, body) = http
-        .post_json(&url, Some(p.api_token.as_str()), b"{}".to_vec())
+        .post_json(&url, Some(p.api_token.expose().as_str()), b"{}".to_vec())
         .await
         .map_err(|e| format!("Turso Platform API: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();

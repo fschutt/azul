@@ -207,7 +207,8 @@ impl Ebanx {
         op: &str,
         fields: JsonObject,
     ) -> Result<Answer, AdapterError> {
-        let jws = match (s.jws_key.as_deref(), s.jws_kid.as_deref()) {
+        let jws_key = s.jws_key.as_ref().map(|k| k.expose().as_str());
+        let jws = match (jws_key, s.jws_kid.as_deref()) {
             (Some(key), Some(kid)) => Some((key, kid)),
             (None, None) => None,
             _ => {
@@ -235,7 +236,7 @@ impl Ebanx {
                 body
             }
             None => JsonObject::new()
-                .str("integration_key", &s.secret_key)
+                .str("integration_key", s.secret_key.expose())
                 .merge(fields)
                 .end(),
         };
@@ -488,7 +489,7 @@ impl ProviderAdapter for Ebanx {
         let ok = s
             .webhook_secrets
             .iter()
-            .any(|t| azlin_proto::ct_eq(t.as_bytes(), given.as_bytes()));
+            .any(|t| azlin_proto::ct_eq(t.expose().as_bytes(), given.as_bytes()));
         if !ok {
             return Err(WebhookError::BadSignature);
         }

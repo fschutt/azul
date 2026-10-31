@@ -426,7 +426,7 @@ fn ebanx_charges_no_later_period_by_itself_and_shows_its_page_in_the_browser_onl
 fn with_our_jws_key_a_request_is_signed_rs256_detached_and_carries_no_integration_key() {
     use std::sync::Arc;
     let keys = Secrets {
-        jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::JWS_KEY)),
+        jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::JWS_KEY).into()),
         jws_kid: Some("sandbox-kid".into()),
         ..ebanx_keys()
     };

@@ -356,22 +356,26 @@ pub fn set_log_sink(sink: fn(&str)) {
     let _ = LOG_SINK.set(sink);
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// The token server's configuration. Its keys and secrets are [`Secret`](azlin_proto::Secret)s:
+/// the derived `Debug` shows none of them, and `token.json` writes the ones it keeps through
+/// `secret::exposed` (ARCH27 RF10).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Derives the block secrets (§4.9); from the secrets repo via `ctl secrets push`, or the dev state.
     /// The newest of [`Config::token_masters`] (kept for a `token.json` from before generations).
-    pub token_master: [u8; 32],
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub token_master: azlin_proto::Secret<[u8; 32]>,
     /// Every token-master generation this server was given (`g<N>:<base64>`, newest first): it mints
     /// with the newest one `master_generations` lists ([`pick_master`], §4.9 "Generations").
-    #[serde(default)]
-    pub token_masters: Vec<String>,
+    #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
+    pub token_masters: Vec<azlin_proto::Secret<String>>,
     /// Dev mode: the fake payment provider, `POST /v1/drives` without payment, test vouchers.
     pub dev: bool,
     /// Return long-lived keys for today's AzDrive (`{"type": "keyring"}`), §10.1.
     pub long_lived: bool,
     /// Blind-RSA issuer keys per tier: PEM private keys (one per tier and year, D37).
-    #[serde(default)]
-    pub issuer_keys: BTreeMap<String, String>,
+    #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
+    pub issuer_keys: BTreeMap<String, azlin_proto::Secret<String>>,
     /// The public base URL of this server (for `pay_url`).
     #[serde(default)]
     pub base_url: String,
@@ -386,32 +390,12 @@ pub struct Config {
     /// HMAC-SHA256 of the raw body under it; without one every webhook is refused. Never written to
     /// `token.json`: it comes from `--webhook-secret` / the Worker's `WEBHOOK_SECRET` at each start.
     #[serde(default, skip_serializing)]
-    pub webhook_secret: Option<String>,
+    pub webhook_secret: Option<azlin_proto::Secret<String>>,
     /// Cash by post (CONTRACT cash v1): the activation codes' key and the operator's postal
     /// address; without them `method: "cash"` is refused. Like the webhook secret never written to
     /// `token.json`: `--cash-key` / `--cash-mail-to`, the Worker's `CASH_KEY` / `CASH_MAIL_TO`.
     #[serde(default, skip_serializing)]
     pub cash: Option<cash::CashConfig>,
-}
-
-/// What a log may show of a configuration (RCONTROL17 RC24): the generations it holds (as
-/// `MasterKey` shows them), which issuer keys, whether a webhook secret and cash are set, never
-/// a key.
-impl std::fmt::Debug for Config {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let issuers: Vec<&String> = self.issuer_keys.keys().collect();
-        f.debug_struct("Config")
-            .field("masters", &self.masters())
-            .field("dev", &self.dev)
-            .field("long_lived", &self.long_lived)
-            .field("issuer_keys", &issuers)
-            .field("base_url", &self.base_url)
-            .field("state_dir", &self.state_dir)
-            .field("year", &self.year)
-            .field("webhook", &self.webhook_secret.is_some())
-            .field("cash", &self.cash.is_some())
-            .finish()
-    }
 }
 
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
@@ -545,9 +529,14 @@ impl Config {
     /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
     /// from before generations) `token_master` as generation 0.
     pub fn masters(&self) -> Vec<MasterKey> {
-        match MasterKey::parse_list(&self.token_masters.join(",")) {
+        let entries: Vec<&str> = self
+            .token_masters
+            .iter()
+            .map(|m| m.expose().as_str())
+            .collect();
+        match MasterKey::parse_list(&entries.join(",")) {
             Ok(keys) => keys,
-            Err(_) => vec![MasterKey::new(0, self.token_master)],
+            Err(_) => vec![MasterKey::new(0, *self.token_master.expose())],
         }
     }
 
@@ -570,7 +559,7 @@ impl Config {
                 .map_err(|e| e.to_string())?
         } else {
             Config {
-                token_master: *newest.key.expose(),
+                token_master: newest.key.clone(),
                 token_masters: Vec::new(),
                 dev,
                 long_lived,
@@ -582,8 +571,8 @@ impl Config {
                 cash: None,
             }
         };
-        cfg.token_master = *newest.key.expose();
-        cfg.token_masters = masters.iter().map(MasterKey::entry).collect();
+        cfg.token_master = newest.key.clone();
+        cfg.token_masters = masters.iter().map(|m| m.entry().into()).collect();
         // the clock's year unless `--issuer-year` sets one again (an older token.json kept 2026)
         cfg.year = default_year();
         cfg.dev = dev;
@@ -684,7 +673,7 @@ impl<H: HttpPost> Service<H> {
         let cfg = cfg.dev_scoped();
         let mut st = State::default();
         for (tier, pem) in &cfg.issuer_keys {
-            if let Ok(i) = blind::Issuer::from_pem(pem) {
+            if let Ok(i) = blind::Issuer::from_pem(pem.expose()) {
                 st.issuer_keys.insert(tier.clone(), i);
             }
         }
@@ -1379,6 +1368,9 @@ mod grant_tests;
 #[cfg(test)]
 #[path = "tests/hello_tests.rs"]
 mod hello_tests;
+#[cfg(test)]
+#[path = "tests/secret_tests.rs"]
+mod secret_tests;
 
 #[cfg(test)]
 #[path = "tests/scripted_faults_tests.rs"]
@@ -2034,7 +2026,7 @@ mod tests {
     /// A server without a database, its dev switches as `dev` says (at a loopback address).
     pub(crate) fn service(dev: bool) -> Service<NoDb> {
         let cfg = Config {
-            token_master: [7; 32],
+            token_master: [7; 32].into(),
             token_masters: vec![],
             dev,
             long_lived: false,
@@ -2162,7 +2154,7 @@ mod tests {
             assert!(!dev_allowed(url), "{url}");
         }
         let trial = Config {
-            token_master: [7; 32],
+            token_master: [7; 32].into(),
             token_masters: vec![],
             dev: true,
             long_lived: false,
@@ -2186,11 +2178,11 @@ mod tests {
     fn the_issuer_year_follows_the_clock_and_a_worker_falls_back_to_the_newest_keys_it_holds() {
         let jan_2027 = azlin_proto::time::days_from_civil(2027, 1, 1) * 86_400;
         let mut worker = Config {
-            token_master: [7; 32],
+            token_master: [7; 32].into(),
             token_masters: vec![],
             dev: false,
             long_lived: false,
-            issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".to_string())]),
+            issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".into())]),
             base_url: "https://token.azlin.io".into(),
             state_dir: None,
             year: 0,
@@ -2220,7 +2212,7 @@ mod tests {
     #[test]
     fn the_config_holds_every_generation_and_reads_a_token_json_from_before() {
         let mut cfg = Config {
-            token_master: [7; 32],
+            token_master: [7; 32].into(),
             token_masters: vec![],
             dev: true,
             long_lived: false,
@@ -2237,7 +2229,7 @@ mod tests {
             "token.json never keeps the webhook secret"
         );
         assert_eq!(cfg.masters(), vec![m(0, 7)], "a token.json from before");
-        cfg.token_masters = vec![m(0, 7).entry(), m(1, 8).entry()];
+        cfg.token_masters = vec![m(0, 7).entry().into(), m(1, 8).entry().into()];
         let gens: Vec<u32> = cfg.masters().iter().map(|k| k.gen).collect();
         assert_eq!(gens, vec![1, 0], "newest first");
     }

@@ -5,7 +5,7 @@ use super::*;
 
 fn platform() -> azlin_token::upkeep::TursoPlatform {
     azlin_token::upkeep::TursoPlatform {
-        api_token: "t".to_string(),
+        api_token: "t".into(),
         org: "acme".to_string(),
         database: "azlin-trial".to_string(),
         base: None,

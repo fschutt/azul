@@ -161,7 +161,7 @@ pub fn mock(
         Box::new(move |csr: &[u8], names: &[String]| ca.issue(csr, names, lifetime_secs)),
     );
     m.challenge_zone = zone.map(String::from);
-    m.dns_token = token.map(String::from);
+    m.dns_token = token.map(azlin_proto::Secret::from);
     m
 }
 

@@ -25,8 +25,9 @@ fn issuer() -> &'static Issuer {
 fn server(answers: Vec<(&'static str, Vec<Row>)>) -> (Service<Scripted>, Probe) {
     let mut cfg = crate::tests::service(false).config();
     let pem = issuer().to_pem().expect("pem");
-    cfg.issuer_keys.insert("100GB/2026".into(), pem.clone());
-    cfg.issuer_keys.insert("6TB/2026".into(), pem);
+    cfg.issuer_keys
+        .insert("100GB/2026".into(), pem.clone().into());
+    cfg.issuer_keys.insert("6TB/2026".into(), pem.into());
     let db = Scripted::new(answers);
     let probe = db.probe();
     (

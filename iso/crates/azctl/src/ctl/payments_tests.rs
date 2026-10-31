@@ -40,12 +40,12 @@ fn a_refund_signs_with_the_jws_key_the_token_server_has() {
         _ => None,
     };
     let s = secrets_of("trial", "ebanx", repo).expect("settings");
-    assert_eq!(s.secret_key, "integration");
+    assert_eq!(s.secret_key.expose(), "integration");
     assert_eq!(s.jws_kid.as_deref(), Some("kid-1"));
     assert!(
         s.jws_key
-            .as_deref()
-            .is_some_and(|k| k.contains("PRIVATE KEY")),
+            .as_ref()
+            .is_some_and(|k| k.expose().contains("PRIVATE KEY")),
         "{:?}",
         s.jws_key
     );

@@ -241,7 +241,9 @@ impl GoCardless {
             headers,
             timeout: s.timeout(),
         };
-        call(http, &s.secret_key, c, code_of).await.map(|(_, v)| v)
+        call(http, s.secret_key.expose(), c, code_of)
+            .await
+            .map(|(_, v)| v)
     }
 
     /// A create through `path`; the resource under `wrapper` in its answer.
@@ -309,7 +311,7 @@ impl GoCardless {
             timeout: s.timeout(),
         };
         // a 409 conflict names the Billing Request the first attempt made: read that one
-        match call(http, &s.secret_key, c, keep_body).await {
+        match call(http, s.secret_key.expose(), c, keep_body).await {
             Ok((_, v)) => resource(&v, "billing_requests"),
             Err(AdapterError::Refused { status: 409, code }) => {
                 let id = code
@@ -523,7 +525,7 @@ impl ProviderAdapter for GoCardless {
             .ok_or(WebhookError::BadSignature)?;
         let ok = s.webhook_secrets.iter().any(|secret| {
             azlin_proto::ct_eq(
-                &azlin_proto::hmac_sha256(secret.as_bytes(), &req.body),
+                &azlin_proto::hmac_sha256(secret.expose().as_bytes(), &req.body),
                 &given,
             )
         });

@@ -15,7 +15,10 @@ pub struct Opts {
     pub listen: String,
     pub state: std::path::PathBuf,
     pub control_url: String,
-    pub control_token: Option<String>,
+    /// The server's Turso token. This and the other secrets below are [`Secret`]s (ARCH27 RF10).
+    ///
+    /// [`Secret`]: azlin_proto::Secret
+    pub control_token: Option<azlin_proto::Secret<String>>,
     /// Every token-master generation the server holds (`--token-master`: a file or the value itself,
     /// `g1:<base64>,g0:<base64>` or one bare base64 key).
     pub token_masters: Vec<azlin_proto::master::MasterKey>,
@@ -30,10 +33,10 @@ pub struct Opts {
     pub issuer_keys: Option<std::path::PathBuf>,
     /// `--webhook-secret`: a file or the value itself, the payment provider's webhook secret
     /// (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`); without it every webhook is refused.
-    pub webhook_secret: Option<String>,
+    pub webhook_secret: Option<azlin_proto::Secret<String>>,
     /// `--cash-key`: a file or the value itself, the activation codes' MAC key (`token-cash-key`,
     /// the Worker's `CASH_KEY`, CONTRACT cash v1).
-    pub cash_key: Option<String>,
+    pub cash_key: Option<azlin_proto::Secret<String>>,
     /// `--cash-mail-to`: a file or the JSON itself, `{"name", "lines": [..]}`, the operator's postal
     /// address for cash by post (the Worker's `CASH_MAIL_TO`). Without both, no cash payments.
     pub cash_mail_to: Option<String>,
@@ -46,7 +49,7 @@ pub struct Opts {
     /// `--acme-account-key`: a file or the value, the ACME account key (base64 PKCS#8, the
     /// keychain's `<env>/acme-account`, the Worker's `ACME_ACCOUNT_KEY`). With the challenge zone
     /// below, the cron renews the nodes' certificates ([`renewer`]).
-    pub acme_account_key: Option<String>,
+    pub acme_account_key: Option<azlin_proto::Secret<String>>,
     /// `--acme-directory`: the CA (default Let's Encrypt; the mock's in the local stack).
     pub acme_directory: Option<String>,
     /// `--challenge-api`: the DNS API the TXT records go through (default Cloudflare's).
@@ -56,7 +59,7 @@ pub struct Opts {
     pub challenge_zone: Option<String>,
     pub challenge_zone_id: Option<String>,
     /// `--challenge-token`: a file or the value, a token with DNS edit on that zone only.
-    pub challenge_token: Option<String>,
+    pub challenge_token: Option<azlin_proto::Secret<String>>,
     /// `--acme-wait-secs`: the DNS wait and the poll interval of an order (default the cron's);
     /// the local stack's mock CA answers at once.
     pub acme_wait_secs: Option<i64>,
@@ -122,7 +125,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 o.control_token = Some(
                     std::fs::read_to_string(&v)
                         .map(|s| s.trim().to_string())
-                        .unwrap_or(v),
+                        .unwrap_or(v)
+                        .into(),
                 );
                 i += 1;
             }
@@ -145,11 +149,13 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 let s = std::fs::read_to_string(&v)
                     .map(|s| s.trim().to_string())
                     .unwrap_or(v);
-                o.webhook_secret = Some(s).filter(|s| !s.is_empty());
+                o.webhook_secret = Some(s).filter(|s| !s.is_empty()).map(Into::into);
                 i += 1;
             }
             "--cash-key" => {
-                o.cash_key = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                o.cash_key = Some(file_or_value(&next()?))
+                    .filter(|s| !s.is_empty())
+                    .map(Into::into);
                 i += 1;
             }
             "--cash-mail-to" => {
@@ -182,7 +188,9 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--acme-account-key" => {
-                o.acme_account_key = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                o.acme_account_key = Some(file_or_value(&next()?))
+                    .filter(|s| !s.is_empty())
+                    .map(Into::into);
                 i += 1;
             }
             "--acme-directory" => {
@@ -202,7 +210,9 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--challenge-token" => {
-                o.challenge_token = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                o.challenge_token = Some(file_or_value(&next()?))
+                    .filter(|s| !s.is_empty())
+                    .map(Into::into);
                 i += 1;
             }
             "--acme-wait-secs" => {
@@ -327,10 +337,16 @@ fn file_or_value(v: &str) -> String {
 /// worse than one that does not start).
 fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
     let parts = [
-        ("--acme-account-key", o.acme_account_key.as_ref()),
+        (
+            "--acme-account-key",
+            o.acme_account_key.as_ref().map(|k| k.expose()),
+        ),
         ("--challenge-zone", o.challenge_zone.as_ref()),
         ("--challenge-zone-id", o.challenge_zone_id.as_ref()),
-        ("--challenge-token", o.challenge_token.as_ref()),
+        (
+            "--challenge-token",
+            o.challenge_token.as_ref().map(|t| t.expose()),
+        ),
     ];
     let missing: Vec<&str> = parts
         .iter()
@@ -345,7 +361,8 @@ fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
         "the certificate renewal needs {} too",
         missing.join(", ")
     );
-    let pkcs8 = azlin_proto::b64_decode(o.acme_account_key.as_deref().unwrap_or(""))
+    let account = o.acme_account_key.as_ref().map(|k| k.expose().as_str());
+    let pkcs8 = azlin_proto::b64_decode(account.unwrap_or(""))
         .ok_or_else(|| anyhow::anyhow!("--acme-account-key: not base64 PKCS#8"))?;
     let key = crate::ctl::acme::AccountKey::from_pkcs8(&pkcs8)?;
     Ok(Some(azlin_token::renew::Renewer {
@@ -391,7 +408,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let o = parse(&args)?;
     azinit::util::logging::init("[token] ", azinit::util::logging::level_from_env(), true);
     std::fs::create_dir_all(&o.state)?;
-    let db = azinit::util::http::control_client(&o.control_url, o.control_token.clone());
+    let db = azinit::util::http::control_client(
+        &o.control_url,
+        o.control_token.as_ref().map(|t| t.expose_owned()),
+    );
     let mut config =
         azlin_token::Config::load_or_create(&o.state, &o.token_masters, o.dev, o.long_lived)
             .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
@@ -400,20 +420,30 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         config.year = year;
     }
     if let Some(file) = &o.issuer_keys {
-        let keys: std::collections::BTreeMap<String, String> = serde_json::from_slice(
-            &std::fs::read(file)
-                .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?,
-        )
-        .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?;
+        // serde's message without the values it quotes: the private keys (ARCH27 RF10)
+        let keys: std::collections::BTreeMap<String, azlin_proto::Secret<String>> =
+            serde_json::from_slice(
+                &std::fs::read(file)
+                    .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?,
+            )
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "--issuer-keys {}: {}",
+                    file.display(),
+                    azlin_proto::scrub::serde_message(&e.to_string())
+                )
+            })?;
         config.issuer_keys.extend(keys);
     }
     config.webhook_secret = o.webhook_secret.clone();
     if config.webhook_secret.is_none() {
         log::warn!("no --webhook-secret: every payment provider webhook is refused");
     }
-    config.cash =
-        azlin_token::cash::CashConfig::from_parts(o.cash_key.clone(), o.cash_mail_to.as_deref())
-            .map_err(|e| anyhow::anyhow!("--cash-mail-to: {e}"))?;
+    config.cash = azlin_token::cash::CashConfig::from_parts(
+        o.cash_key.as_ref().map(|k| k.expose_owned()),
+        o.cash_mail_to.as_deref(),
+    )
+    .map_err(|e| anyhow::anyhow!("--cash-mail-to: {e}"))?;
     if config.cash.is_none() {
         log::info!("no --cash-key and --cash-mail-to: no cash payments");
     }
@@ -694,12 +724,13 @@ mod tests {
             "none given: every webhook is refused"
         );
         let o = parse(&args(&["--webhook-secret", "whsec_value"])).expect("parses");
-        assert_eq!(o.webhook_secret.as_deref(), Some("whsec_value"));
+        let shown = |o: &Opts| o.webhook_secret.as_ref().map(|s| s.expose_owned());
+        assert_eq!(shown(&o).as_deref(), Some("whsec_value"));
         let dir = tempfile::tempdir().expect("tmp");
         let f = dir.path().join("token-webhook-secret");
         std::fs::write(&f, "whsec_file\n").expect("write");
         let o = parse(&args(&["--webhook-secret", f.to_str().expect("utf-8")])).expect("parses");
-        assert_eq!(o.webhook_secret.as_deref(), Some("whsec_file"), "trimmed");
+        assert_eq!(shown(&o).as_deref(), Some("whsec_file"), "trimmed");
     }
 
     #[test]
@@ -792,7 +823,11 @@ mod tests {
         let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
         assert_eq!(ids, ["fake-stripe", "fake-gocardless"]);
         assert_eq!(
-            keys[0].webhook_secrets,
+            keys[0]
+                .webhook_secrets
+                .iter()
+                .map(|s| s.expose().as_str())
+                .collect::<Vec<_>>(),
             vec!["whsec_from_file"],
             "a file's value, trimmed"
         );

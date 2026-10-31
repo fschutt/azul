@@ -48,8 +48,12 @@ pub struct MailTo {
 /// A server's cash settings: both or none (then `method: "cash"` is refused).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CashConfig {
-    /// The activation codes' MAC key (`token-cash-key`, the Worker's `CASH_KEY`).
-    pub key: String,
+    /// The activation codes' MAC key (`token-cash-key`, the Worker's `CASH_KEY`): a [`Secret`],
+    /// never in a `Debug` (ARCH27 RF10).
+    ///
+    /// [`Secret`]: azlin_proto::Secret
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub key: azlin_proto::Secret<String>,
     pub mail_to: MailTo,
 }
 
@@ -65,8 +69,13 @@ impl CashConfig {
         let (Some(key), Some(json)) = (key, json) else {
             return Ok(None);
         };
-        let given: MailTo =
-            serde_json::from_str(json).map_err(|e| format!("not a postal address: {e}"))?;
+        // serde's message without the values it quotes: the operator's address (ARCH27 RF10)
+        let given: MailTo = serde_json::from_str(json).map_err(|e| {
+            format!(
+                "not a postal address: {}",
+                azlin_proto::scrub::serde_message(&e.to_string())
+            )
+        })?;
         let name = given.name.trim().to_string();
         let lines: Vec<String> = given
             .lines
@@ -78,13 +87,16 @@ impl CashConfig {
             return Err("a postal address needs a name and at least one line".into());
         }
         let mail_to = MailTo { name, lines };
-        Ok(Some(CashConfig { key, mail_to }))
+        Ok(Some(CashConfig {
+            key: key.into(),
+            mail_to,
+        }))
     }
 
     /// The activation code of checkout `checkout_id` for `amount_cents` in [`CURRENCY`].
     pub fn code_for(&self, checkout_id: &str, amount_cents: i64) -> Option<String> {
         let amount = u32::try_from(amount_cents).ok()?;
-        activation_code(self.key.as_bytes(), checkout_id, amount, CURRENCY)
+        activation_code(self.key.expose().as_bytes(), checkout_id, amount, CURRENCY)
     }
 }
 

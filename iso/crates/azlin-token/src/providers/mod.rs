@@ -57,6 +57,7 @@ use serde_json::{json, Value};
 pub use azlin_proto::acme::{AcmeHttp as Http, BoxFut, HttpRequest, Reply};
 
 use crate::Request;
+use azlin_proto::Secret;
 
 /// What every provider call says it is; no person and no address in it.
 pub const USER_AGENT: &str = "azlin-token";
@@ -94,9 +95,9 @@ impl Mode {
     }
 }
 
-/// One provider's settings and secrets. Never written to `token.json` and
-/// never shown: its `Debug` names the provider, the mode and what is set.
-#[derive(Clone)]
+/// One provider's settings and secrets. Never written to `token.json` and never shown: the secret
+/// key, the webhook secrets, the trans key and the JWS key are [`Secret`]s (ARCH27 RF10).
+#[derive(Debug, Clone)]
 pub struct Secrets {
     /// The provider id, the app registry's (`stripe`, `gocardless`, `fake-stripe`, ...): it picks
     /// the adapter and names the webhook route `/v1/webhook/<id>`.
@@ -104,9 +105,9 @@ pub struct Secrets {
     /// Which keys these are; checked against the key's own prefix ([`check_keys`]).
     pub mode: Mode,
     /// The secret API key or access token (Stripe `sk_`/`rk_`, GoCardless `sandbox_`/`live_`).
-    pub secret_key: String,
+    pub secret_key: Secret<String>,
     /// The webhook signing secrets: one, or two while the provider rolls it.
-    pub webhook_secrets: Vec<String>,
+    pub webhook_secrets: Vec<Secret<String>>,
     /// The publishable key the fields page needs (Stripe `pk_`); public.
     pub public: Option<String>,
     /// Another API address: a local stand-in's (`fake-*`), only on a dev server.
@@ -124,7 +125,7 @@ pub struct Secrets {
     pub login: Option<String>,
     /// A second API key some providers send with every request (dLocal's `X-Trans-Key`,
     /// `PROVIDER_<ID>_TRANS_KEY`); secret.
-    pub trans_key: Option<String>,
+    pub trans_key: Option<Secret<String>>,
     /// How long one call to the provider may take (`PROVIDER_<ID>_TIMEOUT_SECS`); none:
     /// [`DEFAULT_TIMEOUT_SECS`]. A provider that does not answer must not hold the app's checkout
     /// (or the Worker's request) for the transport's own minutes.
@@ -135,7 +136,7 @@ pub struct Secrets {
     pub page_hosts: Vec<String>,
     /// The private key our requests are signed with (EBANX's JWS, `PROVIDER_<ID>_JWS_KEY`: PKCS#8,
     /// PEM or base64 DER); secret. With [`Secrets::jws_kid`] it replaces the key in the body.
-    pub jws_key: Option<String>,
+    pub jws_key: Option<Secret<String>>,
     /// The id the provider gave our registered public key (`PROVIDER_<ID>_JWS_KID`).
     pub jws_kid: Option<String>,
     /// The provider's public key its notifications are signed with (`PROVIDER_<ID>_NOTIFY_KEY`,
@@ -192,24 +193,6 @@ impl Secrets {
     }
 }
 
-impl std::fmt::Debug for Secrets {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Secrets")
-            .field("id", &self.id)
-            .field("mode", &self.mode)
-            .field("secret_key", &!self.secret_key.is_empty())
-            .field("webhook_secrets", &self.webhook_secrets.len())
-            .field("public", &self.public.is_some())
-            .field("api_base", &self.api_base)
-            .field("fields_page", &self.fields_page)
-            .field("test_clocks", &self.test_clocks)
-            .field("methods", &self.methods)
-            .field("login", &self.login.is_some())
-            .field("trans_key", &self.trans_key.is_some())
-            .finish()
-    }
-}
-
 /// `fake-stripe` -> `FAKE_STRIPE`: a provider id as part of a variable's name.
 pub fn env_name(id: &str) -> String {
     id.chars()
@@ -253,13 +236,15 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             }
         };
         let name = |what: &str| format!("PROVIDER_{}_{what}", env_name(&id));
-        let secret_key =
-            set(&name("SECRET_KEY")).ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?;
-        let webhook_secrets: Vec<String> = set(&name("WEBHOOK_SECRET"))
+        let secret_key: Secret<String> = set(&name("SECRET_KEY"))
+            .ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?
+            .into();
+        let webhook_secrets: Vec<Secret<String>> = set(&name("WEBHOOK_SECRET"))
             .map(|v| {
                 v.split(',')
-                    .map(|s| s.trim().to_string())
+                    .map(str::trim)
                     .filter(|s| !s.is_empty())
+                    .map(Secret::from)
                     .collect()
             })
             .unwrap_or_default();
@@ -280,7 +265,7 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             })
             .unwrap_or_default();
         let login = set(&name("LOGIN"));
-        let trans_key = set(&name("TRANS_KEY"));
+        let trans_key = set(&name("TRANS_KEY")).map(Secret::from);
         let timeout_secs = match set(&name("TIMEOUT_SECS")) {
             Some(v) => Some(
                 v.parse::<u64>()
@@ -295,7 +280,10 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             ),
             None => None,
         };
-        let (jws_key, jws_kid) = (set(&name("JWS_KEY")), set(&name("JWS_KID")));
+        let (jws_key, jws_kid) = (
+            set(&name("JWS_KEY")).map(Secret::from),
+            set(&name("JWS_KID")),
+        );
         let (notify_key, notify_fingerprint) =
             (set(&name("NOTIFY_KEY")), set(&name("NOTIFY_FINGERPRINT")));
         let page_hosts = set(&name("PAGE_HOSTS"))
@@ -450,7 +438,7 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
         if k.mode == Mode::Live && dev {
             return Err(format!("{id}: a live key on a dev server"));
         }
-        if k.secret_key.is_empty() || !key_in_mode(kind, k.mode, &k.secret_key) {
+        if k.secret_key.is_empty() || !key_in_mode(kind, k.mode, k.secret_key.expose()) {
             return Err(format!(
                 "{id}: the secret key is not a {} key",
                 k.mode.name()
@@ -462,7 +450,10 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
             ));
         }
         if kind == Kind::Stripe {
-            if k.webhook_secrets.iter().any(|s| !s.starts_with("whsec_")) {
+            if k.webhook_secrets
+                .iter()
+                .any(|s| !s.expose().starts_with("whsec_"))
+            {
                 return Err(format!("{id}: a Stripe webhook secret starts with whsec_"));
             }
             let want = format!("pk_{}_", k.mode.name());
@@ -476,6 +467,7 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
         }
         if kind == Kind::Ebanx
             && k.webhook_secrets.iter().any(|t| {
+                let t = t.expose();
                 t.len() < 16
                     || !t
                         .bytes()
@@ -553,7 +545,8 @@ pub enum Surface {
     Fields {
         page: String,
         publishable_key: String,
-        client_secret: String,
+        /// Confirms the payment from our page: a [`Secret`], written only into the app's answer.
+        client_secret: Secret<String>,
     },
     Page {
         url: String,
@@ -593,7 +586,7 @@ impl Surface {
                 publishable_key,
                 client_secret,
             } => json!({"kind": "fields", "page": page, "publishable_key": publishable_key,
-                        "client_secret": client_secret}),
+                        "client_secret": client_secret.expose()}),
             Surface::Page { url } => json!({"kind": "page", "url": url}),
             Surface::Browser { url } => json!({"kind": "browser", "url": url}),
         }

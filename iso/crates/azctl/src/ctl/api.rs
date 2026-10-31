@@ -384,7 +384,7 @@ pub fn setup_turso_create(
             ));
         }
         let p = azlin_token::upkeep::TursoPlatform {
-            api_token: api_token.trim().to_string(),
+            api_token: api_token.trim().into(),
             org: org.trim().to_string(),
             database: database.trim().to_string(),
             // a stand-in for Turso's Platform API (the tests', a local one)

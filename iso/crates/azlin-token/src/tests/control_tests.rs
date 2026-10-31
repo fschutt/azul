@@ -218,7 +218,7 @@ fn refresh_after_rotation(ago: i64) -> crate::Response {
     ];
     answers.extend(rows("owner", false));
     let (svc, _, _) = scripted_sent(answers);
-    svc.cfg.lock().unwrap().token_masters = vec![g1.entry(), g0.entry()];
+    svc.cfg.lock().unwrap().token_masters = vec![g1.entry().into(), g0.entry().into()];
     ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T))
 }
 
@@ -631,7 +631,7 @@ fn the_router_answers_every_request_with_a_status_and_a_body_and_never_panics() 
 #[test]
 fn a_config_printed_for_a_log_shows_no_master_and_no_issuer_key() {
     let mut cfg = crate::tests::service(false).config();
-    cfg.token_masters = vec![master().entry()];
+    cfg.token_masters = vec![master().entry().into()];
     cfg.issuer_keys.insert(
         "100GB/2026".into(),
         "-----BEGIN PRIVATE KEY-----\ns3cr3t-pem-body\n".into(),

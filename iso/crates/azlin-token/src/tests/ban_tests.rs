@@ -419,7 +419,7 @@ fn lock_after_rotation(ago: i64) -> Vec<String> {
         .collect();
     a.insert(0, ("from master_generations", found));
     let (svc, seen) = scripted(a);
-    svc.cfg.lock().unwrap().token_masters = vec![g1.entry(), g0.entry()];
+    svc.cfg.lock().unwrap().token_masters = vec![g1.entry().into(), g0.entry().into()];
     let done = ready(lock_bans(&svc, T));
     assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
     let sent = seen.lock().unwrap().clone();

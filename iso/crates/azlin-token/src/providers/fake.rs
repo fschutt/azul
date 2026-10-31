@@ -37,10 +37,14 @@ pub async fn due_approval<H: HttpPost>(
 }
 
 /// Whether `header` is the HMAC of `body` under one of `secrets` (constant time).
-pub fn signature_ok(secrets: &[String], body: &[u8], header: Option<&str>) -> bool {
+pub fn signature_ok(
+    secrets: &[azlin_proto::Secret<String>],
+    body: &[u8],
+    header: Option<&str>,
+) -> bool {
     secrets
         .iter()
-        .any(|s| webhook_signature_ok(Some(s), body, header))
+        .any(|s| webhook_signature_ok(Some(s.expose()), body, header))
 }
 
 /// The dev provider's event body.

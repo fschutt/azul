@@ -230,7 +230,11 @@ fn the_providers_come_from_the_environment_with_their_mode_and_secrets() {
     assert_eq!(keys[0].id, "stripe");
     assert_eq!(keys[0].mode, Mode::Test);
     assert_eq!(
-        keys[0].webhook_secrets,
+        keys[0]
+            .webhook_secrets
+            .iter()
+            .map(|s| s.expose().as_str())
+            .collect::<Vec<_>>(),
         vec!["whsec_new", "whsec_old"],
         "two during a roll"
     );
@@ -882,7 +886,7 @@ fn a_stripe_session_is_created_once_per_provider_reference_and_never_names_the_c
         } => {
             assert_eq!(page, "https://pay.azlin.io/fields/stripe/v1");
             assert_eq!(publishable_key, "pk_test_public");
-            assert_eq!(client_secret, "cs_test_a1_secret_xyz");
+            assert_eq!(client_secret.expose(), "cs_test_a1_secret_xyz");
         }
         other => panic!("{other:?}"),
     }

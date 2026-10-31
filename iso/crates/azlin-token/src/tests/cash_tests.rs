@@ -12,7 +12,7 @@ const KEY: &[u8] = b"cash-key-for-tests";
 
 fn config() -> CashConfig {
     CashConfig {
-        key: String::from_utf8(KEY.to_vec()).expect("utf-8"),
+        key: String::from_utf8(KEY.to_vec()).expect("utf-8").into(),
         mail_to: MailTo {
             name: "Test Operator".into(),
             lines: vec!["Box 1".into(), "12345 Town".into(), "Germany".into()],
@@ -81,7 +81,7 @@ fn the_cash_settings_need_the_key_and_a_postal_address() {
     let address = r#"{"name": "Test Operator", "lines": ["Box 1", "12345 Town"]}"#;
     let both = CashConfig::from_parts(Some("k".into()), Some(address)).expect("reads");
     let both = both.expect("cash on");
-    assert_eq!(both.key, "k");
+    assert_eq!(both.key.expose(), "k");
     assert_eq!(both.mail_to.name, "Test Operator");
     assert_eq!(both.mail_to.lines, ["Box 1", "12345 Town"]);
     assert_eq!(CashConfig::from_parts(None, Some(address)), Ok(None));

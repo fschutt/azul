@@ -286,7 +286,7 @@ pub(crate) fn tagged_generation(masters: &[MasterKey], token: &str) -> Option<(S
 /// A token family for `member`, not written yet: its first token, its id and the statements that
 /// make it (the family, MAC'd by `master`, and the drive's member).
 pub(crate) struct PlannedFamily {
-    pub token: String,
+    pub token: azlin_proto::Secret<String>,
     pub family: String,
     pub stmts: Vec<Stmt>,
 }
@@ -320,7 +320,7 @@ pub(crate) fn plan_family(
         Stmt::new("insert into drive_members(drive, member, role, added_at) values(?,?,'member',?) on conflict(drive, member) do update set removed_at = null", args![drive, member, day]),
     ];
     PlannedFamily {
-        token,
+        token: token.into(),
         family,
         stmts,
     }
@@ -337,7 +337,7 @@ pub async fn new_family<H: HttpPost>(
     let master = svc.current_master().await?;
     let planned = plan_family(&master, drive, member, now);
     svc.db.execute_many(&planned.stmts).await.map_err(db_err)?;
-    Ok(planned.token)
+    Ok(planned.token.expose_owned())
 }
 
 /// Resolves a bearer drive token: `(family, member)`; a reused old token revokes the family (§4.9).
@@ -1589,7 +1589,17 @@ pub async fn add_member<H: HttpPost>(
         let why = format!("a drive takes at most {DEVICES_MAX} devices: remove one first");
         return Err(Response::error(409, "too_many_devices", why));
     }
-    granted(svc, id, &once, written, planned.token, 201, body, now).await
+    granted(
+        svc,
+        id,
+        &once,
+        written,
+        planned.token.expose_owned(),
+        201,
+        body,
+        now,
+    )
+    .await
 }
 
 /// What a drive's member is now.
@@ -1959,7 +1969,17 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         let why = "another pick-up came first; try again";
         return Err(Response::error(503, "try_again", why));
     }
-    granted(svc, id, &once, written, planned.token, 201, body, now).await
+    granted(
+        svc,
+        id,
+        &once,
+        written,
+        planned.token.expose_owned(),
+        201,
+        body,
+        now,
+    )
+    .await
 }
 
 /// The most long-lived keys a drive holds at once, unrevoked and unexpired (M22).
@@ -2245,7 +2265,15 @@ async fn device_lockdown<H: HttpPost>(
     // Issued one second after the revocation row, so the new device is not cut off by it.
     Ok(Response::json(
         200,
-        signup_response(svc, &d, "Azlin Storage", &member, &planned.token, now + 1).await?,
+        signup_response(
+            svc,
+            &d,
+            "Azlin Storage",
+            &member,
+            planned.token.expose(),
+            now + 1,
+        )
+        .await?,
     ))
 }
 
@@ -2431,7 +2459,7 @@ async fn recovery_lockdown<H: HttpPost>(
     }
     freeze(svc, &drive.bucket, until).await?;
     let mut answer = answer;
-    answer["drive_token"] = json!(planned.token);
+    answer["drive_token"] = json!(planned.token.expose());
     Ok(Response::json(202, answer))
 }
 

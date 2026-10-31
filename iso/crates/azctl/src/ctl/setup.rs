@@ -542,7 +542,7 @@ pub async fn turso_create(
     let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
     let body = serde_json::to_vec(&json!({ "name": p.database, "group": group }))?;
     let (status, answer) = http
-        .post_json(&create_url(p), Some(p.api_token.as_str()), body)
+        .post_json(&create_url(p), Some(p.api_token.expose().as_str()), body)
         .await
         .map_err(|e| anyhow::anyhow!("Turso Platform API: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
@@ -570,7 +570,7 @@ pub async fn turso_create(
     let (status, answer) = http
         .post_json(
             &ctl_token_url(p),
-            Some(p.api_token.as_str()),
+            Some(p.api_token.expose().as_str()),
             b"{}".to_vec(),
         )
         .await
@@ -593,7 +593,10 @@ pub async fn turso_create(
     connect(cfg, env, &url, Some(&token), false)?;
     if store {
         for (key, value) in [
-            ("token-server.turso_api_token", p.api_token.as_str()),
+            (
+                "token-server.turso_api_token",
+                p.api_token.expose().as_str(),
+            ),
             ("token-server.turso_org", p.org.as_str()),
             ("token-server.turso_database", p.database.as_str()),
             // the Workers reach the control database with its address and the token just made

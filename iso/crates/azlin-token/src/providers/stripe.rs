@@ -201,7 +201,8 @@ struct Object {
     status: Option<String>,
     payment_status: Option<String>,
     url: Option<String>,
-    client_secret: Option<String>,
+    /// A [`Secret`](azlin_proto::Secret): the derived `Debug` never shows it (ARCH27 RF10).
+    client_secret: Option<azlin_proto::Secret<String>>,
     expires_at: Option<i64>,
     reason: Option<String>,
     parent: Option<Parent>,
@@ -448,7 +449,9 @@ impl Stripe {
             headers,
             timeout: s.timeout(),
         };
-        call(http, &s.secret_key, c, code_of).await.map(|(_, v)| v)
+        call(http, s.secret_key.expose(), c, code_of)
+            .await
+            .map(|(_, v)| v)
     }
 
     /// The session's form (one line item at the checkout's price).
@@ -791,7 +794,7 @@ impl ProviderAdapter for Stripe {
         let (t, sigs) = parse_header(header).ok_or(WebhookError::BadSignature)?;
         let payload = signed_payload(t, &req.body);
         let ok = s.webhook_secrets.iter().any(|secret| {
-            let want = azlin_proto::hmac_sha256(secret.as_bytes(), &payload);
+            let want = azlin_proto::hmac_sha256(secret.expose().as_bytes(), &payload);
             sigs.iter().any(|given| azlin_proto::ct_eq(&want, given))
         });
         if !ok {

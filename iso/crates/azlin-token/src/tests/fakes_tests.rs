@@ -148,8 +148,8 @@ fn stripe_keys() -> Secrets {
     Secrets {
         id: "fake-stripe".into(),
         mode: Mode::Test,
-        secret_key: k.secret_key,
-        webhook_secrets: vec![k.webhook_secret],
+        secret_key: k.secret_key.into(),
+        webhook_secrets: vec![k.webhook_secret.into()],
         public: Some(k.publishable_key),
         api_base: Some(format!("{BASE}/stripe")),
         fields_page: None,
@@ -171,8 +171,8 @@ fn gc_keys() -> Secrets {
     Secrets {
         id: "fake-gocardless".into(),
         mode: Mode::Test,
-        secret_key: k.secret_key,
-        webhook_secrets: vec![k.webhook_secret],
+        secret_key: k.secret_key.into(),
+        webhook_secrets: vec![k.webhook_secret.into()],
         public: None,
         api_base: Some(format!("{BASE}/gocardless")),
         fields_page: None,
@@ -298,7 +298,7 @@ fn a_card_in_the_sandbox_fields_is_declined_then_paid_in_the_same_session() {
         "the bridge and the confirm call"
     );
     let confirm = |number: &str| {
-        let body = json!({"client_secret": client_secret, "card_number": number, "exp": "1234", "cvc": "123"}).to_string();
+        let body = json!({"client_secret": client_secret.expose(), "card_number": number, "exp": "1234", "cvc": "123"}).to_string();
         let (status, answer) = local.call(
             "POST",
             "/stripe/confirm",
@@ -600,7 +600,7 @@ fn the_sandbox_gocardless_flow_mandates_and_debits_on_the_timeline() {
     let headers = vec![
         (
             "Authorization".to_string(),
-            format!("Bearer {}", gc_keys().secret_key),
+            format!("Bearer {}", gc_keys().secret_key.expose()),
         ),
         ("GoCardless-Version".to_string(), "2015-07-06".to_string()),
         ("Content-Type".to_string(), "application/json".to_string()),
@@ -893,14 +893,14 @@ fn dlocal_keys() -> Secrets {
     Secrets {
         id: "fake-dlocal".into(),
         mode: Mode::Test,
-        secret_key: k.secret_key,
-        webhook_secrets: vec![k.webhook_secret],
+        secret_key: k.secret_key.into(),
+        webhook_secrets: vec![k.webhook_secret.into()],
         public: None,
         api_base: Some(format!("{BASE}/dlocal")),
         fields_page: None,
         test_clocks: false,
         login: Some(k.login),
-        trans_key: Some(k.trans_key),
+        trans_key: Some(k.trans_key.into()),
         timeout_secs: None,
         page_hosts: Vec::new(),
         jws_key: None,
@@ -916,8 +916,8 @@ fn ebanx_keys() -> Secrets {
     Secrets {
         id: "fake-ebanx".into(),
         mode: Mode::Test,
-        secret_key: k.secret_key,
-        webhook_secrets: vec![k.webhook_secret],
+        secret_key: k.secret_key.into(),
+        webhook_secrets: vec![k.webhook_secret.into()],
         public: None,
         api_base: Some(format!("{BASE}/ebanx")),
         fields_page: None,
@@ -1076,8 +1076,8 @@ fn komoju_keys() -> Secrets {
     Secrets {
         id: "fake-komoju".into(),
         mode: Mode::Test,
-        secret_key: k.secret_key,
-        webhook_secrets: vec![k.webhook_secret],
+        secret_key: k.secret_key.into(),
+        webhook_secrets: vec![k.webhook_secret.into()],
         public: None,
         api_base: Some(format!("{BASE}/komoju/api/v1")),
         fields_page: None,
@@ -1149,7 +1149,7 @@ fn ebanx_s_stand_in_takes_our_jws_and_signs_its_notifications_as_ebanx_does() {
     let local = Local::new();
     let k = Config::default().ebanx;
     let keys = Secrets {
-        jws_key: Some(k.jws_key.clone()),
+        jws_key: Some(k.jws_key.clone().into()),
         jws_kid: Some(k.jws_kid.clone()),
         notify_key: Some(k.notify_key.clone()),
         notify_fingerprint: Some(k.notify_fingerprint.clone()),
@@ -1193,7 +1193,7 @@ fn ebanx_s_stand_in_takes_our_jws_and_signs_its_notifications_as_ebanx_does() {
     }
     // a wrong JWS key is refused by the stand-in
     let other = Secrets {
-        jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::NOTIFY_KEY)),
+        jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::NOTIFY_KEY).into()),
         ..keys
     };
     assert!(

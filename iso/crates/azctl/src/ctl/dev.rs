@@ -2207,8 +2207,8 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
         .map(|(id, prefix, k)| azlin_token::providers::Secrets {
             id: id.to_string(),
             mode: azlin_token::providers::Mode::Test,
-            secret_key: k.secret_key,
-            webhook_secrets: vec![k.webhook_secret],
+            secret_key: k.secret_key.into(),
+            webhook_secrets: vec![k.webhook_secret.into()],
             public: Some(k.publishable_key).filter(|p| !p.is_empty()),
             api_base: Some(format!("{base}/{prefix}")),
             fields_page: None,
@@ -2217,10 +2217,10 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
                 .map(|m| m.split(',').map(String::from).collect())
                 .unwrap_or_default(),
             login: Some(k.login).filter(|l| !l.is_empty()),
-            trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
+            trans_key: Some(k.trans_key).filter(|t| !t.is_empty()).map(Into::into),
             timeout_secs: None,
             page_hosts: Vec::new(),
-            jws_key: Some(k.jws_key).filter(|v| !v.is_empty()),
+            jws_key: Some(k.jws_key).filter(|v| !v.is_empty()).map(Into::into),
             jws_kid: Some(k.jws_kid).filter(|v| !v.is_empty()),
             notify_key: Some(k.notify_key).filter(|v| !v.is_empty()),
             notify_fingerprint: Some(k.notify_fingerprint).filter(|v| !v.is_empty()),
