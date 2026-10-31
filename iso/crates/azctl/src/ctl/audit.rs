@@ -130,7 +130,7 @@ pub fn check_chain(rows: &[ChainRow], keys: &BTreeMap<String, String>) -> Result
     let signed = |r: &ChainRow| {
         r.key_id.is_some() && r.prev_hash.is_some() && r.hash.is_some() && r.sig.is_some()
     };
-    let began = sorted.iter().filter(|r| signed(r)).map(|r| r.at).min();
+    let began = sorted.iter().filter(|r| signed(**r)).map(|r| r.at).min();
     let mut before: Option<&str> = None;
     for r in sorted {
         let (Some(key_id), Some(prev), Some(hash), Some(sig)) =
