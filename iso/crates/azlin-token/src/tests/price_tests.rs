@@ -148,11 +148,6 @@ pub(crate) fn priced(
     (priced_service(svc), sent)
 }
 
-/// [`priced`] on a database of the test's own (a [`Scripted`] with faults).
-pub(crate) fn priced_on(db: Scripted) -> Service<Scripted> {
-    priced_service(crate::tests::service_on(db))
-}
-
 fn priced_service(svc: Service<Scripted>) -> Service<Scripted> {
     // as a Worker given its ISSUER_KEYS: a tier without a key for the year is not sold
     {
