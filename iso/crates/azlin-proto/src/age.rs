@@ -336,6 +336,73 @@ mod tests {
         assert!(parse_recipient("").is_err());
     }
 
+    /// `key` as an age recipient (bech32, `age1`): the encoder the tests need to write a key
+    /// that is not one.
+    fn bech32_of(key: &[u8; 32]) -> String {
+        let (mut acc, mut bits, mut values) = (0u32, 0u32, Vec::new());
+        for b in key {
+            acc = (acc << 8) | u32::from(*b);
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                values.push(((acc >> bits) & 31) as u8);
+            }
+            acc &= (1 << bits) - 1;
+        }
+        if bits > 0 {
+            values.push(((acc << (5 - bits)) & 31) as u8);
+        }
+        let expanded: Vec<u8> = HRP
+            .bytes()
+            .map(|c| c >> 5)
+            .chain(std::iter::once(0))
+            .chain(HRP.bytes().map(|c| c & 31))
+            .collect();
+        let pm = polymod(
+            expanded
+                .into_iter()
+                .chain(values.iter().copied())
+                .chain([0u8; 6]),
+        ) ^ 1;
+        let check = (0..6).map(|i| ((pm >> (5 * (5 - i))) & 31) as u8);
+        let data: String = values
+            .iter()
+            .copied()
+            .chain(check)
+            .map(|v| CHARSET[usize::from(v)] as char)
+            .collect();
+        format!("{HRP}1{data}")
+    }
+
+    /// TESTREVIEW27 (age.rs:323): a recipient that is a low-order point (all zeros, u = 1, a
+    /// point of order 8) is refused as weak - when it is read and when a file would be sealed to
+    /// it - so the off-site control-database export never goes to a key anyone can open.
+    #[test]
+    fn a_low_order_recipient_is_refused_as_weak() {
+        // the encoder is right: the test recipient round-trips
+        let k = parse_recipient(RECIPIENT).unwrap();
+        assert_eq!(bech32_of(&k), RECIPIENT);
+        let mut order8 = [0u8; 32];
+        order8.copy_from_slice(
+            &crate::hex_decode("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")
+                .unwrap(),
+        );
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        for weak in [[0u8; 32], one, order8] {
+            let r = bech32_of(&weak);
+            assert!(
+                matches!(parse_recipient(&r), Err(AgeError::WeakRecipient)),
+                "{r}"
+            );
+            assert!(matches!(
+                encrypt(&[weak], b"the export"),
+                Err(AgeError::WeakRecipient)
+            ));
+        }
+        assert!(encrypt(&[k], b"the export").is_ok(), "a real recipient seals");
+    }
+
     #[test]
     fn the_payload_stream_opens_to_what_was_sealed_at_every_chunk_boundary() {
         let key = [7u8; 32];
