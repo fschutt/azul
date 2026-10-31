@@ -197,6 +197,16 @@ async fn place(
     if svc.map.pg_of(&req.key.chunk) != req.key.pg {
         return Err(bad("the placement group is not the chunk's"));
     }
+    // the map's code is 4+2: a shard of another code, or of a position outside it, is no shard
+    // of this cluster - the store alone takes any code its header holds together (TESTREVIEW27
+    // shards_tests.rs:31)
+    use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
+    if usize::from(req.k) != DATA_SHARDS
+        || usize::from(req.m) != PARITY_SHARDS
+        || usize::from(req.key.pos) >= SHARDS
+    {
+        return Err(bad("the shard's code or position is not the map's (4+2, positions 0-5)"));
+    }
     if !svc.store.has_disk(req.disk) || !svc.map.may_hold(req.disk, req.key.pg, req.key.pos) {
         return Ok(PutReply::NotCandidate);
     }

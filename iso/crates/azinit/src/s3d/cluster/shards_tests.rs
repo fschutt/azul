@@ -123,6 +123,37 @@ async fn a_put_from_a_node_of_the_cluster_is_stored_and_answered_with_a_receipt(
     assert_eq!(conflict, PutReply::Conflict { blake3: held });
 }
 
+/// TESTREVIEW27 (shards_tests.rs:31): the test map takes every position on disk 1, so only the
+/// RPC's own check stands between a put of a position outside the code (6, 255) or of another
+/// code (2+1, 10+5) and the disk: each is refused as a bad request and nothing is stored; the
+/// last position of the map's code is stored.
+#[tokio::test]
+async fn a_put_for_a_position_outside_the_code_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path(), Arc::default());
+    let bytes = vec![7u8; 100];
+    let mut cases = Vec::new();
+    for pos in [6u8, 255] {
+        cases.push(put_req(3, 1, 9, pos, &bytes));
+    }
+    for (k, m, pos) in [(2u8, 1u8, 0u8), (10, 5, 12), (4, 3, 6)] {
+        let mut r = put_req(3, 1, 10, pos, &bytes);
+        r.k = k;
+        r.m = m;
+        cases.push(r);
+    }
+    for req in &cases {
+        let r = call(&svc, Some(3), shard::PUT, frame(req, &bytes)).await;
+        let (status, why) = r.expect_err("taken");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+        assert!(why.contains("not the map's"), "{why}");
+        let held = svc.store.has(None, &req.key).await.unwrap();
+        assert!(held.is_none(), "stored: {:?}", req.key);
+    }
+    let last = put_req(3, 1, 11, 5, &bytes);
+    assert!(matches!(put(&svc, Some(3), &last, &bytes).await, PutReply::Stored(_)));
+}
+
 /// The TLS handshake proves which node calls; a request that names another node as its sender,
 /// or comes over a connection that proves nothing, is refused.
 #[tokio::test]
