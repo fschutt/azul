@@ -301,7 +301,11 @@ async fn a_corrupt_needle_is_found_on_read_and_the_other_shards_still_read() {
             "block 1: {block:?}"
         );
         let (_, other) = store.get(Some(1), &skey(b, 0), None).await.unwrap();
-        assert_eq!(other.len(), 1000);
+        assert_eq!(
+            &other[..],
+            &payload(&b, 0, 1000)[..],
+            "the other shard reads whole"
+        );
     }
     let shards = dir.path().join("azlin-data1").join(volume::SHARD_DIR);
     for name in ["index.db", "index.db-wal", "index.db-shm"] {
@@ -313,7 +317,12 @@ async fn a_corrupt_needle_is_found_on_read_and_the_other_shards_still_read() {
         matches!(rebuilt, Err(GetError::Missing)),
         "a rebuild checks the newest volumes and leaves a broken shard out: {rebuilt:?}"
     );
-    assert!(store.get(Some(1), &skey(b, 0), None).await.is_ok());
+    let (_, other) = store.get(Some(1), &skey(b, 0), None).await.unwrap();
+    assert_eq!(
+        &other[..],
+        &payload(&b, 0, 1000)[..],
+        "the rebuilt index serves the sound shard byte for byte"
+    );
 }
 
 /// Small files live in 4 MiB pack objects. Reading one is a few KiB of one data shard: one read of
@@ -455,7 +464,11 @@ async fn a_disk_whose_writes_fail_takes_no_more_shards_but_still_serves_reads() 
     );
     assert!(store.stats()[0].failed);
     let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
-    assert_eq!(got.len(), 1000, "what it holds is still read");
+    assert_eq!(
+        &got[..],
+        &payload(&c, 0, 1000)[..],
+        "what it holds is still read"
+    );
 }
 
 /// A chaos test's `mark_disk_failed` marks the shard disk failed the way a failed write does,
@@ -482,7 +495,7 @@ async fn a_disk_a_test_marks_failed_takes_no_more_shards_and_still_serves_reads(
         .await;
     assert!(r.is_err(), "{r:?}");
     let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
-    assert_eq!(got.len(), 1000);
+    assert_eq!(&got[..], &payload(&c, 0, 1000)[..]);
 }
 
 #[tokio::test]
@@ -598,7 +611,11 @@ async fn an_index_lost_with_the_ssd_comes_back_from_its_copy_and_the_volumes_wri
         .get(Some(1), &skey(chunk(439), 0), None)
         .await
         .unwrap();
-    assert_eq!(got.len(), 9000 + 39 * 1000, "written after the copy");
+    assert_eq!(
+        &got[..],
+        &payload(&chunk(439), 0, 9000 + 39 * 1000)[..],
+        "written after the copy"
+    );
 }
 
 #[tokio::test]
@@ -804,7 +821,11 @@ async fn a_lying_fsync_loses_receipted_shards_at_a_power_cut_and_the_disk_reopen
     }
     let store = open(dir.path(), &[1], cfg());
     let (_, got) = store.get(Some(1), &skey(before, 0), None).await.unwrap();
-    assert_eq!(got.len(), 20_000, "the shard from before the lie is intact");
+    assert_eq!(
+        &got[..],
+        &payload(&before, 0, 20_000)[..],
+        "the shard from before the lie is intact"
+    );
     let gone = store.get(Some(1), &skey(lost, 0), None).await;
     assert!(
         matches!(gone, Err(GetError::Missing) | Err(GetError::Corrupt)),
@@ -840,7 +861,7 @@ async fn a_torn_shard_write_fails_the_put_and_is_never_served_after_a_reopen() {
     }
     let store = open(dir.path(), &[1], cfg());
     let (_, got) = store.get(Some(1), &skey(whole, 0), None).await.unwrap();
-    assert_eq!(got.len(), 9_000);
+    assert_eq!(&got[..], &payload(&whole, 0, 9_000)[..]);
     let r = store.get(Some(1), &skey(torn, 0), None).await;
     assert!(
         matches!(r, Err(GetError::Missing) | Err(GetError::Corrupt)),
@@ -1210,7 +1231,11 @@ async fn an_idle_disk_that_dies_is_failed_by_the_liveness_probe_and_reported_onc
         "a failed disk is reported once"
     );
     let (_, got) = store.get(Some(1), &skey(chunk(40), 0), None).await.unwrap();
-    assert_eq!(got.len(), 1000, "the other disk still serves");
+    assert_eq!(
+        &got[..],
+        &payload(&chunk(40), 0, 1000)[..],
+        "the other disk still serves"
+    );
 }
 
 /// A disk that answers some reads with EIO is a disk with read errors, which the disk monitor
