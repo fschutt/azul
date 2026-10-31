@@ -52,6 +52,9 @@ pub mod netops;
 pub mod node_toml;
 pub mod paging;
 pub mod pghealth;
+// the tests' pins (ARCH27 RF12): files of the checkout, never in a build that ships
+#[cfg(any(test, feature = "pins"))]
+pub mod pins;
 pub mod placement;
 pub mod prices;
 pub mod profile;

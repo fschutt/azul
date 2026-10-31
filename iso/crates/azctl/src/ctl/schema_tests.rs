@@ -8,17 +8,94 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::ctx::{self, Io};
 
+/// The pin of control.sql (ARCH27 RF12, C45): computed here, written here under `UPDATE_PINS=1`
+/// (iso/docs/TESTING.md "Pins"), never by hand or by a replica of [`schema_hash`]. A changed
+/// control.sql is repinned only at a higher [`VERSION`] than the pin's ([`repin`]).
 #[test]
-fn control_sql_is_pinned_to_the_schema_version() {
+fn rf12_pin_control_sql_schema_hash() {
     let now = schema_hash(SCHEMA_SQL);
-    assert_eq!(
-        now,
-        SCHEMA_SHA256,
-        "control.sql's statements changed: bump schema::VERSION to {}, add schema/migrations/{:03}.sql (what a database of version {} needs beyond control.sql's additive apply; a comment when nothing) and pin SCHEMA_SHA256 = \"{now}\"",
-        VERSION + 1,
-        VERSION + 1,
-        VERSION
+    match repin(SCHEMA_SHA256_AT, SCHEMA_SHA256, VERSION, &now) {
+        Ok(None) => {}
+        Ok(Some((at, hash))) => {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl/schema.rs");
+            azlin_proto::pins::rust_const(&file, "SCHEMA_SHA256", &format!("{hash:?}"));
+            azlin_proto::pins::rust_const(&file, "SCHEMA_SHA256_AT", &at.to_string());
+        }
+        Err(why) => panic!("{why}"),
+    }
+}
+
+/// C45: the pin follows a control.sql change only with its version bump. The same version with
+/// another hash refuses (and says what to do), a higher one repins to it, a lower one refuses.
+#[test]
+fn rf12_c45_a_changed_control_sql_is_repinned_only_with_a_version_bump() {
+    assert_eq!(repin(7, "aa", 7, "aa"), Ok(None), "the pin holds");
+    let err = repin(7, "aa", 7, "bb").unwrap_err();
+    assert!(
+        err.contains("bump VERSION to 8")
+            && err.contains("schema/migrations/008.sql")
+            && err.contains("UPDATE_PINS=1"),
+        "{err}"
     );
+    assert_eq!(
+        repin(7, "aa", 8, "bb"),
+        Ok(Some((8, "bb".to_string()))),
+        "bumped: the new pin"
+    );
+    assert_eq!(
+        repin(7, "aa", 8, "aa"),
+        Ok(Some((8, "aa".to_string()))),
+        "a version without a statement change moves the pin's version"
+    );
+    assert!(repin(7, "aa", 6, "aa").is_err(), "never down");
+    // the pin is written where the test reads it: the rewrite keeps everything else of the file
+    let src = include_str!("schema.rs");
+    let hash = format!("{:?}", "0".repeat(64));
+    let new = azlin_proto::pins::with_const(src, "SCHEMA_SHA256", &hash).unwrap();
+    assert_eq!(
+        azlin_proto::pins::const_value(&new, "SCHEMA_SHA256"),
+        Some(hash.as_str())
+    );
+    assert_eq!(
+        azlin_proto::pins::const_value(&new, "SCHEMA_SHA256_AT"),
+        Some(SCHEMA_SHA256_AT.to_string().as_str()),
+        "SCHEMA_SHA256_AT is a const of its own"
+    );
+    assert_eq!(new.len(), src.len(), "only the value changed");
+}
+
+/// Every file in schema/migrations is a step of [`STEPS`] with its number, and every step is a
+/// file there: a migration written and not listed never ran.
+#[test]
+fn rf12_every_migration_file_is_a_step_and_every_step_a_file() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/migrations");
+    let mut files: Vec<(i64, String)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".sql"))
+        .map(|n| {
+            let v: i64 = n
+                .trim_end_matches(".sql")
+                .parse()
+                .unwrap_or_else(|_| panic!("schema/migrations/{n} is not <version>.sql"));
+            assert_eq!(n, format!("{v:03}.sql"), "three digits");
+            (v, std::fs::read_to_string(dir.join(&n)).unwrap())
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "{} has migrations", dir.display());
+    let steps: Vec<(i64, String)> = STEPS.iter().map(|(v, s)| (*v, s.to_string())).collect();
+    assert_eq!(
+        files.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+        steps.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+        "the files and the STEPS lines"
+    );
+    assert_eq!(files, steps, "each step is its file");
+    assert_eq!(files.last().map(|(v, _)| *v), Some(VERSION));
+}
+
+#[test]
+fn the_schema_hash_leaves_out_line_ends_and_comments() {
     assert_eq!(
         schema_hash("create table t (x);\r\ncreate table u (y);\n"),
         schema_hash("create table t (x);\ncreate table u (y);\n"),

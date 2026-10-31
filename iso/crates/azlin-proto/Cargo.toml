@@ -48,6 +48,8 @@ zeroize = { version = "1", optional = true }
 [features]
 approvals = ["dep:p256"]
 shares = ["dep:zeroize"]
+# the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
+pins = []
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
 # needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.

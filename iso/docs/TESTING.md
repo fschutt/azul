@@ -172,6 +172,22 @@ summary and the error histogram.
 - `azctl --env dev logs --since 1h`, `check`, `repair status`, `status`, `trace <request id>` work against
   the dev environment like against Turso.
 
+## Pins
+
+A pin is a value kept in the repository that a test recomputes from the code that uses it (ARCH27 RF12).
+Its test, named `rf12_pin_*`, computes the value, compares it with the committed one and fails with the
+computed one when they differ. Never write a pin by hand or with a replica in another language (several
+were wrong that way): regenerate them, in `iso/`, with
+
+    UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_
+
+and commit the diff after reading it: a pin that moved is a contract that moved. A pin that guards a rule is
+written only where the rule allows it; otherwise its test fails and says what to do first.
+
+| pin | kept in | its test | rule |
+|---|---|---|---|
+| control.sql's hash | `SCHEMA_SHA256`, `SCHEMA_SHA256_AT` in `crates/azctl/src/ctl/schema.rs` | `rf12_pin_control_sql_schema_hash` | a changed control.sql is pinned only at a higher `schema::VERSION`, after its `schema/migrations/NNN.sql` and its `STEPS` line |
+
 ## CI
 
 azul-apps runs no CI: every suite runs locally, and the repository is pushed only as a backup. The

@@ -13,8 +13,9 @@
 //!   this build lacks refuses before any runs.
 //!
 //! The version is [`VERSION`], in `schema_meta` (Turso has no `pragma user_version` to write).
-//! [`SCHEMA_SHA256`] pins control.sql: changing it fails a test until the version is bumped, a
-//! migration for it added and the new hash pinned.
+//! [`SCHEMA_SHA256`] pins control.sql at [`SCHEMA_SHA256_AT`]: changing it fails a test until the
+//! version is bumped and a migration for it added; then `UPDATE_PINS=1` writes the new hash
+//! (`repin`; never by hand: iso/docs/TESTING.md "Pins").
 //!
 //! The token server and the nodes read the database without this check, on purpose: they run
 //! older builds while a rollout moves through them (the database first), and control.sql only
@@ -29,12 +30,19 @@ use super::control::{Ctl, SCHEMA_SQL};
 
 /// The schema this build writes and expects. Bump it with every change of control.sql, add
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
-/// beyond control.sql's additive apply; a comment alone when nothing) and pin [`SCHEMA_SHA256`].
+/// beyond control.sql's additive apply; a comment alone when nothing), then regenerate the pin
+/// ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
 pub const VERSION: i64 = 7;
 
-/// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count) at [`VERSION`].
+/// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count), written by the
+/// test `rf12_pin_control_sql_schema_hash` under `UPDATE_PINS=1`, never by hand.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256: &str = "2987c266e834fb2f55609556678a7402a5dae80a00f303015f55ad7f30bb3644";
+
+/// The [`VERSION`] [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a higher
+/// version (`repin`, in the tests), so no change gets its pin without its version and migration.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_AT: i64 = 7;
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
@@ -105,6 +113,35 @@ pub fn record_version(now: i64) -> Stmt {
          where excluded.version > schema_meta.version",
         azlin_proto::args![VERSION, now],
     )
+}
+
+/// What `UPDATE_PINS=1` does with the schema pin: control.sql hashing to `now` at `version`, the
+/// pin `pinned` made at version `at`. `None`: the pin holds. `Some`: the new pin `(version, now)`.
+/// An error: why it cannot be repinned - control.sql changed and the version did not (bump it and
+/// add its migration first), or the version went down.
+#[cfg(test)]
+pub fn repin(
+    at: i64,
+    pinned: &str,
+    version: i64,
+    now: &str,
+) -> Result<Option<(i64, String)>, String> {
+    if version == at && pinned == now {
+        return Ok(None);
+    }
+    if version < at {
+        return Err(format!(
+            "schema::VERSION is {version}, below the version {at} SCHEMA_SHA256 was made at: a version never goes down"
+        ));
+    }
+    if version == at {
+        let next = version + 1;
+        return Err(format!(
+            "control.sql's statements changed (they hash to {now}), but schema::VERSION is still {version}, the version SCHEMA_SHA256 was made at: bump VERSION to {next}, add schema/migrations/{next:03}.sql (what a database of version {version} needs beyond control.sql's additive apply; a comment when nothing) and its line in STEPS, then regenerate the pin: {}",
+            azlin_proto::pins::REGENERATE
+        ));
+    }
+    Ok(Some((version, now.to_string())))
 }
 
 /// SHA-256 of a schema's statements as `schema apply` runs them ([`split_sql`]: `--` comments,
