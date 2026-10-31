@@ -900,6 +900,69 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
     });
 }
 
+/// TESTREVIEW27 (map_tests.rs:699): the re-run of a rotation cut off after its publish is refused
+/// when this keychain does not hold the published generation's key - none kept, or another key
+/// under its name - and changes nothing: the current key stays generation 0, no row is added,
+/// and the name keeps what it held.
+#[test]
+fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing() {
+    use azlin_proto::placement::sign::MapKey;
+    use std::sync::Arc;
+    let store = Arc::new(Flaky::default());
+    let keys = Arc::new(super::keychain::Keyring::new(store.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_keyring(keys)
+        .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+        .with_var("AZLIN_DEV_STATE", dir.path());
+    let (_run, _entered) = crate::ctx::begin(io);
+    azinit::util::install_crypto_provider();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        let ctl = super::control::Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, "trial");
+        ctl.client
+            .apply_schema(super::control::SCHEMA_SQL)
+            .await
+            .unwrap();
+        map::key_init(&ctl, "trial").await.unwrap();
+        // cut off after the publish: generation 1's row is in, the current key is still g0
+        *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
+        assert!(map::key_rotate(&ctl, "trial").await.is_err());
+        *store.refuse.lock().unwrap() = None;
+        let rows = || async { map::key_rows(&ctl).await.unwrap().len() };
+        assert_eq!(rows().await, 2, "generation 1 published");
+        let kept = super::config::secret_name("trial", "map-key-g1");
+        let current = super::config::secret_name("trial", "map-key");
+        let current_before = store.items.lock().unwrap().get(&current).cloned();
+        // the kept key gone, then another key under its name
+        let other = MapKey::generate(1).entry();
+        for held in [None, Some(other.clone())] {
+            match &held {
+                None => drop(store.items.lock().unwrap().remove(&kept)),
+                Some(k) => drop(store.items.lock().unwrap().insert(kept.clone(), k.clone())),
+            }
+            let refused = map::key_rotate(&ctl, "trial").await;
+            let why = refused.err().map(|e| format!("{e:#}")).unwrap_or_default();
+            assert!(why.contains("does not hold its key"), "{held:?}: {why}");
+            assert_eq!(map::map_key("trial").map(|k| k.gen), Some(0), "the current key moved");
+            assert_eq!(
+                store.items.lock().unwrap().get(&current).cloned(),
+                current_before,
+                "the current key's entry changed"
+            );
+            assert_eq!(rows().await, 2, "a row was added");
+            assert_eq!(store.items.lock().unwrap().get(&kept).cloned(), held, "the kept name changed");
+        }
+    });
+}
+
 /// TESTREVIEW27 (mapedit_tests.rs:516): `map apply` publishes the draft its preview showed, or
 /// nothing. A draft changed after the preview (another window, a second operator) is refused
 /// before anything is signed or published; the draft as it is now is not refused for that.
