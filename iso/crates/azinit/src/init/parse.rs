@@ -243,6 +243,50 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str
     Ok(unix)
 }
 
+/// Nanoseconds in a second.
+pub const NANOS: i128 = 1_000_000_000;
+
+/// An NTP timestamp (seconds since 1900 in the high 32 bits, the fraction of a second in the low
+/// 32) in Unix nanoseconds, its era read as [`sntp_reply`] reads it.
+pub fn ntp_unix_nanos(ts: u64) -> i128 {
+    let mut secs = i128::from(ts >> 32) - i128::from(NTP_UNIX_OFFSET);
+    if secs < i128::from(TIME_FLOOR) {
+        secs += i128::from(NTP_ERA);
+    }
+    secs * NANOS + ((i128::from(ts & 0xffff_ffff) * NANOS) >> 32)
+}
+
+/// When the server took our request and when it sent its answer, in Unix nanoseconds, of an
+/// answer [`sntp_reply`] accepts. The fraction of the second was dropped (ARCH27 K8-7): every
+/// node ran up to a second behind. A server that leaves its receive time out gives its transmit
+/// time for both.
+pub fn sntp_reply_times(buf: &[u8], sent: u64, local: i64) -> Result<(i128, i128), &'static str> {
+    sntp_reply(buf, sent, local)?;
+    let word = |at: usize| {
+        buf.get(at..at + 8)
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .map(u64::from_be_bytes)
+    };
+    let transmit = ntp_unix_nanos(word(40).ok_or("short reply")?);
+    let received = match word(32) {
+        Some(0) | None => transmit,
+        Some(r) => ntp_unix_nanos(r),
+    };
+    Ok((received.min(transmit), transmit))
+}
+
+/// The time the answer arrived, in Unix nanoseconds: the server's transmit time plus half of the
+/// round trip's network part (the round trip `rtt`, on a monotonic clock, less the server's time
+/// between taking the request and answering). RFC 4330's delay correction, measured locally: our
+/// request's transmit field carries a random cookie, not a time (ARCH27 K8-7: without it the
+/// clock was set a half round trip behind as well).
+pub fn answer_time(received: i128, transmit: i128, rtt: std::time::Duration) -> i128 {
+    let rtt = i128::try_from(rtt.as_nanos()).unwrap_or(i128::MAX);
+    let server = transmit.saturating_sub(received).max(0);
+    let network = rtt.saturating_sub(server).max(0);
+    transmit.saturating_add(network / 2)
+}
+
 /// One `/dev/kmsg` record: `<prio>,<seq>,<usec>,<flags>[,...];<message>` and continuation lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KmsgRecord<'a> {
@@ -600,6 +644,38 @@ mod tests {
         let ntp = ((unix + NTP_UNIX_OFFSET) as u64 & 0xffff_ffff) << 32;
         b[40..48].copy_from_slice(&ntp.to_be_bytes());
         b
+    }
+
+    /// ARCH27 K8-7: SNTP kept whole seconds and did no delay correction, so every node ran up to
+    /// a second (and a half round trip) behind and stepped its clock back at every 30-minute sync.
+    #[test]
+    fn k8_7_the_time_keeps_its_fraction_of_a_second_and_half_the_network_delay() {
+        let sent = 7;
+        let mut b = answer(0x24, 2, sent, T2026);
+        let at = |frac: u64| ((((T2026 + NTP_UNIX_OFFSET) as u64) << 32) | frac).to_be_bytes();
+        // received at .5 s, sent at .75 s
+        b[32..40].copy_from_slice(&at(1 << 31));
+        b[40..48].copy_from_slice(&at(3 << 30));
+        let (received, transmit) = sntp_reply_times(&b, sent, 0).unwrap();
+        let whole = i128::from(T2026) * NANOS;
+        assert_eq!(received, whole + 500_000_000);
+        assert_eq!(transmit, whole + 750_000_000);
+        // a 300 ms round trip, 250 ms of it at the server: 25 ms each way
+        let set = answer_time(received, transmit, std::time::Duration::from_millis(300));
+        assert_eq!(set, whole + 775_000_000);
+        assert_eq!(
+            sntp_reply(&b, sent, 0),
+            Ok(T2026),
+            "the whole seconds alone"
+        );
+        // no receive time: the transmit time for both, and the whole round trip is network
+        b[32..40].copy_from_slice(&[0; 8]);
+        let (received, transmit) = sntp_reply_times(&b, sent, 0).unwrap();
+        assert_eq!(received, transmit);
+        assert_eq!(
+            answer_time(received, transmit, std::time::Duration::from_millis(40)),
+            transmit + 20_000_000
+        );
     }
 
     #[test]

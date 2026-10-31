@@ -99,10 +99,14 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub fn set_time(unix: i64) -> io::Result<()> {
+pub fn set_time(unix_ns: i128) -> io::Result<()> {
+    // to the nanosecond (ARCH27 K8-7: whole seconds left every node up to a second behind)
+    let secs = i64::try_from(unix_ns.div_euclid(1_000_000_000))
+        .map_err(|_| io::Error::other("a time past the clock's range"))?;
+    let nanos = i64::try_from(unix_ns.rem_euclid(1_000_000_000)).unwrap_or(0);
     let ts = Timespec {
-        tv_sec: unix,
-        tv_nsec: 0,
+        tv_sec: secs,
+        tv_nsec: nanos as _,
     };
     rustix::time::clock_settime(ClockId::Realtime, ts)?;
     Ok(())

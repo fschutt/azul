@@ -30,8 +30,9 @@ fn cookie() -> u64 {
     h.finish()
 }
 
-/// The time from the first of `addrs` that answers within `timeout` each.
-fn query_addrs(addrs: &[SocketAddr], timeout: Duration) -> Result<i64, String> {
+/// The time (Unix nanoseconds, [`parse::answer_time`]) from the first of `addrs` that answers
+/// within `timeout` each.
+fn query_addrs(addrs: &[SocketAddr], timeout: Duration) -> Result<i128, String> {
     let mut errors = Vec::new();
     for addr in addrs {
         match query_addr(*addr, timeout) {
@@ -45,7 +46,7 @@ fn query_addrs(addrs: &[SocketAddr], timeout: Duration) -> Result<i64, String> {
     Err(errors.join("; "))
 }
 
-fn query_addr(addr: SocketAddr, timeout: Duration) -> Result<i64, String> {
+fn query_addr(addr: SocketAddr, timeout: Duration) -> Result<i128, String> {
     let local = if addr.is_ipv6() {
         "[::]:0"
     } else {
@@ -56,14 +57,19 @@ fn query_addr(addr: SocketAddr, timeout: Duration) -> Result<i64, String> {
     sock.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     let sent = cookie();
+    let start = Instant::now();
     sock.send(&parse::sntp_request(sent))
         .map_err(|e| e.to_string())?;
     let mut buf = [0u8; 64];
     let n = sock.recv(&mut buf).map_err(|e| e.to_string())?;
-    parse::sntp_reply(buf.get(..n).unwrap_or(&[]), sent, crate::util::now()).map_err(String::from)
+    let rtt = start.elapsed();
+    let (received, transmit) =
+        parse::sntp_reply_times(buf.get(..n).unwrap_or(&[]), sent, crate::util::now())
+            .map_err(String::from)?;
+    Ok(parse::answer_time(received, transmit, rtt))
 }
 
-fn query(server: &str) -> Result<i64, String> {
+fn query(server: &str) -> Result<i128, String> {
     let addrs: Vec<SocketAddr> = (server, 123u16)
         .to_socket_addrs()
         .map_err(|e| e.to_string())?
@@ -115,9 +121,10 @@ fn sync_once(servers: &[String], timeout: Duration) -> bool {
                         initwarn!("sntp: set time: {e}");
                         return false;
                     }
+                    let secs = i64::try_from(t.div_euclid(parse::NANOS)).unwrap_or(0);
                     initlog!(
-                        "sntp: {s}: {t} (was {before}, {:+} s)",
-                        t.saturating_sub(before)
+                        "sntp: {s}: {secs} (was {before}, {:+} s)",
+                        secs.saturating_sub(before)
                     );
                     return true;
                 }
@@ -197,7 +204,9 @@ mod tests {
             server.send_to(&reply(&buf, t), from).unwrap();
         });
         let addrs = [silent.local_addr().unwrap(), at];
-        assert_eq!(query_addrs(&addrs, Duration::from_millis(300)), Ok(t));
+        let got = query_addrs(&addrs, Duration::from_millis(300)).unwrap();
+        let whole = i128::from(t) * parse::NANOS;
+        assert!(got >= whole && got < whole + parse::NANOS, "{got}");
         h.join().unwrap();
     }
 
