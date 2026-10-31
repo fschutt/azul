@@ -885,6 +885,46 @@ fn two_unsettled_map_versions_stop_a_change_that_moves_data() {
         .contains(&Problem::StillMoving { epochs: vec![3, 4] }));
 }
 
+/// TESTREVIEW27 (mapedit_tests.rs:372): "emptied" meant only "Draining was published". Taking
+/// the draining server out moves 0 positions, so `StillMoving` (moves only) never stopped it
+/// while its drain's version was unsettled.
+#[test]
+fn the_preview_stops_removing_a_server_whose_drain_is_unsettled() {
+    let published = map_of(Rule::THREE_SERVERS, &[&[4, 4, 4, 4]]);
+    let mut emptied = published.clone();
+    map::drain_server(&mut emptied, 4).unwrap();
+    emptied.epoch = published.epoch + 1;
+    let mut d = draft_on(&emptied);
+    let remove = Edit::RemoveServer {
+        server: 4,
+        dead: false,
+    };
+    assert_eq!(
+        apply_edit(&mut d, Some(&emptied), &remove, "felix", T0),
+        Ok(true)
+    );
+    let plan = plan_of(&emptied, &d, 0);
+    assert!(
+        plan.plan.as_ref().is_none_or(|p| p.moved == 0),
+        "taking a drained disk out moves nothing itself"
+    );
+    // one version (the drain's) not settled: the preview stops
+    let p = preview(Some(&emptied), &d, &plan, &[], &[], &[emptied.epoch]);
+    assert!(!p.ok, "{:?}", p.problems);
+    assert!(p.problems.contains(&Problem::StillMoving {
+        epochs: vec![emptied.epoch]
+    }));
+    // every version settled: it may go
+    let p = preview(Some(&emptied), &d, &plan, &[], &[], &[]);
+    assert!(
+        !p.problems
+            .iter()
+            .any(|x| matches!(x, Problem::StillMoving { .. })),
+        "{:?}",
+        p.problems
+    );
+}
+
 #[test]
 fn the_weaker_of_two_layouts_is_what_holds_under_both() {
     let one = survival(&map_of(Rule::ONE_SERVER, &[&[12]]));

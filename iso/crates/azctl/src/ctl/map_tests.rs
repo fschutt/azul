@@ -8,7 +8,7 @@ use azlin_proto::inventory::{
 };
 use azlin_proto::keys::Seed;
 use azlin_proto::placement::gate::Evidence;
-use azlin_proto::placement::map::{DiskState, Server};
+use azlin_proto::placement::map::{DiskId, DiskState, Server};
 
 use super::map::{self, Draft};
 use super::servers;
@@ -220,6 +220,45 @@ fn a_server_is_removed_only_after_a_published_drain() {
         map::remove_server(Some(&published), &mut dead.map, 7, true).unwrap(),
         6
     );
+}
+
+/// TESTREVIEW27 (map_tests.rs:190): a removal was allowed as soon as the drain was published.
+/// Draining -> Out moves no position, so `map apply`'s unsettled gate (moves only) never asked
+/// whether the drain had copied anything away.
+#[test]
+fn taking_a_draining_disk_out_waits_for_its_drain_to_settle() {
+    let seed = Seed([3; 32]);
+    let mut d = draft_with_server(&seed);
+    let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 6]);
+    map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    for k in d.map.disks.iter_mut() {
+        k.state = DiskState::In;
+    }
+    let published = d.map.clone();
+    let mut next = Draft::on(Some(&published), "eu1", T0);
+    assert_eq!(map::drain_server(&mut next.map, 7).unwrap(), 6);
+    let draining = next.map.clone();
+    // the drain itself moves shards: it is not a drained-out disk
+    assert!(map::drained_out(Some(&published), &draining).is_empty());
+    let mut after = Draft::on(Some(&draining), "eu1", T0);
+    assert_eq!(
+        map::remove_server(Some(&draining), &mut after.map, 7, false).unwrap(),
+        6
+    );
+    let out = map::drained_out(Some(&draining), &after.map);
+    let seven: Vec<DiskId> = draining.disks_of(7).map(|k| k.id).collect();
+    assert_eq!(out, seven, "every disk of server 7 leaves a drain");
+    // the drain's version has not settled everywhere: the removal waits, with no moves of its own
+    assert_eq!(
+        map::settle_wait(false, &out, &[draining.epoch]),
+        Some(vec![draining.epoch])
+    );
+    // settled: it goes
+    assert_eq!(map::settle_wait(false, &out, &[]), None);
+    // a change that only moves data keeps its rule: one unsettled version is fine, two are not
+    assert_eq!(map::settle_wait(true, &[], &[4]), None);
+    assert_eq!(map::settle_wait(true, &[], &[3, 4]), Some(vec![3, 4]));
+    assert_eq!(map::settle_wait(false, &[], &[3, 4]), None);
 }
 
 #[test]

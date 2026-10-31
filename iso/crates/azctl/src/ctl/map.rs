@@ -1120,6 +1120,33 @@ pub fn unsettled_epochs(published: &[u64], settled: &[Option<u64>]) -> Vec<u64> 
     out
 }
 
+/// The disks `draft` takes out that drain in `published`. Their shards move away under the map
+/// version that published the drain; taking them out moves nothing more (a plan counts 0 moves),
+/// but they stop serving the shards not copied away yet.
+pub fn drained_out(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<DiskId> {
+    draft
+        .disks
+        .iter()
+        .filter(|k| k.state == DiskState::Out)
+        .filter(|k| {
+            published
+                .and_then(|m| m.disk(k.id))
+                .is_some_and(|o| o.state == DiskState::Draining)
+        })
+        .map(|k| k.id)
+        .collect()
+}
+
+/// The unsettled map versions that stop publishing a change, if they do: one that moves shards
+/// waits while two versions are unsettled (old ones must never pile up); one that takes a
+/// draining disk out (`drained_out`) waits until every version has settled, its drain's
+/// included, so no shard is still only on that disk.
+pub fn settle_wait(moves: bool, drained_out: &[DiskId], unsettled: &[u64]) -> Option<Vec<u64>> {
+    let wait =
+        (moves && unsettled.len() >= 2) || (!drained_out.is_empty() && !unsettled.is_empty());
+    wait.then(|| unsettled.to_vec())
+}
+
 /// A node counts for the settled epochs while its heartbeat is this fresh: a server that is
 /// gone (a lost datacenter) must not hold every map change back.
 const SETTLED_FRESH_SECS: i64 = 600;
@@ -1359,15 +1386,23 @@ pub async fn apply(
             format!("the draft cannot be applied:\n{}", plan_text(&plan)),
         ));
     }
-    // no third placement change while two are unsettled: old epochs must never pile up
+    // no third placement change while two are unsettled: old epochs must never pile up; and a
+    // draining disk goes out only once its drain has settled (taking it out moves nothing, so
+    // the moves alone never asked)
     let moves = plan.plan.as_ref().is_some_and(|p| p.moved > 0);
-    if let (true, Some(base)) = (moves, published.as_ref()) {
+    let drained = drained_out(published.as_ref(), &d.map);
+    if let (true, Some(base)) = (moves || !drained.is_empty(), published.as_ref()) {
         let waiting = unsettled(ctl, base).await?;
-        if waiting.len() >= 2 {
+        if let Some(waiting) = settle_wait(moves, &drained, &waiting) {
+            let why = if drained.is_empty() {
+                String::new()
+            } else {
+                format!(" (disks {drained:?} still drain: out now, they would stop serving shards not copied away yet)")
+            };
             return Err(out::err(
                 out::REFUSED,
                 format!(
-                    "epochs {waiting:?} are unsettled: the servers still move their shards; `azctl map progress` shows when they settle, then apply this one"
+                    "epochs {waiting:?} are unsettled: the servers still move their shards{why}; `azctl map progress` shows when they settle, then apply this one"
                 ),
             ));
         }

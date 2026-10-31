@@ -1370,11 +1370,12 @@ pub fn preview(
     let rebuilds = rebuilds(published, &draft.map);
     let drops = before.as_ref().is_some_and(|b| !after.at_least(b)) || !rebuilds.is_empty();
     let mut problems = problems(published, Some(draft), Some(stopped));
+    // Apply's own rule: a change that moves data waits while two versions are unsettled, and a
+    // draining disk goes out only once its drain has settled (that moves nothing itself)
     let moves = plan.plan.as_ref().is_some_and(|p| p.moved > 0);
-    if moves && unsettled.len() >= 2 {
-        problems.push(Problem::StillMoving {
-            epochs: unsettled.to_vec(),
-        });
+    let drained = map::drained_out(published, &draft.map);
+    if let Some(epochs) = map::settle_wait(moves, &drained, unsettled) {
+        problems.push(Problem::StillMoving { epochs });
     }
     if let Some(e) = &plan.error {
         if !problems
