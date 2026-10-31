@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use azlin_proto::hrana::{Client, HttpPost};
+use azlin_proto::outcome::MayHaveApplied;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::{json, Value as J};
 
@@ -581,10 +582,10 @@ fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     // an answer lost after the database ran it, and a request that never arrived
     db.lose_answer_once("set v = 10");
     let lost = ready(svc.db.execute("update t set v = 10", vec![]));
-    assert!(lost.is_err_and(|e| e.maybe_applied()), "maybe applied");
+    assert!(lost.is_err_and(|e| e.may_have_applied()), "maybe applied");
     assert_eq!(db.count("from t where v = 10"), 1, "and it was");
     db.drop_request_once("set v = 11");
     let dropped = ready(svc.db.execute("update t set v = 11", vec![]));
-    assert!(dropped.is_err_and(|e| e.maybe_applied()), "maybe applied");
+    assert!(dropped.is_err_and(|e| e.may_have_applied()), "maybe applied");
     assert_eq!(db.count("from t where v = 11"), 0, "but it was not");
 }

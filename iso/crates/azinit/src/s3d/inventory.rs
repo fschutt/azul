@@ -201,9 +201,11 @@ pub(crate) fn data_disk(
         // a directory stands in for a disk: its path is its serial; a test that wants it to
         // look like a real disk (an SMR model, climbing counters) leaves a fake health file in
         // it, which `s3d::health` reads in process mode
+        // process mode only: a fake that does not read is said, and the directory is a plain disk
         let fake = match super::health::HealthFiles::process().read(dir) {
-            Ok(h) => h,
-            Err(e) => {
+            azlin_proto::outcome::Read::Found(h) => Some(h),
+            azlin_proto::outcome::Read::Absent => None,
+            azlin_proto::outcome::Read::Failed(e) => {
                 log::warn!(target: "azlin::inventory", "{e}");
                 None
             }
