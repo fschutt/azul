@@ -283,7 +283,7 @@ impl Store {
 
     pub fn write_status(&self, json: &str) -> std::io::Result<()> {
         real_dir(&self.dir)?;
-        safe_fs::write_atomic(&self.dir.join(STATUS_FILE), json.as_bytes())
+        crate::util::durable::DurableFile::new(&self.dir.join(STATUS_FILE)).replace(json.as_bytes())
     }
 }
 
@@ -310,7 +310,9 @@ pub fn report_panics(root: &Path) {
                 boot_of(&dir).unwrap_or("?"),
                 text.trim()
             );
-            if let Err(e) = std::fs::rename(&path, path.with_extension("reported")) {
+            if let Err(e) =
+                crate::util::durable::rename_synced(&path, &path.with_extension("reported"))
+            {
                 crate::initwarn!("{}: {e}", path.display());
             }
         }

@@ -670,7 +670,8 @@ impl Shipper {
         if current {
             let shipped = format!("{boot} {last}\n");
             if let Err(e) =
-                safe_fs::write_atomic(Path::new(super::ring::SHIPPED_FILE), shipped.as_bytes())
+                crate::util::durable::DurableFile::new(Path::new(super::ring::SHIPPED_FILE))
+                    .replace(shipped.as_bytes())
             {
                 say("WARN", &format!("{}: {e}", super::ring::SHIPPED_FILE));
             }
@@ -721,10 +722,11 @@ impl Shipper {
                     ips.sort();
                     ips.dedup();
                     let body = ips.join("\n") + "\n";
-                    if let Err(e) = safe_fs::write_atomic(
+                    if let Err(e) = crate::util::durable::DurableFile::new(
                         &Path::new(super::LOGSHIP_DIR).join(ALLOW_FILE),
-                        body.as_bytes(),
-                    ) {
+                    )
+                    .replace(body.as_bytes())
+                    {
                         say("WARN", &format!("{}/{ALLOW_FILE}: {e}", super::LOGSHIP_DIR));
                     }
                 }

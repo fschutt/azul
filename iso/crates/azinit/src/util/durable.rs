@@ -1,0 +1,312 @@
+//! Node state on disk that survives a crash and a power cut (ARCH27 RF3, classes K3 and K4).
+//!
+//! - [`DurableFile`]: every file of node state is replaced whole through it. The new bytes go to
+//!   `<name>.new` (a new file: whatever was planted there is unlinked, never written through), are
+//!   synced, renamed over the file, and the directory is synced. After a crash the file is the old
+//!   one or the new one, whole; a replace that returned stays replaced after a power cut (a rename
+//!   whose directory was not synced can come back as the old name, or as an empty file on XFS).
+//! - [`replace_all`]: several files (node.toml on every ESP and in /run) replaced all or nothing:
+//!   every new file is written and synced before the first rename (K3-7).
+//! - [`Durable`]: a fact that must survive a restart, kept in memory and in its file, written on
+//!   every change.
+//! - [`Volatile`]: a fact that is lost at a restart on purpose; the type says it was decided.
+//!
+//! Nothing else in azinit writes, renames or creates a state file: the source scan
+//! `no_state_file_is_written_outside_durable_file` below keeps it so.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use super::safe_fs;
+
+/// A file of node state, only ever replaced whole ([`DurableFile::replace`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableFile {
+    path: PathBuf,
+    mode: u32,
+}
+
+impl DurableFile {
+    /// A file others may read (mode 0644).
+    pub fn new(path: impl Into<PathBuf>) -> DurableFile {
+        DurableFile::with_mode(path, 0o644)
+    }
+
+    /// A file only its owner reads (mode 0600 from the start: a key, a token, node.toml with the
+    /// seed is never readable by others, not even between the write and a chmod).
+    pub fn secret(path: impl Into<PathBuf>) -> DurableFile {
+        DurableFile::with_mode(path, 0o600)
+    }
+
+    /// A file with the permission bits `mode` (Unix; ignored elsewhere).
+    pub fn with_mode(path: impl Into<PathBuf>, mode: u32) -> DurableFile {
+        DurableFile {
+            path: path.into(),
+            mode,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Replaces the file with `body`: `<name>.new` written and synced, renamed over the file, the
+    /// directory synced. A reader sees the old file or the new one, never half of one, and after
+    /// a power cut the file is the new one once this returned.
+    pub fn replace(&self, body: &[u8]) -> io::Result<()> {
+        let tmp = self.stage(body)?;
+        rename_synced(&tmp, &self.path)
+    }
+
+    /// [`DurableFile::replace`] after making the missing directories above the file.
+    pub fn replace_creating_dirs(&self, body: &[u8]) -> io::Result<()> {
+        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        self.replace(body)
+    }
+
+    /// Removes the file and syncs its directory, so it does not come back after a power cut. A
+    /// file that is not there is fine.
+    pub fn remove(&self) -> io::Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        trace(|| format!("remove {}", self.path.display()));
+        sync_dir(parent_of(&self.path))
+    }
+
+    /// Writes `body` to `<name>.new` and syncs it; the staged file's path.
+    fn stage(&self, body: &[u8]) -> io::Result<PathBuf> {
+        let tmp = safe_fs::temp_beside(&self.path)?;
+        let mut f = safe_fs::create_new_file_mode(&tmp, self.mode)?;
+        trace(|| format!("create {}", tmp.display()));
+        f.write_all(body)?;
+        f.sync_all()?;
+        trace(|| format!("sync {}", tmp.display()));
+        Ok(tmp)
+    }
+}
+
+/// The directory a file is in (`.` for a bare name).
+fn parent_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Syncs a directory's entries (a create, a rename or an unlink in it) to the disk.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    trace(|| format!("sync dir {}", dir.display()));
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// Renames `from` to `to` (a file the caller wrote and synced already), then syncs the
+/// directories of both: a power cut after it can neither bring the old name back nor lose the new
+/// file while the node went on as if it were there (R36).
+pub fn rename_synced(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)?;
+    trace(|| format!("rename {} -> {}", from.display(), to.display()));
+    let (a, b) = (parent_of(from), parent_of(to));
+    sync_dir(b)?;
+    if a != b {
+        sync_dir(a)?;
+    }
+    Ok(())
+}
+
+/// [`replace_all`] failed after `renamed` of its files were replaced already.
+#[derive(Debug)]
+pub struct PartlyReplaced {
+    /// How many of the files, in order, hold their new bytes.
+    pub renamed: usize,
+    pub error: io::Error,
+}
+
+impl std::fmt::Display for PartlyReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.renamed == 0 {
+            write!(f, "{}", self.error)
+        } else {
+            write!(
+                f,
+                "{} (after {} file(s) were replaced)",
+                self.error, self.renamed
+            )
+        }
+    }
+}
+
+/// Replaces every one of `files` or none: each new file is written to its `<name>.new` and synced
+/// before the first rename, so a full disk, an ESP that does not take the write or a target that
+/// does not open leaves every file as it was (the staged ones are removed). Only a rename itself
+/// failing can leave some files replaced: `renamed` says how many, so the caller can put the old
+/// bytes back.
+pub fn replace_all(files: &[(&DurableFile, &[u8])]) -> Result<(), PartlyReplaced> {
+    let mut staged: Vec<PathBuf> = Vec::with_capacity(files.len());
+    for (file, body) in files {
+        match file.stage(body) {
+            Ok(tmp) => staged.push(tmp),
+            Err(error) => {
+                for tmp in &staged {
+                    let _ = std::fs::remove_file(tmp);
+                }
+                return Err(PartlyReplaced { renamed: 0, error });
+            }
+        }
+    }
+    for (i, (tmp, (file, _))) in staged.iter().zip(files).enumerate() {
+        if let Err(error) = rename_synced(tmp, &file.path) {
+            for t in staged.iter().skip(i) {
+                let _ = std::fs::remove_file(t);
+            }
+            return Err(PartlyReplaced { renamed: i, error });
+        }
+    }
+    Ok(())
+}
+
+/// A fact that must survive a restart (ARCH27 RF3): kept in memory and, as JSON, in its
+/// [`DurableFile`], which every change rewrites before [`Durable::update`] returns. Without a file
+/// (tests, tools) it lives in memory only.
+#[derive(Debug)]
+pub struct Durable<T> {
+    file: Option<DurableFile>,
+    value: Mutex<T>,
+}
+
+impl<T> Durable<T>
+where
+    T: Serialize + DeserializeOwned + Default + PartialEq + Clone,
+{
+    /// What `file` holds (at most `cap` bytes, a regular file, no link followed). A file that is
+    /// not there is the default; one that does not read or does not decode is the default too,
+    /// and the second value says why, for the caller to tell the operator.
+    pub fn load(file: Option<DurableFile>, cap: u64) -> (Durable<T>, Option<String>) {
+        let (value, problem) = match &file {
+            None => (T::default(), None),
+            Some(f) => match safe_fs::read_regular(f.path(), cap) {
+                Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
+                    Ok(v) => (v, None),
+                    Err(e) => (
+                        T::default(),
+                        Some(format!("{}: does not decode: {e}", f.path().display())),
+                    ),
+                },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (T::default(), None),
+                Err(e) => (T::default(), Some(format!("{}: {e}", f.path().display()))),
+            },
+        };
+        (
+            Durable {
+                file,
+                value: Mutex::new(value),
+            },
+            problem,
+        )
+    }
+
+    /// A value kept in memory only (tests, a node without a state home).
+    pub fn memory(value: T) -> Durable<T> {
+        Durable {
+            file: None,
+            value: Mutex::new(value),
+        }
+    }
+
+    /// The file, if any.
+    pub fn file(&self) -> Option<&DurableFile> {
+        self.file.as_ref()
+    }
+
+    /// The value now.
+    pub fn get(&self) -> T {
+        self.value.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Reads the value under its lock.
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        f(&self.value.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Changes the value under its lock. A change is written to the file before this returns; when
+    /// the write fails the change stays in memory and the error says so (the caller tells the
+    /// operator: a restart before the next good write forgets it).
+    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> (R, io::Result<()>) {
+        let mut v = self.value.lock().unwrap_or_else(|p| p.into_inner());
+        let before = v.clone();
+        let r = f(&mut v);
+        if *v == before {
+            return (r, Ok(()));
+        }
+        let saved = match &self.file {
+            None => Ok(()),
+            Some(file) => serde_json::to_vec(&*v)
+                .map_err(io::Error::other)
+                .and_then(|b| file.replace(&b)),
+        };
+        (r, saved)
+    }
+}
+
+/// A fact lost at a restart on purpose (a rate window, a cache, a wake-up): the type records that
+/// the choice was made, unlike a plain field that nobody decided about.
+#[derive(Debug, Default)]
+pub struct Volatile<T>(pub T);
+
+impl<T> std::ops::Deref for Volatile<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Volatile<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The file operations this thread made, while a test records them ([`record`]).
+    static TRACE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn trace(op: impl FnOnce() -> String) {
+    TRACE.with(|t| {
+        if let Some(v) = t.borrow_mut().as_mut() {
+            v.push(op());
+        }
+    });
+}
+
+#[cfg(not(test))]
+fn trace(_op: impl FnOnce() -> String) {}
+
+/// Runs `f` and returns the file operations it made on this thread.
+#[cfg(test)]
+pub(crate) fn record(f: impl FnOnce()) -> Vec<String> {
+    TRACE.with(|t| *t.borrow_mut() = Some(Vec::new()));
+    f();
+    TRACE.with(|t| t.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(all(test, unix))]
+#[path = "durable_tests.rs"]
+mod tests;

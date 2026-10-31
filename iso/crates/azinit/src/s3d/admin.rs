@@ -152,25 +152,41 @@ pub fn request_id() -> String {
 /// node.toml and a request are small: read at most this much.
 const SMALL_FILE: u64 = 64 * 1024;
 
-/// Writes `text` to `path` through a new file beside it (`util::safe_fs::write_atomic_mode`), with
-/// mode 0600, because node.toml holds the seed.
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    crate::util::safe_fs::write_atomic_mode(path, text.as_bytes(), 0o600)
-}
-
-/// Every target with `req` applied: all texts are made before the first is written.
+/// Every target with `req` applied, all or nothing (K3-7): all texts are made before the first
+/// file is written, and every new file is written and synced on its ESP before the first is renamed
+/// ([`crate::util::durable::replace_all`]), so an ESP that does not take the write leaves every
+/// node.toml as it was, and the 409 the caller answers holds: nothing changed. Mode 0600, because
+/// node.toml holds the seed. Should a rename itself fail after others, the old texts are put back.
 fn apply_all(targets: &[PathBuf], req: &ConfigRequest) -> Result<usize, String> {
+    use crate::util::durable::{replace_all, DurableFile};
     let mut texts = Vec::new();
     for t in targets {
         let text = crate::util::safe_fs::read_regular_string(t, SMALL_FILE)
             .map_err(|e| format!("{}: {e}", t.display()))?;
-        texts.push((t, req.apply(&text)?));
+        let new = req.apply(&text)?;
+        texts.push((DurableFile::secret(t), text, new));
     }
     if texts.is_empty() {
         return Err("no node.toml to change".into());
     }
-    for (t, text) in &texts {
-        write_atomic(t, text).map_err(|e| format!("{}: {e}", t.display()))?;
+    let new: Vec<(&DurableFile, &[u8])> = texts
+        .iter()
+        .map(|(f, _, new)| (f, new.as_bytes()))
+        .collect();
+    if let Err(e) = replace_all(&new) {
+        let undone: Vec<(&DurableFile, &[u8])> = texts
+            .iter()
+            .take(e.renamed)
+            .map(|(f, old, _)| (f, old.as_bytes()))
+            .collect();
+        let back = match replace_all(&undone) {
+            Ok(()) => String::new(),
+            // AzCtl keeps both tokens on "may have written" (an open outcome), never drops the new
+            Err(again) => format!(
+                "; the old node.toml was not put back ({again}): init may have written the change on some of them"
+            ),
+        };
+        return Err(format!("{e}{back}"));
     }
     Ok(texts.len())
 }
@@ -191,7 +207,8 @@ async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
     let cannot = AdminError::CannotPersist;
     let body = serde_json::to_vec(req).map_err(|e| cannot(e.to_string()))?;
     let file = dir.join(format!("{}.json", req.id));
-    crate::util::safe_fs::write_atomic_mode(&file, &body, 0o600)
+    crate::util::durable::DurableFile::secret(&file)
+        .replace(&body)
         .map_err(|e| cannot(format!("{}: {e}", file.display())))?;
     let done = dir.join(format!("{}.done", req.id));
     let failed = dir.join(format!("{}.failed", req.id));
@@ -263,7 +280,9 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
             Err(why) => (format!("{id}.failed"), why),
         };
         let answer = dir.join(name);
-        if let Err(e) = crate::util::safe_fs::create_new(&answer, body.as_bytes()) {
+        // a new file renamed into place (a link planted at the name is unlinked, never written
+        // through), so s3d sees the answer whole or not at all
+        if let Err(e) = crate::util::durable::DurableFile::new(&answer).replace(body.as_bytes()) {
             log::error!(target: "azlin::persist", "{}: {e}", answer.display());
         }
     }
@@ -524,6 +543,48 @@ mod tests {
     fn read(p: &Path) -> NodeToml {
         let text = std::fs::read_to_string(p).unwrap();
         NodeToml::parse(&text).unwrap()
+    }
+
+    /// K3-7: init writes node.toml to every ESP and /run. One target that does not take the write
+    /// (here: a directory planted where its new file goes) used to leave the targets before it
+    /// with the new admin token, which AzCtl drops on the 409. Now nothing is changed, and nothing
+    /// staged is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn k3_7_a_node_toml_change_is_all_or_nothing_across_the_esps() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let first = node_toml(a.path(), "old");
+        let second = node_toml(b.path(), "old");
+        let before = std::fs::read(&first).unwrap();
+        // the second ESP's staged file cannot be made: a non-empty directory holds its name
+        let blocker = b.path().join("node.toml.new");
+        std::fs::create_dir(&blocker).unwrap();
+        std::fs::write(blocker.join("x"), b"x").unwrap();
+        let req = ConfigRequest {
+            id: "r9".into(),
+            admin_token_sha256: Some(hash("new")),
+            admin_token_set_at: Some(1_700_000_000),
+            ..Default::default()
+        };
+        let r = apply_all(&[first.clone(), second.clone()], &req);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(
+            std::fs::read(&first).unwrap(),
+            before,
+            "the first ESP took the new token although the second did not"
+        );
+        assert_eq!(read(&first).admin_token_sha256, Some(hash("old")));
+        assert_eq!(read(&second).admin_token_sha256, Some(hash("old")));
+        assert!(
+            !a.path().join("node.toml.new").exists(),
+            "a staged file stayed"
+        );
+        // with the blocker gone the same change lands on both
+        std::fs::remove_dir_all(&blocker).unwrap();
+        assert_eq!(apply_all(&[first.clone(), second.clone()], &req), Ok(2));
+        assert_eq!(read(&first).admin_token_sha256, Some(hash("new")));
+        assert_eq!(read(&second).admin_token_sha256, Some(hash("new")));
     }
 
     #[test]

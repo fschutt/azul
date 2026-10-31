@@ -169,7 +169,7 @@ pub fn mark_group(data_dirs: &[std::path::PathBuf], node: u64) {
             "node {node} is in a metadata group since {}\n",
             crate::util::now()
         );
-        if let Err(e) = crate::util::safe_fs::write_atomic(&p, body.as_bytes()) {
+        if let Err(e) = crate::util::durable::DurableFile::new(&p).replace(body.as_bytes()) {
             log::warn!(target: "azlin::bootstrap", "{}: {e}", p.display());
         }
     }

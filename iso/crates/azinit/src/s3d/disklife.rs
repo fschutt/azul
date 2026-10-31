@@ -998,7 +998,7 @@ fn save_history(dir: &Path, f: &HistoryFile) {
     let path = dir.join(HISTORY_FILE);
     let res = serde_json::to_vec(f)
         .map_err(std::io::Error::other)
-        .and_then(|b| safe_fs::write_atomic(&path, &b));
+        .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
     if let Err(e) = res {
         log::warn!(target: "azlin::disk", "{}: {e}", path.display());
     }

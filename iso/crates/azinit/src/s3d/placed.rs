@@ -1367,7 +1367,8 @@ pub async fn care_loop(node: Arc<Node>) {
             Ok(Ok(problems)) if problems.is_empty() => {}
             Ok(Ok(problems)) => {
                 let marker = node.meta_paths.dir.join(super::meta::sm::RECOVER_FILE);
-                let marked = std::fs::write(&marker, b"quick check\n");
+                let marked =
+                    crate::util::durable::DurableFile::new(&marker).replace(b"quick check\n");
                 crate::event!(
                     log::Level::Error,
                     "meta_corrupt",

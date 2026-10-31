@@ -811,9 +811,9 @@ fn move_aside(path: &Path) -> io::Result<()> {
             }
         }
     }
-    std::fs::rename(
+    crate::util::durable::rename_synced(
         path,
-        path.with_file_name(format!("{prefix}{}", crate::util::now())),
+        &path.with_file_name(format!("{prefix}{}", crate::util::now())),
     )?;
     remove_wal(path)
 }

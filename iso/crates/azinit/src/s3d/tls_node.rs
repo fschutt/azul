@@ -58,7 +58,8 @@ pub fn load_or_make_key(path: &Path) -> Result<(String, bool), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    safe_fs::write_atomic_mode(path, pem.as_bytes(), 0o600)
+    crate::util::durable::DurableFile::secret(path)
+        .replace(pem.as_bytes())
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((pem, true))
 }

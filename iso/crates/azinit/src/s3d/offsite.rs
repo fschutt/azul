@@ -1865,7 +1865,7 @@ fn save_local(node: &Node, st: &CopyState) {
     let p = node.meta_paths.dir.join(STATE_FILE);
     let res = serde_json::to_vec(st)
         .map_err(std::io::Error::other)
-        .and_then(|b| crate::util::safe_fs::write_atomic(&p, &b));
+        .and_then(|b| crate::util::durable::DurableFile::new(&p).replace(&b));
     if let Err(e) = res {
         log::warn!(target: "azlin::offsite", "{}: {e}", p.display());
     }
@@ -2490,7 +2490,8 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
     );
     let hashed = tokio::task::spawn_blocking(move || -> Result<String, String> {
         if seal::open_file(key.as_ref(), &path, &from, &to)? {
-            std::fs::rename(&to, &from).map_err(|e| format!("{}: {e}", from.display()))?;
+            crate::util::durable::rename_synced(&to, &from)
+                .map_err(|e| format!("{}: {e}", from.display()))?;
         }
         super::meta::sm::file_blake3(&from).map_err(|e| e.to_string())
     })

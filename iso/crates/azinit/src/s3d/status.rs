@@ -2111,7 +2111,7 @@ impl EventQueue {
             events: self.items.iter().cloned().collect(),
         };
         let body = serde_json::to_vec(&unsent).map_err(std::io::Error::other)?;
-        crate::util::safe_fs::write_atomic_mode(path, &body, 0o600)?;
+        crate::util::durable::DurableFile::secret(path).replace(&body)?;
         self.items.clear();
         self.dropped = 0;
         self.failures = 0;

@@ -554,7 +554,9 @@ impl Job {
         };
         let res = serde_json::to_vec_pretty(&file)
             .map_err(io::Error::other)
-            .and_then(|b| safe_fs::write_atomic(&self.dir().join(STATE_FILE), &b));
+            .and_then(|b| {
+                crate::util::durable::DurableFile::new(&self.dir().join(STATE_FILE)).replace(&b)
+            });
         if let Err(e) = res {
             log::warn!(target: "azlin::burnin", "{}: the burn-in state was not kept ({e})", self.disk.label);
         }
@@ -952,7 +954,7 @@ impl Job {
             .join(format!("{RECORD_PREFIX}{}.json", self.p.run_id));
         let kept = serde_json::to_vec_pretty(&waiting)
             .map_err(io::Error::other)
-            .and_then(|b| safe_fs::write_atomic(&path, &b));
+            .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
         if let Err(e) = kept {
             crate::event!(
                 log::Level::Error,
@@ -964,7 +966,10 @@ impl Job {
         if result == BurnInResult::Passed {
             let written = serde_json::to_vec_pretty(&marker)
                 .map_err(io::Error::other)
-                .and_then(|b| safe_fs::write_atomic(&self.disk.dir.join(MARKER_FILE), &b));
+                .and_then(|b| {
+                    crate::util::durable::DurableFile::new(&self.disk.dir.join(MARKER_FILE))
+                        .replace(&b)
+                });
             if let Err(e) = written {
                 crate::event!(
                     log::Level::Error,

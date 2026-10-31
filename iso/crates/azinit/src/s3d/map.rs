@@ -30,7 +30,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::util::http::ControlClient;
-use crate::util::safe_fs;
 
 /// The map this node took last and its memory, on the first data disk.
 pub const MAP_FILE: &str = "cluster-map.json";
@@ -122,7 +121,7 @@ fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
 fn write_json<T: Serialize>(p: &Path, v: &T) {
     let res = serde_json::to_vec_pretty(v)
         .map_err(std::io::Error::other)
-        .and_then(|b| safe_fs::write_atomic(p, &b));
+        .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b));
     if let Err(e) = res {
         log::error!(target: "azlin::map", "{}: {e}", p.display());
     }

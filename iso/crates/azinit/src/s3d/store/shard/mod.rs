@@ -663,7 +663,7 @@ fn copy_index_file(from: &Path, to: &Path, cfg: IndexConfig) -> io::Result<u64> 
     ix.copy_to(&tmp)?;
     drop(ix);
     std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, to)?;
+    crate::util::durable::rename_synced(&tmp, to)?;
     Ok(std::fs::metadata(to)?.len())
 }
 
@@ -730,7 +730,7 @@ fn check_identity(shard_dir: &Path, id: u32) -> io::Result<()> {
             Ok(())
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            crate::util::safe_fs::write_atomic(&path, id.to_string().as_bytes())
+            crate::util::durable::DurableFile::new(&path).replace(id.to_string().as_bytes())
         }
         Err(e) => Err(e),
     }

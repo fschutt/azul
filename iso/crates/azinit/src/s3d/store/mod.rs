@@ -40,6 +40,8 @@ const READ_THREADS_PER_DISK: usize = 16;
 /// Present in a disk's directory while its pieces move elsewhere. It survives restarts, so the
 /// evacuation resumes.
 pub const EVACUATING_MARKER: &str = "EVACUATING";
+/// `garbage.json` is written at most this often per disk (seconds).
+const GARBAGE_SAVE_SECS: i64 = 10;
 
 /// One data disk of the store.
 pub struct Disk {
@@ -56,6 +58,9 @@ pub struct Disk {
     /// committed or never recorded. Persisted in `garbage.json`. meta.db counts the garbage of
     /// committed changes itself.
     garbage: Mutex<HashMap<u32, u64>>,
+    /// When `garbage.json` was last written (unix seconds): at most once in
+    /// [`GARBAGE_SAVE_SECS`], so a GC pass over many pieces does not sync the disk for each.
+    garbage_saved: std::sync::atomic::AtomicI64,
     /// Set when a write failed (or the disk is full). No new pieces land here, and on a failed
     /// disk the slot audit counts the pieces as absent.
     pub failed: AtomicBool,
@@ -81,6 +86,7 @@ impl Disk {
             writer,
             reads: Arc::new(Semaphore::new(READ_THREADS_PER_DISK)),
             garbage: Mutex::new(garbage),
+            garbage_saved: std::sync::atomic::AtomicI64::new(0),
             failed: AtomicBool::new(false),
             evacuating: AtomicBool::new(dir.join(EVACUATING_MARKER).exists()),
         })
@@ -228,13 +234,12 @@ impl Store {
             .ok_or_else(|| StoreError::UnknownDisk(label.into()))?;
         d.evacuating.store(on, Ordering::Relaxed);
         let marker = d.dir.join(EVACUATING_MARKER);
+        let marker = crate::util::durable::DurableFile::new(marker);
         if on {
-            std::fs::write(&marker, b"")?;
-        } else if let Err(e) = std::fs::remove_file(&marker) {
+            marker.replace(b"")?;
+        } else if let Err(e) = marker.remove() {
             // A marker left behind makes the disk evacuate again after a restart.
-            if e.kind() != io::ErrorKind::NotFound {
-                log::warn!(target: "azlin::disk", "{label}: {EVACUATING_MARKER} stays: {e}");
-            }
+            log::warn!(target: "azlin::disk", "{label}: {EVACUATING_MARKER} stays: {e}");
         }
         Ok(())
     }
@@ -437,13 +442,21 @@ impl Store {
             let mut g = d.garbage.lock().unwrap_or_else(|p| p.into_inner());
             let n = g.entry(loc.volume).or_insert(0);
             *n = n.saturating_add(volume::needle_size(loc.len));
+            // the counts are kept in memory too, and written at most every GARBAGE_SAVE_SECS: a
+            // write skipped or failed loses them only across a restart (compaction then recounts
+            // the volume)
+            let t = crate::util::now();
+            if t.saturating_sub(d.garbage_saved.load(Ordering::Relaxed)) < GARBAGE_SAVE_SECS {
+                return;
+            }
+            d.garbage_saved.store(t, Ordering::Relaxed);
             let snapshot = g.clone();
             drop(g);
-            // the counts are kept in memory too; a failed write loses them only across a restart
-            // (compaction then recounts the volume)
             let written = serde_json::to_vec(&snapshot)
                 .map_err(io::Error::other)
-                .and_then(|b| std::fs::write(d.dir.join("garbage.json"), b));
+                .and_then(|b| {
+                    crate::util::durable::DurableFile::new(d.dir.join("garbage.json")).replace(&b)
+                });
             if let Err(e) = written {
                 log::warn!(target: "azlin::disk", "{}: garbage.json: {e}", d.label);
             }

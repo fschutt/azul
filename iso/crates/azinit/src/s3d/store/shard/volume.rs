@@ -605,19 +605,7 @@ fn make_room(dir: &Path, file: &File, capacity: u64, preallocate: bool) -> io::R
         preallocate_file(file, capacity)?;
     }
     file.sync_all()?;
-    sync_dir(dir)
-}
-
-/// Syncs a directory, so a file created in it survives a power cut.
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let d = File::open(dir)?;
-        rustix::fs::fsync(&d).map_err(io::Error::from)?;
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
+    crate::util::durable::sync_dir(dir)
 }
 
 #[cfg(test)]

@@ -70,9 +70,9 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     // Next to the ring's segments, synced. The next run (or the next boot) reports it in the log,
     // and logship ships that.
     if let Some(dir) = super::ring::current_dir() {
-        if let Ok(mut f) = std::fs::File::create(dir.join(format!("panic-{run}.txt"))) {
-            let _ = f.write_all(msg.as_bytes()).and_then(|()| f.sync_all()); // kmsg has it too
-        }
+        // kmsg has it too: a failed write changes nothing
+        let _ = crate::util::durable::DurableFile::new(dir.join(format!("panic-{run}.txt")))
+            .replace(msg.as_bytes());
     }
     // The next run starts new children and knows nothing of these, so they must go.
     for c in &CHILDREN {

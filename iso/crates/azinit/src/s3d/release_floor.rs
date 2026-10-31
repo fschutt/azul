@@ -60,7 +60,7 @@ impl Floor {
             )));
         }
         let body = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        crate::util::safe_fs::write_atomic(path, &body)
+        crate::util::durable::DurableFile::new(path).replace(&body)
     }
 
     /// The node runs `release`: the floor rises to it; an allowed downgrade that now runs becomes

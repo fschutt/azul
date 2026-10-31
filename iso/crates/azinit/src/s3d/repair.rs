@@ -209,7 +209,7 @@ fn load_last_pass(node: &Node) -> Option<u64> {
 fn save_last_pass(node: &Node, at: u64) {
     let body = serde_json::json!({ "last_pass_at": at }).to_string();
     let path = audit_file(node);
-    if let Err(e) = crate::util::safe_fs::write_atomic(&path, body.as_bytes()) {
+    if let Err(e) = crate::util::durable::DurableFile::new(&path).replace(body.as_bytes()) {
         log::warn!(target: "azlin::audit", "{}: {e}", path.display());
     }
 }

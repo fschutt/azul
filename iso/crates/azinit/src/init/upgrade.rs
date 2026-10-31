@@ -74,7 +74,8 @@ fn record_floor(esp: &Path, version: &str) -> Result<(), String> {
         return Ok(());
     }
     let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-    safe_fs::write_atomic(&esp.join(FLOOR_FILE), format!("{version}\n").as_bytes())
+    crate::util::durable::DurableFile::new(&esp.join(FLOOR_FILE))
+        .replace(format!("{version}\n").as_bytes())
         .map_err(|e| e.to_string())
 }
 
@@ -407,21 +408,20 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
-            .and_then(|_| safe_fs::write_atomic(&slot_dir.join("kernel"), &bytes))
             .and_then(|_| {
-                safe_fs::write_atomic(
-                    &slot_dir.join(SLOT_VERSION),
-                    format!("{version}\n").as_bytes(),
-                )
+                crate::util::durable::DurableFile::new(&slot_dir.join("kernel")).replace(&bytes)
             })
             .and_then(|_| {
-                safe_fs::write_atomic(&esp.join(PENDING_EVIDENCE), pending_evidence.as_bytes())
+                crate::util::durable::DurableFile::new(&slot_dir.join(SLOT_VERSION))
+                    .replace(format!("{version}\n").as_bytes())
             })
             .and_then(|_| {
-                safe_fs::write_atomic(
-                    &esp.join("pending"),
-                    format!("{next}\n{version}\n").as_bytes(),
-                )
+                crate::util::durable::DurableFile::new(&esp.join(PENDING_EVIDENCE))
+                    .replace(pending_evidence.as_bytes())
+            })
+            .and_then(|_| {
+                crate::util::durable::DurableFile::new(&esp.join("pending"))
+                    .replace(format!("{next}\n{version}\n").as_bytes())
             });
         drop(hold);
         r.map_err(|e| format!("slot {next}: {e}"))?;
@@ -437,7 +437,8 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     // kexec_file_load takes a file descriptor. Writing the checked bytes to a root-owned file
     // means s3d cannot swap the kernel between the check and the load.
     let staged = Path::new(super::RUN_DIR).join("kexec-kernel");
-    safe_fs::write_atomic_mode(&staged, &bytes, 0o600)
+    crate::util::durable::DurableFile::secret(&staged)
+        .replace(&bytes)
         .map_err(|e| format!("{}: {e}", staged.display()))?;
     let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     use std::os::fd::AsFd;
@@ -547,7 +548,9 @@ const PROMOTED_FILE: &str = "promoted";
 fn record_promotion(esp: &Path, slot: &str, version: &str) -> Result<(), String> {
     let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
     let line = format!("{} {slot} {version}\n", crate::util::now());
-    safe_fs::write_atomic(&esp.join(PROMOTED_FILE), line.as_bytes()).map_err(|e| e.to_string())
+    crate::util::durable::DurableFile::new(&esp.join(PROMOTED_FILE))
+        .replace(line.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// Seconds since `slot` was promoted, from [`PROMOTED_FILE`]; none when it names another slot or
@@ -602,11 +605,9 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     });
     let record = |to: &str| -> Result<(), String> {
         let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-        safe_fs::write_atomic(
-            &esp.join(ROLLBACK_FILE),
-            format!("{now} {cur} {to}\n").as_bytes(),
-        )
-        .map_err(|e| e.to_string())
+        crate::util::durable::DurableFile::new(&esp.join(ROLLBACK_FILE))
+            .replace(format!("{now} {cur} {to}\n").as_bytes())
+            .map_err(|e| e.to_string())
     };
     let release = azlin_proto::version();
     match decision {
@@ -645,7 +646,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
 /// and takes `ready` away, so the loop does not try again until s3d hands over anew.
 pub fn record_failure(why: &str) {
     let failed = Path::new(NEXT_DIR).join("failed");
-    if let Err(e) = safe_fs::create_new(&failed, why.as_bytes()) {
+    if let Err(e) = crate::util::durable::DurableFile::new(&failed).replace(why.as_bytes()) {
         initwarn!("upgrade: {}: {e}", failed.display());
     }
     let ready = Path::new(NEXT_DIR).join("ready");
@@ -770,14 +771,16 @@ fn record_evidence(esp: &Path) -> Result<(), String> {
             .as_deref()
             .is_none_or(|h| azlin_proto::release::is_downgrade(h, f));
         if higher {
-            safe_fs::write_atomic(&esp.join(IMAGE_FLOOR_FILE), format!("{f}\n").as_bytes())
+            crate::util::durable::DurableFile::new(&esp.join(IMAGE_FLOOR_FILE))
+                .replace(format!("{f}\n").as_bytes())
                 .map_err(|e| e.to_string())?;
         }
     }
     if let Some(doc) = v.get("approvers").and_then(serde_json::Value::as_str) {
         let set = azlin_proto::approval::ApproverSet::parse(doc)?;
         if held.approvers.as_ref().is_none_or(|h| h.seq < set.seq) {
-            safe_fs::write_atomic(&esp.join(APPROVERS_FILE_ESP), doc.as_bytes())
+            crate::util::durable::DurableFile::new(&esp.join(APPROVERS_FILE_ESP))
+                .replace(doc.as_bytes())
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -802,7 +805,8 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
         .join("\n")
         + "\n";
     let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-    let r = safe_fs::write_atomic(&conf, new.as_bytes())
+    let r = crate::util::durable::DurableFile::new(&conf)
+        .replace(new.as_bytes())
         .and_then(|_| std::fs::remove_file(esp.join("pending")));
     drop(hold);
     r.map_err(|e| e.to_string())

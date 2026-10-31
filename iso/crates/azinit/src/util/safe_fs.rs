@@ -5,7 +5,8 @@
 //!
 //! So every read here opens without following a symlink and without blocking, takes only a regular
 //! file, and reads at most `cap` bytes. Every write creates a new file after unlinking whatever was
-//! there, so nothing planted is written through.
+//! there, so nothing planted is written through (a whole replace goes through
+//! [`super::durable::DurableFile`], which builds on [`create_new_file_mode`]).
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -108,51 +109,10 @@ pub fn temp_beside(path: &Path) -> io::Result<std::path::PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
-/// Replaces `path` with `body`: written to `<name>.new` ([`create_new_file`]), synced, and renamed
-/// over `path`, so a reader sees the old file or the new one, never half of one.
-pub fn write_atomic(path: &Path, body: &[u8]) -> io::Result<()> {
-    write_atomic_mode(path, body, 0o644)
-}
-
-/// [`write_atomic`] with the permission bits `mode` from the start (a secret is never readable by
-/// others, not even between the write and a chmod).
-pub fn write_atomic_mode(path: &Path, body: &[u8], mode: u32) -> io::Result<()> {
-    let tmp = temp_beside(path)?;
-    let mut f = create_new_file_mode(&tmp, mode)?;
-    f.write_all(body)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Duration;
-
-    #[test]
-    fn every_file_s3d_replaces_is_on_disk_before_its_rename() {
-        // A rename over a file whose new bytes are still in the page cache leaves an empty file
-        // after a power cut (XFS): the control cache, the remembered generations, the pins, the
-        // release floor. A node then boots without what it trusted.
-        let sources = [
-            ("s3d/control.rs", include_str!("../s3d/control.rs")),
-            (
-                "s3d/release_floor.rs",
-                include_str!("../s3d/release_floor.rs"),
-            ),
-            ("s3d/repair.rs", include_str!("../s3d/repair.rs")),
-            ("util/dns.rs", include_str!("dns.rs")),
-        ];
-        for (name, src) in sources {
-            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
-            let flat: String = code.split_whitespace().collect();
-            assert!(
-                !flat.contains("std::fs::rename(&tmp"),
-                "{name} renames a temporary file it did not sync: use safe_fs::write_atomic"
-            );
-        }
-    }
 
     /// Runs `f` on a thread and gives up after 5 s (a reader that blocks forever must not hang the
     /// test run).
@@ -213,7 +173,9 @@ mod tests {
         let conf = d.path().join("limine.conf");
         std::fs::write(&conf, "old").unwrap();
         std::os::unix::fs::symlink(&victim, d.path().join("limine.conf.new")).unwrap();
-        write_atomic(&conf, b"new").unwrap();
+        crate::util::durable::DurableFile::new(&conf)
+            .replace(b"new")
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "intact");
         assert!(!d.path().join("limine.conf.new").exists());

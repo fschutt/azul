@@ -499,9 +499,10 @@ pub async fn stage(
     };
     azlin_proto::image::check_kernel(&checked.manifest, &kernel)?;
     std::fs::create_dir_all(NEXT_DIR).map_err(|e| format!("{NEXT_DIR}: {e}"))?;
-    let tmp = PathBuf::from(NEXT_DIR).join("kernel.tmp");
-    std::fs::write(&tmp, &kernel).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, PathBuf::from(NEXT_DIR).join("kernel")).map_err(|e| e.to_string())?;
+    let staged = PathBuf::from(NEXT_DIR).join("kernel");
+    crate::util::durable::DurableFile::new(&staged)
+        .replace(&kernel)
+        .map_err(|e| format!("{}: {e}", staged.display()))?;
     let lists_json = serde_json::to_vec(
         &lists
             .iter()
@@ -517,14 +518,15 @@ pub async fn stage(
         (APPROVALS_FILE, approvals.concat().as_bytes()),
         (APPROVERS_FILE, lists_json.as_slice()),
     ] {
-        std::fs::write(PathBuf::from(NEXT_DIR).join(name), bytes)
+        crate::util::durable::DurableFile::new(PathBuf::from(NEXT_DIR).join(name))
+            .replace(bytes)
             .map_err(|e| format!("{NEXT_DIR}/{name}: {e}"))?;
     }
     let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
     match floor.permission_for(version) {
-        Some(p) => {
-            std::fs::write(&downgrade, p).map_err(|e| format!("{}: {e}", downgrade.display()))?
-        }
+        Some(p) => crate::util::durable::DurableFile::new(&downgrade)
+            .replace(p.as_bytes())
+            .map_err(|e| format!("{}: {e}", downgrade.display()))?,
         None => match std::fs::remove_file(&downgrade) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -554,7 +556,9 @@ pub(crate) async fn drain(node: &Node) {
 pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     if under_init() {
         let ready = PathBuf::from(NEXT_DIR).join("ready");
-        std::fs::write(&ready, &plan.version).map_err(|e| format!("{}: {e}", ready.display()))?;
+        crate::util::durable::DurableFile::new(&ready)
+            .replace(plan.version.as_bytes())
+            .map_err(|e| format!("{}: {e}", ready.display()))?;
         super::status::status_event(
             "upgrade",
             format!("handing over to init for {}", plan.version),

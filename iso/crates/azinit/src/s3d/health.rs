@@ -246,7 +246,9 @@ impl HealthFiles {
             );
         };
         let path = dir.join(r.file_name());
-        std::fs::write(&path, b"").map_err(|e| format!("{}: {e}", path.display()))
+        crate::util::durable::DurableFile::new(&path)
+            .replace(b"")
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 

@@ -192,7 +192,9 @@ pub fn open_file(
     let f = std::fs::File::create(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
     let mut w = std::io::BufWriter::new(f);
     open_to(key, path, &mut r, &mut w).map_err(|e| e.to_string())?;
-    w.flush().map_err(|e| e.to_string())?;
+    let f = w.into_inner().map_err(|e| e.to_string())?;
+    // on the disk before the caller renames it into the download's place
+    f.sync_all().map_err(|e| e.to_string())?;
     Ok(true)
 }
 

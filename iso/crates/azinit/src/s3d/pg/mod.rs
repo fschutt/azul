@@ -415,7 +415,7 @@ impl PgEngine {
         };
         let res = serde_json::to_vec(&s)
             .map_err(std::io::Error::other)
-            .and_then(|b| crate::util::safe_fs::write_atomic(p, &b));
+            .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b));
         if let Err(e) = res {
             crate::event!(
                 log::Level::Error,
@@ -506,7 +506,7 @@ impl PgEngine {
         };
         let res = serde_json::to_vec(&file)
             .map_err(std::io::Error::other)
-            .and_then(|b| crate::util::safe_fs::write_atomic(p, &b));
+            .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b));
         if let Err(e) = res {
             crate::event!(
                 log::Level::Error,

@@ -1849,7 +1849,7 @@ fn move_state_home(home: &std::path::Path, dirs: &[PathBuf]) {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            crate::util::safe_fs::write_atomic_mode(&to, &b, 0o600)
+            crate::util::durable::DurableFile::secret(&to).replace(&b)
         });
         match copied {
             Ok(()) => {

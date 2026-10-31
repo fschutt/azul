@@ -157,7 +157,7 @@ fn write(label: &str, h: &azlin_proto::disklife::health::DiskHealth) {
     let path = Path::new(HEALTH_DIR).join(format!("{label}.json"));
     let res = serde_json::to_vec(h)
         .map_err(std::io::Error::other)
-        .and_then(|b| crate::util::safe_fs::write_atomic_mode(&path, &b, 0o644));
+        .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
     if let Err(e) = res {
         initwarn!("{}: {e}", path.display());
     }

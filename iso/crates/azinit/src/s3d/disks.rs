@@ -664,7 +664,8 @@ pub(crate) fn request_init_with(what: &str, content: &[u8]) -> Result<(), String
             "asking init for {what}: no {REQUEST_DIR} (no init here)"
         ));
     }
-    crate::util::safe_fs::write_atomic(&Path::new(REQUEST_DIR).join(what), content)
+    crate::util::durable::DurableFile::new(&Path::new(REQUEST_DIR).join(what))
+        .replace(content)
         .map_err(|e| format!("asking init for {what}: {e}"))
 }
 

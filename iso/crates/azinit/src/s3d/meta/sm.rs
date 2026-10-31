@@ -56,25 +56,7 @@ pub struct StateMachine {
     epoch: u64,
 }
 
-/// Renames `from` to `to`, then syncs `to`'s directory: a power cut after it can neither bring
-/// the old name back nor lose the new file, while the node went on as if it were there (R36).
-pub(crate) fn rename_synced(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)?;
-    sync_dir(to.parent().unwrap_or_else(|| Path::new(".")))
-}
-
-/// Syncs a directory's entries to the disk.
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::fs::File::open(dir)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
-}
+use crate::util::durable::rename_synced;
 
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
@@ -198,16 +180,12 @@ fn read_info(p: &Path) -> Option<SnapInfo> {
 fn rotate_snapshots(snap_dir: &Path, info: &SnapInfo) -> std::io::Result<()> {
     if let Some(old) = read_info(&snap_dir.join(CURRENT)) {
         if old.file != info.file {
-            crate::util::safe_fs::write_atomic(
-                &snap_dir.join(PREVIOUS),
-                &serde_json::to_vec(&old).map_err(io_err)?,
-            )?;
+            crate::util::durable::DurableFile::new(&snap_dir.join(PREVIOUS))
+                .replace(&serde_json::to_vec(&old).map_err(io_err)?)?;
         }
     }
-    crate::util::safe_fs::write_atomic(
-        &snap_dir.join(CURRENT),
-        &serde_json::to_vec(info).map_err(io_err)?,
-    )?;
+    crate::util::durable::DurableFile::new(&snap_dir.join(CURRENT))
+        .replace(&serde_json::to_vec(info).map_err(io_err)?)?;
     let keep: Vec<String> = [CURRENT, PREVIOUS]
         .iter()
         .filter_map(|f| read_info(&snap_dir.join(f)))

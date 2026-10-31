@@ -338,7 +338,7 @@ fn tick(node: &Node, seen: &mut Seen) {
         let body = peers_body(&azlin_proto::netops::peers_of(&st.snap, me));
         if seen.peers.as_deref() != Some(body.as_str()) {
             let path = std::path::Path::new(PEERS_FILE);
-            match crate::util::safe_fs::write_atomic_mode(path, body.as_bytes(), 0o600) {
+            match crate::util::durable::DurableFile::secret(path).replace(body.as_bytes()) {
                 Ok(()) => {
                     seen.peers = Some(body);
                     seen.peers_error = None;

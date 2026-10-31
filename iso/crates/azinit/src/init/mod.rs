@@ -121,11 +121,8 @@ fn prepare_run_dirs() {
 /// (0400).
 fn install_node_toml(text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    crate::util::safe_fs::write_atomic_mode(
-        std::path::Path::new(NODE_TOML),
-        text.as_bytes(),
-        0o600,
-    )?;
+    crate::util::durable::DurableFile::secret(std::path::Path::new(NODE_TOML))
+        .replace(text.as_bytes())?;
     sys::chown(NODE_TOML, supervisor::S3D_UID, supervisor::S3D_UID)?;
     std::fs::set_permissions(NODE_TOML, std::fs::Permissions::from_mode(0o400))
 }

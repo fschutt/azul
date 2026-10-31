@@ -32,7 +32,6 @@ use serde_json::json;
 
 use crate::util::http::ControlClient;
 use crate::util::now;
-use crate::util::safe_fs;
 
 /// The snapshot plus everything unsealed from it. Replaced whole on every successful poll.
 pub struct Unsealed {
@@ -204,7 +203,7 @@ fn load_remembered(p: &Path) -> Vec<GenerationRow> {
 fn save_remembered(p: &Path, rows: &[GenerationRow]) {
     let res = serde_json::to_vec_pretty(rows)
         .map_err(std::io::Error::other)
-        .and_then(|b| safe_fs::write_atomic(p, &b));
+        .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b));
     if let Err(e) = res {
         log::error!(target: "azlin::master_trust", "{}: {e}", p.display());
     }
@@ -227,7 +226,7 @@ fn load_sticky(p: &Path) -> Sticky {
 fn save_sticky(p: &Path, sticky: &Sticky) {
     let res = serde_json::to_vec(sticky)
         .map_err(std::io::Error::other)
-        .and_then(|bytes| safe_fs::write_atomic(p, &bytes));
+        .and_then(|bytes| crate::util::durable::DurableFile::new(p).replace(&bytes));
     if let Err(e) = res {
         log::warn!(target: "azlin::control_cache", "{}: {e}", p.display());
     }
@@ -262,7 +261,7 @@ fn save_pins(p: &Path, pins: &[Pin]) {
     };
     let res = serde_json::to_vec_pretty(&file)
         .map_err(std::io::Error::other)
-        .and_then(|bytes| safe_fs::write_atomic(p, &bytes));
+        .and_then(|bytes| crate::util::durable::DurableFile::new(p).replace(&bytes));
     if let Err(e) = res {
         log::warn!(target: "azlin::master_trust", "{}: {e}", p.display());
     }
@@ -627,7 +626,7 @@ impl Control {
         let Some(p) = &self.cache_path else { return };
         let res = serde_json::to_vec(snap)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| safe_fs::write_atomic(p, &bytes));
+            .and_then(|bytes| crate::util::durable::DurableFile::new(p).replace(&bytes));
         if let Err(e) = res {
             log::warn!(target: "azlin::control_cache", "control: cache write failed: {e}");
         }

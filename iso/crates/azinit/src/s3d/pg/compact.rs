@@ -190,7 +190,7 @@ fn load(shard_dir: &Path) -> Option<JobFile> {
 
 fn save(shard_dir: &Path, f: &JobFile) -> io::Result<()> {
     let b = serde_json::to_vec(f).map_err(io::Error::other)?;
-    crate::util::safe_fs::write_atomic(&job_path(shard_dir), &b)
+    crate::util::durable::DurableFile::new(&job_path(shard_dir)).replace(&b)
 }
 
 /// One live shard of a window.
@@ -221,8 +221,7 @@ fn refresh_index_copy(ix: &Index, shard_dir: &Path) -> io::Result<()> {
     }
     ix.copy_to(&tmp)?;
     File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, &to)?;
-    File::open(shard_dir)?.sync_all()
+    crate::util::durable::rename_synced(&tmp, &to)
 }
 
 /// Deletes volume files and syncs their directory; a file already gone is fine.

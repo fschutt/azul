@@ -60,7 +60,7 @@ pub fn publish_blank(rescan: &str) {
     let path = Path::new(HEALTH_DIR).join(BLANK_FILE);
     let res = std::fs::create_dir_all(HEALTH_DIR)
         .and_then(|_| serde_json::to_vec(&list).map_err(std::io::Error::other))
-        .and_then(|b| crate::util::safe_fs::write_atomic_mode(&path, &b, 0o644));
+        .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
     if let Err(e) = res {
         initwarn!("{}: {e}", path.display());
     }
@@ -77,7 +77,7 @@ fn answer(disk: &str, label: &str, error: Option<String>) {
     let path = format_answer_path(disk);
     let res = serde_json::to_vec(&a)
         .map_err(std::io::Error::other)
-        .and_then(|b| crate::util::safe_fs::write_atomic_mode(&path, &b, 0o644));
+        .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
     if let Err(e) = res {
         initwarn!("{}: {e}", path.display());
     }

@@ -4,6 +4,7 @@
 
 pub mod deadline_io;
 pub mod dns;
+pub mod durable;
 pub mod http;
 pub mod logging;
 pub mod logrec;

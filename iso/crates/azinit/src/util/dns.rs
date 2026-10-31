@@ -637,7 +637,9 @@ fn save(
         forgotten: forgotten.clone(),
     };
     let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-    super::safe_fs::write_atomic(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
+    crate::util::durable::DurableFile::new(path)
+        .replace(&bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 impl NodeResolver {
