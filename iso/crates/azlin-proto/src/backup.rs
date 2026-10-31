@@ -464,9 +464,66 @@ pub fn expired(env: &str, names: &[String], now: i64, keep: Days) -> Vec<String>
         .collect()
 }
 
+/// The name an upload of the export `name` goes to before it is renamed into place whole, so a
+/// broken upload never stands as an export.
+pub fn part_name(name: &str) -> String {
+    format!("{name}.part")
+}
+
+/// What exports of `env` of a day before `now`'s left unfinished among `names`: an upload to its
+/// [`part_name`] a crash or a cut connection stopped before the rename (DURABLE27 round 2: each
+/// stayed in the copy for good, since [`expired`] takes exports only), and in a folder a local
+/// write's staging file (`<name>.<run>.<n>.new`). What an export deletes with the expired ones;
+/// today's stay: another export of today may be writing them.
+pub fn stale_parts(env: &str, names: &[String], now: i64) -> Vec<String> {
+    let today = crate::time::day_start(now);
+    let export_of = |n: &str| -> Option<i64> {
+        if let Some(e) = n.strip_suffix(".part") {
+            return export_day(env, e);
+        }
+        let at = n.find(".azlb.")?;
+        n.ends_with(".new")
+            .then(|| export_day(env, &n[..at + ".azlb".len()]))
+            .flatten()
+    };
+    names
+        .iter()
+        .filter(|n| export_of(n).is_some_and(|d| d < today))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DURABLE27 round 2: an upload a crash cut off before its rename stayed in the copy for
+    /// good, and a local write's staging file in its folder; an earlier day's of this
+    /// environment goes, today's (an export of today may be writing it), another
+    /// environment's and the exports themselves stay.
+    #[test]
+    fn round2_an_earlier_day_s_unfinished_export_upload_is_stale() {
+        let now = crate::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+        let names: Vec<String> = [
+            "turso-trial-2026-10-20.azlb.part",
+            "turso-trial-2026-10-29.azlb.part",
+            "turso-prod-2026-10-20.azlb.part",
+            "turso-trial-2026-10-20.azlb",
+            "turso-trial-2026-10-21.azlb.0123456789abcdef.0.new",
+            "turso-trial-2026-10-29.azlb.0123456789abcdef.1.new",
+            "notes.part",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            stale_parts("trial", &names, now),
+            vec![
+                "turso-trial-2026-10-20.azlb.part".to_string(),
+                "turso-trial-2026-10-21.azlb.0123456789abcdef.0.new".to_string(),
+            ]
+        );
+        assert_eq!(part_name("turso-trial-2026-10-29.azlb"), names[1]);
+    }
 
     fn fk(table: &str, parent: &str) -> ForeignKey {
         ForeignKey {

@@ -786,3 +786,131 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     assert!(d.ok, "{d:?}");
     assert_eq!(d.dangling, ["zchild -> aparent: 1 row(s)"], "{d:?}");
 }
+
+/// The off-site copy with `stale` (an earlier day's unfinished upload), `today` (today's) and
+/// `other` (another environment's) parts in `backups/`, served from `dir`.
+async fn copy_with_parts(
+    dir: &std::path::Path,
+) -> (
+    azlin_proto::node_toml::OffsiteToml,
+    azinit::s3d::offsite::DavClient,
+) {
+    let dav =
+        std::sync::Arc::new(crate::davmock::Dav::new(&dir.join("dav"), Some("u1:pw")).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/azlin/", listener.local_addr().unwrap());
+    tokio::spawn(crate::davmock::serve_listener(dav, listener));
+    let cfg = azlin_proto::node_toml::OffsiteToml {
+        url: Some(url),
+        user: Some("u1".into()),
+        password: Some("pw".into()),
+        env: Some("trial".into()),
+        recipients: vec![age::x25519::Identity::generate().to_public().to_string()],
+        ..Default::default()
+    };
+    let copy = azinit::s3d::offsite::DavClient::new(&cfg, reqwest::Client::new()).unwrap();
+    copy.ready().await.unwrap();
+    for n in [
+        "turso-trial-2026-10-20.azlb.part",
+        "turso-trial-2026-10-29.azlb.part",
+        "turso-prod-2026-10-20.azlb.part",
+    ] {
+        copy.put_bytes(
+            &format!("backups/{n}"),
+            bytes::Bytes::from_static(b"half an upload"),
+        )
+        .await
+        .unwrap();
+    }
+    (cfg, copy)
+}
+
+/// DURABLE27 round 2: an export upload a crash or a cut connection stopped before its rename
+/// stayed in the copy for good (the pruning takes exports only). The server's next export
+/// deletes an earlier day's; another environment's stays, and its own leaves no part.
+#[tokio::test]
+async fn a_stale_part_upload_is_deleted_by_the_next_export() {
+    azinit::util::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    let db = turso_in(&dir.path().join("turso"));
+    db.execute("create table t(id integer primary key, v text)", vec![])
+        .await
+        .unwrap();
+    db.execute("insert into t(v) values('x')", vec![])
+        .await
+        .unwrap();
+    let (cfg, copy) = copy_with_parts(dir.path()).await;
+    let plan = azinit::s3d::turso_export::plan_of(&cfg, azlin_proto::units::Days::new(30)).unwrap();
+    let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, made_at)
+        .await
+        .unwrap();
+    assert_eq!(
+        done.pruned,
+        vec!["turso-trial-2026-10-20.azlb.part".to_string()]
+    );
+    let mut left = copy.list("backups/").await.unwrap();
+    left.sort();
+    assert_eq!(
+        left,
+        vec![
+            "turso-prod-2026-10-20.azlb.part".to_string(),
+            "turso-trial-2026-10-29.azlb".to_string(),
+        ]
+    );
+}
+
+/// DURABLE27 round 2: `backup export --offsite` put the file straight to the export's name, so
+/// a cut-off upload stood as the newest export (the one the pruning always keeps), and an
+/// earlier day's unfinished upload stayed for good. It goes through a part renamed once whole
+/// now, and the stale part goes with the expired exports.
+#[tokio::test]
+async fn a_stale_part_upload_is_deleted_by_the_next_operator_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_cfg, copy) = copy_with_parts(dir.path()).await;
+    let now = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+    let (at, gone) = super::super::offsite::put_export(
+        &copy,
+        "trial",
+        "turso-trial-2026-10-29.azlb",
+        b"the whole export".to_vec(),
+        now,
+        azlin_proto::units::Days::new(30),
+    )
+    .await
+    .unwrap();
+    assert_eq!(at, "backups/turso-trial-2026-10-29.azlb");
+    assert_eq!(gone, vec!["turso-trial-2026-10-20.azlb.part".to_string()]);
+    let mut left = copy.list("backups/").await.unwrap();
+    left.sort();
+    assert_eq!(
+        left,
+        vec![
+            "turso-prod-2026-10-20.azlb.part".to_string(),
+            "turso-trial-2026-10-29.azlb".to_string(),
+        ]
+    );
+    let file = copy
+        .get(&at, None, azlin_proto::units::ByteSize::mib(1))
+        .await
+        .unwrap();
+    assert_eq!(file.as_deref(), Some(&b"the whole export"[..]));
+}
+
+/// DURABLE27 round 2: a scheduled export a crash cut off left its staging file in the exports'
+/// folder for good; the next export's pruning deletes an earlier day's and keeps today's.
+#[test]
+fn a_staging_file_a_crashed_export_left_in_the_folder_is_pruned() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+    let old = "turso-trial-2026-10-21.azlb.0123456789abcdef.0.new";
+    let today = "turso-trial-2026-10-29.azlb.0123456789abcdef.1.new";
+    for n in [old, today, "turso-trial-2026-10-28.azlb"] {
+        std::fs::write(dir.path().join(n), b"x").unwrap();
+    }
+    let gone = prune_dir(dir.path(), "trial", now, azlin_proto::units::Days::new(30)).unwrap();
+    assert_eq!(gone, vec![old.to_string()]);
+    assert!(!dir.path().join(old).exists());
+    assert!(dir.path().join(today).exists());
+    assert!(dir.path().join("turso-trial-2026-10-28.azlb").exists());
+}

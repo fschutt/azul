@@ -175,7 +175,7 @@ pub async fn export_to<H: HttpPost>(
     dav.ready().await.map_err(target)?;
     let name = backup::file_name(&plan.env, now);
     let at = format!("{OFFSITE_DIR}{name}");
-    let part = format!("{at}.part");
+    let part = format!("{OFFSITE_DIR}{}", backup::part_name(&name));
     dav.put_bytes(&part, Bytes::from(sealed))
         .await
         .map_err(target)?;
@@ -184,7 +184,12 @@ pub async fn export_to<H: HttpPost>(
     let mut pruned = Vec::new();
     match dav.list(OFFSITE_DIR).await {
         Ok(names) => {
-            for n in backup::expired(&plan.env, &names, now, plan.keep) {
+            // and what an earlier day's export left unfinished (DURABLE27 round 2)
+            let stale = backup::stale_parts(&plan.env, &names, now);
+            for n in backup::expired(&plan.env, &names, now, plan.keep)
+                .into_iter()
+                .chain(stale)
+            {
                 match dav.delete(&format!("{OFFSITE_DIR}{n}")).await {
                     Ok(()) => pruned.push(n),
                     Err(e) => {

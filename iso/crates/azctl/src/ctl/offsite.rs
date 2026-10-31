@@ -135,21 +135,43 @@ pub async fn upload_export(
     dav.ready()
         .await
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let (at, gone) = put_export(&dav, env, name, export, now, cfg.backup_keep_days(env)).await?;
+    Ok((format!("{shown}{at}"), gone))
+}
+
+/// Puts `export` into the copy `dav` as `backups/<name>`, then deletes the exports of `env` older
+/// than `keep` and what an earlier day's export left unfinished; its path and what went. The
+/// upload goes to a name of its own first and takes the export's place once whole (DURABLE27
+/// round 2: it went straight to the export's name, so a cut-off upload stood as the newest
+/// export, the one [`super::backup::expired`] always keeps).
+pub async fn put_export(
+    dav: &azinit::s3d::offsite::DavClient,
+    env: &str,
+    name: &str,
+    export: Vec<u8>,
+    now: i64,
+    keep: azlin_proto::units::Days,
+) -> anyhow::Result<(String, Vec<String>)> {
     let at = format!("{BACKUPS}{name}");
-    dav.put_bytes(&at, bytes::Bytes::from(export))
+    let part = format!("{BACKUPS}{}", super::backup::part_name(name));
+    dav.put_bytes(&part, bytes::Bytes::from(export))
         .await
-        .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("{part}: {e}"))?;
+    dav.rename(&part, &at)
+        .await
+        .map_err(|e| anyhow::anyhow!("{part} to {at}: {e}"))?;
     let names = dav
         .list(BACKUPS)
         .await
         .map_err(|e| anyhow::anyhow!("{BACKUPS}: {e}"))?;
-    let gone = super::backup::expired(env, &names, now, cfg.backup_keep_days(env));
+    let mut gone = super::backup::expired(env, &names, now, keep);
+    gone.extend(super::backup::stale_parts(env, &names, now));
     for n in &gone {
         dav.delete(&format!("{BACKUPS}{n}"))
             .await
             .map_err(|e| anyhow::anyhow!("{BACKUPS}{n}: {e}"))?;
     }
-    Ok((format!("{shown}{at}"), gone))
+    Ok((at, gone))
 }
 
 /// The names in the off-site copy's backups folder (the exports `backup export --offsite` put

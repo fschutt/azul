@@ -23,8 +23,8 @@ use super::control::Ctl;
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
-    digest, expired, export_day, file_name, quote_ident, restore_pages, Export, TableDump, FORMAT,
-    MAX_EXPORT_BYTES,
+    digest, expired, export_day, file_name, part_name, quote_ident, restore_pages, stale_parts,
+    Export, TableDump, FORMAT, MAX_EXPORT_BYTES,
 };
 
 /// A restore goes into an empty database, or with `force` into one that holds rows.
@@ -501,7 +501,8 @@ pub fn schedule(
     Ok(a)
 }
 
-/// Deletes the exports of `env` in the local folder `dir` that [`expired`] names; their names.
+/// Deletes the exports of `env` in the local folder `dir` that [`expired`] names, and the staging
+/// files an earlier day's export left there ([`stale_parts`]); their names.
 pub fn prune_dir(
     dir: &std::path::Path,
     env: &str,
@@ -511,7 +512,8 @@ pub fn prune_dir(
     let names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
-    let gone = expired(env, &names, now, keep);
+    let mut gone = expired(env, &names, now, keep);
+    gone.extend(stale_parts(env, &names, now));
     for n in &gone {
         std::fs::remove_file(dir.join(n))?;
     }
