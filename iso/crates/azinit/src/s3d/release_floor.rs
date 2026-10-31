@@ -19,6 +19,11 @@ use serde::{Deserialize, Serialize};
 /// The floor's file, next to `control-cache.json`.
 pub const FILE: &str = "release-floor.json";
 
+/// How long a downgrade the operator allowed stays allowed: `azctl rollback` is for now, not a
+/// standing licence that a later Turso change of `desired_release` could use (DURABLE27 round 2:
+/// an allowance never expired).
+pub const ALLOW_SECS: i64 = 7 * 86_400;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Floor {
     /// The highest ordered version this node ran. None before the first. [`Floor::refuses`]
@@ -32,6 +37,10 @@ pub struct Floor {
     /// with the kernel (`downgrade.sig`), which checks it again; without it init refuses.
     #[serde(default)]
     pub permission: Option<String>,
+    /// Until when [`Floor::allow`] holds (unix seconds). An allowance without one (written before
+    /// the expiry) holds no more.
+    #[serde(default)]
+    pub allow_until: Option<i64>,
     /// Set when the file exists and does not read: why. Such a floor refuses every upgrade and is
     /// never saved over, so a deleted or corrupted file cannot quietly lift the floor. Not stored.
     #[serde(skip)]
@@ -74,6 +83,7 @@ impl Floor {
             self.highest = Some(release.to_string());
             self.allow = None;
             self.permission = None;
+            self.allow_until = None;
             return true;
         }
         if release::version_key(release).is_none() {
@@ -99,7 +109,7 @@ impl Floor {
             ));
         }
         let floor = self.highest.as_deref()?;
-        if !release::is_downgrade(want, floor) || self.allow.as_deref() == Some(want) {
+        if !release::is_downgrade(want, floor) || self.allowed(want, crate::util::now()) {
             return None;
         }
         Some(format!(
@@ -114,11 +124,18 @@ impl Floor {
     pub fn allow(&mut self, version: &str, permission: &str) {
         self.allow = Some(version.to_string());
         self.permission = Some(permission.to_string());
+        self.allow_until = Some(crate::util::now().saturating_add(ALLOW_SECS));
     }
 
-    /// The permission to hand to init with a kernel for `version`, if the operator allowed it.
+    /// Whether the operator allowed `version` and the allowance still holds at `now`.
+    pub fn allowed(&self, version: &str, now: i64) -> bool {
+        self.allow.as_deref() == Some(version) && self.allow_until.is_some_and(|until| now < until)
+    }
+
+    /// The permission to hand to init with a kernel for `version`, if the operator allowed it and
+    /// the allowance still holds.
     pub fn permission_for(&self, version: &str) -> Option<&str> {
-        (self.allow.as_deref() == Some(version))
+        self.allowed(version, crate::util::now())
             .then_some(self.permission.as_deref())
             .flatten()
     }
@@ -182,5 +199,36 @@ mod tests {
         );
         assert!(f.refuses("v0.9").is_some());
         assert_eq!(f.refuses("v2"), None, "forward again");
+    }
+
+    /// DURABLE27 round 2 (a K4 pattern): an allowed downgrade never expired, so a rollback the
+    /// operator allowed once stayed a licence a later Turso change of `desired_release` could use.
+    /// It holds for ALLOW_SECS; one written before the expiry holds no more.
+    #[test]
+    fn round2_an_allowed_downgrade_expires() {
+        let mut f = Floor {
+            highest: Some("2026.10.30".into()),
+            ..Floor::default()
+        };
+        f.allow("2026.10.20", "azlin-downgrade-v1 k 2026.10.20 s");
+        let now = crate::util::now();
+        assert!(f.allowed("2026.10.20", now));
+        assert_eq!(f.refuses("2026.10.20"), None);
+        assert!(
+            !f.allowed("2026.10.20", now + ALLOW_SECS + 1),
+            "the allowance never expired"
+        );
+        f.allow_until = Some(now - 1);
+        assert!(
+            f.refuses("2026.10.20").is_some(),
+            "an expired allowance let the downgrade through"
+        );
+        assert_eq!(f.permission_for("2026.10.20"), None);
+        // an allowance from before the expiry, as read from an old file
+        let old: Floor = serde_json::from_str(
+            r#"{"highest":"2026.10.30","allow":"2026.10.20","permission":"p"}"#,
+        )
+        .unwrap();
+        assert!(old.refuses("2026.10.20").is_some());
     }
 }
