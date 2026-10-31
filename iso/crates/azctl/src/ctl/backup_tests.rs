@@ -118,6 +118,48 @@ fn a_file_that_is_not_an_export_is_refused() {
     assert!(decode(&bytes).is_err(), "another format");
 }
 
+/// TESTREVIEW27 (backup_tests.rs:113): a brotli stream that inflates past the cap is refused
+/// after reading one byte more than it, never to its end: a few KiB of zeros that unpack to the
+/// cap plus one are "larger than" the cap, the cap itself is not (it is no JSON, so another
+/// error); and the node's seal refuses an export over its cap and seals one at it.
+#[test]
+fn an_export_that_inflates_past_its_cap_is_refused() {
+    const CAP: u64 = 1 << 20;
+    let zeros = |n: u64| {
+        let mut out = Vec::new();
+        {
+            let mut w = brotli::CompressorWriter::new(&mut out, 4096, 1, 22);
+            let chunk = vec![0u8; 64 * 1024];
+            let mut left = n;
+            while left > 0 {
+                let take = left.min(chunk.len() as u64) as usize;
+                w.write_all(&chunk[..take]).unwrap();
+                left -= take as u64;
+            }
+        }
+        out
+    };
+    let over = zeros(CAP + 1);
+    assert!(over.len() < 64 * 1024, "a small file: {} bytes", over.len());
+    let e = decode_capped(&over, CAP).unwrap_err().to_string();
+    assert!(e.contains("larger than"), "{e}");
+    let at = decode_capped(&zeros(CAP), CAP).unwrap_err().to_string();
+    assert!(!at.contains("larger than"), "the cap itself is taken in: {at}");
+    // a real export round-trips under a cap it fits
+    let bytes = encode(&export()).unwrap();
+    assert!(decode_capped(&bytes, CAP).is_ok());
+    // the node's seal: over its cap refused, at it sealed
+    let recipient = azlin_proto::age::parse_recipient(
+        "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+    )
+    .unwrap();
+    let json = serde_json::to_vec(&export()).unwrap().len() as u64;
+    let refused = azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json - 1)
+        .unwrap_err();
+    assert!(refused.contains("more than"), "{refused}");
+    assert!(azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json).is_ok());
+}
+
 /// The export lists tables by name, so a child (`drive_claims`) comes before the table its
 /// foreign key names (`drives`). A drill and a restore load the parents first, so the rows
 /// load with the foreign keys checked.

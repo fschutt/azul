@@ -119,12 +119,16 @@ pub fn due(last: Option<i64>, now: i64) -> bool {
 /// The export as the file the copy keeps: JSON, brotli as `azctl backup` compresses it, then
 /// encrypted to `recipients` (an age v1 file `azctl backup drill --from` opens).
 pub fn seal(e: &Export, recipients: &[[u8; 32]]) -> Result<Vec<u8>, String> {
+    seal_capped(e, recipients, backup::MAX_EXPORT_BYTES)
+}
+
+/// [`seal`] with `cap` in place of [`backup::MAX_EXPORT_BYTES`].
+pub fn seal_capped(e: &Export, recipients: &[[u8; 32]], cap: u64) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(e).map_err(|e| e.to_string())?;
-    if json.len() as u64 > backup::MAX_EXPORT_BYTES {
+    if json.len() as u64 > cap {
         return Err(format!(
-            "the export is {} bytes, more than {}",
-            json.len(),
-            backup::MAX_EXPORT_BYTES
+            "the export is {} bytes, more than {cap}",
+            json.len()
         ));
     }
     let mut packed = Vec::new();

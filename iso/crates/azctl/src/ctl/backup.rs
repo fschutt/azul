@@ -56,13 +56,19 @@ pub fn encode(e: &Export) -> anyhow::Result<Vec<u8>> {
 /// An export from its bytes (after decryption); another format or more than
 /// [`MAX_EXPORT_BYTES`] is refused.
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Export> {
+    decode_capped(bytes, MAX_EXPORT_BYTES)
+}
+
+/// [`decode`] with `cap` in place of [`MAX_EXPORT_BYTES`]: a stream that inflates past it is
+/// refused after `cap + 1` bytes, never read to its end.
+pub fn decode_capped(bytes: &[u8], cap: u64) -> anyhow::Result<Export> {
     let mut json = Vec::new();
     brotli::Decompressor::new(bytes, 4096)
-        .take(MAX_EXPORT_BYTES + 1)
+        .take(cap.saturating_add(1))
         .read_to_end(&mut json)?;
     anyhow::ensure!(
-        json.len() as u64 <= MAX_EXPORT_BYTES,
-        "the export is larger than {MAX_EXPORT_BYTES} bytes"
+        json.len() as u64 <= cap,
+        "the export is larger than {cap} bytes"
     );
     let e: Export = serde_json::from_slice(&json)?;
     anyhow::ensure!(
