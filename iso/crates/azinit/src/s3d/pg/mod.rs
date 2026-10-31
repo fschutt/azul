@@ -1123,6 +1123,11 @@ const DRAIN_ADVICE_AGAIN_SECS: i64 = 600;
 pub async fn run(node: Arc<Node>) {
     node.pg
         .set_catalog(Arc::new(crate::s3d::placed::MetaCatalog::new(&node)));
+    // the first pass and the first drain advice wait until the node looked at the cluster's
+    // liveness and at its disks once: before the disk monitor's first look this server's report
+    // withdrew its advice cluster-wide (K4-8), and before the liveness overlay the pass took every
+    // other server's disks as up
+    let _observed: crate::s3d::startup::Observed = node.startup.observed().await;
     let mut last_requests = node.stats.requests.load(Ordering::Relaxed);
     let mut last_active_at = 0i64;
     let mut wait = Duration::from_secs(30);

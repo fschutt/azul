@@ -582,3 +582,42 @@ fn k4_3_a_new_leader_counts_a_dead_server_down_from_the_tables_time() {
     track_down(&mut skewed, &[(3, false)], &ahead, T0);
     assert_eq!(skewed.get(&3), Some(&T0));
 }
+
+/// A map state that took `m` (signed and judged), kept in `dir`.
+fn judged_state(m: &ClusterMap, dir: &Path) -> crate::s3d::map::MapState {
+    let key = MapKey::generate(0);
+    let row: MapRow = key.sign(m).unwrap();
+    let state = crate::s3d::map::MapState::load("eu1", vec![key.pin(0)], false, Some(dir.into()));
+    assert_eq!(state.judge(&[key.root_row(T0)], &[row], T0).took, Some(1));
+    state
+}
+
+/// K4-7: until the placed storage was open (up to a minute after start), every PUT was written
+/// in the v1 block layout outside the PG placement, unseen by the PG check. A server takes the
+/// block path only when the start decided it has no placed storage: the map names none of its
+/// disks, or it never had a map.
+#[test]
+fn k4_7_the_block_path_is_decided_only_without_shard_disks_of_this_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = map(3);
+    let state = judged_state(&m, dir.path());
+    assert!(
+        !block_path_is_mine(Some(&state), 2),
+        "the map names server 2's disks: its writes wait for the shard store"
+    );
+    assert!(block_path_is_mine(Some(&state), 9), "no disk of server 9");
+    // a block cluster: no map at all
+    let none = crate::s3d::map::MapState::load("eu1", Vec::new(), false, None);
+    assert!(block_path_is_mine(Some(&none), 2));
+    assert!(block_path_is_mine(None, 2));
+    // a map whose cached copy no longer checks out: only its memory is left, nothing is decided
+    let cached = dir.path().join(crate::s3d::map::MAP_FILE);
+    let mut f: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cached).unwrap()).unwrap();
+    f["row"]["body"] = serde_json::Value::String("{}".into());
+    std::fs::write(&cached, serde_json::to_vec(&f).unwrap()).unwrap();
+    let damaged =
+        crate::s3d::map::MapState::load("eu1", Vec::new(), false, Some(dir.path().into()));
+    assert!(damaged.current().is_none() && damaged.memory().is_some());
+    assert!(!block_path_is_mine(Some(&damaged), 2));
+}

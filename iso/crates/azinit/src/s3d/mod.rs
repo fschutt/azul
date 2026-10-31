@@ -31,6 +31,7 @@ pub mod s3;
 #[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 pub mod smart;
+pub mod startup;
 pub mod state;
 pub mod status;
 pub mod store;
@@ -191,6 +192,9 @@ pub struct Node {
     /// The node's state home: every file of its own state is there, by the registry
     /// ([`state::StateFile`]).
     pub home: state::StateHome,
+    /// How far the start got: what serves or acts on the cluster waits for it
+    /// ([`startup::Startup`]).
+    pub startup: startup::Startup,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
     /// them into rate-limited `cluster_identity` events.
     pub refusals: cluster::caller::Refusals,
@@ -900,6 +904,7 @@ impl Node {
             },
             fresh: self.control.is_fresh(),
             auditing: self.repair.audit.gating(),
+            starting: self.startup.not_serving(),
         }
     }
 }
@@ -920,6 +925,9 @@ pub struct Readiness {
     pub fresh: bool,
     /// The first slot audit of a newcomer runs.
     pub auditing: bool,
+    /// The start has not decided the placed storage or seen the cluster's liveness yet
+    /// ([`startup::Startup::not_serving`]): why.
+    pub starting: Option<&'static str>,
 }
 
 impl Readiness {
@@ -960,6 +968,9 @@ impl Readiness {
                 false,
                 "refilling the slot: the first slot audit is running".into(),
             );
+        }
+        if let Some(why) = self.starting {
+            return (false, why.into());
         }
         if !self.fresh {
             return (
@@ -1679,6 +1690,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         floor: Mutex::new(floor),
         floor_path,
         home,
+        startup: startup::Startup::default(),
         refusals: Default::default(),
         shards: OnceLock::new(),
         pg: pg_engine,
@@ -2811,6 +2823,20 @@ mod tests {
             ..up
         };
         assert!(!auditing.serves().0 && auditing.works().0);
+        // K4-7: a node whose placed storage is not decided yet takes no clients; its background
+        // work goes on
+        let starting = Readiness {
+            starting: Some("starting: the shard disks are not open yet"),
+            ..up
+        };
+        assert_eq!(
+            starting.serves(),
+            (
+                false,
+                "starting: the shard disks are not open yet".to_string()
+            )
+        );
+        assert!(starting.works().0);
         for down in [
             Readiness {
                 draining: true,

@@ -924,7 +924,11 @@ pub async fn run(node: Arc<Node>) {
         let n = node.clone();
         if let Some(disks) = blocking(move || data_disks(&n)).await {
             look(&node, &disks).await;
+            // the drain advice and the first PG pass wait for this (K4-8)
+            node.startup.disks_seen();
             upload_records(&node, &disks).await;
+        } else {
+            node.startup.disks_seen();
         }
         // a burn-in that ended sends its record now; a test that changed a disk's readings asks
         // for the next look now (`/admin/fault` smart_report_now); otherwise the beat holds

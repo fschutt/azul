@@ -599,6 +599,13 @@ where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
 {
     let Some(ctx) = node.placed.get() else {
+        // K4-7: the block path only once the start decided this server has no placed storage;
+        // before, a write in the first minute landed in the v1 layout outside the placement
+        if !node.startup.block_path_decided() {
+            return Err(NodeError::Unavailable(
+                "the node is starting: its shard disks are not open yet".into(),
+            ));
+        }
         let (chunks, md5, sha256, size) = super::datapath::write_body(node, body, max_size).await?;
         return Ok(BodyWritten {
             chunks,
@@ -1253,6 +1260,23 @@ fn forget_stale_index(dir: &Path, index: &Path) {
 
 /// Opens placed storage as soon as the map allows it, and from then on the disks later maps
 /// give this server ([`open_new_disks`]).
+/// Whether this server's writes take the block path for good, as far as the start can tell: the
+/// map in use names no shard disk of it, or it never had a map (a block cluster). A map whose
+/// cached copy did not check out (only its memory is left) decides nothing until the next poll.
+pub fn block_path_is_mine(map: Option<&super::map::MapState>, me: u32) -> bool {
+    let Some(m) = map else {
+        return true;
+    };
+    match m.current() {
+        Some(cur) => !cur
+            .map
+            .disks
+            .iter()
+            .any(|d| d.server == me && d.state != DiskState::Out),
+        None => m.memory().is_none(),
+    }
+}
+
 pub async fn placed_loop(node: Arc<Node>) {
     let mut said = String::new();
     loop {
@@ -1263,8 +1287,16 @@ pub async fn placed_loop(node: Arc<Node>) {
             .await
             .unwrap_or_else(|e| Err(format!("the open's thread: {e}")));
         match opened {
-            Ok(true) => break,
-            Ok(false) => {}
+            Ok(true) => {
+                node.startup.placed_decided();
+                break;
+            }
+            Ok(false) => {
+                let me = u32::try_from(node.node_id).unwrap_or(u32::MAX);
+                if block_path_is_mine(node.control.map().map(|m| &**m), me) {
+                    node.startup.placed_decided();
+                }
+            }
             Err(e) => {
                 if e != said {
                     crate::event!(log::Level::Error, "shard_disk", "placed storage: {e}");
@@ -1340,12 +1372,19 @@ const LIVENESS_AGAIN_SECS: i64 = 300;
 pub async fn liveness_loop(node: Arc<Node>) {
     let mut sent: Option<(Vec<LiveFact>, i64)> = None;
     let mut down_since: BTreeMap<u32, i64> = BTreeMap::new();
+    // the first look at once: the node does not serve before its overlay holds the group's table
+    let mut first = true;
     loop {
-        tokio::time::sleep(LIVENESS_EVERY).await;
+        if !first {
+            tokio::time::sleep(LIVENESS_EVERY).await;
+        }
+        first = false;
         if node.draining.load(Ordering::Relaxed) {
             continue;
         }
         let Some(cur) = node.control.map().and_then(|m| m.current()) else {
+            // no map, nothing to look at: a block cluster serves without an overlay
+            node.startup.overlay_seen();
             continue;
         };
         let Ok(me) = u32::try_from(node.node_id) else {
@@ -1409,6 +1448,7 @@ pub async fn liveness_loop(node: Arc<Node>) {
             .collect();
         overlay.extend(own);
         node.maps.set_overlay(overlay);
+        node.startup.overlay_seen();
     }
 }
 
