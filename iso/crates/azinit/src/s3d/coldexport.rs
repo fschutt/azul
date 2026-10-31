@@ -312,30 +312,28 @@ pub struct BundlePiece {
 /// bytes): what the archive's restore reads. A body that is not one, or is cut short, is an
 /// error, never fewer pieces.
 pub fn read_bundle(body: &[u8]) -> Result<Vec<BundlePiece>, String> {
-    let rest = body
+    let mut rest = body
         .strip_prefix(MAGIC.as_slice())
         .ok_or("not a bundle: no AZCB at its start")?;
     let mut out = Vec::new();
     let mut at = MAGIC.len();
-    let mut rest = rest;
     while !rest.is_empty() {
-        let head = rest
-            .get(..21)
-            .ok_or_else(|| format!("a record cut short at byte {at}"))?;
-        let chunk: [u8; 16] = head[..16].try_into().map_err(|_| "chunk id")?;
-        let slot = head[16];
-        let len = u32::from_le_bytes(head[17..21].try_into().map_err(|_| "length")?) as usize;
-        let bytes = rest
-            .get(21..21 + len)
+        let cut = || format!("a record cut short at byte {at}");
+        let (chunk, after) = rest.split_first_chunk::<16>().ok_or_else(cut)?;
+        let (slot, after) = after.split_first().ok_or_else(cut)?;
+        let (len, after) = after.split_first_chunk::<4>().ok_or_else(cut)?;
+        let len = u32::from_le_bytes(*len) as usize;
+        let (bytes, after) = after
+            .split_at_checked(len)
             .ok_or_else(|| format!("the piece at byte {at} is cut short"))?;
         out.push(BundlePiece {
             offset: at as u64,
-            chunk,
-            slot,
+            chunk: *chunk,
+            slot: *slot,
             bytes: bytes.to_vec(),
         });
         at += 21 + len;
-        rest = &rest[21 + len..];
+        rest = after;
     }
     Ok(out)
 }
