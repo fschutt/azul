@@ -485,7 +485,14 @@ fn payment_events_name_a_checkout_never_a_drive() {
     assert_eq!(e.checkout_status.as_deref(), Some("reversed"));
     assert!(!p.events[1].open);
     assert_eq!(p.events[1].checkout_status, None, "a checkout that is gone");
-    assert_eq!((p.summary.open, p.summary.reversals, p.summary.reversed_cents), (1, 2, 1798));
+    // ARCH27 K8-13: each amount in its checkout's currency, the reversals summed per currency
+    assert_eq!(e.currency.as_deref(), Some("EUR"));
+    assert_eq!(p.events[1].currency.as_deref(), Some("PLN"));
+    assert_eq!((p.summary.open, p.summary.reversals, p.summary.reversed_cents), (1, 2, 499));
+    let reversed: Vec<(i64, &str)> =
+        p.summary.reversed.iter().map(|m| (m.minor, m.currency.as_str())).collect();
+    assert_eq!(reversed, [(499, "EUR"), (1299, "PLN")]);
+    assert!(crate::format::money(1299, Some("PLN")).contains("PLN"), "not shown as euros");
     assert!(!fixture!("payments-list.json").contains("\"drive"), "unlinkable (D37)");
     let Body::PaymentShow(s) = doc(fixture!("payments-show.json")).body else {
         panic!("not a payments show document")

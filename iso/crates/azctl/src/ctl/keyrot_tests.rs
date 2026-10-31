@@ -160,6 +160,7 @@ fn event(id: i64, kind: &str, action: Option<&str>, at: i64) -> EventRow {
         checkout_id: format!("ck_{id}"),
         kind: kind.into(),
         amount_cents: 499,
+        currency: "EUR".into(),
         vat_country: Some("DE".into()),
         provider_ref: None,
         reason: None,
@@ -170,6 +171,54 @@ fn event(id: i64, kind: &str, action: Option<&str>, at: i64) -> EventRow {
         mandate_ref: Some("MD1".into()),
         checkout_status: Some("reversed".into()),
     }
+}
+
+/// ARCH27 K8-13: `payments` showed every amount as euros (a zloty refund as EUR 21.50, a yen
+/// chargeback of 1000 as EUR 10.00) and added them all into the euros reversed. An amount is shown
+/// in its checkout's currency now, and the reversals are summed per currency.
+#[test]
+fn k8_13_a_reversal_in_zloty_is_shown_and_summed_in_zloty_not_as_euros() {
+    let pln = EventRow {
+        currency: "PLN".into(),
+        amount_cents: 2150,
+        ..event(9, "refund", None, 300)
+    };
+    let jpy = EventRow {
+        currency: "JPY".into(),
+        amount_cents: 1000,
+        ..event(10, "chargeback", None, 400)
+    };
+    let events = vec![event(1, "chargeback", None, 100), pln, jpy];
+    let s = payments::summary(&events);
+    assert_eq!(s.reversals, 3);
+    assert_eq!(s.reversed_cents, 499, "the euros alone");
+    let shown: Vec<String> = s
+        .reversed
+        .iter()
+        .map(azlin_tax::money::Money::text)
+        .collect();
+    assert_eq!(shown, ["EUR 4.99", "JPY 1000", "PLN 21.50"]);
+    let doc = payments::ListDoc {
+        all: true,
+        kind: None,
+        days: 90,
+        events,
+        summary: s,
+    };
+    let text = payments::list_text(&doc);
+    assert!(
+        text.contains("PLN 21.50") && text.contains("JPY 1000"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("EUR 21.50") && !text.contains("EUR 10.00"),
+        "{text}"
+    );
+    assert_eq!(
+        payments::money(-50, "eur"),
+        "EUR -0.50",
+        "a reversal's sign"
+    );
 }
 
 #[test]

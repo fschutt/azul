@@ -875,7 +875,10 @@ pub struct PaymentEvent {
     pub checkout_id: String,
     /// `paid` | `declined` | `sepa_return` | `chargeback` | `refund`.
     pub kind: String,
+    /// In the minor unit of `currency`.
     pub amount_cents: i64,
+    /// The checkout's currency; none from an azctl before it (euros then). ARCH27 K8-13.
+    pub currency: Option<String>,
     pub vat_country: Option<String>,
     pub provider_ref: Option<String>,
     pub reason: Option<String>,
@@ -894,7 +897,18 @@ pub struct PaymentEvent {
 pub struct PaymentSummary {
     pub open: i64,
     pub reversals: i64,
+    /// The euros reversed.
     pub reversed_cents: i64,
+    /// What was reversed, per currency (ARCH27 K8-13).
+    pub reversed: Vec<MoneyAmount>,
+}
+
+/// An amount in the minor unit of a named currency.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MoneyAmount {
+    pub minor: i64,
+    pub currency: String,
 }
 
 /// `payments show <id>`.
@@ -918,7 +932,9 @@ pub struct Checkout {
     pub tier: String,
     pub method: String,
     pub months: i64,
+    /// In the minor unit of `currency`.
     pub amount_cents: i64,
+    pub currency: Option<String>,
     pub vat_country: Option<String>,
     /// `pending` | `approved` | `declined` | `reversed`.
     pub status: String,

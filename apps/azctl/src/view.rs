@@ -4122,7 +4122,19 @@ fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
                     &[("n", Arg::from(p.summary.reversals)), ("days", Arg::from(p.days))],
                 )),
             )]),
-            ui::facts_dom(vec![("azctl-customers-reversed", text(format::eur(p.summary.reversed_cents)))]),
+            ui::facts_dom(vec![(
+                "azctl-customers-reversed",
+                text(if p.summary.reversed.is_empty() {
+                    format::eur(p.summary.reversed_cents)
+                } else {
+                    p.summary
+                        .reversed
+                        .iter()
+                        .map(|m| format::money(m.minor, Some(m.currency.as_str())))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }),
+            )]),
         ],
     ));
     let rows = p
@@ -4139,13 +4151,13 @@ fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
                     "Payment event {} {} {}",
                     e.id,
                     e.kind,
-                    format::eur(e.amount_cents)
+                    format::money(e.amount_cents, e.currency.as_deref())
                 ),
                 cells: vec![
                     text(format!("#{}", e.id)),
                     text(format::utc(e.at)),
                     payment_kind_badge(&e.kind),
-                    text(format::eur(e.amount_cents)),
+                    text(format::money(e.amount_cents, e.currency.as_deref())),
                     text(e.checkout_id.clone()),
                     text(or_dash(e.tier.as_deref())),
                     text(or_dash(e.mandate_ref.as_deref())),
@@ -4182,7 +4194,7 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
     col.add_child(facts(vec![
         ("azctl-customers-at", when(Some(e.at))),
         ("azctl-logs-col-kind", e.kind.clone()),
-        ("azctl-customers-amount", format::eur(e.amount_cents)),
+        ("azctl-customers-amount", format::money(e.amount_cents, e.currency.as_deref())),
         ("azctl-customers-vat-country", or_dash(e.vat_country.as_deref())),
         ("azctl-customers-provider-ref", or_dash(e.provider_ref.as_deref())),
         ("azctl-customers-reason", or_dash(e.reason.as_deref())),
@@ -4203,7 +4215,7 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
                 "azctl-customers-tier-method-months",
                 format!("{}, {}, {}", c.tier, c.method, c.months),
             ),
-            ("azctl-customers-amount", format::eur(c.amount_cents)),
+            ("azctl-customers-amount", format::money(c.amount_cents, c.currency.as_deref())),
             ("azctl-customers-status", c.status.clone()),
             ("azctl-customers-tokens-issued", c.tokens_issued.to_string()),
             ("azctl-customers-created", when(Some(c.created_at))),
@@ -4220,7 +4232,7 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
                 format!("#{}", x.id),
                 format::utc(x.at),
                 x.kind.clone(),
-                format::eur(x.amount_cents),
+                format::money(x.amount_cents, e.currency.as_deref()),
                 or_dash(x.action.as_deref()),
             ])
         })

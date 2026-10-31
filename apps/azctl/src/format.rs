@@ -130,6 +130,13 @@ pub fn eur(cents: i64) -> String {
     l10n::money(cents, "EUR")
 }
 
+/// An amount in its own currency; the euro where none is named (ARCH27 K8-13: every payment
+/// amount was shown as euros).
+#[must_use]
+pub fn money(cents: i64, currency: Option<&str>) -> String {
+    l10n::money(cents, currency.filter(|c| !c.is_empty()).unwrap_or("EUR"))
+}
+
 /// A probe's time: `12.3 ms`, `-` when there is none.
 #[must_use]
 pub fn millis(ms: Option<f64>) -> String {

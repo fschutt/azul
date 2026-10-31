@@ -5,6 +5,7 @@
 
 use azlin_proto::args;
 use azlin_proto::hrana::Row;
+use azlin_tax::money::{totals, Money};
 use azlin_token::payments::{ACCEPTED, REVERSALS, STOP_MANDATE};
 use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
 use azul_pay_methods::Amount;
@@ -24,7 +25,11 @@ pub struct EventRow {
     pub checkout_id: String,
     /// `paid` | `declined` | `sepa_return` | `chargeback` | `refund`.
     pub kind: String,
+    /// In the minor unit of [`EventRow::currency`].
     pub amount_cents: i64,
+    /// The checkout's currency (ISO 4217; `EUR` for a checkout from before the column): what
+    /// `amount_cents` counts in (ARCH27 K8-13: every amount was shown as euros).
+    pub currency: String,
     pub vat_country: Option<String>,
     pub provider_ref: Option<String>,
     pub reason: Option<String>,
@@ -42,7 +47,11 @@ pub struct EventRow {
 pub struct Summary {
     pub open: i64,
     pub reversals: i64,
+    /// The euros reversed (reversals in euros alone; ARCH27 K8-13: other currencies were added in
+    /// as if they were euros).
     pub reversed_cents: i64,
+    /// What was reversed, per currency.
+    pub reversed: Vec<Money>,
 }
 
 /// `payments list`.
@@ -62,7 +71,9 @@ pub struct CheckoutRow {
     pub tier: String,
     pub method: String,
     pub months: i64,
+    /// In the minor unit of [`CheckoutRow::currency`].
     pub amount_cents: i64,
+    pub currency: String,
     pub vat_country: Option<String>,
     pub status: String,
     pub created_at: i64,
@@ -122,11 +133,18 @@ pub fn summary(events: &[EventRow]) -> Summary {
     let reversals = events
         .iter()
         .filter(|e| REVERSALS.contains(&e.kind.as_str()));
-    let (count, cents) = reversals.fold((0, 0), |(n, c), e| (n + 1, c + e.amount_cents));
+    let reversed = totals(reversals.map(|e| Money::new(e.amount_cents, &e.currency)));
     Summary {
         open: events.iter().filter(|e| e.open).count() as i64,
-        reversals: count,
-        reversed_cents: cents,
+        reversals: events
+            .iter()
+            .filter(|e| REVERSALS.contains(&e.kind.as_str()))
+            .count() as i64,
+        reversed_cents: reversed
+            .iter()
+            .find(|m| m.currency == "EUR")
+            .map_or(0, |m| m.minor),
+        reversed,
     }
 }
 
@@ -154,7 +172,17 @@ pub fn notes() -> Vec<String> {
 }
 
 /// The columns of an [`EventRow`]: the event and its checkout.
-const EVENT_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, pe.vat_country, pe.provider_ref, pe.reason, pe.action, c.tier, c.method, c.mandate_ref, c.status as checkout_status from payment_events pe left join checkouts c on c.id = pe.checkout_id";
+const EVENT_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, pe.vat_country, pe.provider_ref, pe.reason, pe.action, c.tier, c.method, c.mandate_ref, c.status as checkout_status, c.currency as currency from payment_events pe left join checkouts c on c.id = pe.checkout_id";
+
+/// A row's `currency`, upper case; `EUR` where it is empty (a checkout from before the column).
+fn currency_of(r: &Row<'_>) -> String {
+    Money::new(0, &r.opt_str("currency").unwrap_or_default()).currency
+}
+
+/// `PLN 21.50`: an amount in its own currency's name and decimals.
+pub fn money(minor: i64, currency: &str) -> String {
+    Money::new(minor, currency).text()
+}
 
 fn event_of(r: Row<'_>) -> EventRow {
     let kind = r.str("kind");
@@ -166,6 +194,7 @@ fn event_of(r: Row<'_>) -> EventRow {
         open: is_open(&kind, action.as_deref()),
         kind,
         amount_cents: r.i64("amount_cents"),
+        currency: currency_of(&r),
         vat_country: r.opt_str("vat_country"),
         provider_ref: r.opt_str("provider_ref"),
         reason: r.opt_str("reason"),
@@ -238,6 +267,7 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
         method: r.str("method"),
         months: r.i64("months"),
         amount_cents: r.i64("amount_cents"),
+        currency: currency_of(&r),
         vat_country: r.opt_str("vat_country"),
         status: r.str("status"),
         created_at: r.i64("created_at"),
@@ -370,9 +400,9 @@ async fn mandate_of(ctl: &Ctl, reference: &str) -> anyhow::Result<MandateRow> {
     })
 }
 
-/// `EUR 4.99`.
+/// `EUR 4.99`, `EUR -0.50`: euro cents (the books, a settlement's euros, cash).
 pub(crate) fn euros(cents: i64) -> String {
-    format!("EUR {}.{:02}", cents / 100, (cents % 100).abs())
+    Money::eur(cents).text()
 }
 
 /// `payments accept <id> [--note ..]`: the loss of one period is accepted (§18.2).
@@ -396,7 +426,7 @@ pub async fn accept(
         Some(n) => format!("{ACCEPTED}; {n}"),
         None => ACCEPTED.to_string(),
     };
-    let amount = euros(e.amount_cents);
+    let amount = money(e.amount_cents, &e.currency);
     let summary = format!(
         "Accept the loss of {} #{id} ({amount}, checkout {})",
         e.kind, e.checkout_id
@@ -412,6 +442,7 @@ pub async fn accept(
         "checkout_id": e.checkout_id,
         "kind": e.kind,
         "amount_cents": e.amount_cents,
+        "currency": e.currency,
         "action": action,
     });
     if dry_run {
@@ -687,12 +718,18 @@ pub fn list_text(doc: &ListDoc) -> String {
         (None, false) => "reversals".to_string(),
     };
     let s = &doc.summary;
+    let reversed = if s.reversed.is_empty() {
+        euros(0)
+    } else {
+        s.reversed
+            .iter()
+            .map(Money::text)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut out = format!(
-        "{what} of the last {} days: {} open, {} reversal(s), {}\n",
-        doc.days,
-        s.open,
-        s.reversals,
-        euros(s.reversed_cents)
+        "{what} of the last {} days: {} open, {} reversal(s), {reversed}\n",
+        doc.days, s.open, s.reversals,
     );
     for e in &doc.events {
         let state = if e.open {
@@ -705,7 +742,7 @@ pub fn list_text(doc: &ListDoc) -> String {
             e.id,
             when(e.at),
             e.kind,
-            euros(e.amount_cents),
+            money(e.amount_cents, &e.currency),
             e.tier.clone().unwrap_or_else(|| "-".into()),
             e.vat_country.clone().unwrap_or_else(|| "-".into()),
             e.checkout_id,
@@ -722,7 +759,7 @@ pub fn show_text(doc: &ShowDoc) -> String {
         e.id,
         when(e.at),
         e.kind,
-        euros(e.amount_cents),
+        money(e.amount_cents, &e.currency),
         e.checkout_id,
         e.provider_ref.clone().unwrap_or_else(|| "-".into())
     );
@@ -734,7 +771,7 @@ pub fn show_text(doc: &ShowDoc) -> String {
             c.tier,
             c.method,
             c.months,
-            euros(c.amount_cents),
+            money(c.amount_cents, &c.currency),
             c.status,
             c.tokens_issued,
             c.mandate_ref.clone().unwrap_or_else(|| "-".into())
@@ -750,7 +787,7 @@ pub fn show_text(doc: &ShowDoc) -> String {
             o.id,
             when(o.at),
             o.kind,
-            euros(o.amount_cents)
+            money(o.amount_cents, &e.currency)
         ));
     }
     if let Some(m) = &doc.mandate {

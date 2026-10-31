@@ -670,12 +670,20 @@ pub fn evidence_fields(j: &Jurisdiction) -> Vec<EvidenceField> {
     out
 }
 
-/// The rate to charge at checkout once registered, per mille of the price: the rate on the
-/// taxable share of it (local rates come on top where the row says so).
+/// The rate to charge at checkout once registered: the rate on the taxable share of the price
+/// (local rates come on top where the row says so), exact to a part per million.
 #[must_use]
-pub fn checkout_rate_permille(j: &Jurisdiction) -> u32 {
-    let r = j.rate_percent * f64::from(j.taxable_base_percent) / 100.0 * 10.0;
-    r.round().max(0.0) as u32
+pub fn checkout_rate(j: &Jurisdiction) -> crate::money::Rate {
+    crate::money::Rate::from_percent(j.rate_percent * f64::from(j.taxable_base_percent) / 100.0)
+        .unwrap_or_default()
+}
+
+/// [`checkout_rate`] per mille, what a registration (`registered:<CC>`) and the checkout charge
+/// in; none when the rate is not a whole per mille. It was rounded (ARCH27 K8-10): 7.25 % became
+/// 73 per mille, 7.3 %, and Quebec's 9.975 % became 10 %.
+#[must_use]
+pub fn checkout_rate_permille(j: &Jurisdiction) -> Option<u32> {
+    checkout_rate(j).as_per_mille()
 }
 
 /// Whether `country` is outside the EU VAT area (the jurisdictions this module counts).

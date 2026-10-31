@@ -1,10 +1,11 @@
 {"contract":1,"command":"payments list","env":"dev","at":1759900000,"all":false,"kind":null,"days":90,
  "events":[
-   {"id":7,"at":1759800000,"checkout_id":"ck_3f2a","kind":"chargeback","amount_cents":499,
+   {"id":7,"at":1759800000,"checkout_id":"ck_3f2a","kind":"chargeback","amount_cents":499,"currency":"EUR",
     "vat_country":"DE","provider_ref":"PM123","reason":"fraudulent","action":null,"open":true,
     "tier":"1TB","method":"sepa","mandate_ref":"MD0001","checkout_status":"reversed"},
-   {"id":5,"at":1759700000,"checkout_id":"ck_9b1c","kind":"sepa_return","amount_cents":1299,
+   {"id":5,"at":1759700000,"checkout_id":"ck_9b1c","kind":"sepa_return","amount_cents":1299,"currency":"PLN",
     "vat_country":"AT","provider_ref":"PM101","reason":"insufficient funds",
     "action":"accepted: costs one period (§18.2)","open":false,
     "tier":"6TB","method":"sepa","mandate_ref":null,"checkout_status":null}],
- "summary":{"open":1,"reversals":2,"reversed_cents":1798}}
+ "summary":{"open":1,"reversals":2,"reversed_cents":499,
+  "reversed":[{"minor":499,"currency":"EUR"},{"minor":1299,"currency":"PLN"}]}}

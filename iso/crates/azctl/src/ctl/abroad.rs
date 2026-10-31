@@ -74,7 +74,11 @@ pub struct JurisdictionsDoc {
     /// `--code`: its registration checklist and checkout rate.
     pub code: Option<String>,
     pub checklist: Vec<String>,
+    /// The rate a registration charges, per mille; none when the rate is not a whole per mille
+    /// (ARCH27 K8-10: 7.25 % is not 73).
     pub checkout_rate_permille: Option<u32>,
+    /// `--code`: its checkout rate in percent, exact (`7.25`).
+    pub checkout_rate_percent: Option<String>,
     /// `--code`: what the checkout would need beyond the country (optional, not collected).
     pub evidence_fields: Vec<EvidenceField>,
     pub notes: Vec<String>,
@@ -131,7 +135,8 @@ pub fn jurisdictions_doc(
         alerts,
         code: picked.map(|j| j.code.clone()),
         checklist: picked.map(jurisdictions::checklist).unwrap_or_default(),
-        checkout_rate_permille: picked.map(jurisdictions::checkout_rate_permille),
+        checkout_rate_permille: picked.and_then(jurisdictions::checkout_rate_permille),
+        checkout_rate_percent: picked.map(|j| jurisdictions::checkout_rate(j).percent_text()),
         evidence_fields: picked
             .map(jurisdictions::evidence_fields)
             .unwrap_or_default(),
@@ -260,10 +265,14 @@ pub fn jurisdictions_text(d: &JurisdictionsDoc) -> String {
         for step in &d.checklist {
             out.push_str(&format!("  - {step}\n"));
         }
-        if let Some(r) = d.checkout_rate_permille {
-            out.push_str(&format!(
+        match (d.checkout_rate_permille, d.checkout_rate_percent.as_deref()) {
+            (Some(r), _) => out.push_str(&format!(
                 "  register at checkout with `finance settings --register {c}:{r}`\n"
-            ));
+            )),
+            (None, Some(p)) if p != "0" => out.push_str(&format!(
+                "  its rate of {p} % is not a whole per mille: a registration (per mille) cannot charge it yet\n"
+            )),
+            _ => {}
         }
         for f in &d.evidence_fields {
             out.push_str(&format!("  optional evidence {}: {}\n", f.field, f.why));

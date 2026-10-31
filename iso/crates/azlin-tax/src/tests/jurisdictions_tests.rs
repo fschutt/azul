@@ -79,7 +79,7 @@ fn the_uk_wants_registration_from_the_first_sale_and_its_vat_at_checkout_once_re
         .any(|a| a.code == "GB" && a.text.contains("register")));
     let done = statuses(&t, &sales, 0, &fx(), d("2026-10-15"), &["GB".to_string()]);
     assert_eq!(status_of(&done, "GB").level, Level::Registered);
-    assert_eq!(checkout_rate_permille(t.get("GB").expect("GB")), 200);
+    assert_eq!(checkout_rate_permille(t.get("GB").expect("GB")), Some(200));
 }
 
 #[test]
@@ -141,7 +141,10 @@ fn a_us_state_needs_the_buyers_state_which_the_books_do_not_record_yet() {
     assert_eq!(tx.level, Level::Ok);
     assert!(tx.note.contains("state"), "{}", tx.note);
     // Texas taxes 80 % of the price at 6.25 %, local rates on top
-    assert_eq!(checkout_rate_permille(t.get("US-TX").expect("Texas")), 50);
+    assert_eq!(
+        checkout_rate_permille(t.get("US-TX").expect("Texas")),
+        Some(50)
+    );
     assert_eq!(status_of(&s, "US").level, Level::NotTaxable);
 }
 
@@ -298,4 +301,31 @@ fn a_jurisdiction_without_sales_needs_no_exchange_rate() {
     let s = statuses(&table(), &[], 0, &empty, d("2026-10-15"), &[]);
     assert_eq!(status_of(&s, "NO").level, Level::Ok);
     assert_eq!(status_of(&s, "CH").level, Level::Ok);
+}
+
+/// ARCH27 K8-10: the checkout rate was rounded to a whole per mille: California's 7.25 % became
+/// 73 per mille (7.3 %), Quebec's 9.975 % became 100 (10 %), New Jersey's 6.625 % 66. The rate is
+/// exact now, and a rate the per-mille registration cannot hold is said to be one instead of
+/// being rounded.
+#[test]
+fn k8_10_a_checkout_rate_of_7_25_percent_is_not_rounded_to_7_3() {
+    use crate::money::Rate;
+    let t = table();
+    let ca = t.get("US-CA").expect("California");
+    assert_eq!(checkout_rate(ca), Rate::ppm(72_500));
+    assert_eq!(checkout_rate(ca).percent_text(), "7.25");
+    assert_eq!(checkout_rate_permille(ca), None, "not 73");
+    let qc = t.get("CA-QC").expect("Quebec");
+    assert_eq!(checkout_rate(qc), Rate::ppm(99_750));
+    assert_eq!(checkout_rate_permille(qc), None, "not 100");
+    // a whole per mille stays one; the taxable share counts (Texas: 6.25 % on 80 %)
+    assert_eq!(checkout_rate_permille(t.get("GB").expect("GB")), Some(200));
+    assert_eq!(
+        checkout_rate(t.get("US-TX").expect("Texas")),
+        Rate::ppm(50_000)
+    );
+    assert_eq!(Rate::from_percent(6.625), Some(Rate::ppm(66_250)));
+    assert_eq!(Rate::from_percent(f64::NAN), None);
+    assert_eq!(Rate::from_percent(101.0), None);
+    assert_eq!(Rate::per_mille(255).percent_text(), "25.5");
 }
