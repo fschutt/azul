@@ -1874,6 +1874,74 @@ mod tests {
         assert!(st.access_key("AZKLIVE", expires + 1).is_none(), "after it");
     }
 
+    /// TESTREVIEW27 (control.rs:95, REVIEW27 R03): a temporary key of another block of this
+    /// node's cluster verifies with that block's own secrets only: block 2 (its key sealed to
+    /// this node) with its own, block 3 (no key sealed yet) with none, never this block's; a
+    /// block outside the cluster with this block's, as before.
+    #[test]
+    fn a_key_of_another_cluster_block_verifies_only_with_that_block_s_secrets() {
+        use azlin_proto::control::{Block, ClusterBlock};
+        let f = fx();
+        // a database from before generations: every row counts unsigned
+        let c = control(&f, vec![], None, 20);
+        let m = master(0, 1);
+        let word = m.word(f.epoch);
+        let (_, node_box) = f.seed.public_keys();
+        let (key2, key3) = (BoxKey::generate(), BoxKey::generate());
+        let secret2 = m.block_secret(2, f.epoch);
+        let block = |id: i64, key: &BoxKey| Block {
+            id,
+            name: format!("b{id}"),
+            endpoint: format!("http://127.0.0.{id}:9000"),
+            box_pubkey: key.public_b64(),
+            k: 2,
+            m: 1,
+            created_at: 0,
+            backend: "local".into(),
+        };
+        let mut snap = snapshot(&f, vec![row(&f, &m, None)], vec![]);
+        snap.block_secrets.push(BlockSecret {
+            block_id: 2,
+            epoch: i64::from(word),
+            sealed: seal_to_b64(&key2.public_b64(), &secret2).unwrap(),
+            not_before: f.now - 3600,
+            not_after: f.now + 30 * 86_400,
+            sig: None,
+        });
+        snap.cluster_blocks = vec![
+            ClusterBlock {
+                block: block(2, &key2),
+                key_sealed: Some(seal_to_b64(&node_box, &key2.0.to_bytes()).unwrap()),
+            },
+            ClusterBlock {
+                block: block(3, &key3),
+                key_sealed: None,
+            },
+        ];
+        c.install(snap);
+        let st = c.get();
+        let own = st
+            .epoch_secret_of(1, word, f.now)
+            .expect("this block's")
+            .secret;
+        assert_eq!(own, m.block_secret(1, f.epoch));
+        let other = st
+            .epoch_secret_of(2, word, f.now)
+            .expect("block 2 with its own")
+            .secret;
+        assert_eq!(other, secret2);
+        assert_ne!(other, own);
+        assert!(
+            st.epoch_secret_of(3, word, f.now).is_none(),
+            "a cluster block without its key: none, never this block's"
+        );
+        let outside = st
+            .epoch_secret_of(9, word, f.now)
+            .expect("outside the cluster: this block's")
+            .secret;
+        assert_eq!(outside, own);
+    }
+
     #[test]
     fn a_key_id_of_a_newer_generation_than_any_trusted_one_asks_for_a_poll() {
         let f = fx();
