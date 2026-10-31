@@ -591,7 +591,10 @@ fn an_event_seen_before_changes_nothing() {
     let pending = row("pending", "stripe", "card", false);
     let (svc, sent, _) = server(
         vec![
-            ("insert or ignore into webhook_events", vec![]),
+            (
+                "from webhook_events where event_id",
+                vec![vec![("seen", json!(1))]],
+            ),
             ("where provider = ? and provider_ref", vec![pending]),
         ],
         vec![],
@@ -606,6 +609,78 @@ fn an_event_seen_before_changes_nothing() {
     assert!(!sqls(&sent)
         .iter()
         .any(|s| s.starts_with("update checkouts set status")));
+}
+
+/// A server with both providers on `db`, its providers' APIs answering nothing.
+fn server_on(db: Scripted) -> Service<Scripted> {
+    let http = Api {
+        answers: vec![],
+        seen: Seen::default(),
+    };
+    let list = Providers::build(keys(), false, BASE).expect("the providers");
+    crate::price_tests::priced_on(db).with_providers(list, Some(Box::new(http)))
+}
+
+/// K2-17: a webhook whose apply failed is applied at the provider's retry, and once. Its id was
+/// noted before the apply: the approval's write refused (a Turso error) and the forget after it
+/// refused too (the same outage) left the id behind, and every retry for 8 days was answered
+/// "duplicate": the payment was never booked. Here the database keeps the event ids, as Turso
+/// does, across three deliveries of one event.
+#[test]
+fn k2_17_a_webhook_whose_apply_failed_is_applied_once_at_the_provider_s_retry() {
+    const APPROVE: &str = "update checkouts set status = 'approved'";
+    let pending = row("pending", "stripe", "card", false);
+    let mut answers = vec![
+        ("where provider = ? and provider_ref", vec![pending.clone()]),
+        ("select * from checkouts where id", vec![pending]),
+    ];
+    answers.extend(priced_answers(&[(decided(1, 0), true)]));
+    let db = Scripted::new(answers)
+        .remembering_webhook_ids()
+        .fail_at(APPROVE, 1)
+        .fail_containing("delete from webhook_events where event_id");
+    let probe = db.probe();
+    let svc = server_on(db);
+    let deliver = || ready(svc.handle(stripe_hook("checkout.session.completed", completed()), T0));
+    let approvals = || {
+        probe
+            .applied()
+            .iter()
+            .filter(|s| s.starts_with(APPROVE))
+            .count()
+    };
+    let first = deliver();
+    assert_eq!(first.status, 503, "{}", body_of(&first));
+    // the fault fired: the approval was tried, and refused; the event is not noted as seen
+    assert!(probe.seen().iter().any(|s| s.starts_with(APPROVE)));
+    assert_eq!(approvals(), 0);
+    let noted: Vec<String> = probe
+        .applied()
+        .into_iter()
+        .filter(|s| s.contains("into webhook_events"))
+        .collect();
+    assert!(
+        noted.is_empty(),
+        "a failed apply noted its event: {noted:?}"
+    );
+    // the provider's retry is applied, not taken as a duplicate
+    let retry = deliver();
+    let body = body_of(&retry);
+    assert_eq!(
+        (retry.status, body["applied"].as_i64()),
+        (200, Some(1)),
+        "{body}"
+    );
+    assert_eq!(approvals(), 1);
+    // the next retry is the duplicate: the approval stays applied once
+    let again = deliver();
+    let body = body_of(&again);
+    assert_eq!(
+        (again.status, body["duplicates"].as_i64()),
+        (200, Some(1)),
+        "{body}"
+    );
+    assert_eq!(approvals(), 1);
 }
 
 #[test]
@@ -2437,4 +2512,70 @@ fn an_ebanx_notification_is_read_back_from_ebanx_and_nothing_of_the_payer_is_kep
         );
         assert!(!logged.contains(secret), "{secret} was logged");
     }
+}
+
+/// K2-17, a GoCardless batch: three payments of a monthly plan confirmed in one delivery, the
+/// second one's booking refused. The delivery answers 503 and GoCardless sends the batch again:
+/// the first payment is not booked twice, the second and the third are booked. With the event
+/// ids noted before the apply, the second was a "duplicate" at every retry.
+#[test]
+fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at_its_retry() {
+    const BOOK: &str = "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)";
+    let plan = row("approved", "gocardless", "sepa_debit", true);
+    let mut answers = vec![("where provider = ? and provider_ref", vec![plan])];
+    answers.extend(priced_answers(&[(decided(1, 0), true)]));
+    let db = Scripted::new(answers)
+        .remembering_webhook_ids()
+        .fail_at(BOOK, 2)
+        .fail_containing("delete from webhook_events where event_id");
+    let probe = db.probe();
+    let svc = server_on(db);
+    let created = azlin_proto::time::rfc3339(T0 - 5);
+    let events: Vec<Value> = ["PM1", "PM2", "PM3"]
+        .iter()
+        .map(|pm| {
+            json!({"id": format!("EV_{pm}"), "created_at": created, "resource_type": "payments",
+                   "action": "confirmed", "links": {"payment": pm},
+                   "resource_metadata": {"provider_ref": REF}})
+        })
+        .collect();
+    let body = serde_json::to_vec(&json!({ "events": events })).unwrap();
+    let deliver = || {
+        let hook = Request {
+            headers: vec![(
+                "Webhook-Signature".into(),
+                gocardless::sign("gc-routes", &body),
+            )],
+            body: body.clone(),
+            ..post("/v1/webhook/gocardless", "")
+        };
+        ready(svc.handle(hook, T0))
+    };
+    let booked = || {
+        probe
+            .applied()
+            .iter()
+            .filter(|s| s.starts_with(BOOK))
+            .count()
+    };
+    let first = deliver();
+    assert_eq!(first.status, 503, "{}", body_of(&first));
+    // the fault fired on the second payment: the first is booked, the third not reached
+    assert_eq!(
+        probe.seen().iter().filter(|s| s.starts_with(BOOK)).count(),
+        2
+    );
+    assert_eq!(booked(), 1);
+    let retry = deliver();
+    let reply = body_of(&retry);
+    assert_eq!(
+        (
+            retry.status,
+            reply["applied"].as_i64(),
+            reply["duplicates"].as_i64()
+        ),
+        (200, Some(2), Some(1)),
+        "{reply}"
+    );
+    assert_eq!(booked(), 3, "each payment booked once");
 }

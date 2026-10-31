@@ -1309,34 +1309,55 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         return Err(Response::error(400, "bad_event", "unknown event"));
     }
     // each event once: the provider's retries and a replay of a signed body change nothing
+    if webhook_seen(&svc.db, &event_id).await? {
+        return Ok(Response::json(200, json!({"ok": true, "duplicate": true})));
+    }
+    let applied = record_event(svc, &body, now).await;
+    if applied.is_ok() {
+        webhook_applied(&svc.db, &event_id, now).await;
+    }
+    applied
+}
+
+/// Whether webhook event `id` was applied in the last [`WEBHOOK_IDS_KEPT_DAYS`]: its retry, or
+/// a replay of its signed body, changes nothing then.
+pub(crate) async fn webhook_seen<H: HttpPost>(db: &Client<H>, id: &str) -> Result<bool, Response> {
+    let r = db
+        .execute_many(&[
+            Stmt::new(crate::schema_table("webhook_events"), vec![]),
+            Stmt::new(
+                "select 1 as seen from webhook_events where event_id = ?",
+                args![id],
+            ),
+        ])
+        .await
+        .map_err(db_err)?;
+    Ok(r.get(1).is_some_and(|rows| !rows.is_empty()))
+}
+
+/// Notes webhook event `id` as seen, once its effects are written (K2-17). Noted before them,
+/// an apply that failed (a Turso error, the Worker cut off half way) left the id behind, and
+/// the provider's retries were taken as duplicates for [`WEBHOOK_IDS_KEPT_DAYS`]: a renewal,
+/// refund or chargeback never booked. A note that fails costs a second apply of the retry,
+/// which changes nothing: each effect checks its own record first.
+pub(crate) async fn webhook_applied<H: HttpPost>(db: &Client<H>, id: &str, now: i64) {
     let day = now.div_euclid(86_400);
-    let seen = svc
-        .db
+    let noted = db
         .execute_many(&[
             Stmt::new(crate::schema_table("webhook_events"), vec![]),
             Stmt::new(
                 "insert or ignore into webhook_events(event_id, day) values(?, ?)",
-                args![event_id.clone(), day],
+                args![id, day],
             ),
             Stmt::new(
                 "delete from webhook_events where day < ?",
                 args![day - WEBHOOK_IDS_KEPT_DAYS],
             ),
         ])
-        .await
-        .map_err(db_err)?;
-    if seen.get(1).map(|r| r.affected_rows) == Some(0) {
-        return Ok(Response::json(200, json!({"ok": true, "duplicate": true})));
+        .await;
+    if let Err(e) = noted {
+        log_err(&format!("webhook: an applied event was not noted: {e}"));
     }
-    let applied = record_event(svc, &body, now).await;
-    if applied.is_err() {
-        // not recorded: forget the id, so the provider's retry is taken
-        let forget = "delete from webhook_events where event_id = ?";
-        if let Err(e) = svc.db.execute(forget, args![event_id]).await {
-            crate::log_err(&format!("webhook: forgetting a failed event: {e}"));
-        }
-    }
-    applied
 }
 
 /// What a verified, fresh, first-seen provider event does.

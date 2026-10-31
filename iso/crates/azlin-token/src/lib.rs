@@ -1504,6 +1504,9 @@ mod tests {
         pub sent: std::sync::Arc<Mutex<Vec<Value>>>,
         pub applied: std::sync::Arc<Mutex<Vec<String>>>,
         faults: Mutex<Vec<FailAt>>,
+        /// With [`Scripted::remembering_webhook_ids`]: the `webhook_events` ids it holds, so a
+        /// redelivered webhook meets what the first delivery left.
+        webhook_ids: Option<Mutex<std::collections::BTreeSet<String>>>,
     }
 
     /// How a scripted statement fails.
@@ -1599,6 +1602,41 @@ mod tests {
             self
         }
 
+        /// Keeps `webhook_events` as a database would: an insert of an id it holds touches no
+        /// row, the read of an id it holds finds it, a delete of an id removes it (each only when
+        /// the statement is not refused).
+        pub(crate) fn remembering_webhook_ids(mut self) -> Scripted {
+            self.webhook_ids = Some(Mutex::default());
+            self
+        }
+
+        /// The answer of a `webhook_events` statement, kept as [`Scripted::remembering_webhook_ids`]
+        /// says; none for any other statement.
+        fn webhook_ids_result(&self, sql: &str, stmt: &Value) -> Option<Value> {
+            let ids = self.webhook_ids.as_ref()?;
+            let id = stmt["args"][0]["value"].as_str().unwrap_or("").to_string();
+            let mut ids = ids.lock().unwrap();
+            if sql.starts_with("insert or ignore into webhook_events") {
+                let n = u64::from(ids.insert(id));
+                return Some(json!({"cols": [], "rows": [], "affected_row_count": n}));
+            }
+            if sql.starts_with("delete from webhook_events where event_id") {
+                let n = u64::from(ids.remove(&id));
+                return Some(json!({"cols": [], "rows": [], "affected_row_count": n}));
+            }
+            if sql.starts_with("select 1 as seen from webhook_events where event_id") {
+                let rows: Vec<Value> = if ids.contains(&id) {
+                    vec![json!([{"type": "integer", "value": "1"}])]
+                } else {
+                    vec![]
+                };
+                return Some(
+                    json!({"cols": [{"name": "seen"}], "rows": rows, "affected_row_count": 0}),
+                );
+            }
+            None
+        }
+
         /// Every statement containing `needle` is refused ([`Fail::Stmt`]).
         pub(crate) fn fail_containing(self, needle: &'static str) -> Scripted {
             let fault = FailAt {
@@ -1637,10 +1675,19 @@ mod tests {
             hit
         }
 
-        fn result(&self, stmt: &Value) -> Value {
+        /// Notes a statement as sent, whether it then runs or is refused.
+        fn record(&self, stmt: &Value) {
             let sql = stmt["sql"].as_str().unwrap_or("");
             self.seen.lock().unwrap().push(sql.to_string());
             self.sent.lock().unwrap().push(stmt.clone());
+        }
+
+        fn result(&self, stmt: &Value) -> Value {
+            self.record(stmt);
+            let sql = stmt["sql"].as_str().unwrap_or("");
+            if let Some(kept) = self.webhook_ids_result(sql, stmt) {
+                return kept;
+            }
             let found = self.answers.iter().find(|(needle, _)| sql.contains(needle));
             let Some((_, rows)) = found else {
                 return json!({"cols": [], "rows": [], "affected_row_count": 1});
@@ -1672,7 +1719,7 @@ mod tests {
                 }
                 match self.fault_of(sql) {
                     Some(Fail::Stmt) => {
-                        self.result(&step["stmt"]);
+                        self.record(&step["stmt"]);
                         errors[i] = json!({"message": "scripted failure"});
                         refused = true;
                         continue;
@@ -1711,7 +1758,7 @@ mod tests {
                         let sql = r["stmt"]["sql"].as_str().unwrap_or("").to_string();
                         match self.fault_of(&sql) {
                             Some(Fail::Stmt) => {
-                                self.result(&r["stmt"]);
+                                self.record(&r["stmt"]);
                                 let error = json!({"message": "scripted failure"});
                                 results.push(json!({"type": "error", "error": error}));
                                 continue;

@@ -145,6 +145,15 @@ pub(crate) fn priced(
     std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
 ) {
     let (svc, _, sent) = scripted_sent(answers);
+    (priced_service(svc), sent)
+}
+
+/// [`priced`] on a database of the test's own (a [`Scripted`] with faults).
+pub(crate) fn priced_on(db: Scripted) -> Service<Scripted> {
+    priced_service(crate::tests::service_on(db))
+}
+
+fn priced_service(svc: Service<Scripted>) -> Service<Scripted> {
     // as a Worker given its ISSUER_KEYS: a tier without a key for the year is not sold
     {
         let mut cfg = svc.cfg.lock().unwrap();
@@ -154,7 +163,7 @@ pub(crate) fn priced(
                 .insert(format!("{id}/{year}"), "a key".into());
         }
     }
-    (svc.with_prices(prices_cfg()), sent)
+    svc.with_prices(prices_cfg())
 }
 
 /// A client learns the cluster map's epoch and hash at its credential refresh: with them it sends

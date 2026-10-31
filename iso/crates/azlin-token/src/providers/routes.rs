@@ -981,8 +981,9 @@ enum Taken {
     Stale,
 }
 
-/// One verified event, once: outside the replay window it is refused, a repeat changes nothing,
-/// and one the payment side could not record is forgotten so the provider's retry is taken.
+/// One verified event, once: outside the replay window it is refused, a repeat of one applied
+/// changes nothing. Its id is noted only once its effects are written (K2-17): one the payment
+/// side could not record, or whose run was cut off, is taken again at the provider's retry.
 async fn take<H: HttpPost>(
     svc: &Service<H>,
     p: &Provider,
@@ -993,41 +994,15 @@ async fn take<H: HttpPost>(
         return Ok(Taken::Stale);
     }
     let key = format!("{}:{}", p.keys.id, ev.id);
-    if !first_time(svc, &key, now).await? {
+    if payments::webhook_seen(&svc.db, &key).await? {
         return Ok(Taken::Duplicate);
     }
     let Some(o) = p.adapter.map(ev) else {
         return Ok(Taken::Ignored);
     };
-    if let Err(e) = apply(svc, p, &o, now).await {
-        forget(svc, &key).await;
-        return Err(e);
-    }
+    apply(svc, p, &o, now).await?;
+    payments::webhook_applied(&svc.db, &key, now).await;
     Ok(Taken::Applied)
-}
-
-/// Notes an event id; `false` when it was seen in the last [`payments::WEBHOOK_IDS_KEPT_DAYS`].
-async fn first_time<H: HttpPost>(svc: &Service<H>, key: &str, now: i64) -> Result<bool, Response> {
-    let day = now.div_euclid(86_400);
-    let seen = svc
-        .db
-        .execute_many(&[
-            Stmt::new(crate::schema_table("webhook_events"), vec![]),
-            Stmt::new(
-                "insert or ignore into webhook_events(event_id, day) values(?, ?)",
-                args![key, day],
-            ),
-        ])
-        .await
-        .map_err(db_err)?;
-    Ok(seen.get(1).map(|r| r.affected_rows) != Some(0))
-}
-
-async fn forget<H: HttpPost>(svc: &Service<H>, key: &str) {
-    let sql = "delete from webhook_events where event_id = ?";
-    if let Err(e) = svc.db.execute(sql, args![key]).await {
-        log_err(&format!("webhook: forgetting a failed event: {e}"));
-    }
 }
 
 /// The checkout an outcome names: by our reference, else by a linked provider object.
@@ -1498,18 +1473,19 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         if o.provider_ref.is_none() {
             o.provider_ref = c.provider_ref.clone();
         }
+        // as a webhook: seen once applied, noted only after its effects (K2-17)
         let key = format!("{provider}:{}", o.event_id);
-        match first_time(svc, &key, now).await {
-            Ok(true) => {}
-            Ok(false) => continue,
+        match payments::webhook_seen(&svc.db, &key).await {
+            Ok(false) => {}
+            Ok(true) => continue,
             Err(e) => {
                 problems.push(format!("reconcile: {}", crate::error_code(&e)));
                 continue;
             }
         }
-        if let Err(e) = apply(svc, p, &o, now).await {
-            forget(svc, &key).await;
-            problems.push(format!("reconcile: {provider}: {}", crate::error_code(&e)));
+        match apply(svc, p, &o, now).await {
+            Ok(_) => payments::webhook_applied(&svc.db, &key, now).await,
+            Err(e) => problems.push(format!("reconcile: {provider}: {}", crate::error_code(&e))),
         }
     }
     problems
