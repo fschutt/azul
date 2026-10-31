@@ -605,6 +605,46 @@ mod tests {
     }
 
     #[test]
+    /// TESTREVIEW27 (s3req.rs:561): the DeleteObjects body the ban's deletion sends escapes each
+    /// key's `&`, `<`, `>` and `"`, so every key reads back as it was (no other object named, no
+    /// broken XML), and its Content-MD5 is the body's.
+    #[test]
+    fn delete_objects_escapes_each_key_and_names_the_body_s_md5() {
+        let c = S3Client::with_static_keys("http://127.0.0.1:9000", "d-abc", "AK", "SK");
+        let keys: Vec<String> = [
+            "data/ab/plain",
+            "a&b.txt",
+            "<Key>evil</Key>",
+            "q\"uote\".txt",
+            "x</Key></Object><Object><Key>other",
+            "&amp;already",
+        ]
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+        let r = c.delete_objects(0, &keys);
+        assert_eq!(r.method, "POST");
+        assert!(r.url.ends_with("/d-abc?delete") || r.url.ends_with("/d-abc?delete="), "{}", r.url);
+        let body = String::from_utf8(r.body.clone()).unwrap();
+        let read: Vec<String> = body
+            .split("<Key>")
+            .skip(1)
+            .map(|part| xml_unescape(part.split("</Key>").next().unwrap_or("")))
+            .collect();
+        assert_eq!(read, keys, "{body}");
+        assert_eq!(body.matches("<Object>").count(), keys.len(), "{body}");
+        let md5 = r
+            .headers
+            .iter()
+            .find(|(n, _)| n == "content-md5")
+            .map(|(_, v)| v.clone())
+            .expect("content-md5");
+        assert_eq!(md5, crate::b64(&md5_digest(&r.body)));
+        let auth = &r.headers.iter().find(|(n, _)| n == "authorization").unwrap().1;
+        assert!(auth.contains("content-md5"), "the MD5 is signed: {auth}");
+    }
+
+    #[test]
     fn request_shape_matches_azdrive() {
         let c = S3Client::with_static_keys("http://127.0.0.1:9000", "d-abc", "AK", "SK");
         let r = c.get_object(0, "a b/c.txt", Some((0, Some(9))), vec![]);
