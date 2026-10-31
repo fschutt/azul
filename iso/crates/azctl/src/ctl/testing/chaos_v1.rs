@@ -784,8 +784,8 @@ pub const CATALOGUE: &[StoreScenario] = &[
     // ---- S3 semantics under faults ----------------------------------------------------------
     StoreScenario {
         name: "quota-exact-boundary",
-        injects: "a bucket with a quota of stored bytes is filled to exactly the quota, then one byte more is written",
-        expect: "the write that reaches the quota exactly succeeds; the next byte is refused with quota_exceeded; the open sessions' reserved bytes count; reads and deletes go on",
+        injects: "a bucket with a quota of stored bytes is filled to exactly the quota, then one byte more is written; at the full quota a key is written again at its size, and a multipart upload's part holds bytes until the upload is aborted",
+        expect: "the write that reaches the quota exactly succeeds; the next byte is refused with quota_exceeded; the open sessions' reserved bytes count; a re-PUT of a key at its size fits a full bucket; an open upload's part keeps a PUT out until the upload is aborted, then the PUT fits; reads and deletes go on",
         events: &[],
         alert: None,
         needs: &[f::INGEST, f::SESSIONS],
@@ -5446,7 +5446,92 @@ async fn quota_boundary(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+    quota_overwrite_and_multipart(r, suite, &c, QUOTA).await;
     events(r, suite).await;
+}
+
+/// TESTREVIEW27 (chaos_v1.rs:5273): at a full bucket, a key written again at its own size still
+/// fits (the session holds only what it adds over the version it replaces), and a multipart
+/// upload's part holds its bytes against the quota until the upload ends: a PUT that would pass
+/// the quota while the part is open is refused, and fits once the upload is aborted. The bucket
+/// holds a.bin (600 KiB) and one of x.bin / y.bin (300 KiB) when this starts.
+async fn quota_overwrite_and_multipart(
+    r: &Run<'_>,
+    suite: &mut Suite,
+    c: &azlin_proto::s3req::S3Client,
+    quota: i64,
+) {
+    let t = &r.cx.target;
+    let fill = quota as usize - 900 * 1024;
+    suite
+        .run(
+            "quota_overwrite_and_multipart: at a full bucket a re-PUT of a key at its size is 200",
+            || async {
+                let full = put_on(r, c, "fill.bin", fill).await?;
+                if full.0 != 200 {
+                    return Err(format!("filling the last {fill} B: {full:?}"));
+                }
+                match put_on(r, c, "one-more.bin", 1).await? {
+                    (st, Some(code)) if st >= 400 && code == "quota_exceeded" => {}
+                    other => return Err(format!("the bucket is not full: {other:?}")),
+                }
+                match put_on(r, c, "a.bin", 600 * 1024).await? {
+                    (200, _) => Ok("a.bin written again at 600 KiB in a full bucket".to_string()),
+                    other => Err(format!("a same-size overwrite at the full quota: {other:?}")),
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            "quota_overwrite_and_multipart: an open upload's part keeps a PUT out until the upload is aborted",
+            || async {
+                let del = send(&t.http, c.delete_object((t.now)(), "fill.bin"))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if del.0 != 204 && del.0 != 200 {
+                    return Err(format!("DELETE fill.bin: {}", del.0));
+                }
+                // `fill` bytes are free: the part takes most of them
+                let part_size = fill - 24 * 1024;
+                let created = send(&t.http, c.create_multipart((t.now)(), "mp.bin", ""))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let id = azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&created.2), "UploadId")
+                    .ok_or("no UploadId")?
+                    .to_string();
+                let part = send(
+                    &t.http,
+                    c.upload_part((t.now)(), "mp.bin", &id, 1, pattern("mp.bin", part_size)),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+                if part.0 != 200 {
+                    return Err(format!("part 1 of {part_size} B: {}", part.0));
+                }
+                match put_on(r, c, "z.bin", part_size).await? {
+                    (st, Some(code)) if st >= 400 && code == "quota_exceeded" => {}
+                    other => {
+                        return Err(format!(
+                            "a PUT that passes the quota while the part holds its bytes: {other:?}"
+                        ))
+                    }
+                }
+                let aborted = send(&t.http, c.abort_multipart((t.now)(), "mp.bin", &id))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if aborted.0 != 204 && aborted.0 != 200 {
+                    return Err(format!("abort: {}", aborted.0));
+                }
+                match put_on(r, c, "z.bin", part_size).await? {
+                    (200, _) => Ok(format!(
+                        "the part's {part_size} B held the quota until the abort freed them"
+                    )),
+                    other => Err(format!("after the abort the part's bytes are still held: {other:?}")),
+                }
+            },
+        )
+        .await;
 }
 
 async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
