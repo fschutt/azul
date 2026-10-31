@@ -576,15 +576,15 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             }
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
+            let control_url = crate::ctx::var("AZLIN_CONTROL_URL")
+                .ok()
+                .filter(|s| !s.is_empty());
             let mut cmd = crate::ctx::command(zigbuild_root.join("bin").join("cargo-zigbuild"));
-            cmd.args(image_cargo_args(target));
+            cmd.args(image_cargo_args(target, control_url.is_some()));
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
             let mut env3 = env2.clone();
-            let control_url = crate::ctx::var("AZLIN_CONTROL_URL")
-                .ok()
-                .filter(|s| !s.is_empty());
             release_keys_ok(
                 crate::ctx::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
                 control_url.is_some(),
@@ -644,8 +644,11 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
 /// The cargo arguments of the image binary for `target`: azinit with the `image` profile
 /// (iso/Cargo.toml: release, optimised for size, the hot crates at full speed). The image node
 /// serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it and falls back to
-/// HTTPS.
-pub fn image_cargo_args(target: &str) -> Vec<String> {
+/// HTTPS. A `release_build` (its control URL compiled in) is azinit without `dev`; any other
+/// image (the VM suites', a local one) is built with `dev`, which is what makes it a dev build:
+/// the node decides by its cfg alone (azinit `s3d::BUILD`, ARCH27 RF7), never by a missing URL.
+pub fn image_cargo_args(target: &str, release_build: bool) -> Vec<String> {
+    let features = if release_build { "iroh" } else { "iroh,dev" };
     [
         "zigbuild",
         "--profile",
@@ -653,7 +656,7 @@ pub fn image_cargo_args(target: &str) -> Vec<String> {
         "-p",
         "azinit",
         "--features",
-        "iroh",
+        features,
         "--target",
         target,
     ]
@@ -1547,6 +1550,25 @@ mod tests {
         "tokio",
     ];
 
+    /// ARCH27 RF7 (BuildKind): the node decides dev or release by its cfg alone, so the image
+    /// build says which: a release image (its control URL compiled in) never has `dev`, every
+    /// other image has it. Before, both were built alike and the node guessed from the missing URL.
+    #[test]
+    fn k10_an_image_without_a_control_url_is_a_dev_build_and_a_release_image_never() {
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let features = |release: bool| {
+                let args = image_cargo_args(t, release);
+                let at = args
+                    .iter()
+                    .position(|a| a == "--features")
+                    .expect("features");
+                args.get(at + 1).cloned().unwrap_or_default()
+            };
+            assert_eq!(features(true), "iroh");
+            assert_eq!(features(false), "iroh,dev");
+        }
+    }
+
     /// The image binary is built for size (`opt-level = "s"`): the boot file every upgrade
     /// transfers shrinks, while the hot crates stay at full speed through per-package overrides.
     /// azctl and the host tools keep the plain release profile.
@@ -1568,7 +1590,7 @@ mod tests {
             Some(3)
         );
         for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
-            let args = image_cargo_args(t);
+            let args = image_cargo_args(t, true);
             assert!(
                 args.windows(2).any(|w| w == ["--profile", "image"]),
                 "{args:?}"

@@ -68,11 +68,29 @@ use crate::util::now;
 /// The control URL compiled into the image. Dev builds may override it from `node.toml`.
 pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
 
-/// A build for local work and tests: the `dev` feature, or an image built without a compiled-in
-/// control URL (the VM suites' images). Only such a build trusts a token-master generation on
-/// first use; a release image (its control URL compiled in) never does.
-pub fn dev_build() -> bool {
-    cfg!(feature = "dev") || CONTROL_URL.is_none()
+/// What this binary was built as, from its cfg alone (ARCH27 RF7): never guessed from what it
+/// lacks, as a missing control URL once made any image a dev build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildKind {
+    /// Without the `dev` feature: a release image (its control URL compiled in). It trusts no
+    /// token-master generation on first use, takes no control URL from node.toml and no dev knob.
+    Release,
+    /// The `dev` feature: local work, the tests, and the VM suites' images (`azctl build
+    /// --image-binaries` builds every image without a control URL with it).
+    Dev,
+}
+
+/// This binary's [`BuildKind`].
+pub const BUILD: BuildKind = if cfg!(feature = "dev") {
+    BuildKind::Dev
+} else {
+    BuildKind::Release
+};
+
+/// Whether this is a [`BuildKind::Dev`] build. Only such a build trusts a token-master generation
+/// on first use; a release image never does.
+pub const fn dev_build() -> bool {
+    matches!(BUILD, BuildKind::Dev)
 }
 
 /// The control URL a node uses, for s3d and for init's log shipping alike: the compiled-in one, or
@@ -2909,6 +2927,21 @@ mod seal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ARCH27 RF7 (BuildKind): the node is a dev build exactly when it has the `dev` feature,
+    /// whatever its control URL: an image built without one is no longer a dev build by default
+    /// (a run of these tests without `dev` and without AZLIN_CONTROL_URL failed before).
+    #[test]
+    fn k10_the_build_kind_is_the_dev_feature_alone() {
+        assert_eq!(dev_build(), cfg!(feature = "dev"));
+        assert_eq!(BUILD == BuildKind::Dev, cfg!(feature = "dev"));
+        if !cfg!(feature = "dev") {
+            assert_eq!(
+                control_url(Some("https://node.toml.test")),
+                CONTROL_URL.map(String::from)
+            );
+        }
+    }
 
     /// A node that lost its majority answers 503 within one election's wait, not after waiting
     /// for a leader on every retry. Chaos two-down (2+1, two nodes killed): the third node knew
