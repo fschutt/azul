@@ -941,6 +941,76 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     .await;
 
     s.run(
+        "another drive's token is refused on every route of a drive, and that drive is left as it was",
+        || async {
+            // TESTREVIEW27 (e2e.rs:809): drive A's token on drive B's routes
+            let a = signup.lock().unwrap().clone();
+            let a_token = a["drive_token"].as_str().unwrap_or("").to_string();
+            let (st, b) = post(
+                "/v1/drives".into(),
+                json!({"tier": "100GB", "name": "Azlin Storage"}),
+                None,
+            )
+            .await?;
+            expect(st == 201, format!("signup B: {st} {b}"))?;
+            let b_id = b["drive"]["id"].as_str().unwrap_or("").to_string();
+            let b_token = b["drive_token"].as_str().unwrap_or("").to_string();
+            expect(!b_id.is_empty() && b_id != a["drive"]["id"].as_str().unwrap_or(""), format!("B: {b}"))?;
+            let seen_by_b = || async {
+                let (st, v) = getj(format!("/v1/drives/{b_id}"), Some(b_token.clone())).await?;
+                expect(st == 200, format!("B's own view: {st} {v}"))?;
+                Ok::<Value, String>(json!({
+                    "period_until": v["period_until"],
+                    "members": v["members"],
+                    "status": v["status"],
+                }))
+            };
+            let before = seen_by_b().await?;
+            let as_of = azlin_proto::time::rfc3339((t.now)() - 60);
+            let tried: Vec<(&str, String, Value)> = vec![
+                ("GET", format!("/v1/drives/{b_id}"), Value::Null),
+                ("POST", format!("/v1/drives/{b_id}/credentials"), json!({})),
+                ("POST", format!("/v1/drives/{b_id}/members"), json!({"name": "intruder"})),
+                ("DELETE", format!("/v1/drives/{b_id}/members/owner"), Value::Null),
+                ("POST", format!("/v1/drives/{b_id}/keys"), json!({"perms": "rw", "expires_days": 1})),
+                ("POST", format!("/v1/drives/{b_id}/lockdown"), json!({})),
+                ("POST", format!("/v1/drives/{b_id}/shares"), json!({"prefix": "x/", "grantee": a["drive"]["id"], "perms": "rw", "cap_bytes": 1000})),
+                ("GET", format!("/v1/drives/{b_id}/shares"), Value::Null),
+                ("POST", format!("/v1/drives/{b_id}/restore"), json!({"prefix": "", "as_of": as_of})),
+                ("POST", format!("/v1/drives/{b_id}/redeem"), json!({"tier": "100GB", "year": 2026, "nonce": "00", "signature": "AA", "randomizer": "AA"})),
+                ("GET", format!("/v1/drives/{b_id}/recovery_keys"), Value::Null),
+                ("POST", format!("/v1/drives/{b_id}/archive/challenge"), json!({})),
+            ];
+            let mut wrong = Vec::new();
+            for (method, path, body) in &tried {
+                let url = format!("{token_url}{path}");
+                let r = match *method {
+                    "GET" => t.http.get(&url),
+                    "DELETE" => t.http.delete(&url),
+                    _ => t.http.post(&url).json(body),
+                }
+                .bearer_auth(&a_token)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+                let st = r.status().as_u16();
+                if !matches!(st, 401 | 403) {
+                    let v: Value = r.json().await.unwrap_or(Value::Null);
+                    wrong.push(format!("{method} {path}: {st} {v}"));
+                }
+            }
+            expect(wrong.is_empty(), wrong.join("; "))?;
+            let after = seen_by_b().await?;
+            expect(before == after, format!("B changed: {before} -> {after}"))?;
+            // and B's own token still works
+            let (st, v) = post(format!("/v1/drives/{b_id}/credentials"), json!({}), Some(b_token.clone())).await?;
+            expect(st == 200, format!("B's own credentials: {st} {v}"))?;
+            Ok(format!("{} routes refused A's token; B as it was", tried.len()))
+        },
+    )
+    .await;
+
+    s.run(
         "credential refresh rotates the drive token; a lost answer is retried with the old one; reusing it after the new one was used revokes the family",
         || async {
             let v = signup.lock().unwrap().clone();
