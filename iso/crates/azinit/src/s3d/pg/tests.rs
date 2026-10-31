@@ -1406,3 +1406,37 @@ fn rf3_the_focus_and_the_full_scans_survive_a_restart() {
         Some(([7; 32], NOW))
     );
 }
+
+/// K4-9: the failed disks lived in memory. A restart opened a disk that had failed as up, with no
+/// event, no deep scrub and no repair of its groups. The engine keeps them; one that opens again
+/// after the restart gets a deep scrub and its groups first.
+#[tokio::test]
+async fn k4_9_a_disk_failed_before_a_restart_is_scrubbed_and_repaired_when_it_opens_again() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Stage0::new();
+    s.engine = engine_in(home.path());
+    let c = chunk(91);
+    write(&s, &c, &[]).await;
+    let dead = s.placement(c.pg).disks[0];
+    assert!(s.store.fail_disk(dead, "a test"));
+    let serving = s.engine.serving_disks(&s.store);
+    assert!(!serving.disks.contains(&dead));
+    assert_eq!(
+        s.engine.kept.with(|k| k.failed_disks.clone()),
+        BTreeSet::from([dead])
+    );
+    // the restart: a new engine, and the store opens the disk again as if nothing happened
+    s.store.rejoin(dead, Duration::from_secs(10)).await.unwrap();
+    let again = engine_in(home.path());
+    let serving = again.serving_disks(&s.store);
+    assert!(serving.back.contains(&dead), "{:?}", serving.back);
+    assert_eq!(
+        again.kept.with(|k| k.focus.clone()),
+        vec![Focus::Disk(dead)],
+        "its groups are not repaired first"
+    );
+    assert!(again.kept.with(|k| k.failed_disks.is_empty()));
+    // said once: the next look welcomes nothing again
+    let quiet = again.serving_disks(&s.store);
+    assert!(quiet.back.is_empty());
+}

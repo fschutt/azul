@@ -128,6 +128,10 @@ struct EngineFile {
     /// Work the operator asked for first; taken by the next pass.
     #[serde(default)]
     focus: Vec<Focus>,
+    /// This server's disks that failed and are left out (K4-9: a restart opened them again as
+    /// up, with no event, no deep scrub and no repair of their groups).
+    #[serde(default)]
+    failed_disks: BTreeSet<DiskId>,
 }
 
 /// The longest [`STATE_FILE`] read (a few thousand groups at risk at most).
@@ -220,6 +224,9 @@ pub struct PgEngine {
     /// The failed disks the passes and the scrub leave out, as last said
     /// ([`PgEngine::serving_disks`]), so each change is said once.
     left_out: Mutex<BTreeSet<DiskId>>,
+    /// The disks that were failed when the node stopped ([`EngineFile::failed_disks`]): one that
+    /// opens again after the restart is welcomed back as a re-seated disk is.
+    failed_at_start: Mutex<BTreeSet<DiskId>>,
     /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
     unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
     /// Lost chunks the off-site repair cannot bring back now ([`PgEngine::set_unrecoverable`]).
@@ -262,6 +269,7 @@ impl PgEngine {
                 .map(Arc::new)
                 .collect(),
         );
+        let failed_at_start = engine_file.with(|k| k.failed_disks.clone());
         PgEngine {
             overlay: LocalOverlay::default(),
             budgets: Arc::new(Budgets::new(
@@ -281,7 +289,8 @@ impl PgEngine {
             stop: AtomicBool::new(false),
             maps_file,
             drain_advised: Mutex::new(BTreeSet::new()),
-            left_out: Mutex::new(BTreeSet::new()),
+            left_out: Mutex::new(failed_at_start.clone()),
+            failed_at_start: Mutex::new(failed_at_start),
             unreadable: Mutex::new(HashSet::new()),
             unrecoverable: Mutex::new(HashSet::new()),
             committed: Mutex::new(Vec::new()),
@@ -398,7 +407,30 @@ impl PgEngine {
         for d in &back {
             log::info!(target: "azlin::pg_repair", "disk {d} serves again: the repair passes and the scrub take it in");
         }
+        // a disk failed before the restart that serves now: an event, a deep scrub of it and a
+        // repair of its groups, as for a disk that came back at a rescan (K4-9)
+        let returned: Vec<DiskId> = {
+            let mut before = self
+                .failed_at_start
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let r: Vec<DiskId> = back.iter().filter(|d| before.remove(d)).copied().collect();
+            before.retain(|d| failed.contains(d));
+            r
+        };
+        for d in &returned {
+            crate::s3d::status::status_event(
+                "disk_returned",
+                format!(
+                    "map disk {d} had failed before this server restarted and opens again: \
+                     taken back with its shards; a deep scrub of it starts now"
+                ),
+            );
+            self.scrub.request(*d, true);
+            self.repair_now(Some(Focus::Disk(*d)));
+        }
         // a disk closed meanwhile (taken out of the map) is neither left out nor back
+        self.keep(|k| k.failed_disks = failed.clone());
         *out = failed;
         Serving {
             disks,
