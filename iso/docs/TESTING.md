@@ -189,7 +189,12 @@ written only where the rule allows it; otherwise its test fails and says what to
 | control.sql's hash | `SCHEMA_SHA256`, `SCHEMA_SHA256_AT` (epoch, version) in `crates/azctl/src/ctl/schema.rs` | `rf12_pin_control_sql_schema_hash` | a changed control.sql is pinned only at a higher `schema::VERSION`, after its `schema/migrations/NNN.sql` and its `STEPS` line, or at a later `schema::EPOCH`: a squash (control.sql the one schema at version 1 again, the migrations deleted) is one commit and one regeneration |
 | the azul contract | `AZUL_CONTRACT` (`contract`, `fixtures`, `commit`) | `rf12_pin_azul_contract` (azlin-proto) | the version and fixtures digest of the contract this build compiled from `../azul`; `commit` an azul commit that holds exactly that `examples/azlin-contract` and is pushed (a remote branch holds it). The pinned commit stays while it fits; else the checkout's HEAD or upstream is taken. An unpushed contract change cannot be pinned: push it in azul first |
 | the node token's tables | `NODE_READS`, `NODE_WRITES` in `crates/azlin-token/src/upkeep.rs` | `rf12_pin_node_token_tables` (azlin-token) | exactly the control.sql tables the node's SQL reads and writes: the string literals of azinit's shipped modules and of the azlin-proto items the node calls (`azlin_proto::pins::source` reads them). A dev-only statement the token need not cover is named, with why, in the test's `NOT_THE_TOKENS` |
+| the Workers' cargo-deny policy | `azworker/token/deny.toml`, `azworker/watcher/deny.toml` | `rf12_pin_workers_deny_toml` (azctl) | copies of `iso/deny.toml`, the one policy and the one list of ignored advisories (run_all.sh also gives its ids to cargo audit) |
 | azctl's error kinds in the doc | the "Error kinds" table of `docs/AZCTL-JSON.md` | `rf12_pin_error_kinds` (azctl) | the doc lists exactly `out::KINDS`, in order; the test prints the rows to add or remove (the other columns are words for people, so nothing writes them) |
+
+`docs/COMMANDS.md` is generated too, from a built azctl's `--help`: `python3 scripts/gen_commands_md.py
+target/debug/azctl` after `cargo build -p azctl -p azinit --features azctl/dev,azinit/dev`; CI's stack job runs
+it with `--check`. CI never writes a pin: `UPDATE_PINS` where `CI` or `AZ_CI` is set fails every pin test.
 
 Lists that a type or a macro can make are made, not pinned:
 - azctl's error kinds are the rows of one `error_kinds!` table in `crates/azctl/src/ctl/out.rs` (the
@@ -203,7 +208,8 @@ Lists that a type or a macro can make are made, not pinned:
 
 azul-apps runs no CI: every suite runs locally, and the repository is pushed only as a backup. The
 workflows under `.github/workflows/` are manual (`workflow_dispatch`; the last recorded run was on 2026-10-05): `iso.yml` (unit, e2e, quick
-chaos, both Workers, image binaries, kernel boot, macOS and Windows host builds, audit),
+chaos, COMMANDS.md against the built azctl, the money paths end to end, both Workers, image binaries,
+kernel boot, macOS and Windows host builds, every supply-chain gate of `scripts/supply-chain/run_all.sh`),
 `iso-nightly.yml` (an hour of random faults, 10,000 simulation seeds, fuzzing, the established-tool
 checks), `iso-weekly.yml` (a 12 h soak, warp, pinned inputs), `iso-kernel-check.yml` (kernel bump + CVE
 check), `iso-release.yml` (the release build, see RELEASES.md). Run one with

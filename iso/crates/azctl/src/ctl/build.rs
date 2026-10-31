@@ -1860,3 +1860,7 @@ mod tests {
         assert!(format!("{e:#}").contains("git"), "{e:#}");
     }
 }
+
+#[cfg(test)]
+#[path = "ci_gates_tests.rs"]
+mod ci_gates_tests;

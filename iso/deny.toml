@@ -71,6 +71,12 @@ ignore = [
     # The way out is p256 0.14 (crypto-bigint 0.7), released 2026-07-03, once age and jsonwebtoken
     # move to it (0.12.1 and 11.1.0 are their newest, both on p256 0.13). Review on 2026-11-28 or
     # when either releases.
+    # Two that cargo-deny's graph does not hold and `cargo audit` (the whole lockfile) lists. They
+    # are written here because this is the one list of ignores: run_all.sh gives cargo audit these
+    # ids (ARCH27 C34). cargo-deny may say it did not meet them; that is expected.
+    { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill unmaintained. Only through heapless 0.7 <- postcard, and only on targets without native atomics, none of which is built here (outside deny's graph). Goes when postcard's heapless moves past 0.7." },
+    { id = "RUSTSEC-2026-0253", reason = "lru 0.7.8 unsound. Only through reed-solomon-erasure 6.0.0, azinit's dev-dependency (the EC test's independent witness): no shipped binary links it. Goes when the witness moves off reed-solomon-erasure 6 or it drops lru 0.7." },
+
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 timing branches. Only via elliptic-curve 0.13 (p256/p384 0.13): no secret P-256/P-384 arithmetic here - phone keys sign in the Secure Enclave/Keystore, azctl and the node verify; JWTs are EdDSA; age uses X25519. Fixed in 0.7.6 (the tree has 0.7.10); goes with p256 0.14 once age and jsonwebtoken move. Review 2026-11-28." },
 ]
 

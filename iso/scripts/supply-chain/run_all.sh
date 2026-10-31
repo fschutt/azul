@@ -30,6 +30,9 @@
 #   iso/scripts/supply-chain/run_all.sh --keep-vendor     leave the vendor tree in place
 #   iso/scripts/supply-chain/run_all.sh --update-policy    refresh the build-script digests
 #
+# AZ_SC_REQUIRE=1 (CI's audit job and the weekly run): a gate whose tool is missing (cargo-deny,
+# cargo-audit, cargo-vet) fails instead of being skipped, so the gate cannot pass by not running.
+#
 # The vendor tree is about 400 MB and is removed on exit unless --keep-vendor. Run it under the
 # build lock like any other cargo command: `with_cargo_lock.sh zsh iso/scripts/supply-chain/run_all.sh`.
 set -uo pipefail
@@ -45,7 +48,7 @@ for arg in "$@"; do
     --keep-vendor) KEEP=1 ;;
     --with-cooldown) COOLDOWN=1 ;;
     --update-policy) UPDATE=1 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -74,6 +77,9 @@ trap cleanup EXIT
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 rc=0
+REQUIRE="${AZ_SC_REQUIRE:-0}"
+# a missing tool: skipped by hand, a failure under AZ_SC_REQUIRE=1
+missing() { echo "$1" >&2; [ "$REQUIRE" = 1 ] && rc=1; return 0; }
 
 if [ ! -d "$VENDOR" ]; then
   step "cargo vendor (downloads sources; runs nothing)"
@@ -149,14 +155,21 @@ if command -v cargo-deny >/dev/null; then
     (cd "$w" && cargo deny --locked check 2>&1 | tail -20) || rc=1
   done
 else
-  echo "cargo-deny not installed (cargo install cargo-deny --locked)" >&2
+  missing "cargo-deny not installed (cargo install cargo-deny --locked)"
 fi
 
 step "5/6  cargo-audit (a second opinion on the same advisory database)"
+# It reads the whole lockfile, where deny reads its graph, and it does not read deny.toml: its
+# ignores are deny.toml's (the one list, each with its reason), so neither can pass what the other
+# would have to explain (ARCH27 C34).
 if command -v cargo-audit >/dev/null; then
-  cargo audit 2>&1 | tee "$REPORTS/audit.txt" | tail -30
+  ignores=()
+  while IFS= read -r id; do ignores+=(--ignore "$id"); done \
+    < <(grep -o 'id = "RUSTSEC-[0-9]*-[0-9]*"' "$ISO/deny.toml" | grep -o 'RUSTSEC-[0-9-]*' | sort -u)
+  cargo audit ${ignores[@]+"${ignores[@]}"} 2>&1 | tee "$REPORTS/audit.txt" | tail -30
+  [ "${PIPESTATUS[0]}" = 0 ] || rc=1
 else
-  echo "cargo-audit not installed (cargo install cargo-audit --locked)" >&2
+  missing "cargo-audit not installed (cargo install cargo-audit --locked)"
 fi
 
 step "6/6  cargo-vet (per-version audit state)"
@@ -175,7 +188,7 @@ if command -v cargo-vet >/dev/null && [ -d "$ISO/supply-chain" ]; then
   cargo vet --locked 2>&1 | tee "$REPORTS/vet.txt" | tail -30
   [ "${PIPESTATUS[0]}" = 0 ] || rc=1
 else
-  echo "cargo-vet not set up for iso (cargo vet init), or not installed: skipped" >&2
+  missing "cargo-vet not set up for iso (cargo vet init), or not installed: skipped"
 fi
 
 step "extra  The token issuer's RSA (RUSTSEC-2023-0071 is ignored only while these hold)"
