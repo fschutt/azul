@@ -399,7 +399,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     let bytes = handover.kernel;
     let cur = current_slot();
     let next = other_slot(&cur);
-    if let Some(esp) = esp {
+    if let Some(esp) = &esp {
         let pending_evidence = serde_json::json!({
             "signed_floor": handover.signed_floor,
             "approvers": handover.approvers.as_ref().map(|a| a.doc.clone()),
@@ -433,18 +433,52 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
         next,
     );
-    let c = std::ffi::CString::new(cmdline.clone()).map_err(|e| e.to_string())?;
-    // kexec_file_load takes a file descriptor. Writing the checked bytes to a root-owned file
-    // means s3d cannot swap the kernel between the check and the load.
-    let staged = Path::new(super::RUN_DIR).join("kexec-kernel");
-    crate::util::durable::DurableFile::secret(&staged)
-        .replace(&bytes)
-        .map_err(|e| format!("{}: {e}", staged.display()))?;
-    let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-    use std::os::fd::AsFd;
-    crate::util::sys_raw::kexec_file_load(f.as_fd(), &c)
-        .map_err(|e| format!("kexec_file_load: {e}"))?;
+    load_or_withdraw(esp.as_deref(), &ESP, || {
+        let c = std::ffi::CString::new(cmdline.clone()).map_err(|e| e.to_string())?;
+        // kexec_file_load takes a file descriptor. Writing the checked bytes to a root-owned
+        // file means s3d cannot swap the kernel between the check and the load.
+        let staged = Path::new(super::RUN_DIR).join("kexec-kernel");
+        crate::util::durable::DurableFile::secret(&staged)
+            .replace(&bytes)
+            .map_err(|e| format!("{}: {e}", staged.display()))?;
+        let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        use std::os::fd::AsFd;
+        crate::util::sys_raw::kexec_file_load(f.as_fd(), &c)
+            .map_err(|e| format!("kexec_file_load: {e}"))
+    })?;
     initlog!("upgrade: kernel {version} loaded for kexec ({cmdline})");
+    Ok(())
+}
+
+/// Runs `load` (the kexec load of the staged kernel); when it fails after the ESP recorded the
+/// hand-over, withdraws that ([`withdraw_pending`]). The load's error, and the withdrawal's when
+/// that failed too.
+fn load_or_withdraw(
+    esp: Option<&Path>,
+    rw: &EspRw,
+    load: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let Err(e) = load() else {
+        return Ok(());
+    };
+    match esp.map(|p| withdraw_pending(p, rw)) {
+        Some(Err(w)) => Err(format!("{e}; the pending promotion stays in the ESP: {w}")),
+        _ => Err(e),
+    }
+}
+
+/// What [`stage_and_load`] recorded in the ESP for a hand-over whose kernel did not load goes
+/// again: `pending` and the pending evidence (DURABLE27 round 2, a K4 pattern: `pending` stayed,
+/// naming a slot this boot never ran, so the next boot reported the rollback of a release that
+/// never came up, and a crash loop of the running release read it as that one's). The slot's
+/// kernel stays: the slot is not the default, and the next hand-over writes it again.
+fn withdraw_pending(esp: &Path, rw: &EspRw) -> Result<(), String> {
+    let _hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
+    for name in ["pending", PENDING_EVIDENCE] {
+        crate::util::durable::DurableFile::new(esp.join(name))
+            .remove()
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
     Ok(())
 }
 
@@ -905,6 +939,51 @@ mod tests {
     /// An ESP hold for the tests that write evidence: no remount, and none counted in [`CALLS`]
     /// (the tests of the hold itself read it).
     static ESP_QUIET: EspRw = EspRw::new(no_remount);
+
+    static WITHDRAW_CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+    fn withdraw_remount(rw: bool) -> std::io::Result<()> {
+        WITHDRAW_CALLS.lock().unwrap().push(rw);
+        Ok(())
+    }
+
+    /// DURABLE27 round 2 (a K4 pattern): the hand-over writes `pending` to the ESP before the
+    /// kernel is loaded for kexec. A load that failed left it there, naming a slot this boot never
+    /// ran: the next boot reported the rollback of a release that never came up. Through the
+    /// load's own wrapper: a failed load withdraws `pending` and the pending evidence (the ESP
+    /// read-write only then), a load that worked keeps them.
+    #[test]
+    fn round2_a_kernel_that_does_not_load_withdraws_the_pending_promotion() {
+        static ESP_W: EspRw = EspRw::new(withdraw_remount);
+        let esp = tempfile::tempdir().unwrap();
+        let pending = esp.path().join("pending");
+        let evidence = esp.path().join(PENDING_EVIDENCE);
+        let write = || {
+            std::fs::write(&pending, b"b\n1.2.0\n").unwrap();
+            std::fs::write(&evidence, b"{}").unwrap();
+        };
+        write();
+        let r = load_or_withdraw(Some(esp.path()), &ESP_W, || Ok(()));
+        assert_eq!(r, Ok(()));
+        assert!(
+            pending.exists() && evidence.exists(),
+            "a loaded kernel's promotion went"
+        );
+        assert!(WITHDRAW_CALLS.lock().unwrap().is_empty());
+        let r = load_or_withdraw(Some(esp.path()), &ESP_W, || {
+            Err("kexec_file_load: EPERM".to_string())
+        });
+        assert_eq!(r, Err("kexec_file_load: EPERM".to_string()));
+        assert!(
+            !pending.exists(),
+            "a kernel that did not load stays pending"
+        );
+        assert!(!evidence.exists());
+        assert_eq!(*WITHDRAW_CALLS.lock().unwrap(), vec![true, false]);
+        // without an ESP (a direct kernel boot) there is nothing to withdraw
+        let r = load_or_withdraw(None, &ESP_W, || Err("kexec_file_load: EPERM".to_string()));
+        assert_eq!(r, Err("kexec_file_load: EPERM".to_string()));
+    }
 
     static LEFT_CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
