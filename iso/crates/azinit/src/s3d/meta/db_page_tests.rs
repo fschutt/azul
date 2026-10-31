@@ -248,3 +248,77 @@ fn k7_2_a_restore_goes_in_pages_of_keys_and_restores_what_the_whole_did() {
         assert!(paged.object(B, k, false).unwrap().is_some(), "{k} restored");
     }
 }
+
+/// K7-2 (TESTREVIEW27 report 5, 0420caef untested): a restore page takes exactly the keys of its
+/// prefix, to the prefix's true end. `a/\u{10FFFF}x` starts with `a/` but sorts above
+/// `a/\u{10FFFF}`, the old bound; `a0` and `b/x` do not start with it. All four were created after
+/// `as_of`: paging through `a/` one key at a time undoes both `a/` keys and touches nothing else,
+/// as the whole Restore does.
+#[test]
+fn k7_2_a_restore_page_takes_exactly_its_prefix() {
+    let keys = ["a/1", "a/\u{10FFFF}x", "a0", "b/x"];
+    let build = || {
+        let mut db = MetaDb::open_memory().unwrap();
+        for (i, k) in keys.iter().enumerate() {
+            apply(&mut db, i as u64 + 1, &put(k, 100));
+        }
+        db
+    };
+    let mut whole = build();
+    let r = apply(
+        &mut whole,
+        10,
+        &RaftRequest::Restore {
+            bucket: B.into(),
+            prefix: "a/".into(),
+            as_of: 50,
+            at: 200,
+        },
+    );
+    assert_eq!(r, RaftResponse::Restored { objects: 2 });
+    let mut paged = build();
+    let mut after: Option<String> = None;
+    let mut undone = 0;
+    for i in 0..10u64 {
+        let r = apply(
+            &mut paged,
+            10 + i,
+            &RaftRequest::RestorePage {
+                bucket: B.into(),
+                prefix: "a/".into(),
+                as_of: 50,
+                at: 200,
+                after: after.clone(),
+                limit: 1,
+            },
+        );
+        let RaftResponse::RestoredPage { objects, next } = r else {
+            panic!("{r:?}");
+        };
+        undone += objects;
+        match next {
+            Some(k) => {
+                assert!(k.starts_with("a/"), "a page ran past its prefix to {k:?}");
+                after = Some(k);
+            }
+            None => break,
+        }
+    }
+    assert_eq!(undone, 2, "both a/ keys");
+    for k in ["a/1", "a/\u{10FFFF}x"] {
+        assert!(paged.object(B, k, false).unwrap().is_none(), "{k:?} undone");
+    }
+    for k in ["a0", "b/x"] {
+        assert!(
+            paged.object(B, k, false).unwrap().is_some(),
+            "{k:?} untouched"
+        );
+    }
+    for k in keys {
+        assert_eq!(
+            paged.object(B, k, false).unwrap().map(|m| m.etag),
+            whole.object(B, k, false).unwrap().map(|m| m.etag),
+            "{k:?} as the whole Restore left it"
+        );
+    }
+}
