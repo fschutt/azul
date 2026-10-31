@@ -21,13 +21,18 @@ fn sealed(key: &[u8; 32], entries: &[(&str, u64, &str)], version: u8) -> Vec<u8>
     let json = serde_json::json!({
         "v": 1, "created": 1_791_255_600u64, "expires": null, "title": "holiday", "entries": entries,
     });
+    seal_json(key, &json, version)
+}
+
+/// `json` sealed for `key` with `version`, as azul-storage seals a manifest.
+fn seal_json(key: &[u8; 32], json: &serde_json::Value, version: u8) -> Vec<u8> {
     let full = blake3::derive_key(SHARE_KEY_ID_CONTEXT, key);
     let mut aad = MAGIC.to_vec();
     aad.push(version);
     aad.extend_from_slice(&full[..16]);
     let sealing = blake3::derive_key(SHARE_MANIFEST_CONTEXT, key);
     let nonce = [9u8; NONCE_LEN];
-    let plain = serde_json::to_vec(&json).expect("json");
+    let plain = serde_json::to_vec(json).expect("json");
     let ct = XChaCha20Poly1305::new(Key::from_slice(&sealing))
         .encrypt(
             XNonce::from_slice(&nonce),
@@ -77,6 +82,54 @@ fn another_key_changed_bytes_or_another_format_do_not_open() {
     let v2 = sealed(&KEY, &[(A, 1, "a")], 2);
     assert_eq!(open_manifest(&KEY, &v2), Err(ShareError::Unsupported(2)));
     assert_eq!(open_manifest(&KEY, b"AZS1"), Err(ShareError::NotAManifest));
+}
+
+/// TESTREVIEW27 (share_tests.rs:51): what `drives delete-objects` takes from a manifest is checked:
+/// an entry whose object is not 32 hex digits (a path, a short id) is damage, not a key; an
+/// inner version other than 1 is unsupported, though the outer one is right.
+#[test]
+fn a_manifest_entry_that_names_no_object_or_another_inner_version_is_refused() {
+    let (zz, longer) = ("zz".repeat(16), format!("{A}0"));
+    for object in ["../../.azlin/index", "ab12", zz.as_str(), longer.as_str()] {
+        let m = sealed(&KEY, &[(A, 1, "a"), (object, 2, "b")], VERSION);
+        assert_eq!(
+            open_manifest(&KEY, &m),
+            Err(ShareError::Damaged("an entry's object".into())),
+            "{object}"
+        );
+    }
+    let inner_v2 = serde_json::json!({"v": 2, "entries": []});
+    assert_eq!(
+        open_manifest(&KEY, &seal_json(&KEY, &inner_v2, VERSION)),
+        Err(ShareError::Unsupported(2))
+    );
+    let not_json = serde_json::json!("not a manifest");
+    assert!(matches!(
+        open_manifest(&KEY, &seal_json(&KEY, &not_json, VERSION)),
+        Err(ShareError::Damaged(_))
+    ));
+}
+
+/// TESTREVIEW27 (share_tests.rs:51): a presigned link whose manifest URL names another share's
+/// manifest (in the same bucket) is refused, so a link cannot pair one share's key with another
+/// share's objects.
+#[test]
+fn a_link_whose_manifest_url_is_another_share_s_is_refused() {
+    let key = hex::encode(KEY);
+    let other = hex::encode(share_id(&[6; 32]));
+    let url = format!(
+        "https://b1.s3.azlin.io/d-x/.azlin/shares/{other}.azs?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=ab"
+    );
+    let link = format!("https://view.azlin.io/#m={}&k={key}", encoded(&url));
+    assert_eq!(
+        parse_link(&link),
+        Err(ShareError::BadLink("the manifest's URL is another share's".into()))
+    );
+    // a URL with no key in its path, or that does not decode
+    let bare = format!("https://view.azlin.io/#m={}&k={key}", encoded("https://b1.s3.azlin.io/d-x"));
+    assert!(matches!(parse_link(&bare), Err(ShareError::BadLink(_))));
+    let broken = format!("https://view.azlin.io/#m=%ZZ&k={key}");
+    assert!(matches!(parse_link(&broken), Err(ShareError::BadLink(_))));
 }
 
 #[test]
