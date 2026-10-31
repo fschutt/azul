@@ -2816,6 +2816,9 @@ fn k2_17_a_second_delivery_at_once_writes_no_second_effect() {
 fn an_underpaid_session_leaves_its_checkout_pending() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
+    // a drive in the pool and a claim key: a wrong approval would hand it out (TESTREVIEW27
+    // provider_routes_tests.rs:2834 - without one it failed before any handoff was written)
+    pool_slot(&db);
     let mut session = completed();
     session["amount_total"] = json!(599);
     session["currency"] = json!("eur");
@@ -2832,6 +2835,7 @@ fn an_underpaid_session_leaves_its_checkout_pending() {
         "no sale"
     );
     assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
+    assert_eq!(db.count("from drive_pool"), 1, "the pool's drive stays in the pool");
     let why = db.column("select reason from payment_events where kind = 'declined'");
     assert!(
         why.iter().flatten().any(|w| w.contains("charged 599")),
@@ -2947,6 +2951,8 @@ fn an_event_older_than_seven_days_is_counted_stale_and_applies_nothing() {
 fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_reversal() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
+    // a drive in the pool: the payment of a reversed checkout must not hand it out
+    pool_slot(&db);
     let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
                         "metadata": {"provider_ref": REF}, "status": "succeeded"});
     let r = ready(svc.handle(stripe_event("evt_refund", "refund.created", refund), T0));
@@ -2973,6 +2979,7 @@ fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_rev
     let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
     assert_eq!(db.count(refunds), 1, "one refund");
     assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
+    assert_eq!(db.count("from drive_pool"), 1, "the pool's drive stays in the pool");
     // the books: the sale and its refund, netting to nothing
     let posted = ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
     assert_eq!(posted, 2);
@@ -3215,6 +3222,11 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     db.lose_answer_once("insert into signup_handoff");
     let r = deliver(&svc);
     assert_eq!(r.status, 200, "{}", body_of(&r));
+    // the answer was lost, and the approval asked whether its own handoff went in (TESTREVIEW27
+    // provider_routes_tests.rs:3203: a clean run gives the same rows)
+    db.assert_spent();
+    let asked = db.sent.lock().unwrap().iter().any(|s| s.starts_with("select 1 as ours from signup_handoff"));
+    assert!(asked, "the lost answer was read back");
     assert_eq!(status(&db).as_deref(), Some("approved"));
     assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "the drive handed out");
     assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
@@ -3226,6 +3238,7 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     db.drop_request_once("insert into signup_handoff");
     let r = deliver(&svc);
     assert!(r.status >= 500, "for the provider's retry: {}", body_of(&r));
+    db.assert_spent();
     assert_eq!(status(&db).as_deref(), Some("pending"));
     assert_eq!(db.count("from signup_handoff"), 0);
     assert_eq!(db.count("from drive_pool"), 0, "no drive back on a guess");

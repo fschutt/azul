@@ -1022,6 +1022,50 @@ where
     });
 }
 
+/// TESTREVIEW27 (rf5_tests.rs:868, P4): the order inside `node add` - the seed kept before the
+/// row names its public keys - on a key store that refuses the pending seed: no row goes in, so
+/// no row's seed exists nowhere; the run again (the store back) adds the node with the seed it
+/// keeps. The test before built the stopped state by hand, so a keychain write moved after the
+/// insert passed it.
+#[test]
+fn a_node_add_whose_keychain_refuses_the_pending_seed_writes_no_row() {
+    use super::super::{node_add_written, NodeAdd};
+    with_flaky_db(|ctl, store| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-n1.toml");
+        let add = || NodeAdd {
+            block: "b1",
+            slot: 0,
+            name: "n1",
+            cluster_addr: "10.0.0.1:7000",
+            public_url: "http://n1.test",
+            ipv4: None,
+            ipv6: None,
+            token: Some("a token".into()),
+            data_dir: Vec::new(),
+            control_url: None,
+            site: None,
+            profile: None,
+        };
+        let pending = super::super::config::secret_name("trial", "node/n1/seed-pending");
+        *store.refuse.lock().unwrap() = Some(pending.clone());
+        let refused = node_add_written(&ctl, add(), &path).await;
+        assert!(refused.is_err(), "the key store refused the seed");
+        assert_eq!(count(&ctl, "nodes").await, 0, "no row without its kept seed");
+        assert!(!path.exists(), "no node.toml");
+        *store.refuse.lock().unwrap() = None;
+        let node = node_add_written(&ctl, add(), &path).await.expect("added");
+        let toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path).unwrap())
+            .unwrap();
+        assert_eq!(toml.seed.public_keys().0, node.sign_pubkey, "the row's seed in its node.toml");
+        assert_eq!(count(&ctl, "nodes").await, 1);
+    });
+}
+
 /// Whether block `id`'s row carries the test master's signature over what it says.
 async fn block_signed(ctl: &Ctl, id: i64) -> bool {
     let rows = ctl

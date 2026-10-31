@@ -119,6 +119,21 @@ impl Sqlite {
             .unwrap_or_else(|e| panic!("{}: {e}", s.sql));
     }
 
+    /// Panics when an interleaved writer, a fault or a transport failure queued on it has not
+    /// fired: a needle that stopped matching would leave a race test passing as a clean run,
+    /// which gives the same rows (TESTREVIEW27 guards_sqlite_tests.rs:457).
+    pub(crate) fn assert_spent(&self) {
+        let needles = |l: &[(String, String)]| l.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let interleaved = needles(&self.interleaved.lock().unwrap());
+        let faults: Vec<String> = self.faults.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        let transport: Vec<String> =
+            self.transport.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        assert!(
+            interleaved.is_empty() && faults.is_empty() && transport.is_empty(),
+            "never fired - another writer at {interleaved:?}, a fault at {faults:?}, a transport failure at {transport:?}"
+        );
+    }
+
     /// The next statement containing `needle` fails (once).
     pub(crate) fn fail_once(&self, needle: &str) {
         self.fail_nth(needle, 1);

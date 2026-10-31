@@ -359,6 +359,7 @@ fn k2_16_a_redeem_whose_answer_was_lost_is_answered_as_written() {
     db.lose_answer_once("insert into idempotent_answers");
     let r = redeem();
     assert_eq!(r.status, 200, "answered as written: {}", body_of(&r));
+    db.assert_spent();
     let added = Some((T + 60 * DAY).to_string());
     assert_eq!(period(&db), added, "the month added once");
     assert_eq!(db.count("from vouchers where redeemed = 1"), 1);

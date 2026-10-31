@@ -11,11 +11,13 @@
 
 use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
 
-/// One rule: the needles that mark such a write, and the files (paths from `iso/crates/`) that
-/// are its helpers.
+/// One rule: the needles that mark such a write, the inserts (`into <table>`) that are such a
+/// write when their statement carries `on conflict` (an upsert replaces a row under another
+/// name), and the files (paths from `iso/crates/`) that are its helpers.
 struct Rule {
     what: &'static str,
     needles: &'static [&'static str],
+    upserts: &'static [&'static str],
     helpers: &'static [&'static str],
 }
 
@@ -29,27 +31,46 @@ const RULES: &[Rule] = &[
             ".lock_archived(",
             ".unlock_archived(",
         ],
+        upserts: &[],
         helpers: &["azlin-proto/src/rowsig.rs", "azlin-proto/src/control.rs"],
     },
     Rule {
         what: "a provider event's id is noted only by payments' webhook_note (in its effect's \
                transaction) or webhook_applied (an event whose effect wrote nothing) (K2-17)",
-        needles: &["into webhook_events("],
+        // no `(`: `insert into webhook_events values(..)` and `.. select ..` are such writes too
+        // (TESTREVIEW27 rf5_gate_tests.rs:35); no prose of the scanned code names the table so
+        needles: &["into webhook_events"],
+        upserts: &[],
         helpers: &["azlin-token/src/payments.rs"],
     },
     Rule {
         what: "a token-master generation is written once, never replaced (K2-9)",
-        needles: &["replace into master_generations"],
+        // replaced by `insert or replace`, an update, or an upsert of the insert (TESTREVIEW27
+        // rf5_gate_tests.rs:35: only the first was a needle)
+        needles: &[
+            "replace into master_generations",
+            "update master_generations",
+        ],
+        upserts: &["into master_generations"],
         helpers: &[],
     },
     Rule {
         what: "a node's token or block key is sealed only while the node is there with its key \
                (upkeep::sealed_to_node, stmts::block_key_sealed) (K2-11)",
+        // with `(`, `values` or `select` after the table: azctl's messages say "sealed into
+        // node_tokens" in prose
         needles: &[
             "into node_tokens(",
+            "into node_tokens values",
+            "into node_tokens select",
             "into export_tokens(",
+            "into export_tokens values",
+            "into export_tokens select",
             "into block_keys(",
+            "into block_keys values",
+            "into block_keys select",
         ],
+        upserts: &[],
         helpers: &["azlin-token/src/upkeep.rs", "azlin-proto/src/stmts.rs"],
     },
 ];
@@ -122,17 +143,74 @@ const OTHER: [&str; 3] = [
     "    let q = \"select gen from master_generations\";",
 ];
 
-/// Every rule's needles, each found as [`normalized`] reads the code, with its own cases.
+/// The lines of `text` where an insert written `into` (`into master_generations`) carries an
+/// upsert (`on conflict`) before its string literal ends, as [`normalized`] reads both.
+fn upserts(text: &str, into: &str) -> Vec<usize> {
+    let (read, lines) = normalized(text);
+    let (into, _) = normalized(into);
+    let mut found: Vec<usize> = read
+        .match_indices(into.as_str())
+        .filter(|(at, _)| {
+            let rest = &read[*at..];
+            let end = rest.find('"').unwrap_or(rest.len());
+            rest[..end].contains("on conflict")
+        })
+        .map(|(at, _)| lines[at])
+        .collect();
+    found.dedup();
+    found
+}
+
+/// The lines of `text` that are writes of `rule`: its needles and its upserts.
+fn rule_hits(text: &str, rule: &Rule) -> Vec<usize> {
+    let mut at: Vec<usize> = rule
+        .needles
+        .iter()
+        .flat_map(|needle| hits(text, needle))
+        .chain(rule.upserts.iter().flat_map(|into| upserts(text, into)))
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    at
+}
+
+/// The ways code may write an upsert of the insert `into`: in capitals, split over two lines,
+/// `do update` or `do nothing`.
+fn written_upsert(into: &str) -> Vec<String> {
+    [
+        format!("insert {into}(gen) values(?) on conflict(gen) do update set pubkey = excluded.pubkey"),
+        format!("INSERT {} (gen) VALUES (?) ON CONFLICT DO NOTHING", into.to_uppercase()),
+        format!("insert {into}(gen) values(?) \\\n            on conflict do nothing"),
+    ]
+    .iter()
+    .map(|v| format!("    let sql = \"{v}\";"))
+    .collect()
+}
+
+/// Every rule's needles, each found as [`normalized`] reads the code, with its own cases, and
+/// its upserts (`upsert into <table>`): the insert is a hit only with `on conflict` in its
+/// statement, so the plain insert and `on conflict` in another statement are its clean cases.
 fn needles() -> Vec<Needle> {
     let clean: Vec<String> = OTHER.iter().map(|o| o.to_string()).collect();
-    RULES
-        .iter()
-        .flat_map(|rule| rule.needles.iter())
-        .map(|needle| {
-            let n = needle.to_string();
-            Needle::spanning(needle, move |code| hits(code, &n), &written(needle), &clean)
-        })
-        .collect()
+    let plain = RULES.iter().flat_map(|rule| rule.needles.iter()).map(|needle| {
+        let n = needle.to_string();
+        Needle::spanning(needle, move |code| hits(code, &n), &written(needle), &clean)
+    });
+    let upsert = RULES.iter().flat_map(|rule| rule.upserts.iter()).map(|into| {
+        let n = into.to_string();
+        let mut apart = clean.clone();
+        apart.push(format!("    let q = \"insert {into}(gen) values(?)\";"));
+        apart.push(format!(
+            "    let q = \"insert {into}(gen) values(?)\"; let r = \"insert into prices(id) values(?) on conflict do nothing\";"
+        ));
+        Needle::spanning(
+            &format!("upsert {into}"),
+            move |code| upserts(code, &n),
+            &written_upsert(into),
+            &apart,
+        )
+    });
+    plain.chain(upsert).collect()
 }
 
 /// Where a rule's write may stand: its helpers, each one used, and the chaos harness.
@@ -144,7 +222,7 @@ const ALLOWS: &[Allow] = &[
     ),
     Allow::needle(
         "iso/crates/azlin-token/src/payments.rs",
-        "into webhook_events(",
+        "into webhook_events",
         "webhook_note in its effect's transaction, webhook_applied (K2-17)",
     ),
     Allow::needle(
@@ -235,7 +313,51 @@ fn rf5_gate_finds_every_needle_however_it_is_written() {
     let needles = needles();
     assert_eq!(
         needles.len(),
-        RULES.iter().map(|r| r.needles.len()).sum::<usize>()
+        RULES
+            .iter()
+            .map(|r| r.needles.len() + r.upserts.len())
+            .sum::<usize>()
     );
     gate::self_test(&needles);
+}
+
+/// TESTREVIEW27 (rf5_gate_tests.rs:35, P1): the forms the needles missed are planted and found -
+/// an insert without a column list (`values`, `select`), an update of a generation, an upsert of
+/// one - and the writes the helpers make, or a plain insert of a generation, stay apart: the
+/// generation's insert without `on conflict`, `on conflict` in another statement.
+#[test]
+fn rf5_gate_finds_the_forms_a_paren_needle_missed() {
+    let rule_of = |what: &str| {
+        RULES
+            .iter()
+            .find(|r| r.what.contains(what))
+            .expect("the rule")
+    };
+    let planted = [
+        ("provider event's id", "insert into webhook_events values(?, ?)"),
+        ("provider event's id", "insert or ignore into webhook_events select ?, ?"),
+        ("provider event's id", "INSERT INTO webhook_events VALUES (?, ?)"),
+        ("node's token", "insert into node_tokens select ?, ?, ?, ?"),
+        ("node's token", "insert or replace into export_tokens values(?, ?, ?, ?)"),
+        ("node's token", "insert into block_keys select ?, ?, ?"),
+        ("never replaced", "update master_generations set pubkey = ? where gen = ?"),
+        ("never replaced", "insert into master_generations(gen, pubkey) values(?, ?) on conflict(gen) do update set pubkey = excluded.pubkey"),
+        ("never replaced", "insert into master_generations(gen, pubkey) values(?, ?) \\\n             ON CONFLICT DO NOTHING"),
+    ];
+    for (what, sql) in planted {
+        let src = format!("fn planted() {{\n    let sql = \"{sql}\";\n}}\n");
+        assert_eq!(rule_hits(&src, rule_of(what)), vec![2], "{what}: not found in {src:?}");
+    }
+    let apart = [
+        // the generation's own insert (azctl control.rs) and `on conflict` in another statement
+        "let q = \"insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)\";",
+        "let q = \"insert into master_generations(gen) values(?)\"; let r = \"insert into prices(id) values(?) on conflict do nothing\";",
+        "let m = format!(\"sealed a fresh token to {} into node_tokens\", n);",
+        "let q = \"select gen from master_generations\";",
+    ];
+    for other in apart {
+        for rule in RULES {
+            assert!(rule_hits(other, rule).is_empty(), "{} in {other}", rule.what);
+        }
+    }
 }

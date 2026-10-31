@@ -475,6 +475,7 @@ fn two_cash_activations_at_once_book_once() {
         T,
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
+    db.assert_spent();
     let tried = db
         .sent
         .lock()
@@ -623,6 +624,45 @@ fn a_period_token_on_an_unpaid_read_only_drive_makes_it_writable() {
     assert_eq!(status[0].as_deref(), Some("active"));
     assert_eq!(bucket_state(&db).0, "0", "writable again");
     assert_eq!(db.count("from period_tokens"), 1, "the token spent");
+}
+
+/// TESTREVIEW27 (races_sqlite_tests.rs:194): the heal path ARCH27 K3-3 relies on, run - a redeem
+/// retried after its reopen failed. A proven locked drive (its files still on the servers), one
+/// month short of its three months, redeems a period token: the token is spent with its month,
+/// and the reopen's bucket write fails (503). The app's retry of the same token is answered from
+/// the spent token and runs the restore again: 200, the drive active, its bucket writable, its
+/// archive row restored, the token spent once. Before, the next try was the test calling
+/// `archive::reopen` itself.
+#[test]
+fn a_redeem_retried_after_its_reopen_failed_opens_the_drive() {
+    let locked_at = T - 10 * DAY;
+    let through = azlin_contract::pay_through(locked_at);
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "archived", through - 30 * DAY, T);
+    db.exec(&format!(
+        "insert into drive_archives(drive, bucket, locked_at, period_until, state, proof_at, proof_key) values('d_x', 'd-x', {locked_at}, {}, 'locked', {}, 'recovery_key:rk_kit')",
+        through - 30 * DAY,
+        T - DAY
+    ));
+    change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Archived));
+    let body = period_token(&db).to_string();
+    let redeem = || ready(svc.handle(call("POST", "/v1/drives/d_x/redeem", &body), T));
+    let archive = |db: &Sqlite| db.column("select state from drive_archives where drive = 'd_x'")[0].clone();
+    db.fail_once("update buckets set");
+    let r = redeem();
+    assert!(r.status >= 500, "the reopen's bucket write failed: {}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(period(&db), through, "the month went in with the spent token");
+    assert_eq!(db.count("from period_tokens"), 1);
+    assert_eq!(drive_status(&db).as_deref(), Some("archived"), "still locked");
+    assert_eq!(bucket_state(&db).0, "1");
+    // the app's retry of the same token
+    let r = redeem();
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(drive_status(&db).as_deref(), Some("active"), "open");
+    assert_eq!(bucket_state(&db).0, "0", "its bucket writable");
+    assert_eq!(archive(&db).as_deref(), Some("restored"));
+    assert_eq!(db.count("from period_tokens"), 1, "the token spent once");
 }
 
 /// Pool drive `d_x` of 100GB in slot `p_1`, made today: what a voucher's sign-up hands out.

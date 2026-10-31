@@ -286,9 +286,28 @@ pub async fn run(view: &DevView) -> Suite {
                 .map_or(0, Vec::len);
             super::dev_helpers::stop_sqld();
             let paid = card(st, &p, PAYS).await;
-            // the first deliveries (at once and 2 s later) meet the outage; the third (6 s) not
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            // sqld comes back once a delivery has met the outage - not after a fixed 3 s, which a
+            // slow first delivery outran (TESTREVIEW27 money.rs:233); the provider's later
+            // retries then find it running
+            let met = async {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let log = st.sandbox_state().await?["webhooks"]["log"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    if log.iter().skip(before.min(log.len())).any(|d| d["outcome"] != "200") {
+                        return Ok::<(), String>(());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("no delivery met the stopped database within 30 s".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+            .await;
             let started = super::dev_helpers::start_sqld();
+            met?;
             let (status, back) = paid?;
             started.map_err(|e| format!("sqld did not start again: {e:#}"))?;
             expect(
@@ -320,6 +339,104 @@ pub async fn run(view: &DevView) -> Suite {
             )?;
             Ok(format!(
                 "{}: refused while the database was down, booked once at the retry",
+                p.id
+            ))
+        },
+    )
+    .await;
+
+    // 1d. TESTREVIEW27 (money.rs:162, P4): an approval that fails AFTER it took a pool drive -
+    // its commit refused by the database (a trigger on the stack's own sqld refuses the sealed
+    // signup of this checkout) - gives the drive back to the pool, notes nothing, and the
+    // provider's retry, the refusal gone, hands out one drive and books one sale. The faults of
+    // 1b and 1c both strike before the approval writes anything.
+    s.run(
+        "an approval whose commit fails after it took a pool drive gives it back, and its retry hands out one",
+        || async {
+            tick(st).await?;
+            let ctl = crate::ctl::dev::dev_ctl(&view.dev);
+            let c = &ctl.client;
+            let pool = || async {
+                let rows = c
+                    .query(
+                        "select count(*) as n from drive_pool where tier = ?",
+                        azlin_proto::args![TIER],
+                    )
+                    .await
+                    .map_err(|e| format!("the pool: {e}"))?;
+                Ok::<i64, String>(rows.first().map_or(-1, |r| r.i64("n")))
+            };
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({"tier": TIER}))
+                .await?;
+            let before = pool().await?;
+            expect(before >= 1, format!("no {TIER} drive in the pool to take ({before})"))?;
+            let trigger = format!(
+                "create trigger moneytest_refuse_handoff before insert on signup_handoff when new.checkout_id = '{}' begin select raise(abort, 'moneytest: this approval''s commit is refused'); end",
+                p.id
+            );
+            c.execute("drop trigger if exists moneytest_refuse_handoff", vec![])
+                .await
+                .map_err(|e| format!("{e}"))?;
+            c.execute(&trigger, vec![])
+                .await
+                .map_err(|e| format!("the trigger: {e}"))?;
+            let seen = st.sandbox_state().await?["webhooks"]["log"]
+                .as_array()
+                .map_or(0, Vec::len);
+            // the payment, and its first deliveries refused while the trigger stands
+            let failed = async {
+                let (status, back) = card(st, &p, PAYS).await?;
+                expect(status == 303, format!("the card page answered {status}: {back}"))?;
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let log = st.sandbox_state().await?["webhooks"]["log"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    if log.iter().skip(seen.min(log.len())).any(|d| d["outcome"] != "200") {
+                        break;
+                    }
+                    expect(
+                        Instant::now() < deadline,
+                        "no delivery was refused by the approval's commit".into(),
+                    )?;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                // read while the refusal still stands: no retry can have taken a drive since
+                let back_in_pool = pool().await?;
+                let handed = c
+                    .query(
+                        "select count(*) as n from signup_handoff where checkout_id = ?",
+                        azlin_proto::args![p.id.clone()],
+                    )
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                Ok::<(i64, i64), String>((back_in_pool, handed.first().map_or(-1, |r| r.i64("n"))))
+            }
+            .await;
+            // the refusal goes whatever happened, so the stack's later steps are not refused
+            let dropped = c
+                .execute("drop trigger if exists moneytest_refuse_handoff", vec![])
+                .await;
+            let (back_in_pool, handed) = failed?;
+            dropped.map_err(|e| format!("the trigger stays: {e}"))?;
+            expect(
+                handed == 0,
+                format!("{}: a sealed signup written by the refused commit ({handed})", p.id),
+            )?;
+            expect(
+                back_in_pool >= before,
+                format!("the taken drive is not back in the pool: {before} before, {back_in_pool} after the refused commit"),
+            )?;
+            let poll = st
+                .poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string())
+                .await?;
+            signup(&p, &poll)?;
+            let paid = until_events(st, &p.id, "paid", 1).await?;
+            expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
+            Ok(format!(
+                "{}: refused after the take, the drive back ({before} -> {back_in_pool}), one drive and one sale at the retry",
                 p.id
             ))
         },

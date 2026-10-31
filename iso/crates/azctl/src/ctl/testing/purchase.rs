@@ -689,16 +689,21 @@ async fn ladder_price(s: &Stack, tier: &str, currency: &str, field: &str) -> Res
 }
 
 /// A ladder for new customers at which [`TIER`] costs a year more than the active one: the
-/// decided draft with every price of the tier raised by EUR 10 a year (EUR 1 a month), applied
-/// and read by the token server. The new year's price.
-async fn dearer_ladder(s: &Stack) -> Result<i64, String> {
+/// active ladder with every price of the tier raised by EUR 10 a year (EUR 1 a month), applied
+/// and read by the token server. The new year's price, and the ladder it replaced - to sell
+/// again after ([`sell_ladder`]). Raised from the active ladder, not the decided draft: a second
+/// run on the same stack read the first run's raised price as `before` and failed (TESTREVIEW27
+/// purchase.rs:647).
+async fn dearer_ladder(s: &Stack) -> Result<(i64, Value), String> {
     let before = ladder_year(s, TIER, "EUR").await?;
-    let draft = azctl(&["prices", "draft", "show", "decided"])?;
-    let mut ladder = draft["ladder"].clone();
+    let shown = azctl(&["prices", "show"])?;
+    let replaced = shown["active"].clone();
+    expect(replaced.is_object(), format!("no active ladder: {shown}"))?;
+    let mut ladder = replaced.clone();
     let tier = ladder["tiers"]
         .as_array_mut()
         .and_then(|a| a.iter_mut().find(|t| t["id"] == TIER))
-        .ok_or_else(|| format!("no {TIER} in the decided draft: {draft}"))?;
+        .ok_or_else(|| format!("no {TIER} in the active ladder: {replaced}"))?;
     if let Some(prices) = tier["prices"].as_object_mut() {
         for p in prices.values_mut() {
             for (field, more) in [("month_cents", 100), ("year_cents", 1000)] {
@@ -708,20 +713,26 @@ async fn dearer_ladder(s: &Stack) -> Result<i64, String> {
             }
         }
     }
-    let dir = std::env::temp_dir().join(format!("azlin-dearer-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join("dearer.json");
-    std::fs::write(&file, ladder.to_string()).map_err(|e| e.to_string())?;
-    let path = file.display().to_string();
-    azctl(&["prices", "draft", "set", "dearer", "--file", &path])?;
-    azctl(&["prices", "apply", "dearer"])?;
-    tick(s).await?;
+    sell_ladder(s, "dearer", &ladder).await?;
     let after = ladder_year(s, TIER, "EUR").await?;
     expect(
         after == before + 1000,
         format!("the dearer ladder sells {TIER} at {after}, before {before}"),
     )?;
-    Ok(after)
+    Ok((after, replaced))
+}
+
+/// `ladder` stored as the price draft `name`, applied for new customers and read by the token
+/// server.
+async fn sell_ladder(s: &Stack, name: &str, ladder: &Value) -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("azlin-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{name}.json"));
+    std::fs::write(&file, ladder.to_string()).map_err(|e| e.to_string())?;
+    let path = file.display().to_string();
+    azctl(&["prices", "draft", "set", name, "--file", &path])?;
+    azctl(&["prices", "apply", name])?;
+    tick(s).await
 }
 
 /// The outcomes, in order, of the token server's deliveries of event type `kind` that named the
@@ -1040,65 +1051,74 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .to_string();
             // TESTREVIEW27 (purchase.rs:839): a dearer ladder for new customers first, so a
             // renewal that ignored its lock would pay the new price
-            let dearer = dearer_ladder(st).await?;
-            expect(
-                Some(dearer) != p.answer["amount_cents"].as_i64(),
-                format!("the new ladder's year of {TIER} is still {dearer}"),
-            )?;
-            let r = st
-                .checkout(
-                    "fake-stripe",
-                    "card",
-                    "page",
-                    json!({"renews": {"checkout_id": p.id, "issue_key": key}}),
-                )
-                .await?;
-            expect(
-                r.answer["amount_cents"] == p.answer["amount_cents"],
-                format!(
-                    "{} after {} (new customers pay {dearer})",
-                    r.answer["amount_cents"], p.answer["amount_cents"]
-                ),
-            )?;
-            expect(
-                r.answer["price_lock"]["renews"] == p.id.as_str(),
-                format!("lock {}", r.answer["price_lock"]),
-            )?;
-            st.pay_card_page(&r, "4242424242424242").await?;
-            let poll = st
-                .poll(&r.id, |v| {
-                    v["status"] == "approved" && v["sealed_signup"].is_string()
-                })
-                .await?;
-            let renewal = signup(&r, &poll)?;
-            expect(
-                renewal["renewal_of"] == p.id.as_str() && renewal["drive"].is_null(),
-                format!("{renewal}"),
-            )?;
-            let rkey = renewal["period_tokens"]["issue_key"].as_str().unwrap_or("");
-            // TESTREVIEW27 (purchase.rs:698): the renewal's month goes to the same drive, and the
-            // provider charged the price the first checkout locked
-            let drive = su["drive"]["id"].as_str().unwrap_or("");
-            let token = su["drive_token"].as_str().unwrap_or("");
-            let before = period_of(&drive_info(st, drive, token).await?)?;
-            tokens(st, &r.id, rkey, 1, Some((drive, token))).await?;
-            let after = period_of(&drive_info(st, drive, token).await?)?;
-            expect(
-                after - before == 30 * 86_400,
-                format!("the renewal added {} s to {drive}", after - before),
-            )?;
-            let (amount, currency) = st.charged(&r).await?;
-            expect(
-                Some(amount) == p.answer["amount_cents"].as_i64() && currency == "eur",
-                format!(
-                    "the renewal charged {amount} {currency}, the lock says {} (new customers pay {dearer})",
-                    p.answer["amount_cents"]
-                ),
-            )?;
-            Ok(format!(
-                "renewal {} at {}, {drive} a month longer",
-                r.id, r.answer["amount_cents"]
-            ))
+            let (dearer, replaced) = dearer_ladder(st).await?;
+            let checked = async {
+                expect(
+                    Some(dearer) != p.answer["amount_cents"].as_i64(),
+                    format!("the new ladder's year of {TIER} is still {dearer}"),
+                )?;
+                let r = st
+                    .checkout(
+                        "fake-stripe",
+                        "card",
+                        "page",
+                        json!({"renews": {"checkout_id": p.id, "issue_key": key}}),
+                    )
+                    .await?;
+                expect(
+                    r.answer["amount_cents"] == p.answer["amount_cents"],
+                    format!(
+                        "{} after {} (new customers pay {dearer})",
+                        r.answer["amount_cents"], p.answer["amount_cents"]
+                    ),
+                )?;
+                expect(
+                    r.answer["price_lock"]["renews"] == p.id.as_str(),
+                    format!("lock {}", r.answer["price_lock"]),
+                )?;
+                st.pay_card_page(&r, "4242424242424242").await?;
+                let poll = st
+                    .poll(&r.id, |v| {
+                        v["status"] == "approved" && v["sealed_signup"].is_string()
+                    })
+                    .await?;
+                let renewal = signup(&r, &poll)?;
+                expect(
+                    renewal["renewal_of"] == p.id.as_str() && renewal["drive"].is_null(),
+                    format!("{renewal}"),
+                )?;
+                let rkey = renewal["period_tokens"]["issue_key"].as_str().unwrap_or("");
+                // TESTREVIEW27 (purchase.rs:698): the renewal's month goes to the same drive, and the
+                // provider charged the price the first checkout locked
+                let drive = su["drive"]["id"].as_str().unwrap_or("");
+                let token = su["drive_token"].as_str().unwrap_or("");
+                let before = period_of(&drive_info(st, drive, token).await?)?;
+                tokens(st, &r.id, rkey, 1, Some((drive, token))).await?;
+                let after = period_of(&drive_info(st, drive, token).await?)?;
+                expect(
+                    after - before == 30 * 86_400,
+                    format!("the renewal added {} s to {drive}", after - before),
+                )?;
+                let (amount, currency) = st.charged(&r).await?;
+                expect(
+                    Some(amount) == p.answer["amount_cents"].as_i64() && currency == "eur",
+                    format!(
+                        "the renewal charged {amount} {currency}, the lock says {} (new customers pay {dearer})",
+                        p.answer["amount_cents"]
+                    ),
+                )?;
+                Ok::<String, String>(format!(
+                    "renewal {} at {}, {drive} a month longer",
+                    r.id, r.answer["amount_cents"]
+                ))
+            }
+            .await;
+            // the ladder before the dearer one sells again, whatever the checks found: the stack
+            // sells at its own prices after this run (TESTREVIEW27 purchase.rs:647)
+            let restored = sell_ladder(st, "before-dearer", &replaced).await;
+            let done = checked?;
+            restored.map_err(|e| format!("the ladder before the dearer one: {e}"))?;
+            Ok(done)
         },
     )
     .await;
