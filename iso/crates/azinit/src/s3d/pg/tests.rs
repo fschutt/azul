@@ -778,6 +778,51 @@ async fn a_chunk_still_being_written_does_not_count_its_group_down() {
     assert_eq!(s.engine.health().in_flight, 0);
 }
 
+/// TESTREVIEW27 (pg/tests.rs:765, heal.rs:363): the in-flight decision compares a stamp of the
+/// holding server's clock with this server's. A holder whose clock runs an hour ahead stamps its
+/// shards an hour in the future; that must not keep a chunk of 3 of 6 "in flight" (not rebuilt,
+/// not counted) for the hour. Here this server's clock is the one an hour behind: the store
+/// stamps the shards at `t`, the passes run at `t - 3600 + ...`.
+#[tokio::test]
+async fn a_shard_stamped_in_the_future_does_not_keep_its_chunk_in_flight() {
+    let s = Stage0::new();
+    let a = chunk(32);
+    write(&s, &a, &[]).await;
+    let b = sibling(&a, 33);
+    write(&s, &b, &[0, 2, 3]).await;
+    let t = crate::util::now();
+    let behind = t - 3600;
+    // past the young window as this server counts it, though the stamps are still ahead of it
+    let r = s.pass(behind + heal::YOUNG_SECS + 10).await;
+    assert_eq!(
+        r.histogram.pgs[3], 1,
+        "counted for what it has: {:?}",
+        r.histogram
+    );
+    assert_eq!(s.engine.health().in_flight, 0, "not in flight for the skew");
+    // the rule itself: young within the window, a stamp a little ahead still young, an hour ahead not
+    assert!(heal::young(t, t));
+    assert!(heal::young(t - heal::YOUNG_SECS + 1, t));
+    assert!(!heal::young(t - heal::YOUNG_SECS, t));
+    assert!(
+        heal::young(t + heal::FUTURE_SECS, t),
+        "a clock a little ahead"
+    );
+    assert!(!heal::young(t + heal::FUTURE_SECS + 1, t));
+    assert!(!heal::young(t + 3600, t));
+    // a chunk of 5 of 6 stamped an hour ahead is rebuilt, not left to a writer for the hour
+    let s = Stage0::new();
+    let c = chunk(5);
+    write(&s, &c, &[5]).await;
+    let t = crate::util::now();
+    let r = s.pass(t - 3600 + heal::YOUNG_SECS + 10).await;
+    assert_eq!(
+        healed(&r, c.pg).rebuilt,
+        1,
+        "rebuilt despite the stamp ahead"
+    );
+}
+
 /// Every holder of a shard counts, not only the homes: while a disk drains, its group's old
 /// chunks are still on it and the new ones already on its new home, so every chunk has its 6
 /// shards and the group is at 6 of 6, though no single disk holds the group's whole set.
