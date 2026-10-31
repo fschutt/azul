@@ -595,10 +595,18 @@ fn append(
     let Some(vol) = st.current.as_mut() else {
         return Err(Appended::Failed("no volume to append to".into()));
     };
+    let number = vol.number;
     let appended = vol
         .append_via(header, table, payload, &st.faults, &st.label)
         .and_then(|offset| st.faults.crash_point("after_append").map(|()| offset));
     match appended {
+        // a volume without its space (no fallocate: the set_len fallback, macOS) runs out of room
+        // on an append: the disk is full, not failed. Nothing past the volume's end counts, so the
+        // needle that did not fit is no shard; the next put goes to another disk (R33)
+        Err(e) if e.kind() == io::ErrorKind::StorageFull => {
+            mark_full(st, &format!("append to v{number:08x}: {e}"));
+            Err(Appended::Full)
+        }
         Ok(offset) => {
             st.status
                 .puts
@@ -606,12 +614,9 @@ fn append(
             st.status
                 .bytes
                 .fetch_add(u64::from(header.len), Ordering::Relaxed);
-            Ok((vol.number, offset))
+            Ok((number, offset))
         }
-        Err(e) => Err(Appended::Failed(format!(
-            "append to v{:08x}: {e}",
-            vol.number
-        ))),
+        Err(e) => Err(Appended::Failed(format!("append to v{number:08x}: {e}"))),
     }
 }
 

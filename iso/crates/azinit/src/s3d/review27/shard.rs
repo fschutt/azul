@@ -421,7 +421,6 @@ async fn r33_a_volume_left_empty_by_a_crash_at_its_creation_is_not_appended_to_u
 /// the disk (`writer::append` takes every error of `append_via` for a failed write). 5a5cb50c's branch for an
 /// open without room for the preallocation is not reached: the preallocation does not go through the faults.
 #[tokio::test]
-#[ignore = "R33 open: an append that meets ENOSPC fails the disk instead of marking it full"]
 async fn r33_an_empty_newest_volume_on_a_full_disk_marks_it_full_not_failed() {
     let dir = tempfile::tempdir().unwrap();
     let held = chunk(92);
