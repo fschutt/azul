@@ -112,7 +112,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
         memory: Default::default(),
     };
     let p = dir.join("node.toml");
-    std::fs::write(&p, toml.to_toml())?;
+    super::super::config::write_private(&p, toml.to_toml().as_bytes())?;
     Ok((p, admin_token))
 }
 

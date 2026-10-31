@@ -514,21 +514,96 @@ fn k3_azctl_state_files_are_replaced_whole() {
     }
 }
 
-#[test]
-fn every_node_toml_azctl_writes_goes_through_the_private_writer() {
-    for (name, src) in [
-        ("mod.rs", include_str!("mod.rs")),
-        ("fleet.rs", include_str!("fleet.rs")),
-        ("sites.rs", include_str!("sites.rs")),
-    ] {
-        let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            !flat.contains("std::fs::write(&path, toml.to_toml())")
-                && !flat.contains("std::fs::write(&toml_path, toml.to_toml())")
-                && !flat.contains("std::fs::write(&moved_path, toml.to_toml())"),
-            "{name} writes a node.toml (seed, Turso token) with the default mode"
-        );
+/// The statements of a node.toml text that reach `fs::write` (the default mode, readable by
+/// everyone) instead of `write_private`: one with `.to_toml()` in it, or one of the next four
+/// that writes the variable a `let x = ....to_toml()` bound.
+fn node_toml_plain_writes(src: &str) -> Vec<String> {
+    let code = src
+        .find("#[cfg(test)]\nmod ")
+        .map_or(src, |at| &src[..at]);
+    let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stmts: Vec<&str> = flat.split(';').collect();
+    let mut bound: Vec<(usize, String)> = Vec::new();
+    let mut out = Vec::new();
+    for (at, s) in stmts.iter().enumerate() {
+        let s = s.trim();
+        bound.retain(|(from, _)| at - from <= 4);
+        if s.contains(".to_toml()") {
+            if let Some(rest) = s.rsplit("let ").next().filter(|_| s.contains("let ")) {
+                let name: String = rest
+                    .trim_start_matches("mut ")
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() && rest.contains(".to_toml()") {
+                    bound.push((at, name));
+                }
+            }
+        }
+        if !s.contains("fs::write(") {
+            continue;
+        }
+        let names_bound = bound.iter().any(|(_, b)| {
+            s.match_indices(b.as_str()).any(|(i, _)| {
+                let before = s[..i].chars().next_back();
+                let after = s[i + b.len()..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        });
+        if s.contains(".to_toml()") || names_bound {
+            out.push(s.chars().take(160).collect());
+        }
     }
+    out
+}
+
+/// TESTREVIEW27 review_tests.rs:487: every node.toml azctl writes (it holds the seed and the
+/// Turso token) goes through `write_private`, in every file under ctl/ - the earlier test
+/// grepped three exact strings in three files while dev.rs wrote two node.tomls with
+/// `std::fs::write` at the default mode.
+#[test]
+fn no_node_toml_is_written_without_write_private() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && !p.to_string_lossy().ends_with("_tests.rs")
+            {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    assert!(files.len() > 30, "{} files under {}", files.len(), root.display());
+    let mut writers = 0;
+    let mut bad = Vec::new();
+    for f in &files {
+        let src = std::fs::read_to_string(f).unwrap();
+        writers += src.matches(".to_toml()").count();
+        for s in node_toml_plain_writes(&src) {
+            bad.push(format!("{}: {s}", f.display()));
+        }
+    }
+    assert!(writers >= 6, "the scan saw {writers} node.toml writers");
+    assert!(bad.is_empty(), "node.toml written with the default mode: {bad:#?}");
+    // the scan itself finds both shapes
+    assert_eq!(
+        node_toml_plain_writes("std::fs::write(&p, toml.to_toml())?;").len(),
+        1
+    );
+    assert_eq!(
+        node_toml_plain_writes("let text = toml.to_toml(); std::fs::write(path, &text)?;").len(),
+        1
+    );
+    assert!(node_toml_plain_writes(
+        "let text = toml.to_toml(); config::write_private(p, text.as_bytes())?; std::fs::write(q, context)?;"
+    )
+    .is_empty());
 }
 
 // ---- H7: a secret never goes on a command line on its way into the keychain -------------------------

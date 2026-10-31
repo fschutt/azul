@@ -731,7 +731,11 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
                     .map_err(|e| e.to_string())?;
                 toml.control_url = Some(format!("libsql://localhost:{}", front.port));
                 toml.tls.control_roots = vec![root.clone()];
-                std::fs::write(&toml_path, toml.to_toml()).map_err(|e| e.to_string())?;
+                super::super::config::write_private(
+                    std::path::Path::new(&toml_path),
+                    toml.to_toml().as_bytes(),
+                )
+                .map_err(|e| e.to_string())?;
                 dh::kill_node(&victim, true);
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let t0 = azinit::util::now();
