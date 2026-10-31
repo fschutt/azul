@@ -1283,6 +1283,20 @@ impl AdapterError {
     }
 }
 
+/// A provider call is sorted by the one outcome type too (ARCH27 RF2, K6): a refusal (4xx), a
+/// rate limit (429) and a call this adapter does not make did nothing; no answer, a 5xx and an
+/// answer that does not read may have created what was asked (a payment, a refund), so nothing
+/// that undoes the steps before it may run.
+impl azlin_proto::outcome::MayHaveApplied for AdapterError {
+    fn may_have_applied(&self) -> bool {
+        match self {
+            AdapterError::Transport(_) | AdapterError::Answer(_) => true,
+            AdapterError::Unavailable { status } => *status != 429,
+            AdapterError::Refused { .. } | AdapterError::Unsupported(_) => false,
+        }
+    }
+}
+
 /// One payment provider. Every network call goes through `http`, the host's
 /// transport; `s` is this provider's [`Secrets`].
 pub trait ProviderAdapter: Shared {

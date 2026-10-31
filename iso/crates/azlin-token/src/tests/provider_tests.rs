@@ -1518,3 +1518,28 @@ fn a_signature_with_its_time_moved_is_refused() {
         );
     }
 }
+
+/// RF2 (K6): a provider call's failure is sorted by the one outcome type: a refusal or a rate
+/// limit did nothing (a compensation may run), no answer or a 5xx may have created the payment or
+/// the refund (nothing is undone).
+#[test]
+fn k6_a_provider_call_is_sorted_by_the_one_outcome_type() {
+    use crate::providers::AdapterError;
+    use azlin_proto::outcome::Outcome;
+    let of = |e: AdapterError| Outcome::<(), AdapterError>::of(Err(e));
+    assert!(of(AdapterError::Refused {
+        status: 402,
+        code: "card_declined".into()
+    })
+    .may_compensate());
+    assert!(of(AdapterError::Unavailable { status: 429 }).may_compensate());
+    assert!(of(AdapterError::Unsupported("no refunds")).may_compensate());
+    for maybe in [
+        AdapterError::Transport("timed out".into()),
+        AdapterError::Unavailable { status: 502 },
+        AdapterError::Answer("expected value".into()),
+    ] {
+        let o = of(maybe);
+        assert!(matches!(o, Outcome::Unknown(_)), "K6: {o:?}");
+    }
+}
