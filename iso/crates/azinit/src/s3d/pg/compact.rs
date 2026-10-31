@@ -29,7 +29,8 @@ use azlin_proto::needle::{
     SHARD_HEADER_LEN,
 };
 use azlin_proto::pghealth::{may_start_maintenance, CompactProgress};
-use azlin_proto::placement::liveness::{self, Liveness};
+use azlin_proto::placement::liveness::{self, Liveness, Subject};
+use azlin_proto::placement::map::DcId;
 use azlin_proto::placement::{ClusterMap, DiskId, Placer, ServerId};
 use azlin_proto::shard::ShardKey;
 use http::StatusCode;
@@ -56,6 +57,96 @@ const WINDOW_SHARDS: usize = 200_000;
 const CLOSE_WAIT: Duration = Duration::from_secs(600);
 /// How often a running job renews the disk's maintenance flag and looks for failed disks.
 const WATCH: Duration = Duration::from_secs(5);
+
+/// What a running compaction's watch aborts on (R25): the other disks of the compacted disk's
+/// groups, and the servers and datacenters they are on. The metadata group commits a powered-off
+/// server as `Server` and a datacenter cut off as `Dc`, not as each of their disks (at stage 1'
+/// neither is ever "out"): a watch that matched only `Disk` let the job run on while those groups
+/// were at 3 of 6 (TESTREVIEW27, review27/pg.rs:268).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Partners {
+    pub disks: BTreeSet<DiskId>,
+    /// The servers of `disks` but this one (its own disks are watched as the store sees them).
+    pub servers: BTreeSet<ServerId>,
+    /// The datacenters of `servers`.
+    pub dcs: BTreeSet<DcId>,
+}
+
+impl Partners {
+    /// `disks` (the other disks of the compacted disk's groups) with their servers but `me`, and
+    /// those servers' datacenters, under `map`.
+    pub fn of(map: &ClusterMap, me: ServerId, disks: BTreeSet<DiskId>) -> Partners {
+        let servers: BTreeSet<ServerId> = map
+            .disks
+            .iter()
+            .filter(|d| disks.contains(&d.id) && d.server != me)
+            .map(|d| d.server)
+            .collect();
+        let dcs = map
+            .servers
+            .iter()
+            .filter(|s| servers.contains(&s.id))
+            .map(|s| s.dc)
+            .collect();
+        Partners {
+            disks,
+            servers,
+            dcs,
+        }
+    }
+
+    /// The first subject of `entries` that is one of these partners and not up.
+    pub fn down<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a (Subject, Liveness)>,
+    ) -> Option<Subject> {
+        entries.into_iter().find_map(|(s, l)| {
+            let ours = match s {
+                Subject::Disk(d) => self.disks.contains(d),
+                Subject::Server(n) => self.servers.contains(n),
+                Subject::Dc(dc) => self.dcs.contains(dc),
+            };
+            (ours && !matches!(l, Liveness::Up)).then_some(*s)
+        })
+    }
+}
+
+/// The disks of every subject of `entries` that is not up under `map`: a disk itself, every disk
+/// of a server, every disk of a datacenter's servers.
+pub fn not_up_disks<'a>(
+    map: &ClusterMap,
+    entries: impl IntoIterator<Item = &'a (Subject, Liveness)>,
+) -> BTreeSet<DiskId> {
+    let mut out = BTreeSet::new();
+    for (s, l) in entries {
+        if matches!(l, Liveness::Up) {
+            continue;
+        }
+        match s {
+            Subject::Disk(d) => {
+                out.insert(*d);
+            }
+            Subject::Server(n) => {
+                out.extend(map.disks.iter().filter(|d| d.server == *n).map(|d| d.id));
+            }
+            Subject::Dc(dc) => {
+                let servers: BTreeSet<ServerId> = map
+                    .servers
+                    .iter()
+                    .filter(|x| x.dc == *dc)
+                    .map(|x| x.id)
+                    .collect();
+                out.extend(
+                    map.disks
+                        .iter()
+                        .filter(|d| servers.contains(&d.server))
+                        .map(|d| d.id),
+                );
+            }
+        }
+    }
+    out
+}
 
 /// A job's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,16 +664,16 @@ impl PgEngine {
         self.compaction_gate(store, map, me, disk, now).map(|_| ())
     }
 
-    /// [`PgEngine::may_compact`], and the other disks of `disk`'s groups (the job's watch aborts
-    /// when one of them goes down).
-    fn compaction_gate(
+    /// [`PgEngine::may_compact`], and the other disks of `disk`'s groups with their servers and
+    /// datacenters (the job's watch aborts when one of them goes down).
+    pub(super) fn compaction_gate(
         &self,
         store: &ShardStore,
         map: &ClusterMap,
         me: ServerId,
         disk: DiskId,
         now: i64,
-    ) -> Result<BTreeSet<DiskId>, String> {
+    ) -> Result<Partners, String> {
         if !store.has_disk(disk) {
             return Err(format!("disk {disk} is not open on this server"));
         }
@@ -595,21 +686,19 @@ impl PgEngine {
         let placements = Placer::with_out(map, &out)
             .all()
             .map_err(|e| e.to_string())?;
+        // a server or datacenter down takes all its disks away, not only a disk down
         let mut away: BTreeSet<DiskId> = out.disks.clone();
-        for (s, l) in &entries {
-            if let (liveness::Subject::Disk(d), false) = (s, matches!(l, Liveness::Up)) {
-                away.insert(*d);
-            }
-        }
+        away.extend(not_up_disks(map, &entries));
         let h = self.health();
         let age = h.survey_at.map(|t| now.saturating_sub(t));
         may_start_maintenance(disk, &placements, &away, &h.histogram, age)?;
-        Ok(placements
+        let disks = placements
             .iter()
             .filter(|p| p.disks.contains(&disk))
             .flat_map(|p| p.disks.iter().copied())
             .filter(|d| *d != disk)
-            .collect())
+            .collect();
+        Ok(Partners::of(map, me, disks))
     }
 
     /// Starts the compaction of `disk` after [`PgEngine::may_compact`] allowed it.
@@ -672,7 +761,7 @@ impl PgEngine {
                 shard_dir,
                 index_path,
                 file,
-                BTreeSet::new(),
+                Partners::default(),
             );
         }
     }
@@ -684,7 +773,7 @@ impl PgEngine {
         shard_dir: PathBuf,
         index_path: PathBuf,
         file: JobFile,
-        partners: BTreeSet<DiskId>,
+        partners: Partners,
     ) -> CompactProgress {
         let job = Arc::new(Job {
             started_at: file.started_at,
@@ -717,7 +806,7 @@ impl PgEngine {
         index_path: PathBuf,
         mut file: JobFile,
         job: Arc<Job>,
-        partners: BTreeSet<DiskId>,
+        partners: Partners,
     ) {
         let disk = spec.id;
         self.overlay
@@ -836,12 +925,13 @@ impl PgEngine {
 
     /// While a job runs: renews the disk's maintenance flag and aborts the job when another
     /// of this server's disks fails or goes missing, or when a disk of another server that
-    /// shares the disk's groups (`partners`) is down or away in the committed liveness (R25).
+    /// shares the disk's groups, or that disk's server or datacenter (`partners`), is down or
+    /// away in the committed liveness (R25).
     fn watch(
         self: Arc<Self>,
         store: Arc<ShardStore>,
         disk: DiskId,
-        partners: BTreeSet<DiskId>,
+        partners: Partners,
     ) -> tokio::task::JoinHandle<()> {
         let open_at_start: BTreeSet<DiskId> = store.disk_ids().into_iter().collect();
         tokio::spawn(async move {
@@ -866,24 +956,22 @@ impl PgEngine {
                     );
                     return;
                 }
-                let partner_down = self
-                    .committed
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .iter()
-                    .find_map(|(s, l)| match s {
-                        liveness::Subject::Disk(d)
-                            if partners.contains(d) && !matches!(l, Liveness::Up) =>
-                        {
-                            Some(*d)
-                        }
-                        _ => None,
-                    });
+                let partner_down = partners.down(
+                    self.committed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .iter(),
+                );
                 if let Some(other) = partner_down {
+                    let other = match other {
+                        Subject::Disk(d) => format!("disk {d}"),
+                        Subject::Server(n) => format!("server {n}"),
+                        Subject::Dc(dc) => format!("datacenter {dc}"),
+                    };
                     self.abort_compaction(
                         disk,
                         &format!(
-                            "disk {other}, which shares groups with it, is down: this disk comes back at once"
+                            "{other}, which holds groups of this disk, is down: this disk comes back at once"
                         ),
                     );
                     return;

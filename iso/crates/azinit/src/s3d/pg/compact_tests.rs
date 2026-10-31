@@ -182,6 +182,92 @@ fn file(stop_at: u32, window: Option<Window>) -> JobFile {
     }
 }
 
+/// TESTREVIEW27 (review27/pg.rs:268, compact.rs:870-881): a running job's watch aborts it when a
+/// partner goes down in the committed liveness, whether the metadata group committed the disk,
+/// its server (powered off: `Server`, never "out" at stage 1') or its datacenter. The watch
+/// matched `Disk` only, so a partner server down left the job running with its groups at 3 of 6.
+/// A subject that is no partner, or a partner that is up, leaves the job alone.
+#[tokio::test(start_paused = true)]
+async fn r25_a_compaction_aborts_when_a_partner_server_goes_down() {
+    let down = Liveness::Down {
+        since: NOW - 30,
+        io_errors: false,
+    };
+    let partners = Partners {
+        disks: [6u32, 9].into_iter().collect(),
+        servers: [2u32, 3].into_iter().collect(),
+        dcs: [2u32, 3].into_iter().collect(),
+    };
+    for subject in [Subject::Server(2), Subject::Dc(3), Subject::Disk(6)] {
+        let s = Stage0::new();
+        let disk: DiskId = 1;
+        let j = job(false);
+        s.engine
+            .compactions
+            .jobs
+            .lock()
+            .unwrap()
+            .insert(disk, j.clone());
+        // strangers down and the partner up: the job runs on
+        s.engine.set_committed_liveness(vec![
+            (Subject::Server(7), down),
+            (Subject::Disk(5), down),
+            (Subject::Dc(9), down),
+            (subject, Liveness::Up),
+        ]);
+        let watch = s
+            .engine
+            .clone()
+            .watch(s.store.clone(), disk, partners.clone());
+        tokio::time::sleep(WATCH * 3).await;
+        assert!(
+            !j.abort.load(Ordering::Relaxed),
+            "{subject:?} up, strangers down: the job runs on"
+        );
+        s.engine.set_committed_liveness(vec![(subject, down)]);
+        tokio::time::timeout(WATCH * 4, watch)
+            .await
+            .unwrap_or_else(|_| panic!("{subject:?} down: the watch did not abort the job"))
+            .unwrap();
+        assert!(
+            j.abort.load(Ordering::Relaxed),
+            "{subject:?} down: the job is aborted"
+        );
+        let status = s.engine.compaction(disk).unwrap().status;
+        assert!(status.starts_with("aborting"), "{subject:?}: {status}");
+    }
+}
+
+/// The rule the watch applies, subject by subject.
+#[test]
+fn a_partner_is_down_when_its_disk_server_or_datacenter_is() {
+    let p = Partners {
+        disks: [6u32].into_iter().collect(),
+        servers: [2u32].into_iter().collect(),
+        dcs: [2u32].into_iter().collect(),
+    };
+    let down = Liveness::Down {
+        since: NOW,
+        io_errors: false,
+    };
+    let maint = Liveness::Maintenance { until: NOW + 60 };
+    assert_eq!(p.down(&[(Subject::Disk(6), down)]), Some(Subject::Disk(6)));
+    assert_eq!(
+        p.down(&[(Subject::Server(2), maint)]),
+        Some(Subject::Server(2))
+    );
+    assert_eq!(p.down(&[(Subject::Dc(2), down)]), Some(Subject::Dc(2)));
+    assert_eq!(p.down(&[(Subject::Server(2), Liveness::Up)]), None);
+    assert_eq!(
+        p.down(&[
+            (Subject::Disk(7), down),
+            (Subject::Server(3), down),
+            (Subject::Dc(3), down)
+        ]),
+        None
+    );
+}
+
 #[tokio::test]
 async fn an_aborted_compaction_leaves_the_disk_as_it_was() {
     let s = Stage0::with_volume(64 * 1024);

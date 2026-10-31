@@ -303,6 +303,46 @@ async fn r25_no_compaction_while_another_servers_disk_of_its_groups_is_down() {
     );
 }
 
+/// TESTREVIEW27 (review27/pg.rs:268): the start gate took only `Disk` subjects as away. A server
+/// of the disk's groups that the metadata group committed down (powered off: `Server`, not out
+/// before an hour) or a datacenter cut off (`Dc`) let the compaction start, and its groups would
+/// drop to 3 of 6. The gate's partners name the servers and datacenters the job's watch aborts on.
+#[tokio::test]
+async fn r25_no_compaction_while_a_partner_server_or_datacenter_is_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_of(dir.path(), &[1, 2, 3, 4]);
+    let map = map3();
+    let engine = PgEngine::for_tests();
+    engine.health.lock().unwrap().survey_at = Some(NOW);
+    let disk: DiskId = 1;
+    let partners = engine
+        .compaction_gate(&store, &map, 1, disk, NOW)
+        .expect("setup: with every server up the compaction may start");
+    assert_eq!(
+        partners.servers,
+        [2u32, 3].into_iter().collect(),
+        "every group has shards on servers 2 and 3"
+    );
+    assert_eq!(partners.dcs, [2u32, 3].into_iter().collect());
+    assert!(partners.disks.iter().all(|d| *d != disk));
+    assert!(!partners.disks.is_empty());
+    let down = Liveness::Down {
+        since: NOW - 30,
+        io_errors: false,
+    };
+    for subject in [Subject::Server(2), Subject::Dc(3)] {
+        engine.set_committed_liveness(vec![(subject, down)]);
+        let res = engine.may_compact(&store, &map, 1, disk, NOW);
+        assert!(
+            res.is_err(),
+            "{subject:?} down: disk {disk} may not leave while its groups are at 4 of 6"
+        );
+    }
+    // a server back up: the gate opens again
+    engine.set_committed_liveness(vec![(Subject::Server(2), Liveness::Up)]);
+    assert_eq!(engine.may_compact(&store, &map, 1, disk, NOW), Ok(()));
+}
+
 /// R26: the earlier map epochs whose holders the engine still lists live only in memory. A
 /// restart in the middle of a placement change (an upgrade, a crash loop) forgets them: the
 /// shards still on their old disks are no longer looked for, chunks with 3 or more moved
