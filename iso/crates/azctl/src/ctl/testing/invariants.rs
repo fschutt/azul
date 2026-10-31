@@ -185,6 +185,20 @@ pub async fn check_all(
     res: &Resources,
     suite: &mut Suite,
 ) {
+    // the invariants judge what the load did: a load that did nothing makes every one of them
+    // pass over nothing (ARCH27 RF11, test review report 5)
+    suite
+        .run("the load ran and acknowledged writes", || async {
+            let ops = ledger.ops.load(Ordering::Relaxed);
+            let writes = ledger.writes.lock().expect("lock").len();
+            expect(ops > 0, "the load ran no operation".into())?;
+            expect(
+                writes > 0,
+                format!("nothing observed: no acknowledged write in {ops} operations"),
+            )?;
+            Ok(format!("{writes} acknowledged writes in {ops} operations"))
+        })
+        .await;
     // I1: every acknowledged write reads back with the same bytes
     suite
         .run("I1 no acknowledged write is lost", || async {
@@ -241,7 +255,120 @@ pub async fn check_all(
                     wrong.iter().take(5).collect::<Vec<_>>()
                 ),
             )?;
+            // 0 objects read back passed (TESTREVIEW27 invariants.rs:228)
+            expect(
+                checked > 0,
+                "nothing observed: no acknowledged write to read back".into(),
+            )?;
             Ok(format!("{checked} objects read back"))
+        })
+        .await;
+
+    // I1b: an acknowledged delete stays deleted, through the balancer and through every node: a
+    // deleted object that came back after a repair, a restart or a restore passed I1, which read
+    // the writes only (TESTREVIEW27 invariants.rs:190, i1b_acknowledged_deletes_stay_deleted)
+    suite
+        .run("I1b acknowledged deletes stay deleted", || async {
+            let deleted: Vec<String> = {
+                let writes = ledger.writes.lock().expect("lock");
+                ledger
+                    .deleted
+                    .lock()
+                    .expect("lock")
+                    .iter()
+                    .filter(|k| !writes.contains_key(*k))
+                    .cloned()
+                    .collect()
+            };
+            let mut back = Vec::new();
+            let mut asked = 0;
+            for key in &deleted {
+                let mut clients = vec![("the balancer".to_string(), t.client.clone())];
+                clients.extend(t.nodes.iter().map(|n| (n.clone(), t.for_node(n))));
+                for (who, c) in &clients {
+                    // a 200 is the key back; a 404 is an answer that it is gone; a node that
+                    // does not answer (one the scenario left down) serves nothing to count
+                    for _ in 0..6 {
+                        match send(&t.http, c.head_object((t.now)(), key)).await {
+                            Ok(r) if r.0 == 404 => {
+                                asked += 1;
+                                break;
+                            }
+                            Ok(r) if r.0 == 200 => {
+                                back.push(format!("{key} via {who}: 200, it came back"));
+                                break;
+                            }
+                            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+                        }
+                    }
+                }
+            }
+            expect(
+                back.is_empty(),
+                format!(
+                    "{} deleted keys came back: {:?}",
+                    back.len(),
+                    back.iter().take(5).collect::<Vec<_>>()
+                ),
+            )?;
+            expect(
+                !deleted.is_empty() && asked > 0,
+                format!(
+                    "nothing observed: {} deletes acknowledged, {asked} answers that a key is gone",
+                    deleted.len()
+                ),
+            )?;
+            Ok(format!(
+                "{} deleted objects: {asked} answers 404, none came back",
+                deleted.len()
+            ))
+        })
+        .await;
+
+    // I1c: after the fault the store takes a write again and reads it back: a run whose every
+    // PUT failed passed I1 over the writes from before the fault (TESTREVIEW27
+    // i1_nonempty_and_post_fault)
+    suite
+        .run("I1c a write after the fault is acknowledged and reads back", || async {
+            let key = format!(
+                "chaos-after/{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            );
+            let body = super::super::canary::pattern(&key, 64 * 1024 + 7);
+            let wait = if exp.writes_wait { 360 } else { 120 };
+            let deadline = std::time::Instant::now() + Duration::from_secs(wait);
+            loop {
+                let put = send(
+                    &t.http,
+                    t.client.put_object(
+                        (t.now)(),
+                        &key,
+                        body.clone(),
+                        "application/octet-stream",
+                        vec![],
+                    ),
+                )
+                .await;
+                match put {
+                    Ok(r) if r.0 == 200 => break,
+                    other if std::time::Instant::now() > deadline => {
+                        return Err(format!(
+                            "no write acknowledged after the fault: {:?}",
+                            other.map(|r| r.0).map_err(|e| e.to_string())
+                        ))
+                    }
+                    _ => tokio::time::sleep(Duration::from_secs(2)).await,
+                }
+            }
+            let got = send(&t.http, t.client.get_object((t.now)(), &key, None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(got.0 == 200, format!("GET {key}: {}", got.0))?;
+            expect(got.2 == body, format!("GET {key}: other bytes"))?;
+            let _ = send(&t.http, t.client.delete_object((t.now)(), &key)).await;
+            Ok(format!("{key} written and read back"))
         })
         .await;
 
