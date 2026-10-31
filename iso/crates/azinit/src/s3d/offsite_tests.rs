@@ -2539,25 +2539,43 @@ async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy()
 
 /// R15 (TESTREVIEW27): two POST /admin/offsite/restore at once both started a restore. The
 /// check and the mark are one step under one lock: of many at once exactly one claims it, and
-/// a later one does once the first is done.
+/// a later one does once the first is done. TESTREVIEW27 report 5: the threads are held at a
+/// barrier and let go together, round after round (spawning them one by one ran them one after
+/// another, which a check and a mark under two locks would pass too), from no restore yet and
+/// from a finished one.
 #[test]
 fn r15_a_second_restore_post_while_one_runs_is_refused() {
+    const THREADS: usize = 8;
     let state = Arc::new(Mutex::new(None::<serde_json::Value>));
-    let claimed: usize = std::thread::scope(|sc| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let st = state.clone();
-                sc.spawn(move || claim_restore(&st))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| usize::from(h.join().unwrap()))
-            .sum()
-    });
-    assert_eq!(claimed, 1, "R15: two restores started at once");
-    assert!(!claim_restore(&state), "one runs");
-    *state.lock().unwrap() = Some(serde_json::json!({ "state": "done" }));
+    for round in 0..200 {
+        let gate = std::sync::Barrier::new(THREADS);
+        let claimed: usize = std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    let (st, gate) = (state.clone(), &gate);
+                    sc.spawn(move || {
+                        gate.wait();
+                        claim_restore(&st)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| usize::from(h.join().unwrap()))
+                .sum()
+        });
+        assert_eq!(
+            claimed, 1,
+            "R15: round {round}: {claimed} restores started at once"
+        );
+        assert!(!claim_restore(&state), "one runs");
+        // the next round starts from a finished restore, or from none
+        *state.lock().unwrap() = if round % 2 == 0 {
+            Some(serde_json::json!({ "state": "done" }))
+        } else {
+            None
+        };
+    }
     assert!(claim_restore(&state), "the next after it is done");
 }
 
