@@ -928,7 +928,7 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
         s.slots
             .get(&f.key)
             .and_then(|slot| slot.error.as_ref())
-            .is_some_and(|e| !(e.kind == azctl::api::kinds::NO_ENVIRONMENT && f.key.starts_with("dev")))
+            .is_some_and(|e| !(e.kind == azctl::api::kinds::NO_ENVIRONMENT && f.key.starts_with(crate::pages::LOCAL_SLOT_PREFIX)))
     });
     if failed {
         return Some(("!".to_string(), true));

@@ -31,7 +31,9 @@ fn main() {
     azinit::util::panics::install();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
-    if std::process::id() == 1 || args.get(1).map(String::as_str) == Some("init") {
+    if azinit::s3d::platform::this_process_is_init()
+        || args.get(1).map(String::as_str) == Some("init")
+    {
         azinit::init::main(args.get(1..).unwrap_or_default());
         return;
     }

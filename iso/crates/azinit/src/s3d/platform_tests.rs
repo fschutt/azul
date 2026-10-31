@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::Platform;
+use super::{Decided, Platform};
 
 #[test]
 fn k10_platform_a_process_a_vm_and_hardware_are_told_apart_by_init_and_virtual_disks() {
@@ -25,15 +25,27 @@ fn k10_platform_a_process_a_vm_and_hardware_are_told_apart_by_init_and_virtual_d
     assert!(!super::super::health::HealthFiles::choose(Platform::Hardware).process_mode());
 }
 
-/// The platform is decided once per process: a later start, or a probe that would now answer
-/// otherwise, changes nothing.
+/// The platform is decided once (TESTREVIEW27: the probe injected, so a recomputed one would
+/// show): after a first answer of hardware, a later probe saying "no init" and a later start
+/// with virtual disks change nothing, and the probe is not even asked again.
 #[test]
 fn k10_platform_is_decided_once_for_the_whole_run() {
+    let d = Decided::new();
+    let asked = std::cell::Cell::new(0);
+    let probe = |answer: bool| {
+        let asked = &asked;
+        move || {
+            asked.set(asked.get() + 1);
+            answer
+        }
+    };
+    assert_eq!(d.get_or_decide(probe(true), false), Platform::Hardware);
+    assert_eq!(d.get_or_decide(probe(false), true), Platform::Hardware);
+    assert_eq!(d.get_or_decide(probe(false), false), Platform::Hardware);
+    assert_eq!(asked.get(), 1, "the probe is asked once");
+    // the process's own: tests run as plain processes, and it too answers the same each time
     let first = Platform::current();
     assert_eq!(Platform::init(true), first);
-    assert_eq!(Platform::init(false), first);
-    assert_eq!(Platform::current(), first);
-    // tests run as plain processes
     assert_eq!(first, Platform::Process);
 }
 
@@ -52,8 +64,53 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The grep gate of the platform half of K10 (ARCH27 RF7): no code asks the probes itself (whether
-/// s3d runs under init, whether its disks are virtual); it asks [`Platform`]. Bypass count 0.
+/// The probe a line of source asks itself, if any: whether s3d runs under init (its own
+/// `under_init()`, the parent's pid, init's request directory), whether this process is PID 1,
+/// whether the disks are virtual.
+fn probes_the_platform(code: &str) -> Option<&'static str> {
+    let bare_under_init = code
+        .match_indices("under_init()")
+        .any(|(at, _)| !code[..at].ends_with('.') && !code[..at].ends_with("fn "));
+    if bare_under_init {
+        return Some("under_init()");
+    }
+    [
+        "virtual_disks()",
+        "set_virtual_disks(",
+        "parent_id()",
+        "process::id() == 1",
+        "CONFIG_DIR).is_dir()",
+    ]
+    .into_iter()
+    .find(|n| code.contains(n))
+}
+
+/// The gate's own needles: one planted line each is found, the platform's own answers are not.
+#[test]
+fn k10_platform_grep_gate_finds_every_needle_it_names() {
+    for planted in [
+        "if !upgrade::under_init() {",
+        "let p = under_init();",
+        "if health::virtual_disks() {",
+        "health::set_virtual_disks(true);",
+        "if std::os::unix::process::parent_id() != 1 {",
+        "if std::process::id() == 1 {",
+        "std::path::Path::new(super::admin::CONFIG_DIR).is_dir()",
+    ] {
+        assert!(probes_the_platform(planted).is_some(), "{planted}");
+    }
+    for fine in [
+        "if Platform::current().under_init() {",
+        "let under_init = platform.under_init();",
+        "virtual_disks: platform.is_vm(),",
+        "fn under_init(self) -> bool {",
+    ] {
+        assert_eq!(probes_the_platform(fine), None, "{fine}");
+    }
+}
+
+/// The grep gate of the platform half of K10 (ARCH27 RF7): no code asks the probes itself; it
+/// asks [`Platform`] (or `this_process_is_init`), whose module alone holds them. Bypass count 0.
 #[test]
 fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
     let mut files = Vec::new();
@@ -62,7 +119,7 @@ fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
         &mut files,
     );
     assert!(
-        files.iter().any(|f| f.ends_with("s3d/upgrade.rs")),
+        files.iter().any(|f| f.ends_with("util/logging.rs")) && files.len() > 50,
         "the gate reads azinit's sources"
     );
     let mut found = Vec::new();
@@ -78,16 +135,11 @@ fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
                 break;
             }
             let code = line.trim_start();
-            if code.starts_with("//") || code.contains("fn under_init()") {
+            if code.starts_with("//") {
                 continue;
             }
-            let probe = code
-                .match_indices("under_init()")
-                .any(|(at, _)| !code[..at].ends_with('.'));
-            let virtual_disks =
-                code.contains("virtual_disks()") || code.contains("set_virtual_disks(");
-            if probe || virtual_disks {
-                found.push(format!("{}:{}: {code}", f.display(), i + 1));
+            if let Some(n) = probes_the_platform(code) {
+                found.push(format!("{}:{}: {n}: {code}", f.display(), i + 1));
             }
         }
     }

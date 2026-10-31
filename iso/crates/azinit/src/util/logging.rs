@@ -256,7 +256,8 @@ pub fn tail_kmsg() {
 /// only one.
 #[cfg(target_os = "linux")]
 fn tail_kmsg_linux() {
-    if std::os::unix::process::parent_id() != 1 {
+    // under the image's init only, as the platform was decided at start (ARCH27 RF7)
+    if !crate::s3d::platform::Platform::current().under_init() {
         return;
     }
     let Ok(f) = std::fs::File::open("/dev/kmsg") else {

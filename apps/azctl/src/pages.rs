@@ -412,6 +412,10 @@ fn logs_fetch(f: &Filters) -> Fetch {
 }
 
 /// The slot of `dev status --quick`: the status light's, polled on every page.
+/// The slot keys of the local environment's own commands (`azctl dev ...`): `dev-status`,
+/// `dev-logs`, `dev-keys`, [`QUICK_KEY`].
+pub const LOCAL_SLOT_PREFIX: &str = "dev-";
+
 pub const QUICK_KEY: &str = "dev-quick";
 
 /// `dev status --quick`: files and pids only, a stopped environment answers too.

@@ -19,7 +19,36 @@ pub enum Platform {
     Process,
 }
 
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
+/// A platform decided once: the first question decides it, every later one gets that answer and
+/// asks no probe ([`PLATFORM`] is this process's).
+pub struct Decided(OnceLock<Platform>);
+
+impl Decided {
+    #[must_use]
+    pub const fn new() -> Decided {
+        Decided(OnceLock::new())
+    }
+
+    /// The platform decided here; the first call decides it with `under_init` (asked then only)
+    /// and `virtual_disks`.
+    pub fn get_or_decide(
+        &self,
+        under_init: impl FnOnce() -> bool,
+        virtual_disks: bool,
+    ) -> Platform {
+        *self
+            .0
+            .get_or_init(|| Platform::of(under_init(), virtual_disks))
+    }
+}
+
+impl Default for Decided {
+    fn default() -> Self {
+        Decided::new()
+    }
+}
+
+static PLATFORM: Decided = Decided::new();
 
 impl Platform {
     /// The platform of a node under the image's init (`under_init`) or not, with virtual disks
@@ -37,7 +66,7 @@ impl Platform {
     /// ([`super::upgrade::under_init`]) and node.toml's `[dev] virtual_disks`. Every later call
     /// keeps the first answer.
     pub fn init(virtual_disks: bool) -> Platform {
-        *PLATFORM.get_or_init(|| Platform::of(super::upgrade::under_init(), virtual_disks))
+        PLATFORM.get_or_decide(probe_under_init, virtual_disks)
     }
 
     /// This process's platform ([`Platform::init`]). A process that never started s3d (a tool, a
@@ -71,6 +100,30 @@ impl Platform {
     pub fn disks_are_hardware(self) -> bool {
         self == Platform::Hardware
     }
+}
+
+/// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
+/// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
+/// macOS, once the `azctl` that started it exited) is not under init. The one probe, asked once
+/// by [`Platform::init`].
+fn probe_under_init() -> bool {
+    #[cfg(unix)]
+    {
+        cfg!(target_os = "linux")
+            && std::os::unix::process::parent_id() == 1
+            && std::path::Path::new(super::admin::CONFIG_DIR).is_dir()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Whether this process is PID 1, the image's init: the binary's first question (`main` runs
+/// init then), asked here beside the other probes.
+#[must_use]
+pub fn this_process_is_init() -> bool {
+    std::process::id() == 1
 }
 
 #[cfg(test)]

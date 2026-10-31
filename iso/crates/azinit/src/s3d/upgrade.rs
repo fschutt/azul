@@ -97,23 +97,6 @@ pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
     out.join(" ")
 }
 
-/// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
-/// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
-/// macOS, once the `azctl` that started it exited) is not under init. Probed once, at s3d's
-/// start, by [`super::platform::Platform::init`]; everything else asks the platform.
-pub(super) fn under_init() -> bool {
-    #[cfg(unix)]
-    {
-        cfg!(target_os = "linux")
-            && std::os::unix::process::parent_id() == 1
-            && std::path::Path::new(super::admin::CONFIG_DIR).is_dir()
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
 /// The upgrade gate. The metadata group has a leader; with placed storage (the v1 store) every
 /// group this server acts for is whole under the map it holds ([`placed_gate`]) and every other
 /// server of the map answers ready, so going down leaves each group the shards the rule keeps
