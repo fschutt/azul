@@ -76,8 +76,9 @@ async fn cert_rows(ctl: &Ctl) -> BTreeMap<i64, (String, i64)> {
     out
 }
 
-/// A node's `acme_orders` row: phase, transient attempts, error.
-async fn order_row(ctl: &Ctl, node: i64) -> Option<(String, i64, Option<String>)> {
+/// A node's `acme_orders` row: phase, transient attempts, error; none without one. A read that
+/// fails is an error, never "no order" (K5: a check passed when Turso could not be read).
+async fn order_row(ctl: &Ctl, node: i64) -> Result<Option<(String, i64, Option<String>)>, String> {
     let rows = ctl
         .client
         .query(
@@ -85,34 +86,40 @@ async fn order_row(ctl: &Ctl, node: i64) -> Option<(String, i64, Option<String>)
             args![node],
         )
         .await
-        .ok()?;
-    rows.first()
-        .map(|r| (r.str("phase"), r.i64("attempts"), r.opt_str("error")))
+        .map_err(|e| format!("acme_orders does not read: {e}"))?;
+    Ok(rows
+        .first()
+        .map(|r| (r.str("phase"), r.i64("attempts"), r.opt_str("error"))))
 }
 
-/// The token server's `tls_renew` errors since `t`.
-async fn renew_errors(ctl: &Ctl, t: i64) -> i64 {
-    ctl.client
+/// The token server's `tls_renew` errors since `t`. A read that fails is an error, never 0 (K5:
+/// "no renewal error" passed when Turso could not be read).
+async fn renew_errors(ctl: &Ctl, t: i64) -> Result<i64, String> {
+    let rows = ctl
+        .client
         .query(
             "select count(*) as n from node_events where node_id = 0 and kind = 'tls_renew' and at >= ?",
             args![t],
         )
         .await
-        .ok()
-        .and_then(|r| r.first().map(|r| r.i64("n")))
-        .unwrap_or(0)
+        .map_err(|e| format!("node_events does not read: {e}"))?;
+    rows.first()
+        .map(|r| r.i64("n"))
+        .ok_or_else(|| "node_events: a count without a row".to_string())
 }
 
-/// When the token server last ticked (its `service_status` row), none before its first tick.
-async fn tick_at(ctl: &Ctl) -> Option<i64> {
-    ctl.client
+/// When the token server last ticked (its `service_status` row), none before its first tick; an
+/// error when the row does not read (K5: never "it did not tick").
+async fn tick_at(ctl: &Ctl) -> Result<Option<i64>, String> {
+    let rows = ctl
+        .client
         .query(
             "select reported_at from service_status where service = ?",
             args![azlin_proto::watcher::SERVICE_TOKEN_SERVER],
         )
         .await
-        .ok()
-        .and_then(|r| r.first().and_then(|r| r.opt_i64("reported_at")))
+        .map_err(|e| format!("service_status does not read: {e}"))?;
+    Ok(rows.first().and_then(|r| r.opt_i64("reported_at")))
 }
 
 /// The `tls_renew` errors since `t` are one, and stay one while the token server ticks twice more
@@ -120,13 +127,13 @@ async fn tick_at(ctl: &Ctl) -> Option<i64> {
 /// instead of a fixed wait (TESTREVIEW27 chaos_tls.rs:334, :462).
 async fn said_once(ctl: &Ctl, t: i64, secs: u64) -> Result<String, String> {
     within(secs, || async {
-        match renew_errors(ctl, t).await {
+        match renew_errors(ctl, t).await? {
             0 => Err("no tls_renew error yet".to_string()),
             k => Ok(format!("{k}")),
         }
     })
     .await?;
-    let mut seen = tick_at(ctl).await;
+    let mut seen = tick_at(ctl).await?;
     let mut ticks = 0;
     let until = Instant::now() + Duration::from_secs(secs);
     while ticks < 2 {
@@ -136,13 +143,13 @@ async fn said_once(ctl: &Ctl, t: i64, secs: u64) -> Result<String, String> {
             ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let now = tick_at(ctl).await;
+        let now = tick_at(ctl).await?;
         if now != seen {
             ticks += 1;
             seen = now;
         }
     }
-    match renew_errors(ctl, t).await {
+    match renew_errors(ctl, t).await? {
         1 => Ok("one tls_renew error, none more over two ticks".into()),
         k => Err(format!("{k} tls_renew errors")),
     }
@@ -218,7 +225,7 @@ async fn renewed(ctl: &Ctl, id: i64, secs: u64) -> Result<String, String> {
         let fresh = rows
             .get(&id)
             .is_some_and(|(_, na)| *na > azinit::util::now() + 80 * DAY);
-        let order = order_row(ctl, id).await;
+        let order = order_row(ctl, id).await?;
         match (fresh, order.as_ref().map(|o| o.0.as_str())) {
             (true, Some("done")) => Ok("a fresh certificate, the order done".into()),
             (_, phase) => Err(format!("not yet: fresh {fresh}, order {phase:?}")),
@@ -277,13 +284,13 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
             "no order failed and the token server reported no renewal error",
             || async {
                 for n in &cx.dev.nodes {
-                    if let Some((phase, _, err)) = order_row(&ctl, n.id).await {
+                    if let Some((phase, _, err)) = order_row(&ctl, n.id).await? {
                         if phase == "failed" {
                             return Err(format!("{}: {err:?}", n.name));
                         }
                     }
                 }
-                match renew_errors(&ctl, t0).await {
+                match renew_errors(&ctl, t0).await? {
                     0 => Ok("none".into()),
                     k => Err(format!("{k} tls_renew error(s)")),
                 }
@@ -358,7 +365,7 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
     suite
         .run(&format!("the order fails: {why}"), || async {
             within(fail_secs, || async {
-                match order_row(&ctl, n.id).await {
+                match order_row(&ctl, n.id).await? {
                     Some((phase, _, Some(err))) if phase == "failed" => {
                         if err.contains(why) {
                             Ok(err)
@@ -490,7 +497,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
     suite
         .run("the token server refuses it and says so once", || async {
             within(60, || async {
-                match order_row(&ctl, n.id).await {
+                match order_row(&ctl, n.id).await? {
                     Some((phase, _, Some(err))) if phase == "failed" && err.contains("refused") => {
                         Ok(err)
                     }
@@ -643,7 +650,10 @@ async fn pin_events(ctl: &Ctl, node: i64, since: i64) -> Result<i64, String> {
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(rows.first().map(|r| r.i64("n")).unwrap_or(0))
+    // a sum always answers one row: none is an answer that did not read, never 0 events (K5)
+    rows.first()
+        .map(|r| r.i64("n"))
+        .ok_or_else(|| "the tls_pin count answered no row".to_string())
 }
 
 /// `tls-pin-mismatch` (TESTREVIEW27 chaos_tls.rs:1): a node's control plane behind a front it
@@ -785,4 +795,30 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         })
         .await;
     drop(front);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// K5 (TESTREVIEW27 chaos_tls.rs:94): the renewal check's reads of Turso fail as errors, never
+    /// as "0 renewal errors" and "no order": the check passed when the control database could not
+    /// be read.
+    #[tokio::test]
+    async fn renewal_check_fails_on_unreadable_turso() {
+        // nothing listens there: every read fails
+        let url = "http://127.0.0.1:1".to_string();
+        let ctl = Ctl {
+            client: azinit::util::http::control_client(&url, None),
+            env: "dev".into(),
+            url,
+        };
+        let errors = renew_errors(&ctl, 0).await;
+        assert!(
+            errors.is_err(),
+            "K5: an unreadable Turso counts {errors:?} renewal errors"
+        );
+        let order = order_row(&ctl, 1).await;
+        assert!(order.is_err(), "K5: an unreadable Turso reads as {order:?}");
+    }
 }
