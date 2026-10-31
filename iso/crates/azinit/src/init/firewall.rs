@@ -653,7 +653,7 @@ impl Firewall {
             peers_seen: None,
             seq: 1,
         };
-        match node.filter(|n| on(*n)) {
+        match node.filter(|n| on(n)) {
             Some(n) => {
                 let p = plan_for(n, release);
                 for w in &p.warnings {
