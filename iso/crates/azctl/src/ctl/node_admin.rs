@@ -44,11 +44,13 @@ pub fn after_post(status: Option<u16>, body: &str) -> AfterPost {
     let said = body.trim();
     match status {
         Some(200..=299) => AfterPost::Promote,
-        // init answered too late: node.toml may hold the new hash already
-        Some(409) if said.contains("may have written") => {
-            AfterPost::KeepBoth(format!("the node's answer leaves it open: {said}"))
-        }
-        Some(s @ (400 | 401 | 403 | 404 | 405 | 409)) => {
+        // K6: a 409 says node.toml could not be changed, but a write to several ESPs that failed
+        // after the first left the booted one holding the new hash (K3-7), and init may answer
+        // too late: the outcome is open. Both tokens stay; the next run asks the node which one
+        // it takes (discarded, the node booted with a token stored nowhere).
+        Some(409) => AfterPost::KeepBoth(format!("the node's answer leaves it open: {said}")),
+        // refused before anything was written
+        Some(s @ (400 | 401 | 403 | 404 | 405)) => {
             AfterPost::DiscardNext(format!("the node refused ({s}): {said}"))
         }
         Some(s) => AfterPost::KeepBoth(format!("the node answered {s}: {said}")),

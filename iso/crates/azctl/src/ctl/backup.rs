@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
-use azlin_proto::hrana::{Client, HttpPost, Stmt, Value};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt, Value};
 use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
 
@@ -283,9 +283,27 @@ pub async fn restore_into<H: HttpPost>(
                 vec![],
             )
             .await;
-        if let Ok(r) = r {
-            existing = existing.saturating_add(r.first().map_or(0, |r| r.i64("n").max(0) as u64));
-        }
+        // K5: a table that is not there holds no rows; a count that fails otherwise is no 0 (a
+        // populated database would get an older export's rows without --force)
+        let n = match r {
+            Ok(rows) => match rows.first() {
+                Some(row) => row.i64("n").max(0) as u64,
+                None => anyhow::bail!(
+                    "{}: its row count answered nothing; nothing was restored",
+                    t.name
+                ),
+            },
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => 0,
+            Err(err) if force => {
+                log::warn!("backup restore: {}: the row count failed ({err}); --force goes on", t.name);
+                0
+            }
+            Err(err) => anyhow::bail!(
+                "{}: its row count failed ({err}); nothing was restored (--force restores over whatever is there)",
+                t.name
+            ),
+        };
+        existing = existing.saturating_add(n);
     }
     may_restore(existing, force).map_err(|e| anyhow::anyhow!(e))?;
     for s in e.schema.iter().filter(|s| s.kind == "table") {

@@ -285,7 +285,8 @@ async fn ct_check(env: &Env) -> std::result::Result<(), String> {
             .json()
             .await
             .map_err(|e| format!("crt.sh for {d}: {e}"))?;
-        entries.extend(ct::parse_crtsh(&v));
+        // K5: an answer that does not read fails the check; no run is recorded for it
+        entries.extend(ct::parse_crtsh(&v).map_err(|e| format!("crt.sh for {d}: {e}"))?);
     }
     ct::record(&db, &entries, &ours, baseline, now)
         .await

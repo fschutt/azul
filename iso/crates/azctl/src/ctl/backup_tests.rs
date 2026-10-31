@@ -914,3 +914,68 @@ fn a_staging_file_a_crashed_export_left_in_the_folder_is_pruned() {
     assert!(dir.path().join(today).exists());
     assert!(dir.path().join("turso-trial-2026-10-28.azlb").exists());
 }
+
+/// A database whose row counts fail (an I/O error, not a missing table), and every statement it
+/// was sent.
+#[derive(Clone, Default)]
+struct CountsFail(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl azlin_proto::hrana::HttpPost for CountsFail {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        let text = String::from_utf8_lossy(&body).into_owned();
+        self.0.lock().unwrap().push(text.clone());
+        Box::pin(async move {
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let results: Vec<serde_json::Value> = v["requests"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|r| {
+                    let sql = r["stmt"]["sql"].as_str().unwrap_or("");
+                    if sql.starts_with("select count(*)") {
+                        serde_json::json!({"type": "error", "error": {"message": "disk I/O error"}})
+                    } else {
+                        serde_json::json!({"type": "ok", "response": {"type": "execute",
+                            "result": {"cols": [], "rows": [], "affected_row_count": 0}}})
+                    }
+                })
+                .collect();
+            Ok((
+                200,
+                serde_json::to_vec(&serde_json::json!({ "results": results })).unwrap(),
+            ))
+        })
+    }
+}
+
+/// K5 (TESTREVIEW27): a restore counts the rows the database holds first and needs --force
+/// over any. A count that fails (an I/O error, not a missing table) refuses the restore before
+/// anything is written; before the fix it counted 0, and a populated database got an older
+/// export's rows by `insert or replace` without --force.
+#[tokio::test]
+async fn a_count_that_fails_refuses_the_restore() {
+    let sent = CountsFail::default();
+    let db = Client::new(sent.clone(), "http://local", None);
+    let r = restore_into(&db, &export(), false).await;
+    let all = sent.0.lock().unwrap().clone();
+    assert!(
+        all.iter().any(|b| b.contains("select count(*)")),
+        "setup: the count was asked and failed (the fault fired)"
+    );
+    let e = r
+        .err()
+        .expect("K5: a restore whose row count failed went ahead");
+    assert!(e.to_string().contains("nothing was restored"), "{e:#}");
+    assert!(
+        !all.iter().any(|b| b.contains("insert or replace")),
+        "K5: rows were written over a database that could not be counted"
+    );
+}

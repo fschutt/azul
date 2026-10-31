@@ -45,28 +45,46 @@ fn normal_serial(hex: &str) -> Option<String> {
     })
 }
 
-/// The entries of a crt.sh JSON answer (`?q=%.<domain>&output=json`); malformed ones are skipped.
-pub fn parse_crtsh(answer: &Value) -> Vec<CtEntry> {
+/// The entries of a crt.sh JSON answer (`?q=%.<domain>&output=json`). An answer that is not the
+/// list, or an entry that does not read (K5), fails the check: skipped, the one certificate that
+/// matters (a forged one) could be the entry that was dropped, and the check would still count as
+/// run.
+pub fn parse_crtsh(answer: &Value) -> Result<Vec<CtEntry>, String> {
     let Some(list) = answer.as_array() else {
-        return Vec::new();
+        return Err("crt.sh's answer is not a list of certificates".into());
     };
-    list.iter()
-        .filter_map(|e| {
-            let field = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("");
-            Some(CtEntry {
-                serial: normal_serial(field("serial_number"))?,
-                names: field("name_value")
-                    .split('\n')
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(","),
-                issuer: field("issuer_name").to_string(),
-                not_before: crate::time::parse_iso(field("not_before"))?,
-                not_after: crate::time::parse_iso(field("not_after"))?,
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(list.len());
+    for (i, e) in list.iter().enumerate() {
+        match crtsh_entry(e) {
+            Some(c) => out.push(c),
+            None => {
+                let field = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("");
+                return Err(format!(
+                    "crt.sh's entry {i} does not read (serial {:?}, not_before {:?})",
+                    field("serial_number"),
+                    field("not_before")
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One entry of a crt.sh answer; none when it does not read.
+fn crtsh_entry(e: &Value) -> Option<CtEntry> {
+    let field = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    Some(CtEntry {
+        serial: normal_serial(field("serial_number"))?,
+        names: field("name_value")
+            .split('\n')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect::<Vec<_>>()
+            .join(","),
+        issuer: field("issuer_name").to_string(),
+        not_before: crate::time::parse_iso(field("not_before"))?,
+        not_after: crate::time::parse_iso(field("not_after"))?,
+    })
 }
 
 /// The serial number of a DER certificate, lower-case hex without leading zeros.
@@ -257,14 +275,47 @@ AKv4lQ8zTQwbcRMaWg==
         let answer = serde_json::json!([
             {"issuer_name": "C=US, O=Let's Encrypt, CN=E7", "name_value": "n1.s3.example.org\nb1.s3.example.org",
              "serial_number": "0A1B2C3D4E5F60718293A4B5C6D7E8F9", "not_before": "2026-10-01T12:00:00",
-             "not_after": "2026-12-30T12:00:00"},
-            {"issuer_name": "x", "name_value": "y", "serial_number": "", "not_before": "bad", "not_after": "bad"}
+             "not_after": "2026-12-30T12:00:00"}
         ]);
-        let e = parse_crtsh(&answer);
+        let e = parse_crtsh(&answer).unwrap();
         assert_eq!(e.len(), 1, "{e:?}");
         assert_eq!(e[0].serial, "a1b2c3d4e5f60718293a4b5c6d7e8f9");
         assert_eq!(e[0].names, "n1.s3.example.org,b1.s3.example.org");
         assert!(e[0].not_after > e[0].not_before);
+    }
+
+    /// K5 (TESTREVIEW27): an answer of crt.sh that is not the list, or with an entry that does
+    /// not read, fails the check (the watcher records no run). Before the fix such entries were
+    /// dropped, a non-list answer read as "no certificates", and the check counted as done: a
+    /// forged certificate in the dropped entry was never seen.
+    #[test]
+    fn an_unreadable_crtsh_answer_fails_the_check() {
+        let good = serde_json::json!({"issuer_name": "C=US, O=Let's Encrypt, CN=E7",
+            "name_value": "n1.s3.example.org", "serial_number": "0A1B",
+            "not_before": "2026-10-01T12:00:00", "not_after": "2026-12-30T12:00:00"});
+        assert_eq!(
+            parse_crtsh(&serde_json::json!([good.clone()])).map(|e| e.len()),
+            Ok(1)
+        );
+        let broken = serde_json::json!({"issuer_name": "x", "name_value": "evil.s3.example.org",
+            "serial_number": "", "not_before": "bad", "not_after": "bad"});
+        let r = parse_crtsh(&serde_json::json!([good, broken]));
+        assert!(
+            r.is_err(),
+            "K5: an entry that does not read was dropped: {r:?}"
+        );
+        for not_a_list in [
+            serde_json::json!({"error": "rate limited"}),
+            serde_json::json!("<html>"),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                parse_crtsh(&not_a_list).is_err(),
+                "K5: {not_a_list} reads as no certificates"
+            );
+        }
+        // an empty list is an answer: no certificate is logged for the domain
+        assert_eq!(parse_crtsh(&serde_json::json!([])), Ok(Vec::new()));
     }
 
     #[test]

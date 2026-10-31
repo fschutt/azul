@@ -121,9 +121,25 @@ fn a_node_that_took_the_new_token_promotes_it_and_one_that_refused_keeps_the_old
         let a = node_admin::after_post(Some(refused), "no");
         assert!(matches!(a, AfterPost::DiscardNext(_)), "{refused}: {a:?}");
     }
-    let fw_cfg = r#"{"error":"node.toml was not changed: fw_cfg"}"#;
-    let a = node_admin::after_post(Some(409), fw_cfg);
-    assert!(matches!(a, AfterPost::DiscardNext(_)), "{a:?}");
+}
+
+/// K6 (TESTREVIEW27, K3-7): a 409 ("node.toml was not changed") may come after a write to
+/// several ESPs that failed after the first: the booted ESP holds the new token's hash. Before the
+/// fix every 409 but "may have written" discarded the new token, and the node booted with a token
+/// stored nowhere. Every 409 keeps both now; the next run asks the node which one it takes.
+#[test]
+fn a_409_from_a_partial_esp_write_keeps_both_tokens() {
+    for said in [
+        r#"{"error":"node.toml was not changed: /boot/efi2: Input/output error"}"#,
+        r#"{"error":"node.toml was not changed: fw_cfg"}"#,
+        "",
+    ] {
+        let a = node_admin::after_post(Some(409), said);
+        assert!(
+            matches!(a, AfterPost::KeepBoth(_)),
+            "K6: a 409 ({said}) discards the new token: {a:?}"
+        );
+    }
 }
 
 #[test]
