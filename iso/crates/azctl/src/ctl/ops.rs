@@ -264,10 +264,7 @@ impl Ops {
             .ok_or_else(|| format!("{}: no nodes row", n.name))?;
         let (row, sig) = (rows::row_node(r), rows::row_sig(r));
         let gens = self.ctl.generations().await.map_err(|e| e.to_string())?;
-        // the public halves: reading a node's state unlocks no master
-        let (newest, next) = self.ctl.master_pins();
-        let pins: Vec<_> = newest.into_iter().chain(next).collect();
-        admin_row_trusted(&pins, !gens.is_empty(), &row, &sig)
+        admin_row_check(&self.ctl, !gens.is_empty(), &row, &sig)
             .map_err(|why| format!("{}: {why}", n.name))?;
         AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey)
     }
@@ -2711,6 +2708,23 @@ pub fn admin_row_trusted(
     Err("its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")".into())
 }
 
+/// The admin row check as `checked_admin` runs it: the keychain's token-master pins (the public
+/// halves: reading a node's state unlocks no master), then [`admin_row_trusted`]. A keychain that
+/// could not be read refuses: it is no fresh install, and an emptied `master_generations` with it
+/// must not let the token go anywhere (TESTREVIEW27 report 5).
+pub fn admin_row_check(
+    ctl: &Ctl,
+    generations_in_turso: bool,
+    row: &Node,
+    sig: &rowsig::RowSig,
+) -> Result<(), String> {
+    let (newest, next) = ctl.master_pins_checked().map_err(|e| {
+        format!("the keychain did not read ({e}); the admin token is not sent without its token master to check the row against")
+    })?;
+    let pins: Vec<_> = newest.into_iter().chain(next).collect();
+    admin_row_trusted(&pins, generations_in_turso, row, sig)
+}
+
 #[cfg(test)]
 mod admin_row_tests {
     use super::*;
@@ -2769,6 +2783,98 @@ mod admin_row_tests {
             admin_row_trusted(&[], true, &row, &signed(&master, &row)).is_err(),
             "generations in Turso and no master here: nothing to check against"
         );
+    }
+
+    /// A key store that holds nothing and cannot be read.
+    struct Unreadable;
+
+    impl crate::ctl::keychain::KeyStore for Unreadable {
+        fn get(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn read(&self, _name: &str) -> Result<Option<String>, String> {
+            Err("the keychain is locked".into())
+        }
+        fn set(&self, _name: &str, _value: &str) -> Result<(), String> {
+            Err("the keychain is locked".into())
+        }
+        fn delete(&self, _name: &str) -> Result<(), String> {
+            Err("the keychain is locked".into())
+        }
+        fn confirm(&self, _reason: &str) -> Result<(), String> {
+            Err("the keychain is locked".into())
+        }
+    }
+
+    /// An empty key store that reads: a fresh install's.
+    struct Empty;
+
+    impl crate::ctl::keychain::KeyStore for Empty {
+        fn get(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn set(&self, _name: &str, _value: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _name: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn confirm(&self, _reason: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A key store holding trial's token-master public half (`g1:<key>` anchors) and nothing else.
+    struct Holding(String);
+
+    impl crate::ctl::keychain::KeyStore for Holding {
+        fn get(&self, name: &str) -> Option<String> {
+            (name == "trial/token-master.pub").then(|| self.0.clone())
+        }
+        fn set(&self, _name: &str, _value: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _name: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn confirm(&self, _reason: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// The admin row check as `checked_admin` runs it, over `store` and no generation in Turso.
+    fn check_with(
+        store: std::sync::Arc<dyn crate::ctl::keychain::KeyStore>,
+        sig: &rowsig::RowSig,
+    ) -> Result<(), String> {
+        let ring = std::sync::Arc::new(crate::ctl::keychain::Keyring::new(store));
+        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_keyring(ring);
+        let (_run, _entered) = crate::ctx::begin(io);
+        azinit::util::install_crypto_provider();
+        let ctl = Ctl::with_token("http://127.0.0.1:9", None, "trial");
+        admin_row_check(&ctl, false, &node(), sig)
+    }
+
+    /// TESTREVIEW27 (report 5, P3): `admin_row_trusted` was tested with literal pins, and the pins
+    /// `checked_admin` reads came through a keychain read that turned a failure into "none": an
+    /// unreadable keychain with `master_generations` emptied looked like a fresh install, and
+    /// any row got the admin token. Through the check `checked_admin` runs, a keychain that cannot
+    /// be read refuses an unsigned row; an empty one that reads (a fresh install) takes it.
+    #[test]
+    fn an_unreadable_keychain_with_the_generations_deleted_sends_no_token() {
+        let unsigned = rowsig::RowSig::default();
+        let r = check_with(std::sync::Arc::new(Unreadable), &unsigned);
+        assert!(r.is_err(), "an unreadable keychain read as a fresh install");
+        assert!(
+            check_with(std::sync::Arc::new(Empty), &unsigned).is_ok(),
+            "a fresh install"
+        );
+        // the pins come from the keychain through the same read: one holding the master's
+        // public half refuses the unsigned row and takes the row that master signed
+        let master = MasterKey::generate(1);
+        let holding = || std::sync::Arc::new(Holding(master.anchor()));
+        assert!(check_with(holding(), &unsigned).is_err());
+        assert!(check_with(holding(), &signed(&master, &node())).is_ok());
     }
 
     /// A row an unfinished rotation's next master signed counts (the keychain's `-next`).

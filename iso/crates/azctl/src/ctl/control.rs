@@ -551,6 +551,17 @@ impl Ctl {
         (first("token-master"), first("token-master-next"))
     }
 
+    /// [`Ctl::master_pins`] that tells a keychain that could not be read (its error) from one
+    /// that holds no master: what the admin row check reads, which must not take an unreadable
+    /// keychain for a fresh install (TESTREVIEW27 report 5).
+    pub fn master_pins_checked(&self) -> Result<(Option<Pin>, Option<Pin>), String> {
+        let first = |name: &str| -> Result<Option<Pin>, String> {
+            let list = keychain::public_checked(&secret_name(&self.env, name))?;
+            Ok(list.and_then(|l| l.split(',').find_map(|a| Pin::parse_anchor(a).ok())))
+        };
+        Ok((first("token-master")?, first("token-master-next")?))
+    }
+
     /// The new master an interrupted `secrets rotate token-master` left (`<env>/token-master-next`).
     pub fn token_master_next(&self) -> Option<MasterKey> {
         let s = keychain::get(&secret_name(&self.env, "token-master-next"))?;

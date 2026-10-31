@@ -29,6 +29,11 @@ pub const UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
 pub trait KeyStore: Send + Sync {
     /// The secret `name` as stored.
     fn get(&self, name: &str) -> Option<String>;
+    /// [`KeyStore::get`] that tells a store that could not be read from a secret that is not
+    /// there: what a check that must not pass on a missing secret reads (TESTREVIEW27 report 5).
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.get(name))
+    }
     /// Stores `value` as `name`.
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
     /// Removes `name`; nothing happens when it is not there.
@@ -47,6 +52,10 @@ struct OsStore;
 impl KeyStore for OsStore {
     fn get(&self, name: &str) -> Option<String> {
         backend_get(name)
+    }
+
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        backend_read(name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
@@ -183,6 +192,23 @@ impl Keyring {
         }
         let v = Zeroizing::new(self.store.get(name)?);
         self.keep_public(name, &v)
+    }
+
+    /// [`Keyring::public`] that tells a keychain that could not be read (its error) from a key
+    /// that is not there (none).
+    pub fn public_checked(&self, name: &str) -> Result<Option<String>, String> {
+        if let Some(p) = self.store.read(&public_name(name))? {
+            return Ok(Some(p));
+        }
+        let key = self.cache_key(name);
+        if let Some(v) = self.unlocked().keys.get(&key) {
+            return Ok(public_half(name, v));
+        }
+        let Some(v) = self.store.read(name)? else {
+            return Ok(None);
+        };
+        let v = Zeroizing::new(v);
+        Ok(self.keep_public(name, &v))
     }
 
     /// Keeps the public half of `value` beside `name` when it is not there yet (or differs).
@@ -362,6 +388,15 @@ pub fn public(name: &str) -> Option<String> {
         return public_half(name, &v);
     }
     keyring().public(name)
+}
+
+/// [`public`] that tells a keychain that could not be read (its error) from a key that is not
+/// there (none).
+pub fn public_checked(name: &str) -> Result<Option<String>, String> {
+    if let Some(v) = stand_in(name) {
+        return Ok(public_half(name, &v));
+    }
+    keyring().public_checked(name)
 }
 
 /// `name` from the keychain itself (no environment override): none when it is not there. A
