@@ -288,3 +288,56 @@ async fn r21_a_stale_map_answer_refreshes_the_map_instead_of_failing_the_write()
         );
     }
 }
+
+/// R21 (TESTREVIEW27 review27/ingest.rs:259): the newer map moves one position of the chunk; the
+/// write resends that position to its new home under epoch 2, not to its old one or a
+/// substitute. (The test above has epoch 2 place the chunk where epoch 1 does, so "resend the
+/// positions that moved" went untested.)
+#[tokio::test]
+async fn r21_a_newer_map_that_moves_a_position_gets_the_shard_at_its_new_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Arc::new(Placed::new(map(3, 1), &OutSet::default()));
+    let id = azlin_proto::ingest::chunk_id(&NONCE, 0, 0);
+    let pg = pg_of(&id);
+    let home = old.check.placer().place(pg).unwrap();
+    let mut out = OutSet::default();
+    out.disks.insert(home.disks[3]);
+    let newer = Arc::new(Placed::new(map(3, 2), &out));
+    let moved = newer.check.placer().place(pg).unwrap();
+    assert_ne!(
+        moved.disks[3], home.disks[3],
+        "setup: epoch 2 moves position 3"
+    );
+    let peers = Arc::new(PeersAhead {
+        store: store(dir.path(), Arc::new(Faults::default())),
+        newer: newer.clone(),
+        stale: Mutex::new(HashSet::new()),
+    });
+    let cache = Cache {
+        old,
+        newer,
+        fetched: Arc::new(AtomicBool::new(false)),
+    };
+    let w = write(&peers, cache.clone(), &body(4 << 20))
+        .await
+        .expect("R21: the write failed under the newer map");
+    assert!(
+        cache.fetched.load(Ordering::Relaxed),
+        "setup: the cache fetched epoch 2 (the peers refused epoch 1)"
+    );
+    let at3 = w
+        .receipts
+        .iter()
+        .find(|r| r.pos == 3)
+        .expect("position 3 was written");
+    assert_eq!(
+        at3.disk, moved.disks[3],
+        "R21: position 3 was not resent to its new home (old home {})",
+        home.disks[3]
+    );
+    assert!(
+        w.receipts.iter().all(|r| r.epoch == 2),
+        "R21: receipts of the old epoch: {:?}",
+        w.receipts.iter().map(|r| r.epoch).collect::<Vec<_>>()
+    );
+}
