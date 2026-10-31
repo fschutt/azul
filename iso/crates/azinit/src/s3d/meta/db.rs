@@ -438,8 +438,22 @@ impl MetaDb {
     // ---- apply --------------------------------------------------------------------------------------
 
     /// Applies one entry inside a transaction (the caller commits it together with `last_applied`).
+    /// The entry's leader time, if later than the group's, becomes the group's (K8-8).
     pub fn apply(tx: &Transaction<'_>, index: u64, req: &RaftRequest) -> Result<RaftResponse> {
-        Self::apply_as(tx, index, req, None)
+        let resp = Self::apply_as(tx, index, req, None)?;
+        if let Some(t) = req.time() {
+            note_leader_time(tx, t)?;
+        }
+        Ok(resp)
+    }
+
+    /// The latest leader time an applied entry carried (K8-8): a leader stamps no earlier than
+    /// it ([`azlin_proto::raft::leader_stamp`]). 0 before any.
+    pub fn leader_time(&self) -> Result<i64> {
+        Ok(self
+            .meta_get(LEADER_TIME)?
+            .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
+            .map_or(0, i64::from_be_bytes))
     }
 
     /// [`MetaDb::apply`], a write charged to `charge`'s share when it is one.
@@ -1918,6 +1932,22 @@ impl MetaDb {
 
 // ---- helpers ----------------------------------------------------------------------------------------
 
+/// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
+const LEADER_TIME: &str = "leader_time";
+
+/// Keeps `t` as the group's leader time when it is later (K8-8). Big-endian bytes of a time after
+/// 1970 compare as the times do, so the row only moves forward.
+fn note_leader_time(tx: &Transaction<'_>, t: i64) -> Result<()> {
+    if t <= 0 {
+        return Ok(());
+    }
+    tx.execute(
+        "insert into sm_meta(key, value) values(?1, ?2) on conflict(key) do update set value = excluded.value where excluded.value > sm_meta.value",
+        params![LEADER_TIME, &t.to_be_bytes()[..]],
+    )?;
+    Ok(())
+}
+
 /// A chunk row, block or placed.
 fn load_chunk(conn: &Connection, id: &[u8; 16]) -> Result<Option<ChunkRef>> {
     let row: Option<(i64, i64, i64, Vec<u8>, Option<Vec<u8>>, i64)> = conn
@@ -3342,6 +3372,60 @@ mod tests {
             "created after as_of: undone"
         );
         assert_eq!(db.usage("b").unwrap(), (100, 1));
+    }
+
+    /// K8-8: leadership moves to a node whose clock is 100 s behind. It stamped its write by its
+    /// own clock, before the version the old leader wrote, so a restore "as of" a moment after
+    /// both took the older version for the newer one: it revived v1 and tombstoned v2. The new
+    /// leader stamps no earlier than the group's leader time now, and the newer write stays.
+    #[test]
+    fn k8_8_a_new_leader_whose_clock_is_behind_stamps_no_earlier_than_the_last_entry() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let put = |etag: &str, seed, at| {
+            let mut m = meta(etag, seed);
+            m.created_at = at;
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "a".into(),
+                meta: m,
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            }
+        };
+        assert_eq!(db.leader_time().unwrap(), 0, "no entry yet");
+        apply(&mut db, 1, put("v1", 1, 1000));
+        assert_eq!(db.leader_time().unwrap(), 1000, "the old leader's write");
+        // the new leader's clock says 900
+        let stamped = azlin_proto::raft::leader_stamp(900, db.leader_time().unwrap());
+        assert_eq!(stamped, 1000, "K8-8: stamped before the last applied entry");
+        apply(&mut db, 2, put("v2", 2, stamped));
+        let r = apply(
+            &mut db,
+            3,
+            RaftRequest::Restore {
+                bucket: "b".into(),
+                prefix: "".into(),
+                as_of: 1000,
+                at: stamped,
+            },
+        );
+        assert_eq!(r, RaftResponse::Restored { objects: 0 }, "v2 is current as of 1000");
+        assert_eq!(db.object("b", "a", false).unwrap().unwrap().etag, "v2");
+        // an entry with an earlier time leaves the group's leader time where it is
+        apply(
+            &mut db,
+            4,
+            RaftRequest::Delete {
+                bucket: "b".into(),
+                key: "x".into(),
+                at: 950,
+                if_match: None,
+            },
+        );
+        assert_eq!(db.leader_time().unwrap(), 1000);
+        apply(&mut db, 5, put("v3", 3, 1200));
+        assert_eq!(db.leader_time().unwrap(), 1200);
     }
 
     #[test]

@@ -453,6 +453,23 @@ impl LiveFact {
     }
 }
 
+/// How far the group's leader time may be ahead of a leader's clock and still be stamped
+/// (K8-8). Within it a new leader whose clock is a little behind stamps the group's time, so the
+/// times in the log never go back; past it one of the clocks is wrong (the time sync alert says
+/// which) and the leader stamps its own rather than carry a wrong time forward for good.
+pub const LEADER_TIME_LEAD_MAX: i64 = 600;
+
+/// The time a leader stamps into an entry (K8-8): its clock `now`, but no earlier than the
+/// group's leader time `floor` (the latest time an applied entry carries) while that is at most
+/// [`LEADER_TIME_LEAD_MAX`] ahead.
+pub fn leader_stamp(now: i64, floor: i64) -> i64 {
+    if floor > now && floor.saturating_sub(now) <= LEADER_TIME_LEAD_MAX {
+        floor
+    } else {
+        now
+    }
+}
+
 /// Who may have the leader log an entry: the authority table (RF4, K12), one row per variant
 /// ([`RaftRequest::origin`]). The leader checks it where a peer's proposal comes in
 /// (`/rpc/propose`), and apply checks it again from a [`RaftRequest::Proposed`] entry's `from`.
@@ -702,6 +719,34 @@ impl RaftRequest {
         }
     }
 
+    /// The leader's time in this entry: what [`RaftRequest::stamp`] set, or the time a leader's
+    /// own tick carries. None for an entry without one. Apply keeps the latest as the group's
+    /// leader time, which the next leader stamps no earlier than (K8-8).
+    pub fn time(&self) -> Option<i64> {
+        match self {
+            RaftRequest::Put { meta, .. } | RaftRequest::Commit { meta, .. } => {
+                Some(meta.created_at)
+            }
+            RaftRequest::Delete { at, .. }
+            | RaftRequest::DeleteMoved { at, .. }
+            | RaftRequest::MultipartCreate { at, .. }
+            | RaftRequest::MultipartComplete { at, .. }
+            | RaftRequest::MultipartAbort { at, .. }
+            | RaftRequest::BucketPurge { at, .. }
+            | RaftRequest::Restore { at, .. }
+            | RaftRequest::Retention { at, .. }
+            | RaftRequest::SessionOpen { at, .. }
+            | RaftRequest::SessionAbort { at, .. }
+            | RaftRequest::Liveness { at, .. }
+            | RaftRequest::DrainAdvice { at, .. } => Some(*at),
+            RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
+                Some(part.at)
+            }
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.time(),
+            _ => None,
+        }
+    }
+
     /// Whether this entry writes user data (checked against read-only buckets and lockdowns).
     pub fn is_user_write(&self) -> bool {
         matches!(
@@ -891,6 +936,36 @@ mod tests {
             inner: Box::new(inner.clone()),
         };
         assert_eq!(charged.protocol(), inner.protocol());
+    }
+
+    /// K8-8: a leader stamps its clock, never earlier than the group's leader time while that is
+    /// within LEADER_TIME_LEAD_MAX ahead; a floor further ahead is a wrong clock somewhere, and
+    /// the leader stamps its own rather than carry it forward for good.
+    #[test]
+    fn k8_8_a_leader_stamps_no_earlier_than_the_group_s_time() {
+        assert_eq!(leader_stamp(900, 1000), 1000, "a clock 100 s behind");
+        assert_eq!(leader_stamp(1100, 1000), 1100, "a clock ahead");
+        assert_eq!(leader_stamp(1000, 1000), 1000);
+        assert_eq!(leader_stamp(1000, 0), 1000, "no entry yet");
+        assert_eq!(
+            leader_stamp(1000, 1000 + LEADER_TIME_LEAD_MAX),
+            1000 + LEADER_TIME_LEAD_MAX
+        );
+        assert_eq!(
+            leader_stamp(1000, 1001 + LEADER_TIME_LEAD_MAX),
+            1000,
+            "a floor too far ahead"
+        );
+        assert_eq!(leader_stamp(i64::MIN, i64::MAX), i64::MIN, "no overflow");
+        // every stamped entry says its time
+        let mut put = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 0,
+            if_match: None,
+        };
+        put.stamp(77);
+        assert_eq!(put.time(), Some(77));
     }
 
     #[test]

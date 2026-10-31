@@ -454,7 +454,7 @@ impl Node {
             } => Some(self.guard_mark(*chunk_id, *slot)?),
             _ => None,
         };
-        req.stamp(now());
+        req.stamp(self.leader_now());
         // a placed commit counts only with receipts that save every chunk under the newest map
         placed::check_proof(self, &mut req)?;
         // another server's liveness report speaks only of its own disks
@@ -530,6 +530,16 @@ impl Node {
                 .map_err(ProposeError::Throttled)?;
         }
         self.raft.propose(req).await
+    }
+
+    /// The time this leader stamps into an entry (K8-8): its clock, but no earlier than the
+    /// latest time the group's applied entries carry, so a leader whose clock is a little behind
+    /// never stamps a write before one already applied (a restore "as of" would then take the
+    /// older version for the newer). A floor that does not read leaves the clock's time, as
+    /// before the floor.
+    pub fn leader_now(&self) -> i64 {
+        let floor = self.sm.lock().leader_time().unwrap_or(0);
+        azlin_proto::raft::leader_stamp(now(), floor)
     }
 
     /// At the leader, before a `PieceRelocated { locator: None }`: no other mark of the chunk
