@@ -47,6 +47,7 @@ use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
 use super::map::MapState;
+use super::pg::ClusterView;
 use super::raft::ProposeError;
 use super::store::shard::index::IndexConfig;
 use super::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
@@ -315,9 +316,9 @@ pub struct MapCache {
     state: Arc<MapState>,
     /// The control plane, for an out-of-cycle poll when a peer names a newer epoch; none in tests.
     control: Option<Arc<Control>>,
-    /// The overlay: this server's own disks as its engine sees them, and what the metadata
-    /// group's liveness table says about the rest ([`liveness_loop`] keeps it current).
-    overlay: Mutex<Vec<(Subject, Liveness)>>,
+    /// The overlay: [`ClusterView::with_own`] of the metadata group's liveness table and this
+    /// server's own facts, and the table it was made of ([`liveness_loop`] keeps both current).
+    overlay: Mutex<(ClusterView, Vec<(Subject, Liveness)>)>,
     /// The prepared map, with the epoch and the out and skip sets it was built for.
     view: Mutex<Option<PreparedView>>,
     /// When the last out-of-cycle poll was asked for (unix seconds).
@@ -336,16 +337,27 @@ impl MapCache {
         MapCache {
             state,
             control,
-            overlay: Mutex::new(Vec::new()),
+            overlay: Mutex::new((ClusterView::default(), Vec::new())),
             view: Mutex::new(None),
             asked: AtomicI64::new(0),
             draining: Mutex::new(BTreeSet::new()),
         }
     }
 
-    /// Replaces the liveness overlay.
-    pub fn set_overlay(&self, entries: Vec<(Subject, Liveness)>) {
-        *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = entries;
+    /// Replaces the liveness overlay with [`ClusterView::with_own`] of `view` (the group's table)
+    /// and `own` (this server's facts).
+    pub fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
+        let merged = view.with_own(own);
+        *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = (view, merged);
+    }
+
+    /// The group's table the overlay was last made of: what the PG engine's views take.
+    pub fn cluster_view(&self) -> ClusterView {
+        self.overlay
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .clone()
     }
 
     /// Replaces the set of this server's disks advised to drain.
@@ -358,6 +370,7 @@ impl MapCache {
         self.overlay
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .1
             .clone()
     }
 
@@ -370,8 +383,8 @@ impl MapCache {
         let (out, skip) = {
             let o = self.overlay.lock().unwrap_or_else(|p| p.into_inner());
             (
-                liveness::out_set(&cur.map, o.iter(), t),
-                liveness::skip_set(&cur.map, o.iter(), t),
+                liveness::out_set(&cur.map, o.1.iter(), t),
+                liveness::skip_set(&cur.map, o.1.iter(), t),
             )
         };
         let draining = self
@@ -1567,7 +1580,8 @@ pub(crate) trait LivenessSide: Sync {
     fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)>;
     /// The group's committed liveness table; failed when it does not read (K5-4).
     fn committed(&self) -> Read<Vec<(Subject, Liveness)>>;
-    fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>);
+    /// Installs the overlay: [`ClusterView::with_own`] of `view` and `own`.
+    fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]);
     /// The start-up's mark that the first overlay is in.
     fn overlay_seen(&self);
     fn is_leader(&self) -> futures::future::BoxFuture<'_, bool>;
@@ -1590,24 +1604,18 @@ impl LivenessSide for Node {
     }
 
     fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)> {
-        let mut own: Vec<(Subject, Liveness)> = match self.shards.get() {
-            Some(svc) => self.pg.overlay.entries(map, me, &svc.store, t),
+        match self.shards.get() {
+            Some(svc) => self.pg.own_liveness(map, me, &svc.store, t),
             None => Vec::new(),
-        };
-        own.extend(own_server(
-            me,
-            self.maintenance_until.load(Ordering::Relaxed),
-            t,
-        ));
-        own
+        }
     }
 
     fn committed(&self) -> Read<Vec<(Subject, Liveness)>> {
         self.sm.lock().liveness()
     }
 
-    fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
-        self.maps.set_overlay(overlay);
+    fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
+        self.maps.set_overlay(view, own);
     }
 
     fn overlay_seen(&self) {
@@ -1715,8 +1723,8 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
     install_overlay(side, &own);
 }
 
-/// The overlay the placement uses: the group's committed table, with this server's own disks
-/// (`own`) as it sees them this moment.
+/// The overlay the placement uses: [`ClusterView::with_own`] of the group's committed table and
+/// this server's own facts (`own`) as it sees them this moment.
 fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) {
     // unread: the overlay stays as it was (read as empty, every other server would look up)
     let committed = match side.committed() {
@@ -1727,12 +1735,7 @@ fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness
             return;
         }
     };
-    let mut overlay: Vec<(Subject, Liveness)> = committed
-        .into_iter()
-        .filter(|(s, _)| !own.iter().any(|(o, _)| o == s))
-        .collect();
-    overlay.extend_from_slice(own);
-    side.set_overlay(overlay);
+    side.set_overlay(ClusterView::committed(committed), own);
 }
 
 /// Every hour: a Raft snapshot (verified, so the off-site copy has a fresh one), SQLite's quick

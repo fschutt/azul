@@ -244,7 +244,6 @@ pub fn needs_maintenance(map: &azlin_proto::placement::ClusterMap) -> bool {
 /// servers then count it in maintenance (writes use substitutes, nothing is rebuilt) until it is
 /// back, whose first report clears the flag, or the flag ends. True when a flag was set.
 pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
-    use azlin_proto::placement::liveness::{Liveness, Subject};
     use azlin_proto::raft::{LiveFact, RaftRequest};
     let (Some(svc), Some(cur)) = (
         node.shards.get(),
@@ -258,10 +257,10 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
     let me = u32::try_from(node.node_id).map_err(|_| "a node id above u32".to_string())?;
     let t = now();
     let until = t + MAINTENANCE_SECS.to_i64();
-    node.maintenance_until
-        .store(until, std::sync::atomic::Ordering::Relaxed);
-    let mut entries = node.pg.overlay.entries(&cur.map, me, &svc.store, t);
-    entries.push((Subject::Server(me), Liveness::Maintenance { until }));
+    // this server's own facts carry the flag from here on, the report below and the liveness
+    // loop's alike
+    node.pg.set_server_maintenance(until);
+    let entries = node.pg.own_liveness(&cur.map, me, &svc.store, t);
     let req = RaftRequest::Liveness {
         reporter: me,
         at: 0,
@@ -270,8 +269,7 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
     match node.propose(req).await {
         Ok(_) => Ok(true),
         Err(e) => {
-            node.maintenance_until
-                .store(0, std::sync::atomic::Ordering::Relaxed);
+            node.pg.set_server_maintenance(0);
             Err(format!("its maintenance flag was not committed: {e}"))
         }
     }
@@ -281,8 +279,7 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
 /// now, and the group's table drops the flag with it.
 pub(crate) async fn leave_maintenance(node: &Node) {
     use azlin_proto::raft::{LiveFact, RaftRequest};
-    node.maintenance_until
-        .store(0, std::sync::atomic::Ordering::Relaxed);
+    node.pg.set_server_maintenance(0);
     let (Some(svc), Some(cur), Ok(me)) = (
         node.shards.get(),
         node.control.map().and_then(|m| m.current()),
@@ -290,7 +287,7 @@ pub(crate) async fn leave_maintenance(node: &Node) {
     ) else {
         return;
     };
-    let entries = node.pg.overlay.entries(&cur.map, me, &svc.store, now());
+    let entries = node.pg.own_liveness(&cur.map, me, &svc.store, now());
     let req = RaftRequest::Liveness {
         reporter: me,
         at: 0,

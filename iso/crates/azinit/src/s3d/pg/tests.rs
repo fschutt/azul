@@ -1627,3 +1627,69 @@ fn k4_8_no_drain_advice_goes_before_the_disks_first_look() {
         NOW + DRAIN_ADVICE_AGAIN_SECS
     ));
 }
+
+/// ARCH27 K1 (RF6): the writers' overlay kept the group's word on this server (`Server(me)` down
+/// or in maintenance) and the engine's views dropped it, so this server healed onto its own disks
+/// for groups every other server placed elsewhere. Both are [`ClusterView::with_own`] now, and
+/// the upgrade gate's flag is one of this server's own facts, in its report and its views alike.
+#[test]
+fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
+    let s = Stage0::new();
+    let me = 1;
+    let committed = vec![
+        (
+            Subject::Server(me),
+            Liveness::Maintenance { until: NOW + 600 },
+        ),
+        (
+            Subject::Disk(s.map.disks[0].id),
+            Liveness::Down {
+                since: NOW - 30,
+                io_errors: true,
+            },
+        ),
+    ];
+    let view = ClusterView::committed(committed.clone());
+    s.engine.set_cluster_view(view.clone());
+    let own = s.engine.own_liveness(&s.map, me, &s.store, NOW);
+    assert!(
+        !own.iter()
+            .any(|(subject, _)| *subject == Subject::Server(me)),
+        "no flag set: this server says nothing of itself"
+    );
+    let engine = s.engine.liveness_with(&own);
+    assert!(
+        engine.contains(&committed[0]),
+        "the group's word on this server stays in the engine's view: {engine:?}"
+    );
+    assert!(
+        !engine.contains(&committed[1]),
+        "this server's open disk is as it sees it, not as the table says"
+    );
+    assert_eq!(
+        engine,
+        view.with_own(&own),
+        "the writers' overlay is the same"
+    );
+
+    s.engine.set_server_maintenance(NOW + 1800);
+    let own = s.engine.own_liveness(&s.map, me, &s.store, NOW);
+    let flag = (
+        Subject::Server(me),
+        Liveness::Maintenance { until: NOW + 1800 },
+    );
+    assert!(
+        own.contains(&flag),
+        "the upgrade gate's flag is an own fact: {own:?}"
+    );
+    assert!(
+        s.engine.liveness_with(&own).contains(&flag)
+            && !s.engine.liveness_with(&own).contains(&committed[0]),
+        "this server's own flag goes over the table's"
+    );
+    s.engine.set_server_maintenance(0);
+    assert!(!s
+        .engine
+        .own_liveness(&s.map, me, &s.store, NOW)
+        .contains(&flag));
+}

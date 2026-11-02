@@ -5,7 +5,7 @@
 //! The placement-group engine on one server (pg/tests.rs's stage-0 harness), and a server of a
 //! stage-1' map whose other servers' disks it cannot reach. The metadata's chunk lists (R08) and
 //! the committed liveness table (R25) go in as the node's loops hand them in:
-//! [`PgEngine::set_catalog`], [`PgEngine::set_committed_liveness`].
+//! [`PgEngine::set_catalog`], [`PgEngine::set_cluster_view`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -285,13 +285,13 @@ async fn r25_no_compaction_while_another_servers_disk_of_its_groups_is_down() {
     );
     // server 2's disk 6 stopped answering 30 s ago, as the metadata group committed it (the
     // passes' views take it since R07's fix; the compaction gate does not)
-    engine.set_committed_liveness(vec![(
+    engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
         Subject::Disk(other),
         Liveness::Down {
             since: NOW - 30,
             io_errors: false,
         },
-    )]);
+    )]));
     let res = engine.may_compact(&store, &map, 1, disk, NOW);
     assert!(
         res.is_err(),
@@ -328,7 +328,9 @@ async fn r25_no_compaction_while_a_partner_server_or_datacenter_is_down() {
         io_errors: false,
     };
     for subject in [Subject::Server(2), Subject::Dc(3)] {
-        engine.set_committed_liveness(vec![(subject, down)]);
+        engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
+            subject, down,
+        )]));
         let res = engine.may_compact(&store, &map, 1, disk, NOW);
         assert!(
             res.is_err(),
@@ -336,7 +338,10 @@ async fn r25_no_compaction_while_a_partner_server_or_datacenter_is_down() {
         );
     }
     // a server back up: the gate opens again
-    engine.set_committed_liveness(vec![(Subject::Server(2), Liveness::Up)]);
+    engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
+        Subject::Server(2),
+        Liveness::Up,
+    )]));
     assert_eq!(engine.may_compact(&store, &map, 1, disk, NOW), Ok(()));
 }
 
