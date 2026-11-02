@@ -766,6 +766,7 @@ mod tests {
             failed: false,
             full: false,
             queued_bytes: 0,
+            queued_peak_bytes: 0,
             puts,
             written_bytes: 0,
             batches: 0,

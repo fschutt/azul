@@ -933,7 +933,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
         let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
         expect(poll["status"] == "pending", format!("a tenth of the price approved it: {poll}"))?;
         let list = azctl(&["payments", "list", "--all"])?;
-        let declined = events(&list, &p.id, "declined");
+        let declined = events(&list, &p.id, "declined")?;
         expect(
             declined.iter().any(|e| e["reason"].as_str().is_some_and(|r| r.contains("charged"))),
             format!("no decline naming what the provider charged: {declined:?}"),
@@ -1441,7 +1441,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .await?;
             signup(&p, &poll)?;
             tick(st).await?;
-            let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid");
+            let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid")?;
             expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
             Ok(format!(
                 "{}: {lost} webhooks lost, approved by the reconcile, one paid event",
