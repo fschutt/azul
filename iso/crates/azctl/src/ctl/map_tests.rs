@@ -1254,7 +1254,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
 fn an_old_release_node_a_few_seconds_ahead_counts_as_heard() {
     let fresh = azlin_proto::units::Secs::mins(10);
     let now = 2_000_000_000;
-    for ahead in [1, 2, azlin_proto::alerts::CLOCK_AHEAD_SECS] {
+    for ahead in [1, 2, azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64()] {
         assert!(
             map::heard_recently(&heartbeat(now, None, Some(now + ahead)), fresh),
             "{ahead} s ahead"
@@ -1264,7 +1264,7 @@ fn an_old_release_node_a_few_seconds_ahead_counts_as_heard() {
         &heartbeat(
             now,
             None,
-            Some(now + azlin_proto::alerts::CLOCK_AHEAD_SECS + 1)
+            Some(now + azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64() + 1)
         ),
         fresh
     ));

@@ -31,7 +31,7 @@ fn a_claim_ticket_is_derived_from_the_first_token_and_tells_nothing_of_it() {
     let f = pool::claim_fields(FIRST);
     assert_eq!(f["ticket"], t.as_str());
     assert_eq!(f["max"], CLAIMS_MAX);
-    assert_eq!(f["window_days"], CLAIM_WINDOW_SECS / 86_400);
+    assert_eq!(f["window_days"], CLAIM_WINDOW_SECS.to_i64() / 86_400);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn the_first_pick_up_starts_its_30_days() {
         })
         .cloned()
         .expect("the claim is counted");
-    let until = azlin_proto::time::day_start(T) + CLAIM_WINDOW_SECS;
+    let until = azlin_proto::time::day_start(T) + CLAIM_WINDOW_SECS.to_i64();
     assert_eq!(update["args"][0]["value"], until.to_string(), "{update}");
 }
 

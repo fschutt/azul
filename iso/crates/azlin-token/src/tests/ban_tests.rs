@@ -69,7 +69,7 @@ fn a_banned_drive_reads_until_its_grace_ends_with_read_only_credentials_that_end
     let p = principal_of(&body["credentials"], T);
     assert_eq!(p.perms, Perms::Ro, "no writes");
     assert!(
-        p.expires_at <= T + CRED_SECS,
+        p.expires_at <= T + CRED_SECS.to_i64(),
         "an hour at most: {}",
         p.expires_at
     );
@@ -344,7 +344,7 @@ fn lock_after_rotation(ago: i64) -> Vec<String> {
 fn a_ban_macd_by_a_retired_generation_marks_no_bucket_deleted() {
     let marked = |seen: &[String]| seen.iter().any(|s| s.starts_with("update buckets set"));
     let cut = |seen: &[String]| seen.iter().any(|s| s.contains("insert into revocations"));
-    let retired = lock_after_rotation(2 * azlin_proto::master::DEFAULT_OVERLAP_SECS);
+    let retired = lock_after_rotation(2 * azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64());
     assert!(!marked(&retired), "{retired:#?}");
     assert!(!cut(&retired), "{retired:#?}");
     let overlap = lock_after_rotation(3600);

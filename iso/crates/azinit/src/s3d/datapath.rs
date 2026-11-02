@@ -429,7 +429,7 @@ where
     use sha2::Digest;
     let mut md5 = crate::util::Md5::default();
     let mut sha = sha2::Sha256::new();
-    let mut buf = BytesMut::with_capacity(CHUNK_SIZE);
+    let mut buf = BytesMut::with_capacity(CHUNK_SIZE.to_usize());
     let mut size = 0u64;
     let mut index = 0usize;
     let mut inflight: std::collections::VecDeque<tokio::task::JoinHandle<Result<T, NodeError>>> =
@@ -446,11 +446,11 @@ where
                 sha.update(&bytes);
                 let mut rest = bytes;
                 while !rest.is_empty() {
-                    let room = CHUNK_SIZE - buf.len();
+                    let room = CHUNK_SIZE.to_usize() - buf.len();
                     let take = room.min(rest.len());
                     buf.extend_from_slice(rest.get(..take).unwrap_or_default());
                     rest = rest.slice(take..);
-                    if buf.len() == CHUNK_SIZE {
+                    if buf.len() == CHUNK_SIZE.to_usize() {
                         inflight.push_back(spawn(index, buf.split().freeze()));
                         index += 1;
                         while inflight.len() >= CHUNKS_IN_FLIGHT {

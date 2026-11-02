@@ -355,14 +355,14 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             }
         }
     };
-    let deadline = Delay::from(std::time::Duration::from_secs(watcher::CT_DEADLINE_SECS));
+    let deadline = Delay::from(std::time::Duration::from_secs(watcher::CT_DEADLINE_SECS.get()));
     let ct = watcher::scheduled_run(rules, |ok| ping(&env, ok), ct_check(&env), deadline).await;
     match ct {
         Some(Ok(())) => {}
         Some(Err(e)) => console_error!("watcher: CT check: {e}"),
         None => console_error!(
             "watcher: CT check: no answer within {} s; tried again on the next run",
-            watcher::CT_DEADLINE_SECS
+            watcher::CT_DEADLINE_SECS.get()
         ),
     }
 }
@@ -385,7 +385,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let db = db(&env).map_err(worker::Error::RustError)?;
     let down_secs = setting(&env, "DOWN_SECS")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(azlin_proto::paging::HEARTBEAT_DOWN_SECS);
+        .unwrap_or(azlin_proto::paging::HEARTBEAT_DOWN_SECS.to_i64());
     let health = watcher::health(&db, now())
         .await
         .map_err(|e| worker::Error::RustError(e.to_string()))?;

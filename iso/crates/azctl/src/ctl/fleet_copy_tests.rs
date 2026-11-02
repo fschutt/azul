@@ -146,7 +146,7 @@ async fn s3_standin() -> (String, Shared) {
 async fn k8_4_copy_object_sends_the_plan_s_parts_and_the_bytes_reassemble_equal() {
     azinit::util::install_crypto_provider();
     let (endpoint, s3) = s3_standin().await;
-    let part = ByteSize::new(azlin_proto::raft::MIN_PART_SIZE);
+    let part = azlin_proto::raft::MIN_PART_SIZE;
     let size = 2 * part.get() + 12_345;
     let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
     s3.lock()

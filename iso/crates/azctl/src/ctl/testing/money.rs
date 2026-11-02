@@ -22,7 +22,7 @@ const TIER: &str = "1TB";
 /// The provider's own limit the token server gives a hanging provider (its default) and the
 /// slack a slow machine adds.
 const PROVIDER_TIMEOUT: Duration =
-    Duration::from_secs(azlin_token::providers::DEFAULT_TIMEOUT_SECS);
+    Duration::from_secs(azlin_token::providers::DEFAULT_TIMEOUT_SECS.get());
 const SLACK: Duration = Duration::from_secs(8);
 
 /// The test cards of the sandbox's card page.
@@ -126,7 +126,10 @@ pub async fn run(view: &DevView) -> Suite {
             };
             let mut refused = Tx::new();
             refused
-                .push(Stmt::new("insert into moneytest_guard(v) values(1)", vec![]))
+                .push(Stmt::new(
+                    "insert into moneytest_guard(v) values(1)",
+                    vec![],
+                ))
                 .check(
                     Check::Exists("select 1 from moneytest_guard where v = 2".into(), vec![]),
                     "no row of 2",
@@ -135,16 +138,27 @@ pub async fn run(view: &DevView) -> Suite {
                 Err(TxError::Refused(why)) if why == "no row of 2" => {}
                 other => return Err(format!("a failing check: {other:?}")),
             }
-            expect(count().await? == 0, "the refused transaction wrote its row".into())?;
+            expect(
+                count().await? == 0,
+                "the refused transaction wrote its row".into(),
+            )?;
             // the control: the check holding, the same transaction commits
             let mut held = Tx::new();
-            held.push(Stmt::new("insert into moneytest_guard(v) values(2)", vec![]))
-                .check(
-                    Check::Exists("select 1 from moneytest_guard where v = 2".into(), vec![]),
-                    "no row of 2",
-                );
-            c.commit(&held).await.map_err(|e| format!("a check that holds: {e}"))?;
-            expect(count().await? == 1, "the transaction whose check held".into())?;
+            held.push(Stmt::new(
+                "insert into moneytest_guard(v) values(2)",
+                vec![],
+            ))
+            .check(
+                Check::Exists("select 1 from moneytest_guard where v = 2".into(), vec![]),
+                "no row of 2",
+            );
+            c.commit(&held)
+                .await
+                .map_err(|e| format!("a check that holds: {e}"))?;
+            expect(
+                count().await? == 1,
+                "the transaction whose check held".into(),
+            )?;
             c.execute("drop table moneytest_guard", vec![])
                 .await
                 .map_err(|e| err(&e))?;
@@ -253,7 +267,10 @@ pub async fn run(view: &DevView) -> Suite {
             )?;
             expect(
                 state["retry"] == "applied",
-                format!("the provider's retry was taken as a {}: {state}", state["retry"]),
+                format!(
+                    "the provider's retry was taken as a {}: {state}",
+                    state["retry"]
+                ),
             )?;
             let poll = st
                 .poll(&p.id, |v| {

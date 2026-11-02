@@ -210,7 +210,7 @@ impl Ops {
         let down_secs = if super::env::Env::of(&env).is_dev() {
             30
         } else {
-            HEARTBEAT_DOWN_SECS
+            HEARTBEAT_DOWN_SECS.to_i64()
         };
         Ok(Ops {
             ctl,

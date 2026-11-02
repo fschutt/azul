@@ -26,7 +26,7 @@ pub const BOOKS_CURRENCY: &str = "EUR";
 
 /// A payment in another currency whose euros its provider has not told after this many days is
 /// logged: the books cannot book it before.
-pub const WAIT_DAYS: i64 = 14;
+pub const WAIT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(14);
 
 /// The settings key of the day the OSS registration took effect (`YYYY-MM-DD`, TAX-PLAN.md §2).
 pub const OSS_SINCE: &str = "oss_since";
@@ -500,11 +500,13 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     if let Some(first) = waiting.first().and_then(|r| r.opt_i64("n")) {
         after = after.min(first.saturating_sub(1));
     }
-    let stuck = db.query(STUCK_SQL, args![now - WAIT_DAYS * 86_400]).await?;
+    let stuck = db
+        .query(STUCK_SQL, args![now - WAIT_DAYS.secs().to_i64()])
+        .await?;
     let stuck = stuck.first().map_or(0, |r| r.i64("n"));
     if stuck > 0 {
         log_err(&format!(
-            "tax journal: {stuck} payment(s) in another currency have waited more than {WAIT_DAYS} days for the euros their provider settled them for; the books book them only then"
+            "tax journal: {stuck} payment(s) in another currency have waited more than {WAIT_DAYS} days for the euros their provider settled them for; the books book them only then", WAIT_DAYS = WAIT_DAYS.get()
         ));
     }
     let events = db.query(EVENTS_SQL, args![after]).await?;
@@ -759,10 +761,7 @@ struct Ledger {
 impl Ledger {
     /// The ledger of `checkout` as the journal holds it. A journal row that does not read is an
     /// error: a cap from part of the journal could take back more than was sold.
-    async fn read<H: HttpPost>(
-        db: &Client<H>,
-        checkout: &str,
-    ) -> Result<Ledger, HranaError> {
+    async fn read<H: HttpPost>(db: &Client<H>, checkout: &str) -> Result<Ledger, HranaError> {
         let rows = db.query(CHECKOUT_JOURNAL_SQL, args![checkout]).await?;
         let mut ledger = Ledger::default();
         for r in rows.iter() {

@@ -35,7 +35,7 @@ pub const HEALTH_DIR: &str = "/run/azlin/health";
 /// A process-mode data directory's stand-in for init's reading.
 pub const FAKE_FILE: &str = "fake-health.json";
 /// A reading older than this means init's reader is stuck (a disk that hangs in the kernel).
-pub const STALE_SECS: i64 = 30 * 60;
+pub const STALE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 60);
 
 /// init's list of the whole disks it found blank (no file system, no partition table: a head of
 /// zeros), in [`HEALTH_DIR`]: new disks the operator may have formatted.
@@ -264,7 +264,7 @@ pub fn to_smart(h: Option<&DiskHealth>) -> Smart {
 /// A file's bytes, at most [`HEALTH_MAX_BYTES`] of them; None when there is no file. A link or
 /// anything but a regular file is refused (`safe_fs::read_regular`).
 fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let cap = u64::try_from(HEALTH_MAX_BYTES).unwrap_or(u64::MAX);
+    let cap = u64::try_from(HEALTH_MAX_BYTES.to_usize()).unwrap_or(u64::MAX);
     match crate::util::safe_fs::read_regular(path, cap) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

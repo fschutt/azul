@@ -169,7 +169,7 @@ impl Default for TrustConfig {
         TrustConfig {
             anchors: Vec::new(),
             pins_path: None,
-            overlap: master::DEFAULT_OVERLAP_SECS,
+            overlap: master::DEFAULT_OVERLAP_SECS.to_i64(),
             allow_tofu: true,
         }
     }
@@ -356,7 +356,7 @@ impl Control {
             my_slot: None,
             my_node: None,
             trust: master::evaluate(&[], &[], &[]),
-            overlap: master::DEFAULT_OVERLAP_SECS,
+            overlap: master::DEFAULT_OVERLAP_SECS.to_i64(),
         };
         let sticky_path = cache_path.as_ref().map(|p| p.with_file_name(STICKY_FILE));
         let mut unreadable = Vec::new();
@@ -1682,7 +1682,12 @@ mod tests {
     fn a_rotation_takes_effect_at_the_poll_and_both_generations_verify_during_the_overlap() {
         let f = fx();
         let (m0, m1) = (master(0, 1), master(1, 2));
-        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![anchor(&m0)],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let gens = vec![
             GenerationRow::root(&m0, f.now - 7200),
             GenerationRow::vouched(&m0, &m1, f.now - 60),
@@ -1724,7 +1729,7 @@ mod tests {
         // its node must poll once more, a little later, rather than answer that the bucket is
         // not on this block.
         let f = fx();
-        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS.to_i64());
         c.refresh_now().await;
         let first = (*c.last_forced.lock().await).unwrap();
         let asked = std::time::Instant::now();
@@ -1745,7 +1750,12 @@ mod tests {
         // Callers must not each wait for the lock, then 2 s, then poll themselves: 50 requests for
         // an unknown bucket would wait 100 s in line.
         let f = fx();
-        let c = std::sync::Arc::new(control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS));
+        let c = std::sync::Arc::new(control(
+            &f,
+            vec![],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        ));
         let calls = (0..50).map(|_| {
             let c = c.clone();
             async move { c.refresh_now().await }
@@ -1789,7 +1799,12 @@ mod tests {
         // A Turso writer seals a key of its own to this node's public box key.
         let f = fx();
         let m0 = master(0, 1);
-        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![anchor(&m0)],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
         let signed_block = |snap: &mut ControlSnapshot| {
             if let Some(b) = &snap.block {
@@ -1823,7 +1838,12 @@ mod tests {
     fn a_replacement_takes_the_lost_node_s_block_only_when_the_operator_signed_its_row() {
         let f = fx();
         let (m0, evil) = (master(0, 1), master(0, 66));
-        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![anchor(&m0)],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
         let (sign, boxk) = f.seed.public_keys();
         let replacement = azlin_proto::control::Node {
@@ -1863,7 +1883,7 @@ mod tests {
     #[test]
     fn a_node_whose_row_is_gone_says_it_left_the_block_and_serves_nothing() {
         let f = fx();
-        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS.to_i64());
         assert!(!c.removed());
         // `node replace` deleted this node's row: every poll finds no row for it
         c.note_registration(false);
@@ -1876,7 +1896,12 @@ mod tests {
     fn a_bucket_moving_here_takes_the_mover_s_writes_while_the_source_is_frozen() {
         let f = fx();
         let m0 = master(0, 1);
-        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![anchor(&m0)],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
         let mut snap = snapshot(&f, vec![], gens);
         let signed = |msg: Vec<u8>, version: i64| rowsig::RowSig {
@@ -1923,7 +1948,12 @@ mod tests {
     fn a_forged_generation_and_unsigned_or_foreign_rows_are_refused() {
         let f = fx();
         let (m0, m1, evil) = (master(0, 1), master(1, 2), master(0, 66));
-        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![anchor(&m0)],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         // generation 1 vouched for with a key that is not generation 0's
         let gens = vec![
             GenerationRow::root(&m0, f.now - 7200),
@@ -1947,7 +1977,7 @@ mod tests {
     fn a_database_from_before_generations_is_served_as_before() {
         let f = fx();
         let m0 = master(0, 1);
-        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS.to_i64());
         c.install(snapshot(&f, vec![row(&f, &m0, None)], vec![]));
         let st = c.get();
         assert!(st.trust.is_legacy());
@@ -1964,8 +1994,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pins = dir.path().join(PINS_FILE);
         let m0 = master(0, 1);
-        let c = control(&f, vec![], Some(pins.clone()), master::DEFAULT_OVERLAP_SECS)
-            .allow_tofu_as_built();
+        let c = control(
+            &f,
+            vec![],
+            Some(pins.clone()),
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        )
+        .allow_tofu_as_built();
         let gens = vec![GenerationRow::root(&m0, f.now - 60)];
         c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
         let dev = cfg!(feature = "dev");
@@ -1983,14 +2018,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pins = dir.path().join(PINS_FILE);
         let (m0, evil) = (master(0, 1), master(0, 66));
-        let c = control(&f, vec![], Some(pins.clone()), master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![],
+            Some(pins.clone()),
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let gens = vec![GenerationRow::root(&m0, f.now - 60)];
         c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
         assert!(c.get().epoch_secret(f.epoch, f.now).is_some());
         assert_eq!(c.trust_status().mode, master::TrustMode::Tofu);
         assert!(pins.exists(), "pinned");
         // a restarted node meets a Turso someone rewrote
-        let again = control(&f, vec![], Some(pins.clone()), master::DEFAULT_OVERLAP_SECS);
+        let again = control(
+            &f,
+            vec![],
+            Some(pins.clone()),
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let forged = vec![GenerationRow::root(&evil, f.now - 30)];
         again.install(snapshot(&f, vec![row(&f, &evil, Some(&evil))], forged));
         assert!(again.get().epoch_secret(f.epoch, f.now).is_none());
@@ -2175,7 +2220,12 @@ mod tests {
     fn a_key_id_of_a_newer_generation_than_any_trusted_one_asks_for_a_poll() {
         let f = fx();
         let (m0, m1) = (master(0, 1), master(1, 2));
-        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let c = control(
+            &f,
+            vec![anchor(&m0)],
+            None,
+            master::DEFAULT_OVERLAP_SECS.to_i64(),
+        );
         let gens = vec![GenerationRow::root(&m0, f.now - 60)];
         c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
         let st = c.get();

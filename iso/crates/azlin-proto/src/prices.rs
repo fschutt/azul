@@ -66,13 +66,13 @@ pub const MAX_ROWS: usize = 256;
 /// A price increase for existing customers takes effect at least this long after it is
 /// announced: two months, the longest notice comparable German rules ask for (see the operator
 /// documentation on price changes).
-pub const NOTICE_DAYS: i64 = 60;
+pub const NOTICE_DAYS: crate::units::Days = crate::units::Days::new(60);
 /// The fill trend looks this far back.
-pub const TREND_DAYS: i64 = 30;
+pub const TREND_DAYS: crate::units::Days = crate::units::Days::new(30);
 /// A trend needs samples at least this far apart.
-pub const MIN_TREND_DAYS: i64 = 7;
+pub const MIN_TREND_DAYS: crate::units::Days = crate::units::Days::new(7);
 /// The fill alert fires when a watched tier is projected full within this many days.
-pub const FILL_HORIZON_DAYS: i64 = 90;
+pub const FILL_HORIZON_DAYS: crate::units::Days = crate::units::Days::new(90);
 /// How many changes a lock follows at most (a chain that loops ends there).
 pub const MAX_CHANGE_HOPS: usize = 16;
 const DAY: i64 = 86_400;
@@ -542,7 +542,7 @@ fn verify_signed<T>(
     if ed::verify_b64(&pin.pubkey, &bytes, sig.trim()).is_err() {
         return Err(Refusal::BadSignature { key_gen: gen });
     }
-    if !trust.accepts(gen, now, KEY_OVERLAP_SECS) {
+    if !trust.accepts(gen, now, KEY_OVERLAP_SECS.to_i64()) {
         return Err(Refusal::RetiredKey { key_gen: gen });
     }
     Ok(doc)
@@ -748,9 +748,9 @@ pub fn check_change(c: &PriceChange, from: &Ladder, to: &Ladder) -> Result<(), P
         .iter()
         .filter(|t| c.covers(&t.id))
         .any(|t| raises(t, to.tier(&t.id)));
-    if more && c.effective_at.saturating_sub(c.announced_at) < NOTICE_DAYS * DAY {
+    if more && c.effective_at.saturating_sub(c.announced_at) < NOTICE_DAYS.to_i64() * DAY {
         return invalid(format!(
-            "it costs customers more, so it takes effect at least {NOTICE_DAYS} days after its announcement"
+            "it costs customers more, so it takes effect at least {NOTICE_DAYS} days after its announcement", NOTICE_DAYS = NOTICE_DAYS.get()
         ));
     }
     Ok(())
@@ -1186,10 +1186,10 @@ pub fn fill_trend(samples: &[FillSample], now: i64) -> Option<FillTrend> {
         .filter(|s| s.at <= now && s.quota_bytes > 0)
         .max_by_key(|s| s.at)?;
     let p_now = crate::placement::balance::permille(last.stored_bytes, last.quota_bytes);
-    let target = last.at - TREND_DAYS * DAY;
+    let target = last.at - TREND_DAYS.to_i64() * DAY;
     let base = samples
         .iter()
-        .filter(|s| s.quota_bytes > 0 && s.at <= last.at - MIN_TREND_DAYS * DAY)
+        .filter(|s| s.quota_bytes > 0 && s.at <= last.at - MIN_TREND_DAYS.to_i64() * DAY)
         .min_by_key(|s| (s.at - target).abs());
     let (per_30, days) = match base {
         Some(b) => {
@@ -1199,7 +1199,7 @@ pub fn fill_trend(samples: &[FillSample], now: i64) -> Option<FillTrend> {
                     b.stored_bytes,
                     b.quota_bytes,
                 ));
-            let per_30 = dp * i128::from(TREND_DAYS * DAY) / dt.max(1);
+            let per_30 = dp * i128::from(TREND_DAYS.to_i64() * DAY) / dt.max(1);
             let days = if dp > 0 {
                 let left = i128::from(1000u32.saturating_sub(p_now));
                 Some(left * dt / (dp * i128::from(DAY)))
@@ -1222,7 +1222,8 @@ pub fn fill_trend(samples: &[FillSample], now: i64) -> Option<FillTrend> {
 /// within [`FILL_HORIZON_DAYS`] at its pace.
 pub fn fill_alert(ladder: &Ladder, t: &FillTrend) -> bool {
     t.permille >= ladder.fill_alert_permille
-        || t.days_to_full.is_some_and(|d| d <= FILL_HORIZON_DAYS)
+        || t.days_to_full
+            .is_some_and(|d| d <= FILL_HORIZON_DAYS.to_i64())
 }
 
 /// The buckets of one quota on one block: what a node reports hourly (`quota_usage`).

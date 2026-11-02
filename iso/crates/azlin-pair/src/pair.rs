@@ -132,7 +132,7 @@ impl MacPairing {
             qr: QrPayload {
                 endpoint_id,
                 secret: Secret32::random(),
-                expires: now + QR_TTL_SECS,
+                expires: now + QR_TTL_SECS.to_i64(),
                 addrs,
                 relay,
             },
@@ -334,7 +334,7 @@ pub async fn phone_pair(
     qr.check_fresh(now)?;
     me.check(true)?;
     let deadline = deadline_in(qr.expires - now);
-    let connect_by = deadline.min(Instant::now() + Duration::from_secs(CONNECT_SECS));
+    let connect_by = deadline.min(Instant::now() + CONNECT_SECS.to_duration());
     let mut ch = timeout_at(connect_by, dialer.dial(&qr.peer(), ALPN_PAIR))
         .await
         .map_err(|_| PairError::Unreachable("no answer from the computer".into()))??;

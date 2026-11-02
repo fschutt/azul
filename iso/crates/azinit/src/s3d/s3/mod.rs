@@ -303,7 +303,7 @@ impl AzlinS3 {
             .map(|b| b.boxed())
             .unwrap_or_else(|| futures::stream::empty().boxed());
         let mapped = inner.map(|r| r.map_err(body_error));
-        idle_limited(mapped, std::time::Duration::from_secs(BODY_IDLE_SECS))
+        idle_limited(mapped, BODY_IDLE_SECS.to_duration())
     }
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
@@ -427,7 +427,7 @@ impl AzlinS3 {
     /// One of the node's body-carrying slots for `bucket` ([`limits::writes`]: the bucket's
     /// share, then the node's), waiting up to [`WRITE_WAIT_SECS`] for one; then `SlowDown`.
     async fn write_slot(&self, cx: &Ctx, bucket: &str) -> S3Result<limits::WriteSlot> {
-        let wait = std::time::Duration::from_secs(WRITE_WAIT_SECS);
+        let wait = WRITE_WAIT_SECS.to_duration();
         match tokio::time::timeout(wait, limits::writes().acquire(bucket)).await {
             Ok(Some(slot)) => Ok(slot),
             _ => Err(self.azlin(
@@ -441,7 +441,7 @@ impl AzlinS3 {
     /// One of the node's GET streams ([`limits::reads`], REVIEW27 R24), waiting up to
     /// [`READ_WAIT_SECS`] for one; then `SlowDown`.
     async fn read_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
-        let wait = std::time::Duration::from_secs(READ_WAIT_SECS);
+        let wait = READ_WAIT_SECS.to_duration();
         match limits::read_permit(limits::reads(), wait).await {
             Some(permit) => Ok(permit),
             None => Err(self.azlin(
@@ -643,13 +643,13 @@ fn check_read_conditions(
 }
 
 /// How long a PUT or UploadPart waits for one of the node's write slots before `SlowDown`.
-pub const WRITE_WAIT_SECS: u64 = 30;
+pub const WRITE_WAIT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 
 /// How long a GET waits for one of the node's read streams ([`limits::reads`]) before `SlowDown`.
-pub const READ_WAIT_SECS: u64 = 10;
+pub const READ_WAIT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(10);
 
 /// A request body that sends nothing for this long ends its request with `RequestTimeout`.
-pub const BODY_IDLE_SECS: u64 = 60;
+pub const BODY_IDLE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 
 /// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`.
 pub(crate) fn idle_limited<S>(
@@ -738,7 +738,8 @@ pub fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
 }
 
 /// User metadata (`x-amz-meta-*` names and values) a request may set, as on AWS.
-pub const MAX_USER_META_BYTES: usize = 2048;
+pub const MAX_USER_META_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(2048);
 
 /// Whether user metadata is over [`MAX_USER_META_BYTES`] (names and values, in UTF-8 bytes).
 pub fn meta_too_large(m: &Option<Metadata>) -> bool {
@@ -748,7 +749,7 @@ pub fn meta_too_large(m: &Option<Metadata>) -> bool {
     let bytes = m.iter().fold(0usize, |sum, (k, v)| {
         sum.saturating_add(k.len()).saturating_add(v.len())
     });
-    bytes > MAX_USER_META_BYTES
+    bytes > MAX_USER_META_BYTES.to_usize()
 }
 
 /// At most this many keys in one DeleteObjects (AWS's limit).
@@ -768,14 +769,14 @@ pub fn complete_list_ok(n: usize) -> bool {
 /// Whether a PutObject or an UploadPart that declares `declared` bytes is over [`MAX_PUT_SIZE`]
 /// (5 GiB, as on S3): refused at its head, before a byte of its body is stored.
 pub fn too_large_for_one_put(declared: u64) -> bool {
-    declared > MAX_PUT_SIZE
+    declared > MAX_PUT_SIZE.get()
 }
 
 /// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
 /// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
 /// them).
 pub fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
-    complete_size(up, parts) > MAX_OBJECT_SIZE
+    complete_size(up, parts) > MAX_OBJECT_SIZE.get()
 }
 
 /// The bytes of the object a completion of `up` with `parts` makes: its named parts' sizes.
@@ -1023,7 +1024,7 @@ impl S3 for AzlinS3 {
                 declared,
                 quota,
                 &mut body,
-                MAX_PUT_SIZE,
+                MAX_PUT_SIZE.get(),
                 cx.caller.share(),
             )
             .await
@@ -1783,7 +1784,7 @@ impl S3 for AzlinS3 {
                 declared,
                 quota,
                 &mut body,
-                MAX_PUT_SIZE,
+                MAX_PUT_SIZE.get(),
                 cx.caller.share(),
             )
             .await

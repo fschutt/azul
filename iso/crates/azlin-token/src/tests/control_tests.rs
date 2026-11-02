@@ -165,7 +165,7 @@ fn a_generation_counts_until_its_successors_activation_and_the_overlap() {
         vec![1, 0],
         "inside the overlap"
     );
-    let after = T - 3600 + DEFAULT_OVERLAP_SECS;
+    let after = T - 3600 + DEFAULT_OVERLAP_SECS.to_i64();
     assert_eq!(
         gens(&counting_masters(&held, &rows, after)),
         vec![1],
@@ -180,7 +180,7 @@ fn a_generation_counts_until_its_successors_activation_and_the_overlap() {
 
 #[test]
 fn a_writer_cannot_retire_a_generation_or_bring_in_one_the_server_does_not_hold() {
-    let (g0, g1, mut rows) = rotated(2 * DEFAULT_OVERLAP_SECS);
+    let (g0, g1, mut rows) = rotated(2 * DEFAULT_OVERLAP_SECS.to_i64());
     // generation 1's vouch made up: it retires nothing, and it is not listed with its key either
     let forged = GenerationRow {
         vouch: Some(g1.sign_row(b"not a vouch")),
@@ -195,7 +195,7 @@ fn a_writer_cannot_retire_a_generation_or_bring_in_one_the_server_does_not_hold(
     rows.push(GenerationRow::vouched(
         &g1,
         &g2,
-        T - 2 * DEFAULT_OVERLAP_SECS,
+        T - 2 * DEFAULT_OVERLAP_SECS.to_i64(),
     ));
     assert_eq!(gens(&counting_masters(&held, &rows, T)), vec![1, 0]);
     // a held generation listed with another key counts not
@@ -224,7 +224,7 @@ fn refresh_after_rotation(ago: i64) -> crate::Response {
 
 #[test]
 fn a_family_macd_by_a_retired_generation_opens_nothing() {
-    let r = refresh_after_rotation(2 * DEFAULT_OVERLAP_SECS);
+    let r = refresh_after_rotation(2 * DEFAULT_OVERLAP_SECS.to_i64());
     let body = body_of(&r);
     assert_eq!(r.status, 401, "{body}");
     assert!(body.get("credentials").is_none(), "{body}");
@@ -368,14 +368,14 @@ fn a_tick_reports_itself_and_when_its_turso_token_ends_where_the_watcher_looks()
 fn a_body_over_the_limit_is_refused_413_before_anything_is_read_or_written() {
     let (svc, seen, _) = scripted_sent(rows("owner", false));
     let mut req = call("POST", "/v1/drives/d_x/credentials", "");
-    req.body = vec![b' '; crate::MAX_BODY_BYTES + 1];
+    req.body = vec![b' '; crate::MAX_BODY_BYTES.to_usize() + 1];
     let r = ready(svc.handle(req, T));
     let out = body_of(&r);
     assert_eq!(r.status, 413, "{out}");
     assert_eq!(out["error"], "body_too_large", "{out}");
     assert!(seen.lock().unwrap().is_empty(), "the database is not asked");
     let mut ok = call("POST", "/v1/drives/d_x/credentials", "");
-    ok.body = vec![b' '; crate::MAX_BODY_BYTES];
+    ok.body = vec![b' '; crate::MAX_BODY_BYTES.to_usize()];
     assert_ne!(
         ready(svc.handle(ok, T)).status,
         413,

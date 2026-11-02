@@ -14,13 +14,13 @@ use serde::{Deserialize, Serialize};
 use super::map::{ClusterMap, DcId, DiskId, ServerId};
 
 /// An unreachable disk counts out after 10 minutes (Ceph's default).
-pub const DISK_OUT_SECS: i64 = 600;
+pub const DISK_OUT_SECS: crate::units::Secs = crate::units::Secs::new(600);
 /// A server counts out after an hour: a reboot or a network blip must not start rebuilding 12
 /// disks.
-pub const SERVER_OUT_SECS: i64 = 3600;
+pub const SERVER_OUT_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// Writes go to substitutes once a datacenter has been down this long; it is never counted out
 /// automatically (rebuilding a third of everything is the operator's call).
-pub const DC_SUBSTITUTE_SECS: i64 = 300;
+pub const DC_SUBSTITUTE_SECS: crate::units::Secs = crate::units::Secs::new(300);
 
 /// What can go down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -58,8 +58,8 @@ pub fn is_out(subject: Subject, state: Liveness, now: i64) -> bool {
         Liveness::Down { since, io_errors } => {
             let down_for = now.saturating_sub(since);
             match subject {
-                Subject::Disk(_) => io_errors || down_for >= DISK_OUT_SECS,
-                Subject::Server(_) => down_for >= SERVER_OUT_SECS,
+                Subject::Disk(_) => io_errors || down_for >= DISK_OUT_SECS.to_i64(),
+                Subject::Server(_) => down_for >= SERVER_OUT_SECS.to_i64(),
                 Subject::Dc(_) => false,
             }
         }
@@ -74,7 +74,7 @@ pub fn writes_skip(subject: Subject, state: Liveness, now: i64) -> bool {
         Liveness::Up => false,
         Liveness::Maintenance { until } => now < until,
         Liveness::Down { since, .. } => match subject {
-            Subject::Dc(_) => now.saturating_sub(since) >= DC_SUBSTITUTE_SECS,
+            Subject::Dc(_) => now.saturating_sub(since) >= DC_SUBSTITUTE_SECS.to_i64(),
             _ => true,
         },
     }

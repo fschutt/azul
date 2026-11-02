@@ -61,7 +61,7 @@ pub struct CashDoc {
 /// The status a cash checkout has at `now`: `expired` past its 60 days while still waiting.
 pub fn status_now(facts: &CheckoutFacts, now: i64) -> String {
     let waiting = facts.method == tcash::METHOD && facts.status == tcash::AWAITING;
-    if waiting && now >= facts.created_at + tcash::EXPIRES_SECS {
+    if waiting && now >= facts.created_at + tcash::EXPIRES_SECS.to_i64() {
         return tcash::EXPIRED.to_string();
     }
     facts.status.clone()
@@ -153,7 +153,7 @@ pub fn cash_doc(
                 let why = format!("checkout {} is paid by {}, not cash", f.id, f.method);
                 d.problems.push(why);
             }
-            let expires = azlin_proto::time::rfc3339(f.created_at + tcash::EXPIRES_SECS);
+            let expires = azlin_proto::time::rfc3339(f.created_at + tcash::EXPIRES_SECS.to_i64());
             let status = status_now(f, now);
             if let Some(why) = status_problem(&status, &expires) {
                 d.problems.push(why);
@@ -289,7 +289,7 @@ pub fn cash_list(facts: Vec<CheckoutFacts>, now: i64) -> CashListDoc {
     for f in facts {
         let status = status_now(&f, now);
         let row = CashWaiting {
-            expires_at: f.created_at.saturating_add(tcash::EXPIRES_SECS),
+            expires_at: f.created_at.saturating_add(tcash::EXPIRES_SECS.to_i64()),
             checkout_id: f.id,
             tier: f.tier,
             months: f.months,

@@ -44,7 +44,7 @@ pub const DEFAULT_NAME: &str = "AzCtl";
 /// How long a fresh pairing endpoint may take to learn its addresses.
 const ADDRS_WAIT: Duration = Duration::from_secs(3);
 /// How long an activation stays installable after the phone approved it.
-pub const NOT_AFTER_SECS: i64 = 30 * 86_400;
+pub const NOT_AFTER_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 // ---- what the GUI and the CLI show -------------------------------------------------------------
 
@@ -918,7 +918,7 @@ impl Asker {
         let ep = Arc::new(bind_approvals(&self.key).await?);
         ep.set_allowed(Some(desk.allowed()));
         let pending = desk
-            .post(ask, eligible, azlin_pair::APPROVAL_TTL_SECS)
+            .post(ask, eligible, azlin_pair::APPROVAL_TTL_SECS.to_i64())
             .map_err(pair_err)?;
         let (d, e) = (desk.clone(), ep.clone());
         let serve = tokio::spawn(async move { d.serve(e.as_ref()).await });

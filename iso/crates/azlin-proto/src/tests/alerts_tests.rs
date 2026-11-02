@@ -919,7 +919,7 @@ fn a_test_page_stays_open_until_its_notice_went_out() {
         vec![Step::Resolve { id: 5 }]
     );
     assert_eq!(
-        reconcile(&[waiting], &[], NOW + TEST_EXPIRES_SECS + 1),
+        reconcile(&[waiting], &[], NOW + TEST_EXPIRES_SECS.to_i64() + 1),
         vec![Step::Resolve { id: 5 }]
     );
 }
@@ -1208,7 +1208,7 @@ fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old(
         keys(&f).is_empty(),
         "a day and an hour is within the retries"
     );
-    f.service.turso_export_at = Some(NOW - BACKUP_STALE_SECS);
+    f.service.turso_export_at = Some(NOW - BACKUP_STALE_SECS.to_i64());
     assert_eq!(keys(&f), strings(&["backup-stale"]));
     f.service.turso_export_at = Some(0);
     assert_eq!(
@@ -1224,7 +1224,7 @@ fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old(
         !r.event && !r.cleared.is_empty(),
         "it resolves with a notice"
     );
-    assert_eq!(BACKUP_STALE_SECS, 26 * HOUR);
+    assert_eq!(BACKUP_STALE_SECS.to_i64(), 26 * HOUR);
     assert!(
         r.todo.contains("azctl backup export --offsite"),
         "{}",
@@ -1414,7 +1414,7 @@ fn a_refused_pin_a_full_metadata_disk_and_an_operators_grant_reach_the_operator(
     assert!(Class::TlsPin.rule().todo.contains("certificate is refused"));
     f.nodes[0].tls_pin_at = Some(NOW - 25 * HOUR);
     f.nodes[1].meta_disk_full_at = Some(NOW - 25 * HOUR);
-    f.service.operator_credential_at = Some(NOW - OPERATOR_CREDENTIAL_WINDOW_SECS);
+    f.service.operator_credential_at = Some(NOW - OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64());
     assert!(keys(&f).is_empty(), "events: they close after their window");
 }
 
@@ -1425,7 +1425,7 @@ fn a_refused_pin_a_full_metadata_disk_and_an_operators_grant_reach_the_operator(
 #[test]
 fn an_unfinished_bucket_move_reaches_the_operator() {
     let mut f = healthy(2, 1);
-    f.blocks[0].move_sweep_pending_since = Some(NOW - MOVE_SWEEP_GRACE_SECS - 60);
+    f.blocks[0].move_sweep_pending_since = Some(NOW - MOVE_SWEEP_GRACE_SECS.to_i64() - 60);
     assert_eq!(keys(&f), strings(&["move-sweep-pending:b1"]));
     let r = Class::MoveSweepPending.rule();
     assert_eq!(
@@ -1437,7 +1437,7 @@ fn an_unfinished_bucket_move_reaches_the_operator() {
     f.blocks[0].move_sweep_pending_since = Some(NOW - 60);
     assert!(keys(&f).is_empty(), "the move's own tries come first");
     f.blocks[0].move_sweep_pending_since = None;
-    f.blocks[0].move_frozen_since = Some(NOW - MOVE_FROZEN_SECS - 60);
+    f.blocks[0].move_frozen_since = Some(NOW - MOVE_FROZEN_SECS.to_i64() - 60);
     assert_eq!(keys(&f), strings(&["move-frozen:b1"]));
     let r = Class::MoveFrozen.rule();
     assert_eq!(
@@ -1598,7 +1598,7 @@ fn a_silenced_page_pages_on_the_first_evaluation_after_its_silence_ends() {
 #[test]
 fn a_silence_needs_a_known_matcher_a_reason_and_an_end_within_ninety_days() {
     let m = || vec![Matcher::parse("alert=offsite-missing").unwrap()];
-    assert_eq!(MAX_SILENCE_SECS, 90 * DAY);
+    assert_eq!(MAX_SILENCE_SECS.to_i64(), 90 * DAY);
     assert!(Silence::new(1, m(), NOW, 90 * DAY, "why", "who").is_ok());
     assert!(
         Silence::new(1, m(), NOW, 90 * DAY + 1, "why", "who").is_err(),

@@ -45,12 +45,12 @@ pub fn items(contents: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// The most bytes of PEM text read: a certificate chain is a few KiB.
-pub const MAX_PEM_BYTES: usize = 64 * 1024;
+pub const MAX_PEM_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(64 * 1024);
 
 /// The DER of every `-----BEGIN <label>-----` block in `pem`, in order. Blocks with another
 /// label are skipped; a block whose base64 does not decode ends the list with `None`.
 pub fn pem_blocks(pem: &str, label: &str) -> Option<Vec<Vec<u8>>> {
-    if pem.len() > MAX_PEM_BYTES {
+    if pem.len() > MAX_PEM_BYTES.to_usize() {
         return None;
     }
     let begin = format!("-----BEGIN {label}-----");
@@ -120,7 +120,10 @@ AKv4lQ8zTQwbcRMaWg==
         }
         let _ = crate::acme::x509::spki(der);
         let _ = crate::acme::csr::Csr::from_der(der);
-        (crate::acme::x509::validity(der), crate::ct::cert_serial(der))
+        (
+            crate::acme::x509::validity(der),
+            crate::ct::cert_serial(der),
+        )
     }
 
     /// TESTREVIEW27 (der.rs:6): the DER readers on a certificate cut at every length and with
@@ -131,10 +134,17 @@ AKv4lQ8zTQwbcRMaWg==
     fn a_truncated_or_damaged_der_or_pem_never_panics_and_reads_as_nothing() {
         let der = pem_blocks(PEM, "CERTIFICATE").unwrap().remove(0);
         let (validity, serial) = read_all(&der);
-        assert!(validity.is_some() && serial.is_some(), "the whole certificate reads");
+        assert!(
+            validity.is_some() && serial.is_some(),
+            "the whole certificate reads"
+        );
         for n in 0..der.len() {
             let (v, s) = read_all(&der[..n]);
-            assert!(v.is_none() && s.is_none(), "cut at {n} of {} read", der.len());
+            assert!(
+                v.is_none() && s.is_none(),
+                "cut at {n} of {} read",
+                der.len()
+            );
         }
         for i in 0..der.len() {
             for bit in [0x01u8, 0x80, 0xff] {
@@ -156,7 +166,14 @@ AKv4lQ8zTQwbcRMaWg==
         ];
         for header in headers {
             assert_eq!(tlv(header), None, "{header:?}");
-            assert_eq!(items(header), if header.is_empty() { Some(Vec::new()) } else { None });
+            assert_eq!(
+                items(header),
+                if header.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    None
+                }
+            );
             let _ = read_all(header);
         }
         // the PEM text cut anywhere: a block or nothing, never a panic
@@ -167,6 +184,9 @@ AKv4lQ8zTQwbcRMaWg==
                 assert!(b.len() <= 1);
             }
         }
-        assert_eq!(pem_blocks(&"A".repeat(MAX_PEM_BYTES + 1), "CERTIFICATE"), None);
+        assert_eq!(
+            pem_blocks(&"A".repeat(MAX_PEM_BYTES.to_usize() + 1), "CERTIFICATE"),
+            None
+        );
     }
 }

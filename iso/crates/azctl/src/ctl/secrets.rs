@@ -1188,7 +1188,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
     // what the keychain holds, from the public halves: a status unlocks no key
     let (master, next) = ctl.master_pins();
     let gens = ctl.generations().await.unwrap_or_default();
-    let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS;
+    let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
     let generations = generation_states(&gens, t, overlap);
     let pending = !super::env::Env::of(env).is_dev() && next.is_some();
     let mut block_secrets = Vec::new();
@@ -1486,7 +1486,7 @@ pub struct RotationFacts<'a> {
 
 /// The overlap in words (`13 h`).
 fn overlap_words() -> String {
-    azinit::util::human_secs(azlin_proto::master::DEFAULT_OVERLAP_SECS)
+    azinit::util::human_secs(azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64())
 }
 
 /// The plan of `secrets rotate token-master` (the run follows it step by step).
@@ -1563,7 +1563,7 @@ pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
         "blocks": f.blocks,
         "epochs": f.epochs,
         "generation": {"from": from, "to": to},
-        "overlap_secs": azlin_proto::master::DEFAULT_OVERLAP_SECS,
+        "overlap_secs": azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64(),
         "access_keys": f.access_keys,
         "token_server": token_server,
     });
@@ -1735,7 +1735,7 @@ async fn rotate_held(
         "blocks": sealed,
         "generation": next.gen,
         "activated_at": activated_at,
-        "old_generation_until": activated_at + azlin_proto::master::DEFAULT_OVERLAP_SECS,
+        "old_generation_until": activated_at + azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64(),
         "access_keys_resigned": resigned,
         "token_server": token_server,
     }));
@@ -1774,7 +1774,7 @@ fn finish_interrupted(
         "blocks": [],
         "epochs": [],
         "generation": {"from": next.gen.saturating_sub(1), "to": next.gen},
-        "overlap_secs": azlin_proto::master::DEFAULT_OVERLAP_SECS,
+        "overlap_secs": azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64(),
         "access_keys": 0,
         "token_server": "unchanged",
         "resumed": true,

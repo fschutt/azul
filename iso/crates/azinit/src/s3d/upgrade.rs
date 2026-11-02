@@ -229,7 +229,7 @@ pub fn placed_gate(
 
 /// How long the maintenance flag the upgrade gate sets holds: a reboot takes minutes. It ends on
 /// its own, so a server that never comes back from its upgrade is rebuilt after all.
-pub const MAINTENANCE_SECS: i64 = 30 * 60;
+pub const MAINTENANCE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 60);
 
 /// Whether the upgrade of a server of `map` goes down behind a maintenance flag: from two servers
 /// on, where the others would otherwise count it down (at one server nothing else could count it
@@ -257,7 +257,7 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
     }
     let me = u32::try_from(node.node_id).map_err(|_| "a node id above u32".to_string())?;
     let t = now();
-    let until = t + MAINTENANCE_SECS;
+    let until = t + MAINTENANCE_SECS.to_i64();
     node.maintenance_until
         .store(until, std::sync::atomic::Ordering::Relaxed);
     let mut entries = node.pg.overlay.entries(&cur.map, me, &svc.store, t);
@@ -826,7 +826,7 @@ mod tests {
         assert!(!needs_maintenance(&m));
         m.servers.push(server(2));
         assert!(needs_maintenance(&m));
-        const { assert!(MAINTENANCE_SECS >= 600, "longer than a reboot") };
+        const { assert!(MAINTENANCE_SECS.to_i64() >= 600, "longer than a reboot") };
     }
 
     #[test]

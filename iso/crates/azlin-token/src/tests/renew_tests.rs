@@ -141,7 +141,13 @@ fn after_a_failed_order_the_next_one_waits_six_hours() {
     let o = order(KEY, NAMES, Phase::Failed, 0, T);
     assert_eq!(plan(KEY, NAMES, None, Some(&o), T + 3600), Plan::Nothing);
     assert_eq!(
-        plan(KEY, NAMES, None, Some(&o), T + RETRY_AFTER_FAILURE_SECS),
+        plan(
+            KEY,
+            NAMES,
+            None,
+            Some(&o),
+            T + RETRY_AFTER_FAILURE_SECS.to_i64()
+        ),
         Plan::Start
     );
 }

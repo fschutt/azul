@@ -31,15 +31,15 @@ pub const TMP_ROOT: &str = "/run/azlin/log";
 pub const DISK_DIR: &str = ".azlin-log";
 /// What logship says it shipped (`<boot> <seq>`), in its own directory.
 pub const SHIPPED_FILE: &str = "/run/azlin/logship/shipped";
-pub const QUEUE_BYTES: usize = 1 << 20;
-pub const TMP_BYTES: u64 = 4 << 20;
-pub const DISK_BYTES: u64 = 64 << 20;
-pub const SEGMENT_BYTES: u64 = 1 << 20;
+pub const QUEUE_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(1 << 20);
+pub const TMP_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(4 << 20);
+pub const DISK_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(64 << 20);
+pub const SEGMENT_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(1 << 20);
 /// A longer line is cut (and says so).
-pub const LINE_BYTES: usize = 4096;
+pub const LINE_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(4096);
 /// The most bytes of lines (by [`cost`]) the writer keeps in RAM while no ring directory takes
 /// them; past it the oldest go and count as lost.
-pub const RAM_BYTES: usize = QUEUE_BYTES;
+pub const RAM_BYTES: azlin_proto::units::ByteSize = QUEUE_BYTES;
 /// The status file in a boot's directory.
 pub const STATUS_FILE: &str = "boot.json";
 
@@ -183,7 +183,7 @@ impl Store {
             let full = self
                 .segment
                 .as_ref()
-                .is_none_or(|(_, _, len)| *len >= SEGMENT_BYTES);
+                .is_none_or(|(_, _, len)| *len >= SEGMENT_BYTES.get());
             if full {
                 self.write_buf(&mut buf)?;
                 self.rotate(r.seq)?;
@@ -322,7 +322,7 @@ pub fn report_panics(root: &Path) {
 }
 
 /// The biggest segment a reader takes (a segment is cut at [`SEGMENT_BYTES`] plus one line).
-const READ_CAP: u64 = SEGMENT_BYTES + 2 * LINE_BYTES as u64 + 4096;
+const READ_CAP: u64 = SEGMENT_BYTES.get() + 2 * LINE_BYTES.to_usize() as u64 + 4096;
 
 /// Up to `limit` records of `dir` after line `after`, in order (logship reads this way).
 pub fn read_records_after(dir: &Path, after: u64, limit: usize) -> Vec<Record> {
@@ -399,10 +399,17 @@ pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>)
 impl Queue {
     /// [`push`] into this queue: the line cut to [`LINE_BYTES`], numbered, and the oldest lines
     /// dropped (and counted) until it fits [`QUEUE_BYTES`].
-    fn push_rec(&mut self, source: Source, level: Level, message: String, at_ms: i64, boot_us: u64) {
+    fn push_rec(
+        &mut self,
+        source: Source,
+        level: Level,
+        message: String,
+        at_ms: i64,
+        boot_us: u64,
+    ) {
         let mut message = message;
-        if message.len() > LINE_BYTES {
-            let mut cut = LINE_BYTES;
+        if message.len() > LINE_BYTES.to_usize() {
+            let mut cut = LINE_BYTES.to_usize();
             while !message.is_char_boundary(cut) {
                 cut -= 1;
             }
@@ -419,7 +426,7 @@ impl Queue {
             message,
         };
         let size = cost(&rec);
-        while self.bytes + size > QUEUE_BYTES {
+        while self.bytes + size > QUEUE_BYTES.to_usize() {
             let Some(old) = self.recs.pop_front() else {
                 break;
             };
@@ -541,7 +548,8 @@ pub fn start(boot: String) {
     if let Err(e) = spawned {
         crate::initwarn!(
             "log ring: no writer thread ({e}): the newest lines stay in the RAM queue only \
-             ({QUEUE_BYTES} bytes at most), no ring and no logship gets them"
+             ({QUEUE_BYTES} bytes at most), no ring and no logship gets them",
+            QUEUE_BYTES = QUEUE_BYTES.get()
         );
     }
 }
@@ -582,12 +590,13 @@ struct Writer {
 
 impl Writer {
     fn new(boot: String) -> Writer {
-        let tmp = match Store::open(Path::new(TMP_ROOT), &boot, TMP_BYTES) {
+        let tmp = match Store::open(Path::new(TMP_ROOT), &boot, TMP_BYTES.get()) {
             Ok(s) => Some(s),
             Err(e) => {
                 crate::initwarn!(
                     "log ring: {TMP_ROOT}: {e}: the newest lines stay in RAM ({RAM_BYTES} bytes \
-                     at most) until a data disk's ring takes them"
+                     at most) until a data disk's ring takes them",
+                    RAM_BYTES = RAM_BYTES.get()
                 );
                 None
             }
@@ -669,7 +678,7 @@ impl Writer {
                         if !self.warned {
                             crate::initwarn!(
                                 "log ring: {e}: the newest lines stay in RAM ({RAM_BYTES} bytes at \
-                                 most) until a ring directory takes them"
+                                 most) until a ring directory takes them", RAM_BYTES = RAM_BYTES.get()
                             );
                             self.warned = true;
                         }
@@ -690,7 +699,7 @@ impl Writer {
             self.ram_bytes += cost(&r);
             self.ram.push_back(r);
         }
-        while self.ram_bytes > RAM_BYTES {
+        while self.ram_bytes > RAM_BYTES.to_usize() {
             let Some(old) = self.ram.pop_front() else {
                 break;
             };
@@ -740,7 +749,7 @@ impl Writer {
                 if self.disk.is_some() {
                     return;
                 }
-                match Store::open(&mount.join(DISK_DIR), &self.boot, DISK_BYTES) {
+                match Store::open(&mount.join(DISK_DIR), &self.boot, DISK_BYTES.get()) {
                     Ok(mut disk) => {
                         if let Some(t) = self.tmp.as_mut() {
                             // Close the tmpfs segment. It is complete on its own, and everything
@@ -842,7 +851,7 @@ mod tests {
         assert_eq!(w.lost, 0, "nothing is lost yet");
         assert_eq!(w.ram.len(), 3, "kept in RAM");
         let root = tempfile::tempdir().unwrap();
-        let store = Store::open(root.path(), "b-test", TMP_BYTES).unwrap();
+        let store = Store::open(root.path(), "b-test", TMP_BYTES.get()).unwrap();
         let dir = store.dir().to_path_buf();
         w.tmp = Some(store);
         w.write(&[rec(4, Level::Info, "four")]);
@@ -856,11 +865,11 @@ mod tests {
         let mut w = homeless();
         let line = "x".repeat(1000);
         let each = cost(&rec(1, Level::Info, &line));
-        let n = (RAM_BYTES / each) as u64 + 10;
+        let n = (RAM_BYTES.to_usize() / each) as u64 + 10;
         for seq in 1..=n {
             w.write(&[rec(seq, Level::Info, &line)]);
         }
-        assert!(w.ram_bytes <= RAM_BYTES, "{} bytes", w.ram_bytes);
+        assert!(w.ram_bytes <= RAM_BYTES.to_usize(), "{} bytes", w.ram_bytes);
         assert_eq!(w.lost + w.ram.len() as u64, n, "every line kept or counted");
         assert!(w.lost >= 10, "{} lost", w.lost);
         assert_eq!(w.ram.back().map(|r| r.seq), Some(n), "the newest stays");
@@ -879,7 +888,7 @@ mod tests {
     #[test]
     fn segments_rotate_and_the_oldest_go_when_the_ring_is_full() {
         let d = tempfile::tempdir().unwrap();
-        let mut store = Store::open(d.path(), "boot-a", 3 * SEGMENT_BYTES).unwrap();
+        let mut store = Store::open(d.path(), "boot-a", 3 * SEGMENT_BYTES.get()).unwrap();
         let big = "x".repeat(4000);
         let recs: Vec<Record> = (1..=1200).map(|i| rec(i, Level::Info, &big)).collect();
         store.append(&recs, None).unwrap();
@@ -897,7 +906,10 @@ mod tests {
             .filter(|e| e.path().extension().is_some_and(|x| x == "ndjson"))
             .map(|e| e.metadata().unwrap().len())
             .sum();
-        assert!(total <= 3 * SEGMENT_BYTES + 8192, "{total} bytes kept");
+        assert!(
+            total <= 3 * SEGMENT_BYTES.get() + 8192,
+            "{total} bytes kept"
+        );
         assert!(back.len() < 1200, "the oldest segments were dropped");
         // what is kept is a run without holes, ending at the newest
         let first = back.first().unwrap().seq;
@@ -910,7 +922,7 @@ mod tests {
     #[test]
     fn lines_pushed_out_before_logship_shipped_them_are_counted() {
         let d = tempfile::tempdir().unwrap();
-        let mut store = Store::open(d.path(), "boot-a", 2 * SEGMENT_BYTES).unwrap();
+        let mut store = Store::open(d.path(), "boot-a", 2 * SEGMENT_BYTES.get()).unwrap();
         let big = "y".repeat(4000);
         let recs: Vec<Record> = (1..=1000).map(|i| rec(i, Level::Info, &big)).collect();
         let lost = store.append(&recs, Some(10)).unwrap();
@@ -927,7 +939,7 @@ mod tests {
             first_kept - 1 - 10,
             "lines past what was shipped were dropped uncounted"
         );
-        let mut store = Store::open(d.path(), "boot-b", 2 * SEGMENT_BYTES).unwrap();
+        let mut store = Store::open(d.path(), "boot-b", 2 * SEGMENT_BYTES.get()).unwrap();
         let recs: Vec<Record> = (1..=1000).map(|i| rec(i, Level::Info, &big)).collect();
         assert_eq!(store.append(&recs, Some(1000)).unwrap(), 0, "all shipped");
     }
@@ -937,7 +949,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let big = "z".repeat(4000);
         for boot in ["first", "second", "third"] {
-            let mut s = Store::open(d.path(), boot, 2 * SEGMENT_BYTES).unwrap();
+            let mut s = Store::open(d.path(), boot, 2 * SEGMENT_BYTES.get()).unwrap();
             let recs: Vec<Record> = (1..=300).map(|i| rec(i, Level::Info, &big)).collect();
             s.append(&recs, None).unwrap();
             s.write_status("{}").unwrap();
@@ -956,7 +968,7 @@ mod tests {
             "the oldest boot went first: {names:?}"
         );
         // reopening a boot finds its directory again
-        let again = Store::open(d.path(), "third", 2 * SEGMENT_BYTES).unwrap();
+        let again = Store::open(d.path(), "third", 2 * SEGMENT_BYTES.get()).unwrap();
         assert_eq!(again.dir(), dirs.last().unwrap().as_path());
     }
 
@@ -964,14 +976,14 @@ mod tests {
     fn attaching_a_disk_takes_the_tmpfs_lines_along() {
         let tmp = tempfile::tempdir().unwrap();
         let disk = tempfile::tempdir().unwrap();
-        let mut t = Store::open(tmp.path(), "boot-a", TMP_BYTES).unwrap();
+        let mut t = Store::open(tmp.path(), "boot-a", TMP_BYTES.get()).unwrap();
         t.append(
             &[rec(1, Level::Info, "kernel"), rec(2, Level::Warn, "early")],
             None,
         )
         .unwrap();
         t.sync().unwrap();
-        let mut on_disk = Store::open(disk.path(), "boot-a", DISK_BYTES).unwrap();
+        let mut on_disk = Store::open(disk.path(), "boot-a", DISK_BYTES.get()).unwrap();
         assert_eq!(on_disk.import(t.dir()).unwrap(), 1, "one segment moved");
         on_disk
             .append(&[rec(3, Level::Info, "after the disk")], None)
@@ -996,28 +1008,33 @@ mod tests {
             next_seq: 0,
             dropped: 0,
         };
-        let line = "q".repeat(LINE_BYTES * 2);
-        let n = QUEUE_BYTES / LINE_BYTES + 50;
+        let line = "q".repeat(LINE_BYTES.to_usize() * 2);
+        let n = QUEUE_BYTES.to_usize() / LINE_BYTES.to_usize() + 50;
         let mut slowest = std::time::Duration::ZERO;
         for i in 0..n {
             let started = std::time::Instant::now();
             q.push_rec(Source::Init, Level::Info, format!("{i:06}{line}"), 1, 1);
             slowest = slowest.max(started.elapsed());
         }
-        let each = LINE_BYTES + " [cut]".len() + 64;
-        let fits = QUEUE_BYTES / each;
+        let each = LINE_BYTES.to_usize() + " [cut]".len() + 64;
+        let fits = QUEUE_BYTES.to_usize() / each;
         assert_eq!(q.next_seq, n as u64, "every line numbered");
         assert_eq!(q.recs.len(), fits);
         assert_eq!(q.dropped, (n - fits) as u64, "each dropped line counted");
         assert_eq!(q.bytes, fits * each);
-        assert!(q.bytes <= QUEUE_BYTES);
+        assert!(q.bytes <= QUEUE_BYTES.to_usize());
         assert_eq!(
             q.recs.front().map(|r| r.seq),
             Some((n - fits + 1) as u64),
             "the oldest went"
         );
         assert_eq!(q.recs.back().map(|r| r.seq), Some(n as u64));
-        assert!(q.recs.iter().all(|r| r.message.len() == LINE_BYTES + 6), "a line is cut");
+        assert!(
+            q.recs
+                .iter()
+                .all(|r| r.message.len() == LINE_BYTES.to_usize() + 6),
+            "a line is cut"
+        );
         assert!(
             slowest < std::time::Duration::from_millis(50),
             "a push waited {slowest:?}"
@@ -1027,20 +1044,24 @@ mod tests {
     #[test]
     fn a_full_queue_drops_its_oldest_lines_and_counts_them_and_push_never_waits() {
         let (lines_before, dropped_before) = counters();
-        let line = "q".repeat(LINE_BYTES * 2);
-        for _ in 0..(QUEUE_BYTES / LINE_BYTES + 50) {
+        let line = "q".repeat(LINE_BYTES.to_usize() * 2);
+        for _ in 0..(QUEUE_BYTES.to_usize() / LINE_BYTES.to_usize() + 50) {
             push(Source::Init, Level::Info, line.clone(), Some(1));
         }
         let (lines, dropped) = counters();
-        assert!(lines - lines_before >= (QUEUE_BYTES / LINE_BYTES + 50) as u64);
+        assert!(
+            lines - lines_before >= (QUEUE_BYTES.to_usize() / LINE_BYTES.to_usize() + 50) as u64
+        );
         assert!(
             dropped > dropped_before,
             "nothing was dropped from a full queue"
         );
         let q = queue();
-        assert!(q.bytes <= QUEUE_BYTES);
+        assert!(q.bytes <= QUEUE_BYTES.to_usize());
         assert!(
-            q.recs.iter().all(|r| r.message.len() <= LINE_BYTES + 8),
+            q.recs
+                .iter()
+                .all(|r| r.message.len() <= LINE_BYTES.to_usize() + 8),
             "a line is cut"
         );
     }

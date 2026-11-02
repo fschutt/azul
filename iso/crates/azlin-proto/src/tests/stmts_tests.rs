@@ -195,7 +195,7 @@ fn k8_an_event_message_is_cut_to_its_bound_and_a_page_of_them_fits_the_answer() 
     assert_eq!(row(&short).2[4], Value::Text("as it is".into()));
     let page = 1000 * (2 * stmts::EVENT_MESSAGE_MAX.get() + 256);
     assert!(
-        page < crate::release::SQLD_MAX_RESPONSE_BYTES as u64 / 2,
+        page < crate::release::SQLD_MAX_RESPONSE_BYTES.to_usize() as u64 / 2,
         "{page}"
     );
 }

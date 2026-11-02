@@ -674,7 +674,7 @@ pub async fn check_all(
 
 /// The watcher's view: node_status from Turso through the paging rules (§7.8).
 pub async fn pages_from_turso(dev: &DevView) -> Result<Vec<azlin_proto::paging::Page>, String> {
-    pages_from_turso_with(dev, azlin_proto::paging::HEARTBEAT_DOWN_SECS).await
+    pages_from_turso_with(dev, azlin_proto::paging::HEARTBEAT_DOWN_SECS.to_i64()).await
 }
 
 pub async fn pages_from_turso_with(

@@ -295,7 +295,7 @@ pub fn node_fill_heartbeat(
 
 /// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
 /// older one says nothing about now (`map apply` counts its servers by the same bound).
-pub const SETTLED_FRESH_SECS: u64 = 600;
+pub const SETTLED_FRESH_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 
 /// Whether one server has settled under the published map `epoch` at `now` (unix seconds): its
 /// PG engine's report `pg` (none: it did not answer, or never reported) is fresh, says every
@@ -308,7 +308,7 @@ pub fn settled_under(pg: Option<&PgHealth>, epoch: u64, now: i64) -> bool {
     };
     // a report from before `settled_epoch` names the epoch it works under while settled
     let under = h.settled_epoch.or(if h.settled { h.epoch } else { None });
-    now.abs_diff(h.at) <= SETTLED_FRESH_SECS && h.settled && under.is_some_and(|e| e >= epoch)
+    now.abs_diff(h.at) <= SETTLED_FRESH_SECS.get() && h.settled && under.is_some_and(|e| e >= epoch)
 }
 
 /// A node's PG report with its time `at` (the node's clock) moved onto the control database's
@@ -371,7 +371,7 @@ pub fn combine(
 // ---- the tracker ----------------------------------------------------------------------------------
 
 /// How far back the measured rate looks.
-pub const WINDOW_MS: i64 = 60_000;
+pub const WINDOW_MS: azlin_proto::units::Millis = azlin_proto::units::Millis::new(60_000);
 
 /// Successive looks at one run of moves: its rate and time to go where the nodes give none, and
 /// how far it is. A run ends when nothing moves; a new one (or counters that went back, a node
@@ -426,7 +426,7 @@ impl Tracker {
                 .samples
                 .front()
                 .zip(self.samples.back())
-                .is_some_and(|(f, b)| b.0 - f.0 > WINDOW_MS)
+                .is_some_and(|(f, b)| b.0 - f.0 > WINDOW_MS.get() as i64)
         {
             self.samples.pop_front();
         }

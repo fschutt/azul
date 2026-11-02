@@ -266,7 +266,7 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
     let events = rows_or_none(
         db,
         &events_sql(),
-        args![now - alerts::EVENT_WINDOW_SECS],
+        args![now - alerts::EVENT_WINDOW_SECS.to_i64()],
         &mut missing,
     )
     .await?;
@@ -302,7 +302,13 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let mut t = read_health_tables(db, now).await?;
     let m = &mut t.missing;
     t.boots = rows_or_none(db, BOOTS_SQL, vec![], m).await?;
-    t.crashes = rows_or_none(db, CRASHES_SQL, args![now - alerts::EVENT_WINDOW_SECS], m).await?;
+    t.crashes = rows_or_none(
+        db,
+        CRASHES_SQL,
+        args![now - alerts::EVENT_WINDOW_SECS.to_i64()],
+        m,
+    )
+    .await?;
     t.certs = rows_or_none(db, "select block_id, not_after from tls_certs", vec![], m).await?;
     let sql = "select node_id, not_after from tls_node_certs";
     t.own_certs = rows_or_none(db, sql, vec![], m).await?;
@@ -321,7 +327,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     };
     let sql =
         "select count(*) as n from node_events where node_id = 0 and level = 'error' and at > ?";
-    t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS], m).await?;
+    t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS.to_i64()], m).await?;
     let sql = "select service, reported_at, token_until from service_status";
     t.service = rows_or_none(db, sql, vec![], m).await?;
     let sql =
@@ -334,7 +340,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.ct = rows_or_none(db, sql, args![now], m).await?;
     // the payment side's reversals waiting for the operator (`azctl payments accept` / `stop-mandate`)
     let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
-    let since = now - alerts::REVERSALS_WINDOW_SECS;
+    let since = now - alerts::REVERSALS_WINDOW_SECS.to_i64();
     t.reversals = rows_or_none(db, sql, args![since], m).await?;
     // the control database's daily export (B10): its newest success, and whether a node makes it
     let sql =
@@ -345,7 +351,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.export_nodes = rows_or_none(db, sql, args![EXPORT_NODES_KEY], m).await?;
     // an operator's grant on a customer's bucket in live (azctl's event beside its audit row)
     let sql = "select max(at) as at from node_events where node_id = 0 and kind = ? and at > ?";
-    let since = now - alerts::OPERATOR_CREDENTIAL_WINDOW_SECS;
+    let since = now - alerts::OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64();
     t.credentials = rows_or_none(db, sql, args![OPERATOR_CREDENTIAL_EVENT, since], m).await?;
     // the bucket moves left unfinished: a sweep pending, a freeze that outlived its move
     t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
@@ -828,7 +834,7 @@ pub fn test_stmt(now: i64) -> Stmt {
 /// The block health view from the control tables (the status page, `azctl status`).
 pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHealth>, HranaError> {
     let t = read_health_tables(db, now).await?;
-    Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).health())
+    Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS.to_i64(), None).health())
 }
 
 /// `status.json` for the status page: per block, can it serve and is it degraded; per node, up or down.
@@ -916,7 +922,7 @@ pub async fn run_once_probed<H: HttpPost>(
     down_secs: Option<i64>,
     probes: &Probes,
 ) -> Result<Outcome, HranaError> {
-    let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
+    let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS.to_i64());
     let mut out = Outcome::default();
     let tables = read_tables(db, now).await?;
     out.problems.extend(tables.missing.iter().cloned());
@@ -1065,7 +1071,7 @@ pub async fn mark_sent<H: HttpPost>(
 
 /// How long a cron run gives the daily CT check (crt.sh, every domain): a source that hangs is
 /// dropped then, and tried again next day.
-pub const CT_DEADLINE_SECS: u64 = 60;
+pub const CT_DEADLINE_SECS: crate::units::Secs = crate::units::Secs::new(60);
 
 /// `work`, unless `timer` ends first: then None (the work is dropped).
 pub async fn before<T>(

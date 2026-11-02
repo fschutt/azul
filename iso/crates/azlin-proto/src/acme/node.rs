@@ -26,7 +26,8 @@ pub const TLS_DOMAINS_KEY: &str = "tls_domains";
 pub const MAX_TLS_DOMAINS: usize = 4;
 
 /// The longest CSR PEM a request row may carry (a P-256 request is under 1 KiB).
-pub const MAX_CSR_PEM_BYTES: usize = 2 * MAX_CSR_BYTES;
+pub const MAX_CSR_PEM_BYTES: crate::units::ByteSize =
+    crate::units::ByteSize::new(2 * MAX_CSR_BYTES.get());
 
 /// The domains of a [`TLS_DOMAINS_KEY`] value: comma separated, lower case, without a trailing
 /// dot, each a real domain (two labels or more), no repeats, at most [`MAX_TLS_DOMAINS`].
@@ -134,7 +135,7 @@ impl TlsRequest {
     /// The request's CSR, once the row is bounded, its signature verifies under the node's key
     /// (`nodes.sign_pubkey`), and the CSR carries the key and the names the row says.
     pub fn verify(&self, sign_pubkey: &str) -> Result<Csr, String> {
-        if self.csr_pem.len() > MAX_CSR_PEM_BYTES || self.names.len() > 4096 {
+        if self.csr_pem.len() > MAX_CSR_PEM_BYTES.to_usize() || self.names.len() > 4096 {
             return Err("the request row is too long".into());
         }
         let msg = request_msg(

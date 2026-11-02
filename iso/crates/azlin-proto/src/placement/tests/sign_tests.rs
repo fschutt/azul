@@ -188,7 +188,7 @@ fn a_retired_key_signs_no_new_epoch() {
     let rows = vec![k0.root_row(T0), k0.vouch(&k1, T0 + 3600)];
     let trust = key_trust(&[k0.pin(0)], &[], &rows, false);
     let (_, row) = chain(&k0, 1).remove(0);
-    let late = T0 + 3600 + KEY_OVERLAP_SECS;
+    let late = T0 + 3600 + KEY_OVERLAP_SECS.to_i64();
     assert_eq!(
         verify_row(&trust, &row, late),
         Err(Refusal::RetiredKey { key_gen: 0 })
@@ -283,7 +283,11 @@ fn a_disk_dropped_and_readded_to_burn_in_is_refused() {
     // the whole chain in one poll: refused at the drop, nothing above it taken
     let rows = [first_row.clone(), dropped_row.clone(), back_row.clone()];
     let out = accept(&trust, Some(&held), "eu1", &rows, T0);
-    assert!(out.take.is_none(), "taken: {:?}", out.take.map(|(r, _)| r.epoch));
+    assert!(
+        out.take.is_none(),
+        "taken: {:?}",
+        out.take.map(|(r, _)| r.epoch)
+    );
     assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
     assert_eq!((out.refused[0].epoch, &out.refused[0].refusal), (2, &want));
     assert!(out.refused[0].refusal.alerts(), "the operator is paged");
@@ -330,7 +334,11 @@ fn a_disk_dropped_and_readded_to_burn_in_is_refused() {
         &[first_row, gone_row, pruned_row],
         T0,
     );
-    assert_eq!(out.take.map(|(r, _)| r.epoch), Some(2), "out is a move the table allows");
+    assert_eq!(
+        out.take.map(|(r, _)| r.epoch),
+        Some(2),
+        "out is a move the table allows"
+    );
     assert_eq!(
         out.refused[0].refusal,
         Refusal::DroppedDisk {
@@ -382,7 +390,11 @@ fn a_successor_after_an_epoch_gap_is_checked_against_the_held_map() {
     ] {
         let from = first.disks[i].state;
         let out = gap(&third(&|m: &mut ClusterMap| m.disks[i].state = to));
-        assert!(out.take.is_none(), "disk {} {from:?} -> {to:?} taken over the gap", id(i));
+        assert!(
+            out.take.is_none(),
+            "disk {} {from:?} -> {to:?} taken over the gap",
+            id(i)
+        );
         assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
         assert_eq!(
             (out.refused[0].epoch, &out.refused[0].refusal),
@@ -398,7 +410,9 @@ fn a_successor_after_an_epoch_gap_is_checked_against_the_held_map() {
         assert!(out.refused[0].refusal.alerts());
     }
     // a disk gone over the gap
-    let out = gap(&third(&|m: &mut ClusterMap| m.disks.retain(|k| k.id != id(3))));
+    let out = gap(&third(&|m: &mut ClusterMap| {
+        m.disks.retain(|k| k.id != id(3))
+    }));
     assert!(out.take.is_none());
     assert_eq!(
         out.refused[0].refusal,
@@ -429,7 +443,10 @@ fn a_state_is_reachable_only_through_moves_the_table_allows() {
                 "{from:?} -> {next:?}"
             );
             if from.may_become(next) {
-                assert!(from.may_reach(next), "one step is a chain: {from:?} -> {next:?}");
+                assert!(
+                    from.may_reach(next),
+                    "one step is a chain: {from:?} -> {next:?}"
+                );
             }
         }
     }

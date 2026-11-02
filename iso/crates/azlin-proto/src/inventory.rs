@@ -22,7 +22,7 @@ use crate::keys::{ed, Seed};
 use crate::rowsig::Msg;
 
 /// A node's inventory JSON may be at most this long; a reader refuses longer ones unparsed.
-pub const MAX_INVENTORY_BYTES: usize = 64 * 1024;
+pub const MAX_INVENTORY_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(64 * 1024);
 /// At most this many disks and NICs in one report (a 24-bay chassis with spares fits easily).
 pub const MAX_INV_DISKS: usize = 64;
 pub const MAX_INV_NICS: usize = 16;
@@ -292,9 +292,10 @@ impl InventoryRow {
     /// The inventory, after the signature check against the node's key (`nodes.sign_pubkey`)
     /// and the size bounds.
     pub fn verify(&self, sign_pubkey: &str) -> Result<Inventory, String> {
-        if self.body.len() > MAX_INVENTORY_BYTES {
+        if self.body.len() > MAX_INVENTORY_BYTES.to_usize() {
             return Err(format!(
-                "the report is longer than {MAX_INVENTORY_BYTES} bytes"
+                "the report is longer than {MAX_INVENTORY_BYTES} bytes",
+                MAX_INVENTORY_BYTES = MAX_INVENTORY_BYTES.get()
             ));
         }
         let msg = inventory_msg(

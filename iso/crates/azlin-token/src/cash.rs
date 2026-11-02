@@ -17,7 +17,7 @@ pub const METHOD: &str = "cash";
 /// What every activation code starts with.
 pub const CODE_PREFIX: &str = "AZC1-";
 /// A cash checkout waits this long for the post (from its day).
-pub const EXPIRES_SECS: i64 = 60 * 86_400;
+pub const EXPIRES_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60 * 86_400);
 /// The bytes of the MAC in a code.
 pub const MAC_LEN: usize = 10;
 /// The checkout's status while no cash has arrived.

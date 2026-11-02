@@ -25,7 +25,7 @@ use serde::Serialize;
 
 /// The longest wait a latency fault adds to one I/O. The disk threads sleep for it, so an
 /// unbounded value would hang a disk for good instead of making it slow.
-pub const MAX_DELAY_MS: u64 = 120_000;
+pub const MAX_DELAY_MS: azlin_proto::units::Millis = azlin_proto::units::Millis::new(120_000);
 
 /// The places on the write path where a test can make the node crash, in the order a shard passes
 /// them: before its bytes are appended, after the append, after the batch's fdatasync, after its
@@ -157,7 +157,7 @@ impl Live {
                 .saturating_add(s.start_ms)
                 .saturating_add(s.step_ms.saturating_mul(steps));
         }
-        let wait = (ms > 0).then(|| Duration::from_millis(ms.min(MAX_DELAY_MS)));
+        let wait = (ms > 0).then(|| Duration::from_millis(ms.min(MAX_DELAY_MS.get())));
         if wait.is_some() {
             self.hits = self.hits.saturating_add(1);
         }

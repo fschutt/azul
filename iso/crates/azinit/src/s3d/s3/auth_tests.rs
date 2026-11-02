@@ -285,7 +285,7 @@ async fn auth_a_key_of_an_epoch_the_node_does_not_hold_is_a_session_to_refresh()
     );
     // a credential of the current epoch whose 12 h are over
     let mut old = principal(&f, Perms::Rw, None, Some("m_laptop"));
-    old.issued_at = f.now - creds::TEMP_LIFETIME_SECS - 60;
+    old.issued_at = f.now - creds::TEMP_LIFETIME_SECS.to_i64() - 60;
     old.expires_at = f.now - 60;
     let c = mint(&f, &old);
     let a = send(&front, request(&c, "GET", "/d-x/a.txt", b"")).await;
@@ -548,7 +548,14 @@ enum Told {
 
 /// The operations of the table: GetObject, PutObject, DeleteObject, UploadPart, ListObjectsV2 and
 /// a presigned GetObject, each signed by the owner's read-write device.
-const OPS: [&str; 6] = ["GET", "PUT", "DELETE", "UploadPart", "List", "presigned GET"];
+const OPS: [&str; 6] = [
+    "GET",
+    "PUT",
+    "DELETE",
+    "UploadPart",
+    "List",
+    "presigned GET",
+];
 
 /// `op` of OPS with `c`.
 fn op_request(c: &Credentials, op: &str) -> http::Request<s3s::Body> {
@@ -684,7 +691,11 @@ async fn auth_drive_state_by_op_table() {
                     assert_eq!(said(&a), (status, s3, Some(code.as_str())), "{at}");
                     assert!(!reached, "the store was reached: {at}");
                     if code == E::DeletePaused {
-                        let left: u64 = a.retry_after.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let left: u64 = a
+                            .retry_after
+                            .as_deref()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
                         assert!((3_500..=3_600).contains(&left), "Retry-After {left}: {at}");
                     }
                 }

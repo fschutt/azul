@@ -326,7 +326,7 @@ pub async fn handle(
                 "pause" => {
                     let secs = b
                         .for_secs
-                        .unwrap_or(DEFAULT_PAUSE_SECS)
+                        .unwrap_or(DEFAULT_PAUSE_SECS.to_i64())
                         .clamp(60, 7 * 86_400);
                     engine.pause(now().saturating_add(secs));
                 }

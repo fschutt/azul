@@ -85,7 +85,7 @@ const EARLIER_MAPS: usize = 2;
 /// changed, and at least this often.
 const FULL_STRAY_SECS: i64 = 7 * 86_400;
 /// A pause ends by itself after this long unless the operator gave another end.
-pub const DEFAULT_PAUSE_SECS: i64 = 24 * 3600;
+pub const DEFAULT_PAUSE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(24 * 3600);
 /// A group at risk is paged about at most once in this long.
 const PAGE_AGAIN_SECS: i64 = 86_400;
 /// Bytes of a shard of a full chunk: the backlog's estimate counts missing shards in these.
@@ -647,7 +647,7 @@ impl PgEngine {
         paged.retain(|pg, _| risk.contains_key(pg));
         let mut due: Vec<(u32, i64)> = risk
             .iter()
-            .filter(|(_, since)| now.saturating_sub(**since) > AT_RISK_PAGE_SECS)
+            .filter(|(_, since)| now.saturating_sub(**since) > AT_RISK_PAGE_SECS.to_i64())
             .filter(|(pg, _)| {
                 paged
                     .get(*pg)

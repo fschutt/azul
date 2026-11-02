@@ -354,7 +354,7 @@ pub async fn token_renew(
             ))
         })
         .collect();
-    let due = upkeep::due_nodes(&nodes, &newest, now, upkeep::RENEW_BEFORE_SECS);
+    let due = upkeep::due_nodes(&nodes, &newest, now, upkeep::RENEW_BEFORE_SECS.to_i64());
     let mut a = Action::new(
         "node token renew",
         dry_run,
@@ -2303,7 +2303,7 @@ pub fn copied_headers(got: &[(String, String)]) -> (String, Vec<(String, String)
 /// take to commit. ARCH27 K1-7: it said 30 s for "two polls of 10 s" while nodes poll every 30 s.
 pub fn freeze_secs(env: &str) -> u64 {
     if super::env::Env::of(env).is_dev() {
-        2 * super::dev::DEV_POLL_SECS + 2
+        2 * super::dev::DEV_POLL_SECS.get() + 2
     } else {
         2 * azinit::s3d::poll_interval(None).as_secs() + 10
     }
@@ -4092,7 +4092,8 @@ mod move_tests {
             freeze_secs("live")
         );
         assert!(freeze_secs("prod") > 2 * live_poll);
-        let dev_poll = azinit::s3d::poll_interval(Some(crate::ctl::dev::DEV_POLL_SECS)).as_secs();
+        let dev_poll =
+            azinit::s3d::poll_interval(Some(crate::ctl::dev::DEV_POLL_SECS.get())).as_secs();
         assert!(freeze_secs("dev") > 2 * dev_poll, "{}", freeze_secs("dev"));
     }
 }

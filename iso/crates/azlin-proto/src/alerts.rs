@@ -226,46 +226,46 @@ pub struct Rule {
 /// A node without a heartbeat this long is down for `node-down`. The block rules count a node
 /// down much sooner ([`crate::paging::HEARTBEAT_DOWN_SECS`]); a single node only notifies once a
 /// reboot or an upgrade could not explain the silence.
-pub const NODE_DOWN_SECS: i64 = 600;
+pub const NODE_DOWN_SECS: crate::units::Secs = crate::units::Secs::new(600);
 /// A registered node that never reported is down only after this long (it may still be booting
 /// for the first time).
-pub const NEVER_REPORTED_SECS: i64 = 3600;
+pub const NEVER_REPORTED_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// A boot that is not serving this long after it started is stuck; also how long a hand-over may
 /// wait for the next boot.
-pub const BOOT_STUCK_SECS: i64 = 900;
+pub const BOOT_STUCK_SECS: crate::units::Secs = crate::units::Secs::new(900);
 /// A crash-loop rollback or a lost chunk stays open this long.
-pub const EVENT_WINDOW_SECS: i64 = 86_400;
+pub const EVENT_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 /// The node's SNTP sync must fail this long (two periodic attempts) before it notifies.
-pub const TIME_SYNC_SECS: i64 = 3600;
+pub const TIME_SYNC_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// A heartbeat stamped this far from the control database's clock (either way), or this far in
 /// the future of the reader's, means the node's clock is off.
-pub const CLOCK_AHEAD_SECS: i64 = 120;
-pub const FIREWALL_SECS: i64 = 600;
-pub const DNS_FALLBACK_SECS: i64 = 1800;
-pub const DNS_STALE_SECS: i64 = 900;
+pub const CLOCK_AHEAD_SECS: crate::units::Secs = crate::units::Secs::new(120);
+pub const FIREWALL_SECS: crate::units::Secs = crate::units::Secs::new(600);
+pub const DNS_FALLBACK_SECS: crate::units::Secs = crate::units::Secs::new(1800);
+pub const DNS_STALE_SECS: crate::units::Secs = crate::units::Secs::new(900);
 /// A certificate notifies this long before it ends: two weeks to renew it.
-pub const CERT_WARN_SECS: i64 = 14 * 86_400;
+pub const CERT_WARN_SECS: crate::units::Secs = crate::units::Secs::new(14 * 86_400);
 /// Transient failures in a row (5-minute ticks) after which a node's renewal counts as failing.
 pub const RENEWAL_FAILING_ATTEMPTS: i64 = 6;
 /// A node's `tls_expired` event counts this long (the node reports it hourly).
-pub const TLS_EXPIRED_WINDOW_SECS: i64 = 2 * 3600;
+pub const TLS_EXPIRED_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(2 * 3600);
 /// A block without the next epoch's sealed secret notifies this long before that epoch starts.
-pub const EPOCH_WARN_SECS: i64 = 3 * 86_400;
-pub const REPAIR_STUCK_SECS: i64 = 2 * 3600;
+pub const EPOCH_WARN_SECS: crate::units::Secs = crate::units::Secs::new(3 * 86_400);
+pub const REPAIR_STUCK_SECS: crate::units::Secs = crate::units::Secs::new(2 * 3600);
 /// A node's copy of the control tables this old is stale; the node refuses writes after a day.
-pub const CONTROL_STALE_SECS: i64 = 1800;
+pub const CONTROL_STALE_SECS: crate::units::Secs = crate::units::Secs::new(1800);
 /// The token server's error events of this last stretch notify.
-pub const SERVER_ERRORS_SECS: i64 = 3600;
+pub const SERVER_ERRORS_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// The token server ticks hourly; three missed ticks notify.
-pub const TOKEN_SERVER_STALLED_SECS: i64 = 3 * 3600;
+pub const TOKEN_SERVER_STALLED_SECS: crate::units::Secs = crate::units::Secs::new(3 * 3600);
 /// A canary without a finished round for this long has stopped (`canary-stalled`).
-pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
+pub const CANARY_STALLED_SECS: crate::units::Secs = crate::units::Secs::new(3 * 3600);
 /// A canary that never finished a round warns this long after the first server was registered
 /// (`canary-stalled`, ENTERPRISE27 M41): a cluster that stores bytes has its canary running.
 pub const CANARY_FIRST_SECS: i64 = 24 * 3600;
 /// The control database's last off-site export this old is stale (`backup-stale`): the export
 /// runs daily, so two hours of retries pass before it pages.
-pub const BACKUP_STALE_SECS: i64 = 26 * 3600;
+pub const BACKUP_STALE_SECS: crate::units::Secs = crate::units::Secs::new(26 * 3600);
 /// The window the customer-facing S3 alerts judge (ENTERPRISE27 M39): `block_stats` holds a row
 /// every 5 minutes from each block's leader.
 pub const S3_WINDOW_SECS: i64 = 15 * 60;
@@ -279,29 +279,29 @@ pub const S3_P99_MS: i64 = 2_000;
 pub const S3_MIN_SAMPLES: i64 = 2;
 /// A bucket move's sweep pending this long after its freeze pages its destination block
 /// (`move-sweep-pending`): the move tries it for five minutes itself first.
-pub const MOVE_SWEEP_GRACE_SECS: i64 = 15 * 60;
+pub const MOVE_SWEEP_GRACE_SECS: crate::units::Secs = crate::units::Secs::new(15 * 60);
 /// A bucket move's write freeze still on its source block this long pages it (`move-frozen`): a
 /// move holds writes for seconds, so this one stopped in its freeze.
-pub const MOVE_FROZEN_SECS: i64 = 3600;
+pub const MOVE_FROZEN_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// An operator's grant on a customer's bucket in live (`operator-credential`) is told about
 /// within this long of it; each hour's grants make one notice.
-pub const OPERATOR_CREDENTIAL_WINDOW_SECS: i64 = 3600;
+pub const OPERATOR_CREDENTIAL_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// A node's Turso token notifies this long before it ends (the upkeep renews 4 days ahead of
 /// the end of a 7-day token, every hour: a day of failed renewals).
-pub const NODE_TOKEN_WARN_SECS: i64 = 3 * 86_400;
+pub const NODE_TOKEN_WARN_SECS: crate::units::Secs = crate::units::Secs::new(3 * 86_400);
 /// The token server's and the watcher's own Turso tokens notify this long before they end.
-pub const SERVICE_TOKEN_WARN_SECS: i64 = 14 * 86_400;
+pub const SERVICE_TOKEN_WARN_SECS: crate::units::Secs = crate::units::Secs::new(14 * 86_400);
 /// Dropped log lines or events count this long.
-pub const LOGS_DROPPED_WINDOW_SECS: i64 = 3600;
+pub const LOGS_DROPPED_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// At most this many notices go out in one run ...
 pub const MAX_NOTICES_PER_RUN: usize = 10;
 /// ... and this many in an hour; what is over waits, and one [`Class::More`] notice per hour says so.
 pub const MAX_NOTICES_PER_HOUR: usize = 30;
 /// Resolved pages this old are not announced any more (a run that failed for a day does not send
 /// a burst of stale all-clears).
-pub const RESOLVED_NOTICE_SECS: i64 = 86_400;
+pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 /// A test page nobody could be told about closes after this long.
-pub const TEST_EXPIRES_SECS: i64 = 86_400;
+pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 const MIN: i64 = 60;
 const HOUR: i64 = 3600;
@@ -1167,7 +1167,7 @@ pub struct NodeConditions {
 
 impl NodeConditions {
     /// The longest `conditions` text read; a longer one (a broken or hostile row) counts as none.
-    pub const MAX_BYTES: usize = 2048;
+    pub const MAX_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(2048);
 
     /// The conditions in `text`: absent when it is empty; failed when it is too long or not the
     /// JSON object (K5: read as none, its firewall, time, DNS and control-age pages stayed silent;
@@ -1381,10 +1381,12 @@ impl NodeFacts {
     /// stamp is that far ahead of `now` (a clock behind cannot be told from silence there).
     pub fn clock_off(&self, now: i64) -> bool {
         match self.clock_offset {
-            Some(offset) => offset.unsigned_abs() > CLOCK_AHEAD_SECS.unsigned_abs(),
-            None => self
-                .reported_at
-                .is_some_and(|t| t.saturating_sub(now) > CLOCK_AHEAD_SECS),
+            Some(offset) => {
+                offset.unsigned_abs() > CLOCK_AHEAD_SECS.to_i64().to_i64().to_i64().unsigned_abs()
+            }
+            None => self.reported_at.is_some_and(|t| {
+                t.saturating_sub(now) > CLOCK_AHEAD_SECS.to_i64().to_i64().to_i64()
+            }),
         }
     }
 }
@@ -1454,7 +1456,7 @@ pub struct ServiceFacts {
 pub const DAILY_REPORT_SECS_OF_DAY: i64 = 7 * 3600;
 
 /// How far back an undecided SEPA return or chargeback pages the operator.
-pub const REVERSALS_WINDOW_SECS: i64 = 30 * DAY;
+pub const REVERSALS_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(30 * DAY as u64);
 
 /// What the token server's capacity status says (its tick writes it every 5 minutes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1470,7 +1472,7 @@ pub struct CapacityFacts {
 }
 
 /// A capacity status this old is not believed (a stopped tick has its own alert).
-pub const CAPACITY_STATUS_STALE_SECS: i64 = 86_400;
+pub const CAPACITY_STATUS_STALE_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 impl Facts {
     /// Every block's health for the block rules and the status page.
@@ -1495,9 +1497,10 @@ impl Facts {
                         missing_pieces: n.missing_pieces,
                         failed_disks: if n.placed_storage { 0 } else { n.failed_disks },
                         smart_warning_disks: n.smart_warning_disks,
-                        cert_expired: n
-                            .tls_expired_at
-                            .is_some_and(|t| now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS),
+                        cert_expired: n.tls_expired_at.is_some_and(|t| {
+                            now.saturating_sub(t)
+                                < TLS_EXPIRED_WINDOW_SECS.to_i64().to_i64().to_i64()
+                        }),
                     })
                     .collect(),
             })
@@ -1632,7 +1635,7 @@ pub fn evaluate(facts: &Facts) -> Vec<Alert> {
     let down_secs = if facts.down_secs > 0 {
         facts.down_secs
     } else {
-        HEARTBEAT_DOWN_SECS
+        HEARTBEAT_DOWN_SECS.to_i64().to_i64().to_i64()
     };
     let health = facts.health();
     let mut out: Vec<Alert> = Vec::new();
@@ -1676,13 +1679,14 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     // a node that serves an expired certificate pages its block whatever tls_certs says
     let served_expired = f.nodes.iter().any(|n| {
         n.block_id == b.id
-            && n.tls_expired_at
-                .is_some_and(|t| now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS)
+            && n.tls_expired_at.is_some_and(|t| {
+                now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS.to_i64().to_i64().to_i64()
+            })
     });
     let left = b.cert_not_after.map(|t| t.saturating_sub(now));
     if served_expired || left.is_some_and(|l| l <= 0) {
         out.push(Alert::of_block(Class::CertExpired, b.id));
-    } else if left.is_some_and(|l| l < CERT_WARN_SECS) {
+    } else if left.is_some_and(|l| l < CERT_WARN_SECS.to_i64().to_i64().to_i64()) {
         out.push(Alert::of_block(Class::CertExpiring, b.id));
     }
     // credentials of an epoch verify only with its sealed block secret
@@ -1690,8 +1694,8 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     let next = current.saturating_add(1);
     let (_, current_end) = crate::creds::epoch_window(current);
     let missing_now = !b.sealed_epochs.contains(&current);
-    let missing_next =
-        !b.sealed_epochs.contains(&next) && current_end.saturating_sub(now) < EPOCH_WARN_SECS;
+    let missing_next = !b.sealed_epochs.contains(&next)
+        && current_end.saturating_sub(now) < EPOCH_WARN_SECS.to_i64().to_i64().to_i64();
     if missing_now || missing_next {
         out.push(Alert::of_block(Class::SecretsEnding, b.id));
     }
@@ -1700,10 +1704,16 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     }
     // a bucket move left unfinished: its sweep pending here, or its freeze holding writes here
     let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
-    if lasted(b.move_sweep_pending_since, MOVE_SWEEP_GRACE_SECS) {
+    if lasted(
+        b.move_sweep_pending_since,
+        MOVE_SWEEP_GRACE_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(Alert::of_block(Class::MoveSweepPending, b.id));
     }
-    if lasted(b.move_frozen_since, MOVE_FROZEN_SECS) {
+    if lasted(
+        b.move_frozen_since,
+        MOVE_FROZEN_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(Alert::of_block(Class::MoveFrozen, b.id));
     }
     // what the block's customers see (M39): server errors, and every sample slow
@@ -1730,7 +1740,10 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     let mut out = Vec::new();
     // a page about the boot explains the node's silence: it covers node-down
     let mut explains_silence = false;
-    let crashed = within(n.crash_rollback_at, EVENT_WINDOW_SECS);
+    let crashed = within(
+        n.crash_rollback_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    );
     if crashed {
         out.push(alert(Class::CrashLoopRollback));
         explains_silence = true;
@@ -1741,8 +1754,18 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         let stopping = b.phase == PHASE_STOPPING;
         let pending = upgrade.starts_with("pending:");
         let handover = upgrade.starts_with("handover:");
-        let stuck_update = (pending && !serving && lasted(Some(b.started_at), BOOT_STUCK_SECS))
-            || (handover && stopping && lasted(Some(b.updated_at), BOOT_STUCK_SECS));
+        let stuck_update = (pending
+            && !serving
+            && lasted(
+                Some(b.started_at),
+                BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
+            ))
+            || (handover
+                && stopping
+                && lasted(
+                    Some(b.updated_at),
+                    BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
+                ));
         if stuck_update {
             out.push(alert(Class::UpgradeStuck));
             explains_silence = true;
@@ -1757,17 +1780,20 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
             && !handover
             && !serving
             && !stopping
-            && lasted(Some(b.started_at), BOOT_STUCK_SECS)
+            && lasted(
+                Some(b.started_at),
+                BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
+            )
         {
             out.push(alert(Class::BootStuck));
             explains_silence = true;
         }
     }
     let age = n.heartbeat_age(now);
-    let down_after = NODE_DOWN_SECS.max(f.down_secs);
+    let down_after = NODE_DOWN_SECS.to_i64().to_i64().to_i64().max(f.down_secs);
     let silent = match age {
         Some(a) => a > down_after,
-        None => now.saturating_sub(n.created_at) > NEVER_REPORTED_SECS,
+        None => now.saturating_sub(n.created_at) > NEVER_REPORTED_SECS.to_i64().to_i64().to_i64(),
     };
     if silent && !block_down && !explains_silence {
         out.push(alert(Class::NodeDown));
@@ -1778,85 +1804,141 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if reporting {
         let c = &n.conditions;
         let ahead = n.clock_off(now);
-        let never_set = n
-            .boot
-            .as_ref()
-            .is_some_and(|b| !b.clock_ok && lasted(Some(b.started_at), BOOT_STUCK_SECS));
-        if lasted(c.time_sync_failed_since, TIME_SYNC_SECS) || never_set || ahead {
+        let never_set = n.boot.as_ref().is_some_and(|b| {
+            !b.clock_ok
+                && lasted(
+                    Some(b.started_at),
+                    BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
+                )
+        });
+        if lasted(
+            c.time_sync_failed_since,
+            TIME_SYNC_SECS.to_i64().to_i64().to_i64(),
+        ) || never_set
+            || ahead
+        {
             out.push(alert(Class::TimeSync));
         }
-        if lasted(c.firewall_failed_since, FIREWALL_SECS) {
+        if lasted(
+            c.firewall_failed_since,
+            FIREWALL_SECS.to_i64().to_i64().to_i64(),
+        ) {
             out.push(alert(Class::Firewall));
         }
-        if lasted(c.dns_fallback_since, DNS_FALLBACK_SECS) {
+        if lasted(
+            c.dns_fallback_since,
+            DNS_FALLBACK_SECS.to_i64().to_i64().to_i64(),
+        ) {
             out.push(alert(Class::DnsFallback));
         }
-        if lasted(c.dns_stale_since, DNS_STALE_SECS) {
+        if lasted(c.dns_stale_since, DNS_STALE_SECS.to_i64().to_i64().to_i64()) {
             out.push(alert(Class::DnsStale));
         }
-        if lasted(c.control_at, CONTROL_STALE_SECS) {
+        if lasted(c.control_at, CONTROL_STALE_SECS.to_i64().to_i64().to_i64()) {
             out.push(alert(Class::ControlStale));
         }
         if n.failed_disks > 0 {
             out.push(alert(Class::DiskFailed));
         }
-        if n.missing_pieces > 0 && lasted(n.repair_progress_at, REPAIR_STUCK_SECS) {
+        if n.missing_pieces > 0
+            && lasted(
+                n.repair_progress_at,
+                REPAIR_STUCK_SECS.to_i64().to_i64().to_i64(),
+            )
+        {
             out.push(alert(Class::RepairStuck));
         }
     }
-    if within(n.piece_lost_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.piece_lost_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::ChunksLost));
     }
-    if within(n.pg_at_risk_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.pg_at_risk_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::PgAtRisk));
     }
-    if within(n.map_refused_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.map_refused_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::MapRefused));
     }
-    if within(n.disk_attention_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.disk_attention_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::DiskAttention));
     }
-    if within(n.disks_server_wide_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.disks_server_wide_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::DisksServerWide));
     }
-    if within(n.disks_missing_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.disks_missing_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::DisksMissing));
     }
-    if within(n.meta_corrupt_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.meta_corrupt_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::MetaCorrupt));
     }
-    if within(n.meta_disk_full_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.meta_disk_full_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::MetaDiskFull));
     }
-    if within(n.tls_pin_at, EVENT_WINDOW_SECS) {
+    if within(n.tls_pin_at, EVENT_WINDOW_SECS.to_i64().to_i64().to_i64()) {
         out.push(alert(Class::TlsPin));
     }
-    if within(n.offsite_lag_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.offsite_lag_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::OffsiteLag));
     }
-    if within(n.offsite_missing_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.offsite_missing_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::OffsiteMissing));
     }
-    if within(n.offsite_gap_at, EVENT_WINDOW_SECS) {
+    if within(
+        n.offsite_gap_at,
+        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::OffsiteGap));
     }
     if n.token_until
-        .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
+        .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64().to_i64().to_i64())
     {
         out.push(alert(Class::NodeTokenEnding));
     }
     // from Turso's rows, not the node's report: they hold for a silent node too
     if n.own_cert_until
-        .is_some_and(|t| t.saturating_sub(now) < CERT_WARN_SECS)
+        .is_some_and(|t| t.saturating_sub(now) < CERT_WARN_SECS.to_i64().to_i64().to_i64())
     {
         out.push(alert(Class::NodeCertExpiring));
     }
     if n.cert_renewal_failing {
         out.push(alert(Class::CertRenewalFailing));
     }
-    if within(n.logs_dropped_at, LOGS_DROPPED_WINDOW_SECS)
-        || within(n.events_dropped_at, LOGS_DROPPED_WINDOW_SECS)
-    {
+    if within(
+        n.logs_dropped_at,
+        LOGS_DROPPED_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) || within(
+        n.events_dropped_at,
+        LOGS_DROPPED_WINDOW_SECS.to_i64().to_i64().to_i64(),
+    ) {
         out.push(alert(Class::LogsDropped));
     }
     out
@@ -1866,8 +1948,11 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
 fn service_alerts(f: &Facts) -> Vec<Alert> {
     let now = f.now;
     let s = &f.service;
-    let ending =
-        |t: Option<i64>| t.is_some_and(|t| t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS);
+    let ending = |t: Option<i64>| {
+        t.is_some_and(|t| {
+            t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS.to_i64().to_i64().to_i64()
+        })
+    };
     let mut out = Vec::new();
     if s.server_errors > 0 {
         out.push(Alert::plain(Class::TokenServerErrors));
@@ -1875,9 +1960,9 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     if s.ct_unknown > 0 {
         out.push(Alert::plain(Class::CertUnknown));
     }
-    if s.token_server_tick_at
-        .is_some_and(|t| now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS)
-    {
+    if s.token_server_tick_at.is_some_and(|t| {
+        now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS.to_i64().to_i64().to_i64()
+    }) {
         out.push(Alert::plain(Class::TokenServerStalled));
     }
     if ending(s.token_server_token_until) {
@@ -1887,7 +1972,7 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         out.push(Alert::plain(Class::WatcherTokenEnding));
     }
     if s.canary_failed_at
-        .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS)
+        .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS.to_i64().to_i64().to_i64())
     {
         out.push(Alert::plain(Class::CanaryFailed));
     }
@@ -1910,23 +1995,23 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         && first_server.is_some_and(|t| now.saturating_sub(t) >= CANARY_FIRST_SECS);
     if never
         || s.canary_at
-            .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS)
+            .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS.to_i64())
     {
         out.push(Alert::plain(Class::CanaryStalled));
     }
     if s.turso_export_at
-        .is_some_and(|t| now.saturating_sub(t) >= BACKUP_STALE_SECS)
+        .is_some_and(|t| now.saturating_sub(t) >= BACKUP_STALE_SECS.to_i64().to_i64().to_i64())
     {
         out.push(Alert::plain(Class::BackupStale));
     }
-    if s.operator_credential_at
-        .is_some_and(|t| now.saturating_sub(t) < OPERATOR_CREDENTIAL_WINDOW_SECS)
-    {
+    if s.operator_credential_at.is_some_and(|t| {
+        now.saturating_sub(t) < OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64().to_i64().to_i64()
+    }) {
         out.push(Alert::plain(Class::OperatorCredential));
     }
-    let fresh = s
-        .capacity
-        .filter(|c| now.saturating_sub(c.at) < CAPACITY_STATUS_STALE_SECS);
+    let fresh = s.capacity.filter(|c| {
+        now.saturating_sub(c.at) < CAPACITY_STATUS_STALE_SECS.to_i64().to_i64().to_i64()
+    });
     if let Some(c) = fresh {
         if c.growth {
             out.push(Alert::plain(Class::CapacityGrowth));
@@ -2017,7 +2102,9 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
         }
         // nothing evaluates a test page: it closes once it went out, or after a day
         if class == Class::Test {
-            if r.delivered_at.is_some() || now.saturating_sub(r.opened_at) > TEST_EXPIRES_SECS {
+            if r.delivered_at.is_some()
+                || now.saturating_sub(r.opened_at) > TEST_EXPIRES_SECS.to_i64().to_i64().to_i64()
+            {
                 steps.push(Step::Resolve { id: r.id });
             }
             continue;
@@ -2064,7 +2151,7 @@ impl Mute {
 
 /// The longest silence: 90 days. A silence always ends; a condition that should never page again
 /// is a change to the rules, not a silence.
-pub const MAX_SILENCE_SECS: i64 = 90 * DAY;
+pub const MAX_SILENCE_SECS: crate::units::Secs = crate::units::Secs::new(90 * DAY as u64);
 
 /// The labels a silence can match on: the alert's class, the node and block it is about, the site
 /// its node stands at, and its severity.
@@ -2210,10 +2297,10 @@ impl Silence {
         if secs <= 0 {
             return Err("a silence needs a duration (--for 14d)".into());
         }
-        if secs > MAX_SILENCE_SECS {
+        if secs > MAX_SILENCE_SECS.to_i64().to_i64().to_i64() {
             return Err(format!(
                 "a silence lasts at most {} days",
-                MAX_SILENCE_SECS / DAY
+                MAX_SILENCE_SECS.to_i64().to_i64().to_i64() / DAY
             ));
         }
         Ok(Silence {
@@ -2395,7 +2482,8 @@ pub fn due_notices_with(
                 if r.delivered_at.is_some()
                     && r.resolved_sent_at.is_none()
                     && !rule.cleared.is_empty()
-                    && now.saturating_sub(resolved) < RESOLVED_NOTICE_SECS =>
+                    && now.saturating_sub(resolved)
+                        < RESOLVED_NOTICE_SECS.to_i64().to_i64().to_i64() =>
             {
                 due.push((
                     (rule.severity, true, resolved, r.id),

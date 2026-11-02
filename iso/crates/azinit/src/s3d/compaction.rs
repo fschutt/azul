@@ -30,11 +30,11 @@ use super::Node;
 use crate::util::now;
 
 /// Raw rows are kept this many days.
-pub const RAW_DAYS: i64 = 3;
+pub const RAW_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(3);
 /// Hourly `block_stats` rollups are kept this many days.
-pub const HOURLY_DAYS: i64 = 90;
+pub const HOURLY_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(90);
 /// Event rollups and archives are kept this many days.
-pub const ROLLUP_DAYS: i64 = 365;
+pub const ROLLUP_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(365);
 const DAY: i64 = 86_400;
 /// Raw events read at once: with each message at most [`azlin_proto::stmts::EVENT_MESSAGE_MAX`],
 /// a page stays under sqld's 10 MB answer (it was 4,000 rows of any size).
@@ -150,7 +150,7 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         return Err("no nodes in the block".into());
     }
     let t = now();
-    let raw = raw_secs.unwrap_or(RAW_DAYS * DAY);
+    let raw = raw_secs.unwrap_or(RAW_DAYS.to_i64() * DAY);
     // whole days only: a day is compacted once all of it is older than the raw window
     let cutoff = if raw_secs.is_some() {
         t - raw
@@ -362,7 +362,7 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
     client
         .execute_many(&[Stmt::new(
             "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
-            args![block_id, t - HOURLY_DAYS * DAY],
+            args![block_id, t - HOURLY_DAYS.to_i64() * DAY],
         )])
         .await
         .map_err(|e| e.to_string())?;
@@ -423,7 +423,7 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
     }
 
     // 4. a year: rollups and archives
-    let old_day = ymd(t - ROLLUP_DAYS * DAY);
+    let old_day = ymd(t - ROLLUP_DAYS.to_i64() * DAY);
     let old = client
         .query(
             "select object_key from event_archives where block_id = ? and day < ?",

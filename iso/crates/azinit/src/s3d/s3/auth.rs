@@ -163,7 +163,8 @@ pub fn copy_source_refusal(
 
 /// A key of an unknown generation makes the node poll the control plane before judging it, at
 /// most once per this many seconds: the key is not checked yet, and anyone can send one.
-pub const UNKNOWN_GENERATION_POLL_SECS: i64 = 10;
+pub const UNKNOWN_GENERATION_POLL_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(10);
 
 /// Whether a request may force a control poll now; `last` is when the last one was forced. One
 /// caller wins per `spacing` seconds (a clock that steps back wins nothing until it catches up).
@@ -189,7 +190,7 @@ async fn epoch_secret_for(control: &Control, block: u32, word: u32) -> Option<[u
     if !st.unknown_generation(word) {
         return None;
     }
-    if !take_poll_turn(&LAST_FORCED, now(), UNKNOWN_GENERATION_POLL_SECS) {
+    if !take_poll_turn(&LAST_FORCED, now(), UNKNOWN_GENERATION_POLL_SECS.to_i64()) {
         return None;
     }
     control.refresh_now().await;

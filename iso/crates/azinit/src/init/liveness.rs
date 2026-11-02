@@ -7,13 +7,13 @@
 //! stops kicking the hardware watchdog, and the watchdog resets the machine.
 
 /// How often the admin port is asked.
-pub const PROBE_EVERY_SECS: u64 = 30;
+pub const PROBE_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 /// No answer this long: s3d is hung.
-pub const HUNG_AFTER_SECS: u64 = 90;
+pub const HUNG_AFTER_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90);
 /// A fresh s3d gets this long to open its admin port.
-pub const START_GRACE_SECS: u64 = 60;
+pub const START_GRACE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 /// A killed s3d still running after this long: the kernel is in trouble.
-pub const KILL_GRACE_SECS: u64 = 120;
+pub const KILL_GRACE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(120);
 
 /// What one probe means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,15 +58,15 @@ impl Liveness {
             return Verdict::Fine;
         }
         if let Some(k) = self.killed_at {
-            return if now.saturating_sub(k) >= KILL_GRACE_SECS {
+            return if now.saturating_sub(k) >= KILL_GRACE_SECS.get() {
                 Verdict::StopKicking
             } else {
                 Verdict::Fine
             };
         }
         let since = self.last_ok.map_or(started, |t| t.max(started));
-        if now.saturating_sub(started) >= START_GRACE_SECS
-            && now.saturating_sub(since) >= HUNG_AFTER_SECS
+        if now.saturating_sub(started) >= START_GRACE_SECS.get()
+            && now.saturating_sub(since) >= HUNG_AFTER_SECS.get()
         {
             self.killed_at = Some(now);
             return Verdict::Kill;
@@ -104,7 +104,7 @@ pub fn thread(
         .spawn(move || {
             let mut l = Liveness::default();
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(PROBE_EVERY_SECS));
+                std::thread::sleep(PROBE_EVERY_SECS.to_duration());
                 let s = started.load(Ordering::Relaxed);
                 let running = (s > 0).then(|| s - 1);
                 let answered = super::upgrade::http_status(admin_port).is_some();
@@ -115,7 +115,7 @@ pub fn thread(
                         }
                     }
                     Verdict::Kill => {
-                        crate::initwarn!("liveness: s3d's admin port answered nothing for {HUNG_AFTER_SECS} s: killing it");
+                        crate::initwarn!("liveness: s3d's admin port answered nothing for {HUNG_AFTER_SECS} s: killing it", HUNG_AFTER_SECS = HUNG_AFTER_SECS.get());
                         if tx.send(super::power::Request::KillHung).is_err() {
                             // The main loop is gone: init is shutting down.
                             return;
@@ -123,7 +123,7 @@ pub fn thread(
                     }
                     Verdict::StopKicking => {
                         if !hold.swap(true, Ordering::Relaxed) {
-                            crate::initwarn!("liveness: the killed s3d is still there after {KILL_GRACE_SECS} s: no more watchdog kicks, the machine resets");
+                            crate::initwarn!("liveness: the killed s3d is still there after {KILL_GRACE_SECS} s: no more watchdog kicks, the machine resets", KILL_GRACE_SECS = KILL_GRACE_SECS.get());
                         }
                     }
                 }

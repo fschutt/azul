@@ -39,11 +39,11 @@ use azlin_contract::{
 use crate::{log_err, Config, Problem, Response, Service};
 
 /// How long a price view is used before it is read again.
-pub const VIEW_REFRESH_SECS: i64 = 600;
+pub const VIEW_REFRESH_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 /// After a failed read, the next try waits this long (the last good view serves meanwhile).
-pub const RETRY_SECS: i64 = 60;
+pub const RETRY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 /// The fill of the watched tiers is read this often (it reads 35 days of daily samples).
-pub const FILL_EVERY_SECS: i64 = 3600;
+pub const FILL_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// The `node_events` kind of a price or capacity problem of the token server.
 pub const EVENT_PRICES: &str = "token_prices";
 
@@ -401,10 +401,10 @@ pub async fn view<H: HttpPost>(svc: &Service<H>, now: i64) -> Arc<PriceView> {
     };
     if let Some(v) = &cached {
         let age = now.saturating_sub(v.fetched_at);
-        if (0..VIEW_REFRESH_SECS).contains(&age) {
+        if (0..VIEW_REFRESH_SECS.to_i64()).contains(&age) {
             return v.clone();
         }
-        if (0..RETRY_SECS).contains(&now.saturating_sub(failed_at)) {
+        if (0..RETRY_SECS.to_i64()).contains(&now.saturating_sub(failed_at)) {
             return v.clone();
         }
     }
@@ -741,7 +741,7 @@ async fn fills<H: HttpPost>(
     slots: &BTreeMap<String, u64>,
     now: i64,
 ) -> Result<Vec<FillReport>, HranaError> {
-    let since = now - (prices::TREND_DAYS + 5) * 86_400;
+    let since = now - (prices::TREND_DAYS.to_i64() + 5) * 86_400;
     let rows = rows_or_empty(
         svc,
         "select at, quota_bytes, sum(buckets) as buckets, sum(stored_bytes) as stored from quota_usage where at > ? and at % 86400 = 0 group by at, quota_bytes order by at",
@@ -824,7 +824,7 @@ pub async fn report<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
     }
     let due = {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        now.saturating_sub(st.last_fill_at) >= FILL_EVERY_SECS
+        now.saturating_sub(st.last_fill_at) >= FILL_EVERY_SECS.to_i64()
     };
     if due {
         match fills(svc, &ladder, &view.slots, now).await {

@@ -590,7 +590,7 @@ fn given_key(body: &J) -> &str {
 // ---- the lookup by recovery key (§18.8: the kit leaves the drive id out on purpose) ----------
 
 /// How long a lookup challenge is good for.
-pub const CHALLENGE_SECS: i64 = 300;
+pub const CHALLENGE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 
 /// What a lookup challenge's MAC covers: its expiry and its random part (no table of that name:
 /// no row's MAC is one).
@@ -608,7 +608,7 @@ pub fn challenge<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let held = svc.config().masters();
     let master = crate::pick_master(&held, &[])
         .ok_or_else(|| Response::error(500, "internal", "no token master"))?;
-    let expires = now + CHALLENGE_SECS;
+    let expires = now + CHALLENGE_SECS.to_i64();
     let nonce = azlin_proto::b64url(&azlin_proto::random_vec(18));
     let mac = rowsig::row_mac(&master, &challenge_msg(expires, &nonce));
     Ok(Response::json(
@@ -631,7 +631,7 @@ fn challenge_ok(held: &[MasterKey], c: &str, now: i64) -> bool {
     let Ok(expires) = expires.parse::<i64>() else {
         return false;
     };
-    if expires <= now || expires > now + CHALLENGE_SECS {
+    if expires <= now || expires > now + CHALLENGE_SECS.to_i64() {
         return false;
     }
     rowsig::mac_ok(held, &challenge_msg(expires, nonce), Some(mac))

@@ -50,7 +50,7 @@ use super::Node;
 use crate::util::now;
 
 /// An export is made again once the last one is this old.
-pub const EVERY_SECS: i64 = 86_400;
+pub const EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
 /// node_config's key for the days older exports stay in the copy ([`KEEP`] when unset); the
 /// operator's `envs.<env>.backup_keep_days` is the same for the exports AzCtl makes.
 pub const KEEP_DAYS_KEY: &str = "backup_keep_days";
@@ -106,20 +106,21 @@ pub fn plan_of(cfg: &OffsiteToml, keep: Days) -> Result<Plan, String> {
 /// How far ahead of this server's clock an export's stamp may be and still count: past it, a
 /// clock ran ahead (the exporter's or this server's). One stamped a year ahead by a node whose
 /// clock jumped would otherwise stop every node's daily export for that year, silently.
-pub const STAMP_AHEAD_MAX_SECS: i64 = 3_600;
+pub const STAMP_AHEAD_MAX_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3_600);
 
 /// Whether an export is due at `now` after the last one at `last` (none: never made; 0: never
 /// succeeded; stamped more than [`STAMP_AHEAD_MAX_SECS`] ahead: no export to go by).
 pub fn due(last: Option<i64>, now: i64) -> bool {
     last.is_none_or(|t| {
-        t > now.saturating_add(STAMP_AHEAD_MAX_SECS) || now.saturating_sub(t) >= EVERY_SECS
+        t > now.saturating_add(STAMP_AHEAD_MAX_SECS.to_i64())
+            || now.saturating_sub(t) >= EVERY_SECS.to_i64()
     })
 }
 
 /// The export as the file the copy keeps: JSON, brotli as `azctl backup` compresses it, then
 /// encrypted to `recipients` (an age v1 file `azctl backup drill --from` opens).
 pub fn seal(e: &Export, recipients: &[[u8; 32]]) -> Result<Vec<u8>, String> {
-    seal_capped(e, recipients, backup::MAX_EXPORT_BYTES)
+    seal_capped(e, recipients, backup::MAX_EXPORT_BYTES.get())
 }
 
 /// [`seal`] with `cap` in place of [`backup::MAX_EXPORT_BYTES`].
@@ -225,8 +226,8 @@ pub async fn last_export<H: HttpPost>(
              max(case when at > ? then at end) as ahead \
              from node_events where kind = ? and level = 'info'",
             vec![
-                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS)),
-                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS)),
+                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS.to_i64())),
+                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS.to_i64())),
                 Value::Text(EVENT_KIND.as_str().into()),
             ],
         )

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The TTL of every answer: short, so the node's resolver (its minimum TTL a dev knob) asks again.
-pub const TTL_SECS: u32 = 1;
+pub const TTL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(1);
 
 const TYPE_A: u16 = 1;
 const CLASS_IN: u16 = 1;
@@ -60,7 +60,7 @@ pub fn answer(query: &[u8], names: &[(String, Ipv4Addr)]) -> Option<Vec<u8>> {
         out.extend_from_slice(&[0xc0, 0x0c]); // the name: a pointer to the question's
         out.extend_from_slice(&TYPE_A.to_be_bytes());
         out.extend_from_slice(&CLASS_IN.to_be_bytes());
-        out.extend_from_slice(&TTL_SECS.to_be_bytes());
+        out.extend_from_slice(&(TTL_SECS.get() as u32).to_be_bytes());
         out.extend_from_slice(&4u16.to_be_bytes());
         out.extend_from_slice(&ip.octets());
     }
@@ -178,7 +178,7 @@ mod tests {
             r[r.len() - 8],
             r[r.len() - 7],
         ]);
-        assert_eq!(ttl, TTL_SECS);
+        assert_eq!(ttl, TTL_SECS.get() as u32);
     }
 
     #[test]

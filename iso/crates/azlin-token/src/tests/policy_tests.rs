@@ -33,11 +33,19 @@ fn an_unpaid_drive_meets_numbered_notices_then_read_only_and_never_a_deletion() 
     let ended = policy::notices("active", Some(p), None, p + DAY);
     assert_eq!(
         ended[1].next,
-        Some(("read_only", p + GRACE_SECS)),
+        Some(("read_only", p + GRACE_SECS.to_i64())),
         "it says when"
     );
-    assert!(!policy::read_only_due("active", Some(p), p + GRACE_SECS));
-    assert!(policy::read_only_due("active", Some(p), p + GRACE_SECS + 1));
+    assert!(!policy::read_only_due(
+        "active",
+        Some(p),
+        p + GRACE_SECS.to_i64()
+    ));
+    assert!(policy::read_only_due(
+        "active",
+        Some(p),
+        p + GRACE_SECS.to_i64() + 1
+    ));
     let late = policy::notices("read_only", Some(p), None, p + 400 * DAY);
     assert_eq!(
         kinds(&late),
@@ -49,10 +57,13 @@ fn an_unpaid_drive_meets_numbered_notices_then_read_only_and_never_a_deletion() 
     );
     assert_eq!(
         late[2].next,
-        Some(("archived", p + GRACE_SECS + azlin_contract::READ_ONLY_SECS)),
+        Some((
+            "archived",
+            p + GRACE_SECS.to_i64() + azlin_contract::READ_ONLY_SECS
+        )),
         "read-only waits for a payment, then the drive is locked and moved, never deleted"
     );
-    let locked = policy::locked_notices(p + GRACE_SECS + azlin_contract::READ_ONLY_SECS);
+    let locked = policy::locked_notices(p + GRACE_SECS.to_i64() + azlin_contract::READ_ONLY_SECS);
     assert_eq!(kinds(&locked), vec![(4, "archived")]);
     assert_eq!(
         locked[0].next, None,
@@ -78,7 +89,7 @@ fn a_ban_names_its_steps_and_the_purge_it_leads_to() {
     assert_eq!(kinds(&after), vec![(1, "banned"), (2, "ban_locked")]);
     assert_eq!(
         after[1].next,
-        Some(("purged", T + DAY + policy::BAN_PURGE_SECS))
+        Some(("purged", T + DAY + policy::BAN_PURGE_SECS.to_i64()))
     );
 }
 
@@ -112,7 +123,7 @@ fn perms_of(credentials: &J) -> Perms {
 /// deleted), read-only credentials, the step in the drive's log, the notices numbered.
 #[test]
 fn a_refresh_past_the_grace_makes_the_drive_read_only_logs_it_and_deletes_nothing() {
-    let (svc, seen, sent) = scripted_sent(unpaid(GRACE_SECS + DAY));
+    let (svc, seen, sent) = scripted_sent(unpaid(GRACE_SECS.to_i64() + DAY));
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
@@ -177,7 +188,7 @@ fn within_the_grace_the_drive_stays_writable_and_is_told_when_it_turns_read_only
     assert_eq!(ended["kind"], "period_ended", "{body}");
     assert_eq!(
         ended["next"]["at"],
-        azlin_proto::time::rfc3339(T - DAY + GRACE_SECS),
+        azlin_proto::time::rfc3339(T - DAY + GRACE_SECS.to_i64()),
         "{body}"
     );
     assert!(writes(&seen).iter().all(|w| !w.contains("'read_only'")));

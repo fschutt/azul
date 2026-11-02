@@ -29,7 +29,8 @@ pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
 /// root's, world-readable; s3d shows it in `/admin/status` `net` and turns changes into events.
 pub const STATUS_FILE: &str = "/run/azlin/netx.json";
 /// The largest status file s3d reads.
-pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
+pub const MAX_STATUS_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(64 * 1024);
 /// Since when init's firewall state is `failed` in its status `status`, `prev` being what s3d saw
 /// before; none while it is on or off, or without a status (the watcher's `firewall` alert).
 pub fn firewall_failed_since(
@@ -383,7 +384,7 @@ fn tick(node: &Node, seen: &mut Seen) {
     // init's status: events for its changes, the latest for /admin/status. A file that does not
     // read is said once (it used to be passed over in silence, keeping the last state shown)
     let path = std::path::Path::new(STATUS_FILE);
-    let read = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES)
+    let read = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES.get())
         .map_err(|e| e.to_string())
         .and_then(|b| serde_json::from_slice::<NetStatus>(&b).map_err(|e| e.to_string()));
     let status = match read {

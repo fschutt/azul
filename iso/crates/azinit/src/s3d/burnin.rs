@@ -889,7 +889,7 @@ impl Job {
                         *x ^= 0x01;
                     }
                 }
-                if ms > SLOW_READ_MS {
+                if ms > SLOW_READ_MS.get() {
                     self.p.slow_reads += 1;
                 }
                 self.p.max_read_ms = self.p.max_read_ms.max(ms);
@@ -1165,7 +1165,7 @@ pub fn last_run(dir: &Path) -> Option<Progress> {
 /// The marker on the disk mounted at `dir`; None when there is none.
 pub fn read_marker(dir: &Path) -> Result<Option<Marker>, String> {
     let path = dir.join(MARKER_FILE);
-    let cap = u64::try_from(MARKER_MAX_BYTES).unwrap_or(u64::MAX);
+    let cap = u64::try_from(MARKER_MAX_BYTES.to_usize()).unwrap_or(u64::MAX);
     match safe_fs::read_regular(&path, cap) {
         Ok(b) => Marker::parse(&b).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),

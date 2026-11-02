@@ -548,7 +548,7 @@ async fn abort_session(node: &Node, session: [u8; 16]) {
             "ingest",
             "session {} not aborted ({e}); it expires in {} days",
             azlin_proto::hex(&session),
-            SESSION_SECS / 86_400
+            SESSION_SECS.to_i64() / 86_400
         ),
     }
 }
@@ -579,7 +579,7 @@ fn end_unknown_open(node: &Node, session: [u8; 16]) {
                 "ingest",
                 "session {}: its open answered with an error and it was not ended in {END_TRIES} tries; if it opened, it holds its bytes until it expires in {} days",
                 azlin_proto::hex(&session),
-                SESSION_SECS / 86_400
+                SESSION_SECS.to_i64() / 86_400
             );
         }
     });
@@ -661,7 +661,7 @@ pub fn session_open(
         nonce,
         reserved: declared,
         chunk_limit: session_chunk_limit(declared, max_size),
-        ttl_secs: SESSION_SECS,
+        ttl_secs: SESSION_SECS.to_i64(),
         at: 0,
         quota,
         replaces: replaces.map(str::to_string),
@@ -758,9 +758,12 @@ where
 /// multipart upload is, its chunks in parts of their own entries, then one small Complete.
 pub const ONE_ENTRY_CHUNKS: usize = super::raft::MAX_CHUNKS_PER_ENTRY;
 /// The bytes of an object one Commit entry holds when it is written in whole chunks.
-pub const ONE_ENTRY_BYTES: u64 = ONE_ENTRY_CHUNKS as u64 * azlin_proto::raft::CHUNK_SIZE as u64;
+pub const ONE_ENTRY_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(
+    ONE_ENTRY_CHUNKS as u64 * azlin_proto::raft::CHUNK_SIZE.to_usize() as u64,
+);
 /// The parts [`write_in_parts`] writes a body in: 1024 chunks, well within an entry and a PUT.
-pub(crate) const BUILD_PART_BYTES: u64 = 4 << 30;
+pub(crate) const BUILD_PART_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(4 << 30);
 
 /// Builds object `key` of `bucket` from `meta`'s chunks, committed already (a copy's: they are the
 /// source's), when they are more than one entry carries: MultipartCreate, one PartPut per
@@ -858,7 +861,7 @@ where
     let mut number = 0u32;
     while left > 0 {
         number = number.saturating_add(1);
-        let want = left.min(BUILD_PART_BYTES);
+        let want = left.min(BUILD_PART_BYTES.get());
         let part_body = TakeBytes {
             inner: &mut *body,
             carry: &mut carry,

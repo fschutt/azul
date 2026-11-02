@@ -22,18 +22,18 @@ use crate::hwcheck::{row, worst, Level, Row};
 use crate::placement::{DiskId, Placement, DATA_SHARDS, PG_COUNT, SHARDS};
 
 /// A placement group at 4 of 6 for longer than this pages the operator (the user's rule).
-pub const AT_RISK_PAGE_SECS: i64 = 3600;
+pub const AT_RISK_PAGE_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// A node's survey of its groups older than this proves nothing about them now: `azctl check`
 /// says so instead of reading the old histogram as today's (K5).
 pub const SURVEY_STALE_SECS: i64 = 30 * 60;
 /// Every disk is read end to end and checked against its hashes this often.
-pub const DEEP_SCRUB_SECS: i64 = 28 * 86_400;
+pub const DEEP_SCRUB_SECS: crate::units::Secs = crate::units::Secs::new(28 * 86_400);
 /// A deep scrub older than this is reported: the 4 weeks plus a week of slack for busy disks.
-pub const DEEP_SCRUB_LATE_SECS: i64 = 35 * 86_400;
+pub const DEEP_SCRUB_LATE_SECS: crate::units::Secs = crate::units::Secs::new(35 * 86_400);
 /// A survey older than this cannot clear a disk for maintenance: something may have failed since.
-pub const SURVEY_FRESH_SECS: i64 = 3600;
+pub const SURVEY_FRESH_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// The off-site copy of the one-server stage may lag this much before it is an alert.
-pub const OFFSITE_LAG_SECS: i64 = 3600;
+pub const OFFSITE_LAG_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// A sealed volume with more dead bytes than this (permille) is worth compacting.
 pub const COMPACT_DEAD_PERMILLE: u32 = 300;
 /// Background work's share of a disk's time while users are active.
@@ -267,7 +267,7 @@ pub fn may_start_maintenance(
 ) -> Result<(), String> {
     match survey_age_secs {
         None => return Err("no survey of the placement groups has finished yet".into()),
-        Some(age) if age > SURVEY_FRESH_SECS => {
+        Some(age) if age > SURVEY_FRESH_SECS.to_i64() => {
             return Err(format!(
                 "the last survey of the placement groups is {} minutes old",
                 age / 60
@@ -711,7 +711,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
         // K5: groups at 4 of 6 since a time nobody reported may be past the page already
         let since = at_risk.map(|t| input.now.saturating_sub(t));
         let level = match since {
-            Some(s) if s <= AT_RISK_PAGE_SECS => Level::Amber,
+            Some(s) if s <= AT_RISK_PAGE_SECS.to_i64() => Level::Amber,
             Some(_) | None => Level::Red,
         };
         let how_long = since.map_or_else(|| "an unknown time".to_string(), minutes);
@@ -849,7 +849,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
         for d in &n.health.disks {
             findings = findings.saturating_add(d.findings);
             let old = match d.deep_scrub_at {
-                Some(t) => input.now.saturating_sub(t) > DEEP_SCRUB_LATE_SECS,
+                Some(t) => input.now.saturating_sub(t) > DEEP_SCRUB_LATE_SECS.to_i64(),
                 None => true,
             };
             if old && d.condition == DiskCondition::In {
@@ -916,7 +916,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
     // off-site copy (the one-server stage)
     if input.servers <= 1 {
         match input.offsite_lag_secs {
-            Some(lag) if lag > OFFSITE_LAG_SECS => rows.push(row(
+            Some(lag) if lag > OFFSITE_LAG_SECS.to_i64() => rows.push(row(
                 "offsite",
                 Level::Red,
                 format!("The off-site copy is {} behind", minutes(lag)),

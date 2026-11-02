@@ -184,8 +184,8 @@ fn the_refresh_says_when_the_family_runs_out() {
     let r = ready(svc.handle(refresh_with(HELD), T));
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
-    let at = (azlin_proto::time::day_start(T) + crate::drives::FAMILY_IDLE_SECS)
-        .max(period_until + crate::drives::READ_ONLY_GRACE_SECS);
+    let at = (azlin_proto::time::day_start(T) + crate::drives::FAMILY_IDLE_SECS.to_i64())
+        .max(period_until + crate::drives::READ_ONLY_GRACE_SECS.to_i64());
     assert_eq!(
         body["family_expires_at"],
         json!({"at": azlin_proto::time::rfc3339(at), "kind": "family_idle"}),
@@ -202,8 +202,9 @@ fn the_retention_keeps_idle_families_of_paid_drives() {
         .expect("the idle families' retention");
     assert!(idle.sql.contains("period_until"), "{}", idle.sql);
     let cutoff = azlin_proto::hrana::Value::Integer(
-        now - crate::drives::READ_ONLY_GRACE_SECS - crate::kept::IDLE_FAMILIES_SECS
-            + crate::drives::FAMILY_IDLE_SECS,
+        now - crate::drives::READ_ONLY_GRACE_SECS.to_i64()
+            - crate::kept::IDLE_FAMILIES_SECS.to_i64()
+            + crate::drives::FAMILY_IDLE_SECS.to_i64(),
     );
     assert!(idle.args.contains(&cutoff), "{:?}", idle.args);
 }

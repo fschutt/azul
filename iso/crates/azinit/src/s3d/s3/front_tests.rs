@@ -368,8 +368,8 @@ async fn a_put_or_a_part_over_5_gib_is_refused_before_its_body() {
         );
     }
     assert!(!seen.stored(), "{:?}", seen.all());
-    let raft_cap =
-        crate::s3d::raft::MAX_CHUNKS_PER_ENTRY as u64 * azlin_proto::raft::CHUNK_SIZE as u64;
+    let raft_cap = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY as u64
+        * azlin_proto::raft::CHUNK_SIZE.to_usize() as u64;
     assert!(5u64 << 30 < raft_cap, "5 GiB fits in one entry");
 }
 

@@ -353,7 +353,10 @@ fn a_komoju_webhook_without_its_whole_signature_is_refused() {
         ..good.clone()
     };
     let header = |v: &str| vec![("X-Komoju-Signature".to_string(), v.to_string())];
-    let other_body = hook(&payment_event("payment.captured", "refunded"), "komoju-webhook");
+    let other_body = hook(
+        &payment_event("payment.captured", "refunded"),
+        "komoju-webhook",
+    );
     let cases = [
         ("no header", with(vec![])),
         ("an empty one", with(header(""))),

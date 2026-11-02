@@ -28,17 +28,17 @@ fn the_newest_generation_is_active_and_the_one_before_retires_after_the_overlap(
         GenerationRow::vouched(&g0, &g1, T),
     ];
     let now = T + HOUR;
-    let s = secrets::generation_states(&rows, now, DEFAULT_OVERLAP_SECS);
+    let s = secrets::generation_states(&rows, now, DEFAULT_OVERLAP_SECS.to_i64());
     assert_eq!(s.len(), 2);
     assert_eq!((s[0].gen, s[0].state.as_str()), (0, "retiring"));
-    assert_eq!(s[0].retires_at, Some(T + DEFAULT_OVERLAP_SECS));
+    assert_eq!(s[0].retires_at, Some(T + DEFAULT_OVERLAP_SECS.to_i64()));
     assert_eq!(s[0].vouch_ok, None, "a root has no vouch");
     assert_eq!((s[1].gen, s[1].state.as_str()), (1, "active"));
     assert_eq!((s[1].vouched_by, s[1].vouch_ok), (Some(0), Some(true)));
     assert_eq!(s[1].retires_at, None);
     assert_eq!(s[1].key_id.len(), 8);
-    let later = T + DEFAULT_OVERLAP_SECS + 1;
-    let s = secrets::generation_states(&rows, later, DEFAULT_OVERLAP_SECS);
+    let later = T + DEFAULT_OVERLAP_SECS.to_i64() + 1;
+    let s = secrets::generation_states(&rows, later, DEFAULT_OVERLAP_SECS.to_i64());
     assert_eq!(s[0].state, "retired");
 }
 
@@ -50,7 +50,7 @@ fn a_generation_nobody_with_the_master_vouched_for_is_shown_as_refused() {
         GenerationRow::vouched(&g0, &g1, T),
         GenerationRow::vouched(&m(1, 66), &m(2, 67), T + 60),
     ];
-    let s = secrets::generation_states(&rows, T + HOUR, DEFAULT_OVERLAP_SECS);
+    let s = secrets::generation_states(&rows, T + HOUR, DEFAULT_OVERLAP_SECS.to_i64());
     assert_eq!(s[2].state, "refused");
     assert_eq!(s[2].vouch_ok, Some(false));
     assert_eq!(s[1].state, "active", "the forged one does not supersede");
@@ -84,7 +84,7 @@ fn the_rotation_gives_the_token_server_the_new_master_before_anything_trusts_it(
     assert_eq!(d["epochs"], json!([9, 10]));
     assert_eq!(d["blocks"], json!(["b1", "b2"]));
     assert_eq!(d["access_keys"], 3);
-    assert_eq!(d["overlap_secs"], DEFAULT_OVERLAP_SECS);
+    assert_eq!(d["overlap_secs"], DEFAULT_OVERLAP_SECS.to_i64());
     assert_eq!(d["token_server"], "push (secrets push token-server)");
     let at = |needle: &str| plan.steps.iter().position(|s| s.contains(needle));
     let push = at("secrets push token-server").expect("a push step");

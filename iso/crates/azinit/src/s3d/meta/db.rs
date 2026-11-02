@@ -149,7 +149,7 @@ const SESSION_COMMITTED: i64 = 1;
 
 /// The purge log keeps a purge this long: the off-site copy must have copied it by then (its lag
 /// alert fires after an hour).
-pub const PURGE_LOG_SECS: i64 = 30 * 86_400;
+pub const PURGE_LOG_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 #[derive(Debug, thiserror::Error)]
 pub enum MetaError {
@@ -748,7 +748,7 @@ impl MetaDb {
                     if !etag_matches(etag, &p.etag) {
                         return Ok(RaftResponse::InvalidPart);
                     }
-                    if i + 1 < parts.len() && p.size < MIN_PART_SIZE {
+                    if i + 1 < parts.len() && p.size < MIN_PART_SIZE.get() {
                         return Ok(RaftResponse::EntityTooSmall);
                     }
                     size += p.size;
@@ -1007,7 +1007,7 @@ impl MetaDb {
                 if left > 0 {
                     let n = tx.execute(
                         "delete from purges where seq in (select seq from purges where at < ?1 order by seq limit ?2)",
-                        params![at.saturating_sub(PURGE_LOG_SECS), sql_u64(left)],
+                        params![at.saturating_sub(PURGE_LOG_SECS.to_i64()), sql_u64(left)],
                     )?;
                     left = left.saturating_sub(n as u64);
                 }
@@ -1044,7 +1044,7 @@ impl MetaDb {
                 expire_sessions(tx, *at)?;
                 tx.execute(
                     "delete from purges where at < ?1",
-                    params![at.saturating_sub(PURGE_LOG_SECS)],
+                    params![at.saturating_sub(PURGE_LOG_SECS.to_i64())],
                 )?;
                 RaftResponse::Purged { objects, bytes }
             }
@@ -2420,7 +2420,7 @@ fn apply_proposed(
     // the ids past their window go, a few with each entry, oldest first
     tx.execute(
         "delete from requests where id in (select id from requests where at < ?1 order by at, id limit 64)",
-        params![at.saturating_sub(REQUEST_TTL_SECS)],
+        params![at.saturating_sub(REQUEST_TTL_SECS.to_i64())],
     )?;
     Ok(resp)
 }
@@ -4161,7 +4161,7 @@ mod tests {
             RaftRequest::PartPut {
                 bucket: b.clone(),
                 upload_id: "u".into(),
-                part: part(1, 1, MIN_PART_SIZE),
+                part: part(1, 1, MIN_PART_SIZE.get()),
                 quota: ROOMY,
             },
         );
@@ -4208,7 +4208,7 @@ mod tests {
             panic!("{r:?}")
         };
         assert!(etag.ends_with("-2"));
-        assert_eq!(size, MIN_PART_SIZE + 10);
+        assert_eq!(size, MIN_PART_SIZE.get() + 10);
         assert!(db.upload("b", "u").unwrap().is_none());
         // copy: same chunks, refs 2
         let src = db.object("b", "k", false).unwrap().unwrap();

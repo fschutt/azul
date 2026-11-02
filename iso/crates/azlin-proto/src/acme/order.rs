@@ -577,9 +577,10 @@ async fn send(http: &dyn AcmeHttp, req: HttpRequest<'_>) -> Result<Reply, Fault>
         .send(req)
         .await
         .map_err(|e| Fault::Transient(format!("{url}: {e}")))?;
-    if r.body.len() > MAX_REPLY_BYTES {
+    if r.body.len() > MAX_REPLY_BYTES.to_usize() {
         return Err(Fault::Transient(format!(
-            "{url}: an answer longer than {MAX_REPLY_BYTES} bytes"
+            "{url}: an answer longer than {MAX_REPLY_BYTES} bytes",
+            MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
         )));
     }
     if r.status >= 500 || r.status == 429 {
@@ -718,9 +719,10 @@ impl Session<'_> {
                 .await
                 .map_err(|e| Fault::Transient(format!("{url}: {e}")))?;
             self.nonce = r.header("replay-nonce").map(String::from);
-            if r.body.len() > MAX_REPLY_BYTES {
+            if r.body.len() > MAX_REPLY_BYTES.to_usize() {
                 return Err(Fault::Transient(format!(
-                    "{url}: an answer longer than {MAX_REPLY_BYTES} bytes"
+                    "{url}: an answer longer than {MAX_REPLY_BYTES} bytes",
+                    MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
                 )));
             }
             if r.status < 300 {

@@ -57,7 +57,7 @@ pub const FLAG_TOMBSTONE: u8 = 1;
 /// later rebuild of the index reads the same decision from the disk instead of making its own.
 pub const FLAG_VOID: u8 = 2;
 /// The largest shard payload: a whole chunk, which is what a shard is when k = 1.
-pub const MAX_SHARD_LEN: u32 = crate::raft::CHUNK_SIZE as u32;
+pub const MAX_SHARD_LEN: u32 = crate::raft::CHUNK_SIZE.to_usize() as u32;
 /// k and m share one byte of the header, 4 bits each.
 pub const MAX_CODE_PART: u8 = 15;
 
@@ -169,7 +169,7 @@ impl ShardHeader {
         if self.len > MAX_SHARD_LEN {
             return Some("the payload is longer than a chunk");
         }
-        if self.chunk_len as usize > crate::raft::CHUNK_SIZE {
+        if self.chunk_len as usize > crate::raft::CHUNK_SIZE.to_usize() {
             return Some("the chunk is longer than the chunk size");
         }
         if self.is_tombstone() && self.len != 0 {
@@ -427,7 +427,7 @@ mod tests {
             (
                 "chunk too long",
                 ShardHeader {
-                    chunk_len: crate::raft::CHUNK_SIZE as u32 + 1,
+                    chunk_len: crate::raft::CHUNK_SIZE.to_usize() as u32 + 1,
                     ..sample()
                 },
             ),

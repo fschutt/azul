@@ -15,7 +15,7 @@ pub const AUDIT_KEY: &str = "offsite_audit_secs";
 /// ([`SAMPLE_ONE_IN`] when unset; 1 reads every one back).
 pub const SAMPLE_KEY: &str = "offsite_audit_sample";
 /// A pass every six hours: a gap is found within a quarter of a day.
-pub const AUDIT_SECS: i64 = 6 * 3600;
+pub const AUDIT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(6 * 3600);
 /// One version in a hundred is read back per pass, so each is read about once a month.
 pub const SAMPLE_ONE_IN: u64 = 100;
 /// The most bytes one pass reads back: the sample stops there, the listing check goes on.
@@ -47,7 +47,7 @@ pub struct Plan {
 impl Default for Plan {
     fn default() -> Plan {
         Plan {
-            every_secs: AUDIT_SECS,
+            every_secs: AUDIT_SECS.to_i64(),
             sample_one_in: SAMPLE_ONE_IN,
             read_budget: READ_BUDGET,
             step_time: STEP_TIME,

@@ -63,7 +63,7 @@ pub struct RepairState {
 /// read each, so a fresh node's absent volumes cost no seek.
 pub const AUDIT_RATE: u64 = 2000;
 /// Days between passes on a node that is not new (node_config `audit_interval_secs`).
-pub const AUDIT_INTERVAL_SECS: u64 = 7 * 86_400;
+pub const AUDIT_INTERVAL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(7 * 86_400);
 const AUDIT_BATCH: usize = 512;
 /// Missing marks proposed at once by one pass.
 const AUDIT_MARKS_IN_FLIGHT: usize = 32;
@@ -192,7 +192,7 @@ fn audit_interval(node: &Node) -> u64 {
         .unwrap_or(if cfg!(feature = "dev") {
             600
         } else {
-            AUDIT_INTERVAL_SECS
+            AUDIT_INTERVAL_SECS.get()
         })
         .max(60)
 }
@@ -738,7 +738,11 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     let t = now();
     let inputs = RetentionInputs {
         t,
-        flag: node.cfg.dev.delete_flag_secs.unwrap_or(DELETE_FLAG_SECS),
+        flag: node
+            .cfg
+            .dev
+            .delete_flag_secs
+            .unwrap_or(DELETE_FLAG_SECS.to_i64()),
         buckets: st
             .snap
             .buckets
@@ -749,7 +753,10 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .snap
             .buckets
             .iter()
-            .filter(|b| b.deleted_at.is_some_and(|d| t - d > CANCELLED_BUCKET_SECS))
+            .filter(|b| {
+                b.deleted_at
+                    .is_some_and(|d| t - d > CANCELLED_BUCKET_SECS.to_i64())
+            })
             .map(|b| b.name.clone())
             .collect(),
         dev_window: node.cfg.dev.delete_purge_secs,
@@ -806,7 +813,7 @@ where
         for _ in 0..PAGES_MAX {
             let page = RaftRequest::RetentionPage {
                 at: t,
-                uploads_before: t - UPLOAD_EXPIRY_SECS,
+                uploads_before: t - UPLOAD_EXPIRY_SECS.to_i64(),
                 cold_before: t - i.flag,
                 purge: purge.clone(),
                 limit: i.limit,
@@ -834,7 +841,7 @@ where
     } else {
         propose(RaftRequest::Retention {
             at: t,
-            uploads_before: t - UPLOAD_EXPIRY_SECS,
+            uploads_before: t - UPLOAD_EXPIRY_SECS.to_i64(),
             cold_before: t - i.flag,
             purge,
         })
@@ -1425,7 +1432,7 @@ mod tests {
         };
         let mut inputs = RetentionInputs {
             t,
-            flag: DELETE_FLAG_SECS,
+            flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![("b".into(), 30), ("gone".into(), 30)],
             cancelled: vec!["gone".into()],
             dev_window: None,

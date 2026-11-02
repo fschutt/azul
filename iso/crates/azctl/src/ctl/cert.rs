@@ -479,7 +479,7 @@ fn node_blockers(n: &NodeCertState, now: i64) -> Vec<String> {
     let mut why = Vec::new();
     match n.not_after {
         None => why.push("no own certificate".to_string()),
-        Some(na) if na.saturating_sub(now) < azlin_proto::alerts::CERT_WARN_SECS => {
+        Some(na) if na.saturating_sub(now) < azlin_proto::alerts::CERT_WARN_SECS.to_i64() => {
             why.push("its own certificate ends within 14 days".to_string())
         }
         Some(_) => {}

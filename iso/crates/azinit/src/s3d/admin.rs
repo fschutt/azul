@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub const CONFIG_DIR: &str = "/run/azlin/config";
 
 /// How long `s3d` waits for `init`'s answer (its loop looks every 5 s at most).
-pub const INIT_ANSWER_SECS: u64 = 30;
+pub const INIT_ANSWER_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 
 /// A change of node.toml's runtime keys.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -214,7 +214,7 @@ async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
         .map_err(|e| cannot(format!("{}: {e}", file.display())))?;
     let done = dir.join(format!("{}.done", req.id));
     let failed = dir.join(format!("{}.failed", req.id));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(INIT_ANSWER_SECS);
+    let deadline = tokio::time::Instant::now() + INIT_ANSWER_SECS.to_duration();
     let tidy = |p: &Path| {
         if let Err(e) = std::fs::remove_file(p) {
             log::warn!(target: "azlin::persist", "{}: {e}", p.display());
@@ -356,7 +356,7 @@ pub struct AdminToken {
 impl AdminToken {
     /// A token taken at an unknown time (counted from now), with the default lifetime.
     pub fn new(sha256: Option<String>, persist: Persist) -> AdminToken {
-        let life = azlin_proto::admin_token::LIFETIME_SECS;
+        let life = azlin_proto::admin_token::LIFETIME_SECS.to_i64();
         AdminToken::with_lifetime(sha256, None, life, crate::util::now(), persist)
     }
 

@@ -502,13 +502,13 @@ pub enum Rollback {
 }
 
 /// A rollback is not repeated within this long (no ping-pong between two bad slots).
-pub const ROLLBACK_QUIET_SECS: u64 = 86_400;
+pub const ROLLBACK_QUIET_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
 
 /// A promoted release is switched away from automatically only this long after its promotion. A
 /// release that ran well that long and then crash-loops (a crash, hang or OOM someone may be
 /// provoking) stays: rolling back by itself would hand them an older, maybe vulnerable release
 /// (M04). The node stays down and pages; an operator decides.
-pub const ROLLBACK_WINDOW_SECS: u64 = 86_400;
+pub const ROLLBACK_WINDOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
 
 /// What init knows about the slots when s3d crash-loops ([`rollback_decision`]).
 #[derive(Debug, Clone)]
@@ -537,7 +537,10 @@ pub struct SlotFacts<'a> {
 /// known and not below the signed floor; otherwise the node stays.
 pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
     let cur = f.cur;
-    if let Some(age) = f.last_rollback_age.filter(|a| *a < ROLLBACK_QUIET_SECS) {
+    if let Some(age) = f
+        .last_rollback_age
+        .filter(|a| *a < ROLLBACK_QUIET_SECS.get())
+    {
         return Rollback::Stay(format!(
             "rolled back {age} s ago already: staying on slot {cur} (no ping-pong between two bad \
              slots)"
@@ -558,10 +561,11 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
                 "no record of when slot {cur} was promoted: no automatic switch to slot {other}"
             ))
         }
-        Some(age) if age > ROLLBACK_WINDOW_SECS => {
+        Some(age) if age > ROLLBACK_WINDOW_SECS.get() => {
             return Rollback::Stay(format!(
                 "slot {cur} was promoted {age} s ago, past the {ROLLBACK_WINDOW_SECS} s window: \
-                 no automatic switch to an older release"
+                 no automatic switch to an older release",
+                ROLLBACK_WINDOW_SECS = ROLLBACK_WINDOW_SECS.get()
             ))
         }
         Some(_) => {}
@@ -1088,7 +1092,7 @@ mod tests {
         assert_eq!(rollback_decision(&facts()), Rollback::SwitchTo("a".into()));
         let f = SlotFacts {
             cur: "a",
-            last_rollback_age: Some(ROLLBACK_QUIET_SECS + 1),
+            last_rollback_age: Some(ROLLBACK_QUIET_SECS.get() + 1),
             ..facts()
         };
         assert_eq!(rollback_decision(&f), Rollback::SwitchTo("b".into()));
@@ -1119,7 +1123,7 @@ mod tests {
     #[test]
     fn a_crash_loop_never_rolls_back_past_the_window_or_below_the_floor() {
         let late = SlotFacts {
-            promoted_age: Some(ROLLBACK_WINDOW_SECS + 1),
+            promoted_age: Some(ROLLBACK_WINDOW_SECS.get() + 1),
             ..facts()
         };
         let Rollback::Stay(why) = rollback_decision(&late) else {
@@ -1739,7 +1743,10 @@ mod tests {
         // a slot that is neither
         std::fs::write(&conf, image).unwrap();
         assert!(promote_with(&conf, d.path(), "c", &ESP_QUIET).is_err());
-        assert_eq!(entry(&std::fs::read_to_string(&conf).unwrap()).as_deref(), Some("1"));
+        assert_eq!(
+            entry(&std::fs::read_to_string(&conf).unwrap()).as_deref(),
+            Some("1")
+        );
     }
 
     #[test]

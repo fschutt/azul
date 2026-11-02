@@ -145,7 +145,7 @@ async fn the_phone_refuses_to_sign_an_expired_request() {
         )
         .unwrap();
     let a = asked(&net, 7, &c).await;
-    let late = view.expires + SKEW_SECS + 1;
+    let late = view.expires + SKEW_SECS.to_i64() + 1;
     assert_eq!(a.approve(&key, late).await.err(), Some(PairError::Expired));
 }
 
@@ -694,6 +694,6 @@ fn a_nonce_is_taken_once_and_forgotten_after_its_expiry() {
     assert!(!b.take("n1", 1120, 1001));
     assert!(b.seen("n1"));
     // remembered until the expiry plus the tolerated clock difference
-    assert!(!b.take("n1", 1120, 1120 + SKEW_SECS));
-    assert!(b.take("n1", 1120, 1120 + SKEW_SECS + 1));
+    assert!(!b.take("n1", 1120, 1120 + SKEW_SECS.to_i64()));
+    assert!(b.take("n1", 1120, 1120 + SKEW_SECS.to_i64() + 1));
 }

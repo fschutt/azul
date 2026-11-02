@@ -9,9 +9,12 @@ use super::*;
 fn k8_16_a_declared_length_is_checked_and_a_bad_one_is_refused() {
     assert_eq!(declared_body(None), Ok(()));
     assert_eq!(declared_body(Some("10240")), Ok(()));
-    assert_eq!(declared_body(Some(&MAX_BODY_BYTES.to_string())), Ok(()));
     assert_eq!(
-        declared_body(Some(&(MAX_BODY_BYTES + 1).to_string())),
+        declared_body(Some(&MAX_BODY_BYTES.to_usize().to_string())),
+        Ok(())
+    );
+    assert_eq!(
+        declared_body(Some(&(MAX_BODY_BYTES.to_usize() + 1).to_string())),
         Err(BodyRefusal::TooLarge)
     );
     assert_eq!(
@@ -46,10 +49,11 @@ fn k8_16_a_chunked_body_is_refused_once_it_passes_the_cap_never_read_whole() {
     });
     assert_eq!(refused, Some(BodyRefusal::TooLarge));
     assert_eq!(
-        taken, MAX_BODY_BYTES,
+        taken,
+        MAX_BODY_BYTES.to_usize(),
         "four pieces of 64 KiB, the fifth refused"
     );
-    assert!(body.into_bytes().len() <= MAX_BODY_BYTES);
+    assert!(body.into_bytes().len() <= MAX_BODY_BYTES.to_usize());
     let mut small = CappedBody::default();
     small.push(b"{\"a\":").unwrap();
     small.push(b"1}").unwrap();

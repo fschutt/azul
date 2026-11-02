@@ -36,13 +36,14 @@ pub const PEERS_SET: &str = "peers4";
 /// owns, and the peers file there (defined with s3d's writer).
 pub use crate::s3d::netops::{PEERS_DIR, PEERS_FILE};
 /// The largest peers file init reads.
-pub const MAX_PEERS_BYTES: u64 = 64 * 1024;
+pub const MAX_PEERS_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(64 * 1024);
 /// The most peers the set holds (a block has 3 to 6 nodes; private and public addresses both).
 pub const MAX_PEERS: usize = azlin_proto::netops::MAX_PEERS;
 /// The most `admin_from` ranges.
 pub const MAX_ADMIN_FROM: usize = azlin_proto::netops::MAX_ADMIN_FROM;
 /// How often a failed apply is tried again.
-pub const RETRY_SECS: u64 = 60;
+pub const RETRY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 
 /// What the ruleset opens, from node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,8 +582,11 @@ pub fn parse_peers(bytes: &[u8]) -> Result<Vec<Ipv4Addr>, String> {
         /// The block's peers as s3d wrote them.
         peers: Vec<String>,
     }
-    if bytes.len() as u64 > MAX_PEERS_BYTES {
-        return Err(format!("more than {MAX_PEERS_BYTES} bytes"));
+    if bytes.len() as u64 > MAX_PEERS_BYTES.get() {
+        return Err(format!(
+            "more than {MAX_PEERS_BYTES} bytes",
+            MAX_PEERS_BYTES = MAX_PEERS_BYTES.get()
+        ));
     }
     let f: File = serde_json::from_slice(bytes).map_err(|e| format!("not a peers file: {e}"))?;
     if f.peers.len() > MAX_PEERS {
@@ -729,7 +733,8 @@ impl Firewall {
                 let msg = format!(
                     "firewall: not applied ({e}); the node serves without it, the cluster port \
                      behind mutual TLS and the admin port behind its token; tried again in \
-                     {RETRY_SECS} s"
+                     {RETRY_SECS} s",
+                    RETRY_SECS = RETRY_SECS.get()
                 );
                 if self.error.as_deref() != Some(e.as_str()) {
                     crate::initwarn!("{msg}");
@@ -753,7 +758,7 @@ impl Firewall {
             }
             let due = self
                 .tried_at
-                .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS);
+                .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS.get());
             if due {
                 self.apply(nf, now);
             }
@@ -1156,10 +1161,10 @@ mod tests {
             .error
             .unwrap_or_default()
             .contains("not supported"));
-        fw.tick(None, &mut nf, 10 + RETRY_SECS - 1);
+        fw.tick(None, &mut nf, 10 + RETRY_SECS.get() - 1);
         assert_eq!(nf.sent.len(), 1, "not again before the retry interval");
         nf.fail = None;
-        fw.tick(None, &mut nf, 10 + RETRY_SECS);
+        fw.tick(None, &mut nf, 10 + RETRY_SECS.get());
         assert!(fw.applied && fw.error.is_none(), "{:?}", fw.error);
         assert_eq!(fw.status().state, FirewallState::On);
         // s3d names the peers: only the set changes

@@ -74,7 +74,7 @@ pub struct PinReports {
 }
 
 /// How often one far end's refusal is logged again.
-pub const PIN_REPORT_SECS: i64 = 3600;
+pub const PIN_REPORT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 
 impl PinReports {
     pub const fn new() -> PinReports {
@@ -87,7 +87,7 @@ impl PinReports {
     pub fn report(&self, end: Pinned, now: i64) -> Option<String> {
         let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
         match last.iter_mut().find(|(e, _)| *e == end) {
-            Some((_, at)) if now.saturating_sub(*at) < PIN_REPORT_SECS => return None,
+            Some((_, at)) if now.saturating_sub(*at) < PIN_REPORT_SECS.to_i64() => return None,
             Some((_, at)) => *at = now,
             None => last.push((end, now)),
         }
@@ -533,7 +533,7 @@ mod tests {
         let line = r.report(Pinned::ControlPlane, 1000).expect("at once");
         assert!(line.contains("control_roots"), "{line}");
         assert_eq!(
-            r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS - 1),
+            r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS.to_i64() - 1),
             None
         );
         assert!(
@@ -541,7 +541,7 @@ mod tests {
             "another far end"
         );
         assert!(r
-            .report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS)
+            .report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS.to_i64())
             .is_some());
         assert_eq!(r.last(Pinned::PublicDns), Some(1001));
     }

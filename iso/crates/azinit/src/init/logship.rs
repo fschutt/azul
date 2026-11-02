@@ -21,11 +21,11 @@ use crate::util::safe_fs;
 /// A chunk holds at most this many lines ...
 pub const CHUNK_LINES: usize = 256;
 /// ... and at most this many bytes of NDJSON.
-pub const CHUNK_BYTES: usize = 48 * 1024;
+pub const CHUNK_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(48 * 1024);
 /// `node_logs` rows are kept this long (each node prunes its own).
-pub const LOGS_KEPT_SECS: i64 = 7 * 86_400;
+pub const LOGS_KEPT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(7 * 86_400);
 /// `node_boot` rows are kept this long.
-pub const BOOTS_KEPT_SECS: i64 = 90 * 86_400;
+pub const BOOTS_KEPT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
 
 /// What logship needs of node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,9 +139,9 @@ pub fn chunks(records: &[Record]) -> Vec<Chunk> {
     for r in records {
         let line = r.to_json();
         let at = r.at_ms.div_euclid(1000);
-        let full = cur
-            .as_ref()
-            .is_some_and(|c| n >= CHUNK_LINES || c.lines.len() + line.len() + 1 > CHUNK_BYTES);
+        let full = cur.as_ref().is_some_and(|c| {
+            n >= CHUNK_LINES || c.lines.len() + line.len() + 1 > CHUNK_BYTES.to_usize()
+        });
         if full {
             out.extend(cur.take());
             n = 0;
@@ -650,7 +650,7 @@ impl Shipper {
         };
         let recs = records_after(dirs, after, ROUND_LINES);
         let last = recs.last().map(|r| r.seq).unwrap_or(after);
-        let oldest = (crate::util::now() - LOGS_KEPT_SECS) * 1000;
+        let oldest = (crate::util::now() - LOGS_KEPT_SECS.to_i64()) * 1000;
         // A line older than the retention would only be deleted again, so it is not sent. A line
         // from before the clock was set has a time below TIME_FLOOR and no age to judge by; it
         // is sent.
@@ -858,7 +858,7 @@ mod tests {
         let big: Vec<Record> = (1..=40).map(|i| rec(i, Level::Info, 4000)).collect();
         let cs = chunks(&big);
         assert!(
-            cs.iter().all(|c| c.lines.len() <= CHUNK_BYTES),
+            cs.iter().all(|c| c.lines.len() <= CHUNK_BYTES.to_usize()),
             "a chunk over its cap"
         );
         assert!(cs.len() >= 4);
@@ -978,7 +978,7 @@ mod tests {
             ("serving", 200, None, 1)
         );
         // the retention deletes the old chunks: the first one (its lines at 1_790_000_001..256)
-        let t = 1_790_000_000 + LOGS_KEPT_SECS + 2;
+        let t = 1_790_000_000 + LOGS_KEPT_SECS.to_i64() + 2;
         let gone = run(&db, &retention_stmts(7, t)[0]).unwrap();
         assert_eq!(gone, 1, "the first chunk (its lines at 1_790_000_001..256)");
     }

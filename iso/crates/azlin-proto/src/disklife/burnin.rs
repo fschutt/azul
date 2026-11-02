@@ -25,7 +25,7 @@ use super::health::TestOutcome;
 /// around, a misdirected write) fails the compare, not only one that answers garbage.
 pub const PATTERN_SECTOR: usize = 4096;
 /// A read slower than this marks a weak area.
-pub const SLOW_READ_MS: u64 = 1000;
+pub const SLOW_READ_MS: crate::units::Millis = crate::units::Millis::new(1000);
 /// More slow reads than this fail the run ("more than a handful").
 pub const MAX_SLOW_READS: u64 = 8;
 /// The write pass must cover this much of the disk, in permille: the rest is the file system's
@@ -37,7 +37,7 @@ pub const MIN_SIBLING_PERCENT: u64 = 50;
 /// The file a passed run leaves in the disk's root directory.
 pub const MARKER_FILE: &str = "BURNIN.json";
 /// A marker file may be at most this long.
-pub const MARKER_MAX_BYTES: usize = 16 * 1024;
+pub const MARKER_MAX_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(16 * 1024);
 
 /// The steps of a run, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -585,9 +585,10 @@ impl Marker {
 
     /// A marker read from its file; refuses one over [`MARKER_MAX_BYTES`] unparsed.
     pub fn parse(bytes: &[u8]) -> Result<Marker, String> {
-        if bytes.len() > MARKER_MAX_BYTES {
+        if bytes.len() > MARKER_MAX_BYTES.to_usize() {
             return Err(format!(
-                "the marker is longer than {MARKER_MAX_BYTES} bytes"
+                "the marker is longer than {MARKER_MAX_BYTES} bytes",
+                MARKER_MAX_BYTES = MARKER_MAX_BYTES.get()
             ));
         }
         let m: Marker = serde_json::from_slice(bytes).map_err(|e| format!("the marker: {e}"))?;

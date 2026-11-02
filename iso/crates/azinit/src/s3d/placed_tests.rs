@@ -559,7 +559,7 @@ fn k4_3_a_new_leader_counts_a_dead_server_down_from_the_tables_time() {
             io_errors: false
         }
     );
-    assert!(T0 - went > SERVER_OUT_SECS);
+    assert!(T0 - went > SERVER_OUT_SECS.to_i64());
     assert!(
         is_out(Subject::Server(3), three, T0),
         "the rebuild waits again"

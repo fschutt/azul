@@ -979,7 +979,9 @@ fn a_forgotten_owner_gets_the_archive_challenge_with_the_handed_over_token() {
     db.exec(&format!(
         "update drives set recovery_pubkey = '{pk}', recovery_mac = '{mac}' where id = 'd_x'"
     ));
-    change_bucket(&svc, |_, h| h.hold(azlin_proto::control::ReadOnlyWhy::Archived));
+    change_bucket(&svc, |_, h| {
+        h.hold(azlin_proto::control::ReadOnlyWhy::Archived)
+    });
     db.exec(&format!(
         "insert into drive_archives(drive, bucket, locked_at, period_until, state) values('d_x', 'd-x', {LOCKED}, {PERIOD}, 'locked')"
     ));
@@ -991,7 +993,10 @@ fn a_forgotten_owner_gets_the_archive_challenge_with_the_handed_over_token() {
         .as_str()
         .expect("a pending token")
         .to_string();
-    assert_eq!(db.count("from drive_tokens where member = 'recovery-pending'"), 1);
+    assert_eq!(
+        db.count("from drive_tokens where member = 'recovery-pending'"),
+        1
+    );
     // while the notice runs, the pending token gets no challenge
     let early = ready(svc.handle(with_token(challenge, &token), T + DAY));
     assert_ne!(early.status, 200, "{}", body_of(&early));

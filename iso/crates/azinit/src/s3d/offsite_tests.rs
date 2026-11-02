@@ -1605,7 +1605,7 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
     // tried again once its wait is over (R18), not at every round before
     step(&src, &c, &mut st, 50, 400).await.unwrap();
     assert_eq!(st.unreadable.len(), 1, "not due yet: {:?}", st.unreadable);
-    step(&src, &c, &mut st, 50, 200 + REPAIR_AGAIN_SECS)
+    step(&src, &c, &mut st, 50, 200 + REPAIR_AGAIN_SECS.to_i64())
         .await
         .unwrap();
     assert!(st.unreadable.is_empty(), "{:?}", st.unreadable);
@@ -1717,10 +1717,10 @@ async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
 /// 6 hours; R17: the waits of a version the target refused are the same.
 #[test]
 fn a_set_aside_version_waits_longer_after_every_failed_try() {
-    assert_eq!(retry_after(0), REPAIR_AGAIN_SECS);
-    assert_eq!(retry_after(1), REPAIR_AGAIN_SECS);
-    assert_eq!(retry_after(2), 2 * REPAIR_AGAIN_SECS);
-    assert_eq!(retry_after(4), 8 * REPAIR_AGAIN_SECS);
+    assert_eq!(retry_after(0), REPAIR_AGAIN_SECS.to_i64());
+    assert_eq!(retry_after(1), REPAIR_AGAIN_SECS.to_i64());
+    assert_eq!(retry_after(2), 2 * REPAIR_AGAIN_SECS.to_i64());
+    assert_eq!(retry_after(4), 8 * REPAIR_AGAIN_SECS.to_i64());
     assert_eq!(retry_after(40), 6 * 3600);
 }
 
@@ -1737,7 +1737,7 @@ fn a_lost_chunk_is_asked_again_as_its_outcome_says() {
     };
     assert!(!ask_again(failed, 1010, 99));
     assert!(
-        ask_again(failed, 1000 + REPAIR_AGAIN_SECS, 0),
+        ask_again(failed, 1000 + REPAIR_AGAIN_SECS.to_i64(), 0),
         "long enough"
     );
     let waits = Asked {
@@ -1747,14 +1747,18 @@ fn a_lost_chunk_is_asked_again_as_its_outcome_says() {
     assert!(!ask_again(waits, 1010, 49), "the copier stands before it");
     assert!(ask_again(waits, 1010, 50), "the copier passed it");
     assert!(
-        ask_again(waits, 1000 + REPAIR_AGAIN_SECS, 0),
+        ask_again(waits, 1000 + REPAIR_AGAIN_SECS.to_i64(), 0),
         "at the latest"
     );
     let gone = Asked {
         at: 1000,
         outcome: Outcome::Gone,
     };
-    assert!(!ask_again(gone, 1000 + 100 * REPAIR_AGAIN_SECS, u64::MAX));
+    assert!(!ask_again(
+        gone,
+        1000 + 100 * REPAIR_AGAIN_SECS.to_i64(),
+        u64::MAX
+    ));
     // the outcomes: back, no holder, only set-aside holders, not copied yet, failed
     assert_eq!(outcome_of(true, &[7], &[], 0), None);
     assert_eq!(outcome_of(false, &[], &[], 100), Some(Outcome::Gone));
@@ -2999,7 +3003,7 @@ async fn k8_2_the_restore_reads_the_sidecar_of_an_object_over_180_gb() {
     };
     let one = serde_json::to_vec(&worst).unwrap().len() as u64 + 1;
     assert!(one <= CHUNK_HASH_JSON.get(), "{one}");
-    let chunk = ByteSize::new(azlin_proto::raft::CHUNK_SIZE as u64);
+    let chunk = ByteSize::new(azlin_proto::raft::CHUNK_SIZE.to_usize() as u64);
     let at_180_gb = ChunkCount::of(ByteSize::gb(180), chunk);
     assert!(
         sidecar_max(at_180_gb) > ByteSize::mib(4),
@@ -3073,7 +3077,7 @@ fn k8_3_a_restore_download_on_100_mbit_s_finishes_within_its_limit() {
         }
     }
     // the export (up to 1 GiB) put in memory: 10 Mbit/s is 860 s for 1 GiB, past 30 s
-    let export = ByteSize::new(azlin_proto::backup::MAX_EXPORT_BYTES);
+    let export = azlin_proto::backup::MAX_EXPORT_BYTES;
     let takes = Throughput::mbit_per_sec(10).time_for(export);
     assert!(takes > SMALL, "{takes:?}");
     assert!(deadline_for(export, SLOWEST_RATE, SMALL) > takes);
@@ -3313,9 +3317,9 @@ fn every_write_body_caller_opens_a_session_within_one_entry() {
     use azlin_proto::raft::{MAX_OBJECT_SIZE, MAX_PUT_SIZE};
     let most = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY as u32;
     for max_size in [
-        MAX_PUT_SIZE,
-        crate::s3d::placed::BUILD_PART_BYTES,
-        MAX_OBJECT_SIZE,
+        MAX_PUT_SIZE.get(),
+        crate::s3d::placed::BUILD_PART_BYTES.get(),
+        MAX_OBJECT_SIZE.get(),
         u64::MAX,
     ] {
         let limit = crate::s3d::placed::session_chunk_limit(0, max_size);
@@ -3323,10 +3327,10 @@ fn every_write_body_caller_opens_a_session_within_one_entry() {
         assert!(limit >= 1);
     }
     assert_eq!(
-        crate::s3d::placed::session_chunk_limit(0, MAX_PUT_SIZE),
+        crate::s3d::placed::session_chunk_limit(0, MAX_PUT_SIZE.get()),
         1280
     );
-    for size in [0, 1, 4 << 20, crate::s3d::placed::ONE_ENTRY_BYTES] {
+    for size in [0, 1, 4 << 20, crate::s3d::placed::ONE_ENTRY_BYTES.get()] {
         let mut s = gen_side("k", 1, None);
         s.size = ByteSize::new(size);
         let (declared, max_size) = restore_sizes(&s);
@@ -3336,7 +3340,7 @@ fn every_write_body_caller_opens_a_session_within_one_entry() {
             "a restore of {size} bytes: {limit} chunk ids"
         );
         assert!(
-            u64::from(limit) * azlin_proto::raft::CHUNK_SIZE as u64 >= size,
+            u64::from(limit) * azlin_proto::raft::CHUNK_SIZE.to_usize() as u64 >= size,
             "{size} bytes fit"
         );
     }

@@ -409,7 +409,7 @@ fn a_price_increase_for_existing_customers_needs_the_notice_period() {
         check_change(&short, &v1, &v2).is_err(),
         "30 days is too short"
     );
-    let ok = change(1, 2, T0, T0 + NOTICE_DAYS * DAY);
+    let ok = change(1, 2, T0, T0 + NOTICE_DAYS.to_i64() * DAY);
     assert_eq!(check_change(&ok, &v1, &v2), Ok(()));
     // cheaper for everyone: at once
     let cheaper = with_price(decided(3, T0 + DAY), "1TB", 499, 4999);
@@ -425,7 +425,7 @@ fn a_price_increase_for_existing_customers_needs_the_notice_period() {
 fn a_lock_keeps_its_price_until_a_scheduled_change_takes_effect() {
     let key = MapKey::generate(0);
     let v2 = with_price(decided(2, T0 + DAY), "1TB", 699, 6999);
-    let effective = T0 + 5 * DAY + NOTICE_DAYS * DAY;
+    let effective = T0 + 5 * DAY + NOTICE_DAYS.to_i64() * DAY;
     let book = signed_book(
         &key,
         &[decided(1, T0), v2],
@@ -462,7 +462,7 @@ fn a_lock_of_a_tier_a_later_ladder_dropped_renews_until_a_change_ends_it() {
     let key = MapKey::generate(0);
     let mut v2 = decided(2, T0 + DAY);
     v2.tiers.retain(|t| t.id != "20TB");
-    let effective = T0 + NOTICE_DAYS * DAY;
+    let effective = T0 + NOTICE_DAYS.to_i64() * DAY;
     let book = signed_book(&key, &[decided(1, T0), v2], &[change(1, 2, T0, effective)]);
     let held = book.locked(1, "20TB", "EUR", T0 + 2 * DAY).expect("held");
     assert_eq!(held.price.year_cents, 109_900);

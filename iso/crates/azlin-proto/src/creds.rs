@@ -21,10 +21,10 @@ use crate::{b64url, b64url_decode, ct_eq, hmac_sha256};
 pub const TEMP_PREFIX: &str = "AZT";
 pub const LONG_LIVED_PREFIX: &str = "AZK";
 /// Temporary credentials live 12 h (§4.9).
-pub const TEMP_LIFETIME_SECS: i64 = 12 * 3600;
+pub const TEMP_LIFETIME_SECS: crate::units::Secs = crate::units::Secs::new(12 * 3600);
 /// A block-secret epoch lasts 30 days; the next is created 7 days ahead.
-pub const EPOCH_SECS: i64 = 30 * 86_400;
-pub const EPOCH_LEAD_SECS: i64 = 7 * 86_400;
+pub const EPOCH_SECS: crate::units::Secs = crate::units::Secs::new(30 * 86_400);
+pub const EPOCH_LEAD_SECS: crate::units::Secs = crate::units::Secs::new(7 * 86_400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Perms {
@@ -103,13 +103,13 @@ pub fn derive_block_secret(master: &[u8; 32], block_id: u32, epoch: u32) -> [u8;
 /// The epoch number of a unix time (30-day windows since 2026-01-01).
 pub fn epoch_of(now: i64) -> u32 {
     const BASE: i64 = 1_767_225_600; // 2026-01-01T00:00:00Z
-    ((now - BASE).max(0) / EPOCH_SECS) as u32
+    ((now - BASE).max(0) / EPOCH_SECS.to_i64()) as u32
 }
 
 pub fn epoch_window(epoch: u32) -> (i64, i64) {
     const BASE: i64 = 1_767_225_600;
-    let start = BASE + epoch as i64 * EPOCH_SECS;
-    (start, start + EPOCH_SECS)
+    let start = BASE + epoch as i64 * EPOCH_SECS.to_i64();
+    (start, start + EPOCH_SECS.to_i64())
 }
 
 /// The epoch word (§4.9 "Generations", X25) of a key ID, a session token and a `block_secrets` row:
@@ -247,7 +247,7 @@ pub fn new_principal(
         prefix,
         member,
         issued_at: now,
-        expires_at: now + TEMP_LIFETIME_SECS,
+        expires_at: now + TEMP_LIFETIME_SECS.to_i64(),
         block_id,
         epoch: epoch_of(now),
         nonce,
@@ -350,7 +350,7 @@ mod tests {
                 &secret(),
                 &c.access_key_id,
                 c.session_token.expose(),
-                now + TEMP_LIFETIME_SECS
+                now + TEMP_LIFETIME_SECS.to_i64()
             ),
             Err(CredError::Expired)
         );
@@ -431,13 +431,13 @@ mod tests {
                 epoch: 5,
                 secret: [1; 32].into(),
                 not_before: start,
-                not_after: end + EPOCH_SECS,
+                not_after: end + EPOCH_SECS.to_i64(),
             },
             EpochSecret {
                 epoch: 6,
                 secret: [2; 32].into(),
-                not_before: end - EPOCH_LEAD_SECS,
-                not_after: end + 2 * EPOCH_SECS,
+                not_before: end - EPOCH_LEAD_SECS.to_i64(),
+                not_after: end + 2 * EPOCH_SECS.to_i64(),
             },
         ];
         assert!(
@@ -449,7 +449,7 @@ mod tests {
             "next epoch valid 7 days ahead"
         );
         assert!(
-            find_epoch(&secrets, 5, end + EPOCH_SECS + 1).is_none(),
+            find_epoch(&secrets, 5, end + EPOCH_SECS.to_i64() + 1).is_none(),
             "two epochs back is gone"
         );
     }

@@ -296,20 +296,20 @@ fn rf4_a_request_id_is_kept_for_its_window_then_forgotten() {
     apply(
         &mut db,
         2,
-        &proposed(2, 2, 10 + REQUEST_TTL_SECS, put("b", "e", 11)),
+        &proposed(2, 2, 10 + REQUEST_TTL_SECS.to_i64(), put("b", "e", 11)),
     );
     assert_eq!(count(&db), 2, "within its window");
     apply(
         &mut db,
         3,
-        &proposed(3, 2, 11 + REQUEST_TTL_SECS, put("c", "e", 12)),
+        &proposed(3, 2, 11 + REQUEST_TTL_SECS.to_i64(), put("c", "e", 12)),
     );
     assert_eq!(count(&db), 2, "the first id's window ended");
     // the forgotten id is a new request now
     let again = apply(
         &mut db,
         4,
-        &proposed(1, 2, 12 + REQUEST_TTL_SECS, put("a", "e", 13)),
+        &proposed(1, 2, 12 + REQUEST_TTL_SECS.to_i64(), put("a", "e", 13)),
     );
     assert!(
         matches!(again, RaftResponse::Written { version: 4, .. }),

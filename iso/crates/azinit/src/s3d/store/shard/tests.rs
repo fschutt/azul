@@ -438,7 +438,12 @@ async fn writes_beyond_a_disk_s_queue_are_answered_busy_and_its_memory_stays_bou
     store.faults().clear();
     for id in &stored {
         let (_, got) = store.get(Some(1), &skey(*id, 0), None).await.unwrap();
-        assert_eq!(&got[..], &payload(id, 0, 100_000)[..], "{}", azlin_proto::hex(id));
+        assert_eq!(
+            &got[..],
+            &payload(id, 0, 100_000)[..],
+            "{}",
+            azlin_proto::hex(id)
+        );
     }
 }
 
@@ -1589,7 +1594,7 @@ async fn a_shard_of_exactly_max_len_is_stored_and_read_back_and_one_byte_more_is
     let max = MAX_SHARD_LEN as usize;
     let bytes = payload(&c, 0, max);
     let mut req = put_req(1, c, 0, &bytes);
-    req.chunk_len = azlin_proto::raft::CHUNK_SIZE as u32;
+    req.chunk_len = azlin_proto::raft::CHUNK_SIZE.to_usize() as u32;
     let r = store.put(&req, Bytes::from(bytes.clone())).await;
     assert!(r.is_ok(), "{r:?}");
     let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
@@ -1598,7 +1603,7 @@ async fn a_shard_of_exactly_max_len_is_stored_and_read_back_and_one_byte_more_is
     let over_chunk = chunk(8);
     let over = payload(&over_chunk, 0, max + 1);
     let mut req = put_req(1, over_chunk, 0, &over);
-    req.chunk_len = azlin_proto::raft::CHUNK_SIZE as u32;
+    req.chunk_len = azlin_proto::raft::CHUNK_SIZE.to_usize() as u32;
     let r = store.put(&req, Bytes::from(over)).await;
     assert!(matches!(r, Err(PutError::Bad(_))), "{r:?}");
     let gone = store.get(Some(1), &skey(over_chunk, 0), None).await;

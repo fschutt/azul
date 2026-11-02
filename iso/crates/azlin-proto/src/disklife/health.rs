@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::inventory::{self, InvDisk, SmartSummary, Verdict};
 
 /// A health file may be at most this long; a reader refuses longer ones unparsed.
-pub const HEALTH_MAX_BYTES: usize = 32 * 1024;
+pub const HEALTH_MAX_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(32 * 1024);
 
 /// How the node reached the disk's own reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -29,7 +29,7 @@ pub const MAX_BODY: usize = 1 << 20;
 /// A superseded map key still signs new epochs this long after the next one's activation.
 /// `azctl map key rotate` re-signs the current map with the new key at once, so a node never
 /// depends on a retired key for long.
-pub const KEY_OVERLAP_SECS: i64 = 86_400;
+pub const KEY_OVERLAP_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// How many map rows a node reads per poll: the newest at or above the epoch it holds.
 pub const POLL_ROWS: usize = 16;
@@ -432,7 +432,7 @@ pub fn verify_row(trust: &Trust, row: &MapRow, now: i64) -> Result<ClusterMap, R
             key_gen: row.key_gen,
         });
     }
-    if !trust.accepts(row.key_gen, now, KEY_OVERLAP_SECS) {
+    if !trust.accepts(row.key_gen, now, KEY_OVERLAP_SECS.to_i64()) {
         return Err(Refusal::RetiredKey {
             key_gen: row.key_gen,
         });
@@ -472,18 +472,21 @@ fn disk_moves(
     allowed: fn(DiskState, DiskState) -> bool,
 ) -> Option<Refusal> {
     let listed: BTreeMap<DiskId, DiskState> = next.disks.iter().map(|k| (k.id, k.state)).collect();
-    below.disks.iter().find_map(|was| match listed.get(&was.id) {
-        None => Some(Refusal::DroppedDisk {
-            disk: was.id,
-            was: was.state,
-        }),
-        Some(&to) if !allowed(was.state, to) => Some(Refusal::BadTransition {
-            disk: was.id,
-            from: was.state,
-            to,
-        }),
-        Some(_) => None,
-    })
+    below
+        .disks
+        .iter()
+        .find_map(|was| match listed.get(&was.id) {
+            None => Some(Refusal::DroppedDisk {
+                disk: was.id,
+                was: was.state,
+            }),
+            Some(&to) if !allowed(was.state, to) => Some(Refusal::BadTransition {
+                disk: was.id,
+                from: was.state,
+                to,
+            }),
+            Some(_) => None,
+        })
 }
 
 /// [`accept_over`] for a node that knows only the memory of the map it holds.

@@ -128,7 +128,7 @@ fn a_cash_checkout_waits_for_the_post_with_its_code_and_the_operator_s_address()
     assert!(a.mac_ok(KEY), "{body}");
     let mail_to = json!({"name": "Test Operator", "lines": ["Box 1", "12345 Town", "Germany"]});
     assert_eq!(body["mail_to"], mail_to, "{body}");
-    let expires = azlin_proto::time::day_start(T) + EXPIRES_SECS;
+    let expires = azlin_proto::time::day_start(T) + EXPIRES_SECS.to_i64();
     let want = azlin_proto::time::rfc3339(expires);
     assert_eq!(body["expires_at"], want.as_str(), "{body}");
     assert!(body.get("pay_url").is_none(), "no provider page: {body}");
@@ -325,7 +325,7 @@ fn the_tiers_name_cash_as_a_method_only_where_the_server_takes_it() {
 #[test]
 fn a_cash_checkout_is_activated_until_the_last_second_of_its_60_days() {
     let id = checkout_id();
-    let end = azlin_proto::time::day_start(T) + crate::cash::EXPIRES_SECS;
+    let end = azlin_proto::time::day_start(T) + crate::cash::EXPIRES_SECS.to_i64();
     for (at, activated) in [(end - 1, true), (end, false)] {
         let (svc, seen) = scripted(vec![(
             "from checkouts where id",

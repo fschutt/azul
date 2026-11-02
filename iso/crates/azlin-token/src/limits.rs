@@ -17,7 +17,7 @@ use std::net::IpAddr;
 use azlin_proto::acme::BoxFut;
 
 /// How long one in-memory window lasts.
-pub const WINDOW_SECS: i64 = 600;
+pub const WINDOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 
 /// How hard a route is limited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

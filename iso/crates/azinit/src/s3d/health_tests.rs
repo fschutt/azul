@@ -102,7 +102,7 @@ fn the_reading_of_a_data_directory_is_inits_file_named_after_its_label() {
     );
     std::fs::write(
         health.path().join("azlin-data3.json"),
-        vec![b' '; HEALTH_MAX_BYTES + 1],
+        vec![b' '; HEALTH_MAX_BYTES.to_usize() + 1],
     )
     .unwrap();
     assert!(

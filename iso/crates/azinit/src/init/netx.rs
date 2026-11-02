@@ -154,7 +154,7 @@ impl NetExtras {
             return None;
         }
         self.firewall.peers_seen = now_seen;
-        let parsed = crate::util::safe_fs::read_regular(path, firewall::MAX_PEERS_BYTES)
+        let parsed = crate::util::safe_fs::read_regular(path, firewall::MAX_PEERS_BYTES.get())
             .map_err(|e| e.to_string())
             .and_then(|b| firewall::parse_peers(&b));
         match parsed {

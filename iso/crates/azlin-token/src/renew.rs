@@ -37,7 +37,8 @@ pub const MAX_STEPS_PER_TICK: usize = 4;
 pub const MAX_ATTEMPTS: i64 = 12;
 /// After a failed order the next one for the same request waits this long: Let's Encrypt allows
 /// five failed validations per name an hour, and a person should look first.
-pub const RETRY_AFTER_FAILURE_SECS: i64 = 6 * 3600;
+pub const RETRY_AFTER_FAILURE_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(6 * 3600);
 /// The most requests read in one tick (one per node).
 pub const MAX_REQUESTS: i64 = 500;
 
@@ -188,7 +189,11 @@ pub fn plan(
             }
         }
         Some(o) => {
-            if fresh || now < o.updated_at.saturating_add(RETRY_AFTER_FAILURE_SECS) {
+            if fresh
+                || now
+                    < o.updated_at
+                        .saturating_add(RETRY_AFTER_FAILURE_SECS.to_i64())
+            {
                 Plan::Nothing
             } else {
                 Plan::Start

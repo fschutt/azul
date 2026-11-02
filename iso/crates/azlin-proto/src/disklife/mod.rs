@@ -29,7 +29,7 @@ use self::health::DiskHealth;
 use self::monitor::{Assessment, Level};
 
 /// A `disk_states` body may be at most this long; a reader refuses longer ones unparsed.
-pub const MAX_ROW_BYTES: usize = 64 * 1024;
+pub const MAX_ROW_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(64 * 1024);
 
 /// Where a data disk stands in its life, as the node sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,8 +207,11 @@ impl SignedRow {
     /// The row, after the size bound and the signature check against the node's key
     /// (`nodes.sign_pubkey`); a body that names another node or tag is refused.
     pub fn verify(&self, sign_pubkey: &str) -> Result<DiskRow, String> {
-        if self.body.len() > MAX_ROW_BYTES {
-            return Err(format!("the row is longer than {MAX_ROW_BYTES} bytes"));
+        if self.body.len() > MAX_ROW_BYTES.to_usize() {
+            return Err(format!(
+                "the row is longer than {MAX_ROW_BYTES} bytes",
+                MAX_ROW_BYTES = MAX_ROW_BYTES.get()
+            ));
         }
         ed::verify_b64(
             sign_pubkey,

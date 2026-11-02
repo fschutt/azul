@@ -556,8 +556,15 @@ fn a_grantee_banned_or_locked_down_loses_its_live_share_credentials_in_the_datab
         &[],
     ));
     assert!(banned.is_ok(), "the ban failed: {banned:?}");
-    assert_eq!(db.count("from drives where id = 'd_x' and ban_until is not null"), 1);
-    assert_eq!(cut_on_owner(&db), live, "the ban cuts the live share's credentials");
+    assert_eq!(
+        db.count("from drives where id = 'd_x' and ban_until is not null"),
+        1
+    );
+    assert_eq!(
+        cut_on_owner(&db),
+        live,
+        "the ban cuts the live share's credentials"
+    );
     assert_eq!(
         db.count("from share_grants where revoked_at is null"),
         2,
@@ -579,7 +586,11 @@ fn a_grantee_banned_or_locked_down_loses_its_live_share_credentials_in_the_datab
     seed_shares(&db);
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert_eq!(cut_on_owner(&db), live, "the lockdown cuts the live share's credentials");
+    assert_eq!(
+        cut_on_owner(&db),
+        live,
+        "the lockdown cuts the live share's credentials"
+    );
     assert_eq!(db.count("from share_grants where revoked_at is null"), 2);
     // a drive that received no share: its lockdown cuts nothing on another drive
     let (svc, db) = sqlite_service();

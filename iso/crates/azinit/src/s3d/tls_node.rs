@@ -24,13 +24,15 @@ use crate::util::{now, safe_fs};
 /// Where the key lives, under the node's state home (beside its metadata, `s3d::state_home`).
 pub const KEY_FILE: &str = "tls/node-key.pem";
 /// The longest key file read (a P-256 PKCS#8 PEM is about 240 bytes).
-pub const MAX_KEY_BYTES: u64 = 16 * 1024;
+pub const MAX_KEY_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(16 * 1024);
 /// How often the node looks for its certificate (the token server's cron ticks every 5 minutes).
-pub const FETCH_SECS: i64 = 300;
+pub const FETCH_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 /// An unchanged request is written again after this long, so a row deleted in Turso comes back.
-pub const REPUBLISH_SECS: i64 = 86_400;
+pub const REPUBLISH_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
 /// The longest chain taken from Turso.
-pub const MAX_CHAIN_BYTES: usize = 64 * 1024;
+pub const MAX_CHAIN_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(64 * 1024);
 
 /// The key file under the node's state home `data_dir`.
 pub fn key_path(data_dir: &Path) -> PathBuf {
@@ -41,7 +43,7 @@ pub fn key_path(data_dir: &Path) -> PathBuf {
 /// holds no P-256 key; `true` when it was made now. A file that cannot be read for another reason
 /// is an error: the key is not replaced behind the operator's back.
 pub fn load_or_make_key(path: &Path) -> Result<(String, bool), String> {
-    match safe_fs::read_regular_string(path, MAX_KEY_BYTES) {
+    match safe_fs::read_regular_string(path, MAX_KEY_BYTES.get()) {
         Ok(pem) => {
             let p256 = &rcgen::PKCS_ECDSA_P256_SHA256;
             if rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&pem, p256).is_ok() {
@@ -118,7 +120,7 @@ pub fn needs_publish(
         Some(p) => {
             p.key_sha256 != key_sha256
                 || p.names != names
-                || now.saturating_sub(p.at) >= REPUBLISH_SECS
+                || now.saturating_sub(p.at) >= REPUBLISH_SECS.to_i64()
         }
     }
 }
@@ -129,7 +131,7 @@ pub fn fetch_due(fetched_at: Option<i64>, has_own: bool, now: i64) -> bool {
     match fetched_at {
         None => true,
         Some(_) if !has_own => true,
-        Some(f) => now.saturating_sub(f) >= FETCH_SECS,
+        Some(f) => now.saturating_sub(f) >= FETCH_SECS.to_i64(),
     }
 }
 
@@ -171,7 +173,7 @@ async fn fetch(node: &Node) -> Result<Option<NodeCert>, String> {
             not_after: r.i64("not_after"),
             updated_at: r.i64("updated_at"),
         })
-        .filter(|c| c.cert_pem.len() <= MAX_CHAIN_BYTES))
+        .filter(|c| c.cert_pem.len() <= MAX_CHAIN_BYTES.to_usize()))
 }
 
 /// Logs `what` once until something else happens: a failure that repeats every poll is one line.

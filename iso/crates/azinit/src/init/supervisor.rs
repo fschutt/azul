@@ -104,7 +104,7 @@ pub fn privilege_problem(c: &ProcCreds, uid: u32, bind_cap: bool) -> Option<Stri
 /// A release whose s3d fails this many starts ...
 pub const CRASH_LOOP_STARTS: usize = 5;
 /// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
-pub const CRASH_LOOP_WINDOW_SECS: u64 = 600;
+pub const CRASH_LOOP_WINDOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 
 /// The child's last failed starts, for the crash-loop check.
 #[derive(Debug, Default, Clone)]
@@ -127,7 +127,7 @@ impl CrashWindow {
     pub fn count(&self, now: u64) -> usize {
         self.failures
             .iter()
-            .filter(|t| now.saturating_sub(**t) <= CRASH_LOOP_WINDOW_SECS)
+            .filter(|t| now.saturating_sub(**t) <= CRASH_LOOP_WINDOW_SECS.get())
             .count()
     }
 }
@@ -259,7 +259,10 @@ impl Supervisor {
                     let why = match proc_creds(&text) {
                         Some(creds) => privilege_problem(&creds, S3D_UID, bind_cap),
                         None => {
-                            initwarn!("{}: its /proc status does not read: credentials unchecked", self.name);
+                            initwarn!(
+                                "{}: its /proc status does not read: credentials unchecked",
+                                self.name
+                            );
                             None
                         }
                     };
@@ -435,16 +438,26 @@ mod tests {
             (status(0, 0, "", "1", "0000000000000000"), "uids"),
             (status(1000, 0, "", "1", "0000000000000000"), "gids"),
             (status(1000, 1000, "0 6", "1", "0000000000000400"), "groups"),
-            (status(1000, 1000, "", "0", "0000000000000400"), "no-new-privileges"),
-            (status(1000, 1000, "", "1", "0000000000000401"), "capabilities"),
-            (status(1000, 1000, "", "1", "000001ffffffffff"), "capabilities"),
+            (
+                status(1000, 1000, "", "0", "0000000000000400"),
+                "no-new-privileges",
+            ),
+            (
+                status(1000, 1000, "", "1", "0000000000000401"),
+                "capabilities",
+            ),
+            (
+                status(1000, 1000, "", "1", "000001ffffffffff"),
+                "capabilities",
+            ),
         ] {
             let c = proc_creds(&text).expect("reads");
             let why = privilege_problem(&c, S3D_UID, true).unwrap_or_default();
             assert!(why.contains(what), "{what}: {why:?}");
         }
         // a mixed uid (a saved uid of 0 kept) counts too
-        let mixed = status(1000, 1000, "", "1", "0").replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t1000\t1000\t0\t1000");
+        let mixed = status(1000, 1000, "", "1", "0")
+            .replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t1000\t1000\t0\t1000");
         let c = proc_creds(&mixed).unwrap();
         assert!(privilege_problem(&c, S3D_UID, true).is_some());
         // this process's own status reads (the kernel's format, not only the one above)
@@ -494,7 +507,7 @@ mod tests {
         w.record(240);
         assert_eq!(w.count(250), CRASH_LOOP_STARTS);
         assert_eq!(
-            w.count(60 + CRASH_LOOP_WINDOW_SECS + 1),
+            w.count(60 + CRASH_LOOP_WINDOW_SECS.get() + 1),
             3,
             "older failures fall out of the window"
         );

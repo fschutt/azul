@@ -768,7 +768,7 @@ impl Heard {
                 let reported = self.reported_at?.on::<DbClock>();
                 self.db_now.since(reported).or_else(|| {
                     (reported.distance(self.db_now)
-                        <= Secs::new(crate::alerts::CLOCK_AHEAD_SECS.unsigned_abs()))
+                        <= Secs::new(crate::alerts::CLOCK_AHEAD_SECS.to_i64().unsigned_abs()))
                     .then_some(Secs::ZERO)
                 })
             }

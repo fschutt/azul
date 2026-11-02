@@ -62,7 +62,7 @@ pub fn keep_allow_file(path: &std::path::Path) {
 
 /// Cuts `msg` to the length of a ring line and scrubs it. A cut line ends in ` [cut]`.
 pub fn clean(msg: &str) -> String {
-    let mut cut = msg.len().min(ring::LINE_BYTES);
+    let mut cut = msg.len().min(ring::LINE_BYTES.to_usize());
     while !msg.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -221,7 +221,7 @@ pub fn forward(
                         line.clear();
                         skipping = false;
                     } else if !skipping {
-                        if line.len() < ring::LINE_BYTES {
+                        if line.len() < ring::LINE_BYTES.to_usize() {
                             line.push(b);
                         } else {
                             child_line(source, &line, true);
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn s3ds_lines_reach_the_ring_with_their_level_and_long_ones_are_cut() {
-        let long = "L".repeat(super::super::ring::LINE_BYTES * 3);
+        let long = "L".repeat(super::super::ring::LINE_BYTES.to_usize() * 3);
         let script = format!(
             "printf '2026-10-10T00:00:00Z INFO  [n1] fwd-marker-a\\n2026-10-10T00:00:00Z WARN  [n1] fwd-marker-b\\nthread x panicked at fwd-marker-c\\nfwd-marker-d{long}\\n'"
         );
@@ -408,6 +408,10 @@ mod tests {
         assert_eq!(find("fwd-marker-b").map(|x| x.1), Some(Level::Warn));
         assert_eq!(find("fwd-marker-c").map(|x| x.1), Some(Level::Error));
         let d = find("fwd-marker-d").expect("the long line");
-        assert!(d.2 <= super::super::ring::LINE_BYTES + 16, "{} bytes", d.2);
+        assert!(
+            d.2 <= super::super::ring::LINE_BYTES.to_usize() + 16,
+            "{} bytes",
+            d.2
+        );
     }
 }

@@ -908,7 +908,12 @@ pub fn activation_ask(
         m.approvers_min,
     )
     .map_err(|e| out::err(out::REFUSED, e))?;
-    let image = activation_fields(&m, &bytes, &kid, now + super::approvers::NOT_AFTER_SECS);
+    let image = activation_fields(
+        &m,
+        &bytes,
+        &kid,
+        now + super::approvers::NOT_AFTER_SECS.to_i64(),
+    );
     Ok((
         azlin_pair::approve::Ask::Activate {
             image,

@@ -14,7 +14,7 @@ pub use azlin_contract::USAGE_PROOF_HEADER;
 
 /// How old a statement the token server still takes: a few minutes for the app's round trip,
 /// not long enough for a drive to be emptied, proven and filled again unseen.
-pub const USAGE_PROOF_MAX_AGE_SECS: i64 = 15 * 60;
+pub const USAGE_PROOF_MAX_AGE_SECS: crate::units::Secs = crate::units::Secs::new(15 * 60);
 
 /// What node `node_id` counted of `bucket` at `at`: `held` bytes, its objects' stored bytes and
 /// the parts of its unfinished uploads, as the quota counts them; and `retained`, the bytes of
@@ -113,7 +113,7 @@ impl UsageProof {
             None => None,
             Some(r) => Some(r.parse::<u64>().map_err(|_| UsageRefused::Unreadable)?),
         };
-        if at > now + 60 || now - at > USAGE_PROOF_MAX_AGE_SECS {
+        if at > now + 60 || now - at > USAGE_PROOF_MAX_AGE_SECS.to_i64() {
             return Err(UsageRefused::Stale);
         }
         let proof = UsageProof {

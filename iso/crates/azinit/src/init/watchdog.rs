@@ -29,9 +29,9 @@ use super::sys::{self, Power};
 use crate::{initlog, initwarn};
 
 /// Without a heartbeat from init's main thread for this long, the watchdog is not kicked any more.
-pub const STALL_SECS: u64 = 240;
+pub const STALL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(240);
 /// What init asks the hardware for: room for a firmware restart and for the boot to open it again.
-pub const HW_TIMEOUT_SECS: i32 = 180;
+pub const HW_TIMEOUT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(180);
 const KICK_EVERY_SECS: u64 = 10;
 
 /// Whether the main thread is alive: its heartbeats, and a shutdown's deadline.
@@ -89,7 +89,7 @@ impl Liveness {
         if until != 0 {
             return now < until;
         }
-        now.saturating_sub(self.last_beat.load(Ordering::Relaxed)) < STALL_SECS
+        now.saturating_sub(self.last_beat.load(Ordering::Relaxed)) < STALL_SECS.get()
     }
 }
 
@@ -150,7 +150,7 @@ pub fn start(hold: Arc<AtomicBool>) -> Option<Handle> {
             return None;
         }
     };
-    match sys::watchdog_set_timeout(&file, HW_TIMEOUT_SECS) {
+    match sys::watchdog_set_timeout(&file, HW_TIMEOUT_SECS.to_i64() as i32) {
         Ok(t) => initlog!("watchdog: /dev/watchdog open, timeout {t} s"),
         Err(e) => initwarn!("watchdog: /dev/watchdog open; the driver kept its own timeout ({e})"),
     }
@@ -200,7 +200,7 @@ fn run(live: &Liveness, hold: &AtomicBool) {
                 stalled = false;
             } else if !stalled {
                 initwarn!(
-                    "watchdog: init's main thread has not been seen for {STALL_SECS} s (or the shutdown ran out of time): no more kicks, the hardware resets the node within {HW_TIMEOUT_SECS} s"
+                    "watchdog: init's main thread has not been seen for {STALL_SECS} s (or the shutdown ran out of time): no more kicks, the hardware resets the node within {HW_TIMEOUT_SECS} s", STALL_SECS = STALL_SECS.get(), HW_TIMEOUT_SECS = HW_TIMEOUT_SECS.get()
                 );
                 super::log::sync();
                 stalled = true;
@@ -234,7 +234,7 @@ fn close(power: Power) {
             }
         } else {
             initlog!(
-                "watchdog: left running for the {power:?}: the next init must open it within {HW_TIMEOUT_SECS} s"
+                "watchdog: left running for the {power:?}: the next init must open it within {HW_TIMEOUT_SECS} s", HW_TIMEOUT_SECS = HW_TIMEOUT_SECS.get()
             );
         }
     });
@@ -249,12 +249,12 @@ mod tests {
         let l = Liveness::new(std::thread::current().id());
         l.beat();
         assert!(l.should_kick(0));
-        assert!(l.should_kick(STALL_SECS - 1));
+        assert!(l.should_kick(STALL_SECS.get() - 1));
         assert!(
-            !l.should_kick(STALL_SECS),
+            !l.should_kick(STALL_SECS.get()),
             "no heartbeat for the stall limit"
         );
-        assert!(!l.should_kick(STALL_SECS + 600));
+        assert!(!l.should_kick(STALL_SECS.get() + 600));
     }
 
     #[test]
@@ -281,7 +281,7 @@ mod tests {
         // stall limit, then no more
         l.shutting_down_at(200, Duration::from_secs(150));
         assert!(
-            l.should_kick(STALL_SECS + 10),
+            l.should_kick(STALL_SECS.get() + 10),
             "the shutdown may outlast the stall limit"
         );
         assert!(l.should_kick(349));

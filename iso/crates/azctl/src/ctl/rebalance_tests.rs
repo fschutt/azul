@@ -316,7 +316,7 @@ fn settled_needs_every_server_fresh_and_settled_under_the_published_epoch() {
     busy.insert(1, report(NOW - 30, false, Some(7)));
     assert!(!map_settled(&m, &busy, NOW));
     // one whose report is stale, and one stamped far ahead: neither says anything about now
-    let fresh = i64::try_from(SETTLED_FRESH_SECS).unwrap();
+    let fresh = i64::try_from(SETTLED_FRESH_SECS.get()).unwrap();
     let mut stale = all(good.clone());
     stale.insert(1, report(NOW - fresh - 1, true, Some(7)));
     assert!(!map_settled(&m, &stale, NOW));
@@ -512,13 +512,16 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
             )
             .unwrap();
             for t in 0..3 {
-                let disk = super::super::map::add_disk(&mut first, id, &format!("t{id}{t}"), 16_000, 1000)
-                    .unwrap();
+                let disk =
+                    super::super::map::add_disk(&mut first, id, &format!("t{id}{t}"), 16_000, 1000)
+                        .unwrap();
                 super::super::map::set_disk_state(&mut first, disk, DiskState::BurnIn).unwrap();
                 super::super::map::set_disk_state(&mut first, disk, DiskState::In).unwrap();
             }
         }
-        super::super::map::publish(&ctl, &key.sign(&first).unwrap()).await.unwrap();
+        super::super::map::publish(&ctl, &key.sign(&first).unwrap())
+            .await
+            .unwrap();
         let beat = |node: i64, at: i64, settled: Option<u64>| {
             let ctl = &ctl;
             async move {
@@ -563,8 +566,14 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
         beat(8, now, Some(1)).await;
         let mut second = first.successor(now);
         second.disks[0].weight_milli = 900;
-        super::super::map::publish(&ctl, &key.sign(&second).unwrap()).await.unwrap();
-        assert_eq!(settled().await, (Some(2), Some(false), 2), "settled under the epoch before");
+        super::super::map::publish(&ctl, &key.sign(&second).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            settled().await,
+            (Some(2), Some(false), 2),
+            "settled under the epoch before"
+        );
         beat(7, now, Some(2)).await;
         beat(8, now, Some(2)).await;
         assert_eq!(settled().await, (Some(2), Some(true), 2));

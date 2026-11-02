@@ -155,7 +155,6 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
     }
 }
 
-
 // ---- the journal on Turso's SQL --------------------------------------------------------------
 
 use crate::drives::pending_tests::{body_of, call};
@@ -331,7 +330,9 @@ fn a_payment_in_another_currency_is_booked_at_its_settled_euros_and_waits_until_
     assert_eq!(e[0].checkout_id, "ck_ch");
     assert_eq!(e[0].gross, 5_994, "the euros the provider settled");
     assert_eq!(
-        e[0].charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        e[0].charged
+            .as_ref()
+            .map(|c| (c.currency.as_str(), c.gross)),
         Some(("CHF", 5_590))
     );
     assert_eq!(e[1].checkout_id, "ck_de");
@@ -362,7 +363,9 @@ fn a_refund_in_francs_without_its_euros_mirrors_its_sale_in_proportion() {
     // 5994 x 2000 / 5590 = 2144.54 euros of the sale's own
     assert_eq!(back.gross, -2_145);
     assert_eq!(
-        back.charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        back.charged
+            .as_ref()
+            .map(|c| (c.currency.as_str(), c.gross)),
         Some(("CHF", -2_000))
     );
 }
@@ -399,7 +402,9 @@ fn a_sale_whose_euros_arrive_after_a_later_event_was_booked_is_booked() {
     assert_eq!(e[1].kind, Kind::Sale);
     assert_eq!(e[1].gross, 6_150, "at the euros the provider settled");
     assert_eq!(
-        e[1].charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        e[1].charged
+            .as_ref()
+            .map(|c| (c.currency.as_str(), c.gross)),
         Some(("PLN", 26_199))
     );
     assert_eq!(e[2].kind, Kind::Reversal);
@@ -505,7 +510,11 @@ fn a_reversal_naming_no_payment_mirrors_the_newest_sale_before_it() {
     ]);
     assert_eq!(j.post_on("2026-10-06"), 2, "September and October");
     j.record(paid(3, "2026-09-20", "refund", "ck_m", 599));
-    assert_eq!(j.post_on("2026-10-07"), 1, "the refund, below the newest event");
+    assert_eq!(
+        j.post_on("2026-10-07"),
+        1,
+        "the refund, below the newest event"
+    );
     let back = &j.entries()[2];
     assert_eq!(back.kind, Kind::Reversal);
     assert_eq!(back.event_id, Some(3));
@@ -562,7 +571,9 @@ fn a_refund_whose_month_waits_for_its_euros_waits_though_a_later_month_is_booked
     assert_eq!(back.provider_ref.as_deref(), Some("PM_SEP"), "September's");
     assert_eq!(back.gross, -615, "September's euros, not October's");
     assert_eq!(
-        back.charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        back.charged
+            .as_ref()
+            .map(|c| (c.currency.as_str(), c.gross)),
         Some(("PLN", -2_600))
     );
     assert_eq!(j.sold(), 610, "October stays sold");
@@ -670,7 +681,11 @@ fn a_refund_then_a_chargeback_reverse_at_most_the_sale_in_total() {
         "the books never take back more than was sold"
     );
     assert_eq!(j.sold(), 0);
-    assert_eq!(j.booked_events(), vec![1, 2, 3, 4], "each event booked once");
+    assert_eq!(
+        j.booked_events(),
+        vec![1, 2, 3, 4],
+        "each event booked once"
+    );
 }
 
 /// TESTREVIEW27 (tax_tests.rs:946, a bug): a monthly plan's September is reversed twice - its
@@ -761,11 +776,7 @@ fn refunds_naming_no_month_take_back_the_months_still_sold() {
         .collect();
     assert_eq!(
         back,
-        vec![
-            (-599, None),
-            (-599, Some(Quarter::new(2026, 3))),
-            (0, None)
-        ],
+        vec![(-599, None), (-599, Some(Quarter::new(2026, 3))), (0, None)],
         "October, then September in its quarter, then nothing left (at zero, on October)"
     );
     assert_eq!(j.sold(), 0);
@@ -773,7 +784,11 @@ fn refunds_naming_no_month_take_back_the_months_still_sold() {
     let refs: Vec<_> = e[2..].iter().map(|e| e.provider_ref.clone()).collect();
     assert_eq!(
         refs,
-        vec![Some("re_1".into()), Some("re_2".into()), Some("re_3".into())]
+        vec![
+            Some("re_1".into()),
+            Some("re_2".into()),
+            Some("re_3".into())
+        ]
     );
 }
 
@@ -851,7 +866,10 @@ fn a_receipt_names_what_was_charged() {
         .map(|e| e.gross)
         .expect("the booking");
     assert_eq!((eur.cents, booked), (6_150, 6_150), "the booked euros");
-    assert_eq!(eur.rate_day, "2026-10-25", "the day the provider settled it");
+    assert_eq!(
+        eur.rate_day, "2026-10-25",
+        "the day the provider settled it"
+    );
     assert_eq!(eur.rate_source, "stripe", "the provider that settled it");
     let de = ready(receipt(db, "ck_de")).unwrap().expect("booked");
     assert_eq!(

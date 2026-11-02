@@ -35,18 +35,19 @@ pub const POOL_LOW: usize = 2;
 /// How many ready slots a refill leaves per tier.
 pub const POOL_TARGET: usize = 4;
 /// A slot older than this many days is retired instead of handed out.
-pub const POOL_MAX_AGE_DAYS: i64 = 7;
+pub const POOL_MAX_AGE_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(7);
 /// The free month (§13.4), counted from the last day a pool drive can be handed out.
-pub const FREE_DAYS: i64 = 30;
+pub const FREE_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
 /// A paid drive's first credentials start at the beginning of the approval's 6-hour slot and live
 /// 12 h from then: at least 6 h after the approval, and no time finer than the slot (D37).
-pub const FIRST_CREDENTIALS_SLOT_SECS: i64 = 6 * 3600;
+pub const FIRST_CREDENTIALS_SLOT_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(6 * 3600);
 
 /// A paid drive's pick-ups (CASHBAN17): each opening of the sealed signup that claims the drive
 /// gets its own token family, at most this many.
 pub const CLAIMS_MAX: i64 = 3;
 /// The pick-ups end this long after the first (the sealed signup's 30 days).
-pub const CLAIM_WINDOW_SECS: i64 = 30 * 86_400;
+pub const CLAIM_WINDOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 /// The claim ticket of a drive whose first token is `token`: what the sealed signup carries to
 /// claim a token family of one's own (`POST /v1/drives/{id}/claim`). Derived, so the slot stays
@@ -63,7 +64,7 @@ pub fn claim_fields(token: &str) -> serde_json::Value {
     json!({
         "ticket": claim_ticket(token),
         "max": CLAIMS_MAX,
-        "window_days": CLAIM_WINDOW_SECS / 86_400,
+        "window_days": CLAIM_WINDOW_SECS.to_i64() / 86_400,
     })
 }
 
@@ -91,13 +92,13 @@ pub fn open_slot(key: &[u8; 32], slot: &str, sealed: &str) -> Result<(String, St
 
 /// When a paid drive's first credentials are issued (see [`FIRST_CREDENTIALS_SLOT_SECS`]).
 pub fn first_credentials_at(now: i64) -> i64 {
-    now.div_euclid(FIRST_CREDENTIALS_SLOT_SECS) * FIRST_CREDENTIALS_SLOT_SECS
+    now.div_euclid(FIRST_CREDENTIALS_SLOT_SECS.to_i64()) * FIRST_CREDENTIALS_SLOT_SECS.to_i64()
 }
 
 /// `period_until` of a drive provisioned on `day` (days since 1970): the free month after the last
 /// day it can be handed out, at a day's start.
 pub fn pool_period_until(day: i64) -> i64 {
-    (day + POOL_MAX_AGE_DAYS + 1 + FREE_DAYS) * 86_400
+    (day + POOL_MAX_AGE_DAYS.to_i64() + 1 + FREE_DAYS.to_i64()) * 86_400
 }
 
 /// A random positive row id: a slot's place in `drive_pool` says nothing about when it was made.
@@ -129,7 +130,7 @@ fn slots_of(rows: Option<&azlin_proto::hrana::Rows>) -> Vec<Slot> {
 
 /// The first day whose slots are still handed out.
 fn oldest_ready_day(now: i64) -> i64 {
-    now.div_euclid(86_400) - POOL_MAX_AGE_DAYS
+    now.div_euclid(86_400) - POOL_MAX_AGE_DAYS.to_i64()
 }
 
 /// The pool key of generation `gen`, from `masters` (the ones that count now: a slot a retired
@@ -279,7 +280,7 @@ pub async fn give_back<H: HttpPost>(svc: &Service<H>, drive: &Drive, token: &str
     };
     let made = drive
         .period_until
-        .map(|p| p.div_euclid(86_400) - POOL_MAX_AGE_DAYS - 1 - FREE_DAYS)
+        .map(|p| p.div_euclid(86_400) - POOL_MAX_AGE_DAYS.to_i64() - 1 - FREE_DAYS.to_i64())
         .unwrap_or(now.div_euclid(86_400));
     let slot = azlin_proto::random_id("p_");
     let sealed = seal_slot(&pool_key(&master), &slot, &drive.id, token);
@@ -437,12 +438,12 @@ mod tests {
     #[test]
     fn a_paid_drives_first_credentials_start_at_its_six_hour_slot_and_last_at_least_six_hours() {
         const T0: i64 = 1_791_255_600; // 2026-10-06T03:00:00Z
-        let slot = FIRST_CREDENTIALS_SLOT_SECS;
+        let slot = FIRST_CREDENTIALS_SLOT_SECS.to_i64();
         for now in [T0, T0 + 1, T0 + 21_399, T0 + 21_600, T0 + 75_599] {
             let at = first_credentials_at(now);
             assert_eq!(at % slot, 0, "{now}: on the slot grid");
             assert!(at <= now && now - at < slot, "{now}: the approval's slot");
-            let expires = at + azlin_proto::creds::TEMP_LIFETIME_SECS;
+            let expires = at + azlin_proto::creds::TEMP_LIFETIME_SECS.to_i64();
             assert!(expires - now >= 6 * 3600, "{now}: at least 6 h left");
         }
     }
@@ -452,9 +453,11 @@ mod tests {
         let day = 20_732; // 2026-10-06
         let until = pool_period_until(day);
         assert_eq!(until % 86_400, 0, "a day's start");
-        let last_handout = (day + POOL_MAX_AGE_DAYS + 1) * 86_400;
-        assert!(until - last_handout >= FREE_DAYS * 86_400, "{until}");
-        assert!(until - day * 86_400 <= (FREE_DAYS + POOL_MAX_AGE_DAYS + 2) * 86_400);
+        let last_handout = (day + POOL_MAX_AGE_DAYS.to_i64() + 1) * 86_400;
+        assert!(until - last_handout >= FREE_DAYS.secs().to_i64(), "{until}");
+        assert!(
+            until - day * 86_400 <= (FREE_DAYS.to_i64() + POOL_MAX_AGE_DAYS.to_i64() + 2) * 86_400
+        );
     }
 
     #[test]

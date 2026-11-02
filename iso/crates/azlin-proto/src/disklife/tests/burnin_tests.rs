@@ -395,5 +395,5 @@ fn a_marker_file_round_trips_and_garbage_or_huge_files_are_refused() {
     let bytes = serde_json::to_vec(&m).unwrap();
     assert_eq!(Marker::parse(&bytes), Ok(m));
     assert!(Marker::parse(b"{not json").is_err());
-    assert!(Marker::parse(&vec![b' '; MARKER_MAX_BYTES + 1]).is_err());
+    assert!(Marker::parse(&vec![b' '; MARKER_MAX_BYTES.to_usize() + 1]).is_err());
 }

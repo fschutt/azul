@@ -16,7 +16,7 @@ use crate::units::Days;
 pub const FORMAT: &str = "azlin-turso-export-v1";
 /// The largest export this code builds or reads, uncompressed. The control plane holds a few MB
 /// at 100 users; an export near this means something else is wrong.
-pub const MAX_EXPORT_BYTES: u64 = 1 << 30;
+pub const MAX_EXPORT_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(1 << 30);
 /// Rows read per query at most; [`PAGE_BYTES`] cuts a page of big rows shorter.
 pub const PAGE: usize = 500;
 /// What one page may hold, as its values' stored bytes plus [`VALUE_JSON_BYTES`] for each value.
@@ -24,9 +24,9 @@ pub const PAGE: usize = 500;
 /// well under the pinned sqld's answer limit ([`crate::release::SQLD_MAX_RESPONSE_BYTES`],
 /// 10 MB); a single row above it is read alone. 500 rows of `release_blobs` (1 MiB each) were
 /// 700 MB of JSON: once a release file of 8 MiB was stored, every export failed (K8-1).
-pub const PAGE_BYTES: u64 = 2_500_000;
+pub const PAGE_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(2_500_000);
 /// What one value costs in Hrana's JSON besides its bytes (`{"type":"integer","value":"…"}`).
-pub const VALUE_JSON_BYTES: u64 = 64;
+pub const VALUE_JSON_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(64);
 /// Where the exports go in the off-site copy, under its base URL.
 pub const OFFSITE_DIR: &str = "backups/";
 
@@ -308,11 +308,11 @@ pub fn dangling(
 /// many as fit [`PAGE_BYTES`] with [`VALUE_JSON_BYTES`] for each of their `values`, and at least
 /// one.
 pub fn rows_in_page(sizes: &[u64], values: usize) -> usize {
-    let framing = VALUE_JSON_BYTES.saturating_mul(values as u64);
+    let framing = VALUE_JSON_BYTES.get().saturating_mul(values as u64);
     let mut used = 0u64;
     for (i, size) in sizes.iter().enumerate() {
         used = used.saturating_add(size.saturating_add(framing));
-        if used > PAGE_BYTES {
+        if used > PAGE_BYTES.get() {
             return i.max(1);
         }
     }
@@ -408,7 +408,7 @@ pub fn restore_pages(rows: &[Vec<serde_json::Value>]) -> Vec<&[Vec<serde_json::V
     let (mut start, mut used) = (0usize, 0u64);
     for (i, r) in rows.iter().enumerate() {
         let size = serde_json::to_vec(r).map_or(0, |b| b.len() as u64);
-        if i > start && (i - start >= PAGE || used.saturating_add(size) > PAGE_BYTES) {
+        if i > start && (i - start >= PAGE || used.saturating_add(size) > PAGE_BYTES.get()) {
             pages.push(&rows[start..i]);
             (start, used) = (i, 0);
         }
@@ -617,9 +617,9 @@ mod tests {
         let blob = crate::release::BLOB_CHUNK as u64;
         let take = rows_in_page(&[blob; PAGE], 5);
         assert_eq!(take, 2);
-        let json = take as u64 * (blob.div_ceil(3) * 4 + 5 * VALUE_JSON_BYTES) + 4096;
+        let json = take as u64 * (blob.div_ceil(3) * 4 + 5 * VALUE_JSON_BYTES.get()) + 4096;
         assert!(
-            json < crate::release::SQLD_MAX_RESPONSE_BYTES as u64 / 2,
+            json < crate::release::SQLD_MAX_RESPONSE_BYTES.to_usize() as u64 / 2,
             "{json}"
         );
         assert_eq!(rows_in_page(&[100; PAGE], 6), PAGE);

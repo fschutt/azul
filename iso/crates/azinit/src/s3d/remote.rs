@@ -140,7 +140,7 @@ pub fn is_orphan(last_modified: &str, now: i64, has_row: bool) -> bool {
         return false;
     }
     match azlin_proto::time::parse_iso(last_modified) {
-        Some(t) => now.saturating_sub(t) > UPLOAD_EXPIRY_SECS,
+        Some(t) => now.saturating_sub(t) > UPLOAD_EXPIRY_SECS.to_i64(),
         None => false,
     }
 }

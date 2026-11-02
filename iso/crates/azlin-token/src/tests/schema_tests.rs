@@ -71,25 +71,28 @@ fn the_tick_applies_every_retention_rule() {
     let at = |secs: i64| Value::Integer(now - secs);
     assert_eq!(
         first(find("revocations", "created_at")),
-        at(kept::REVOCATIONS_SECS)
+        at(kept::REVOCATIONS_SECS.to_i64())
     );
-    let day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS * 86_400);
+    let day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS.secs().to_i64());
     assert_eq!(first(find("client_error_rollups", "day")), Value::Text(day));
-    assert_eq!(first(find("pages", "resolved_at")), at(kept::PAGES_SECS));
+    assert_eq!(
+        first(find("pages", "resolved_at")),
+        at(kept::PAGES_SECS.to_i64())
+    );
     let revoked = find("drive_tokens", "revoked_at is not null");
-    assert_eq!(first(revoked), at(kept::REVOKED_FAMILIES_SECS));
+    assert_eq!(first(revoked), at(kept::REVOKED_FAMILIES_SECS.to_i64()));
     let idle = find("drive_tokens", "last_used_at");
-    assert_eq!(first(idle), at(kept::IDLE_FAMILIES_SECS));
+    assert_eq!(first(idle), at(kept::IDLE_FAMILIES_SECS.to_i64()));
     assert_eq!(
         first(find("access_keys", "expires_at")),
-        at(kept::EXPIRED_KEYS_SECS)
+        at(kept::EXPIRED_KEYS_SECS.to_i64())
     );
     assert_eq!(
         first(find("restore_requests", "status")),
-        at(kept::RESTORES_SECS)
+        at(kept::RESTORES_SECS.to_i64())
     );
     const _: () = assert!(
-        kept::REVOCATIONS_SECS > 3 * 86_400,
+        kept::REVOCATIONS_SECS.to_i64() > 3 * 86_400,
         "longer than the 3 days the nodes read"
     );
 }
@@ -122,7 +125,10 @@ fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
         c.sql
     );
     use azlin_proto::hrana::Value;
-    assert_eq!(c.args[0], Value::Integer(now - kept::UNPAID_CHECKOUTS_SECS));
+    assert_eq!(
+        c.args[0],
+        Value::Integer(now - kept::UNPAID_CHECKOUTS_SECS.to_i64())
+    );
 }
 
 #[test]

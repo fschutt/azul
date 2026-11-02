@@ -38,7 +38,7 @@ pub const BAD_NONCE: &str = "urn:ietf:params:acme:error:badNonce";
 
 /// The longest answer read from a CA or a DNS API. A chain is a few KiB; a host's transport cuts
 /// the body here, so a broken or hostile server cannot fill the Worker's memory.
-pub const MAX_REPLY_BYTES: usize = 256 * 1024;
+pub const MAX_REPLY_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(256 * 1024);
 
 /// A future the seams return: `Send` natively (tokio), not in the Worker (wasm has one thread).
 #[cfg(not(target_family = "wasm"))]

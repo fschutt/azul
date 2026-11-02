@@ -17,14 +17,17 @@ use crate::idempotent::{self, Committed, Guard, Kept, Once};
 use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
 /// A family unused this long opens nothing - unless its drive is paid or in its read-only grace.
-pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
+pub const FAMILY_IDLE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
 /// How long an unpaid drive keeps writing after its period's end; then it is read-only (the
 /// contract's, which the apps' reminders count with too).
-pub const READ_ONLY_GRACE_SECS: i64 = azlin_contract::WRITABLE_GRACE_SECS;
+pub const READ_ONLY_GRACE_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(azlin_contract::WRITABLE_GRACE_SECS as u64);
 /// How many unrevoked token families (devices) a drive may have (RCONTROL17 RC18).
 pub const DEVICES_MAX: i64 = 64;
-pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
-pub const LOCKDOWN_DELETE_PAUSE_SECS: i64 = 24 * 3600;
+pub const LOCKDOWN_PENDING_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(48 * 3600);
+pub const LOCKDOWN_DELETE_PAUSE_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(24 * 3600);
 const USED_HASHES_KEPT: usize = 20;
 /// The member of the family a recovery-key lockdown makes, until its 48 h notice ends (D42).
 pub const RECOVERY_PENDING: &str = "recovery-pending";
@@ -428,7 +431,7 @@ async fn authenticate_as<H: HttpPost>(
             "this device was removed from the drive",
         ));
     }
-    if row.i64("last_used_at") + FAMILY_IDLE_SECS < now
+    if row.i64("last_used_at") + FAMILY_IDLE_SECS.to_i64() < now
         && !paid_or_in_grace(svc, drive, now).await?
     {
         return Err(Response::error(
@@ -602,14 +605,14 @@ async fn paid_or_in_grace<H: HttpPost>(
         return Ok(true);
     }
     let until = row.opt_i64("period_until");
-    Ok(until.is_some_and(|p| now <= p + READ_ONLY_GRACE_SECS))
+    Ok(until.is_some_and(|p| now <= p + READ_ONLY_GRACE_SECS.to_i64()))
 }
 
 /// When a family last used at the day `last_used` stops opening anything, its drive paid until
 /// `period_until` (the idle limit does not run while the drive is paid or in its grace).
 pub fn family_expires_at(last_used: i64, period_until: Option<i64>) -> i64 {
-    let idle = last_used + FAMILY_IDLE_SECS;
-    period_until.map_or(idle, |p| idle.max(p + READ_ONLY_GRACE_SECS))
+    let idle = last_used + FAMILY_IDLE_SECS.to_i64();
+    period_until.map_or(idle, |p| idle.max(p + READ_ONLY_GRACE_SECS.to_i64()))
 }
 
 /// A 503 of a refresh before its rotation names that nothing was spent: the client sends the
@@ -1115,7 +1118,10 @@ pub fn issue_creds(
     // and its credentials last an hour at most, never past the grace: a link presigned with them
     // dies with them
     if let Some(b) = banned {
-        p.expires_at = p.expires_at.min(now + crate::ban::CRED_SECS).min(b.until);
+        p.expires_at = p
+            .expires_at
+            .min(now + crate::ban::CRED_SECS.to_i64())
+            .min(b.until);
     }
     master.issue(p)
 }
@@ -1721,7 +1727,10 @@ pub(crate) async fn members<H: HttpPost>(
                     .revoked
                     .unwrap_or((member.added_at, String::from("no device")));
                 MemberState::Revoked { at, why }
-            } else if seen.used.is_some_and(|used| now - used < FAMILY_IDLE_SECS) {
+            } else if seen
+                .used
+                .is_some_and(|used| now - used < FAMILY_IDLE_SECS.to_i64())
+            {
                 MemberState::Active
             } else {
                 MemberState::Idle
@@ -1932,7 +1941,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         let why = "the pick-ups of this drive ended 30 days after the first";
         return Err(Response::error(410, "claim_expired", why));
     }
-    let until = azlin_proto::time::day_start(now) + pool::CLAIM_WINDOW_SECS;
+    let until = azlin_proto::time::day_start(now) + pool::CLAIM_WINDOW_SECS.to_i64();
     // MAC'd by the current master (AZLINSEC17 F25)
     let master = svc.current_master().await?;
     let n = taken + 1;
@@ -1999,7 +2008,7 @@ const KEYS_FULL: &str = "the drive's long-lived keys are full";
 /// lockdown is pending is left to the lockdown's end. Nothing is deleted or revoked. Run by the
 /// tick, a hundred at a time.
 pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let cutoff = now - READ_ONLY_GRACE_SECS;
+    let cutoff = now - READ_ONLY_GRACE_SECS.to_i64();
     let sql = "select d.id, d.bucket, d.status, d.period_until, b.read_only as bucket_read_only from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     for r in due.iter() {
@@ -2166,7 +2175,7 @@ pub async fn revoke_key<H: HttpPost>(
 
 /// How long the device that asked for a lockdown may ask again for the grant whose answer it
 /// lost, with its token the lockdown revoked and the same idempotency key.
-pub const LOCKDOWN_REPEAT_SECS: i64 = 600;
+pub const LOCKDOWN_REPEAT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 
 /// `POST /v1/drives/{id}/lockdown` (§18.7): by a trusted device's token (immediate) or by one of the
 /// drive's recovery keys (`{"nonce", "signature", "key_id"?}`, the signature over
@@ -2299,7 +2308,7 @@ async fn lockdown_follow_ups<H: HttpPost>(
         .await
         .map_err(db_err)?;
     // the delete pause, never shorter than a pending recovery lockdown's
-    let until = at + LOCKDOWN_DELETE_PAUSE_SECS;
+    let until = at + LOCKDOWN_DELETE_PAUSE_SECS.to_i64();
     change_bucket(svc, &drive.bucket, |b, _| {
         b.lockdown_until = Some(b.lockdown_until.map_or(until, |u| u.max(until)));
     })
@@ -2376,7 +2385,7 @@ async fn revoked_asker<H: HttpPost>(
         return Err(unknown());
     }
     match f.revoked_at {
-        Some(at) if now - at <= LOCKDOWN_REPEAT_SECS => Ok(at),
+        Some(at) if now - at <= LOCKDOWN_REPEAT_SECS.to_i64() => Ok(at),
         _ => Err(Response::error(
             401,
             "credentials_revoked",
@@ -2424,7 +2433,7 @@ async fn recovery_lockdown<H: HttpPost>(
     let member = format!("recovery:{}", signer.id);
     let master = svc.current_master().await?;
     let planned = plan_family(&master, id, RECOVERY_PENDING, now);
-    let until = now + LOCKDOWN_PENDING_SECS;
+    let until = now + LOCKDOWN_PENDING_SECS.to_i64();
     let mut pending = planned.stmts;
     pending.push(azlin_proto::stmts::lockdown_log(
         id,
@@ -2659,7 +2668,7 @@ async fn finish_lockdown<H: HttpPost>(
     rowsig::revoke_keys(&svc.db, &master, "bucket = ?", args![bucket], now)
         .await
         .map_err(db_err)?;
-    let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
+    let until = now + LOCKDOWN_DELETE_PAUSE_SECS.to_i64();
     // the freeze of the notice ends, and only it: an unpaid period or an operator's freeze holds
     // on (K1-1)
     unfreeze(svc, id, bucket, status, Some(until)).await

@@ -770,9 +770,14 @@ fn a_duplicated_sandbox_delivery_books_one_sale() {
         assert_eq!(r.status, 200, "{answer}");
         answers.push(answer);
     }
-    let count = |field: &str| -> i64 { answers.iter().map(|a| a[field].as_i64().unwrap_or(0)).sum() };
+    let count =
+        |field: &str| -> i64 { answers.iter().map(|a| a[field].as_i64().unwrap_or(0)).sum() };
     assert!(count("applied") >= 1, "{answers:?}");
-    assert_eq!(count("duplicates"), 1, "the second delivery is a duplicate: {answers:?}");
+    assert_eq!(
+        count("duplicates"),
+        1,
+        "the second delivery is a duplicate: {answers:?}"
+    );
     let status = db.column("select status from checkouts where id = 'ck_dup'");
     assert_eq!(status[0].as_deref(), Some("approved"));
     assert_eq!(

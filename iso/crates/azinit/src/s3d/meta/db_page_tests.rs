@@ -234,7 +234,7 @@ fn retention_left(db: &MetaDb, t: i64) -> [i64; 5] {
         n("select count(*) from sessions where expires_at < ?1", t),
         n(
             "select count(*) from purges where at < ?1",
-            t - PURGE_LOG_SECS,
+            t - PURGE_LOG_SECS.to_i64(),
         ),
     ]
 }
@@ -245,7 +245,7 @@ fn retention_left(db: &MetaDb, t: i64) -> [i64; 5] {
 /// at most 2 of it all told, the pages end, and they leave the state the whole Retention left.
 #[test]
 fn k7_2_a_retention_page_takes_every_part_within_its_limit() {
-    let t = PURGE_LOG_SECS + 10_000;
+    let t = PURGE_LOG_SECS.to_i64() + 10_000;
     let build = || {
         let mut db = MetaDb::open_memory().unwrap();
         let mut i = 0;

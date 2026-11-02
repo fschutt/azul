@@ -137,10 +137,11 @@ impl AcmeHttp for LiveHttp {
                 .collect();
             let mut body = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(|e| format!("{e:#}"))? {
-                if body.len() + chunk.len() > MAX_REPLY_BYTES {
+                if body.len() + chunk.len() > MAX_REPLY_BYTES.to_usize() {
                     return Err(format!(
                         "{}: an answer longer than {MAX_REPLY_BYTES} bytes",
-                        req.url
+                        req.url,
+                        MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
                     ));
                 }
                 body.extend_from_slice(&chunk);

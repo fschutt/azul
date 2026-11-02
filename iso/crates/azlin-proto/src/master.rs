@@ -25,7 +25,8 @@ use crate::{b64, b64_decode, hex, sha256};
 /// How long a superseded generation keeps working: the longest credential (12 h: temporary
 /// credentials, access-link credentials and the nodes' own; a presigned URL ends with its credential)
 /// plus an hour for clocks and the token server's switch.
-pub const DEFAULT_OVERLAP_SECS: i64 = creds::TEMP_LIFETIME_SECS + 3600;
+pub const DEFAULT_OVERLAP_SECS: crate::units::Secs =
+    crate::units::Secs::new(creds::TEMP_LIFETIME_SECS.get() + 3600);
 
 /// The prefix of a generation in the entry and anchor formats (`g3:...`).
 const GEN_TAG: char = 'g';
@@ -184,7 +185,10 @@ impl BlockSecretRow {
         epoch: u32,
     ) -> Result<BlockSecretRow, crate::keys::KeyError> {
         let (start, end) = creds::epoch_window(epoch);
-        let (not_before, not_after) = (start - creds::EPOCH_LEAD_SECS, end + creds::EPOCH_SECS);
+        let (not_before, not_after) = (
+            start - creds::EPOCH_LEAD_SECS.to_i64(),
+            end + creds::EPOCH_SECS.to_i64(),
+        );
         let word = master.word(epoch);
         let secret = master.block_secret(block_id, epoch);
         let sealed = crate::keys::seal_to_b64(box_pubkey, &secret)?;
@@ -717,7 +721,7 @@ mod tests {
 
     const T0: i64 = 1_759_900_000;
     const HOUR: i64 = 3600;
-    const OV: i64 = DEFAULT_OVERLAP_SECS;
+    const OV: i64 = DEFAULT_OVERLAP_SECS.to_i64();
 
     fn master(gen: u32, fill: u8) -> MasterKey {
         MasterKey::new(gen, [fill; 32])
@@ -923,7 +927,7 @@ mod tests {
 
     #[test]
     fn the_old_generation_works_for_the_overlap_after_the_new_ones_activation_then_not() {
-        let longest = creds::TEMP_LIFETIME_SECS;
+        let longest = creds::TEMP_LIFETIME_SECS.to_i64();
         assert!(OV >= longest + HOUR, "covers the longest credential");
         let (m0, _, rows) = chain();
         let t = evaluate(&[pin_of(&m0, 0)], &[], &rows);

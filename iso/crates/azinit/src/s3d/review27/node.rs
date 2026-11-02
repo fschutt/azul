@@ -102,11 +102,11 @@ fn r39_an_unknown_length_put_opens_a_session_sized_for_5_gib_at_most() {
     let s3 = strip(include_str!("../s3/mod.rs"));
     let placed = code(include_str!("../placed.rs"));
     assert_eq!(
-        super::ingest::chunk_limit(MAX_PUT_SIZE),
+        super::ingest::chunk_limit(MAX_PUT_SIZE.get()),
         1280,
         "5 GiB in 4 MiB chunks"
     );
-    let object_cap = super::ingest::chunk_limit(MAX_OBJECT_SIZE);
+    let object_cap = super::ingest::chunk_limit(MAX_OBJECT_SIZE.get());
     let writes = call_args(&s3, "placed::write_body(");
     assert!(
         !writes.is_empty(),

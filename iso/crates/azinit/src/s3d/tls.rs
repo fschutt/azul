@@ -34,7 +34,7 @@ use crate::util::http::host_of;
 
 /// A certificate this close to its end is reported every day. That is a backstop: renewal happens
 /// at two thirds of its life (`azctl cert renew`).
-pub const EXPIRY_WARN_SECS: i64 = 30 * 86_400;
+pub const EXPIRY_WARN_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 /// What a node says about a certificate it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub fn expiry_notice(not_after: i64, now: i64) -> ExpiryNotice {
         ExpiryNotice::Expired {
             days: now.saturating_sub(not_after).div_euclid(86_400),
         }
-    } else if left < EXPIRY_WARN_SECS {
+    } else if left < EXPIRY_WARN_SECS.to_i64() {
         ExpiryNotice::Soon {
             days: left.div_euclid(86_400),
         }
@@ -793,7 +793,7 @@ mod tests {
         let day = 86_400;
         let end = 2_000_000_000;
         assert_eq!(
-            EXPIRY_WARN_SECS,
+            EXPIRY_WARN_SECS.to_i64(),
             30 * day,
             "a month: two renewal attempts fit"
         );

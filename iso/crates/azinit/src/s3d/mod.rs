@@ -1996,7 +1996,7 @@ pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
 /// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it),
 /// never below the default without the `dev` feature.
 fn generation_overlap(configured: Option<i64>) -> i64 {
-    let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
+    let default = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
     match configured {
         Some(secs) if cfg!(feature = "dev") => secs.max(0),
         Some(secs) => secs.max(default),
@@ -2210,8 +2210,8 @@ fn raise_floor_from(floor: &mut release_floor::Floor, path: &std::path::Path, di
 /// node.toml `[dev] admin_token_lifetime_secs` shortens it (not below the minimum).
 fn admin_token_lifetime(dev: Option<i64>) -> i64 {
     match dev.filter(|_| dev_build()) {
-        Some(secs) => secs.max(azlin_proto::admin_token::MIN_LIFETIME_SECS),
-        None => azlin_proto::admin_token::LIFETIME_SECS,
+        Some(secs) => secs.max(azlin_proto::admin_token::MIN_LIFETIME_SECS.to_i64()),
+        None => azlin_proto::admin_token::LIFETIME_SECS.to_i64(),
     }
 }
 
@@ -2628,7 +2628,7 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                         ));
                     if let Err(e) = hyper::server::conn::http1::Builder::new()
                         .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(HEADER_READ_SECS))
+                        .header_read_timeout(HEADER_READ_SECS.to_duration())
                         .serve_connection(io, service)
                         .await
                     {
@@ -2672,7 +2672,7 @@ enum S3Port {
 const TLS_HANDSHAKE_SECS: u64 = 10;
 
 /// How long a client may take to send a request's head (slowloris).
-pub const HEADER_READ_SECS: u64 = 30;
+pub(crate) const HEADER_READ_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 
 /// HTTP/2 pings an idle connection this often and drops it when a ping goes unanswered this long.
 const H2_PING_SECS: u64 = 30;
@@ -2734,7 +2734,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
         tokio::spawn(crate::util::panics::guard(async move {
             let _open = open;
             let _slot = slot;
-            let conn = serve_builder(Duration::from_secs(HEADER_READ_SECS));
+            let conn = serve_builder(HEADER_READ_SECS.to_duration());
             // a client that stops reading loses its connection after the deadline, and with it
             // the response body that holds chunks and its key's slot (REVIEW27 R24)
             let stream =
@@ -4022,11 +4022,11 @@ mod tests {
         assert_eq!(taken == knobs, dev);
         assert_eq!(taken == Dev::default(), !dev);
         let overlap = generation_overlap(Some(1));
-        let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
+        let default = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
         assert_eq!(overlap, if dev { 1 } else { default });
         let lifetime = admin_token_lifetime(Some(60));
-        let short = 60i64.max(azlin_proto::admin_token::MIN_LIFETIME_SECS);
-        let full = azlin_proto::admin_token::LIFETIME_SECS;
+        let short = 60i64.max(azlin_proto::admin_token::MIN_LIFETIME_SECS.to_i64());
+        let full = azlin_proto::admin_token::LIFETIME_SECS.to_i64();
         assert_eq!(lifetime, if dev { short } else { full });
         assert_ne!(short, full, "the knob shortens it");
     }

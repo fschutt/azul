@@ -210,7 +210,7 @@ pub fn recover_tail(file: &mut File) -> io::Result<u64> {
 /// How far past a needle that does not decode [`recover_tail`] looks for the next intact one: a
 /// broken needle is at most one needle of the largest size, and needles start on 4 KiB
 /// boundaries.
-const PROBE: u64 = azlin_proto::raft::CHUNK_SIZE as u64 + 3 * azlin_proto::needle::ALIGN;
+const PROBE: u64 = azlin_proto::raft::CHUNK_SIZE.to_usize() as u64 + 3 * azlin_proto::needle::ALIGN;
 
 /// The size of the needle at `pos` when its header decodes and it fits in the file (`total`
 /// bytes); the header is left in `header` and the file positioned after it.

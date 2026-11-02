@@ -95,7 +95,10 @@ fn the_checkouts_of_one_address_are_limited_and_another_address_is_not() {
     let r = ready(svc.handle(from("198.51.100.4", "/v1/checkout"), T));
     assert_ne!(r.status, 429, "another address");
     // ten minutes later the window is over
-    let r = ready(svc.handle(from("203.0.113.9", "/v1/checkout"), T + WINDOW_SECS + 1));
+    let r = ready(svc.handle(
+        from("203.0.113.9", "/v1/checkout"),
+        T + WINDOW_SECS.to_i64() + 1,
+    ));
     assert_ne!(r.status, 429);
 }
 

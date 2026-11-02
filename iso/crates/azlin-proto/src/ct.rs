@@ -158,7 +158,7 @@ pub fn known_stmts(ours: &HashSet<String>) -> Vec<Stmt> {
 
 /// The CT check runs once a day: crt.sh is a free public service, and a mis-issued certificate
 /// is worth a page within a day, not within minutes.
-pub const CT_INTERVAL_SECS: i64 = 86_400;
+pub const CT_INTERVAL_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The baseline when a CT check is due at `now` (the watcher's first look, or `now` itself before
 /// it ever looked), none when the last one ran less than [`CT_INTERVAL_SECS`] ago.
@@ -174,7 +174,7 @@ pub async fn due<H: crate::hrana::HttpPost>(
         .await?;
     Ok(match rows.first() {
         None => Some(now),
-        Some(r) if now.saturating_sub(r.i64("last_run")) >= CT_INTERVAL_SECS => {
+        Some(r) if now.saturating_sub(r.i64("last_run")) >= CT_INTERVAL_SECS.to_i64() => {
             Some(r.i64("baseline"))
         }
         Some(_) => None,

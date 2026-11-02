@@ -31,13 +31,14 @@ const CONNECTION_BYTES: u64 = 64 * 1024;
 /// chunks with their shards.
 const EC_WORK_BYTES: u64 = 256 * MIB;
 /// A chunk's shards, parity included.
-const CHUNK_SHARDS_BYTES: u64 = (CHUNK_SIZE * SHARDS / DATA_SHARDS) as u64;
+const CHUNK_SHARDS_BYTES: u64 = (CHUNK_SIZE.to_usize() * SHARDS / DATA_SHARDS) as u64;
 /// One PUT at its peak: the body's 4 MiB buffer and each chunk in flight with its shards.
-const WRITE_PEAK: u64 =
-    CHUNK_SIZE as u64 + CHUNKS_IN_FLIGHT as u64 * (CHUNK_SIZE as u64 + CHUNK_SHARDS_BYTES);
+const WRITE_PEAK: u64 = CHUNK_SIZE.to_usize() as u64
+    + CHUNKS_IN_FLIGHT as u64 * (CHUNK_SIZE.to_usize() as u64 + CHUNK_SHARDS_BYTES);
 /// One GET at its peak: each chunk in flight with the shards a degraded decode reads, and the
 /// chunks waiting in the stream's channel.
-const READ_PEAK: u64 = CHUNKS_IN_FLIGHT as u64 * (2 * CHUNK_SIZE as u64 + CHUNK_SHARDS_BYTES);
+const READ_PEAK: u64 =
+    CHUNKS_IN_FLIGHT as u64 * (2 * CHUNK_SIZE.to_usize() as u64 + CHUNK_SHARDS_BYTES);
 /// SQLite connections one data disk's index may have open at once: the store's, a scrub's and a
 /// compaction's. Each gets the per-connection page cache.
 const INDEX_CONNECTIONS_PER_DISK: u64 = 3;

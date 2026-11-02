@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 /// A node's token is renewed this long before it ends: from its third day on, with four days for
 /// an upkeep that stopped to come back (`token-server-stalled` pages after 3 hours).
-pub const RENEW_BEFORE_SECS: i64 = 4 * 86_400;
+pub const RENEW_BEFORE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(4 * 86_400);
 /// How long a node token minted here lives. Turso revokes no single token, so a fenced node's
 /// token reaches the nodes' tables until it ends (ARCH27 C17): a week, not a month.
 pub const NODE_TOKEN_DAYS: Days = Days::new(7);
@@ -455,7 +455,7 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
         .iter()
         .map(|r| (r.i64("node_id"), r.i64("not_after")))
         .collect();
-    let due = due_nodes(&nodes, &newest, now, RENEW_BEFORE_SECS);
+    let due = due_nodes(&nodes, &newest, now, RENEW_BEFORE_SECS.to_i64());
     let mut out = Renewal {
         refused,
         ..Renewal::default()
@@ -564,7 +564,7 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
             .collect(),
         ..Renewal::default()
     };
-    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS) {
+    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS.to_i64()) {
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };
@@ -1113,7 +1113,7 @@ mod tests {
             "a fenced node's token reaches its tables a week at most"
         );
         assert!(
-            NODE_TOKEN_DAYS.secs().to_i64() > RENEW_BEFORE_SECS + 2 * day,
+            NODE_TOKEN_DAYS.secs().to_i64() > RENEW_BEFORE_SECS.to_i64() + 2 * day,
             "renewed well after it was minted, not at every hourly tick"
         );
         let nodes: Vec<(i64, String)> = (1..=5).map(|i| (i, format!("key{i}"))).collect();
@@ -1125,12 +1125,12 @@ mod tests {
             (4, now - day),
         ];
         assert_eq!(
-            due_nodes(&nodes, &newest, now, RENEW_BEFORE_SECS),
+            due_nodes(&nodes, &newest, now, RENEW_BEFORE_SECS.to_i64()),
             vec![3, 4, 5]
         );
         // a node's newest token counts, not an older one beside it
         let both = vec![(3, now + day), (3, now + 6 * day)];
-        assert!(due_nodes(&nodes[2..3], &both, now, RENEW_BEFORE_SECS).is_empty());
+        assert!(due_nodes(&nodes[2..3], &both, now, RENEW_BEFORE_SECS.to_i64()).is_empty());
     }
 
     #[test]
@@ -1145,7 +1145,7 @@ mod tests {
         let nodes: Vec<(i64, String)> = (1..=3).map(|i| (i, format!("key{i}"))).collect();
         let newest = vec![(1, now + 2 * day), (2, now + day - 1)];
         assert_eq!(
-            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS),
+            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS.to_i64()),
             vec![2, 3]
         );
         assert!(
@@ -1196,7 +1196,7 @@ mod tests {
             let (nb, na) = (int(&s.args[3]), int(&s.args[4]));
             assert_eq!(
                 (nb, na),
-                (start - EPOCH_LEAD_SECS, end + EPOCH_SECS),
+                (start - EPOCH_LEAD_SECS.to_i64(), end + EPOCH_SECS.to_i64()),
                 "as ctl seals"
             );
             let msg = azlin_proto::master::block_secret_message(block, word, nb, na, &secret);

@@ -139,7 +139,7 @@ fn each_preset_sizes_its_vms_and_its_disks() {
     );
     assert_eq!(Preset::Cluster.plan().vm_memory_mb, 1024);
     for p in Preset::ALL {
-        assert_eq!(p.plan().disk_bytes, PRESET_DISK_BYTES, "{p:?}");
+        assert_eq!(p.plan().disk_bytes, PRESET_DISK_BYTES.get(), "{p:?}");
     }
 }
 
@@ -295,7 +295,7 @@ fn a_preset_records_its_name_its_memory_its_disk_size_and_hot_plugging() {
     let c = up_choice(Some("stage0"), None, None, None).unwrap();
     assert_eq!(c.sizing.preset, Some(Preset::Stage0));
     assert_eq!(c.sizing.vm_memory_mb, Some(2560));
-    assert_eq!(c.sizing.disk_bytes, Some(PRESET_DISK_BYTES));
+    assert_eq!(c.sizing.disk_bytes, Some(PRESET_DISK_BYTES.get()));
     assert!(
         c.sizing.hotplug,
         "a preset's VMs take a new disk while they run"
@@ -425,7 +425,7 @@ fn a_vm_takes_a_blank_disk_in_its_next_bay_through_its_monitor() {
     assert_eq!(p.bay, 12);
     assert_eq!(p.label, "azlin-data12");
     assert_eq!(p.serial.as_deref(), Some("azlin-blank12"));
-    assert_eq!(p.size_bytes, Some(NEW_VM_DISK_BYTES));
+    assert_eq!(p.size_bytes, Some(NEW_VM_DISK_BYTES.get()));
     assert_eq!(
         p.image,
         Some(PathBuf::from("/dev-state/nodes/n1/disk12.img"))

@@ -29,12 +29,12 @@ use crate::ban::Ban;
 
 /// Grace after the paid period before the drive turns read-only: the contract's, which the
 /// apps show too.
-pub const GRACE_SECS: i64 = crate::drives::READ_ONLY_GRACE_SECS;
+pub const GRACE_SECS: azlin_proto::units::Secs = crate::drives::READ_ONLY_GRACE_SECS;
 /// How long before the period ends the first notice shows.
-pub const ENDS_SOON_SECS: i64 = 7 * 86_400;
+pub const ENDS_SOON_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(7 * 86_400);
 /// How long after a ban's grace the nodes purge its bucket (the cancelled drives' rule,
 /// D48): the time an operator has to lift a mistaken ban.
-pub const BAN_PURGE_SECS: i64 = 30 * 86_400;
+pub const BAN_PURGE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 /// One notice of the policy, numbered in the order a drive meets them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub struct Notice {
 
 /// Whether an active drive turns read-only now: unpaid past its grace.
 pub fn read_only_due(status: &str, period_until: Option<i64>, now: i64) -> bool {
-    status == "active" && period_until.is_some_and(|p| now > p.saturating_add(GRACE_SECS))
+    status == "active" && period_until.is_some_and(|p| now > p.saturating_add(GRACE_SECS.to_i64()))
 }
 
 /// The notices of a drive at `now`, every step it has reached so far, oldest first.
@@ -75,7 +75,7 @@ pub fn notices(
                 n: 2,
                 kind: "ban_locked",
                 since: b.until,
-                next: Some(("purged", b.until.saturating_add(BAN_PURGE_SECS))),
+                next: Some(("purged", b.until.saturating_add(BAN_PURGE_SECS.to_i64()))),
             });
         }
         return out;
@@ -87,12 +87,12 @@ pub fn notices(
     let Some(p) = period_until else {
         return out;
     };
-    let read_only_at = p.saturating_add(GRACE_SECS);
-    if now >= p.saturating_sub(ENDS_SOON_SECS) {
+    let read_only_at = p.saturating_add(GRACE_SECS.to_i64());
+    if now >= p.saturating_sub(ENDS_SOON_SECS.to_i64()) {
         out.push(Notice {
             n: 1,
             kind: "period_ends_soon",
-            since: p.saturating_sub(ENDS_SOON_SECS),
+            since: p.saturating_sub(ENDS_SOON_SECS.to_i64()),
             next: Some(("period_ended", p)),
         });
     }
@@ -163,6 +163,6 @@ pub fn read_only_detail(period_until: i64) -> String {
     format!(
         "unpaid since {}; the {}-day grace is over; reads and deletes go on, writes wait for a payment",
         azlin_proto::time::rfc3339(period_until),
-        GRACE_SECS / 86_400
+        GRACE_SECS.to_i64() / 86_400
     )
 }

@@ -46,7 +46,7 @@ pub const IMAGE_KEYS: [&str; 8] = [
 ];
 /// How long an approval connection may stay quiet: long enough for the owner to read the
 /// request and look at the phone.
-const IDLE_SECS: i64 = crate::APPROVAL_TTL_SECS + 60;
+const IDLE_SECS: i64 = crate::APPROVAL_TTL_SECS.to_i64() + 60;
 /// How long one exchange may take once the connection is up.
 const STEP_SECS: u64 = 30;
 /// How many problems the desk remembers for its status.
@@ -225,7 +225,8 @@ impl NonceBook {
         if self.seen.contains_key(nonce) {
             return false;
         }
-        self.seen.insert(nonce.to_string(), expires + SKEW_SECS);
+        self.seen
+            .insert(nonce.to_string(), expires + SKEW_SECS.to_i64());
         true
     }
 
@@ -675,7 +676,9 @@ fn verify_answer(
                 .get("approved_at")
                 .parse()
                 .map_err(|_| mismatch("approved_at is not a time"))?;
-            if approved_at < sent.created - SKEW_SECS || approved_at > sent.expires + SKEW_SECS {
+            if approved_at < sent.created - SKEW_SECS.to_i64()
+                || approved_at > sent.expires + SKEW_SECS.to_i64()
+            {
                 return Err(mismatch("approved outside the request's life"));
             }
             if !approval::p256_verify(key, &a.signed, &a.sig) {
@@ -820,7 +823,7 @@ async fn greet(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Sealed,
     let peer = computer
         .peer()
         .ok_or_else(|| PairError::Invalid("the computer's endpoint id does not read".into()))?;
-    let connect_by = Instant::now() + Duration::from_secs(CONNECT_SECS);
+    let connect_by = Instant::now() + CONNECT_SECS.to_duration();
     let mut ch = timeout_at(connect_by, dialer.dial(&peer, ALPN_APPROVE))
         .await
         .map_err(|_| PairError::Unreachable("no answer from the computer".into()))??;
@@ -944,10 +947,10 @@ impl Asked {
         use azlin_proto::approval::{ApproverSet, ACTIVATE_FORMAT, KEYS, PHONE_KEYS};
         let r = &self.request;
         let mismatch = |why: &str| PairError::Mismatch(why.to_string());
-        if now > r.expires + SKEW_SECS {
+        if now > r.expires + SKEW_SECS.to_i64() {
             return Err(PairError::Expired);
         }
-        if r.created > now + SKEW_SECS {
+        if r.created > now + SKEW_SECS.to_i64() {
             return Err(PairError::Invalid(
                 "a request from the future: the clocks differ".into(),
             ));

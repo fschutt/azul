@@ -59,12 +59,13 @@ fn k2_19_a_ban_lifted_after_the_ticks_query_marks_nothing() {
     );
     let done = ready(crate::ban::lock_bans(&svc, T));
     assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
-    assert_eq!(deleted(&db), None, "the unbanned bucket is not marked deleted");
-    assert_eq!(db.count("from revocations"), 0, "nothing cut");
     assert_eq!(
-        db.count("from lockdown_log where action = 'ban_locked'"),
-        0
+        deleted(&db),
+        None,
+        "the unbanned bucket is not marked deleted"
     );
+    assert_eq!(db.count("from revocations"), 0, "nothing cut");
+    assert_eq!(db.count("from lockdown_log where action = 'ban_locked'"), 0);
     // the control: the ban still there, the bucket marked at the grace's end
     let (svc, db) = paid_drive();
     banned(&db, until);
@@ -246,7 +247,10 @@ fn k3_1_an_unban_after_the_grace_whose_bucket_write_failed_clears_the_deletion_w
     ))
     .expect("the unban run again");
     assert_eq!(bucket(&db), (None, None), "the deletion taken back");
-    assert_eq!(one(&db, "select ban_until from drives where id = 'd_x'"), None);
+    assert_eq!(
+        one(&db, "select ban_until from drives where id = 'd_x'"),
+        None
+    );
 }
 
 /// TESTREVIEW27 (archive_tests.rs:898, :490): an archived drive whose token families were all
@@ -271,7 +275,11 @@ fn an_archived_drive_without_families_gets_its_archive_challenge_through_its_rec
         .as_str()
         .unwrap_or_default()
         .to_string();
-    assert!(token.starts_with("dt_"), "the pending family's token: {}", body_of(&r));
+    assert!(
+        token.starts_with("dt_"),
+        "the pending family's token: {}",
+        body_of(&r)
+    );
     let challenge = |at: i64| {
         let req = crate::Request {
             headers: vec![("authorization".into(), format!("Bearer {token}"))],
@@ -283,11 +291,21 @@ fn an_archived_drive_without_families_gets_its_archive_challenge_through_its_rec
     assert_eq!(r.status, 403, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "lockdown_pending");
     ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY)).expect("handed over");
-    let member = one(&db, "select member from drive_tokens where revoked_at is null");
-    assert_eq!(member.as_deref(), Some("owner"), "the pending family is the owner's");
+    let member = one(
+        &db,
+        "select member from drive_tokens where revoked_at is null",
+    );
+    assert_eq!(
+        member.as_deref(),
+        Some("owner"),
+        "the pending family is the owner's"
+    );
     let r = challenge(T + 3 * DAY + 60);
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    let c = body_of(&r)["challenge"].as_str().unwrap_or_default().to_string();
+    let c = body_of(&r)["challenge"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(c.starts_with("ac1.d_x."), "{c}");
 }
 
@@ -414,7 +432,11 @@ fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
     let r = ask_key(&svc);
     assert_eq!(r.status, 503, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "try_again");
-    assert_eq!(db.count("from access_keys"), 0, "nothing sealed to the old key");
+    assert_eq!(
+        db.count("from access_keys"),
+        0,
+        "nothing sealed to the old key"
+    );
     let r = ask_key(&svc);
     assert_eq!(r.status, 201, "the next try: {}", body_of(&r));
     assert_eq!(db.count("from access_keys"), 1);
@@ -616,7 +638,10 @@ fn a_price_lock_renews_once() {
     db.interleave("update checkouts set renewed_by", &other("pending"));
     let r = renew(&svc, &key);
     assert_eq!(r.status, 201, "{}", body_of(&r));
-    let id = body_of(&r)["checkout_id"].as_str().unwrap_or_default().to_string();
+    let id = body_of(&r)["checkout_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert_eq!(renewed_by(&db), Some(id));
     // used by a paid renewal before the read; an unpaid earlier checkout; another tier
     let (svc, db, key) = renewable("approved", "1TB");
@@ -684,7 +709,13 @@ fn two_checkouts_under_one_key_at_once_answer_the_first() {
     );
     assert_eq!(body_of(&second), body_of(&first));
     assert_eq!(db.count("from idempotent_answers"), 1, "one answer kept");
-    let made = db.sent.lock().unwrap().iter().filter(|s| s.starts_with("insert into checkouts")).count();
+    let made = db
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.starts_with("insert into checkouts"))
+        .count();
     assert_eq!(made, 2, "the second made its own, answered to nobody");
     // and the same order once more is answered from the kept answer, making nothing
     let third = send();

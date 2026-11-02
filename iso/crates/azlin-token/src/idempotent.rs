@@ -25,7 +25,7 @@ use serde_json::Value as J;
 use crate::{db_err, Request, Response, Service};
 
 /// How many days a kept answer may be asked for again; the retention drops it after.
-pub const ANSWERS_KEPT_DAYS: i64 = 30;
+pub const ANSWERS_KEPT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
 
 /// What a kept answer says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -219,7 +219,7 @@ impl Once {
         now: i64,
     ) -> Result<Option<Kept>, Response> {
         let sql = "select answer, mac from idempotent_answers where scope = ? and key_hash = ? and caller_hash = ? and day >= ?";
-        let since = now.div_euclid(86_400) - ANSWERS_KEPT_DAYS;
+        let since = now.div_euclid(86_400) - ANSWERS_KEPT_DAYS.to_i64();
         let which = args![
             self.scope,
             self.key_hash.as_str(),

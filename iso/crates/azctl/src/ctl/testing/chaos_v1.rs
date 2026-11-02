@@ -7556,7 +7556,7 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     // a writer may deliver a shard for its straggler bound after the write, so the engine counts
     // chunks that young as still in flight: the seed ages past it first, and the disks then take
     // shards that are certainly lost with them
-    let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS).unwrap_or(120);
+    let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS.to_i64()).unwrap_or(120);
     tokio::time::sleep(Duration::from_secs(young + 5)).await;
     let load = r.cx.load(r.sc.name);
     kill_disks(r, suite, 2).await;
@@ -7907,7 +7907,7 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
     // pass that straddled the kill a moment at 4 of 6, the next pass counted the young chunks as
     // in flight (the groups' hour at risk started over), and after the clock move they were
     // short again with a fresh hour: no page
-    let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS).unwrap_or(120);
+    let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS.to_i64()).unwrap_or(120);
     tokio::time::sleep(Duration::from_secs(young + 5)).await;
     suite.run("pause repair", || r.pause_repair(true)).await;
     kill_disks(r, suite, 2).await;
@@ -7970,7 +7970,7 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
             // repair ended: an event raised since would still hold the page open
             let repaired = azinit::util::now() + HOUR_ON;
             tokio::time::sleep(Duration::from_secs(45)).await;
-            let after = repaired + azlin_proto::alerts::EVENT_WINDOW_SECS + 1;
+            let after = repaired + azlin_proto::alerts::EVENT_WINDOW_SECS.to_i64() + 1;
             let open = sv::open_alerts_at(r.dev(), after).await?;
             if open.iter().any(|a| a == "pg-at-risk") {
                 Err(format!("still open: {open:?}"))

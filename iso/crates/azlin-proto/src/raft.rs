@@ -574,7 +574,8 @@ pub const PAGED_PROTOCOL: u32 = 6;
 
 /// How long a request id answers again with its first answer ([`RaftRequest::Proposed`]): as
 /// long as an upload session stays open, far past any retry or late apply.
-pub const REQUEST_TTL_SECS: i64 = SESSION_SECS;
+pub const REQUEST_TTL_SECS: crate::units::Secs =
+    crate::units::Secs::new(SESSION_SECS.to_i64().get());
 
 /// A request id drawn at random, for an entry proposed once.
 pub fn new_request_id() -> [u8; 16] {
@@ -1082,26 +1083,28 @@ pub struct ListPage {
 }
 
 /// 4 MiB chunks (§1), split into k data pieces.
-pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
+pub const CHUNK_SIZE: crate::units::ByteSize = crate::units::ByteSize::new(4 * 1024 * 1024);
 /// S3's minimum part size except for the last part.
-pub const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;
+pub const MIN_PART_SIZE: crate::units::ByteSize = crate::units::ByteSize::new(5 * 1024 * 1024);
 pub const MAX_PARTS: u32 = 10_000;
 /// 5 TiB (`units::ByteSize::tib(5)`), the S3 maximum object size (§13.9 `object_too_large`): S3
 /// calls it "5 TB", and its limit is 5 TiB (ARCH27 K8 PATTERN: TB vs TiB in names and docs).
-pub const MAX_OBJECT_SIZE: u64 = 5 * 1024 * 1024 * 1024 * 1024;
+pub const MAX_OBJECT_SIZE: crate::units::ByteSize =
+    crate::units::ByteSize::new(5 * 1024 * 1024 * 1024 * 1024);
 /// 5 GiB, S3's largest PutObject and largest part: anything bigger goes up as a multipart upload.
 /// A single PUT past it would be refused only after all its pieces were written (one Raft entry
 /// holds at most 8 GiB of chunks), so the head of the request is refused instead.
-pub const MAX_PUT_SIZE: u64 = 5 * 1024 * 1024 * 1024;
+pub const MAX_PUT_SIZE: crate::units::ByteSize =
+    crate::units::ByteSize::new(5 * 1024 * 1024 * 1024);
 /// Unfinished multipart uploads expire after 7 days (§6).
-pub const UPLOAD_EXPIRY_SECS: i64 = 7 * 86_400;
+pub const UPLOAD_EXPIRY_SECS: crate::units::Secs = crate::units::Secs::new(7 * 86_400);
 /// Delete cool-off: flagged for 72 h, then cold (D48).
-pub const DELETE_FLAG_SECS: i64 = 72 * 3600;
+pub const DELETE_FLAG_SECS: crate::units::Secs = crate::units::Secs::new(72 * 3600);
 /// Buckets of cancelled drives are purged after 30 days (§18.1).
-pub const CANCELLED_BUCKET_SECS: i64 = 30 * 86_400;
+pub const CANCELLED_BUCKET_SECS: crate::units::Secs = crate::units::Secs::new(30 * 86_400);
 /// An upload session stays open this long, as an unfinished multipart upload does; after it the
 /// retention tick ends it and its chunk ids become orphans.
-pub const SESSION_SECS: i64 = UPLOAD_EXPIRY_SECS;
+pub const SESSION_SECS: crate::units::Secs = UPLOAD_EXPIRY_SECS;
 
 #[cfg(test)]
 mod tests {

@@ -14,14 +14,14 @@
 use serde::{Deserialize, Serialize};
 
 /// How long an admin token is taken: 90 days.
-pub const LIFETIME_SECS: i64 = 90 * 86_400;
+pub const LIFETIME_SECS: crate::units::Secs = crate::units::Secs::new(90 * 86_400);
 
 /// The shortest lifetime a dev build's node.toml `[dev] admin_token_lifetime_secs` may set (the
 /// chaos scenario's expired token).
-pub const MIN_LIFETIME_SECS: i64 = 10;
+pub const MIN_LIFETIME_SECS: crate::units::Secs = crate::units::Secs::new(10);
 
 /// How far a renewal's time may be from the node's clock.
-pub const RENEWAL_SKEW_SECS: i64 = 600;
+pub const RENEWAL_SKEW_SECS: crate::units::Secs = crate::units::Secs::new(600);
 
 /// The answer header with the token's start (unix seconds).
 pub const HEADER_SET_AT: &str = "azlin-admin-token-set-at";
@@ -65,7 +65,7 @@ pub fn renewal_message(node_id: u64, sha256: &str, at: i64) -> Vec<u8> {
 pub fn renewal_fresh(at: i64, now: i64) -> bool {
     // the distance, never `abs()` of a difference: `i64::MIN.abs()` panics, or wraps to a
     // negative number that read as fresh (ARCH27 K8 PATTERN)
-    at.abs_diff(now) <= RENEWAL_SKEW_SECS.unsigned_abs()
+    at.abs_diff(now) <= RENEWAL_SKEW_SECS.to_i64().unsigned_abs()
 }
 
 /// The parsed set-at and expires-at headers of an answer.
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn a_token_is_renewed_after_a_third_of_its_life() {
         let set = 1_000_000;
-        let end = set + LIFETIME_SECS;
+        let end = set + LIFETIME_SECS.to_i64();
         assert!(!renewal_due(set, end, set));
         assert!(!renewal_due(set, end, set + 29 * 86_400));
         assert!(renewal_due(set, end, set + 30 * 86_400));
@@ -101,9 +101,9 @@ mod tests {
         assert_ne!(a, renewal_message(3, &"cd".repeat(32), 100));
         assert_ne!(a, renewal_message(3, &"ab".repeat(32), 101));
         assert!(!a.starts_with(b"azlin-row-v1"));
-        assert!(renewal_fresh(100, 100 + RENEWAL_SKEW_SECS));
-        assert!(!renewal_fresh(100, 101 + RENEWAL_SKEW_SECS));
-        assert!(!renewal_fresh(101 + RENEWAL_SKEW_SECS, 100));
+        assert!(renewal_fresh(100, 100 + RENEWAL_SKEW_SECS.to_i64()));
+        assert!(!renewal_fresh(100, 101 + RENEWAL_SKEW_SECS.to_i64()));
+        assert!(!renewal_fresh(101 + RENEWAL_SKEW_SECS.to_i64(), 100));
         // K8 PATTERN: a signing time at the end of the range is no renewal, not a wrapped one
         assert!(!renewal_fresh(i64::MIN, 1_790_000_000));
         assert!(!renewal_fresh(i64::MAX, 1_790_000_000));

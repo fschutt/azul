@@ -412,12 +412,13 @@ fn issue_answer(
 /// How long the answers of `/v1/tokens/issue` are kept: as long as the tokens they sign can be
 /// redeemed. An app whose answer was lost asks again whenever it next runs - after a month
 /// away too - and the signatures name no token (they are blind).
-pub const ISSUES_KEPT_DAYS: i64 = TOKEN_VALID_YEARS * 366;
+pub const ISSUES_KEPT_DAYS: azlin_proto::units::Days =
+    azlin_proto::units::Days::new(TOKEN_VALID_YEARS as u32 * 366);
 
 /// The answers of `/v1/tokens/issue` past [`ISSUES_KEPT_DAYS`] (tick).
 pub async fn purge_issues<H: HttpPost>(svc: &Service<H>, now: i64) {
     let sql = "delete from token_issues where day < ?";
-    let before = now.div_euclid(86_400) - ISSUES_KEPT_DAYS;
+    let before = now.div_euclid(86_400) - ISSUES_KEPT_DAYS.to_i64();
     match svc.db.execute(sql, args![before]).await {
         Ok(_) => {}
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}

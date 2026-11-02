@@ -134,7 +134,7 @@ fn r10_a_repeated_session_open_is_answered_as_the_first() {
 fn r10_a_repeated_multipart_complete_is_answered_as_the_first() {
     let mut db = MetaDb::open_memory().unwrap();
     create_upload(&mut db, 1);
-    put_part(&mut db, 2, 1, MIN_PART_SIZE, &[1]);
+    put_part(&mut db, 2, 1, MIN_PART_SIZE.get(), &[1]);
     put_part(&mut db, 3, 2, 10, &[2]);
     let complete = RaftRequest::MultipartComplete {
         bucket: "b".into(),
@@ -180,8 +180,8 @@ fn r10_a_repeated_multipart_complete_is_answered_as_the_first() {
 fn r22_an_uploads_head_is_read_without_its_parts_chunk_lists() {
     let mut db = MetaDb::open_memory().unwrap();
     create_upload(&mut db, 1);
-    put_part(&mut db, 2, 1, MIN_PART_SIZE, &[11, 12]);
-    put_part(&mut db, 3, 2, MIN_PART_SIZE, &[21, 22]);
+    put_part(&mut db, 2, 1, MIN_PART_SIZE.get(), &[11, 12]);
+    put_part(&mut db, 3, 2, MIN_PART_SIZE.get(), &[21, 22]);
     put_part(&mut db, 4, 3, 10, &[31, 32]);
     db.conn.execute("delete from chunks", []).unwrap();
     let up = db.upload("b", "u");
@@ -196,7 +196,7 @@ fn r22_an_uploads_head_is_read_without_its_parts_chunk_lists() {
     );
     assert_eq!(
         parts,
-        vec![(1, MIN_PART_SIZE), (2, MIN_PART_SIZE), (3, 10)],
+        vec![(1, MIN_PART_SIZE.get()), (2, MIN_PART_SIZE.get()), (3, 10)],
         "the head still names every part with its size"
     );
 }

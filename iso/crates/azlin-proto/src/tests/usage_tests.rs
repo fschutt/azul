@@ -51,7 +51,12 @@ fn a_nodes_statement_of_a_buckets_bytes_is_taken_only_as_it_signed_it() {
     );
 
     // too old, from the future, not a statement
-    let old = signed(&seed, "drive-a", 1_600, NOW - USAGE_PROOF_MAX_AGE_SECS - 1);
+    let old = signed(
+        &seed,
+        "drive-a",
+        1_600,
+        NOW - USAGE_PROOF_MAX_AGE_SECS.to_i64() - 1,
+    );
     assert_eq!(
         UsageProof::verify(&old, "drive-a", NOW, key_of),
         Err(UsageRefused::Stale)

@@ -148,7 +148,7 @@ async fn the_scrub_s_place_survives_a_restart_and_a_deep_run_is_due_every_four_w
     let st = fresh.get(disk, &dir);
     assert_eq!(st.deep_done_at, Some(NOW));
     assert!(!st.deep_due(NOW + 86_400));
-    assert!(st.deep_due(NOW + DEEP_SCRUB_SECS));
+    assert!(st.deep_due(NOW + DEEP_SCRUB_SECS.to_i64()));
     fresh.request(disk, true);
     let next = step(&s.store, &fresh, s.engine.budgets.clone(), disk, NOW + 10)
         .await

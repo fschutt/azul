@@ -41,9 +41,10 @@ pub fn may_restore(existing_rows: u64, force: bool) -> Result<(), String> {
 pub fn encode(e: &Export) -> anyhow::Result<Vec<u8>> {
     let json = serde_json::to_vec(e)?;
     anyhow::ensure!(
-        json.len() as u64 <= MAX_EXPORT_BYTES,
+        json.len() as u64 <= MAX_EXPORT_BYTES.get(),
         "the export is {} bytes, more than {MAX_EXPORT_BYTES}",
-        json.len()
+        json.len(),
+        MAX_EXPORT_BYTES = MAX_EXPORT_BYTES.get()
     );
     let mut out = Vec::new();
     {
@@ -56,7 +57,7 @@ pub fn encode(e: &Export) -> anyhow::Result<Vec<u8>> {
 /// An export from its bytes (after decryption); another format or more than
 /// [`MAX_EXPORT_BYTES`] is refused.
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Export> {
-    decode_capped(bytes, MAX_EXPORT_BYTES)
+    decode_capped(bytes, MAX_EXPORT_BYTES.get())
 }
 
 /// [`decode`] with `cap` in place of [`MAX_EXPORT_BYTES`]: a stream that inflates past it is

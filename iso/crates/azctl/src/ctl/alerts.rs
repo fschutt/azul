@@ -175,7 +175,7 @@ pub async fn ping(http: &reqwest::Client, ch: &Channels, ok: bool) {
 /// The most resolved pages `alerts list` shows.
 pub const HISTORY_ROWS: usize = 200;
 /// The longest mute: a longer silence is a decision for the rules, not a mute.
-pub const MAX_MUTE_SECS: i64 = 30 * 86_400;
+pub const MAX_MUTE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 /// One page as `azctl alerts list` and AzCtl's Alerts page show it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -554,10 +554,10 @@ pub fn silence_ends_at(duration: &str, now: i64) -> Result<i64, String> {
     if secs <= 0 {
         return Err("a silence needs a duration".to_string());
     }
-    if secs > alerts::MAX_SILENCE_SECS {
+    if secs > alerts::MAX_SILENCE_SECS.to_i64() {
         return Err(format!(
             "a silence lasts at most {} days",
-            alerts::MAX_SILENCE_SECS / 86_400
+            alerts::MAX_SILENCE_SECS.to_i64() / 86_400
         ));
     }
     Ok(now.saturating_add(secs))
@@ -660,10 +660,10 @@ pub fn mute_until(duration: &str, now: i64) -> Result<i64, String> {
     if secs <= 0 {
         return Err("a mute needs a duration; `azctl alerts unmute` lifts one".to_string());
     }
-    if secs > MAX_MUTE_SECS {
+    if secs > MAX_MUTE_SECS.to_i64() {
         return Err(format!(
             "a mute lasts at most {} days",
-            MAX_MUTE_SECS / 86_400
+            MAX_MUTE_SECS.to_i64() / 86_400
         ));
     }
     Ok(now.saturating_add(secs))

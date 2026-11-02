@@ -105,7 +105,7 @@ impl HttpPost for WorkerHttp {
                 let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
                 Ok::<_, String>((status, bytes))
             };
-            let limit = std::time::Duration::from_secs(azlin_token::DB_TIMEOUT_SECS);
+            let limit = azlin_token::DB_TIMEOUT_SECS.to_duration();
             match azlin_token::within(exchange, Delay::from(limit)).await {
                 Some(r) => r,
                 None => {
@@ -165,17 +165,17 @@ impl AcmeHttp for WorkerFetch {
                 let declared = resp.headers().get("content-length").ok().flatten();
                 if declared
                     .and_then(|n| n.trim().parse::<usize>().ok())
-                    .is_some_and(|n| n > MAX_REPLY_BYTES)
+                    .is_some_and(|n| n > MAX_REPLY_BYTES.to_usize())
                 {
                     return Err(format!(
-                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes"
+                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes", MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
                     ));
                 }
                 let headers: Vec<(String, String)> = resp.headers().entries().collect();
                 let body = resp.bytes().await.map_err(|e| e.to_string())?;
-                if body.len() > MAX_REPLY_BYTES {
+                if body.len() > MAX_REPLY_BYTES.to_usize() {
                     return Err(format!(
-                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes"
+                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes", MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
                     ));
                 }
                 Ok(Reply {

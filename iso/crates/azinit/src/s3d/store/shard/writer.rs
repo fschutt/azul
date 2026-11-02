@@ -164,7 +164,7 @@ fn run(mut st: WriterState, rx: Receiver<Job>) {
         let started = Instant::now();
         let mut bytes = first.bytes();
         let mut batch = vec![first];
-        while bytes < COMMIT_BYTES {
+        while bytes < COMMIT_BYTES.to_usize() {
             let left = COMMIT_WINDOW.saturating_sub(started.elapsed());
             match rx.recv_timeout(left) {
                 Ok(job) => {

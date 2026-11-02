@@ -70,18 +70,18 @@ pub const ALPN_PAIR: &[u8] = b"azul-keyvault-pair/1";
 pub const ALPN_APPROVE: &[u8] = b"azul-keyvault-approve/1";
 
 /// How long a pairing code is good for.
-pub const QR_TTL_SECS: i64 = 300;
+pub const QR_TTL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 /// How long a request waits for its answer (a Sensitive approval).
-pub const APPROVAL_TTL_SECS: i64 = 120;
+pub const APPROVAL_TTL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(120);
 /// The clock difference between two devices that is tolerated.
-pub const SKEW_SECS: i64 = 300;
+pub const SKEW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 /// The largest frame either side reads; anything longer is a broken peer.
 pub const MAX_FRAME: usize = 64 * 1024;
 /// How many devices may show a wrong secret before the computer stops the pairing: the secret
 /// is too long to guess, so a second failure already means someone else is trying.
 pub const MAX_FAILED_PROOFS: u32 = 3;
 /// How long dialing a device may take.
-pub const CONNECT_SECS: u64 = 20;
+pub const CONNECT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(20);
 
 /// Why pairing or an approval did not go through.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

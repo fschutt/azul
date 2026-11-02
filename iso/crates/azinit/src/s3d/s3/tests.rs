@@ -1334,11 +1334,11 @@ fn a_share_s_parts_are_charged_to_it() {
 #[test]
 fn a_put_or_a_part_over_5_gib_is_refused_at_its_head() {
     let gib5 = 5 * 1024 * 1024 * 1024;
-    assert_eq!(MAX_PUT_SIZE, gib5);
+    assert_eq!(MAX_PUT_SIZE.get(), gib5);
     assert!(!too_large_for_one_put(0));
     assert!(!too_large_for_one_put(gib5));
     assert!(too_large_for_one_put(gib5 + 1));
-    assert!(too_large_for_one_put(MAX_OBJECT_SIZE));
+    assert!(too_large_for_one_put(MAX_OBJECT_SIZE.get()));
 }
 
 /// TESTREVIEW27 (auth.rs:488): the quota an unpaid owner's streamed index commit carries into

@@ -24,15 +24,15 @@ use crate::idempotent::{Committed, Guard, Kept, Once};
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
-pub const SESSION_SECS: i64 = 3600;
+pub const SESSION_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// The free month before a recurring plan's first charge.
-pub const FREE_DAYS: i64 = 30;
+pub const FREE_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
 /// How often the tick reads pending checkouts back from their providers.
-pub const RECONCILE_EVERY_SECS: i64 = 3600;
+pub const RECONCILE_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// How many pending checkouts one reconcile reads (the rest wait for the next).
 pub const RECONCILE_BATCH: i64 = 20;
 /// A pending provider checkout older than this is over (sessions end after 1 to 7 days).
-pub const PENDING_DAYS: i64 = 8;
+pub const PENDING_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(8);
 /// The most provider objects one event links to a checkout.
 const MAX_OBJECTS: usize = 16;
 
@@ -446,10 +446,10 @@ fn session_request<'a>(
         currency: &c.currency,
         description: desc,
         recurring: c.recurring,
-        free_days: if c.recurring { FREE_DAYS } else { 0 },
+        free_days: if c.recurring { FREE_DAYS.to_i64() } else { 0 },
         success_url: success,
         cancel_url: cancel,
-        expires_at: now + SESSION_SECS,
+        expires_at: now + SESSION_SECS.to_i64(),
         locale: None,
         now,
         country,
@@ -568,10 +568,14 @@ pub(crate) async fn open_session<H: HttpPost>(
         currency: priced.currency,
         description: &desc,
         recurring: choice.recurring,
-        free_days: if choice.recurring { FREE_DAYS } else { 0 },
+        free_days: if choice.recurring {
+            FREE_DAYS.to_i64()
+        } else {
+            0
+        },
         success_url: &success,
         cancel_url: &cancel,
-        expires_at: now + SESSION_SECS,
+        expires_at: now + SESSION_SECS.to_i64(),
         locale: None,
         now,
         country: &choice.country,
@@ -1048,9 +1052,8 @@ fn dev_journal<H: HttpPost>(
     if st.webhook_journal.len() >= crate::WEBHOOK_JOURNAL_MAX {
         st.webhook_journal.pop_front();
     }
-    st.webhook_journal.push_back(
-        json!({"key": key, "type": kind, "reference": reference, "outcome": outcome}),
-    );
+    st.webhook_journal
+        .push_back(json!({"key": key, "type": kind, "reference": reference, "outcome": outcome}));
 }
 
 /// A development server armed to fail the next delivery of event type `kind`
@@ -1677,12 +1680,12 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
     }
     {
         let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        if now - st.last_reconcile < RECONCILE_EVERY_SECS {
+        if now - st.last_reconcile < RECONCILE_EVERY_SECS.to_i64() {
             return problems;
         }
         st.last_reconcile = now;
     }
-    let old = azlin_proto::time::day_start(now) - PENDING_DAYS * 86_400;
+    let old = azlin_proto::time::day_start(now) - PENDING_DAYS.secs().to_i64();
     let expire = "update checkouts set status = 'expired' where status = 'pending' and provider is not null and created_at < ?";
     if let Err(e) = svc.db.execute(expire, args![old]).await {
         problems.push(format!("reconcile: {e}"));

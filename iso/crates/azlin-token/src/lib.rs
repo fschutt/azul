@@ -173,7 +173,8 @@ pub type ApiResult = Result<Response, Response>;
 /// The largest request body the token server takes (RCONTROL17 RC8): the largest it needs is an
 /// issue of 24 blinded messages, about 10 KiB. Hosts refuse a larger `content-length` before
 /// reading; [`Service::handle`] answers 413 `body_too_large` above it whatever the host did.
-pub const MAX_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_BODY_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(256 * 1024);
 
 /// Why a host refuses a request body before it holds it whole (ARCH27 K8-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +207,7 @@ impl BodyRefusal {
 pub fn declared_body(content_length: Option<&str>) -> Result<(), BodyRefusal> {
     match content_length.map(|v| v.trim().parse::<u64>()) {
         None => Ok(()),
-        Some(Ok(n)) if n > MAX_BODY_BYTES as u64 => Err(BodyRefusal::TooLarge),
+        Some(Ok(n)) if n > MAX_BODY_BYTES.to_usize() as u64 => Err(BodyRefusal::TooLarge),
         Some(Ok(_)) => Ok(()),
         Some(Err(_)) => Err(BodyRefusal::BadLength),
     }
@@ -222,7 +223,7 @@ pub struct CappedBody {
 impl CappedBody {
     /// Takes the next piece of the body.
     pub fn push(&mut self, piece: &[u8]) -> Result<(), BodyRefusal> {
-        if self.bytes.len().saturating_add(piece.len()) > MAX_BODY_BYTES {
+        if self.bytes.len().saturating_add(piece.len()) > MAX_BODY_BYTES.to_usize() {
             return Err(BodyRefusal::TooLarge);
         }
         self.bytes.extend_from_slice(piece);
@@ -266,7 +267,7 @@ pub async fn read_capped<B: BodyPieces>(body: &mut B) -> Result<Vec<u8>, CappedR
 
 /// How long a host waits for one answer of the control database before it gives up (n13): a
 /// Turso that hangs must not hold every request and the tick. The Worker aborts the exchange.
-pub const DB_TIMEOUT_SECS: u64 = 10;
+pub const DB_TIMEOUT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(10);
 
 /// `work`'s output, or none when `timer` ends first (the host then aborts what `work` started).
 pub async fn within<F: std::future::Future, T: std::future::Future<Output = ()>>(
@@ -285,49 +286,56 @@ pub async fn within<F: std::future::Future, T: std::future::Future<Output = ()>>
 }
 
 /// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
-pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
+pub const EVENTS_KEPT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
 
 /// How long rows that only grow are kept (RCONTROL17 RC12), by table.
 pub mod kept {
     /// `revocations`: the nodes read 3 days of them; signed ones they remember themselves.
-    pub const REVOCATIONS_SECS: i64 = 7 * 86_400;
+    pub const REVOCATIONS_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(7 * 86_400);
     /// `client_error_rollups`: the daily report's counts.
-    pub const ERROR_ROLLUPS_DAYS: i64 = 90;
+    pub const ERROR_ROLLUPS_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(90);
     /// `pages`, once resolved.
-    pub const PAGES_SECS: i64 = 90 * 86_400;
+    pub const PAGES_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
     /// Revoked `drive_tokens` families.
-    pub const REVOKED_FAMILIES_SECS: i64 = 90 * 86_400;
+    pub const REVOKED_FAMILIES_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(90 * 86_400);
     /// Families unused past their 90 days, which open nothing any more.
-    pub const IDLE_FAMILIES_SECS: i64 = crate::drives::FAMILY_IDLE_SECS + 30 * 86_400;
+    pub const IDLE_FAMILIES_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(crate::drives::FAMILY_IDLE_SECS.get() + 30 * 86_400);
     /// Long-lived keys past their `expires_at`.
-    pub const EXPIRED_KEYS_SECS: i64 = 30 * 86_400;
+    pub const EXPIRED_KEYS_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(30 * 86_400);
     /// Finished `restore_requests` (done, failed, refused).
-    pub const RESTORES_SECS: i64 = 30 * 86_400;
+    pub const RESTORES_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
     /// Checkouts that moved no money (pending, expired or declined: no sale) with their tax
     /// evidence, their failed attempts and their provider objects (RC9), and every failed attempt
     /// (`declined` payment events, no money). 90 days: a late bank transfer's webhook must still
     /// find its checkout.
-    pub const UNPAID_CHECKOUTS_SECS: i64 = 90 * 86_400;
+    pub const UNPAID_CHECKOUTS_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(90 * 86_400);
     /// A paid checkout's provider objects and the operator's refund notes, once its last payment
     /// is this old and its plan does not run any more: what a reversal needs to find its checkout
     /// (a card's chargeback within 540 days at most, a SEPA debit's refund right 13 months). The
     /// books themselves (the checkout, its money events, the journal, the evidence) stay 10 years
     /// (§ 147 AO, § 14b UStG, Art. 63c of Implementing Regulation 282/2011 for OSS).
-    pub const PAYMENT_LINKS_SECS: i64 = 548 * 86_400;
+    pub const PAYMENT_LINKS_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(548 * 86_400);
     /// `quota_usage` and `capacity_refusals`: more than a year, so the fill and the demand can be
     /// compared with the year before.
-    pub const CAPACITY_HISTORY_SECS: i64 = 400 * 86_400;
+    pub const CAPACITY_HISTORY_SECS: azlin_proto::units::Secs =
+        azlin_proto::units::Secs::new(400 * 86_400);
 }
 
 /// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
 /// grows and that no node compacts. Run by the tick.
 pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
     use azlin_proto::hrana::Stmt;
-    let rollup_day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS * 86_400);
+    let rollup_day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS.secs().to_i64());
     vec![
         Stmt::new(
             "delete from revocations where created_at < ?",
-            args![now - kept::REVOCATIONS_SECS],
+            args![now - kept::REVOCATIONS_SECS.to_i64()],
         ),
         Stmt::new(
             "delete from client_error_rollups where day < ?",
@@ -335,67 +343,67 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
         ),
         Stmt::new(
             "delete from pages where resolved_at is not null and resolved_at < ?",
-            args![now - kept::PAGES_SECS],
+            args![now - kept::PAGES_SECS.to_i64()],
         ),
         Stmt::new(
             "delete from drive_tokens where revoked_at is not null and revoked_at < ?",
-            args![now - kept::REVOKED_FAMILIES_SECS],
+            args![now - kept::REVOKED_FAMILIES_SECS.to_i64()],
         ),
         // a family of a drive paid or in its read-only grace does not run out idle
         Stmt::new(
             "delete from drive_tokens where revoked_at is null and last_used_at < ? and not exists (select 1 from drives d where d.id = drive_tokens.drive and d.period_until >= ?)",
             args![
-                now - kept::IDLE_FAMILIES_SECS,
-                now - crate::drives::READ_ONLY_GRACE_SECS
-                    - (kept::IDLE_FAMILIES_SECS - crate::drives::FAMILY_IDLE_SECS)
+                now - kept::IDLE_FAMILIES_SECS.to_i64(),
+                now - crate::drives::READ_ONLY_GRACE_SECS.to_i64()
+                    - (kept::IDLE_FAMILIES_SECS.to_i64() - crate::drives::FAMILY_IDLE_SECS.to_i64())
             ],
         ),
         Stmt::new(
             "delete from access_keys where expires_at < ?",
-            args![now - kept::EXPIRED_KEYS_SECS],
+            args![now - kept::EXPIRED_KEYS_SECS.to_i64()],
         ),
         Stmt::new(
             "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
-            args![now - kept::RESTORES_SECS],
+            args![now - kept::RESTORES_SECS.to_i64()],
         ),
         // checkouts that moved no money (RC9): their evidence, attempts and objects while the
         // checkout still names them, then the checkout
         Stmt::new(
             format!("delete from tax_evidence where checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS],
+            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         Stmt::new(
             format!("delete from provider_objects where checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS],
+            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         Stmt::new(
             format!("delete from payment_events where kind = 'declined' and checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS],
+            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         Stmt::new(
             format!("delete from checkouts where {UNPAID}"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS],
+            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         // a failed attempt moved no money: not the books
         Stmt::new(
             "delete from payment_events where kind = 'declined' and at < ?",
-            args![now - kept::UNPAID_CHECKOUTS_SECS],
+            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         // what lets a late reversal find a paid checkout, once none can come
-        Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
-        Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
+        Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS.to_i64()]),
+        Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS.to_i64()]),
         // a grant's kept answer: a lost answer is asked for again within minutes, not months
         Stmt::new(
             "delete from idempotent_answers where day < ?",
-            args![now.div_euclid(86_400) - crate::idempotent::ANSWERS_KEPT_DAYS],
+            args![now.div_euclid(86_400) - crate::idempotent::ANSWERS_KEPT_DAYS.to_i64()],
         ),
         Stmt::new(
             "delete from quota_usage where at < ?",
-            args![now - kept::CAPACITY_HISTORY_SECS],
+            args![now - kept::CAPACITY_HISTORY_SECS.to_i64()],
         ),
         Stmt::new(
             "delete from capacity_refusals where day < ?",
-            args![(now - kept::CAPACITY_HISTORY_SECS).div_euclid(86_400)],
+            args![(now - kept::CAPACITY_HISTORY_SECS.to_i64()).div_euclid(86_400)],
         ),
     ]
 }
@@ -544,7 +552,7 @@ pub fn counting_masters(
             .map(|r| r.activated_at)
             .min()
     };
-    let overlap = master::DEFAULT_OVERLAP_SECS;
+    let overlap = master::DEFAULT_OVERLAP_SECS.to_i64();
     held.iter()
         .filter(|m| listed(m).is_some())
         .filter(|m| successor(m).is_none_or(|t| now < t.saturating_add(overlap)))
@@ -869,7 +877,7 @@ impl SchedulerToken {
 pub const RATE_MAP_MAX: usize = 10_000;
 
 /// How often [`Service::tick`] runs the [`upkeep`] (the Worker's cron fires every 5 minutes).
-pub const UPKEEP_EVERY_SECS: i64 = 3600;
+pub const UPKEEP_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 
 impl<H: HttpPost> Service<H> {
     pub fn new(db: Client<H>, cfg: Config) -> Service<H> {
@@ -935,7 +943,7 @@ impl<H: HttpPost> Service<H> {
         let mut problems = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if now - st.last_upkeep < UPKEEP_EVERY_SECS {
+            if now - st.last_upkeep < UPKEEP_EVERY_SECS.to_i64() {
                 return problems;
             }
             st.last_upkeep = now;
@@ -1202,7 +1210,11 @@ impl<H: HttpPost> Service<H> {
         // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
         // compaction takes them (AZLINSEC17 F18)
         let sql = "delete from node_events where node_id = 0 and at < ?";
-        if let Err(e) = self.db.execute(sql, args![now - EVENTS_KEPT_SECS]).await {
+        if let Err(e) = self
+            .db
+            .execute(sql, args![now - EVENTS_KEPT_SECS.to_i64()])
+            .await
+        {
             fail(format!("events: {e}"));
         }
         // what only grows (RCONTROL17 RC12); each on its own, a table an older database lacks
@@ -1252,7 +1264,7 @@ impl<H: HttpPost> Service<H> {
         // least counted window dropped first, the oldest of those (RCONTROL17 RC10). Never the
         // oldest alone: that is the client being limited, and a flood of other addresses would
         // free it (TESTREVIEW27 limits_tests.rs:73).
-        let window = limits::WINDOW_SECS;
+        let window = limits::WINDOW_SECS.to_i64();
         st.rate.retain(|_, (start, _)| now - *start <= window);
         let key = format!("{scope}:{client}");
         if !st.rate.contains_key(&key) && st.rate.len() >= RATE_MAP_MAX {
@@ -1308,8 +1320,11 @@ impl<H: HttpPost> Service<H> {
     /// The router (§10.1).
     pub async fn handle(&self, req: Request, now: i64) -> Response {
         // bounded before anything else (RCONTROL17 RC8)
-        if req.body.len() > MAX_BODY_BYTES {
-            let why = format!("a request body is at most {MAX_BODY_BYTES} bytes");
+        if req.body.len() > MAX_BODY_BYTES.to_usize() {
+            let why = format!(
+                "a request body is at most {MAX_BODY_BYTES} bytes",
+                MAX_BODY_BYTES = MAX_BODY_BYTES.get()
+            );
             return Response::error(413, "body_too_large", why);
         }
         if let Some(note) = hello_note(&req) {

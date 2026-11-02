@@ -36,18 +36,21 @@ use crate::s3d::ec::{self, Layout};
 /// candidate when the seat fails, so a missing shard may still arrive until then. Past it the
 /// writer is done, and what is missing is lost. The margin covers the clocks of the servers that
 /// stamped the shards.
-pub const YOUNG_SECS: i64 = crate::s3d::ingest::STRAGGLER.as_secs() as i64 + 10;
+pub const YOUNG_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(crate::s3d::ingest::STRAGGLER.as_secs() + 10);
 /// A shard stamped further than this ahead of this server's clock was stamped by a clock that runs
 /// ahead (the bound of [`azlin_proto::alerts::CLOCK_AHEAD_SECS`]): its stamp says nothing about a
 /// writer still sending, so its chunk counts for what it has. Without the bound a holder whose
 /// clock ran an hour ahead kept a chunk of 3 of 6 "in flight" for that hour: not rebuilt, not
 /// counted lost, invisible to the upgrade gate.
-pub const FUTURE_SECS: i64 = azlin_proto::alerts::CLOCK_AHEAD_SECS;
+pub const FUTURE_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64().get());
 
 /// Whether a shard stamped `written_at` is young at `now`: written less than [`YOUNG_SECS`] ago,
 /// and not further ahead than [`FUTURE_SECS`].
 pub fn young(written_at: i64, now: i64) -> bool {
-    written_at > now.saturating_sub(YOUNG_SECS) && written_at <= now.saturating_add(FUTURE_SECS)
+    written_at > now.saturating_sub(YOUNG_SECS.to_i64())
+        && written_at <= now.saturating_add(FUTURE_SECS.to_i64())
 }
 /// Chunks whose homes are asked about at once.
 const BATCH: usize = 64;

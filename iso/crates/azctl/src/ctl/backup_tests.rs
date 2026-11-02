@@ -175,7 +175,10 @@ fn an_export_that_inflates_past_its_cap_is_refused() {
     let e = decode_capped(&over, CAP).unwrap_err().to_string();
     assert!(e.contains("larger than"), "{e}");
     let at = decode_capped(&zeros(CAP), CAP).unwrap_err().to_string();
-    assert!(!at.contains("larger than"), "the cap itself is taken in: {at}");
+    assert!(
+        !at.contains("larger than"),
+        "the cap itself is taken in: {at}"
+    );
     // a real export round-trips under a cap it fits
     let bytes = encode(&export()).unwrap();
     assert!(decode_capped(&bytes, CAP).is_ok());
@@ -185,8 +188,8 @@ fn an_export_that_inflates_past_its_cap_is_refused() {
     )
     .unwrap();
     let json = serde_json::to_vec(&export()).unwrap().len() as u64;
-    let refused = azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json - 1)
-        .unwrap_err();
+    let refused =
+        azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json - 1).unwrap_err();
     assert!(refused.contains("more than"), "{refused}");
     assert!(azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json).is_ok());
 }
@@ -370,7 +373,7 @@ impl azlin_proto::hrana::HttpPost for Capped {
     > {
         Box::pin(async move {
             let (status, body) = self.0.post_json(url, bearer, body).await?;
-            if body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES {
+            if body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES.to_usize() {
                 return Ok((500, br#"{"message":"Response is too large"}"#.to_vec()));
             }
             Ok((status, body))
@@ -695,7 +698,7 @@ async fn the_last_export_is_read_below_a_stamp_far_ahead_and_the_stamp_is_named(
     let (last, _) = last_export(&db, now).await.unwrap();
     assert_eq!(last, Some(now + 600));
     assert!(!due(last, now));
-    assert!(600 < STAMP_AHEAD_MAX_SECS);
+    assert!(600 < STAMP_AHEAD_MAX_SECS.to_i64());
 }
 
 /// [`Direct`], running `then` on the stand-in once, right after answering the first request

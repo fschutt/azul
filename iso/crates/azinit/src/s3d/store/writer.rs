@@ -17,7 +17,8 @@ use super::faults::Faults;
 use super::volume::{self, Volume, FLAG_COLD};
 
 pub const COMMIT_WINDOW: Duration = Duration::from_millis(5);
-pub const COMMIT_BYTES: usize = 8 * 1024 * 1024;
+pub const COMMIT_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(8 * 1024 * 1024);
 
 /// One append, sent to the disk's writer thread.
 pub struct WriteReq {
@@ -60,7 +61,7 @@ impl DiskWriter {
                 let started = Instant::now();
                 let mut bytes = first.data.len();
                 let mut batch = vec![first];
-                while bytes < COMMIT_BYTES {
+                while bytes < COMMIT_BYTES.to_usize() {
                     let left = COMMIT_WINDOW.saturating_sub(started.elapsed());
                     match rx.recv_timeout(left) {
                         Ok(r) => {

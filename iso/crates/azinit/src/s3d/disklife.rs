@@ -55,11 +55,11 @@ use super::Node;
 use crate::util::{now, safe_fs};
 
 /// How often every disk is looked at on the image, and in process mode.
-pub const LOOK_SECS: u64 = 600;
+pub const LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 const LOOK_SECS_PROCESS: u64 = 60;
 /// A disk's row is written when it changes, and at least this often (at a look: a healthy row
 /// is at most `ROW_SECS + LOOK_SECS` old; azctl's stale line is past that).
-pub const ROW_SECS: i64 = 3600;
+pub const ROW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// The history and totals of a disk, kept on the disk itself.
 const HISTORY_FILE: &str = "disklife.json";
 const HISTORY_MAX_BYTES: u64 = 1 << 20;
@@ -997,7 +997,7 @@ pub async fn run(node: Arc<Node>) {
     let every = if process_mode() {
         LOOK_SECS_PROCESS
     } else {
-        LOOK_SECS
+        LOOK_SECS.get()
     };
     loop {
         let n = node.clone();
@@ -1453,7 +1453,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                             .as_ref()
                             .map(|p| (p.phase, p.total_permille() / 10))
             });
-            let due = changed || t.saturating_sub(e.row_written_at) >= ROW_SECS;
+            let due = changed || t.saturating_sub(e.row_written_at) >= ROW_SECS.to_i64();
             e.row = Some(row.clone());
             let unmount =
                 life == Lifecycle::SafeToRemove && !e.unmount_asked && !raw.vanished && live == 0;

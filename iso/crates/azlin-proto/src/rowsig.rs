@@ -32,7 +32,8 @@ use crate::master::{MasterKey, Trust};
 
 /// How long a node remembers a signed revocation after its `not_before`: the longest credential
 /// (12 h) and an hour for clocks; then every credential it cut off has expired anyway.
-pub const REVOCATION_MEMORY_SECS: i64 = crate::creds::TEMP_LIFETIME_SECS + 3600;
+pub const REVOCATION_MEMORY_SECS: crate::units::Secs =
+    crate::units::Secs::new(crate::creds::TEMP_LIFETIME_SECS.get() + 3600);
 
 /// The fields of one row as its signature covers them: the table, then each field typed and
 /// length-prefixed, so no two tables and no two field lists sign the same bytes.
@@ -633,7 +634,8 @@ impl Judge<'_> {
     /// Every revocation counts; the signed ones are remembered until moot.
     fn revocations(&mut self, rows: &mut Vec<Revocation>) {
         let now = self.policy.now;
-        let live = |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS > now;
+        let live =
+            |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS.to_i64().to_i64().to_i64() > now;
         self.sticky.revocations.retain(live);
         for r in rows.iter() {
             let seen = &self.sticky.revocations;
@@ -1989,7 +1991,7 @@ mod tests {
         newer.merge_older(&older);
         assert_eq!(newer, once);
     }
-    const OV: i64 = DEFAULT_OVERLAP_SECS;
+    const OV: i64 = DEFAULT_OVERLAP_SECS.to_i64().to_i64().to_i64();
 
     fn master(gen: u32, fill: u8) -> MasterKey {
         MasterKey::new(gen, [fill; 32])
@@ -2746,7 +2748,7 @@ mod tests {
             "an unsigned lift lifts nothing it did not sign"
         );
         // moot after the longest credential
-        let moot = T0 - 60 + REVOCATION_MEMORY_SECS;
+        let moot = T0 - 60 + REVOCATION_MEMORY_SECS.to_i64().to_i64().to_i64();
         let end = verify_snapshot(ControlSnapshot::default(), &t, &later.sticky, &policy(moot));
         assert!(
             end.snap.revocations.is_empty() && end.sticky.revocations.is_empty(),

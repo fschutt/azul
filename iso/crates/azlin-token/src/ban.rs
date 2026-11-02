@@ -22,7 +22,7 @@ pub const REASON_MAX_CHARS: usize = 300;
 pub const MAX_GRACE_HOURS: i64 = 30 * 24;
 /// A banned drive's credentials last at most this long (and never past the grace): a link
 /// presigned with them during the grace dies within the hour.
-pub const CRED_SECS: i64 = 3600;
+pub const CRED_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// What the reason of a link block a ban makes starts with (an unban lifts these only).
 pub const LINK_BLOCK_PREFIX: &str = "ban: ";
 

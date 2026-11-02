@@ -690,7 +690,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             // minted 13 h ago, so past its 12 h
             let p = creds::new_principal(
                 cur.block,
-                now - creds::TEMP_LIFETIME_SECS - 3600,
+                now - creds::TEMP_LIFETIME_SECS.to_i64() - 3600,
                 &a.id,
                 &a.bucket,
                 Perms::Rw,

@@ -31,7 +31,7 @@ pub const API: &str = "https://api.stripe.com";
 /// without changing what we parse. The webhook endpoint is created with the same version.
 pub const VERSION: &str = "2026-09-30.endive";
 /// How far a webhook's signed time may be from ours: the libraries' default.
-pub const TOLERANCE_SECS: i64 = 300;
+pub const TOLERANCE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 /// The most `v1` signatures a header is read for (one per active secret in practice).
 const MAX_SIGNATURES: usize = 8;
 /// Where the hosted pages and the Payment Element live (the app's registry has its own list).
@@ -800,7 +800,7 @@ impl ProviderAdapter for Stripe {
         if !ok {
             return Err(WebhookError::BadSignature);
         }
-        if now.abs_diff(t) > TOLERANCE_SECS.unsigned_abs() {
+        if now.abs_diff(t) > TOLERANCE_SECS.to_i64().unsigned_abs() {
             return Err(WebhookError::Stale);
         }
         let ev: Event = serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;

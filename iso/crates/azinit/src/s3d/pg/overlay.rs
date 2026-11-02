@@ -19,7 +19,7 @@ use crate::s3d::store::shard::ShardStore;
 
 /// The longest one maintenance flag lasts; the job renews it while it runs, so a crashed job's
 /// flag ends by itself and the disk then counts as down (Ceph's `noout` trap).
-pub const MAINTENANCE_SECS: i64 = 3600;
+pub const MAINTENANCE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 
 /// This server's view of its own disks.
 #[derive(Default)]

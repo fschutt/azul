@@ -313,7 +313,7 @@ pub struct Written {
 /// The chunk ids a session needs for a body of `declared` bytes: one per started 4 MiB, at least
 /// one. A body longer than declared runs out of ids and is refused.
 pub fn chunk_limit(declared: u64) -> u32 {
-    let n = declared.div_ceil(CHUNK_SIZE as u64).max(1);
+    let n = declared.div_ceil(CHUNK_SIZE.to_usize() as u64).max(1);
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -426,7 +426,7 @@ async fn write_chunk_once<T: Shards>(
 ) -> Result<(ChunkRef, Vec<Receipt>), (NodeError, Option<u64>)> {
     let len = u32::try_from(data.len())
         .ok()
-        .filter(|l| *l as usize <= CHUNK_SIZE)
+        .filter(|l| *l as usize <= CHUNK_SIZE.to_usize())
         .ok_or_else(|| {
             (
                 NodeError::Internal("a chunk longer than 4 MiB".into()),

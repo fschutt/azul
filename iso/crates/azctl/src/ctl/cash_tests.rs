@@ -42,7 +42,7 @@ fn a_code_that_reads_is_shown_with_its_checkout_and_can_be_activated() {
     assert_eq!(d.mac, "ok");
     assert_eq!(d.amount_matches, Some(true));
     assert_eq!(d.status.as_deref(), Some(tcash::AWAITING));
-    let expires = azlin_proto::time::day_start(T) + tcash::EXPIRES_SECS;
+    let expires = azlin_proto::time::day_start(T) + tcash::EXPIRES_SECS.to_i64();
     let want = azlin_proto::time::rfc3339(expires);
     assert_eq!(d.expires_at.as_deref(), Some(want.as_str()));
     assert!(d.can_activate, "{d:?}");

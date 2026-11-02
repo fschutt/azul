@@ -41,11 +41,11 @@ use super::trust::TrustPolicy;
 /// The file on the first data disk that keeps the last good answers across restarts.
 pub const CACHE_FILE: &str = "dns-cache.json";
 /// A good answer is used this long without asking again, whatever TTL it came with.
-pub const MIN_TTL_SECS: i64 = 300;
+pub const MIN_TTL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 /// How long a last good answer is served when every resolver fails.
-pub const SERVE_STALE_SECS: i64 = 7 * 86_400;
+pub const SERVE_STALE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(7 * 86_400);
 /// After every tier failed for a name, its stale answer is served without asking for this long.
-pub const STALE_RETRY_SECS: i64 = 30;
+pub const STALE_RETRY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 /// The most names the cache (and [`CACHE_FILE`]) keeps; the oldest answer goes first. A node dials a
 /// handful of names; the cap bounds the file and the memory whatever asks.
 pub const MAX_NAMES: usize = 256;
@@ -142,8 +142,8 @@ impl Default for Options {
     fn default() -> Self {
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(crate::util::now);
         Options {
-            min_ttl_secs: MIN_TTL_SECS,
-            serve_stale_secs: SERVE_STALE_SECS,
+            min_ttl_secs: MIN_TTL_SECS.to_i64(),
+            serve_stale_secs: SERVE_STALE_SECS.to_i64(),
             tier_timeout: Duration::from_secs(5),
             clock,
         }
@@ -616,10 +616,7 @@ fn load(path: &Path, now: i64, stale_for: i64) -> Loaded {
 /// The newest [`MAX_NAMES`] of `items` by `at`, oldest first (so of two that normalize to one
 /// name the newer is kept). The cache evicts its oldest past the bound; a restart keeps the same
 /// ones, not the alphabetically first (TESTREVIEW27 dns.rs:52).
-fn newest<T>(
-    items: impl Iterator<Item = (String, T)>,
-    at: impl Fn(&T) -> i64,
-) -> Vec<(String, T)> {
+fn newest<T>(items: impl Iterator<Item = (String, T)>, at: impl Fn(&T) -> i64) -> Vec<(String, T)> {
     let mut v: Vec<(String, T)> = items.collect();
     v.sort_by_key(|(name, t)| (std::cmp::Reverse(at(t)), name.clone()));
     v.truncate(MAX_NAMES);
@@ -766,7 +763,7 @@ impl NodeResolver {
                 return Ok(e.addrs.clone());
             }
             let failed_recently =
-                failed_at.is_some_and(|f| now.saturating_sub(f) < STALE_RETRY_SECS);
+                failed_at.is_some_and(|f| now.saturating_sub(f) < STALE_RETRY_SECS.to_i64());
             if failed_recently && age <= i.opts.serve_stale_secs {
                 i.stale.fetch_add(1, Ordering::Relaxed);
                 return Ok(e.addrs.clone());
@@ -1328,7 +1325,7 @@ mod tests {
         let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
         let (r, clock) = resolver(vec![p], None, 1_000);
         r.lookup("turso.example").await.unwrap();
-        clock.at(1_000 + MIN_TTL_SECS - 1);
+        clock.at(1_000 + MIN_TTL_SECS.to_i64() - 1);
         r.lookup("turso.example").await.unwrap();
         assert_eq!(
             primary.calls(),
@@ -1336,7 +1333,7 @@ mod tests {
             "inside the minimum TTL the cache answers"
         );
         assert_eq!(r.status().cached, 1);
-        clock.at(1_000 + MIN_TTL_SECS);
+        clock.at(1_000 + MIN_TTL_SECS.to_i64());
         r.lookup("turso.example").await.unwrap();
         assert_eq!(primary.calls(), 2);
     }
@@ -1351,13 +1348,13 @@ mod tests {
         clock.at(1_000 + 3_600);
         assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
         assert_eq!(r.status().stale, 1);
-        clock.at(1_000 + SERVE_STALE_SECS);
+        clock.at(1_000 + SERVE_STALE_SECS.to_i64());
         assert_eq!(
             r.lookup("turso.example").await,
             Ok(vec![ip("10.0.0.7")]),
             "still inside the seven days"
         );
-        clock.at(1_000 + SERVE_STALE_SECS + 1);
+        clock.at(1_000 + SERVE_STALE_SECS.to_i64() + 1);
         assert!(
             r.lookup("turso.example").await.is_err(),
             "past seven days the stale answer is gone"
@@ -1394,7 +1391,7 @@ mod tests {
             2,
             "the stale answer without asking right after a failure"
         );
-        clock.at(1_400 + STALE_RETRY_SECS);
+        clock.at(1_400 + STALE_RETRY_SECS.to_i64());
         r.lookup("turso.example").await.unwrap();
         assert_eq!(primary.calls(), 3);
     }
@@ -1449,7 +1446,7 @@ mod tests {
         )
         .unwrap();
         let (p, _) = tier("primary", Mode::Fail);
-        let (r, _) = resolver(vec![p], Some(path), 1_000 + SERVE_STALE_SECS + 1);
+        let (r, _) = resolver(vec![p], Some(path), 1_000 + SERVE_STALE_SECS.to_i64() + 1);
         assert!(r.lookup("turso.example").await.is_err());
     }
 
@@ -1500,9 +1497,12 @@ mod tests {
             .map(|i| (name(i), base + i as i64))
             .collect();
         save(&path, &names, &forgotten).unwrap();
-        let loaded = load(&path, now, SERVE_STALE_SECS);
+        let loaded = load(&path, now, SERVE_STALE_SECS.to_i64());
         assert_eq!(loaded.names.len(), MAX_NAMES);
-        assert!(loaded.names.contains_key(&name(MAX_NAMES + 9)), "the newest kept");
+        assert!(
+            loaded.names.contains_key(&name(MAX_NAMES + 9)),
+            "the newest kept"
+        );
         assert!(loaded.names.contains_key(&name(10)));
         assert!(!loaded.names.contains_key(&name(9)), "the oldest go first");
         assert!(!loaded.names.contains_key(&name(0)));
@@ -1519,7 +1519,10 @@ mod tests {
         let held: Vec<String> = r.inner.state().names.keys().cloned().collect();
         assert_eq!(held.len(), MAX_NAMES);
         assert!(held.contains(&"aaa.azlin.test".to_string()));
-        assert!(!held.contains(&name(MAX_NAMES)), "the oldest answer was kept: {held:?}");
+        assert!(
+            !held.contains(&name(MAX_NAMES)),
+            "the oldest answer was kept: {held:?}"
+        );
         assert!(held.contains(&name(1)), "the newest of the first ones went");
     }
 
@@ -1601,7 +1604,7 @@ mod tests {
         assert!(!stale[0].nxdomain && !stale[0].own);
         assert!(stale[0].error.contains("SERVFAIL"), "{:?}", stale[0]);
         primary.set(Mode::Answer(vec![ip("10.0.0.8")]));
-        clock.at(2_000 + STALE_RETRY_SECS);
+        clock.at(2_000 + STALE_RETRY_SECS.to_i64());
         assert_eq!(r.lookup("db-org.turso.io").await, Ok(vec![ip("10.0.0.8")]));
         assert!(r.stale_names().is_empty(), "answered again: not stale");
     }
@@ -1658,7 +1661,7 @@ mod tests {
             vec!["n4.s3.azlin.io".to_string()],
             "the file at once"
         );
-        clock.at(1_000 + 3_600 + STALE_RETRY_SECS);
+        clock.at(1_000 + 3_600 + STALE_RETRY_SECS.to_i64());
         assert!(
             r.lookup("n3.s3.azlin.io").await.is_err(),
             "the tiers decide again"
@@ -1682,7 +1685,7 @@ mod tests {
             None,
             "the next poll sees it again"
         );
-        clock.at(1_000 + MIN_TTL_SECS);
+        clock.at(1_000 + MIN_TTL_SECS.to_i64());
         r.lookup("n3.s3.azlin.io").await.unwrap();
         drop(r);
         // the node restarts: the request is still in node_config, the answer is cached again

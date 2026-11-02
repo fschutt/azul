@@ -119,7 +119,7 @@ fn a_request_is_written_again_only_for_a_new_key_new_names_or_after_a_day() {
         "new names"
     );
     assert!(
-        needs_publish(Some(&p), "aa", &names, 1_000 + REPUBLISH_SECS),
+        needs_publish(Some(&p), "aa", &names, 1_000 + REPUBLISH_SECS.to_i64()),
         "a row deleted in Turso comes back within a day"
     );
 }
@@ -131,6 +131,10 @@ fn the_certificate_is_looked_for_every_poll_while_the_node_waits_and_then_every_
         fetch_due(Some(1_000), false, 1_010),
         "no own certificate yet: every poll"
     );
-    assert!(!fetch_due(Some(1_000), true, 1_000 + FETCH_SECS - 1));
-    assert!(fetch_due(Some(1_000), true, 1_000 + FETCH_SECS));
+    assert!(!fetch_due(
+        Some(1_000),
+        true,
+        1_000 + FETCH_SECS.to_i64() - 1
+    ));
+    assert!(fetch_due(Some(1_000), true, 1_000 + FETCH_SECS.to_i64()));
 }

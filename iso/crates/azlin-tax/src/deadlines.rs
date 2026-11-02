@@ -76,7 +76,7 @@ pub enum Urgency {
 }
 
 /// The days before a deadline its reminder turns urgent.
-pub const SOON_DAYS: i64 = 14;
+pub const SOON_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(14);
 
 /// How urgent a deadline on `due` is on `today`.
 #[must_use]
@@ -84,7 +84,7 @@ pub fn urgency(today: Day, due: Day) -> Urgency {
     let left = due.0 - today.0;
     if left < 0 {
         Urgency::Overdue
-    } else if left <= SOON_DAYS {
+    } else if left <= SOON_DAYS.to_i64() {
         Urgency::Soon
     } else {
         Urgency::Upcoming

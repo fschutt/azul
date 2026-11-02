@@ -43,7 +43,7 @@ use super::Node;
 pub const GC_EVERY: Duration = Duration::from_secs(300);
 /// How long a queued row stays: every running server drops its shards within minutes, and the
 /// leader ends the rows after this.
-pub const GC_GRACE_SECS: i64 = 86_400;
+pub const GC_GRACE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
 /// The most chunk ids one ended session can have used: a PUT or a part is at most 5 GiB, 1280
 /// chunks of 4 MiB, and one Raft entry takes no more than this.
 const ORPHAN_IDS_MAX: u32 = super::raft::MAX_CHUNKS_PER_ENTRY as u32;
@@ -387,11 +387,11 @@ pub async fn gc_loop(node: Arc<Node>) {
         }
         // the leader ends what every running server had a day to drop
         let t = crate::util::now();
-        let due = q.oldest.is_some_and(|o| o < t - GC_GRACE_SECS);
+        let due = q.oldest.is_some_and(|o| o < t - GC_GRACE_SECS.to_i64());
         if due && t - ended_at >= 3600 && node.raft.is_leader().await {
             match node
                 .propose(RaftRequest::GcDone {
-                    before: t - GC_GRACE_SECS,
+                    before: t - GC_GRACE_SECS.to_i64(),
                 })
                 .await
             {

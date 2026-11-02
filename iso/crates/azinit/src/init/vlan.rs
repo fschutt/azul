@@ -10,7 +10,7 @@ use azlin_proto::admin_doc::{VlanState, VswitchStatus};
 use azlin_proto::node_toml::{NodeToml, Vswitch};
 
 /// How often a failed bring-up is tried again.
-pub const RETRY_SECS: u64 = 60;
+pub const RETRY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 
 /// What the VLAN needs, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,7 +225,7 @@ impl Vlan {
             Err(e) => {
                 if self.error.as_deref() != Some(e.as_str()) {
                     let msg = format!(
-                        "vswitch: not up ({e}); the cluster traffic stays on the public addresses; tried again in {RETRY_SECS} s"
+                        "vswitch: not up ({e}); the cluster traffic stays on the public addresses; tried again in {RETRY_SECS} s", RETRY_SECS = RETRY_SECS.get()
                     );
                     crate::initwarn!("{msg}");
                     super::status::note_error(&msg);
@@ -286,7 +286,7 @@ impl Vlan {
         }
         let due = self
             .tried_at
-            .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS);
+            .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS.get());
         if due {
             self.bring_up(interfaces, links, now);
         }
@@ -483,10 +483,10 @@ mod tests {
             .error
             .unwrap_or_default()
             .contains("not supported"));
-        v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS - 1);
+        v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS.get() - 1);
         assert_eq!(k.sent.len(), 1, "not before the retry interval");
         k.fail = None;
-        v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS);
+        v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS.get());
         assert!(v.up, "{:?}", v.error);
         assert_eq!(
             k.up,

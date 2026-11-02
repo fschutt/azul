@@ -539,8 +539,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                         })
                         .collect();
                     // bounded while it is read (RCONTROL17 RC8)
-                    let limited =
-                        http_body_util::Limited::new(req.into_body(), azlin_token::MAX_BODY_BYTES);
+                    let limited = http_body_util::Limited::new(
+                        req.into_body(),
+                        azlin_token::MAX_BODY_BYTES.to_usize(),
+                    );
                     let resp = match limited.collect().await {
                         Ok(b) => {
                             let request = TokRequest {

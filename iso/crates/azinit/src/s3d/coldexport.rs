@@ -47,7 +47,7 @@ pub const MAGIC: &[u8; 4] = b"AZCB";
 pub const BUNDLE_MAX: usize = 32 * 1024 * 1024;
 const LONG_RETENTION_DAYS: i64 = 365;
 /// The cursor is read back this far (clock skew between leaders, tombstones of one second).
-pub const CURSOR_OVERLAP_SECS: i64 = 3600;
+pub const CURSOR_OVERLAP_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// Tombstones read at once (their chunk lists are in memory), and rounds in one pass: a day of
 /// 2 M cold tombstones per block at most; more wait for the next day's pass.
 const TOMBSTONES_PER_ROUND: usize = 2_000;
@@ -100,7 +100,7 @@ pub fn export_since(cursor: i64, all: bool) -> i64 {
     if all {
         0
     } else {
-        cursor.saturating_sub(CURSOR_OVERLAP_SECS).max(0)
+        cursor.saturating_sub(CURSOR_OVERLAP_SECS.to_i64()).max(0)
     }
 }
 

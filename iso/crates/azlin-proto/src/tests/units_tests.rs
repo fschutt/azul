@@ -10,8 +10,8 @@ fn k8_a_size_names_whether_it_counts_in_1000_or_1024() {
     assert_eq!(ByteSize::gib(5).get(), 5 * 1024 * 1024 * 1024);
     assert_eq!(ByteSize::gb(5).get(), 5_000_000_000);
     assert_ne!(ByteSize::gib(5), ByteSize::gb(5));
-    assert_eq!(ByteSize::tib(5).get(), crate::raft::MAX_OBJECT_SIZE);
-    assert_eq!(ByteSize::gib(5).get(), crate::raft::MAX_PUT_SIZE);
+    assert_eq!(ByteSize::tib(5).get(), crate::raft::MAX_OBJECT_SIZE.get());
+    assert_eq!(ByteSize::gib(5).get(), crate::raft::MAX_PUT_SIZE.get());
     assert_eq!(ByteSize::gib(5).iec(), "5.0 GiB");
     assert_eq!(ByteSize::gib(5).si(), "5.3 GB");
     assert_eq!(ByteSize::gb(5).si(), "5.0 GB");
@@ -114,7 +114,10 @@ fn k8_4_a_part_plan_never_passes_max_parts() {
             plan.parts >= 1 && plan.parts <= crate::raft::MAX_PARTS,
             "{plan:?}"
         );
-        assert!(plan.part.get() <= crate::raft::MAX_PUT_SIZE, "{plan:?}");
+        assert!(
+            plan.part.get() <= crate::raft::MAX_PUT_SIZE.get(),
+            "{plan:?}"
+        );
         assert!(plan.part >= preferred, "{plan:?}");
         let mut next = ByteSize::ZERO;
         for i in 0..plan.parts {
@@ -272,7 +275,7 @@ fn k8_the_unit_types_encode_as_their_numbers() {
 /// 5 TiB can have (its parts each end in a short chunk).
 #[test]
 fn k8_2_the_most_chunks_of_an_object_count_its_parts_tails() {
-    let chunk = ByteSize::new(crate::raft::CHUNK_SIZE as u64);
+    let chunk = ByteSize::new(crate::raft::CHUNK_SIZE.to_usize() as u64);
     assert_eq!(ChunkCount::of(ByteSize::ZERO, chunk).get(), 1);
     assert_eq!(ChunkCount::of(ByteSize::mib(4), chunk).get(), 1);
     assert_eq!(

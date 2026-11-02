@@ -28,10 +28,10 @@ use super::admin::ConfigRequest;
 use super::Node;
 
 /// How often the node looks for a renewed token.
-pub const LOOK_EVERY_SECS: u64 = 600;
+pub const LOOK_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
 /// A token this close to its end is reported every day: its renewal (4 days ahead, hourly) has
 /// failed for a day. Node tokens live 7 days (ARCH27 C17).
-pub const WARN_BEFORE_SECS: i64 = 3 * 86_400;
+pub const WARN_BEFORE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3 * 86_400);
 
 /// How loud a token ending at `ends` is at `now`: a warning within [`WARN_BEFORE_SECS`], an error
 /// on its last day. An expired token cannot read `node_tokens`, so the node can no longer take a
@@ -40,7 +40,7 @@ pub fn expiry_level(ends: i64, now: i64) -> Option<log::Level> {
     let left = ends.saturating_sub(now);
     if left < 86_400 {
         Some(log::Level::Error)
-    } else if left < WARN_BEFORE_SECS {
+    } else if left < WARN_BEFORE_SECS.to_i64() {
         Some(log::Level::Warn)
     } else {
         None
@@ -296,7 +296,7 @@ pub async fn token_loop(node: Arc<Node>) {
                 }
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(LOOK_EVERY_SECS)).await;
+        tokio::time::sleep(LOOK_EVERY_SECS.to_duration()).await;
     }
 }
 
@@ -329,7 +329,11 @@ mod tests {
         let newer = jwt(Some(3_000));
         let why = keeps_current(&in_use, &older, Some(1_000), answers(true)).await;
         assert!(why.unwrap_or_default().contains("still answers"));
-        assert!(keeps_current(&in_use, &same_end, Some(2_000), answers(true)).await.is_some());
+        assert!(
+            keeps_current(&in_use, &same_end, Some(2_000), answers(true))
+                .await
+                .is_some()
+        );
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(
             keeps_current(&in_use, &older, Some(1_000), answers(false)).await,
@@ -337,13 +341,28 @@ mod tests {
             "the one in use no longer answers"
         );
         let before = asked.load(Ordering::SeqCst);
-        assert_eq!(keeps_current(&in_use, &newer, Some(3_000), answers(true)).await, None);
-        assert_eq!(keeps_current(&in_use, &in_use, Some(2_000), answers(true)).await, None);
-        assert_eq!(keeps_current("", &older, Some(1_000), answers(true)).await, None);
-        assert_eq!(asked.load(Ordering::SeqCst), before, "nothing asked for those");
+        assert_eq!(
+            keeps_current(&in_use, &newer, Some(3_000), answers(true)).await,
+            None
+        );
+        assert_eq!(
+            keeps_current(&in_use, &in_use, Some(2_000), answers(true)).await,
+            None
+        );
+        assert_eq!(
+            keeps_current("", &older, Some(1_000), answers(true)).await,
+            None
+        );
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            before,
+            "nothing asked for those"
+        );
         // a token in use without an end is kept against any given one that answers
         let forever = jwt(None);
-        assert!(keeps_current(&forever, &newer, Some(3_000), answers(true)).await.is_some());
+        assert!(keeps_current(&forever, &newer, Some(3_000), answers(true))
+            .await
+            .is_some());
     }
 
     fn jwt(exp: Option<i64>) -> String {

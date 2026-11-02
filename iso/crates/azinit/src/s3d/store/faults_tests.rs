@@ -169,7 +169,7 @@ fn latency_has_its_base_jitter_and_spikes_and_stays_under_the_cap() {
     );
     assert_eq!(
         faults.io_delay("d0"),
-        Some(Duration::from_millis(MAX_DELAY_MS)),
+        Some(MAX_DELAY_MS.to_duration()),
         "a delay never blocks a disk thread for longer than the cap"
     );
 }

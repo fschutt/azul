@@ -397,7 +397,7 @@ async fn a_chunk_written_a_moment_ago_is_left_to_its_writer() {
     let h = healed(&r, c.pg);
     assert_eq!(h.rebuilt, 0);
     assert!(h.waiting >= 1);
-    let later = s.pass(t + heal::YOUNG_SECS + 10).await;
+    let later = s.pass(t + heal::YOUNG_SECS.to_i64() + 10).await;
     assert_eq!(healed(&later, c.pg).rebuilt, 1);
 }
 
@@ -801,7 +801,7 @@ async fn a_chunk_still_being_written_does_not_count_its_group_down() {
     assert_eq!(r.histogram.below(6), 0, "{:?}", r.histogram);
     let h = s.engine.health();
     assert_eq!((h.lost_chunks, h.at_risk_since, h.in_flight), (0, None, 1));
-    let later = s.pass(t + heal::YOUNG_SECS + 10).await;
+    let later = s.pass(t + heal::YOUNG_SECS.to_i64() + 10).await;
     assert_eq!(later.histogram.pgs[3], 1, "{:?}", later.histogram);
     assert_eq!(s.engine.health().in_flight, 0);
 }
@@ -821,7 +821,7 @@ async fn a_shard_stamped_in_the_future_does_not_keep_its_chunk_in_flight() {
     let t = crate::util::now();
     let behind = t - 3600;
     // past the young window as this server counts it, though the stamps are still ahead of it
-    let r = s.pass(behind + heal::YOUNG_SECS + 10).await;
+    let r = s.pass(behind + heal::YOUNG_SECS.to_i64() + 10).await;
     assert_eq!(
         r.histogram.pgs[3], 1,
         "counted for what it has: {:?}",
@@ -830,20 +830,20 @@ async fn a_shard_stamped_in_the_future_does_not_keep_its_chunk_in_flight() {
     assert_eq!(s.engine.health().in_flight, 0, "not in flight for the skew");
     // the rule itself: young within the window, a stamp a little ahead still young, an hour ahead not
     assert!(heal::young(t, t));
-    assert!(heal::young(t - heal::YOUNG_SECS + 1, t));
-    assert!(!heal::young(t - heal::YOUNG_SECS, t));
+    assert!(heal::young(t - heal::YOUNG_SECS.to_i64() + 1, t));
+    assert!(!heal::young(t - heal::YOUNG_SECS.to_i64(), t));
     assert!(
-        heal::young(t + heal::FUTURE_SECS, t),
+        heal::young(t + heal::FUTURE_SECS.to_i64(), t),
         "a clock a little ahead"
     );
-    assert!(!heal::young(t + heal::FUTURE_SECS + 1, t));
+    assert!(!heal::young(t + heal::FUTURE_SECS.to_i64() + 1, t));
     assert!(!heal::young(t + 3600, t));
     // a chunk of 5 of 6 stamped an hour ahead is rebuilt, not left to a writer for the hour
     let s = Stage0::new();
     let c = chunk(5);
     write(&s, &c, &[5]).await;
     let t = crate::util::now();
-    let r = s.pass(t - 3600 + heal::YOUNG_SECS + 10).await;
+    let r = s.pass(t - 3600 + heal::YOUNG_SECS.to_i64() + 10).await;
     assert_eq!(
         healed(&r, c.pg).rebuilt,
         1,
@@ -1422,19 +1422,19 @@ fn k4_11_a_group_at_risk_keeps_its_time_and_its_page_across_a_restart() {
         "the hour started over at the restart"
     );
     // past the hour, counted from before the restart: paged, and the page is kept
-    again.track_risk(&[low(7, 4)], NOW + AT_RISK_PAGE_SECS + 1);
+    again.track_risk(&[low(7, 4)], NOW + AT_RISK_PAGE_SECS.to_i64() + 1);
     assert_eq!(
         again.kept.with(|k| k.paged.get(&7).copied()),
-        Some(NOW + AT_RISK_PAGE_SECS + 1)
+        Some(NOW + AT_RISK_PAGE_SECS.to_i64() + 1)
     );
     let third = engine_in(home.path());
     assert_eq!(
         third.kept.with(|k| k.paged.get(&7).copied()),
-        Some(NOW + AT_RISK_PAGE_SECS + 1),
+        Some(NOW + AT_RISK_PAGE_SECS.to_i64() + 1),
         "a restart would page again"
     );
     // a group back to 6 of 6 is forgotten, in the file too
-    third.track_risk(&[], NOW + AT_RISK_PAGE_SECS + 60);
+    third.track_risk(&[], NOW + AT_RISK_PAGE_SECS.to_i64() + 60);
     assert!(engine_in(home.path()).kept.with(|k| k.at_risk.is_empty()));
 }
 

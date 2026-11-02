@@ -1380,7 +1380,7 @@ impl Sim {
         // a datacenter's only server down is the datacenter down
         let dc_down = self.meta.overlay.iter().any(|(s, l)| {
             matches!(liveness::rules_of(current, *s), Subject::Dc(_))
-                && matches!(l, Liveness::Down { since, .. } if lnow - since >= liveness::DC_SUBSTITUTE_SECS)
+                && matches!(l, Liveness::Down { since, .. } if lnow - since >= liveness::DC_SUBSTITUTE_SECS.to_i64())
         });
         if dc_down {
             return;

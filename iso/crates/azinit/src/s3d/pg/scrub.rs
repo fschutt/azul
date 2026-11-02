@@ -76,7 +76,7 @@ impl DiskScrub {
             || self.deep_started_at.is_some()
             || self
                 .deep_done_at
-                .is_none_or(|t| now.saturating_sub(t) >= DEEP_SCRUB_SECS)
+                .is_none_or(|t| now.saturating_sub(t) >= DEEP_SCRUB_SECS.to_i64())
     }
 }
 

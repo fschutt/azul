@@ -232,7 +232,7 @@ pub const DEFAULT_REQUESTS_PER_SEC: u64 = 1000;
 /// Body bytes per second per bucket when `node_config` names none (128 MiB/s, about 1 Gbit/s).
 pub const DEFAULT_BYTES_PER_SEC: u64 = 128 << 20;
 /// A bucket that was quiet may ask this many seconds' worth at once.
-pub const BURST_SECS: u64 = 4;
+pub const BURST_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(4);
 
 impl Rates {
     /// The rates of the `node_config` values `bucket_requests_per_sec` and
@@ -249,7 +249,7 @@ impl Rates {
 
     /// What a quiet bucket may ask at once at `rate`.
     fn burst(rate: u64) -> f64 {
-        rate.saturating_mul(BURST_SECS) as f64
+        rate.saturating_mul(BURST_SECS.get()) as f64
     }
 }
 
@@ -400,12 +400,13 @@ where
 
 /// What one body-carrying request may hold: its 4 MiB buffer, two 4 MiB chunks in flight with their
 /// encoded pieces, and room for the rest of the node (raft, the SQLite caches, reads).
-pub const WRITE_SLOT_BYTES: u64 = 64 << 20;
+pub const WRITE_SLOT_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(64 << 20);
 
 /// How many PUT / UploadPart bodies a node with `mem_total` bytes takes at once: one per
 /// [`WRITE_SLOT_BYTES`], at least 8, at most 256.
 pub fn write_slots(mem_total: u64) -> usize {
-    let n = mem_total / WRITE_SLOT_BYTES;
+    let n = mem_total / WRITE_SLOT_BYTES.get();
     usize::try_from(n).unwrap_or(usize::MAX).clamp(8, 256)
 }
 
@@ -544,7 +545,9 @@ mod tests {
         // the stalled reader is cut off: its body, and its permit, go
         drop(stalled_body);
         let started = tokio::time::Instant::now();
-        let c = read_permit(&bound, wait).await.expect("the permit came back");
+        let c = read_permit(&bound, wait)
+            .await
+            .expect("the permit came back");
         assert!(started.elapsed() < Duration::from_secs(1));
         // a GET waiting when one ends gets it
         let waiting = tokio::spawn({
@@ -553,9 +556,15 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_secs(3)).await;
         drop(a);
-        assert!(waiting.await.unwrap(), "a waiting GET took the freed permit");
+        assert!(
+            waiting.await.unwrap(),
+            "a waiting GET took the freed permit"
+        );
         drop(c);
-        assert!(write_slots(mem_total()) >= 1, "the node's bound takes at least one");
+        assert!(
+            write_slots(mem_total()) >= 1,
+            "the node's bound takes at least one"
+        );
     }
 
     /// The iroh path is the same public S3 endpoint as TCP: one peer (its endpoint id) has the
@@ -722,7 +731,7 @@ mod tests {
             requests: 10,
             bytes: 0,
         };
-        for i in 0..10 * BURST_SECS {
+        for i in 0..10 * BURST_SECS.get() {
             assert_eq!(r.admit("d-a", rates, 100.0, false), Ok(()), "{i}");
         }
         assert_eq!(r.admit("d-a", rates, 100.0, false), Err(1), "past it");

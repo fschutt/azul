@@ -904,7 +904,7 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     s.run(
         "the paid drive's first credentials start at a 6-hour slot",
         || async {
-            let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS;
+            let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS.to_i64();
             match expires {
                 Some(e) if (e - lifetime) % (6 * 3600) == 0 => Ok(format!("expires {e}")),
                 other => Err(format!("expires_at {other:?}")),

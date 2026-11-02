@@ -190,7 +190,7 @@ pub const BLOB_CHUNK: usize = 1 << 20;
 pub const BLOB_ROWS_PER_READ: usize = 2;
 /// The pinned sqld's default `--max-response-size`: an answer above it is an error, so a page of
 /// [`read_blob`] has to stay well below it.
-pub const SQLD_MAX_RESPONSE_BYTES: usize = 10_000_000;
+pub const SQLD_MAX_RESPONSE_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(10_000_000);
 
 /// The statements that store `bytes` as release `version`'s file for `target`: the old rows go
 /// first, then one row per [`BLOB_CHUNK`], numbered from 0. Nothing here is trusted: a node
@@ -465,7 +465,7 @@ mod tests {
         let base64 = BLOB_CHUNK.div_ceil(3) * 4;
         let page = BLOB_ROWS_PER_READ * (base64 + 256) + 4096;
         assert!(
-            page < SQLD_MAX_RESPONSE_BYTES / 2,
+            page < SQLD_MAX_RESPONSE_BYTES.to_usize() / 2,
             "a page of {BLOB_ROWS_PER_READ} rows is {page} bytes of JSON"
         );
     }

@@ -393,9 +393,17 @@ fn a_stripe_webhook_counts_only_with_its_signature_inside_the_tolerance() {
         a.verify_webhook(&req(other), &keys, T).err(),
         Some(WebhookError::BadSignature)
     );
-    let late = a.verify_webhook(&req(good.clone()), &keys, T + stripe::TOLERANCE_SECS + 1);
+    let late = a.verify_webhook(
+        &req(good.clone()),
+        &keys,
+        T + stripe::TOLERANCE_SECS.to_i64() + 1,
+    );
     assert_eq!(late.err(), Some(WebhookError::Stale));
-    let early = a.verify_webhook(&req(good.clone()), &keys, T - stripe::TOLERANCE_SECS - 1);
+    let early = a.verify_webhook(
+        &req(good.clone()),
+        &keys,
+        T - stripe::TOLERANCE_SECS.to_i64() - 1,
+    );
     assert_eq!(early.err(), Some(WebhookError::Stale));
     // a rolled secret: Stripe signs with both until the old one ends; either configured one counts
     let rolled = format!(

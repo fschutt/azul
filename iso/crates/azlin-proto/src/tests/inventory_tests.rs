@@ -267,10 +267,26 @@ fn each_smart_refusal_fires_at_its_limit_with_its_reason() {
         other => panic!("admitted: {other:?}"),
     };
     let cases: Vec<(&str, Box<dyn Fn(&mut SmartSummary)>, &str)> = vec![
-        ("health", Box::new(|s| s.passed = Some(false)), "sda: SMART overall health failed"),
-        ("unreadable", Box::new(|s| s.readable = false), "SMART is not readable on sda"),
-        ("reallocated 11", Box::new(|s| s.reallocated = Some(11)), "sda: 11 reallocated sectors"),
-        ("pending 1", Box::new(|s| s.pending = Some(1)), "sda: 1 pending sectors"),
+        (
+            "health",
+            Box::new(|s| s.passed = Some(false)),
+            "sda: SMART overall health failed",
+        ),
+        (
+            "unreadable",
+            Box::new(|s| s.readable = false),
+            "SMART is not readable on sda",
+        ),
+        (
+            "reallocated 11",
+            Box::new(|s| s.reallocated = Some(11)),
+            "sda: 11 reallocated sectors",
+        ),
+        (
+            "pending 1",
+            Box::new(|s| s.pending = Some(1)),
+            "sda: 1 pending sectors",
+        ),
         (
             "uncorrectable 1",
             Box::new(|s| s.uncorrectable = Some(1)),
@@ -290,11 +306,25 @@ fn each_smart_refusal_fires_at_its_limit_with_its_reason() {
     let weight = Verdict::Admit {
         weight_milli: age_weight_milli(20_000),
     };
-    assert_eq!(with(&|s: &mut SmartSummary| s.reallocated = Some(10)), weight, "10 reallocated sectors");
+    assert_eq!(
+        with(&|s: &mut SmartSummary| s.reallocated = Some(10)),
+        weight,
+        "10 reallocated sectors"
+    );
     assert_eq!(with(&|s: &mut SmartSummary| s.pending = Some(0)), weight);
-    assert_eq!(with(&|s: &mut SmartSummary| s.uncorrectable = Some(0)), weight);
-    assert_eq!(with(&|s: &mut SmartSummary| s.offline_uncorrectable = Some(0)), weight);
-    assert_eq!(with(&|s: &mut SmartSummary| s.passed = None), weight, "a health it did not report is no refusal");
+    assert_eq!(
+        with(&|s: &mut SmartSummary| s.uncorrectable = Some(0)),
+        weight
+    );
+    assert_eq!(
+        with(&|s: &mut SmartSummary| s.offline_uncorrectable = Some(0)),
+        weight
+    );
+    assert_eq!(
+        with(&|s: &mut SmartSummary| s.passed = None),
+        weight,
+        "a health it did not report is no refusal"
+    );
 }
 
 /// TESTREVIEW27 (inventory_tests.rs:162): a signed report that names another node than its row,
@@ -326,7 +356,7 @@ fn a_report_naming_another_node_too_long_or_too_many_disks_is_refused() {
         many.disks.push(hdd(&seed, i % 20, "WDC WUH721816ALE6L4"));
     }
     let row = InventoryRow::sign(&seed, &many, None).expect("signs");
-    if row.body.len() <= crate::inventory::MAX_INVENTORY_BYTES {
+    if row.body.len() <= crate::inventory::MAX_INVENTORY_BYTES.to_usize() {
         let why = row.verify(&pubkey).unwrap_err();
         assert!(why.contains("disks"), "{why}");
     }
@@ -336,7 +366,7 @@ fn a_report_naming_another_node_too_long_or_too_many_disks_is_refused() {
     assert!(fits.bounded().is_ok());
     // over the byte cap, signed
     let mut long = inv.clone();
-    long.release = "v".repeat(crate::inventory::MAX_INVENTORY_BYTES);
+    long.release = "v".repeat(crate::inventory::MAX_INVENTORY_BYTES.to_usize());
     let row = InventoryRow::sign(&seed, &long, None).expect("signs");
     let why = row.verify(&pubkey).unwrap_err();
     assert!(why.contains("longer than"), "{why}");

@@ -317,6 +317,6 @@ fn a_disk_states_row_counts_only_with_its_nodes_signature() {
     };
     assert!(swapped.verify(&pk).is_err());
     let mut big = s;
-    big.body = " ".repeat(MAX_ROW_BYTES + 1);
+    big.body = " ".repeat(MAX_ROW_BYTES.to_usize() + 1);
     assert!(big.verify(&pk).is_err());
 }

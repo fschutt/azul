@@ -119,7 +119,7 @@ fn a_row_past_its_nodes_write_interval_is_stale() {
         "node-a",
         &row(Lifecycle::Serving, Some(DiskState::In)),
         &serials(),
-        T0 + STALE_SECS + 1,
+        T0 + STALE_SECS.to_i64() + 1,
     );
     assert!(r.stale);
     assert!(life_text(&LifeDoc::from_rows(vec![r])).contains("stale"));
@@ -130,12 +130,12 @@ fn a_row_past_its_nodes_write_interval_is_stale() {
 #[test]
 fn stale_secs_exceeds_the_nodes_write_interval() {
     use azinit::s3d::disklife::{LOOK_SECS, ROW_SECS};
-    assert!(STALE_SECS > ROW_SECS + LOOK_SECS as i64);
+    assert!(STALE_SECS.to_i64() > ROW_SECS.to_i64() + LOOK_SECS.get() as i64);
     let healthy = life_row(
         "node-a",
         &row(Lifecycle::Serving, Some(DiskState::In)),
         &serials(),
-        T0 + ROW_SECS + LOOK_SECS as i64,
+        T0 + ROW_SECS.to_i64() + LOOK_SECS.get() as i64,
     );
     assert!(!healthy.stale, "written an hour and a look ago: on time");
     let half = life_row(

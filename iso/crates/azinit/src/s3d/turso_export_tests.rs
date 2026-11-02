@@ -16,7 +16,7 @@ fn an_export_is_due_once_the_last_is_a_day_old_and_at_once_when_none_succeeded()
     assert!(due(Some(NOW - DAY), NOW));
     // a clock that went back a little makes no export due before its day
     assert!(!due(Some(NOW + 600), NOW));
-    assert!(!due(Some(NOW + STAMP_AHEAD_MAX_SECS), NOW));
+    assert!(!due(Some(NOW + STAMP_AHEAD_MAX_SECS.to_i64()), NOW));
 }
 
 /// TESTREVIEW27 (turso_export_tests.rs:17-18): an export stamped by a node whose clock ran a
@@ -26,7 +26,7 @@ fn an_export_is_due_once_the_last_is_a_day_old_and_at_once_when_none_succeeded()
 fn an_export_stamped_far_in_the_future_is_due_and_names_the_clock() {
     assert!(due(Some(NOW + 2 * DAY), NOW), "two days ahead");
     assert!(due(Some(NOW + 365 * DAY), NOW), "a year ahead");
-    assert!(due(Some(NOW + STAMP_AHEAD_MAX_SECS + 1), NOW));
+    assert!(due(Some(NOW + STAMP_AHEAD_MAX_SECS.to_i64() + 1), NOW));
     assert!(due(Some(i64::MAX), NOW));
 }
 

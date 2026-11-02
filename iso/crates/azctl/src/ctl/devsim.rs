@@ -40,7 +40,8 @@ use super::testing::dev_helpers as dh;
 
 /// What a process-mode directory disk of a preset reports as its size (1 GiB): small, so the fill
 /// bars move as soon as a test writes.
-pub const PRESET_DISK_BYTES: u64 = 1 << 30;
+pub const PRESET_DISK_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(1 << 30);
 
 /// QEMU's own memory beside a VM's guest memory, MB. The stack measured about 100 MiB per VM on
 /// HVF and KVM (local/README.md); the rest is the margin for its block and network buffers.
@@ -90,7 +91,7 @@ impl Preset {
                 .vms
                 .memory_mb
                 .unwrap_or_else(|| dev::vm_memory_mb(None, shape.disks_per_server)),
-            disk_bytes: PRESET_DISK_BYTES,
+            disk_bytes: PRESET_DISK_BYTES.get(),
         }
     }
 }
@@ -508,9 +509,11 @@ impl UpRequest {
 
 /// The size of a disk `dev disk add` plugs into a VM when none is asked for (4 GiB, sparse: it
 /// takes room on this machine's disk only as it fills).
-pub const NEW_VM_DISK_BYTES: u64 = 4 << 30;
+pub const NEW_VM_DISK_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(4 << 30);
 /// The least a new VM disk may be: XFS and the burn-in's sample need room on it.
-pub const MIN_VM_DISK_BYTES: u64 = 1 << 30;
+pub const MIN_VM_DISK_BYTES: azlin_proto::units::ByteSize =
+    azlin_proto::units::ByteSize::new(1 << 30);
 /// The datacenter `dev node add` puts a server in: the one stage 0's first server stands in.
 pub const DEV_DC: &str = "dev1";
 
@@ -662,8 +665,8 @@ pub fn disk_add_plan(
                 ),
             ));
         }
-        let size = size.unwrap_or(NEW_VM_DISK_BYTES);
-        if size < MIN_VM_DISK_BYTES {
+        let size = size.unwrap_or(NEW_VM_DISK_BYTES.get());
+        if size < MIN_VM_DISK_BYTES.get() {
             return Err(out::err(
                 out::USAGE,
                 format!("a new disk needs at least 1 GiB, not {}", human_bytes(size)),

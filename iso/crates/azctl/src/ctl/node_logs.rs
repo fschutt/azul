@@ -491,7 +491,7 @@ mod tests {
                     .map_err(|e| e.to_string())?
                     .replace(now, &format!("({now} + {SKEW})"));
                 let r = self.0.handle("POST", path, None, body.as_bytes());
-                if r.body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES {
+                if r.body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES.to_usize() {
                     return Ok((500, br#"{"message":"Response is too large"}"#.to_vec()));
                 }
                 Ok((r.status, r.body))

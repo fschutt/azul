@@ -432,7 +432,14 @@ fn k2_17_the_dev_provider_s_paid_event_whose_booking_failed_is_booked_once_at_it
     ));
     db.fail_once("update checkouts set status = 'approved'");
     let deliver = |at: i64| {
-        let event = provider_event("cash-ck_1", "paid", 1188, crate::cash::METHOD, T - 5, SECRET);
+        let event = provider_event(
+            "cash-ck_1",
+            "paid",
+            1188,
+            crate::cash::METHOD,
+            T - 5,
+            SECRET,
+        );
         ready(svc.handle(event, at))
     };
     let r = deliver(T);
@@ -447,7 +454,11 @@ fn k2_17_the_dev_provider_s_paid_event_whose_booking_failed_is_booked_once_at_it
     assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
     let r = deliver(T + 120);
     assert_eq!(body_of(&r)["duplicate"], true, "{}", body_of(&r));
-    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "booked once");
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "booked once"
+    );
 }
 
 /// TESTREVIEW27 (guards_sqlite_tests.rs:391): two cash activations of one checkout at once -
@@ -471,7 +482,14 @@ fn two_cash_activations_at_once_book_once() {
         ),
     );
     let r = ready(svc.handle(
-        provider_event("cash-ck_1-n2", "paid", 1188, crate::cash::METHOD, T - 5, SECRET),
+        provider_event(
+            "cash-ck_1-n2",
+            "paid",
+            1188,
+            crate::cash::METHOD,
+            T - 5,
+            SECRET,
+        ),
         T,
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -509,7 +527,11 @@ fn a_read_only_drive_paid_while_the_tick_ran_keeps_its_bucket_writable() {
         ),
     );
     ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
-    assert_eq!(bucket_state(&db).0, "0", "the paid drive's bucket stays writable");
+    assert_eq!(
+        bucket_state(&db).0,
+        "0",
+        "the paid drive's bucket stays writable"
+    );
     let now = db.column("select status from drives where id = 'd_x'");
     assert_eq!(now[0].as_deref(), Some("active"));
     // the control: still unpaid, its bucket takes the hold
@@ -594,14 +616,9 @@ pub(crate) fn period_token(db: &Sqlite) -> serde_json::Value {
     let (tok, blinded) = crate::blind::client_blind(&pem, "100GB", 2026).expect("blinded");
     let raw = azlin_proto::b64_decode(&blinded).expect("base64");
     let blind_sig = issuer().sk.blind_sign(&raw).expect("signed");
-    let (sig, randomizer) = crate::blind::client_finalize(
-        &pem,
-        "100GB",
-        2026,
-        &tok,
-        &azlin_proto::b64(&blind_sig),
-    )
-    .expect("finalized");
+    let (sig, randomizer) =
+        crate::blind::client_finalize(&pem, "100GB", 2026, &tok, &azlin_proto::b64(&blind_sig))
+            .expect("finalized");
     json!({"tier": "100GB", "year": 2026, "nonce": tok.nonce_hex, "signature": sig,
            "randomizer": randomizer})
 }
@@ -704,7 +721,12 @@ fn zloty_ladder(eur_month: Option<i64>) -> azlin_proto::prices::Ladder {
 }
 
 /// A voucher of `months` or of `value_cents` (euros) for the 100GB tier, redeemed for a new drive.
-fn signup_voucher(svc: &crate::Service<Sqlite>, db: &Sqlite, months: i64, value_cents: i64) -> crate::Response {
+fn signup_voucher(
+    svc: &crate::Service<Sqlite>,
+    db: &Sqlite,
+    months: i64,
+    value_cents: i64,
+) -> crate::Response {
     let code = azlin_proto::voucher::generate();
     let n = azlin_proto::voucher::normalize(&code).expect("a code");
     db.exec(&format!(
@@ -735,7 +757,11 @@ fn an_amount_voucher_at_signup_on_a_zloty_ladder_buys_its_euro_worth() {
     assert_eq!(r.status, 400, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "bad_tier");
     assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
-    assert_eq!(db.count("from drive_pool"), 1, "the drive stays in the pool");
+    assert_eq!(
+        db.count("from drive_pool"),
+        1,
+        "the drive stays in the pool"
+    );
 }
 
 /// TESTREVIEW27 (price_tests.rs:746): a voucher of whole months at sign-up needs no price - on a
@@ -748,7 +774,11 @@ fn a_month_voucher_at_signup_needs_no_price() {
     assert_eq!(r.status, 201, "{}", body_of(&r));
     assert_eq!(period(&db), made + 30 * DAY, "its month");
     assert_eq!(db.count("from vouchers where redeemed = 1"), 1);
-    assert_eq!(db.count("from drive_pool"), 0, "the pool's drive handed out");
+    assert_eq!(
+        db.count("from drive_pool"),
+        0,
+        "the pool's drive handed out"
+    );
 }
 
 // ---- the policy's tick on Turso's SQL (moved from the script of unpaid_tests and expiry_tests) --

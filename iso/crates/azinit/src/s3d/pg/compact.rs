@@ -866,7 +866,7 @@ impl PgEngine {
     ) {
         let disk = spec.id;
         self.overlay
-            .set_maintenance(disk, now().saturating_add(MAINTENANCE_SECS));
+            .set_maintenance(disk, now().saturating_add(MAINTENANCE_SECS.to_i64()));
         crate::event!(
             log::Level::Warn,
             "compaction",
@@ -995,9 +995,9 @@ impl PgEngine {
             loop {
                 tokio::time::sleep(WATCH).await;
                 let t = now();
-                if t.saturating_sub(renewed) > MAINTENANCE_SECS / 6 {
+                if t.saturating_sub(renewed) > MAINTENANCE_SECS.to_i64() / 6 {
                     self.overlay
-                        .set_maintenance(disk, t.saturating_add(MAINTENANCE_SECS));
+                        .set_maintenance(disk, t.saturating_add(MAINTENANCE_SECS.to_i64()));
                     renewed = t;
                 }
                 let failed = store.stats().into_iter().find(|s| s.failed).map(|s| s.disk);

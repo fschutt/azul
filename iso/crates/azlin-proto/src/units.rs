@@ -98,13 +98,21 @@ impl ByteSize {
     }
     /// As a buffer length; `usize::MAX` where it does not fit (a 32-bit target).
     #[must_use]
-    pub fn to_usize(self) -> usize {
-        usize::try_from(self.0).unwrap_or(usize::MAX)
+    pub const fn to_usize(self) -> usize {
+        if self.0 > usize::MAX as u64 {
+            usize::MAX
+        } else {
+            self.0 as usize
+        }
     }
     /// As an SQL integer; `i64::MAX` past it.
     #[must_use]
-    pub fn to_i64(self) -> i64 {
-        i64::try_from(self.0).unwrap_or(i64::MAX)
+    pub const fn to_i64(self) -> i64 {
+        if self.0 > i64::MAX as u64 {
+            i64::MAX
+        } else {
+            self.0 as i64
+        }
     }
     /// An SQL integer as a size; none for a negative one.
     #[must_use]
@@ -368,15 +376,15 @@ impl PartPlan {
     /// [`crate::raft::MAX_OBJECT_SIZE`].
     #[must_use]
     pub fn s3(size: ByteSize, preferred: ByteSize) -> Option<PartPlan> {
-        if size > ByteSize::new(crate::raft::MAX_OBJECT_SIZE) {
+        if size > crate::raft::MAX_OBJECT_SIZE {
             return None;
         }
-        let preferred = preferred.max(ByteSize::new(crate::raft::MIN_PART_SIZE));
+        let preferred = preferred.max(crate::raft::MIN_PART_SIZE);
         PartPlan::for_size(
             size,
             preferred,
             ByteSize::mib(1),
-            ByteSize::new(crate::raft::MAX_PUT_SIZE),
+            crate::raft::MAX_PUT_SIZE,
             crate::raft::MAX_PARTS,
         )
     }
@@ -596,6 +604,11 @@ impl Days {
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
+    }
+    /// The count of days as a signed number (day arithmetic, SQL).
+    #[must_use]
+    pub const fn to_i64(self) -> i64 {
+        self.0 as i64
     }
     /// Its seconds (86,400 a day).
     #[must_use]

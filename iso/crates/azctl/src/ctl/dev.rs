@@ -17,7 +17,7 @@ pub const DEV_ENV: &str = super::env::DEV;
 
 /// How often a dev node polls the control database (`[dev] poll_interval_secs`): what the dev
 /// environment's waits on a poll count with (a bucket move's write freeze).
-pub const DEV_POLL_SECS: u64 = 2;
+pub const DEV_POLL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(2);
 // The stack's ports on the default base: their one table is `crate::localcfg`.
 pub use crate::localcfg::{
     on_base, DEFAULT_PORT_BASE, LB_ADMIN_PORT, LB_PORT, PROXY_ADMIN_PORT, PROXY_BASE_PORT,
@@ -1550,7 +1550,7 @@ pub async fn register_node(
             node_dirs,
             Some(ctl_url),
             Dev {
-                poll_interval_secs: Some(DEV_POLL_SECS),
+                poll_interval_secs: Some(DEV_POLL_SECS.get()),
                 release_override: spec.release_override.clone(),
                 release_pubkeys: dev_release_pubkeys(),
                 upgrade_poll_secs: Some(2),

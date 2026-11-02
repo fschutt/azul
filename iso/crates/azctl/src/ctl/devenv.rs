@@ -43,7 +43,7 @@ pub const LOCAL_KEYS: [&str; 4] = ["profile", "token", "s3", "relay"];
 pub const ENDPOINTS: &str = "endpoints";
 
 /// How long a test drive's S3 key lives.
-pub const KEY_SECS: i64 = 365 * 86_400;
+pub const KEY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(365 * 86_400);
 
 /// `azctl dev drive ...`.
 #[derive(clap::Subcommand, Debug)]
@@ -634,12 +634,17 @@ pub async fn drive_create(
         .find(|b| b.id == bucket.block_id)
         .ok_or_else(|| anyhow::anyhow!("the bucket's block is gone"))?;
     let (akid, secret) = ctl
-        .key_create(&bucket, &block, azlin_proto::creds::Perms::Rw, KEY_SECS)
+        .key_create(
+            &bucket,
+            &block,
+            azlin_proto::creds::Perms::Rw,
+            KEY_SECS.to_i64(),
+        )
         .await?;
     say!("S3 key {akid} for {}", drive.bucket);
     drive.access_key_id = akid;
     drive.secret_access_key = secret.into();
-    drive.key_expires_at = now + KEY_SECS;
+    drive.key_expires_at = now + KEY_SECS.to_i64();
     let mut drives = load_drives();
     drives.push(drive.clone());
     save_drives(&drives)?;

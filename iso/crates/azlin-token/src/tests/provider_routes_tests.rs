@@ -2686,8 +2686,16 @@ fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_ret
     assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
     let status = || db.column("select status from checkouts where id = 'ck_routes'")[0].clone();
     assert_eq!(status().as_deref(), Some("pending"));
-    let tried = db.sent.lock().unwrap().iter().any(|s| s.starts_with("insert into signup_handoff"));
-    assert!(tried, "the approval reached its sealed signup, where it failed");
+    let tried = db
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.starts_with("insert into signup_handoff"));
+    assert!(
+        tried,
+        "the approval reached its sealed signup, where it failed"
+    );
     assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
     assert_eq!(
         db.count("from webhook_events"),
@@ -2695,7 +2703,11 @@ fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_ret
         "no note without its effect"
     );
     assert_eq!(db.count("from payment_events"), 0, "no sale");
-    assert_eq!(db.count("from drive_pool"), 1, "the drive is back in the pool");
+    assert_eq!(
+        db.count("from drive_pool"),
+        1,
+        "the drive is back in the pool"
+    );
     assert_eq!(
         db.count("from drive_pool where slot = 'p_1'"),
         0,
@@ -2712,10 +2724,21 @@ fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_ret
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
     assert_eq!(status().as_deref(), Some("approved"));
     assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "the pool's drive");
-    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "one sale");
+    assert_eq!(
+        handed_out(&db, &secret)["drive"]["id"],
+        "d_x",
+        "the pool's drive"
+    );
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "one sale"
+    );
     assert_eq!(db.count("from drive_pool"), 0, "its one slot spent");
-    assert_eq!(db.count("from webhook_events where event_id = 'stripe:evt_paid'"), 1);
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'stripe:evt_paid'"),
+        1
+    );
     // the next delivery is a duplicate and hands out nothing more
     let r = deliver(T0 + 120);
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -2744,12 +2767,7 @@ fn dispute() -> Value {
 #[test]
 fn k2_17_a_refund_or_a_chargeback_whose_write_failed_is_recorded_once_at_the_retry() {
     for (kind, event, object, fault) in [
-        (
-            "refund",
-            "refund.created",
-            refund(),
-            REVERSAL_INSERT,
-        ),
+        ("refund", "refund.created", refund(), REVERSAL_INSERT),
         (
             "chargeback",
             "charge.dispute.created",
@@ -2768,9 +2786,14 @@ fn k2_17_a_refund_or_a_chargeback_whose_write_failed_is_recorded_once_at_the_ret
             T0 - 86_400
         ));
         db.fail_once(fault);
-        let deliver = |at: i64| ready(svc.handle(stripe_event("evt_back", event, object.clone()), at));
+        let deliver =
+            |at: i64| ready(svc.handle(stripe_event("evt_back", event, object.clone()), at));
         let r = deliver(T0);
-        assert!(r.status >= 500, "{kind}: refused, for a retry: {}", body_of(&r));
+        assert!(
+            r.status >= 500,
+            "{kind}: refused, for a retry: {}",
+            body_of(&r)
+        );
         let status = || db.column("select status from checkouts where id = 'ck_routes'")[0].clone();
         let back = format!("from payment_events where kind = '{kind}'");
         assert_eq!(db.count(&back), 0, "{kind}: nothing of the failed write");
@@ -2828,7 +2851,11 @@ fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at
     assert_eq!(first.status, 503, "{}", body_of(&first));
     assert_eq!((paid("PM1"), paid("PM2"), paid("PM3")), (1, 0, 0));
     assert_eq!(months_of(&db).as_deref(), Some("2"));
-    assert_eq!(db.count("from webhook_events"), 1, "the first payment's note alone");
+    assert_eq!(
+        db.count("from webhook_events"),
+        1,
+        "the first payment's note alone"
+    );
     let retry = deliver();
     let reply = body_of(&retry);
     assert_eq!(
@@ -2877,7 +2904,11 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     let asked = db.sent.lock().unwrap().iter().any(|s| s.starts_with("select 1 as ours from signup_handoff"));
     assert!(asked, "the lost answer was read back");
     assert_eq!(status(&db).as_deref(), Some("approved"));
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "the drive handed out");
+    assert_eq!(
+        handed_out(&db, &secret)["drive"]["id"],
+        "d_x",
+        "the drive handed out"
+    );
     assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
     assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
     // never arrived
@@ -2904,13 +2935,24 @@ fn the_dev_webhook_fault_fails_one_delivery_and_reports_its_retry_applied() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "approved", true);
     let fault = |body: Value| {
-        let r = ready(svc.handle(post("/v1/dev/fail-next-webhook-apply", &body.to_string()), T0));
+        let r = ready(svc.handle(
+            post("/v1/dev/fail-next-webhook-apply", &body.to_string()),
+            T0,
+        ));
         (r.status, body_of(&r))
     };
-    assert_eq!(fault(json!({"event": "invoice.paid"})).0, 404, "not on a production server");
+    assert_eq!(
+        fault(json!({"event": "invoice.paid"})).0,
+        404,
+        "not on a production server"
+    );
     svc.cfg.lock().unwrap().dev = true;
     let (status, armed) = fault(json!({"event": "invoice.paid"}));
-    assert_eq!((status, armed["armed"].as_str()), (200, Some("invoice.paid")), "{armed}");
+    assert_eq!(
+        (status, armed["armed"].as_str()),
+        (200, Some("invoice.paid")),
+        "{armed}"
+    );
     let deliver = |at: i64| ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), at));
     let r = deliver(T0);
     assert_eq!(r.status, 503, "{}", body_of(&r));
@@ -2948,13 +2990,20 @@ fn the_dev_webhook_fault_fails_one_delivery_and_reports_its_retry_applied() {
         })
         .collect();
     let paid = |o: &str| ("invoice.paid".to_string(), o.to_string());
-    assert_eq!(mine, vec![paid("failed"), paid("applied"), paid("duplicate")]);
+    assert_eq!(
+        mine,
+        vec![paid("failed"), paid("applied"), paid("duplicate")]
+    );
     // the reconcile on demand
     let r = ready(svc.handle(post("/v1/dev/reconcile", "{}"), T0 + 8));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(body_of(&r)["problems"].is_array(), "{}", body_of(&r));
     svc.cfg.lock().unwrap().dev = false;
-    assert_eq!(dev_get("/v1/dev/webhooks").0, 404, "not on a production server");
+    assert_eq!(
+        dev_get("/v1/dev/webhooks").0,
+        404,
+        "not on a production server"
+    );
     let r = ready(svc.handle(post("/v1/dev/reconcile", "{}"), T0 + 8));
     assert_eq!(r.status, 404);
 }
@@ -3005,7 +3054,11 @@ fn the_reconcile_approves_a_voucher_paid_after_an_earlier_tick_read_it_unpaid() 
     assert_eq!(db.count("from webhook_events"), 1, "the unpaid read noted");
     let problems = tick("paid", T0 + 3600);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(status().as_deref(), Some("approved"), "the paid read approves");
+    assert_eq!(
+        status().as_deref(),
+        Some("approved"),
+        "the paid read approves"
+    );
     assert_eq!(db.count(paid), 1, "one sale");
     assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
     // the same paid read an hour later: a repeat
@@ -3066,13 +3119,25 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
         ))
     };
     let r = ready(svc.handle(
-        stripe_event("evt_du_a", "charge.dispute.created", dispute("du_a", "pi_a")),
+        stripe_event(
+            "evt_du_a",
+            "charge.dispute.created",
+            dispute("du_a", "pi_a"),
+        ),
         T0,
     ));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
-    assert_eq!(action("ck_a"), vec![None], "the first stays open for the operator");
+    assert_eq!(
+        action("ck_a"),
+        vec![None],
+        "the first stays open for the operator"
+    );
     let r = ready(svc.handle(
-        stripe_event("evt_du_b", "charge.dispute.created", dispute("du_b", "pi_b")),
+        stripe_event(
+            "evt_du_b",
+            "charge.dispute.created",
+            dispute("du_b", "pi_b"),
+        ),
         T0 + 60,
     ));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
@@ -3164,23 +3229,43 @@ fn a_webhook_signed_for_another_provider_or_without_its_whole_header_records_not
     let cases = [
         (
             "Stripe's signature at GoCardless's route",
-            to("/v1/webhook/gocardless", Some(("Webhook-Signature", stripe_signature.clone())), &stripe_body),
+            to(
+                "/v1/webhook/gocardless",
+                Some(("Webhook-Signature", stripe_signature.clone())),
+                &stripe_body,
+            ),
             498,
         ),
         (
             "GoCardless's signature at Stripe's route",
-            to("/v1/webhook/stripe", Some(("Stripe-Signature", gc_signature.clone())), &gc_body),
+            to(
+                "/v1/webhook/stripe",
+                Some(("Stripe-Signature", gc_signature.clone())),
+                &gc_body,
+            ),
             401,
         ),
-        ("no header", to("/v1/webhook/gocardless", None, &gc_body), 498),
+        (
+            "no header",
+            to("/v1/webhook/gocardless", None, &gc_body),
+            498,
+        ),
         (
             "an empty header",
-            to("/v1/webhook/gocardless", Some(("Webhook-Signature", String::new())), &gc_body),
+            to(
+                "/v1/webhook/gocardless",
+                Some(("Webhook-Signature", String::new())),
+                &gc_body,
+            ),
             498,
         ),
         (
             "a header cut short",
-            to("/v1/webhook/gocardless", Some(("Webhook-Signature", half)), &gc_body),
+            to(
+                "/v1/webhook/gocardless",
+                Some(("Webhook-Signature", half)),
+                &gc_body,
+            ),
             498,
         ),
     ];
@@ -3194,7 +3279,11 @@ fn a_webhook_signed_for_another_provider_or_without_its_whole_header_records_not
     }
     // the control: the same GoCardless delivery, whole, books its month
     let r = ready(svc.handle(
-        to("/v1/webhook/gocardless", Some(("Webhook-Signature", gc_signature)), &gc_body),
+        to(
+            "/v1/webhook/gocardless",
+            Some(("Webhook-Signature", gc_signature)),
+            &gc_body,
+        ),
         T0,
     ));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));

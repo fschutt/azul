@@ -17,7 +17,7 @@ pub use crate::alerts::Severity;
 use crate::alerts::{Alert, Class};
 
 /// A heartbeat older than this means the node is down (an opt-in reset waits 15 min, not this).
-pub const HEARTBEAT_DOWN_SECS: i64 = 120;
+pub const HEARTBEAT_DOWN_SECS: crate::units::Secs = crate::units::Secs::new(120);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NodeHealth {
@@ -39,7 +39,7 @@ pub struct NodeHealth {
 
 impl NodeHealth {
     pub fn is_down(&self) -> bool {
-        self.is_down_after(HEARTBEAT_DOWN_SECS)
+        self.is_down_after(HEARTBEAT_DOWN_SECS.to_i64())
     }
 
     /// `is_down` with another heartbeat threshold (tests use seconds, the watcher minutes).
@@ -99,7 +99,7 @@ pub struct BlockVerdict {
 }
 
 pub fn assess(block: &BlockHealth) -> BlockVerdict {
-    assess_with(block, HEARTBEAT_DOWN_SECS)
+    assess_with(block, HEARTBEAT_DOWN_SECS.to_i64())
 }
 
 pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
@@ -169,7 +169,7 @@ pub fn cert_page(block: &BlockHealth) -> Option<Page> {
 
 /// Pages for every block, in block order.
 pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
-    pages_with(blocks, HEARTBEAT_DOWN_SECS)
+    pages_with(blocks, HEARTBEAT_DOWN_SECS.to_i64())
 }
 
 pub fn pages_with(blocks: &[BlockHealth], down_secs: i64) -> Vec<Page> {
@@ -270,11 +270,11 @@ mod tests {
             ready: true,
             ..Default::default()
         };
-        assert!(!at(Some(HEARTBEAT_DOWN_SECS)).is_down());
-        assert!(at(Some(HEARTBEAT_DOWN_SECS + 1)).is_down());
+        assert!(!at(Some(HEARTBEAT_DOWN_SECS.to_i64())).is_down());
+        assert!(at(Some(HEARTBEAT_DOWN_SECS.to_i64() + 1)).is_down());
         assert!(at(None).is_down());
         assert!(!at(Some(-30)).is_down(), "a node clock a little ahead");
-        assert!(!at(Some(-HEARTBEAT_DOWN_SECS)).is_down());
+        assert!(!at(Some(-HEARTBEAT_DOWN_SECS.to_i64())).is_down());
         assert!(
             at(Some(-3_600)).is_down(),
             "a stamp an hour ahead is no sign of life"

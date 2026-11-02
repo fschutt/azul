@@ -24,7 +24,7 @@ pub const DNS_FORGET_PREFIX: &str = "dns_forget:";
 pub const MAX_FORGETS: usize = 64;
 /// A forget request older than this is ignored: a stale answer is served 7 days at most
 /// (`azinit::util::dns::SERVE_STALE_SECS`), after that the name is gone anyway.
-pub const FORGET_MAX_AGE_SECS: i64 = 7 * 86_400;
+pub const FORGET_MAX_AGE_SECS: crate::units::Secs = crate::units::Secs::new(7 * 86_400);
 
 /// `s` as a DNS name compares: trimmed, lower case, no trailing dot.
 pub fn normalize_name(s: &str) -> String {
@@ -112,7 +112,9 @@ pub fn forgets_for(config: &BTreeMap<String, String>, node_id: i64, now: i64) ->
         .range(DNS_FORGET_PREFIX.to_string()..)
         .take_while(|(k, _)| k.starts_with(DNS_FORGET_PREFIX))
         .filter_map(|(k, v)| DnsForget::parse(k, v))
-        .filter(|f| f.applies_to(node_id) && now.saturating_sub(f.at) <= FORGET_MAX_AGE_SECS)
+        .filter(|f| {
+            f.applies_to(node_id) && now.saturating_sub(f.at) <= FORGET_MAX_AGE_SECS.to_i64()
+        })
         .collect();
     out.sort_by_key(|f| f.at);
     let extra = out.len().saturating_sub(MAX_FORGETS);

@@ -112,7 +112,7 @@ fn the_list_text_names_the_keys_what_to_do_and_the_mutes() {
 fn a_mute_lasts_its_duration_and_at_most_thirty_days() {
     assert_eq!(mute_until("2h", NOW), Ok(NOW + 7200));
     assert_eq!(mute_until("30m", NOW), Ok(NOW + 1800));
-    assert_eq!(mute_until("30d", NOW), Ok(NOW + MAX_MUTE_SECS));
+    assert_eq!(mute_until("30d", NOW), Ok(NOW + MAX_MUTE_SECS.to_i64()));
     assert!(mute_until("31d", NOW).is_err());
     assert!(
         mute_until("0", NOW).is_err(),

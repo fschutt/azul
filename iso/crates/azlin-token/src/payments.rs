@@ -28,7 +28,7 @@ use crate::{
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
 /// read, so an app that crashed before it saved the drive gets it again; purged this many days
 /// after its `day`.
-pub const HANDOFF_KEPT_DAYS: i64 = 30;
+pub const HANDOFF_KEPT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
 
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
@@ -49,13 +49,14 @@ pub const SIGNATURE_HEADER: &str = "x-provider-signature";
 
 /// How old a webhook event may be (its signed `created_at`): the provider's retries stay inside;
 /// a replay of an older event is refused even after its id has left `webhook_events`.
-pub const WEBHOOK_MAX_AGE_SECS: i64 = 7 * 86_400;
+pub const WEBHOOK_MAX_AGE_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(7 * 86_400);
 
 /// How far a webhook event's time may lie ahead of this server's clock.
-pub const WEBHOOK_MAX_SKEW_SECS: i64 = 300;
+pub const WEBHOOK_MAX_SKEW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 
 /// How many days an event id stays in `webhook_events`: longer than [`WEBHOOK_MAX_AGE_SECS`].
-pub const WEBHOOK_IDS_KEPT_DAYS: i64 = 8;
+pub const WEBHOOK_IDS_KEPT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(8);
 
 /// The signature the provider puts in [`SIGNATURE_HEADER`]: lowercase hex HMAC-SHA256 of `body`.
 pub fn webhook_signature(secret: &str, body: &[u8]) -> String {
@@ -91,7 +92,8 @@ pub fn webhook_event_time(body: &serde_json::Value) -> Option<i64> {
 /// An event from inside the window: at most [`WEBHOOK_MAX_AGE_SECS`] old and at most
 /// [`WEBHOOK_MAX_SKEW_SECS`] ahead of `now`.
 pub fn webhook_fresh(created_at: i64, now: i64) -> bool {
-    now - created_at <= WEBHOOK_MAX_AGE_SECS && created_at - now <= WEBHOOK_MAX_SKEW_SECS
+    now - created_at <= WEBHOOK_MAX_AGE_SECS.to_i64()
+        && created_at - now <= WEBHOOK_MAX_SKEW_SECS.to_i64()
 }
 
 /// What the webhook records with a reversal (§18.2, X27): the first one on a mandate stays open for
@@ -656,7 +658,9 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         out["status"] = json!(cash::AWAITING);
         out["activation_code"] = json!(code);
         out["mail_to"] = json!(c.mail_to);
-        out["expires_at"] = json!(azlin_proto::time::rfc3339(day + cash::EXPIRES_SECS));
+        out["expires_at"] = json!(azlin_proto::time::rfc3339(
+            day + cash::EXPIRES_SECS.to_i64()
+        ));
     }
     // the provider's session: its surface for the app, the return pages, when it ends
     if let (Some(c), Some(r)) = (&choice, &provider_ref) {
@@ -961,7 +965,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     if status != "pending" && status != cash::AWAITING {
         return Ok(());
     }
-    if status == cash::AWAITING && now >= row.i64("created_at") + cash::EXPIRES_SECS {
+    if status == cash::AWAITING && now >= row.i64("created_at") + cash::EXPIRES_SECS.to_i64() {
         svc.db
             .execute(EXPIRE_CASH, args![id])
             .await
@@ -1196,7 +1200,11 @@ pub async fn migrate_handoff<H: HttpPost>(db: &Client<H>) -> Result<bool, HranaE
 pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
     let day = now.div_euclid(86_400);
     let sql = "delete from signup_handoff where day < ?";
-    match svc.db.execute(sql, args![day - HANDOFF_KEPT_DAYS]).await {
+    match svc
+        .db
+        .execute(sql, args![day - HANDOFF_KEPT_DAYS.to_i64()])
+        .await
+    {
         Ok(_) => {}
         Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
             if let Err(e) = migrate_handoff(&svc.db).await {
@@ -1250,7 +1258,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     let amount = row.i64("amount_cents");
     // cash by post (CONTRACT cash v1): waiting until the 60 days are over, then expired
     let is_cash = row.str("method") == cash::METHOD;
-    let expires = row.i64("created_at") + cash::EXPIRES_SECS;
+    let expires = row.i64("created_at") + cash::EXPIRES_SECS.to_i64();
     if is_cash && status == cash::AWAITING && now >= expires {
         svc.db
             .execute(EXPIRE_CASH, args![id])
@@ -1454,7 +1462,7 @@ pub(crate) async fn webhook_applied<H: HttpPost>(db: &Client<H>, id: &str, now: 
             ),
             Stmt::new(
                 "delete from webhook_events where day < ?",
-                args![day - WEBHOOK_IDS_KEPT_DAYS],
+                args![day - WEBHOOK_IDS_KEPT_DAYS.to_i64()],
             ),
         ])
         .await;
@@ -2303,20 +2311,20 @@ mod tests {
         assert_eq!(webhook_event_time(&json!({"event": "paid"})), None);
         assert!(webhook_fresh(now, now));
         assert!(
-            webhook_fresh(now - WEBHOOK_MAX_AGE_SECS, now),
+            webhook_fresh(now - WEBHOOK_MAX_AGE_SECS.to_i64(), now),
             "a late retry"
         );
         assert!(
-            !webhook_fresh(now - WEBHOOK_MAX_AGE_SECS - 1, now),
+            !webhook_fresh(now - WEBHOOK_MAX_AGE_SECS.to_i64() - 1, now),
             "a replay"
         );
-        assert!(webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS, now));
+        assert!(webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS.to_i64(), now));
         assert!(
-            !webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS + 1, now),
+            !webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS.to_i64() + 1, now),
             "from the future"
         );
         const _: () = assert!(
-            WEBHOOK_IDS_KEPT_DAYS * 86_400 > WEBHOOK_MAX_AGE_SECS,
+            WEBHOOK_IDS_KEPT_DAYS.secs().to_i64() > WEBHOOK_MAX_AGE_SECS.to_i64(),
             "an id is kept for as long as its event can be replayed"
         );
     }

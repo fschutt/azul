@@ -208,8 +208,17 @@ fn a_change_that_costs_customers_more_needs_its_notice() {
     let b = book(&[decided(1, 0), v2]);
     let short = schedule_plan(&b, 1, 2, &[], T0, T0 + 30 * DAY, "", T0);
     assert!(short.is_err(), "30 days is too short");
-    let ok = schedule_plan(&b, 1, 2, &[], T0, T0 + prices::NOTICE_DAYS * DAY, "", T0)
-        .expect("two months");
+    let ok = schedule_plan(
+        &b,
+        1,
+        2,
+        &[],
+        T0,
+        T0 + prices::NOTICE_DAYS.to_i64() * DAY,
+        "",
+        T0,
+    )
+    .expect("two months");
     assert_eq!(ok.id, 1);
     assert_eq!((ok.from_version, ok.to_version), (1, 2));
     assert!(

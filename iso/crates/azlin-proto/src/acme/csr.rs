@@ -6,7 +6,7 @@
 use crate::der::{expect, items, pem_blocks, tlv, whole};
 
 /// The longest request read (a P-256 request with a few names is under 1 KiB).
-pub const MAX_CSR_BYTES: usize = 8 * 1024;
+pub const MAX_CSR_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(8 * 1024);
 /// The most names one request may ask for.
 pub const MAX_NAMES: usize = 16;
 
@@ -47,8 +47,11 @@ impl Csr {
     }
 
     pub fn from_der(der: &[u8]) -> Result<Csr, String> {
-        if der.len() > MAX_CSR_BYTES {
-            return Err(format!("a request is at most {MAX_CSR_BYTES} bytes"));
+        if der.len() > MAX_CSR_BYTES.to_usize() {
+            return Err(format!(
+                "a request is at most {MAX_CSR_BYTES} bytes",
+                MAX_CSR_BYTES = MAX_CSR_BYTES.get()
+            ));
         }
         parse(der).ok_or_else(|| "the request is not a PKCS#10 request".to_string())
     }
