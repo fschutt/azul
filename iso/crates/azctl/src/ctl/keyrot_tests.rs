@@ -221,6 +221,82 @@ fn k8_13_a_reversal_in_zloty_is_shown_and_summed_in_zloty_not_as_euros() {
     );
 }
 
+/// TESTREVIEW27 (report 6, MAJOR on 1945ca38): the K8-13 test above built its `EventRow`s with the
+/// currency already in them, so the read half never ran: `c.currency as currency` in the event
+/// query and `currency_of` on the checkout. Here `payments list` and `payments show` read a
+/// control database holding a zloty checkout with two refunds and an old checkout without the
+/// column's value (euros): each amount comes back in its own currency, and the reversals are
+/// summed once per currency.
+#[test]
+fn k8_13_payments_list_reads_each_events_currency_from_its_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let at = azlin_proto::time::day_start(azinit::util::now());
+        for (id, currency) in [("ck_pl", Some("pln")), ("ck_old", None)] {
+            ctl.client
+                .execute(
+                    "insert into checkouts (id, tier, method, months, amount_cents, status, created_at, currency) \
+                     values (?, '1TB', 'card', 1, 9900, 'reversed', ?, ?)",
+                    azlin_proto::args![id, at, currency],
+                )
+                .await
+                .unwrap();
+        }
+        for (id, ck, kind, cents) in [
+            (1i64, "ck_pl", "refund", 2150i64),
+            (2, "ck_pl", "refund", 350),
+            (3, "ck_old", "chargeback", 499),
+        ] {
+            ctl.client
+                .execute(
+                    "insert into payment_events (id, at, checkout_id, kind, amount_cents) values (?, ?, ?, ?, ?)",
+                    azlin_proto::args![id, at, ck, kind, cents],
+                )
+                .await
+                .unwrap();
+        }
+        let doc = payments::list_doc(&ctl, false, None, azlin_proto::units::Days::new(90))
+            .await
+            .unwrap();
+        let read: Vec<(i64, &str)> = doc
+            .events
+            .iter()
+            .map(|e| (e.id, e.currency.as_str()))
+            .collect();
+        assert_eq!(read, [(3, "EUR"), (2, "PLN"), (1, "PLN")], "{read:?}");
+        let sums: Vec<String> = doc
+            .summary
+            .reversed
+            .iter()
+            .map(azlin_tax::money::Money::text)
+            .collect();
+        assert_eq!(sums, ["EUR 4.99", "PLN 25.00"], "one sum per currency");
+        assert_eq!(doc.summary.reversed_cents, 499, "the euros alone");
+        let text = payments::list_text(&doc);
+        assert!(
+            text.contains("PLN 21.50") && text.contains("EUR 4.99"),
+            "{text}"
+        );
+        assert!(!text.contains("EUR 21.50"), "{text}");
+
+        let shown = payments::show_doc(&ctl, 1).await.unwrap();
+        assert_eq!(shown.event.currency, "PLN");
+        assert_eq!(
+            shown.checkout.as_ref().map(|c| c.currency.as_str()),
+            Some("PLN"),
+            "the checkout's own currency, read by currency_of"
+        );
+        assert!(payments::show_text(&shown).contains("PLN 21.50"));
+        let old = payments::show_doc(&ctl, 3).await.unwrap();
+        assert_eq!(
+            old.checkout.map(|c| c.currency),
+            Some("EUR".to_string()),
+            "a checkout from before the column is in euros"
+        );
+    });
+}
+
 #[test]
 fn a_reversal_without_an_action_is_open_and_a_payment_never_is() {
     assert!(payments::is_open("chargeback", None));
