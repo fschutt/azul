@@ -174,7 +174,8 @@ fn class_all_is_exhaustive() {
         NodeTokenEnding, TokenServerTokenEnding, WatcherTokenEnding, SecretsEnding, LogsDropped,
         CapacityGrowth, TierFill, TierClosed, PaymentReversal, Test, More, DailyReport,
         CanaryFailed, CanaryStalled, CertUnknown, BackupStale, TlsPin, MetaDiskFull,
-        OperatorCredential, MoveSweepPending, MoveFrozen, DisksMissing,
+        OperatorCredential, MoveSweepPending, MoveFrozen, DisksMissing, S3Errors, S3Latency,
+        EndpointUnreachable, TokenServerUnreachable,
     ];
     assert_eq!(every.len(), Class::ALL.len(), "a variant is missing from Class::ALL");
     assert_eq!(&every[..], &Class::ALL[..], "in the enum's order");
