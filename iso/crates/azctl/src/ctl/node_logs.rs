@@ -467,9 +467,13 @@ mod tests {
     }
 
     /// The Turso stand-in, answering as sqld does: an answer over its 10 MB limit is refused
-    /// (`--max-response-size`, [`azlin_proto::release::SQLD_MAX_RESPONSE_BYTES`]).
+    /// (`--max-response-size`, [`azlin_proto::release::SQLD_MAX_RESPONSE_BYTES`]). Its clock
+    /// ([`azlin_proto::control::DB_NOW_SQL`]) runs [`SKEW`] seconds ahead of this computer's.
     #[derive(Clone)]
     struct Capped(std::sync::Arc<crate::localdb::Standin>);
+
+    /// How far the stand-in's clock runs ahead of this computer's: two hours.
+    const SKEW: i64 = 7_200;
 
     impl HttpPost for Capped {
         fn post_json<'a>(
@@ -482,7 +486,11 @@ mod tests {
         > {
             Box::pin(async move {
                 let path = url.trim_start_matches("http://local");
-                let r = self.0.handle("POST", path, None, &body);
+                let now = azlin_proto::control::DB_NOW_SQL;
+                let body = String::from_utf8(body)
+                    .map_err(|e| e.to_string())?
+                    .replace(now, &format!("({now} + {SKEW})"));
+                let r = self.0.handle("POST", path, None, body.as_bytes());
                 if r.body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES {
                     return Ok((500, br#"{"message":"Response is too large"}"#.to_vec()));
                 }
@@ -502,8 +510,10 @@ mod tests {
         c.apply_schema(super::super::control::SCHEMA_SQL)
             .await
             .unwrap();
-        // 300 chunks of about 48 KiB; the newer half's last line is now by the database's clock
-        let (mut seq, mut total) = (0u64, 0usize);
+        // 300 chunks of about 48 KiB; the newer half's last line is now by the database's clock,
+        // the older half's an hour before it: past this computer's now - 60 s, as the database
+        // runs two hours ahead
+        let (mut seq, mut total, mut newer) = (0u64, 0usize, 0usize);
         for chunk in 0..300i64 {
             let first = seq + 1;
             let mut text = String::new();
@@ -512,9 +522,10 @@ mod tests {
                 text.push_str(&rec(seq, Level::Info, &"\"quoted\" ".repeat(20)));
                 text.push('\n');
                 total += 1;
+                newer += usize::from(chunk >= 150);
             }
             let last_at = if chunk < 150 {
-                "0".to_string()
+                format!("{} - 3600", azlin_proto::control::DB_NOW_SQL)
             } else {
                 azlin_proto::control::DB_NOW_SQL.to_string()
             };
@@ -542,13 +553,11 @@ mod tests {
         assert_eq!(lines.len(), total, "every line, in pages");
         assert_eq!(last, seq);
         assert!(lines.windows(2).all(|w| w[0].seq < w[1].seq));
-        // the last minute by the database's clock: the newer half alone
+        // the last minute by the database's clock: the newer half alone, every line of chunks
+        // 150-299 (this computer's now - 60 s would take the older half too: TESTREVIEW27)
         let (_, recent) = read_lines(&c, 1, "b1", 0, Some(60), None).await.unwrap();
-        assert!(
-            !recent.is_empty() && recent.len() < total,
-            "{}",
-            recent.len()
-        );
+        assert_eq!(recent.len(), newer, "of {total}");
+        assert!(newer > 0 && newer < total);
         let (_, after) = read_lines(&c, 1, "b1", seq, None, None).await.unwrap();
         assert!(after.is_empty(), "nothing after the last line");
     }

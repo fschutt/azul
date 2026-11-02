@@ -168,3 +168,39 @@ fn k8_a_node_s_heartbeat_age_is_read_on_the_control_database_s_clock() {
     };
     assert_eq!(plain.age_at(db_now), Some(3_030));
 }
+
+/// TESTREVIEW27 (report 6, on 7cd68889): the test above fed `row_status` rows that held `db_now`
+/// already, so `Ctl::statuses` reading without it (`select * from node_status`) stayed green.
+/// Here it reads a control database: a node 3,000 s behind whose heartbeat the database took 30 s
+/// ago is 30 s old on the database's clock, and its clock is 3,000 s off.
+#[test]
+fn k8_9_statuses_read_the_heartbeat_age_on_db_now() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let now = azlin_proto::control::DB_NOW_SQL;
+        ctl.client
+            .execute(
+                &format!(
+                    "insert into node_status (node_id, ready, received_at, reported_at) \
+                     values (1, 1, {now} - 30, {now} - 3030)"
+                ),
+                vec![],
+            )
+            .await
+            .unwrap();
+        let st = ctl.statuses().await.unwrap();
+        let st = st.first().expect("the row");
+        let age = st.heard_age.map(|a| a.get());
+        assert!(
+            matches!(age, Some(30 | 31)),
+            "the age on the database's clock (a second may pass between write and read): {age:?}"
+        );
+        let heard = azlin_proto::control::Heard::new(
+            st.received_at.unwrap() + 30,
+            st.received_at,
+            st.reported_at,
+        );
+        assert_eq!(heard.clock_offset(), Some(-3_000));
+    });
+}
