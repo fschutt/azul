@@ -309,6 +309,33 @@ fn node_alive(r: &Run<'_>) -> Result<String, String> {
     }
 }
 
+/// What the admin port answered, or why it did not.
+fn said(answer: &Result<String, String>) -> String {
+    match answer {
+        Ok(t) => format!("ok {}", t.trim()),
+        Err(e) => format!("refused: {e}"),
+    }
+}
+
+/// The verdict on the writes sent while the metadata SSD is full (`answers` in order): the node
+/// exited, or it refused one with 503 after acknowledging only 200s before it. None refused is
+/// a full SSD that changed nothing; any other status is wrong.
+fn full_ssd_writes(answers: &[u16], exited: bool) -> Result<String, String> {
+    if let Some(st) = answers.iter().find(|st| **st != 200 && **st != 503) {
+        return Err(format!("{st}: a full SSD is no reason for anything but 503"));
+    }
+    let acked = answers.iter().filter(|st| **st == 200).count();
+    if answers.contains(&503) {
+        Ok(format!("503 after {acked} acknowledged"))
+    } else if exited {
+        Ok(format!("the node exited after {acked} acknowledged"))
+    } else {
+        Err(format!(
+            "{acked} writes acknowledged over a minute and none refused: the full SSD changed nothing"
+        ))
+    }
+}
+
 /// `meta-ssd-full` (`inodes`: `meta-ssd-inodes`): the metadata SSD fills up, or runs out of
 /// inodes, under load; then the space comes back.
 pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
@@ -385,19 +412,28 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         .await;
     suite
         .run(
-            "a write is answered within a minute: acknowledged, or refused with 503",
+            "writes are refused with 503 within a minute (or the node exited)",
             || async {
-                if node_alive(r).is_err() {
-                    return Ok("the node exited".into());
+                // a write the log still had room for may be acknowledged, but one that never is
+                // refused means the full SSD changed nothing: a single 200 passed (ARCH27 K13
+                // meta-ssd-full)
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let mut answers = Vec::new();
+                let mut i = 0;
+                while node_alive(r).is_ok() && Instant::now() < deadline {
+                    let key = format!("chaos-store/{}/while-full/{i}", r.sc.name);
+                    i += 1;
+                    match put_answer(r, &key).await {
+                        Ok(st) => answers.push(st),
+                        Err(e) if node_alive(r).is_ok() => return Err(e),
+                        Err(_) => {}
+                    }
+                    if answers.last() != Some(&200) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-                let st = put_answer(r, &format!("chaos-store/{}/while-full", r.sc.name)).await?;
-                if st == 200 || st == 503 {
-                    Ok(format!("{st}"))
-                } else {
-                    Err(format!(
-                        "{st}: a full SSD is no reason for anything but 503"
-                    ))
-                }
+                full_ssd_writes(&answers, node_alive(r).is_err())
             },
         )
         .await;
@@ -410,7 +446,13 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
                 }
                 let asked = dh::admin_post(&r.node, "/admin/snapshot", json!({})).await;
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                Ok(format!("the snapshot: {}", asked.unwrap_or_else(|e| e)))
+                // nothing broken: the node runs and what it acknowledged reads back, or it
+                // exited for init to restart (the answer itself was passed whatever it was)
+                if node_alive(r).is_err() {
+                    return Ok(format!("the snapshot: {}; the node exited", said(&asked)));
+                }
+                let read = r.reads_back(&before).await?;
+                Ok(format!("the snapshot: {}; {read}", said(&asked)))
             },
         )
         .await;
@@ -1424,6 +1466,20 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ARCH27 K13 meta-ssd-full: one acknowledged write passed while the SSD was full; a
+    /// minute of acknowledgements with none refused is a fill that changed nothing.
+    #[test]
+    fn k13_meta_ssd_full_needs_a_refusal_or_an_exit() {
+        assert!(full_ssd_writes(&[200], false).is_err(), "the old check's pass");
+        assert!(full_ssd_writes(&[200, 200, 200], false).is_err());
+        assert!(full_ssd_writes(&[], false).is_err(), "nothing sent");
+        assert!(full_ssd_writes(&[200, 503], false).is_ok());
+        assert!(full_ssd_writes(&[503], false).is_ok());
+        assert!(full_ssd_writes(&[200], true).is_ok(), "it exited for init");
+        assert!(full_ssd_writes(&[200, 500], false).is_err());
+        assert!(full_ssd_writes(&[500], true).is_err(), "a 500 before the exit");
+    }
 
     #[test]
     fn the_control_address_is_read_and_moved_in_node_toml() {

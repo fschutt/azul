@@ -183,7 +183,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         needs: INGEST,
         stage: Stage::Zero,
         quick: true,
-        body: Body::Disks { count: 1, fault: r#"{"latency": {"base_ms": 5, "jitter_ms": 20, "spike_per_million": 20000, "spike_ms": 2000}, "seed": 2}"#, gap: 0, hold: 15, heal: true },
+        body: Body::Own,
     },
     StoreScenario {
         name: "disk-slow-then-dead",
@@ -2760,6 +2760,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "all-candidates-full" => all_full(r, suite).await,
         "fill-then-add-bays" => add_bays(r, suite).await,
         "weight-change-storm" => weight_storm(r, suite).await,
+        "disk-latency-tail" => latency_tail(r, suite).await,
         "smr-disk-refused"
         | "burn-in-fails-on-smart-growth"
         | "no-burn-in-record-never-in"
@@ -5117,15 +5118,37 @@ async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
         return;
     };
     let load = r.cx.load(r.sc.name);
+    // the pull matters only for a disk that held shards, and the heal only if it did work: a
+    // disk with nothing on it was pulled and "healed" with nothing changed (ARCH27 K13
+    // disk-returns)
+    let held = r.status().await.map(|st| {
+        let d = st.disk(&label);
+        (
+            d.filter(|d| d.counted).map(|d| d.shards),
+            st.repair.shards_repaired,
+        )
+    });
+    suite.add(
+        &format!("{label} holds shards before the pull"),
+        Instant::now(),
+        match &held {
+            Ok((Some(n), _)) if *n > 0 => Ok(format!("{n} shards")),
+            Ok((n, _)) => Err(format!("{label}: {n:?} shards: pulling it breaks nothing")),
+            Err(e) => Err(e.clone()),
+        },
+    );
     suite
         .run(
             &format!("{label} is pulled: failed, its groups heal into the other disks"),
             || async {
+                let repaired_before = held.clone()?.1;
                 sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
                 // the liveness probe reads every disk every 15 s
                 let deadline = Instant::now() + Duration::from_secs(60);
+                let mut degraded = 0;
                 loop {
                     let st = r.status().await?;
+                    degraded = degraded.max(st.degraded());
                     if st.disk(&label).is_some_and(|d| d.failed) {
                         break;
                     }
@@ -5134,7 +5157,19 @@ async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await
+                let healed = sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await?;
+                let repaired = r
+                    .status()
+                    .await?
+                    .repair
+                    .shards_repaired
+                    .saturating_sub(repaired_before);
+                if repaired == 0 && degraded == 0 {
+                    return Err(format!(
+                        "no PG was degraded and no shard repaired: the pull changed nothing ({healed})"
+                    ));
+                }
+                Ok(format!("{repaired} shards repaired, {degraded} PGs degraded at most; {healed}"))
             },
         )
         .await;
@@ -5178,6 +5213,31 @@ async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
             r.reads_back(&meanwhile)
         })
         .await;
+    // taken back is serving: the disk takes shards of new writes again
+    let puts = || async {
+        r.status()
+            .await?
+            .disk(&label)
+            .map(|d| d.puts)
+            .ok_or_else(|| format!("{label} is not in the store's disks"))
+    };
+    let puts_before = puts().await;
+    let after = seed_step_in(r, suite, "after", 10, 512 * 1024).await;
+    let puts_after = puts().await;
+    suite.add(
+        &format!("{label} takes shards of new writes again"),
+        Instant::now(),
+        match (puts_before, puts_after) {
+            (Ok(a), Ok(b)) if b > a && !after.is_empty() => {
+                Ok(format!("{} shards put on it by {} writes", b - a, after.len()))
+            }
+            (Ok(a), Ok(b)) => Err(format!(
+                "{label}: puts {a} -> {b} over {} writes: taken back, it takes nothing",
+                after.len()
+            )),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+    );
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
@@ -7163,6 +7223,18 @@ async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
             Ok("epoch published".to_string())
         })
         .await;
+    let new_disk = || async {
+        r.status()
+            .await?
+            .disk("azlin-data12")
+            .filter(|d| d.counted)
+            .map(|d| d.shards)
+            .ok_or_else(|| "azlin-data12 has no shard count".to_string())
+    };
+    // the shards the new disk held as the upgrade began: the backfill must still move some
+    // after it, or the upgrade ran beside a finished backfill and proved nothing (ARCH27 K13
+    // upgrade-during-backfill)
+    let at_upgrade = new_disk().await;
     let upgrade = chaos::run_scenario(r.cx, "rolling-upgrade").await;
     suite.checks.extend(upgrade.checks);
     suite
@@ -7170,14 +7242,29 @@ async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
             sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
         })
         .await;
-    suite
-        .run("the new disk holds shards", || async {
-            match r.status().await?.disk("azlin-data12") {
-                Some(d) if d.shards > 0 => Ok(format!("{} shards", d.shards)),
-                other => Err(format!("{other:?}")),
-            }
-        })
-        .await;
+    let at_end = new_disk().await;
+    suite.add(
+        "the backfill moved shards to the new disk after the upgrade began",
+        Instant::now(),
+        backfill_spanned(at_upgrade, at_end),
+    );
+}
+
+/// The verdict on a backfill that should span an upgrade, from the new disk's shards when the
+/// upgrade began and once the PGs healed: it went on after the upgrade began (more at the end),
+/// and was not done before (its shards then were fewer than at the end).
+fn backfill_spanned(
+    at_upgrade: Result<u64, String>,
+    at_end: Result<u64, String>,
+) -> Result<String, String> {
+    let (a, b) = (at_upgrade?, at_end?);
+    if b > a {
+        Ok(format!("{a} shards as the upgrade began, {b} at the end"))
+    } else {
+        Err(format!(
+            "{a} shards as the upgrade began, {b} at the end: the backfill was not running during the upgrade"
+        ))
+    }
 }
 
 /// The published map, its row and the dev environment's map key: what the map scenarios sign
@@ -7522,6 +7609,104 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+/// The disk-latency-tail fault: one disk at 5-25 ms per I/O with 2 % spikes of [`SPIKE_MS`].
+const LATENCY_TAIL: &str = r#"{"latency": {"base_ms": 5, "jitter_ms": 20, "spike_per_million": 20000, "spike_ms": 2000}, "seed": 2}"#;
+/// The spike of [`LATENCY_TAIL`].
+const SPIKE_MS: u64 = 2000;
+
+/// The p99 of `ms` (none of an empty list: a percentile of nothing passed any bound).
+fn p99_of(mut ms: Vec<u64>) -> Option<u64> {
+    ms.sort_unstable();
+    ms.get(ms.len().checked_sub(1)? * 99 / 100).copied()
+}
+
+/// disk-latency-tail: with one disk slow and spiking, no acknowledgement and no read waits on
+/// it - the writer acks at 5 receipts, a read takes the first 4 of 5 shards - so the p99 of the
+/// PUTs and GETs measured while the fault changed that disk's I/Os stays under half a spike. As
+/// a Disks body it proved only that the fault fired, and passed a store that waited on every
+/// spike (ARCH27 K13 disk-latency-tail).
+async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 20, 1024 * 1024).await;
+    let Some([victim]) = r.picked::<1>(suite) else {
+        return;
+    };
+    let victims = vec![victim.clone()];
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(4)).await;
+    suite
+        .run(&format!("{victim}: {LATENCY_TAIL}"), || async {
+            let f: Value = serde_json::from_str(LATENCY_TAIL).map_err(|e| e.to_string())?;
+            sv::disk_fault(&r.node, &victim, f)
+                .await
+                .map(|()| "set".to_string())
+        })
+        .await;
+    let hits = || async {
+        fault_counts(r, &victims, |d| d.hits)
+            .await?
+            .first()
+            .and_then(|(_, n)| *n)
+            .ok_or_else(|| format!("{victim} reports no fault"))
+    };
+    let before = hits().await;
+    let (mut gets, mut puts, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
+    for (key, hash) in objs.iter().cycle().take(200) {
+        let started = Instant::now();
+        let got = r.get(key).await;
+        gets.push(started.elapsed().as_millis() as u64);
+        match got {
+            Ok((200, body)) if blake3::hash(&body).as_bytes() == hash => {}
+            Ok((st, _)) => wrong.push(format!("GET {key}: {st}")),
+            Err(e) => wrong.push(e),
+        }
+    }
+    for i in 0..60u32 {
+        let key = format!("chaos-store/{}/tail/{i}", r.sc.name);
+        let body = pattern(&key, 256 * 1024);
+        let started = Instant::now();
+        let put = r.put(&key, body).await;
+        puts.push(started.elapsed().as_millis() as u64);
+        match put {
+            Ok((200, _)) => {}
+            Ok((st, _)) => wrong.push(format!("PUT {key}: {st}")),
+            Err(e) => wrong.push(e),
+        }
+    }
+    let after = hits().await;
+    // the latencies below are the fault's only if it changed I/Os while they were measured
+    suite.add(
+        "the slow disk's fault changed I/Os while the latency was measured",
+        Instant::now(),
+        match (before, after) {
+            (Ok(a), Ok(b)) if b > a => Ok(format!("{} I/Os of {victim} slowed", b - a)),
+            (Ok(a), Ok(b)) => Err(format!("{victim}: {a} -> {b} hits: the fault touched nothing")),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+    );
+    suite.add(
+        "every GET and PUT meanwhile succeeded with its bytes",
+        Instant::now(),
+        if wrong.is_empty() {
+            Ok(format!("{} GETs, {} PUTs", gets.len(), puts.len()))
+        } else {
+            Err(format!("{} failed: {}", wrong.len(), wrong.join("; ")))
+        },
+    );
+    for (what, ms) in [("GET", gets), ("PUT", puts)] {
+        let n = ms.len();
+        suite.add(
+            &format!("{what} p99 stays under half a {SPIKE_MS} ms spike"),
+            Instant::now(),
+            match p99_of(ms) {
+                Some(p) if p < SPIKE_MS / 2 => Ok(format!("p99 {p} ms over {n}")),
+                Some(p) => Err(format!("p99 {p} ms over {n}: a request waited on the slow disk")),
+                None => Err(format!("no {what} measured")),
+            },
+        );
+    }
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
@@ -8394,6 +8579,34 @@ mod tests {
         .expect("chunk checks");
         assert_eq!(chunk_classes(&checks[0]), vec!["wrong_parity"]);
         assert_eq!(chunk_classes(&checks[1]), vec!["bad_hash", "missing_shard"]);
+    }
+
+    /// ARCH27 K13 upgrade-during-backfill: the old check passed once the new disk held any
+    /// shard, a backfill done before the upgrade began included.
+    #[test]
+    fn k13_upgrade_during_backfill_needs_shards_moved_after_the_upgrade_began() {
+        assert!(backfill_spanned(Ok(40), Ok(40)).is_err(), "done before the upgrade");
+        assert!(backfill_spanned(Ok(0), Ok(0)).is_err());
+        assert!(backfill_spanned(Ok(3), Ok(40)).is_ok());
+        assert!(backfill_spanned(Err("no answer".into()), Ok(40)).is_err());
+    }
+
+    /// ARCH27 K13 disk-latency-tail: its fault is a disk fault, its spike is the one the p99
+    /// is judged against, and a p99 of nothing is none (not 0, which passed any bound).
+    #[test]
+    fn k13_disk_latency_tail_judges_its_own_spike() {
+        let f: azinit::s3d::store::DiskFault = serde_json::from_str(LATENCY_TAIL).unwrap();
+        let v: Value = serde_json::from_str(LATENCY_TAIL).unwrap();
+        assert_eq!(v["latency"]["spike_ms"].as_u64(), Some(SPIKE_MS), "{f:?}");
+        assert_eq!(p99_of(Vec::new()), None);
+        let mut ms = vec![10; 99];
+        ms.push(SPIKE_MS);
+        assert_eq!(p99_of(ms.clone()), Some(10), "one spike in 100 is the 100th");
+        ms.push(SPIKE_MS);
+        assert_eq!(p99_of(ms), Some(SPIKE_MS), "two in 101 reach the p99");
+        assert!(CATALOGUE
+            .iter()
+            .any(|s| s.name == "disk-latency-tail" && matches!(s.body, Body::Own)));
     }
 
     #[test]
