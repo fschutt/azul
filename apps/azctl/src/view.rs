@@ -1103,7 +1103,10 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
             Vec::new(),
             ui::tile(
                 tr("azctl-connections-devices-active"),
-                format!("{} of {}", v.active_24h, v.total),
+                t_args(
+                    "azctl-connections-active-of",
+                    &[("active", Arg::from(v.active_24h)), ("total", Arg::from(v.total))],
+                ),
                 vec![
                     ("azctl-connections-last-hour", text(v.active_1h.to_string())),
                     ("azctl-connections-30-days", text(v.active_30d.to_string())),
@@ -5191,7 +5194,7 @@ fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     };
     drives.add_child(form_row(vec![
         field("azctl-local-tier", Field::DriveTier, s, app, ids::DRIVE_TIER, "100GB", 90.0),
-        field("azctl-local-name", Field::DriveName, s, app, ids::DRIVE_NAME, "Test drive", 160.0),
+        field("azctl-local-name", Field::DriveName, s, app, ids::DRIVE_NAME, "azctl-local-name-hint", 160.0),
         create,
     ]));
     vcol(

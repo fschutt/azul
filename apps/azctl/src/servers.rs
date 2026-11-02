@@ -893,7 +893,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 f("azctl-servers-rent", Field::CostRent, "cost-rent", "514.00"),
             ]));
             body.add_child(form_row(vec![
-                f("azctl-servers-terms", Field::CostTerms, "cost-terms", "monthly, 1 month notice"),
+                f("azctl-servers-terms", Field::CostTerms, "cost-terms", "azctl-servers-terms-hint"),
                 crate::ui::pick(
                     "azctl-servers-depreciation",
                     Field::CostDepreciation,

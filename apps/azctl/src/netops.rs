@@ -248,19 +248,21 @@ pub struct StaleName {
 pub fn answer_words(a: &Value) -> String {
     let num = |k: &str| a[k].as_u64().map_or_else(|| "?".to_string(), |n| n.to_string());
     match a["state"].as_str().unwrap_or("") {
-        "answered" => format!(
-            "answers: {} zone(s){}",
-            num("zones"),
+        "answered" => t_args(
             match a["zone_found"].as_bool() {
-                Some(true) => ", the failover zone among them",
-                Some(false) => ", the failover zone NOT among them",
-                None => "",
-            }
+                Some(true) => "azctl-netops-api-zones-found",
+                Some(false) => "azctl-netops-api-zones-missing",
+                None => "azctl-netops-api-zones",
+            },
+            &[("zones", Arg::from(num("zones")))],
         ),
-        "denied" => "refuses the token".to_string(),
-        "gone" => format!("gone ({})", num("status")),
-        "error" => format!("answered {}", num("status")),
-        "unreachable" => format!("no answer: {}", a["error"].as_str().unwrap_or("?")),
+        "denied" => t("azctl-netops-api-denied"),
+        "gone" => t_args("azctl-netops-api-gone", &[("status", Arg::from(num("status")))]),
+        "error" => t_args("azctl-netops-api-error", &[("status", Arg::from(num("status")))]),
+        "unreachable" => t_args(
+            "azctl-netops-api-unreachable",
+            &[("error", Arg::from(a["error"].as_str().unwrap_or("?")))],
+        ),
         _ => "-".to_string(),
     }
 }
@@ -295,7 +297,7 @@ pub fn vswitch_request(forms: &Forms, off: bool) -> Result<ActionRequest, String
             "" => 1400,
             m => m
                 .parse()
-                .map_err(|_| "the MTU is a number (1400 fits most private networks)".to_string())?,
+                .map_err(|_| t("azctl-form-mtu"))?,
         };
         args.extend([
             "--vlan".to_string(),

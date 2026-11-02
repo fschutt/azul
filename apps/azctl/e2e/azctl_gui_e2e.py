@@ -588,7 +588,7 @@ def coverage(app, fake_log, out):
     page(app, "network")
     app.until("the failover domain", lambda: count(app, "LOADED failover", "network") > 0)
     sub(app, "network", "failover", "Failover")
-    must_show(app, "Failover domain (D36)", "2 of 3: run lb sync")
+    must_show(app, "Failover domain", "2 of 3: some DNS records are missing")
     window = next_plan_window(app, "dns failover enable",
                               lambda: app.click(selector=P + "failover-enable"))
     app.screenshot(os.path.join(out, "16d-plan-failover.png"))
@@ -659,7 +659,7 @@ def servers(app, fake_log, out):
     app.screenshot(os.path.join(out, "16g-servers.png"))
     # the Disks sub-page: the disks' life
     sub(app, "servers", "disks", "Disks")
-    must_show(app, "Burn-in, health, drains",
+    must_show(app, "Disk tests, health, removals",
               "ams1-s1: safe to remove: Slot 07, serial ZL2ABC07", "17.5 % (write)",
               "SMART 197 (pending sectors) grew by 2 within a week", "not trusted")
     app.screenshot(os.path.join(out, "16g1-servers-disks.png"))
@@ -697,7 +697,7 @@ def servers(app, fake_log, out):
               "This change lowers what the cluster survives. Type eu1 to apply it anyway.")
     app.screenshot(os.path.join(out, "16g3-servers-preview.png"))
     app.click(selector=P + "map-apply")
-    must_show(app, "Type eu1 into the field beside Apply")
+    must_show(app, "A change that lowers protection is confirmed by typing eu1.")
     if called(fake_log, "map", "apply", "--yes"):
         raise Failure("Apply ran without the cluster's name typed")
     replace_text(app, "map-confirm", "eu1")
@@ -738,7 +738,7 @@ def servers(app, fake_log, out):
     app.screenshot(os.path.join(out, "16j-servers-check.png"))
     app.click(selector=P + "servers-confirm")
     app.until("server confirm", lambda: called(fake_log, "server", "confirm", "4"))
-    must_show(app, "11 disks into burn-in, 1 refused")
+    must_show(app, "11 disks being tested, 1 refused")
     app.log("servers: the map editor (protection, picture, changes with their steps, rules), a "
             "rule as a typed step, the preview, Apply refused until the cluster's name was typed, "
             "then run, the moves watched; the disks' life with what to pull; a burn-in refused untyped, declined, then run with the "
@@ -756,12 +756,12 @@ def health(app, fake_log, out):
     if commands(fake_log, "check"):
         raise Failure("the Health page ran `check` before it was asked")
     must_show(app, "Is everything OK?", "Placement groups", "16,381 of 16,384 placement groups",
-              "Compacting: 42 % - temporarily read via parity", "2 findings, 3 groups rebuilding",
+              "Compacting: 42 % - temporarily read via parity", "2 bad pieces found, 3 groups being rebuilt onto it",
               "Repair & rebalance", "degraded")
     app.click(selector=P + "health-run")
     app.until("check", lambda: commands(fake_log, "check"))
     must_show(app, "Working, with something to watch", "3 placement groups at 5 of 6",
-              "The off-site copy reports nothing", "Chunks checked", "Map epoch")
+              "The off-site copy reports nothing", "Chunks checked", "Map version")
     app.screenshot(os.path.join(out, "16k-health.png"))
     window = next_plan_window(app, "disk compact",
                               lambda: app.click(selector=P + "health-compact-5"))

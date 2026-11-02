@@ -180,3 +180,35 @@ fn the_providers_cards_show_only_where_a_server_provider_is_set_up() {
     f.providers = true;
     assert!(keys(&f).contains(&"providers".to_string()));
 }
+
+/// ARCH27 C47: the DNS APIs' answers, the MTU error and the devices count were English literals,
+/// so a German window showed them in English. Each is a key that both languages have, with
+/// words of their own.
+#[test]
+fn c47_the_dns_answers_are_words_of_both_languages() {
+    let value = |src: &str, key: &str| -> Option<String> {
+        src.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(" = ").map(str::to_string))
+    };
+    for key in [
+        "azctl-netops-api-zones",
+        "azctl-netops-api-zones-found",
+        "azctl-netops-api-zones-missing",
+        "azctl-netops-api-denied",
+        "azctl-netops-api-gone",
+        "azctl-netops-api-error",
+        "azctl-netops-api-unreachable",
+        "azctl-form-mtu",
+        "azctl-connections-active-of",
+        "azctl-servers-terms-hint",
+        "azctl-local-name-hint",
+    ] {
+        let en = value(crate::l10n::EN, key).unwrap_or_else(|| panic!("{key} in en.ftl"));
+        let de = value(crate::l10n::DE, key).unwrap_or_else(|| panic!("{key} in de.ftl"));
+        assert_ne!(en, de, "{key}: German words of its own");
+    }
+    assert_eq!(
+        answer_words(&serde_json::json!({"state": "unreachable", "error": "timeout"})),
+        "no answer: timeout"
+    );
+}
