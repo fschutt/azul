@@ -1636,12 +1636,25 @@ async fn a_version_whose_read_breaks_off_leaves_nothing_in_the_copy() {
     // path alone was never written whatever happened; no stump of it stays either, and no
     // object file came or went
     let after: Vec<String> = dav.lock().unwrap().files.keys().cloned().collect();
-    assert!(after.iter().all(|k| !k.ends_with(".part")), "a stump stays: {after:?}");
-    assert!(!after.iter().any(|k| k.starts_with(&path)), "{path}: {after:?}");
+    assert!(
+        after.iter().all(|k| !k.ends_with(".part")),
+        "a stump stays: {after:?}"
+    );
+    assert!(
+        !after.iter().any(|k| k.starts_with(&path)),
+        "{path}: {after:?}"
+    );
     let objects = |keys: &[String]| -> Vec<String> {
-        keys.iter().filter(|k| k.contains("/objects/")).cloned().collect()
+        keys.iter()
+            .filter(|k| k.contains("/objects/"))
+            .cloned()
+            .collect()
     };
-    assert_eq!(objects(&after), objects(&before), "the copy's object files are unchanged");
+    assert_eq!(
+        objects(&after),
+        objects(&before),
+        "the copy's object files are unchanged"
+    );
 }
 
 /// A version the copy holds whole is never lost to a later copy of it that breaks off. After a

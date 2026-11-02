@@ -212,9 +212,7 @@ impl NetExtras {
                 return;
             }
         };
-        match crate::util::durable::DurableFile::new(&self.status_path)
-            .replace(body.as_bytes())
-        {
+        match crate::util::durable::DurableFile::new(&self.status_path).replace(body.as_bytes()) {
             Ok(()) => {
                 self.written = Some(now);
                 self.status_error = None;

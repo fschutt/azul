@@ -72,7 +72,12 @@ pub fn paged_event_kinds() -> Vec<&'static str> {
 /// The newest event of each [`paged_event_kinds`] kind per node since `?`, and the kinds paged at
 /// error level only (the metadata disk's `disk_full`; a data disk's is a warning, no page).
 pub fn events_sql() -> String {
-    let quoted = |ks: Vec<&str>| ks.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
+    let quoted = |ks: Vec<&str>| {
+        ks.iter()
+            .map(|k| format!("'{k}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     format!(
         "select node_id, kind, max(at) as at from node_events where (kind in ({}) or (kind in ({}) and level = 'error')) and at > ? group by node_id, kind",
         quoted(paged_event_kinds()),

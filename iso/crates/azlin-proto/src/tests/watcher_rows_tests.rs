@@ -312,7 +312,10 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
             paged.contains(k) || *k == "disk_full",
             "the facts read {k}, the query never asks for it"
         );
-        assert!(sql.contains(&format!("'{k}'")), "{k} is not in the query: {sql}");
+        assert!(
+            sql.contains(&format!("'{k}'")),
+            "{k} is not in the query: {sql}"
+        );
     }
     for k in &paged {
         assert!(read.contains(k), "the query asks for {k}, no fact takes it");
@@ -322,10 +325,23 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
         let mut t = fixture();
         t.events.rows.push(args![1i64, *k, NOW - HOUR]);
         let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
-        let n1 = f.nodes.iter().find(|n| n.id == 1).cloned().unwrap_or_default();
+        let n1 = f
+            .nodes
+            .iter()
+            .find(|n| n.id == 1)
+            .cloned()
+            .unwrap_or_default();
         let base = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
-        let n1_before = base.nodes.iter().find(|n| n.id == 1).cloned().unwrap_or_default();
-        assert_ne!(n1, n1_before, "#{i} {k}: the event changed no fact of its node");
+        let n1_before = base
+            .nodes
+            .iter()
+            .find(|n| n.id == 1)
+            .cloned()
+            .unwrap_or_default();
+        assert_ne!(
+            n1, n1_before,
+            "#{i} {k}: the event changed no fact of its node"
+        );
     }
 }
 
