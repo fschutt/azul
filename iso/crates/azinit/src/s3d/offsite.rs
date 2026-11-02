@@ -1590,6 +1590,33 @@ pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> Secs {
     pending.max(failing)
 }
 
+/// The copier's state when not even its cursor loads (the copy does not answer): what the copy has
+/// is not known, so every version counts as pending, and the failure counts from this server's
+/// last success kept in its saved state (`local`, of this group), else from `since` (when this
+/// server's copier took its turn). ARCH27 K4: it counted from the round's own start, so a copy
+/// that never answered after a restart showed no failure age, and an empty group no lag at all.
+pub(crate) fn unloaded_state<S: Source + ?Sized>(
+    src: &S,
+    error: &str,
+    local: Option<&CopyState>,
+    since: i64,
+    now: i64,
+) -> CopyState {
+    let from = local
+        .and_then(|l| {
+            l.failing_since
+                .or((l.updated_at > 0).then_some(l.updated_at))
+        })
+        .map_or(since, |t| t.min(since));
+    let mut state = CopyState {
+        last_error: Some(error.to_string()),
+        failing_since: Some(from),
+        ..CopyState::default()
+    };
+    state.lag = live_lag(src, &state, now);
+    state
+}
+
 /// Whether a version waits for the copier (written after its cursor); `None` when the metadata
 /// cannot say. Unlike the lag, which is an age in whole seconds, this says "the copy has every
 /// version" exactly: a version written in the current second waits with a lag of 0.
@@ -2223,7 +2250,7 @@ pub async fn copier_loop(node: Arc<Node>) {
     let mut group_dav: Option<DavClient> = None;
     // when this server's copier started copying (it leads); the lag of a copier that never
     // succeeded counts from here
-    let mut since = now();
+    let mut started: Option<i64> = None;
     let mut said = String::new();
     let mut lag_said = 0i64;
     let mut pause = IDLE;
@@ -2239,9 +2266,11 @@ pub async fn copier_loop(node: Arc<Node>) {
         if !node.offsite.copier_turn(may_run) {
             // another server copies; its cursor is in the copy when this one leads again
             st = None;
+            started = None;
             continue;
         }
         let t = now();
+        let since = *started.get_or_insert(t);
         // the group's founding entry may land after the copier's start: a state of another
         // group (or none) is put aside and the group's own copy opened anew
         let gid = Source::group_id(&*node);
@@ -2252,13 +2281,10 @@ pub async fn copier_loop(node: Arc<Node>) {
         let loaded = match (&dav, st.take(), group_dav.take()) {
             (Err(e), _, _) => Err(e.clone()),
             (Ok(_), Some(s), Some(d)) => Ok(Some((s, d))),
-            (Ok(root), _, _) => {
-                since = t;
-                open_group(&*node, root, load_local(&node))
-                    .await
-                    .map(|g| g.map(|g| (g.state, g.dav)))
-                    .map_err(|e| format!("the copy's cursor: {e}"))
-            }
+            (Ok(root), _, _) => open_group(&*node, root, load_local(&node))
+                .await
+                .map(|g| g.map(|g| (g.state, g.dav)))
+                .map_err(|e| format!("the copy's cursor: {e}")),
         };
         let loaded = match loaded {
             // a new group (no id, no version yet), before its founding entry: nothing to copy
@@ -2294,14 +2320,8 @@ pub async fn copier_loop(node: Arc<Node>) {
                 (state, r, true)
             }
             Err(e) => {
-                // not even the cursor: what the copy has is not known, so every version counts
-                // as pending, and the failure from the copier's start
-                let mut state = CopyState {
-                    last_error: Some(e.clone()),
-                    failing_since: Some(since),
-                    ..CopyState::default()
-                };
-                state.lag = live_lag(&*node, &state, t);
+                let local = load_local(&node).filter(|l| l.group == gid);
+                let state = unloaded_state(&*node, &e, local.as_ref(), since, t);
                 (state, Err(e), false)
             }
         };

@@ -3243,3 +3243,35 @@ fn a_damaged_offsite_tried_file_is_an_event_and_keeps_no_empty_list() {
     Offsite::kept_in(Some(d.path().join("none").join(TRIED_FILE)));
     assert!(crate::util::logging::tapped().is_empty());
 }
+
+/// ARCH27 K4 ("copier lag counted from this start"): when the copy does not answer, not even the
+/// cursor loads, and the failure counted from the round's own start, so after a restart (or at
+/// every round) the failure age was 0 and an empty or caught-up group showed no lag at all. It
+/// counts from the last success this server kept in its saved state now.
+#[test]
+fn k4_a_copy_that_does_not_answer_lags_from_the_last_success_kept_here() {
+    let src = Mem::new();
+    let saved = CopyState {
+        updated_at: 1_000,
+        ..CopyState::default()
+    };
+    let st = unloaded_state(&src, "the copy's cursor: 503", Some(&saved), 9_000, 9_500);
+    assert_eq!(st.failing_since, Some(1_000));
+    assert_eq!(st.lag.get(), 8_500, "nothing is pending; the failure is");
+    assert_eq!(st.last_error.as_deref(), Some("the copy's cursor: 503"));
+    // a saved state that was failing already keeps its first failure
+    let failing = CopyState {
+        updated_at: 1_000,
+        failing_since: Some(500),
+        ..CopyState::default()
+    };
+    let st = unloaded_state(&src, "e", Some(&failing), 9_000, 9_500);
+    assert_eq!(st.lag.get(), 9_000);
+    // none saved here: from when this server's copier took its turn
+    let st = unloaded_state(&src, "e", None, 9_000, 9_500);
+    assert_eq!(st.lag.get(), 500);
+    // pending versions still count from the start of the group
+    src.put("a", b"one", 100);
+    let st = unloaded_state(&src, "e", Some(&saved), 9_000, 9_500);
+    assert_eq!(st.lag.get(), 9_400);
+}
