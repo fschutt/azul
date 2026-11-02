@@ -33,6 +33,7 @@ use std::sync::atomic::Ordering;
 use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Row, Stmt};
+use azlin_proto::raft::Locator;
 use azlin_proto::s3req::S3Client;
 use azlin_proto::time::ymd;
 use serde::Serialize;
@@ -338,6 +339,153 @@ pub fn read_bundle(body: &[u8]) -> Result<Vec<BundlePiece>, String> {
     Ok(out)
 }
 
+type Fut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// The `cold_bundles` row of one uploaded bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleRow {
+    pub block_id: i64,
+    pub day: String,
+    pub object_key: String,
+    /// `endpoint/bucket` of the target.
+    pub target: String,
+    pub bytes: i64,
+    pub pieces: i64,
+    /// The cursor: the last tombstone the bundle holds whole.
+    pub exported_until: i64,
+    /// The pass start.
+    pub created_at: i64,
+}
+
+/// What a pass reads and writes: meta.db, the block's pieces, the export target and the control
+/// plane's `cold_bundles` (the node; tests use a stand-in).
+pub trait ColdSource: Sync {
+    /// Cold tombstones of `long` deleted after `since`, or after the tombstone `tie` names when it
+    /// was deleted at `since`, in delete-time order.
+    fn tombstones(
+        &self,
+        long: &[String],
+        since: i64,
+        tie: Option<(&str, &str, u64)>,
+        limit: usize,
+    ) -> Result<Vec<ColdTombstone>, String>;
+    /// The piece in `slot` at `loc`, matching its hash.
+    fn piece<'a>(&'a self, slot: u32, loc: &'a Locator) -> Fut<'a, Result<bytes::Bytes, String>>;
+    /// Uploads a bundle and its index; `Err` when either is not stored.
+    fn upload<'a>(
+        &'a self,
+        key: &'a str,
+        body: Vec<u8>,
+        index: Vec<u8>,
+    ) -> Fut<'a, Result<(), String>>;
+    /// `exported_until` of the block's newest bundle; 0 for none.
+    fn cursor(&self, block_id: i64) -> Fut<'_, Result<i64, String>>;
+    /// Records an uploaded bundle.
+    fn record<'a>(&'a self, row: &'a BundleRow) -> Fut<'a, Result<(), String>>;
+}
+
+/// The node as a pass sees it: its snapshot, meta.db, store and cluster, the target's client.
+struct Live<'a> {
+    node: &'a Node,
+    st: std::sync::Arc<super::control::Unsealed>,
+    client: &'a crate::util::http::ControlClient,
+    s3: &'a S3Client,
+    http: &'a reqwest::Client,
+}
+
+impl ColdSource for Live<'_> {
+    fn tombstones(
+        &self,
+        long: &[String],
+        since: i64,
+        tie: Option<(&str, &str, u64)>,
+        limit: usize,
+    ) -> Result<Vec<ColdTombstone>, String> {
+        self.node
+            .sm
+            .lock()
+            .cold_tombstones_after(long, since, tie, limit)
+            .map_err(|e| e.to_string())
+    }
+
+    fn piece<'a>(&'a self, slot: u32, loc: &'a Locator) -> Fut<'a, Result<bytes::Bytes, String>> {
+        Box::pin(async move {
+            if slot == self.node.my_slot() {
+                return self
+                    .node
+                    .store
+                    .get_piece(loc)
+                    .await
+                    .map_err(|e| e.to_string());
+            }
+            let Some(peer) = self.st.snap.node_by_slot(slot).map(|n| n.id as u64) else {
+                return Err("no node in the slot".to_string());
+            };
+            match self.node.cluster.get_piece(peer, loc).await {
+                Ok(b) if blake3::hash(&b).as_bytes() == &loc.blake3 => Ok(b),
+                Ok(_) => Err("corrupt".to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+    }
+
+    fn upload<'a>(
+        &'a self,
+        key: &'a str,
+        body: Vec<u8>,
+        index: Vec<u8>,
+    ) -> Fut<'a, Result<(), String>> {
+        Box::pin(upload(self.http, self.s3, key, body, index))
+    }
+
+    fn cursor(&self, block_id: i64) -> Fut<'_, Result<i64, String>> {
+        Box::pin(async move {
+            Ok::<i64, String>(
+                self.client
+                    .query(
+                        "select max(exported_until) as t from cold_bundles where block_id = ?",
+                        args![block_id],
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .first()
+                    .and_then(|r: Row<'_>| r.opt_i64("t"))
+                    .unwrap_or(0),
+            )
+        })
+    }
+
+    fn record<'a>(&'a self, r: &'a BundleRow) -> Fut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let row = Stmt::new(
+                "insert or replace into cold_bundles(block_id, day, object_key, target, bytes, pieces, exported_until, created_at, uploaded_at) values(?,?,?,?,?,?,?,?,?)",
+                args![r.block_id, r.day.clone(), r.object_key.clone(), r.target.clone(), r.bytes, r.pieces, r.exported_until, r.created_at, now()],
+            );
+            self.client
+                .execute_many(&[row])
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// One pass's fixed inputs.
+pub struct Pass<'a> {
+    pub block_id: i64,
+    pub block_name: &'a str,
+    /// The long-retention buckets.
+    pub long: &'a [String],
+    /// Pieces a chunk needs to be restored.
+    pub k: usize,
+    /// `endpoint/bucket` of the target, as `cold_bundles` records it.
+    pub target: String,
+    /// The pass start: the bundles' keys and day.
+    pub started: i64,
+    /// From the start, not the cursor.
+    pub all: bool,
+}
+
 /// One export pass: cold tombstones of long-retention buckets from the cursor on, bundled.
 pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     let client = node.control.client().ok_or("no control plane")?;
@@ -357,132 +505,23 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     let (endpoint, target_bucket, s3, http) =
         target(node).ok_or("no export target and no epoch secret")?;
     drain_staged(node, &s3, &http, &mut out).await?;
-    let cursor = client
-        .query(
-            "select max(exported_until) as t from cold_bundles where block_id = ?",
-            args![block.id],
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        .first()
-        .and_then(|r: Row<'_>| r.opt_i64("t"))
-        .unwrap_or(0);
-    let since = export_since(cursor, all);
-    let t = now();
-    let day = ymd(t);
-    let k = node.layout().k;
-    let mut bundle = Bundle::new();
-    let mut seq = 0u32;
-    let mut done_cursor = cursor;
-    let mut held: Option<i64> = None;
-    // the last tombstone read in this call: rounds continue right after it (the overlap is for the
-    // next call only)
-    let mut after: Option<(i64, String, String, u64)> = None;
-    for _round in 0..ROUNDS_PER_PASS {
-        let page = {
-            let db = node.sm.lock();
-            match &after {
-                None => db.cold_tombstones(&long, since, TOMBSTONES_PER_ROUND),
-                Some((d, b, key, v)) => db.cold_tombstones_after(
-                    &long,
-                    *d,
-                    Some((b.as_str(), key.as_str(), *v)),
-                    TOMBSTONES_PER_ROUND,
-                ),
-            }
-        };
-        let tombstones: Vec<ColdTombstone> = page.map_err(|e| e.to_string())?;
-        let full_page = tombstones.len() >= TOMBSTONES_PER_ROUND;
-        'rows: for tomb in tombstones {
-            if !out.buckets.contains(&tomb.bucket) {
-                out.buckets.push(tomb.bucket.clone());
-            }
-            for c in &tomb.chunks {
-                let mut got = 0usize;
-                for (slot, loc) in c.pieces.iter().enumerate() {
-                    let Some(loc) = loc else { continue };
-                    let fetched = if slot as u32 == node.my_slot() {
-                        node.store.get_piece(loc).await.map_err(|e| e.to_string())
-                    } else {
-                        match st.snap.node_by_slot(slot as u32).map(|n| n.id as u64) {
-                            None => Err("no node in the slot".to_string()),
-                            Some(p) => match node.cluster.get_piece(p, loc).await {
-                                Ok(b) if blake3::hash(&b).as_bytes() == &loc.blake3 => Ok(b),
-                                Ok(_) => Err("corrupt".to_string()),
-                                Err(e) => Err(e.to_string()),
-                            },
-                        }
-                    };
-                    let data = match fetched {
-                        Ok(d) => d,
-                        Err(e) => {
-                            out.skipped.push(format!(
-                                "chunk {} in {}: slot {slot}: {e}",
-                                azlin_proto::hex(&c.id),
-                                tomb.bucket
-                            ));
-                            continue;
-                        }
-                    };
-                    if bundle.body.len() + data.len() + 32 > BUNDLE_MAX && !bundle.index.is_empty()
-                    {
-                        flush(
-                            node,
-                            &s3,
-                            &http,
-                            &block,
-                            &day,
-                            t,
-                            &mut seq,
-                            &mut bundle,
-                            &mut done_cursor,
-                            held,
-                            &endpoint,
-                            &target_bucket,
-                            &mut out,
-                        )
-                        .await?;
-                    }
-                    bundle.push(
-                        (&tomb.bucket, &tomb.key, tomb.version),
-                        &c.id,
-                        slot as u8,
-                        &data,
-                    );
-                    got += 1;
-                }
-                if got < k {
-                    // not restorable from what went out: this tombstone and everything after it
-                    // wait for the next pass (the cursor stops before it)
-                    log::warn!(target: "azlin::cold_export", "cold export: chunk {} of a deleted object in {} has {got} of the {k} pieces it needs; held for the next pass", azlin_proto::hex(&c.id), tomb.bucket);
-                    held = Some(tomb.deleted_at);
-                    break 'rows;
-                }
-            }
-            bundle.last_whole = Some(tomb.deleted_at);
-            after = Some((tomb.deleted_at, tomb.bucket, tomb.key, tomb.version));
-        }
-        if held.is_some() || !full_page {
-            break;
-        }
-    }
-    flush(
+    let live = Live {
         node,
-        &s3,
-        &http,
-        &block,
-        &day,
-        t,
-        &mut seq,
-        &mut bundle,
-        &mut done_cursor,
-        held,
-        &endpoint,
-        &target_bucket,
-        &mut out,
-    )
-    .await?;
-    out.cursor = done_cursor;
+        st,
+        client,
+        s3: &s3,
+        http: &http,
+    };
+    let pass = Pass {
+        block_id: block.id,
+        block_name: &block.name,
+        long: &long,
+        k: node.layout().k,
+        target: format!("{endpoint}/{target_bucket}"),
+        started: now(),
+        all,
+    };
+    run(&live, &pass, &mut out).await?;
     if !out.skipped.is_empty() {
         log::warn!(target: "azlin::cold_export", "cold export: {} piece(s) or bundle(s) skipped, the first: {}", out.skipped.len(), out.skipped.first().map(String::as_str).unwrap_or(""));
     }
@@ -499,45 +538,138 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     Ok(out)
 }
 
+/// The pass itself over `src`: reads every piece of the tombstones from the cursor on, uploads
+/// full bundles, records each uploaded one with its cursor, and sets `out.cursor`.
+pub async fn run<S: ColdSource>(src: &S, pass: &Pass<'_>, out: &mut Outcome) -> Result<(), String> {
+    let cursor = src.cursor(pass.block_id).await?;
+    let since = export_since(cursor, pass.all);
+    let day = ymd(pass.started);
+    let mut bundle = Bundle::new();
+    let mut seq = 0u32;
+    let mut done_cursor = cursor;
+    let mut held: Option<i64> = None;
+    // the last tombstone read in this call: rounds continue right after it (the overlap is for the
+    // next call only)
+    let mut after: Option<(i64, String, String, u64)> = None;
+    for _round in 0..ROUNDS_PER_PASS {
+        let page = match &after {
+            None => src.tombstones(pass.long, since, None, TOMBSTONES_PER_ROUND),
+            Some((d, b, key, v)) => src.tombstones(
+                pass.long,
+                *d,
+                Some((b.as_str(), key.as_str(), *v)),
+                TOMBSTONES_PER_ROUND,
+            ),
+        };
+        let tombstones: Vec<ColdTombstone> = page?;
+        let full_page = tombstones.len() >= TOMBSTONES_PER_ROUND;
+        'rows: for tomb in tombstones {
+            if !out.buckets.contains(&tomb.bucket) {
+                out.buckets.push(tomb.bucket.clone());
+            }
+            for c in &tomb.chunks {
+                let mut got = 0usize;
+                for (slot, loc) in c.pieces.iter().enumerate() {
+                    let Some(loc) = loc else { continue };
+                    let data = match src.piece(slot as u32, loc).await {
+                        Ok(d) => d,
+                        Err(e) => {
+                            out.skipped.push(format!(
+                                "chunk {} in {}: slot {slot}: {e}",
+                                azlin_proto::hex(&c.id),
+                                tomb.bucket
+                            ));
+                            continue;
+                        }
+                    };
+                    if bundle.body.len() + data.len() + 32 > BUNDLE_MAX && !bundle.index.is_empty()
+                    {
+                        flush(
+                            src,
+                            pass,
+                            &day,
+                            &mut seq,
+                            &mut bundle,
+                            &mut done_cursor,
+                            held,
+                            out,
+                        )
+                        .await?;
+                    }
+                    bundle.push(
+                        (&tomb.bucket, &tomb.key, tomb.version),
+                        &c.id,
+                        slot as u8,
+                        &data,
+                    );
+                    got += 1;
+                }
+                if got < pass.k {
+                    // not restorable from what went out: this tombstone and everything after it
+                    // wait for the next pass (the cursor stops before it)
+                    log::warn!(target: "azlin::cold_export", "cold export: chunk {} of a deleted object in {} has {got} of the {} pieces it needs; held for the next pass", azlin_proto::hex(&c.id), tomb.bucket, pass.k);
+                    held = Some(tomb.deleted_at);
+                    break 'rows;
+                }
+            }
+            bundle.last_whole = Some(tomb.deleted_at);
+            after = Some((tomb.deleted_at, tomb.bucket, tomb.key, tomb.version));
+        }
+        if held.is_some() || !full_page {
+            break;
+        }
+    }
+    flush(
+        src,
+        pass,
+        &day,
+        &mut seq,
+        &mut bundle,
+        &mut done_cursor,
+        held,
+        out,
+    )
+    .await?;
+    out.cursor = done_cursor;
+    Ok(())
+}
+
 /// Uploads the bundle (if it holds anything) and records it with its cursor; an upload that fails
 /// stops the pass before the record, so the cursor stays where the last stored bundle left it.
 #[allow(clippy::too_many_arguments)]
-async fn flush(
-    node: &Node,
-    s3: &S3Client,
-    http: &reqwest::Client,
-    block: &azlin_proto::control::Block,
+async fn flush<S: ColdSource>(
+    src: &S,
+    pass: &Pass<'_>,
     day: &str,
-    pass_start: i64,
     seq: &mut u32,
     bundle: &mut Bundle,
     done_cursor: &mut i64,
     held: Option<i64>,
-    endpoint: &str,
-    target_bucket: &str,
     out: &mut Outcome,
 ) -> Result<(), String> {
     if bundle.index.is_empty() {
         return Ok(());
     }
-    let client = node.control.client().ok_or("no control plane")?;
     let full = std::mem::replace(bundle, Bundle::new());
     // the row that continues in the next bundle starts it whole again: carry its time forward
     bundle.last_whole = None;
-    let key = bundle_key(&block.name, day, pass_start, *seq);
+    let key = bundle_key(pass.block_name, day, pass.started, *seq);
     *seq += 1;
     let idx_json = serde_json::to_vec(&full.index).map_err(|e| e.to_string())?;
     let (pieces, bytes) = (full.index.len(), full.body.len());
-    upload(http, s3, &key, full.body, idx_json).await?;
+    src.upload(&key, full.body, idx_json).await?;
     let cursor = bundle_cursor(*done_cursor, full.last_whole, held);
-    let row = Stmt::new(
-        "insert or replace into cold_bundles(block_id, day, object_key, target, bytes, pieces, exported_until, created_at, uploaded_at) values(?,?,?,?,?,?,?,?,?)",
-        args![block.id, day.to_string(), key.clone(), format!("{endpoint}/{target_bucket}"), bytes as i64, pieces as i64, cursor, pass_start, now()],
-    );
-    client
-        .execute_many(&[row])
-        .await
-        .map_err(|e| e.to_string())?;
+    let row = BundleRow {
+        block_id: pass.block_id,
+        day: day.to_string(),
+        object_key: key.clone(),
+        target: pass.target.clone(),
+        bytes: bytes as i64,
+        pieces: pieces as i64,
+        exported_until: cursor,
+        created_at: pass.started,
+    };
+    src.record(&row).await?;
     *done_cursor = cursor;
     out.bundles.push(key);
     out.pieces += pieces as u64;
@@ -617,6 +749,270 @@ mod tests {
         );
         assert!(read_bundle(b"ZZCB").is_err(), "not a bundle");
         assert_eq!(read_bundle(MAGIC).unwrap(), vec![], "an empty bundle");
+    }
+
+    /// A stand-in node: a real meta.db, pieces by disk name (a disk in `down` answers an error),
+    /// the uploads and the `cold_bundles` rows it was given.
+    struct Stand {
+        db: std::sync::Mutex<super::super::meta::db::MetaDb>,
+        pieces: std::collections::HashMap<String, Vec<u8>>,
+        down: std::sync::Mutex<Vec<String>>,
+        uploads: std::sync::Mutex<Vec<(String, Vec<u8>, Vec<u8>)>>,
+        rows: std::sync::Mutex<Vec<BundleRow>>,
+        upload_fails: std::sync::atomic::AtomicBool,
+    }
+
+    impl ColdSource for Stand {
+        fn tombstones(
+            &self,
+            long: &[String],
+            since: i64,
+            tie: Option<(&str, &str, u64)>,
+            limit: usize,
+        ) -> Result<Vec<ColdTombstone>, String> {
+            self.db
+                .lock()
+                .unwrap()
+                .cold_tombstones_after(long, since, tie, limit)
+                .map_err(|e| e.to_string())
+        }
+
+        fn piece<'a>(
+            &'a self,
+            _slot: u32,
+            loc: &'a Locator,
+        ) -> Fut<'a, Result<bytes::Bytes, String>> {
+            Box::pin(async move {
+                if self.down.lock().unwrap().contains(&loc.disk) {
+                    return Err::<bytes::Bytes, String>("disk down".to_string());
+                }
+                let Some(b) = self.pieces.get(&loc.disk) else {
+                    return Err("no such piece".to_string());
+                };
+                if blake3::hash(b).as_bytes() != &loc.blake3 {
+                    return Err("corrupt".to_string());
+                }
+                Ok(bytes::Bytes::from(b.clone()))
+            })
+        }
+
+        fn upload<'a>(
+            &'a self,
+            key: &'a str,
+            body: Vec<u8>,
+            index: Vec<u8>,
+        ) -> Fut<'a, Result<(), String>> {
+            Box::pin(async move {
+                if self.upload_fails.load(Ordering::Relaxed) {
+                    return Err::<(), String>(format!("{key}: 503"));
+                }
+                self.uploads
+                    .lock()
+                    .unwrap()
+                    .push((key.to_string(), body, index));
+                Ok(())
+            })
+        }
+
+        fn cursor(&self, block_id: i64) -> Fut<'_, Result<i64, String>> {
+            let rows = self.rows.lock().unwrap();
+            let c = rows
+                .iter()
+                .filter(|r| r.block_id == block_id)
+                .map(|r| r.exported_until)
+                .max()
+                .unwrap_or(0);
+            Box::pin(async move { Ok::<i64, String>(c) })
+        }
+
+        fn record<'a>(&'a self, row: &'a BundleRow) -> Fut<'a, Result<(), String>> {
+            self.rows.lock().unwrap().push(row.clone());
+            Box::pin(async { Ok::<(), String>(()) })
+        }
+    }
+
+    /// TESTREVIEW27 (coldexport.rs:589): the pass itself never ran. It runs here over a real
+    /// meta.db: every piece of an uploaded bundle is the piece meta.db's chunk names (its hash),
+    /// a short bucket's tombstone never goes out, a chunk with fewer than k pieces read holds
+    /// the cursor before its tombstone (and the next pass takes it), and an upload that fails
+    /// records nothing.
+    #[tokio::test]
+    async fn the_pass_uploads_the_pieces_meta_db_names_and_holds_a_chunk_short_of_k() {
+        use super::super::meta::db::MetaDb;
+        use azlin_proto::raft::{ChunkRef, ObjectMeta, QuotaCheck, RaftRequest, StoredBytes};
+        let mut db = MetaDb::open_memory().unwrap();
+        let mut pieces = std::collections::HashMap::new();
+        let mut index = 0u64;
+        let mut apply = |db: &mut MetaDb, req: RaftRequest| {
+            index += 1;
+            let tx = db.conn.transaction().unwrap();
+            MetaDb::apply(&tx, index, &req).unwrap();
+            tx.commit().unwrap();
+        };
+        // (bucket, key, chunk id byte, pieces stored of 6, delete time)
+        let objects = [
+            ("long", "a", 1u8, 6usize, 100i64),
+            ("short", "s", 2, 6, 150),
+            ("long", "b", 3, 5, 200),
+            ("long", "c", 4, 6, 300),
+        ];
+        for (bucket, key, id, stored, at) in objects {
+            let locs = (0..6usize)
+                .map(|slot| {
+                    (slot < stored).then(|| {
+                        let bytes = vec![id ^ (slot as u8) ^ 0x5a; 40 + slot];
+                        let disk = format!("c{id}s{slot}");
+                        let loc = Locator {
+                            disk: disk.clone(),
+                            volume: 1,
+                            offset: 0,
+                            len: bytes.len() as u32,
+                            blake3: *blake3::hash(&bytes).as_bytes(),
+                        };
+                        pieces.insert(disk, bytes);
+                        loc
+                    })
+                })
+                .collect();
+            let chunk = ChunkRef {
+                id: [id; 16],
+                len: 100,
+                piece_len: 64,
+                rot: 0,
+                pieces: locs,
+                blake3: [0; 32],
+                epoch: 0,
+            };
+            let put = RaftRequest::Put {
+                bucket: bucket.into(),
+                key: key.into(),
+                meta: ObjectMeta {
+                    size: 100,
+                    etag: format!("e{id}"),
+                    chunks: vec![chunk],
+                    ..Default::default()
+                },
+                if_match: None,
+                if_none_match_any: false,
+                quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+            };
+            apply(&mut db, put);
+            let del = RaftRequest::Delete {
+                bucket: bucket.into(),
+                key: key.into(),
+                at,
+                if_match: None,
+            };
+            apply(&mut db, del);
+        }
+        let ret = RaftRequest::Retention {
+            at: 1000,
+            uploads_before: 0,
+            cold_before: 500,
+            purge: vec![],
+        };
+        apply(&mut db, ret);
+        let long = vec!["long".to_string()];
+        // meta.db's own word on each chunk's pieces
+        let named: std::collections::HashMap<[u8; 16], ChunkRef> = db
+            .cold_tombstones(&long, 0, 10)
+            .unwrap()
+            .into_iter()
+            .flat_map(|t| t.chunks)
+            .map(|c| (c.id, c))
+            .collect();
+        assert_eq!(
+            named.len(),
+            3,
+            "a, b and c are cold tombstones of the long bucket"
+        );
+        let stand = Stand {
+            db: std::sync::Mutex::new(db),
+            pieces,
+            down: std::sync::Mutex::new(vec!["c3s0".into(), "c3s1".into()]),
+            uploads: Default::default(),
+            rows: Default::default(),
+            upload_fails: Default::default(),
+        };
+        let started = 1_800_000_000;
+        let pass = |started: i64, all: bool| Pass {
+            block_id: 7,
+            block_name: "blk",
+            long: &long,
+            k: 4,
+            target: "https://cold.test/azlin-cold".into(),
+            started,
+            all,
+        };
+        // every piece read back is the one meta.db names for its chunk and slot
+        let check = |body: &[u8], index: &[u8]| -> Vec<BundlePiece> {
+            let back = read_bundle(body).expect("an AZCB bundle");
+            let idx: Vec<serde_json::Value> = serde_json::from_slice(index).unwrap();
+            assert_eq!(idx.len(), back.len(), "one index entry per piece");
+            for (p, e) in back.iter().zip(&idx) {
+                let loc = named[&p.chunk].pieces[usize::from(p.slot)]
+                    .as_ref()
+                    .expect("meta.db names a piece in that slot");
+                assert_eq!(blake3::hash(&p.bytes).as_bytes(), &loc.blake3);
+                assert_eq!(e["offset"], p.offset);
+                assert_eq!(e["chunk"], azlin_proto::hex(&p.chunk));
+                assert_eq!(e["bucket"], "long");
+            }
+            back
+        };
+
+        let mut out = Outcome::default();
+        run(&stand, &pass(started, false), &mut out).await.unwrap();
+        assert_eq!(out.cursor, 100, "held before b (200), past a (100)");
+        assert_eq!(out.buckets, vec!["long".to_string()]);
+        assert_eq!(out.skipped.len(), 2, "{:?}", out.skipped);
+        assert!(out.skipped[0].contains("slot 0") && out.skipped[1].contains("slot 1"));
+        {
+            let up = stand.uploads.lock().unwrap();
+            assert_eq!(up.len(), 1);
+            assert_eq!(up[0].0, bundle_key("blk", &ymd(started), started, 0));
+            let back = check(&up[0].1, &up[0].2);
+            let of = |id: u8| back.iter().filter(|p| p.chunk == [id; 16]).count();
+            assert_eq!(of(1), 6, "a whole");
+            assert_eq!(of(2), 0, "the short bucket's tombstone never goes out");
+            assert_eq!(of(4), 0, "nothing after the held tombstone");
+            let rows = stand.rows.lock().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (
+                    rows[0].exported_until,
+                    rows[0].pieces as usize,
+                    rows[0].bytes as usize
+                ),
+                (100, back.len(), up[0].1.len())
+            );
+            assert_eq!(rows[0].target, "https://cold.test/azlin-cold");
+        }
+
+        // the disks are back: the next pass reads from the cursor (an hour back) and takes b and c
+        stand.down.lock().unwrap().clear();
+        let mut out = Outcome::default();
+        run(&stand, &pass(started + 60, false), &mut out)
+            .await
+            .unwrap();
+        assert_eq!(out.cursor, 300);
+        assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+        {
+            let up = stand.uploads.lock().unwrap();
+            assert_eq!(up.len(), 2);
+            let back = check(&up[1].1, &up[1].2);
+            let of = |id: u8| back.iter().filter(|p| p.chunk == [id; 16]).count();
+            assert_eq!((of(3), of(4)), (5, 6), "b's five stored pieces, c whole");
+            assert_eq!(stand.rows.lock().unwrap()[1].exported_until, 300);
+        }
+
+        // an upload that fails records nothing: the cursor stays
+        stand.upload_fails.store(true, Ordering::Relaxed);
+        let mut out = Outcome::default();
+        let e = run(&stand, &pass(started + 120, true), &mut out).await;
+        assert!(e.is_err_and(|e| e.contains("503")));
+        assert_eq!(stand.rows.lock().unwrap().len(), 2);
+        assert!(out.bundles.is_empty());
     }
 
     #[test]
