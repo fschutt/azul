@@ -1215,7 +1215,7 @@ mod tests {
             last_rollback_age: None,
             promoted_age: promoted_age(dir.path(), "b", 4600),
             other_version: Some("1.2.0"),
-            signed_floor: None,
+            signed_floor: Read::Absent,
         };
         assert!(
             matches!(rollback_decision(&facts), Rollback::Stay(_)),

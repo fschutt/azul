@@ -3916,7 +3916,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let gate = db.retained("drive-a").unwrap();
+        let gate = db.retained("drive-a").required("retained").unwrap();
         assert_eq!(gate, 300, "the trash, not the live 57 bytes");
         let header = s3::owner_usage_proof(&db, 7, "drive-a", 57, &seed, t).expect("signed");
         let key_of = |id: i64| (id == 7).then(|| pubkey.clone());
