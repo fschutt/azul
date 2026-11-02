@@ -186,8 +186,10 @@ pub fn wrangler_version(path: &Path) -> Option<String> {
 pub struct Inputs {
     /// The control plane's database, over HTTP.
     pub control_url: String,
-    /// The Workers' read-write token for it.
+    /// The token Worker's read-write token for it.
     pub control_token: azlin_proto::Secret<String>,
+    /// The watcher's token for it: its own tables only (C41).
+    pub watcher_token: azlin_proto::Secret<String>,
     /// The token server's own address (its pages and webhooks name it).
     pub token_url: String,
     pub token_master: azlin_proto::Secret<String>,
@@ -275,7 +277,7 @@ pub fn dev_vars(w: Worker, i: &Inputs) -> Result<String, String> {
         Worker::Watcher => {
             let hook = i.hook_url.trim_end_matches('/');
             dotenv(&mut out, "CONTROL_URL", &i.control_url)?;
-            dotenv(&mut out, "CONTROL_TOKEN", i.control_token.expose())?;
+            dotenv(&mut out, "CONTROL_TOKEN", i.watcher_token.expose())?;
             dotenv(
                 &mut out,
                 "DISCORD_WEBHOOK",

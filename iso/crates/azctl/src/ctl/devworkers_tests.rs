@@ -13,6 +13,7 @@ fn inputs() -> Inputs {
     Inputs {
         control_url: "http://127.0.0.1:8080".into(),
         control_token: "ey.control.rw".into(),
+        watcher_token: "ey.control.watcher".into(),
         token_url: "http://127.0.0.1:8081".into(),
         token_master: "bWFzdGVy".into(),
         issuer_keys: r#"{"1TB":{"2026":"k"}}"#.into(),
@@ -123,10 +124,24 @@ fn the_watcher_pages_the_test_webhook_and_meet_keeps_its_rooms_in_the_apps_datab
     ));
 }
 
+/// ARCH27 C41: on the local stack the watcher ran on the token Worker's read-write token. It runs
+/// on its own, of its own tables, as on Turso; the token Worker keeps the read-write one.
+#[test]
+fn c41_the_local_watcher_runs_on_its_own_token_not_the_token_workers() {
+    let w = dev_vars(Worker::Watcher, &inputs()).unwrap();
+    assert!(
+        w.lines().any(|l| l == "CONTROL_TOKEN='ey.control.watcher'"),
+        "{w}"
+    );
+    assert!(!w.contains("ey.control.rw"), "{w}");
+    let t = dev_vars(Worker::Token, &inputs()).unwrap();
+    assert!(!t.contains("ey.control.watcher"), "{t}");
+}
+
 #[test]
 fn a_value_with_a_single_quote_cannot_go_into_dev_vars() {
     let mut i = inputs();
-    i.control_token = "it's".into();
+    i.watcher_token = "it's".into();
     let e = dev_vars(Worker::Watcher, &i).unwrap_err();
     assert!(e.contains("CONTROL_TOKEN"), "{e}");
 }

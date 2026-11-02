@@ -1853,17 +1853,29 @@ pub const LOCAL_NODE_TOKEN_DAYS: Days = Days::new(365);
 /// ([`azlin_token::upkeep::node_permissions`], M10). The local stand-in holds it to them, so a
 /// statement of the node on a table without a grant fails on the local stack as on Turso (C04).
 pub fn mint_node_jwt(seed: &Seed, exp: i64, node: &str) -> anyhow::Result<String> {
-    let grants = azlin_token::upkeep::node_permissions()
+    mint_scoped_jwt(seed, exp, node, &azlin_token::upkeep::node_permissions())
+}
+
+/// A token from the environment's JWT seed that reaches only the tables `permissions` names (its
+/// `fine_grained_permissions`, as Turso's Platform API takes them): a node's ([`mint_node_jwt`]),
+/// the local stack's watcher's (ARCH27 C41).
+pub fn mint_scoped_jwt(
+    seed: &Seed,
+    exp: i64,
+    sub: &str,
+    permissions: &serde_json::Value,
+) -> anyhow::Result<String> {
+    let grants = permissions
         .get("fine_grained_permissions")
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("the node's permissions name no tables"))?;
+        .ok_or_else(|| anyhow::anyhow!("{sub}'s permissions name no tables"))?;
     sign_jwt(
         seed,
         &JwtClaims {
             a: "rw".into(),
             exp,
             iat: Some(now()),
-            sub: Some(node.to_string()),
+            sub: Some(sub.to_string()),
             fine_grained_permissions: Some(grants),
         },
     )

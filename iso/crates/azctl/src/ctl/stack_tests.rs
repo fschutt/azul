@@ -81,6 +81,30 @@ fn the_stacks_keys_are_made_once_and_signed_by_the_right_key() {
     );
     let control_rw = std::fs::read_to_string(p.control_rw()).unwrap();
     assert_eq!(control_rw.split('.').count(), 3, "a JWT");
+    // C41: the watcher's token names its own tables; the token Worker's names none
+    let claims = |jwt: &str| -> serde_json::Value {
+        use base64::Engine;
+        let body = jwt.split('.').nth(1).unwrap();
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(body)
+            .unwrap();
+        serde_json::from_slice(&raw).unwrap()
+    };
+    let watcher = claims(&std::fs::read_to_string(p.control_watcher()).unwrap());
+    let rules = watcher["fine_grained_permissions"]
+        .as_array()
+        .expect("scoped");
+    let tables: Vec<&str> = rules
+        .iter()
+        .flat_map(|r| r["t"].as_array().unwrap().iter())
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(tables.contains(&"pages"), "{tables:?}");
+    assert!(!tables.contains(&"drives"), "{tables:?}");
+    assert_eq!(watcher["sub"], "watcher");
+    assert!(claims(&control_rw)
+        .get("fine_grained_permissions")
+        .map_or(true, |v| v.is_null()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -106,7 +130,7 @@ fn the_stacks_test_secrets_sit_on_its_port_base_under_names_the_setup_page_knows
     let mut cfg = LocalConfig::default();
     cfg.services.port_base = Some(18_080);
     let s = LocalStack::plan(&cfg, &StackRequest::default(), &found).unwrap();
-    let v = dev_secret_values(&s, "a-token\n");
+    let v = dev_secret_values(&s, "a-token\n", "w-token\n");
     let get = |k: &str| v.iter().find(|(n, _)| n == k).map(|(_, x)| x.as_str());
     assert_eq!(get("offsite.url"), Some("http://127.0.0.1:18797/"));
     assert_eq!(get("offsite.user"), Some("azlin-local"));
@@ -128,7 +152,11 @@ fn the_stacks_test_secrets_sit_on_its_port_base_under_names_the_setup_page_knows
     );
     assert_eq!(get("watcher.control_url"), Some("http://127.0.0.1:18080"));
     assert_eq!(get("token-server.control_token"), Some("a-token"));
-    assert_eq!(get("watcher.control_token"), Some("a-token"));
+    assert_eq!(
+        get("watcher.control_token"),
+        Some("w-token"),
+        "the watcher's own (C41)"
+    );
     for (name, value) in &v {
         assert!(super::super::setup::secret_key_ok(name), "{name}");
         assert!(
@@ -143,7 +171,7 @@ fn the_stacks_test_secrets_sit_on_its_port_base_under_names_the_setup_page_knows
             "{provider}: the local environment uses none"
         );
     }
-    let without = dev_secret_values(&s, "");
+    let without = dev_secret_values(&s, "", "");
     assert!(
         !without.iter().any(|(n, _)| n.ends_with(".control_token")),
         "{without:?}"

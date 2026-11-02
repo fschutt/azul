@@ -117,6 +117,7 @@ fn k11_structs_that_hold_secrets_show_none_in_their_debug() {
     };
     let inputs = super::devworkers::Inputs {
         control_token: NEVER.into(),
+        watcher_token: NEVER.into(),
         token_master: NEVER.into(),
         issuer_keys: NEVER.into(),
         webhook_secret: NEVER.into(),

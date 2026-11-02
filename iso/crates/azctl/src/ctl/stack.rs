@@ -123,9 +123,14 @@ impl StackPaths {
         self.keys.join("apps-db").join("rw.jwt")
     }
 
-    /// The Workers' read-write token for the control plane.
+    /// The token Worker's read-write token for the control plane.
     pub fn control_rw(&self) -> PathBuf {
         self.keys.join("control-rw.jwt")
+    }
+
+    /// The watcher's token for the control plane: its own tables only, as on Turso (C41).
+    pub fn control_watcher(&self) -> PathBuf {
+        self.keys.join("control-watcher.jwt")
     }
 
     /// The token Worker's issuer keys.
@@ -149,13 +154,14 @@ const TOKEN_SECS: i64 = 365 * 86_400;
 
 /// Makes the stack's keys that are not there yet: the apps' database's own key (a Worker's token
 /// for it must not open the control plane, as with two Turso databases) and its read-write
-/// token, and the Workers' read-write token for the control plane (signed by `control`).
+/// token, and the Workers' tokens for the control plane (signed by `control`): the token
+/// Worker's read-write one, the watcher's of its own tables (ARCH27 C41).
 ///
 /// # Errors
 /// A file that cannot be written, or a key file that does not read.
 pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::Result<()> {
     use super::config::write_private;
-    use super::control::{jwt_public_pem, mint_jwt};
+    use super::control::{jwt_public_pem, mint_jwt, mint_scoped_jwt};
     std::fs::create_dir_all(p.keys.join("apps-db"))?;
     let seed_path = p.apps_db_seed();
     if !seed_path.exists() {
@@ -180,6 +186,11 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
         let t = mint_jwt(control, "rw", until, Some("workers"))?;
         write_private(&p.control_rw(), t.as_bytes())?;
     }
+    if !p.control_watcher().exists() {
+        let perms = azlin_proto::watcher::watcher_permissions();
+        let t = mint_scoped_jwt(control, until, "watcher", &perms)?;
+        write_private(&p.control_watcher(), t.as_bytes())?;
+    }
     Ok(())
 }
 
@@ -188,10 +199,15 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
 /// The test values the stack keeps in the local environment's own secrets repo (`file.key`,
 /// value), where the Setup page finds them: the off-site copy at the mock host's WebDAV stand-in
 /// (it takes any login), the watcher's channels at its test webhook (the addresses the stack's
-/// watcher pages, ctl/devworkers.rs), the Workers' access to the control plane's database with
-/// `control_token` (left out when there is none). No Cloudflare, provider or Turso Platform
+/// watcher pages, ctl/devworkers.rs), the Workers' access to the control plane's database: the
+/// token server's with `control_token`, the watcher's with its own `watcher_token` (each left out
+/// when there is none). No Cloudflare, provider or Turso Platform
 /// values: the local environment uses none of them.
-pub fn dev_secret_values(s: &LocalStack, control_token: &str) -> Vec<(String, String)> {
+pub fn dev_secret_values(
+    s: &LocalStack,
+    control_token: &str,
+    watcher_token: &str,
+) -> Vec<(String, String)> {
     let hook_url = s.hook_url();
     let hook = hook_url.trim_end_matches('/');
     let control = s.url(Component::ControlDb);
@@ -211,7 +227,10 @@ pub fn dev_secret_values(s: &LocalStack, control_token: &str) -> Vec<(String, St
     let token = control_token.trim();
     if !token.is_empty() {
         v.push(("token-server.control_token", token.to_string()));
-        v.push(("watcher.control_token", token.to_string()));
+    }
+    let watcher = watcher_token.trim();
+    if !watcher.is_empty() {
+        v.push(("watcher.control_token", watcher.to_string()));
     }
     v.into_iter().map(|(k, x)| (k.to_string(), x)).collect()
 }
@@ -225,10 +244,11 @@ pub fn dev_secret_values(s: &LocalStack, control_token: &str) -> Vec<(String, St
 pub fn fill_dev_secrets(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow::Result<()> {
     dev::dev_secret_env_public();
     let token = text_of(&p.control_rw()).unwrap_or_default();
+    let watcher = text_of(&p.control_watcher()).unwrap_or_default();
     let changed = super::secrets::fill(
         cfg,
         DEV_ENV,
-        &dev_secret_values(s, &token),
+        &dev_secret_values(s, &token, &watcher),
         "secrets: the local stack's test values",
     )?;
     let repo = super::secrets::repo(cfg, false)?;
@@ -632,6 +652,7 @@ async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<In
     Ok(Inputs {
         control_url: s.url(Component::ControlDb),
         control_token: need(&p.control_rw())?.into(),
+        watcher_token: need(&p.control_watcher())?.into(),
         token_url: s.url(Component::TokenServer),
         token_master: need(&dir.join("token-master"))?.into(),
         issuer_keys: issuer_keys.into(),
