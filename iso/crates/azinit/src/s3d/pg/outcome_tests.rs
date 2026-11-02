@@ -128,3 +128,22 @@ async fn k5_3_the_check_of_a_chunk_whose_metadata_does_not_read_is_red() {
     assert_eq!(one.receipts_ok, Some(false), "K5-3: unread receipts pass");
     assert_eq!(one.level(), Level::Red);
 }
+
+/// K5 (pg/mod.rs maps file): a `pg-maps.json` that does not decode was dropped with `.ok()`,
+/// and a restart forgot the earlier epochs' holders without a word. It is said now; a file that
+/// is not there is still nothing to say.
+#[test]
+fn k5_an_unreadable_maps_file_is_said_not_read_as_no_earlier_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(super::MAPS_FILE);
+    let (kept, problem) = super::load_maps(&path);
+    assert!(kept.last.is_none() && kept.earlier.is_empty());
+    assert_eq!(problem, None, "no file is nothing to say");
+    std::fs::write(&path, br#"{"v":1,"last":null,"earlier":[]}"#).unwrap();
+    assert_eq!(super::load_maps(&path).1, None, "setup: a whole file reads");
+    std::fs::write(&path, b"{\"v\":1,\"last\":").unwrap();
+    let (kept, problem) = super::load_maps(&path);
+    assert!(kept.last.is_none() && kept.earlier.is_empty());
+    let why = problem.expect("K5: a broken maps file read as no earlier maps, unsaid");
+    assert!(why.contains("pg-maps.json"), "{why}");
+}

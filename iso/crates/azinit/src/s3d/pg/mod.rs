@@ -148,6 +148,26 @@ struct MapsFile {
     earlier: Vec<ClusterMap>,
 }
 
+/// What [`MAPS_FILE`] at `path` holds: none when it is not there; when it does not read or decode
+/// also none, and the second value says why (K5: it was dropped without a word, and a restart
+/// forgot the earlier epochs' holders unseen).
+fn load_maps(path: &Path) -> (MapsFile, Option<String>) {
+    match crate::util::safe_fs::read_regular(path, MAPS_FILE_MAX) {
+        Ok(b) => match serde_json::from_slice::<MapsFile>(&b) {
+            Ok(f) => (f, None),
+            Err(e) => (
+                MapsFile::default(),
+                Some(format!("{}: does not decode: {e}", path.display())),
+            ),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (MapsFile::default(), None),
+        Err(e) => (
+            MapsFile::default(),
+            Some(format!("{}: {e}", path.display())),
+        ),
+    }
+}
+
 /// This server's disks the passes and the scrub work on, and the changes since the last look.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Serving {
@@ -257,11 +277,15 @@ impl PgEngine {
         }
         // the maps a pass before the restart still listed holders of
         let maps_file = dir.map(|d| d.join(MAPS_FILE));
-        let kept = maps_file
-            .as_deref()
-            .and_then(|p| crate::util::safe_fs::read_regular(p, MAPS_FILE_MAX).ok())
-            .and_then(|b| serde_json::from_slice::<MapsFile>(&b).ok())
-            .unwrap_or_default();
+        let (kept, problem) = maps_file.as_deref().map(load_maps).unwrap_or_default();
+        if let Some(why) = problem {
+            crate::event!(
+                log::Level::Error,
+                "pg_engine",
+                "{why}: the earlier maps' holders are forgotten; their groups repair from the \
+                 current map's holders and the strays go home"
+            );
+        }
         let maps: (Option<Arc<ClusterMap>>, Vec<Arc<ClusterMap>>) = (
             kept.last.map(Arc::new),
             kept.earlier
