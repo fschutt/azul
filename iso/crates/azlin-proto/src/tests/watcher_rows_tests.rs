@@ -260,7 +260,8 @@ fn round2_a_disks_missing_event_reaches_the_facts_and_pages() {
     assert_eq!(n(1).disks_missing_at, None);
     let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
     assert!(keys.iter().any(|x| x == "disks-missing:n2"), "{keys:?}");
-    assert!(EVENTS_SQL.contains("'disks_missing'"), "{EVENTS_SQL}");
+    let sql = events_sql();
+    assert!(sql.contains("'disks_missing'"), "{sql}");
 }
 
 /// The bucket moves' freeze knobs reach their blocks' facts: one that names another block than its

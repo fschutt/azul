@@ -104,6 +104,7 @@ event_kinds! {
     DiskMove = "disk_move" => EventClass::Info, Origin::Node;
     DiskRequest = "disk_request" => EventClass::Info, Origin::Node;
     DiskReturned = "disk_returned" => EventClass::Info, Origin::Node;
+    DisksMissing = "disks_missing" => EventClass::Paged, Origin::Node;
     DisksServerWide = "disks_server_wide" => EventClass::Paged, Origin::Node;
     Dns = "dns" => EventClass::Info, Origin::Node;
     DnsForget = "dns_forget" => EventClass::Info, Origin::Node;
