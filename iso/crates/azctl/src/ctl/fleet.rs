@@ -2355,10 +2355,11 @@ async fn copy_object(
     o: &Listed,
     cond: Vec<(String, String)>,
     mark: &(String, String),
+    part: ByteSize,
 ) -> anyhow::Result<Copied> {
     use super::testing::{header, send};
     let now = azinit::util::now;
-    if ByteSize::new(o.size) <= MOVE_PART {
+    if ByteSize::new(o.size) <= part {
         let (st, h, data) = send(http, src.get_object(now(), &o.key, None, vec![])).await?;
         if st == 404 {
             return Ok(Copied::Gone);
@@ -2389,7 +2390,7 @@ async fn copy_object(
         return Ok(Copied::Bytes(len));
     }
     // a big object: its headers, then ranges of this one version (If-Match) as parts
-    let plan = part_plan(&o.key, ByteSize::new(o.size), MOVE_PART)?;
+    let plan = part_plan(&o.key, ByteSize::new(o.size), part)?;
     let (hst, h, _) = send(http, src.head_object(now(), &o.key)).await?;
     if hst == 404 {
         return Ok(Copied::Gone);
@@ -2571,16 +2572,18 @@ async fn copy_pass(
             let results = futures::stream::iter(work)
                 .map(|(st, o, cond)| async move {
                     match st {
-                        MoveStep::Copy => copy_object(http, src, dst, &o, cond, mark).await,
+                        MoveStep::Copy => {
+                            copy_object(http, src, dst, &o, cond, mark, MOVE_PART).await
+                        }
                         // the same bytes are there: kept if they are a mover's copy
                         MoveStep::Mark => match mover_copy_on(http, dst, &o.key).await? {
                             Some(true) => Ok(Copied::Same),
-                            _ => copy_object(http, src, dst, &o, vec![], mark).await,
+                            _ => copy_object(http, src, dst, &o, vec![], mark, MOVE_PART).await,
                         },
                         // a late write over the mover's copy only (PutIfMoved): a client's
                         // write or delete on the destination since the switch stays (412)
                         MoveStep::CopyOverMoved => {
-                            copy_object(http, src, dst, &o, cond, mark).await
+                            copy_object(http, src, dst, &o, cond, mark, MOVE_PART).await
                         }
                         // before the switch a plain delete; the sweep's names the mover's copy
                         // (DeleteMoved): a client's write there stays (412)
@@ -3373,8 +3376,12 @@ mod move_tests {
             assert!(at(before) < removal, "{before} after the removal");
         }
         // the fence reads and checks before it removes anything
-        let read = source.find("pub async fn read(ctl: &Ctl, node: &Node").expect("Fence::read");
-        let run = source.find("pub async fn run(&self, ctl: &Ctl, p: &mut Progress)").expect("Fence::run");
+        let read = source
+            .find("pub async fn read(ctl: &Ctl, node: &Node")
+            .expect("Fence::read");
+        let run = source
+            .find("pub async fn run(&self, ctl: &Ctl, p: &mut Progress)")
+            .expect("Fence::run");
         let read_body = &source[read..run];
         for check in [
             "held_cluster_blocks(node)",
@@ -3382,9 +3389,15 @@ mod move_tests {
             "ctl.check_sealing_key(b).await?",
             "ctl.block_key(&b.name)?",
         ] {
-            assert!(read_body.contains(check), "Fence::read no longer does {check}");
+            assert!(
+                read_body.contains(check),
+                "Fence::read no longer does {check}"
+            );
         }
-        assert!(!read_body.contains("transaction("), "Fence::read changes nothing");
+        assert!(
+            !read_body.contains("transaction("),
+            "Fence::read changes nothing"
+        );
     }
 
     /// A host key the provider named for the rescue system is the only one its SSH session takes:
@@ -3910,3 +3923,7 @@ mod move_tests {
         assert!(freeze_secs("dev") > 2 * dev_poll, "{}", freeze_secs("dev"));
     }
 }
+
+#[cfg(test)]
+#[path = "fleet_copy_tests.rs"]
+mod copy_tests;
