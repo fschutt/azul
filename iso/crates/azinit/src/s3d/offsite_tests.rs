@@ -3008,6 +3008,145 @@ async fn k8_3_a_slow_download_goes_on_and_a_stalled_one_ends() {
     assert!(body.next().await.is_none(), "it ends after the error");
 }
 
+/// A target that answers a GET with `len` bytes of `z`, `piece` bytes every `every` (and then
+/// sends no more, holding the connection open, after `stall_after` pieces); any other request has
+/// its body read whole and is answered 201. Returns its base URL.
+async fn paced_server(
+    len: usize,
+    piece: usize,
+    every: Duration,
+    stall_after: Option<usize>,
+) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                    let get = req.method() == hyper::Method::GET;
+                    let _ = req.into_body().collect().await;
+                    let pieces = if get { len.div_ceil(piece) } else { 0 };
+                    let body = futures::stream::unfold(0usize, move |i| async move {
+                        if i == pieces {
+                            return None;
+                        }
+                        if stall_after == Some(i) {
+                            futures::future::pending::<()>().await;
+                        }
+                        tokio::time::sleep(every).await;
+                        let n = piece.min(len - i * piece);
+                        Some((
+                            Ok::<_, Infallible>(hyper::body::Frame::data(Bytes::from(vec![
+                                b'z';
+                                n
+                            ]))),
+                            i + 1,
+                        ))
+                    });
+                    let (status, length) = if get {
+                        (StatusCode::OK, len)
+                    } else {
+                        (StatusCode::CREATED, 0)
+                    };
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(status)
+                            .header(hyper::header::CONTENT_LENGTH, length)
+                            .body(http_body_util::StreamBody::new(body))
+                            .unwrap(),
+                    )
+                });
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+        }
+    });
+    format!("http://{addr}/copy/")
+}
+
+/// TESTREVIEW27 (report 6, MAJOR on 6fc36b1c): the K8-3 test above counted the limits itself and
+/// ran `idle_bounded` alone, so `get_stream` back on its old limit (size at 5 MB/s + 60 s) or
+/// without the idle bound, `get()` without `next_piece`, and `put_stream` without its
+/// TRANSFER_IDLE all stayed green. Here the client's own calls talk to a target that sends at
+/// 64 KiB per 10 s (6.4 KiB/s, far under 5 MB/s) on a paused clock: each transfer comes through
+/// whole, past the old 60 s, and one that stalls ends TRANSFER_IDLE after its last byte.
+#[tokio::test(start_paused = true)]
+async fn k8_3_a_slow_dav_body_restores_and_a_stalled_one_ends() {
+    let piece = 64 << 10;
+    let len = 16 * piece;
+    let size = ByteSize::of_len(len);
+    let every = Duration::from_secs(10);
+    let want = vec![b'z'; len];
+
+    // get_stream (the restore's download): 160 s for 1 MiB, whole
+    let c = client(&paced_server(len, piece, every, None).await);
+    let started = tokio::time::Instant::now();
+    let mut body = c.get_stream("objects/o", size).await.unwrap().unwrap();
+    let mut got = Vec::new();
+    while let Some(p) = body.next().await {
+        got.extend_from_slice(&p.unwrap());
+    }
+    assert_eq!(got, want, "the slow restore download came through whole");
+    assert_eq!(started.elapsed(), every * 16, "it took the target's pace");
+
+    // get_stream that stalls after 2 pieces: an error 120 s after the second, not at 616 s
+    let c = client(&paced_server(len, piece, every, Some(2)).await);
+    let mut body = c.get_stream("objects/o", size).await.unwrap().unwrap();
+    let mut last = tokio::time::Instant::now();
+    let e = loop {
+        match body
+            .next()
+            .await
+            .expect("the stream ends with an error, not quietly")
+        {
+            Ok(_) => last = tokio::time::Instant::now(),
+            Err(e) => break e,
+        }
+    };
+    assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
+    assert_eq!(last.elapsed(), TRANSFER_IDLE);
+
+    // get() (metadata reads) under a 64 MiB cap: whole at this pace, and a stall ends the same way
+    let cap = ByteSize::mib(64);
+    let c = client(&paced_server(len, piece, every, None).await);
+    let got = c.get("objects/o", None, cap).await.unwrap().unwrap();
+    assert_eq!(got.as_ref(), want.as_slice());
+    let c = client(&paced_server(len, piece, every, Some(2)).await);
+    let started = tokio::time::Instant::now();
+    let e = c.get("objects/o", None, cap).await.unwrap_err();
+    assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
+    assert_eq!(started.elapsed(), every * 2 + TRANSFER_IDLE);
+
+    // put_stream (the copier's upload): a body sent at the same pace goes up whole ...
+    let c = client(&paced_server(0, piece, every, None).await);
+    let slow: BodyStream = Box::pin(futures::stream::unfold(0usize, move |i| async move {
+        if i == 16 {
+            return None;
+        }
+        tokio::time::sleep(every).await;
+        Some((Ok(Bytes::from(vec![b'z'; piece])), i + 1))
+    }));
+    c.put_stream("objects/o", slow, size).await.unwrap();
+    // ... and one that stops after its first piece is given up within a tick of TRANSFER_IDLE
+    let stalled: BodyStream = Box::pin(
+        futures::stream::iter(vec![Ok(Bytes::from(vec![b'z'; piece]))])
+            .chain(futures::stream::pending()),
+    );
+    let started = tokio::time::Instant::now();
+    let e = c.put_stream("objects/o2", stalled, size).await.unwrap_err();
+    assert!(e.to_string().contains("no byte moved for 120 s"), "{e}");
+    let took = started.elapsed();
+    assert!(
+        took >= TRANSFER_IDLE && took <= TRANSFER_IDLE + Duration::from_secs(10),
+        "{took:?}"
+    );
+}
+
 /// TESTREVIEW27 (report 5, P2 on daa8108a): the `Mem` target wrapped its own Put in a
 /// PutIfAbsent, a copy of the node's wrap, so the race test above passed with the node's wrap
 /// gone. Both targets build the commit with [`restore_commit`] now. From ST-34's spec: once the
