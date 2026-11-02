@@ -567,7 +567,12 @@ esac
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(run.status.code(), Some(1), "{summary}");
-    let line = |name: &str| summary.lines().find(|l| l.starts_with(name)).map(String::from);
+    let line = |name: &str| {
+        summary
+            .lines()
+            .find(|l| l.starts_with(name))
+            .map(String::from)
+    };
     assert!(
         line("a-fails").is_some_and(|l| l.contains("result: FAILED")),
         "{summary}"

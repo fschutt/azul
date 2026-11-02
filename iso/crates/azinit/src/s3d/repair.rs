@@ -753,7 +753,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .map(|b| b.name.clone())
             .collect(),
         dev_window: node.cfg.dev.delete_purge_secs,
-        init_status: super::netops::status_json(),
+        init_status: super::netops::status(),
         paged: node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await,
         limit: PURGE_PAGE_ROWS,
     };
@@ -770,7 +770,7 @@ pub struct RetentionInputs {
     pub buckets: Vec<(String, i64)>,
     pub cancelled: Vec<String>,
     pub dev_window: Option<i64>,
-    pub init_status: serde_json::Value,
+    pub init_status: Option<azlin_proto::admin_doc::NetStatus>,
     pub paged: bool,
     pub limit: u32,
 }
@@ -788,7 +788,7 @@ where
     F: std::future::Future<Output = Result<RaftResponse, NodeError>>,
 {
     let t = i.t;
-    let time_sync_failed = super::netops::time_sync_failed_since(&i.init_status).is_some();
+    let time_sync_failed = super::netops::time_sync_failed_since(i.init_status.as_ref()).is_some();
     let Some(purge) = retention_cutoffs(t, &i.buckets, i.dev_window, time_sync_failed) else {
         crate::event!(
             log::Level::Warn,
@@ -1370,7 +1370,7 @@ mod tests {
     #[tokio::test]
     async fn a_retention_tick_from_a_leader_clock_ahead_purges_nothing_inside_the_window() {
         use crate::s3d::meta::db::MetaDb;
-        use crate::s3d::netops::{SYNC_FAILED_SINCE, TIME_KEY};
+        use azlin_proto::admin_doc::{NetStatus, TimeStatus};
         use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
         use std::cell::{Cell, RefCell};
         const DAY: i64 = 86_400;
@@ -1429,7 +1429,12 @@ mod tests {
             buckets: vec![("b".into(), 30), ("gone".into(), 30)],
             cancelled: vec!["gone".into()],
             dev_window: None,
-            init_status: serde_json::json!({ TIME_KEY: { SYNC_FAILED_SINCE: t - 60 } }),
+            init_status: Some(NetStatus {
+                time: TimeStatus {
+                    sync_failed_since: Some(t - 60),
+                },
+                ..Default::default()
+            }),
             paged: true,
             limit: 2,
         };
@@ -1447,7 +1452,7 @@ mod tests {
         assert_eq!(rows("b"), 2, "nothing purged");
         assert_eq!(rows("gone"), 3);
         // the sync works again
-        inputs.init_status = serde_json::json!({ TIME_KEY: { SYNC_FAILED_SINCE: null } });
+        inputs.init_status = Some(NetStatus::default());
         let propose = |req: RaftRequest| {
             proposed.set(proposed.get() + 1);
             std::future::ready(Ok(apply(req)))

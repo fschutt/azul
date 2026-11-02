@@ -322,7 +322,9 @@ fn said(answer: &Result<String, String>) -> String {
 /// a full SSD that changed nothing; any other status is wrong.
 fn full_ssd_writes(answers: &[u16], exited: bool) -> Result<String, String> {
     if let Some(st) = answers.iter().find(|st| **st != 200 && **st != 503) {
-        return Err(format!("{st}: a full SSD is no reason for anything but 503"));
+        return Err(format!(
+            "{st}: a full SSD is no reason for anything but 503"
+        ));
     }
     let acked = answers.iter().filter(|st| **st == 200).count();
     if answers.contains(&503) {
@@ -1167,9 +1169,10 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("a PutObject between 5 GB and 5 GiB is taken at its head", || {
-            accepted_at_head(r, "PUT", path.clone(), vec![], 5_000_000_000 + 1)
-        })
+        .run(
+            "a PutObject between 5 GB and 5 GiB is taken at its head",
+            || accepted_at_head(r, "PUT", path.clone(), vec![], 5_000_000_000 + 1),
+        )
         .await;
     let mut upload = None;
     suite
@@ -1262,7 +1265,11 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
     let base = match rss_of(pid) {
         Ok(b) => b,
         Err(e) => {
-            suite.add("the node's memory before the readers", Instant::now(), Err(e));
+            suite.add(
+                "the node's memory before the readers",
+                Instant::now(),
+                Err(e),
+            );
             return;
         }
     };
@@ -1471,14 +1478,20 @@ mod tests {
     /// minute of acknowledgements with none refused is a fill that changed nothing.
     #[test]
     fn k13_meta_ssd_full_needs_a_refusal_or_an_exit() {
-        assert!(full_ssd_writes(&[200], false).is_err(), "the old check's pass");
+        assert!(
+            full_ssd_writes(&[200], false).is_err(),
+            "the old check's pass"
+        );
         assert!(full_ssd_writes(&[200, 200, 200], false).is_err());
         assert!(full_ssd_writes(&[], false).is_err(), "nothing sent");
         assert!(full_ssd_writes(&[200, 503], false).is_ok());
         assert!(full_ssd_writes(&[503], false).is_ok());
         assert!(full_ssd_writes(&[200], true).is_ok(), "it exited for init");
         assert!(full_ssd_writes(&[200, 500], false).is_err());
-        assert!(full_ssd_writes(&[500], true).is_err(), "a 500 before the exit");
+        assert!(
+            full_ssd_writes(&[500], true).is_err(),
+            "a 500 before the exit"
+        );
     }
 
     #[test]

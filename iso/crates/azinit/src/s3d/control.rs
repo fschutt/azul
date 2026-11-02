@@ -1905,7 +1905,8 @@ mod tests {
         let gens = vec![GenerationRow::root(&m0, f.now - 60)];
         c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
         let dev = cfg!(feature = "dev");
-        assert_eq!(c.trust_json()["mode"] == "tofu", dev, "{}", c.trust_json());
+        let trust = c.trust_status();
+        assert_eq!(trust.mode == master::TrustMode::Tofu, dev, "{trust:?}");
         assert_eq!(pins.exists(), dev, "pinned exactly in a dev build");
         if dev {
             assert!(c.get().epoch_secret(f.epoch, f.now).is_some());
