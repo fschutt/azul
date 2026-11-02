@@ -1526,7 +1526,7 @@ pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
     a.steps.push(format!(
         "the nodes accept generation {to} at their next poll (a node that meets one of its keys first polls at once); the token server mints with it from then on"
     ));
-    let again = super::control::sign_again_secs(f.dev);
+    let again = super::control::sign_again_secs(f.dev).get();
     a.steps.push(format!(
         "sign every row again {again} s after the activation, and MAC the token server's: a token-server write that began before it carries generation {from}, which still works then"
     ));

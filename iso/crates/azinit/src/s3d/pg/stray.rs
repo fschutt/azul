@@ -321,7 +321,7 @@ async fn copy_home(
         out.error(format!("disk {disk}: a shard came without its header"));
         return false;
     };
-    let len = bytes.len() as u64;
+    let len = azlin_proto::units::ByteSize::of_len(bytes.len());
     budgets.disk(disk, len, 1).await;
     if members.is_mine(home) {
         budgets.disk(home, len, 1).await;

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use azlin_proto::pghealth::{DiskSpeed, TimeBucket, ACTIVE_SHARE_PERMILLE, IDLE_SHARE_PERMILLE};
 use azlin_proto::placement::DiskId;
+use azlin_proto::units::ByteSize;
 
 /// A bucket holds at most this much time, so a short job after a quiet spell starts at once
 /// but a long one cannot take more than its share for long.
@@ -78,7 +79,7 @@ impl Budgets {
     }
 
     /// How long work of `bytes` and `seeks` on `disk` must wait first; it is charged now.
-    pub fn disk_wait(&self, disk: DiskId, bytes: u64, seeks: u32) -> Duration {
+    pub fn disk_wait(&self, disk: DiskId, bytes: ByteSize, seeks: u32) -> Duration {
         if self.unlimited {
             return Duration::ZERO;
         }
@@ -93,7 +94,7 @@ impl Budgets {
     }
 
     /// How long a transfer of `bytes` over the link must wait first; it is charged now.
-    pub fn link_wait(&self, bytes: u64) -> Duration {
+    pub fn link_wait(&self, bytes: ByteSize) -> Duration {
         if self.unlimited {
             return Duration::ZERO;
         }
@@ -104,7 +105,7 @@ impl Budgets {
     }
 
     /// Waits for `disk`'s budget (async tasks).
-    pub async fn disk(&self, disk: DiskId, bytes: u64, seeks: u32) {
+    pub async fn disk(&self, disk: DiskId, bytes: ByteSize, seeks: u32) {
         let wait = self.disk_wait(disk, bytes, seeks);
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
@@ -112,7 +113,7 @@ impl Budgets {
     }
 
     /// Waits for the link's budget (async tasks).
-    pub async fn link(&self, bytes: u64) {
+    pub async fn link(&self, bytes: ByteSize) {
         let wait = self.link_wait(bytes);
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
@@ -120,7 +121,7 @@ impl Budgets {
     }
 
     /// Waits for `disk`'s budget on a blocking thread (the scrubs' scans).
-    pub fn disk_blocking(&self, disk: DiskId, bytes: u64, seeks: u32) {
+    pub fn disk_blocking(&self, disk: DiskId, bytes: ByteSize, seeks: u32) {
         let wait = self.disk_wait(disk, bytes, seeks);
         if !wait.is_zero() {
             std::thread::sleep(wait);

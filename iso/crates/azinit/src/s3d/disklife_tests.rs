@@ -341,7 +341,7 @@ fn the_rows_for_turso_are_the_tables_columns() {
         health: None,
         assessment: None,
         live: Some(10),
-        live_bytes: Some(1 << 30),
+        live_bytes: Some(azlin_proto::units::ByteSize::gib(1)),
         updated_at: 5000,
     }
     .sign(&seed)

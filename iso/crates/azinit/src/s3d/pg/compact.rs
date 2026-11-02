@@ -710,7 +710,10 @@ impl PgEngine {
         let mut away: BTreeSet<DiskId> = out.disks.clone();
         away.extend(not_up_disks(map, &entries));
         let h = self.health();
-        let age = h.survey_at.map(|t| now.saturating_sub(t));
+        // a survey stamped ahead of this clock is no fresh survey (K8 PATTERN)
+        let age = h
+            .survey_at
+            .and_then(|t| azlin_proto::units::Secs::from_i64(now.saturating_sub(t)));
         may_start_maintenance(disk, &placements, &away, &h.histogram, age)?;
         let disks = placements
             .iter()

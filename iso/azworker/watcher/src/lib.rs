@@ -225,7 +225,9 @@ async fn probes(env: &Env, db: &Client<WorkerHttp>) -> watcher::Probes {
 /// every rule could look.
 async fn run(env: &Env) -> std::result::Result<bool, String> {
     let db = db(env)?;
-    let down_secs = setting(env, "DOWN_SECS").and_then(|v| v.parse().ok());
+    let down_secs = setting(env, "DOWN_SECS")
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(azlin_proto::units::Secs::new);
     let probed = probes(env, &db).await;
     let out = watcher::run_once_probed(&db, now(), down_secs, &probed)
         .await
@@ -384,8 +386,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     }
     let db = db(&env).map_err(worker::Error::RustError)?;
     let down_secs = setting(&env, "DOWN_SECS")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(azlin_proto::paging::HEARTBEAT_DOWN_SECS.to_i64());
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(azlin_proto::units::Secs::new)
+        .unwrap_or(azlin_proto::paging::HEARTBEAT_DOWN_SECS);
     let health = watcher::health(&db, now())
         .await
         .map_err(|e| worker::Error::RustError(e.to_string()))?;

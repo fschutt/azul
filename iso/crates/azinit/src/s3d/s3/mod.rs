@@ -1682,7 +1682,7 @@ impl S3 for AzlinS3 {
                     Ok(p) => Some(p),
                     Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
                 };
-                let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
+                let quota = st.bucket(&bucket).map(|b| b.quota_bytes.to_i64()).unwrap_or(0);
                 (held, quota, proof)
             }
         };

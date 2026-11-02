@@ -147,7 +147,7 @@ fn the_rule_table_lists_every_class_with_its_words() {
     assert_eq!(down.severity, "warning");
     assert_eq!(down.subject, "node");
     assert_eq!(down.notice, "node {node} (block {block}) stopped reporting");
-    assert_eq!(down.clear_secs, 300);
+    assert_eq!(down.clear_secs, azlin_proto::units::Secs::mins(5));
     let text = rules_text(&rows);
     assert!(
         text.contains("time-sync") && text.contains("critical"),
@@ -192,7 +192,7 @@ fn silence_offsite_missing() -> azlin_proto::alerts::Silence {
         12,
         vec![azlin_proto::alerts::Matcher::parse("alert=node-down").unwrap()],
         NOW - 60,
-        14 * 86_400,
+        azlin_proto::units::Secs::hours(14 * 24),
         "replacing n7's power supply",
         "felix",
     )

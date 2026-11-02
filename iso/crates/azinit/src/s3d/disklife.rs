@@ -1436,7 +1436,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 health: raw.health.clone(),
                 assessment: Some(a),
                 live: shards,
-                live_bytes: Some(live),
+                live_bytes: Some(azlin_proto::units::ByteSize::new(live)),
                 updated_at: t,
             };
             let changed = e.written.as_ref().is_none_or(|old| {

@@ -164,7 +164,7 @@ async fn move_pieces(
         .cfg
         .dev
         .repair_rate_bytes
-        .map(|r| r * 2)
+        .map(|r| r.get() * 2)
         .unwrap_or(100 * 1024 * 1024)
         .max(1024);
     let started = Instant::now();

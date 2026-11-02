@@ -397,7 +397,7 @@ pub fn conditions_problems(t: &Tables) -> Vec<String> {
 pub fn facts_from(
     t: &Tables,
     now: i64,
-    down_secs: i64,
+    down_secs: crate::units::Secs,
     watcher_token_until: Option<i64>,
 ) -> alerts::Facts {
     let blocks: Vec<Block> = t.blocks.iter().map(row_block).collect();
@@ -834,11 +834,11 @@ pub fn test_stmt(now: i64) -> Stmt {
 /// The block health view from the control tables (the status page, `azctl status`).
 pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHealth>, HranaError> {
     let t = read_health_tables(db, now).await?;
-    Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS.to_i64(), None).health())
+    Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).health())
 }
 
 /// `status.json` for the status page: per block, can it serve and is it degraded; per node, up or down.
-pub fn status_json(health: &[BlockHealth], now: i64, down_secs: i64) -> Value {
+pub fn status_json(health: &[BlockHealth], now: i64, down_secs: crate::units::Secs) -> Value {
     let blocks: Vec<Value> = health
         .iter()
         .map(|b| {
@@ -876,7 +876,7 @@ pub fn status_json(health: &[BlockHealth], now: i64, down_secs: i64) -> Value {
 pub async fn run_once<H: HttpPost>(
     db: &Client<H>,
     now: i64,
-    down_secs: Option<i64>,
+    down_secs: Option<crate::units::Secs>,
 ) -> Result<Outcome, HranaError> {
     run_once_probed(db, now, down_secs, &Probes::default()).await
 }
@@ -919,10 +919,10 @@ pub fn probe_url(endpoint: &str) -> String {
 pub async fn run_once_probed<H: HttpPost>(
     db: &Client<H>,
     now: i64,
-    down_secs: Option<i64>,
+    down_secs: Option<crate::units::Secs>,
     probes: &Probes,
 ) -> Result<Outcome, HranaError> {
-    let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS.to_i64());
+    let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
     let mut out = Outcome::default();
     let tables = read_tables(db, now).await?;
     out.problems.extend(tables.missing.iter().cloned());

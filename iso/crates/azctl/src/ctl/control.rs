@@ -80,12 +80,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
 /// F34): longer than any token-server request, far shorter than the overlap (13 h; dev nodes 30 s).
-pub fn sign_again_secs(dev: bool) -> u64 {
-    if dev {
-        5
-    } else {
-        60
-    }
+pub fn sign_again_secs(dev: bool) -> azlin_proto::units::Secs {
+    azlin_proto::units::Secs::new(if dev { 5 } else { 60 })
 }
 
 /// The keychain entry (`<env>/rows-adopted`) noting that the rows from before the signatures and
@@ -419,9 +415,8 @@ impl Ctl {
         if let Ok(existing) = self.block_by_name(name).await {
             // a run that stopped after its row: its pending key is the row's
             self.finish_rekey(&existing)?;
-            let exists = || {
-                super::out::err(super::out::REFUSED, format!("block {name} exists already"))
-            };
+            let exists =
+                || super::out::err(super::out::REFUSED, format!("block {name} exists already"));
             let key = match self.block_key(name) {
                 Ok(k) if k.public_b64() == existing.box_pubkey.trim() => k,
                 _ => return Err(exists()),
@@ -1125,7 +1120,7 @@ impl Ctl {
         // activation (a pool refill, an approval) lands with the previous generation's signature
         // after the pass above; the keychain keeps only the new master, so no later signing could
         // take it, and the nodes would refuse it once the previous generation retires
-        let wait = sign_again_secs(super::env::Env::of(&self.env).is_dev());
+        let wait = sign_again_secs(super::env::Env::of(&self.env).is_dev()).get();
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
         let late = self.sign_rows(&held, next, false).await?;
         let macs = &late.token_rows;
@@ -1335,7 +1330,7 @@ impl Ctl {
             canary,
             created_at: now(),
             deleted_at: None,
-            retention_days: i64::from(retention.get()),
+            retention_days: retention,
             lockdown_until: None,
             ban_until: None,
             read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
@@ -1360,7 +1355,7 @@ impl Ctl {
         retention: Option<Days>,
     ) -> anyhow::Result<()> {
         let quota_bytes = quota.map(quota_column).transpose()?;
-        let retention_days = retention.map(|d| i64::from(d.get()));
+        let retention_days = retention;
         self.bucket_change(name, |b, holds| {
             if let Some(v) = read_only {
                 // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
@@ -1539,7 +1534,7 @@ impl Ctl {
         bucket: &Bucket,
         block: &Block,
         perms: Perms,
-        expires_secs: i64,
+        expires: azlin_proto::units::Secs,
     ) -> anyhow::Result<(String, String)> {
         let akid = format!(
             "{}{}",
@@ -1550,7 +1545,9 @@ impl Ctl {
         self.check_sealing_key(block).await?;
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())?;
         let t = now();
-        let expires_at = t + expires_secs.min(366 * 86_400);
+        let expires_at = t + expires
+            .min(azlin_proto::units::Secs::hours(366 * 24))
+            .to_i64();
         // signed by the keychain's generation: nodes that know generations take no unsigned key
         let fields = AccessKeyFields {
             id: &akid,
@@ -1914,8 +1911,8 @@ pub fn parse_size(s: &str) -> anyhow::Result<ByteSize> {
 
 /// A bucket quota as the control database keeps it (an SQL integer): one past i64 is refused,
 /// never cut.
-pub fn quota_column(quota: ByteSize) -> anyhow::Result<i64> {
-    i64::try_from(quota.get()).map_err(|_| {
+pub fn quota_column(quota: ByteSize) -> anyhow::Result<ByteSize> {
+    i64::try_from(quota.get()).map(|_| quota).map_err(|_| {
         anyhow::anyhow!(
             "a quota of {} is more than the control database counts",
             quota.iec()

@@ -495,7 +495,7 @@ pub async fn run(node: Arc<Node>) {
         .cfg
         .dev
         .repair_rate_bytes
-        .unwrap_or(50 * 1024 * 1024)
+        .map_or(50 * 1024 * 1024, azlin_proto::units::ByteSize::get)
         .max(1024);
     // A cursor through the slot's missing rows (it wraps at the end of the table), so chunks that
     // cannot be rebuilt now never hold up the ones behind them.
@@ -742,12 +742,13 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .cfg
             .dev
             .delete_flag_secs
-            .unwrap_or(DELETE_FLAG_SECS.to_i64()),
+            .unwrap_or(DELETE_FLAG_SECS)
+            .to_i64(),
         buckets: st
             .snap
             .buckets
             .iter()
-            .map(|b| (b.name.clone(), b.retention_days))
+            .map(|b| (b.name.clone(), b.retention_days.to_i64()))
             .collect(),
         cancelled: st
             .snap
@@ -759,7 +760,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             })
             .map(|b| b.name.clone())
             .collect(),
-        dev_window: node.cfg.dev.delete_purge_secs,
+        dev_window: node.cfg.dev.delete_purge_secs.map(azlin_proto::units::Secs::to_i64),
         init_status: super::netops::status(),
         paged: node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await,
         limit: PURGE_PAGE_ROWS,

@@ -148,7 +148,7 @@ fn repair_status_says_settled_or_how_long_it_takes() {
         backlog: BTreeMap::new(),
         bytes_left: 0,
         rate: 0,
-        eta_secs: Some(0),
+        eta_secs: Some(azlin_proto::units::Secs::ZERO),
         paused: Vec::new(),
         settled: true,
     };
@@ -156,7 +156,7 @@ fn repair_status_says_settled_or_how_long_it_takes() {
     d.settled = false;
     d.bytes_left = 4_000_000_000;
     d.rate = 100_000_000;
-    d.eta_secs = Some(40);
+    d.eta_secs = Some(azlin_proto::units::Secs::new(40));
     d.backlog.insert(Priority::Critical, 2);
     d.backlog.insert(Priority::Backfill, 30);
     d.paused.push("s2".into());

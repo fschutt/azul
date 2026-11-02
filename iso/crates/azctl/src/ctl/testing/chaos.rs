@@ -1426,7 +1426,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             }
             // paging needs the heartbeats to age past the dev threshold (30 s, `Ops::new`)
             tokio::time::sleep(Duration::from_secs(31)).await;
-            let pages = invariants::pages_from_turso_with(dev, 30).await;
+            let pages = invariants::pages_from_turso_with(dev, azlin_proto::units::Secs::new(30)).await;
             suite
                 .run(
                     if can_serve {
@@ -4219,12 +4219,12 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         let row = azlin_proto::control::Bucket {
             name: late_bucket.clone(),
             block_id: block.id,
-            quota_bytes: 1_000_000_000,
+            quota_bytes: azlin_proto::units::ByteSize::gb(1),
             read_only: false,
             canary: false,
             created_at: azlin_proto::time::day_start(azinit::util::now()),
             deleted_at: None,
-            retention_days: 14,
+            retention_days: azlin_proto::units::Days::new(14),
             lockdown_until: None,
             ban_until: None,
             read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
@@ -4823,7 +4823,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
                 toml.control_url = Some(url.replace("127.0.0.1", OUTAGE_NAME));
                 toml.dns = vec![hole.addr.to_string()];
                 toml.dns_fallback = vec![format!("udp://{}", dns.addr)];
-                toml.dev.dns_min_ttl_secs = Some(1);
+                toml.dev.dns_min_ttl_secs = Some(azlin_proto::units::Secs::new(1));
                 super::super::config::write_private(
                     std::path::Path::new(&toml_path),
                     toml.to_toml().as_bytes(),

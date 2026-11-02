@@ -565,7 +565,9 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
         assert!(refused.is_err(), "the owner got it back: no drop");
         assert_eq!(released("d_x").await, None, "its files stay live");
         // d_y: release-live's claim first, then the restore
-        claim_release(&ctl, "d_y", 500, (600, "g0:m"), 1_100).await.unwrap();
+        claim_release(&ctl, "d_y", 500, (600, "g0:m"), 1_100)
+            .await
+            .unwrap();
         assert!(released("d_y").await.is_some());
         let opened = azlin_token::archive::reopen(
             &ctl.client,
@@ -616,8 +618,8 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             false,
             azlin_proto::units::Days::new(14),
         )
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         let lock = |_: &mut azlin_proto::control::Bucket, h: &mut azlin_proto::control::Holds| {
             h.hold(azlin_proto::control::ReadOnlyWhy::Archived)
         };
@@ -667,7 +669,10 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
         assert!(format!("{e:#}").contains("not whole"), "{e:#}");
         let after = facts(&ctl, "d_x").await.unwrap();
         let a = after.archive.clone().unwrap();
-        assert_eq!(a.verified_at, None, "the earlier pass outlived the failed verify: {a:?}");
+        assert_eq!(
+            a.verified_at, None,
+            "the earlier pass outlived the failed verify: {a:?}"
+        );
         assert_eq!(a.mac, None, "{a:?}");
         let log = ctl
             .client
@@ -684,19 +689,29 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             env: "trial".into(),
             cfg: Default::default(),
             http: reqwest::Client::new(),
-            down_secs: 120,
+            down_secs: azlin_proto::units::Secs::new(120),
         };
         let refused = release_live(&ops, "d_x", true, false)
             .await
             .expect_err("release-live dropped the live copy on a failed verify");
-        assert!(format!("{refused:#}").contains("not read back"), "{refused:#}");
+        assert!(
+            format!("{refused:#}").contains("not read back"),
+            "{refused:#}"
+        );
         let row = ops
             .ctl
             .client
-            .query("select released_at from drive_archives where drive = 'd_x'", vec![])
+            .query(
+                "select released_at from drive_archives where drive = 'd_x'",
+                vec![],
+            )
             .await
             .unwrap();
-        assert_eq!(row.first().unwrap().opt_i64("released_at"), None, "a drop was claimed");
+        assert_eq!(
+            row.first().unwrap().opt_i64("released_at"),
+            None,
+            "a drop was claimed"
+        );
         let knob = ops
             .ctl
             .client
@@ -708,13 +723,26 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             .unwrap();
         assert!(knob.is_empty(), "the purge knob was set");
         // a claim made on the stale pass is refused as well: it is no longer the latest verify
-        let stale = claim_release(&ops.ctl, "d_x", LOCKED, (verified_day, mac_of(&before)), 1_100).await;
-        assert!(stale.is_err(), "a claim on a verify that is no longer the latest");
+        let stale = claim_release(
+            &ops.ctl,
+            "d_x",
+            LOCKED,
+            (verified_day, mac_of(&before)),
+            1_100,
+        )
+        .await;
+        assert!(
+            stale.is_err(),
+            "a claim on a verify that is no longer the latest"
+        );
     });
 }
 
 fn mac_of(f: &Facts) -> &str {
-    f.archive.as_ref().and_then(|a| a.mac.as_deref()).unwrap_or_default()
+    f.archive
+        .as_ref()
+        .and_then(|a| a.mac.as_deref())
+        .unwrap_or_default()
 }
 
 /// TESTREVIEW27 archive_tests.rs:418: the guard against dropping a live copy too early was a

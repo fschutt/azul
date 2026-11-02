@@ -235,7 +235,7 @@ fn the_document_adds_up_its_nodes_and_its_state_is_the_busiest() {
         Some(false),
     );
     assert_eq!(v1.rate, Some(GIB));
-    assert_eq!(v1.eta_secs, Some(10));
+    assert_eq!(v1.eta_secs, Some(azlin_proto::units::Secs::new(10)));
     assert_eq!(v1.map_epoch, Some(4));
 }
 
@@ -362,7 +362,7 @@ fn the_tracker_measures_the_rate_and_the_time_to_go_from_the_bytes_moved() {
     assert_eq!(first.done_permille, Some(0));
     let v = t.push(look(10_000, MoveState::Rebalancing, 10 * GIB, 90 * GIB));
     assert_eq!(v.rate, Some(GIB), "10 GiB in 10 s");
-    assert_eq!(v.eta_secs, Some(90));
+    assert_eq!(v.eta_secs, Some(azlin_proto::units::Secs::new(90)));
     assert_eq!(v.done_permille, Some(100));
     assert_eq!(v.moved_run_bytes, 10 * GIB);
 }
@@ -373,7 +373,7 @@ fn without_moves_reported_the_rate_comes_from_what_is_left() {
     t.push(look(0, MoveState::Rebalancing, 0, 40 * GIB));
     let v = t.push(look(20_000, MoveState::Rebalancing, 0, 20 * GIB));
     assert_eq!(v.rate, Some(GIB), "20 GiB less to go in 20 s");
-    assert_eq!(v.eta_secs, Some(20));
+    assert_eq!(v.eta_secs, Some(azlin_proto::units::Secs::new(20)));
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn the_nodes_own_rate_wins_over_the_measured_one() {
     doc.rate = Some(3 * GIB);
     let v = t.push(doc);
     assert_eq!(v.rate, Some(3 * GIB));
-    assert_eq!(v.eta_secs, Some(30));
+    assert_eq!(v.eta_secs, Some(azlin_proto::units::Secs::new(30)));
 }
 
 #[test]

@@ -474,9 +474,9 @@ pub struct RuleRow {
     /// What to do in AzCtl when it fires.
     pub todo: String,
     /// The shortest time between two notices of the same alert.
-    pub dedup_secs: i64,
+    pub dedup_secs: azlin_proto::units::Secs,
     /// How long the condition must be gone before the alert resolves.
-    pub clear_secs: i64,
+    pub clear_secs: azlin_proto::units::Secs,
     /// An event: it expires after its window and sends no all-clear.
     pub event: bool,
 }
@@ -589,7 +589,9 @@ pub async fn silence_add(
         .map_err(|e| out::err(out::USAGE, e))?;
     let ends = silence_ends_at(duration, now).map_err(|e| out::err(out::USAGE, e))?;
     let author = silence_author(author);
-    let s = alerts::Silence::new(0, parsed, now, ends - now, reason, &author)
+    // a time in the past is no duration: refused as one of 0 s
+    let span = azlin_proto::units::Secs::from_i64(ends - now).unwrap_or_default();
+    let s = alerts::Silence::new(0, parsed, now, span, reason, &author)
         .map_err(|e| out::err(out::USAGE, e))?;
     let r = ctl
         .client

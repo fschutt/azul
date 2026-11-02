@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::units::{DbClock, NodeClock, Secs, UnixSecs};
+use crate::units::{ByteSize, Days, DbClock, Millis, NodeClock, Secs, UnixSecs};
 
 /// Why a bucket takes no writes (the contract's): each reason has its node code.
 pub use azlin_contract::ReadOnlyWhy;
@@ -116,7 +116,7 @@ pub struct BlockKey {
 pub struct Bucket {
     pub name: String,
     pub block_id: i64,
-    pub quota_bytes: i64,
+    pub quota_bytes: ByteSize,
     pub read_only: bool,
     pub canary: bool,
     pub created_at: i64,
@@ -124,7 +124,7 @@ pub struct Bucket {
     pub deleted_at: Option<i64>,
     /// Retention add-on in days (14 included; 60 / 90; 365+ cold), D48/D58.
     #[serde(default = "default_retention")]
-    pub retention_days: i64,
+    pub retention_days: Days,
     /// Lockdown (§18.7): deletes and overwrites refused for everyone else until this time.
     #[serde(default)]
     pub lockdown_until: Option<i64>,
@@ -172,8 +172,8 @@ impl Bucket {
     }
 }
 
-fn default_retention() -> i64 {
-    14
+fn default_retention() -> Days {
+    Days::new(14)
 }
 
 /// Who holds a bucket read-only (ARCH27 K1-1): each owner of a reason sets and lifts only its own
@@ -433,7 +433,7 @@ pub struct PublicLink {
     #[serde(default)]
     pub max_downloads: Option<i64>,
     #[serde(default)]
-    pub bandwidth_cap_bytes: Option<i64>,
+    pub bandwidth_cap_bytes: Option<ByteSize>,
     pub downloads: i64,
     pub created_at: i64,
     #[serde(default)]
@@ -471,7 +471,7 @@ pub struct ShareGrant {
     /// `ro` or `rw`.
     pub perms: String,
     /// The most bytes the grantee's writes may store under the prefix (rw).
-    pub cap_bytes: i64,
+    pub cap_bytes: ByteSize,
     pub created_at: i64,
     /// When the grantee took the share (its cap reserved from the grantee's quota).
     #[serde(default)]
@@ -576,13 +576,13 @@ pub struct EventRollup {
 pub struct BlockStats {
     pub block_id: i64,
     pub at: i64,
-    pub stored_bytes: i64,
+    pub stored_bytes: ByteSize,
     pub objects: i64,
-    pub garbage_bytes: i64,
+    pub garbage_bytes: ByteSize,
     pub requests: i64,
     pub errors: i64,
-    pub p50_ms: i64,
-    pub p99_ms: i64,
+    pub p50_ms: Millis,
+    pub p99_ms: Millis,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -590,12 +590,12 @@ pub struct StatsRollup {
     pub block_id: i64,
     pub period: String,
     pub at: i64,
-    pub stored_bytes: i64,
+    pub stored_bytes: ByteSize,
     pub objects: i64,
-    pub garbage_bytes: i64,
+    pub garbage_bytes: ByteSize,
     pub requests: i64,
     pub errors: i64,
-    pub p99_ms_max: i64,
+    pub p99_ms_max: Millis,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1252,12 +1252,12 @@ mod tests {
         Bucket {
             name: name.into(),
             block_id: 1,
-            quota_bytes: 1,
+            quota_bytes: ByteSize::new(1),
             read_only: false,
             canary: false,
             created_at: 0,
             deleted_at: None,
-            retention_days: 14,
+            retention_days: crate::units::Days::new(14),
             lockdown_until: None,
             ban_until: None,
             read_only_reason: ReadOnlyWhy::Unpaid,
@@ -1664,12 +1664,16 @@ pub mod rows {
         Bucket {
             name: r.str("name"),
             block_id: r.i64("block_id"),
-            quota_bytes: r.i64("quota_bytes"),
+            // a quota below zero (no writer makes one) has room for nothing
+            quota_bytes: ByteSize::from_i64(r.i64("quota_bytes")).unwrap_or_default(),
             read_only: r.bool("read_only"),
             canary: r.bool("canary"),
             created_at: r.i64("created_at"),
             deleted_at: r.opt_i64("deleted_at"),
-            retention_days: r.opt_i64("retention_days").unwrap_or(14),
+            retention_days: r
+                .opt_i64("retention_days")
+                .and_then(Days::from_i64)
+                .unwrap_or_else(default_retention),
             lockdown_until: r.opt_i64("lockdown_until"),
             ban_until: r.opt_i64("ban_until"),
             read_only_reason: r
@@ -1709,7 +1713,7 @@ pub mod rows {
             owner_drive: r.str("owner_drive"),
             grantee_drive: r.str("grantee_drive"),
             perms: r.str("perms"),
-            cap_bytes: r.i64("cap_bytes"),
+            cap_bytes: ByteSize::from_i64(r.i64("cap_bytes")).unwrap_or_default(),
             created_at: r.i64("created_at"),
             accepted_at: r.opt_i64("accepted_at"),
             revoked_at: r.opt_i64("revoked_at"),

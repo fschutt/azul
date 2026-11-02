@@ -63,7 +63,12 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
             .await
             .unwrap();
         let (akid, secret) = ctl
-            .key_create(&bucket, &block, Perms::Rw, 86_400)
+            .key_create(
+                &bucket,
+                &block,
+                Perms::Rw,
+                azlin_proto::units::Secs::hours(24),
+            )
             .await
             .unwrap();
         let tls = seal_to_b64(&block.box_pubkey, b"the TLS key").unwrap();
@@ -239,7 +244,12 @@ fn k2_10_a_key_made_after_the_rekeys_read_refuses_its_transaction_and_is_reseale
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         let (block, old, _, bucket) = one_block(&ctl).await;
         let (first, _) = ctl
-            .key_create(&bucket, &block, Perms::Rw, 86_400)
+            .key_create(
+                &bucket,
+                &block,
+                Perms::Rw,
+                azlin_proto::units::Secs::hours(24),
+            )
             .await
             .unwrap();
         let new = BoxKey::generate();
@@ -247,7 +257,12 @@ fn k2_10_a_key_made_after_the_rekeys_read_refuses_its_transaction_and_is_reseale
         assert_eq!(planned.access_keys, 1);
         // the token server's key, made between the read and the commit, sealed to the old key
         let (late, late_secret) = ctl
-            .key_create(&bucket, &block, Perms::Rw, 86_400)
+            .key_create(
+                &bucket,
+                &block,
+                Perms::Rw,
+                azlin_proto::units::Secs::hours(24),
+            )
             .await
             .unwrap();
         let refused = ctl.client.commit(&tx).await;

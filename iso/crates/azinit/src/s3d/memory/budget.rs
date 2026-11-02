@@ -11,6 +11,7 @@
 use azlin_proto::node_toml::MemoryToml;
 use azlin_proto::placement::{DATA_SHARDS, SHARDS};
 use azlin_proto::raft::CHUNK_SIZE;
+use azlin_proto::units::ByteSize;
 
 use crate::s3d::datapath::CHUNKS_IN_FLIGHT;
 use crate::s3d::s3::limits;
@@ -168,6 +169,7 @@ impl Budget {
         let reserve = Reserve::of(m);
         let reserve_total = cfg
             .reserve_bytes
+            .map(ByteSize::get)
             .unwrap_or_else(|| reserve.total())
             .min(mem);
         let free = mem - reserve_total;
@@ -184,7 +186,7 @@ impl Budget {
                 .unwrap_or(OBJECT_PERCENT)
                 .min(OBJECT_PERCENT_MAX),
         );
-        let object_cache = match cfg.object_cache_bytes {
+        let object_cache = match cfg.object_cache_bytes.map(ByteSize::get) {
             Some(b) => b,
             None => {
                 let share = free.saturating_sub(index_total) / 100 * percent;
@@ -215,6 +217,7 @@ impl Budget {
                 .saturating_sub(object_cache),
             available_floor: cfg
                 .available_floor_bytes
+                .map(ByteSize::get)
                 .unwrap_or_else(|| (mem / 32).max(256 * MIB)),
         }
     }
@@ -371,7 +374,7 @@ mod tests {
         let off = Budget::compute(
             m,
             &MemoryToml {
-                object_cache_bytes: Some(0),
+                object_cache_bytes: Some(ByteSize::ZERO),
                 ..Default::default()
             },
         );
@@ -379,10 +382,10 @@ mod tests {
         let set = Budget::compute(
             m,
             &MemoryToml {
-                object_cache_bytes: Some(10 * GIB),
+                object_cache_bytes: Some(ByteSize::new(10 * GIB)),
                 index_cache_mib: Some(100),
-                reserve_bytes: Some(8 * GIB),
-                available_floor_bytes: Some(GIB),
+                reserve_bytes: Some(ByteSize::new(8 * GIB)),
+                available_floor_bytes: Some(ByteSize::new(GIB)),
                 ..Default::default()
             },
         );
@@ -410,7 +413,7 @@ mod tests {
         let huge = Budget::compute(
             m,
             &MemoryToml {
-                reserve_bytes: Some(u64::MAX),
+                reserve_bytes: Some(ByteSize::new(u64::MAX)),
                 ..Default::default()
             },
         );

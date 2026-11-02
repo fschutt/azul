@@ -127,7 +127,7 @@ pub struct RebalanceDoc {
     /// The nodes' rates together (the v1 store); none from the block store.
     pub rate: Option<u64>,
     /// The time to go at that rate.
-    pub eta_secs: Option<u64>,
+    pub eta_secs: Option<azlin_proto::units::Secs>,
     /// The v1 store: the newest published map epoch, and whether every server settled under it.
     pub map_epoch: Option<u64>,
     pub settled: Option<bool>,
@@ -392,7 +392,7 @@ pub struct RebalanceView {
     /// Bytes a second: the nodes' own, else measured over the last minute; none before two
     /// looks of a run.
     pub rate: Option<u64>,
-    pub eta_secs: Option<u64>,
+    pub eta_secs: Option<azlin_proto::units::Secs>,
     /// What this run moved since it was first seen.
     pub moved_run_bytes: u64,
     /// How far the run is: moved of moved and left, thousandths; none when nothing moves.
@@ -484,10 +484,7 @@ pub fn view_text(v: &RebalanceView) -> String {
                 .map(|r| format!(" at {}/s", human_bytes(r)))
                 .unwrap_or_default(),
             v.eta_secs
-                .map(|s| format!(
-                    ", about {} to go",
-                    human_secs(i64::try_from(s).unwrap_or(i64::MAX))
-                ))
+                .map(|s| format!(", about {} to go", human_secs(s.to_i64())))
                 .unwrap_or_default(),
         ),
     };

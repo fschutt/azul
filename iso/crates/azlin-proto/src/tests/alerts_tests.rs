@@ -2,8 +2,12 @@
 
 use super::*;
 use crate::creds::{epoch_of, epoch_window};
+use crate::units::Secs;
 
 const NOW: i64 = 1_791_590_400;
+const MIN: i64 = 60;
+const HOUR: i64 = 3600;
+const DAY: i64 = 86_400;
 
 /// Strings of the fixtures that must never reach a notice: node and block names, boot ids,
 /// releases, addresses, tokens.
@@ -57,7 +61,7 @@ fn block(id: i64, k: u32, m: u32) -> BlockFacts {
 fn healthy(k: u32, m: u32) -> Facts {
     Facts {
         now: NOW,
-        down_secs: 120,
+        down_secs: crate::units::Secs::new(120),
         blocks: vec![block(1, k, m)],
         nodes: (1..=(k + m) as i64).map(|i| node(i, 1)).collect(),
         service: ServiceFacts {
@@ -1521,7 +1525,15 @@ fn silence(matchers: &[&str], ends_at: i64) -> Silence {
         .iter()
         .map(|m| Matcher::parse(m).unwrap())
         .collect();
-    Silence::new(1, m, NOW, ends_at - NOW, "stage 1 keeps no copy", "felix").unwrap()
+    Silence::new(
+        1,
+        m,
+        NOW,
+        Secs::from_i64(ends_at - NOW).unwrap(),
+        "stage 1 keeps no copy",
+        "felix",
+    )
+    .unwrap()
 }
 
 #[test]
@@ -1599,26 +1611,30 @@ fn a_silenced_page_pages_on_the_first_evaluation_after_its_silence_ends() {
 fn a_silence_needs_a_known_matcher_a_reason_and_an_end_within_ninety_days() {
     let m = || vec![Matcher::parse("alert=offsite-missing").unwrap()];
     assert_eq!(MAX_SILENCE_SECS.to_i64(), 90 * DAY);
-    assert!(Silence::new(1, m(), NOW, 90 * DAY, "why", "who").is_ok());
+    assert!(Silence::new(1, m(), NOW, Secs::new(90 * DAY as u64), "why", "who").is_ok());
     assert!(
-        Silence::new(1, m(), NOW, 90 * DAY + 1, "why", "who").is_err(),
+        Silence::new(1, m(), NOW, Secs::new(90 * DAY as u64 + 1), "why", "who").is_err(),
         "over the cap"
     );
     assert!(
-        Silence::new(1, m(), NOW, 0, "why", "who").is_err(),
+        Silence::new(1, m(), NOW, Secs::ZERO, "why", "who").is_err(),
         "no end"
     );
-    assert!(Silence::new(1, m(), NOW, -5, "why", "who").is_err());
+    assert_eq!(
+        Secs::from_i64(-5),
+        None,
+        "an end in the past is no duration"
+    );
     assert!(
-        Silence::new(1, m(), NOW, DAY, "  ", "who").is_err(),
+        Silence::new(1, m(), NOW, Secs::new(DAY as u64), "  ", "who").is_err(),
         "no reason"
     );
     assert!(
-        Silence::new(1, m(), NOW, DAY, "why", "").is_err(),
+        Silence::new(1, m(), NOW, Secs::new(DAY as u64), "why", "").is_err(),
         "no author"
     );
     assert!(
-        Silence::new(1, vec![], NOW, DAY, "why", "who").is_err(),
+        Silence::new(1, vec![], NOW, Secs::new(DAY as u64), "why", "who").is_err(),
         "it would silence everything"
     );
     assert!(Matcher::parse("alert=no-such-alert").is_err());

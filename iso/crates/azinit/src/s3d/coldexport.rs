@@ -503,7 +503,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
         .snap
         .buckets
         .iter()
-        .filter(|b| b.retention_days >= LONG_RETENTION_DAYS && b.deleted_at.is_none())
+        .filter(|b| b.retention_days.to_i64() >= LONG_RETENTION_DAYS && b.deleted_at.is_none())
         .map(|b| b.name.clone())
         .collect();
     let mut out = Outcome::default();

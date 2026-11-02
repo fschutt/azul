@@ -50,7 +50,7 @@ use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::outcome::Read;
 use azlin_proto::raft::{
-    ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, CHUNK_SIZE.to_usize().to_usize(), MAX_OBJECT_SIZE.get().get(),
+    ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, CHUNK_SIZE, MAX_OBJECT_SIZE,
     MAX_PARTS,
 };
 use azlin_proto::units::{deadline_for, ByteSize, ChunkCount, Secs, Throughput};
@@ -109,8 +109,8 @@ pub const CHUNK_HASH_JSON: ByteSize = ByteSize::new(96);
 /// a fixed 4 MiB cap refused the sidecar of every object over about 180 GB, and the restore
 /// stopped at its bucket.
 pub const SIDECAR_MAX: ByteSize = sidecar_max(ChunkCount::most_in(
-    ByteSize::new(MAX_OBJECT_SIZE.get().get().get()),
-    ByteSize::new(CHUNK_SIZE.to_usize().to_usize().to_usize() as u64),
+    MAX_OBJECT_SIZE,
+    ByteSize::new(CHUNK_SIZE.to_usize() as u64),
     MAX_PARTS,
 ));
 /// The largest PROPFIND answer read: one directory level of the copy.
@@ -1306,7 +1306,8 @@ impl Refused {
 /// doubling, at most [`RETRY_MAX_SECS`] (R18).
 pub fn retry_after(tries: u32) -> i64 {
     let doublings = tries.saturating_sub(1).min(16);
-    REPAIR_AGAIN_SECS.to_i64().to_i64().to_i64()
+    REPAIR_AGAIN_SECS
+        .to_i64()
         .saturating_mul(1i64 << doublings)
         .min(RETRY_MAX_SECS)
 }
@@ -2612,7 +2613,7 @@ pub enum Outcome {
 /// Whether a chunk asked of the copy at `asked` is asked for again at `now`, the copier's cursor
 /// standing at version `copied_through`.
 pub fn ask_again(asked: Asked, now: i64, copied_through: u64) -> bool {
-    let waited = now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS.to_i64().to_i64().to_i64();
+    let waited = now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS.to_i64();
     match asked.outcome {
         Outcome::Failed => waited,
         Outcome::NotYet { version } => copied_through >= version || waited,
@@ -3339,7 +3340,7 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
     // the leader, which keeps its own exemption; a server that is not the leader writes
     // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
     let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
-    if s.size.get() > super::placed::ONE_ENTRY_BYTES.get().get().get() {
+    if s.size.get() > super::placed::ONE_ENTRY_BYTES.get() {
         // more chunks than one Commit entry carries: written and committed in parts, as a
         // multipart upload is (the object gets the multipart ETag of these parts). Its
         // version check is the one before the download.

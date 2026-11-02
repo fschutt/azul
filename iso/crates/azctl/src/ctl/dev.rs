@@ -1550,13 +1550,16 @@ pub async fn register_node(
             node_dirs,
             Some(ctl_url),
             Dev {
-                poll_interval_secs: Some(DEV_POLL_SECS.get()),
+                poll_interval_secs: Some(DEV_POLL_SECS),
                 release_override: spec.release_override.clone(),
                 release_pubkeys: dev_release_pubkeys(),
-                upgrade_poll_secs: Some(2),
-                drain_secs: Some(1),
-                generation_overlap_secs: Some(dev_generation_overlap()),
-                admin_token_lifetime_secs: dev_admin_token_lifetime(),
+                upgrade_poll_secs: Some(azlin_proto::units::Secs::new(2)),
+                drain_secs: Some(azlin_proto::units::Secs::new(1)),
+                generation_overlap_secs: azlin_proto::units::Secs::from_i64(
+                    dev_generation_overlap(),
+                ),
+                admin_token_lifetime_secs: dev_admin_token_lifetime()
+                    .and_then(azlin_proto::units::Secs::from_i64),
                 ..Default::default()
             },
             spec.beyond_layout,

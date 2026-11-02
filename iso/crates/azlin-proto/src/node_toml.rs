@@ -88,7 +88,7 @@ pub struct NodeToml {
 pub struct MemoryToml {
     /// The object cache's size in bytes; 0 turns it off. None: its share of the free budget.
     #[serde(default)]
-    pub object_cache_bytes: Option<u64>,
+    pub object_cache_bytes: Option<crate::units::ByteSize>,
     /// The object cache's share of the free budget in percent (at most 90). None: 50.
     #[serde(default)]
     pub object_cache_percent: Option<u8>,
@@ -99,11 +99,11 @@ pub struct MemoryToml {
     /// The memory kept for the kernel, the connections, the requests and the disks' queues, in
     /// bytes. None: computed from the machine.
     #[serde(default)]
-    pub reserve_bytes: Option<u64>,
+    pub reserve_bytes: Option<crate::units::ByteSize>,
     /// Below this much `MemAvailable` the object cache sheds half its bytes and admits nothing.
     /// None: 1/32 of the RAM, at least 256 MiB.
     #[serde(default)]
-    pub available_floor_bytes: Option<u64>,
+    pub available_floor_bytes: Option<crate::units::ByteSize>,
 }
 
 /// node.toml's `[offsite]`: where the one-server stage copies its committed objects and its
@@ -409,36 +409,36 @@ pub struct Dev {
     pub clock_offset_secs: i64,
     /// Poll interval for Turso in seconds (default 30; `dev up` sets 2).
     #[serde(default)]
-    pub poll_interval_secs: Option<u64>,
+    pub poll_interval_secs: Option<crate::units::Secs>,
     /// How old the control cache may be before writes are refused (default 24 h).
     #[serde(default)]
-    pub cache_max_age_secs: Option<u64>,
+    pub cache_max_age_secs: Option<crate::units::Secs>,
     /// Repair rate cap in bytes per second (default 50 MB/s).
     #[serde(default)]
-    pub repair_rate_bytes: Option<u64>,
+    pub repair_rate_bytes: Option<crate::units::ByteSize>,
     /// Shortened retention for tests (seconds): flagged -> cold, cold -> purge.
     #[serde(default)]
-    pub delete_flag_secs: Option<i64>,
+    pub delete_flag_secs: Option<crate::units::Secs>,
     #[serde(default)]
-    pub delete_purge_secs: Option<i64>,
+    pub delete_purge_secs: Option<crate::units::Secs>,
     /// Extra release signing keys this node trusts (base64 Ed25519): the dev environment's key.
     #[serde(default)]
     pub release_pubkeys: Vec<String>,
     /// How often the node looks at `desired_release` (60 s in production, 3 s in dev).
     #[serde(default)]
-    pub upgrade_poll_secs: Option<u64>,
+    pub upgrade_poll_secs: Option<crate::units::Secs>,
     /// How long a node drains before it hands over to the new release (60 s in production: health
     /// interval + DNS TTL; 2 s in dev).
     #[serde(default)]
-    pub drain_secs: Option<u64>,
+    pub drain_secs: Option<crate::units::Secs>,
     /// How long a superseded token-master generation keeps working after the next one's activation
     /// (default 13 h, §4.9); the tests shorten it. Release builds never go below 13 h.
     #[serde(default)]
-    pub generation_overlap_secs: Option<i64>,
+    pub generation_overlap_secs: Option<crate::units::Secs>,
     /// How long s3d keeps a DNS answer before asking again (default 300 s, `util::dns`); the
     /// dns-outage chaos scenario shortens it so its outage reaches the resolvers.
     #[serde(default)]
-    pub dns_min_ttl_secs: Option<i64>,
+    pub dns_min_ttl_secs: Option<crate::units::Secs>,
     /// The data disks are a hypervisor's virtual disks (`dev up --vms`): no SMART, no vendor
     /// model, sparse files on a developer's machine. s3d judges them as process mode's
     /// directories: admitted as they are, burned in with a sample and no self-tests.
@@ -448,7 +448,7 @@ pub struct Dev {
     /// scenario of an expired token shortens it. Dev builds only, at least
     /// [`crate::admin_token::MIN_LIFETIME_SECS`].
     #[serde(default)]
-    pub admin_token_lifetime_secs: Option<i64>,
+    pub admin_token_lifetime_secs: Option<crate::units::Secs>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: the public pool. A provider's own
@@ -815,7 +815,7 @@ mod tests {
             data_dirs: vec![],
             bind: None,
             dev: Dev {
-                generation_overlap_secs: Some(20),
+                generation_overlap_secs: Some(crate::units::Secs::new(20)),
                 ..Default::default()
             },
             iroh: Iroh::default(),
@@ -846,7 +846,10 @@ mod tests {
         assert_eq!((back.node_id, back.seed.0), (7, n.seed.0));
         assert_eq!(back.control_token.expose(), "eyJ");
         assert_eq!(back.net[0].gateway4.as_deref(), Some("203.0.113.1"));
-        assert_eq!(back.dev.generation_overlap_secs, Some(20));
+        assert_eq!(
+            back.dev.generation_overlap_secs,
+            Some(crate::units::Secs::new(20))
+        );
         assert_eq!(back.tls, n.tls, "the [tls] section stays");
         assert!(out.contains("future_knob"), "unknown keys stay: {out}");
         let anchors = toml::Value::Array(vec![toml::Value::String("g1:AAAA".into())]);

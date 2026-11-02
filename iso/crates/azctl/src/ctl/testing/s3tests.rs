@@ -89,7 +89,12 @@ async fn wildcard_keys(ctl: &Ctl, d: &DevJson) -> anyhow::Result<[(String, Strin
     let mut out = Vec::new();
     for _ in 0..2 {
         let (id, secret) = ctl
-            .key_create(&star, &block, azlin_proto::creds::Perms::Rw, 86_400)
+            .key_create(
+                &star,
+                &block,
+                azlin_proto::creds::Perms::Rw,
+                azlin_proto::units::Secs::hours(24),
+            )
             .await?;
         out.push((id, secret));
     }

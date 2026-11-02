@@ -17,7 +17,7 @@ use super::control::Ctl;
 pub struct Report {
     pub bucket: String,
     pub objects: u64,
-    pub bytes: u64,
+    pub bytes: azlin_proto::units::ByteSize,
     pub verified_against_records: u64,
     pub wrong_bytes: Vec<String>,
     pub unreadable: Vec<String>,
@@ -32,7 +32,7 @@ pub struct Report {
 pub struct VerifyOpts {
     pub bucket: String,
     pub records: Option<String>,
-    pub rate_bytes: u64,
+    pub rate_bytes: azlin_proto::units::ByteSize,
     pub limit: Option<u64>,
 }
 
@@ -113,7 +113,9 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
                 rep.unreadable.push(format!("{}: {gst}", obj.key));
                 continue;
             }
-            rep.bytes += data.len() as u64;
+            rep.bytes = rep
+                .bytes
+                .saturating_add(azlin_proto::units::ByteSize::of_len(data.len()));
             if data.len() as u64 != obj.size {
                 rep.size_mismatch.push(format!(
                     "{}: listed {} got {}",
@@ -143,8 +145,9 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
                 }
             }
             // low priority: pace by bytes
-            if o.rate_bytes > 0 {
-                let want = Duration::from_secs_f64(rep.bytes as f64 / o.rate_bytes as f64);
+            if !o.rate_bytes.is_zero() {
+                let want =
+                    Duration::from_secs_f64(rep.bytes.get() as f64 / o.rate_bytes.get() as f64);
                 if let Some(d) = want.checked_sub(started.elapsed()) {
                     tokio::time::sleep(d).await;
                 }
@@ -186,7 +189,7 @@ pub fn text(rep: &Report) -> String {
     let mut s = format!(
         "{} objects, {} read in {:.1} s; {} checked against records\n",
         rep.objects,
-        azinit::util::human_bytes(rep.bytes),
+        azinit::util::human_bytes(rep.bytes.get()),
         rep.secs,
         rep.verified_against_records
     );

@@ -28,8 +28,7 @@ use super::sites::admin_post;
 /// one of its looks, so a healthy row is up to that and a look old; stale is a look past it
 /// (ARCH27 K1-8: at 30 minutes every healthy disk showed stale for half of each hour).
 pub const STALE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(
-    azinit::s3d::disklife::ROW_SECS.to_i64().get()
-        + 2 * azinit::s3d::disklife::LOOK_SECS.get().get(),
+    azinit::s3d::disklife::ROW_SECS.get() + 2 * azinit::s3d::disklife::LOOK_SECS.get(),
 );
 /// At most this many rows are read (64 disks on each of 64 servers).
 const MAX_ROWS: usize = 4096;
@@ -56,7 +55,7 @@ pub struct BurnInBrief {
     /// The whole run's progress, permille.
     pub permille: u32,
     /// The time left, estimated from the time so far.
-    pub eta_secs: Option<i64>,
+    pub eta_secs: Option<azlin_proto::units::Secs>,
     pub result: Option<String>,
     pub reason: String,
     pub write_mbps: Option<u32>,
@@ -85,7 +84,7 @@ pub struct LifeRow {
     pub weight_milli: Option<u32>,
     pub hot: bool,
     /// What a drain must still move.
-    pub live_bytes: Option<u64>,
+    pub live_bytes: Option<azlin_proto::units::ByteSize>,
     /// "safe to remove: Slot 03, serial ZL2ABC12", once it is.
     pub safe_to_remove: Option<String>,
     /// What the operator does next, as commands.
@@ -125,7 +124,8 @@ fn brief(p: &Progress) -> BurnInBrief {
     let permille = p.total_permille();
     let elapsed = p.updated_at.saturating_sub(p.started_at).max(0);
     let eta_secs = (permille > 0 && permille < 1000 && p.result.is_none())
-        .then(|| elapsed.saturating_mul(i64::from(1000 - permille)) / i64::from(permille));
+        .then(|| elapsed.saturating_mul(i64::from(1000 - permille)) / i64::from(permille))
+        .and_then(azlin_proto::units::Secs::from_i64);
     BurnInBrief {
         run_id: p.run_id.clone(),
         phase: p.phase.as_str().to_string(),
@@ -327,7 +327,7 @@ pub fn life_text(d: &LifeDoc) -> String {
                     b.permille % 10,
                     b.phase,
                     b.eta_secs
-                        .map(|s| format!(", about {} h left", (s + 1800) / 3600))
+                        .map(|s| format!(", about {} h left", (s.get() + 1800) / 3600))
                         .unwrap_or_default()
                 )),
                 Some(res) => out.push_str(&format!(
@@ -356,7 +356,7 @@ pub fn life_text(d: &LifeDoc) -> String {
         if let (Some(b), Some("draining" | "drained" | "out")) =
             (r.live_bytes, r.map_state.as_deref())
         {
-            out.push_str(&format!("    live data left: {}\n", human_bytes(b)));
+            out.push_str(&format!("    live data left: {}\n", human_bytes(b.get())));
         }
         for a in &r.advice {
             out.push_str(&format!("    next: {a}\n"));

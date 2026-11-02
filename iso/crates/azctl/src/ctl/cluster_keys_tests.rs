@@ -113,7 +113,7 @@ fn session_open(bucket: &str) -> RaftRequest {
         chunk_limit: 1,
         ttl_secs: 60,
         at: 0,
-        quota: QuotaCheck::of_quota(Some(0)),
+        quota: QuotaCheck::of_quota(Some(azlin_proto::units::ByteSize::ZERO)),
         replaces: None,
     }
 }
@@ -151,7 +151,7 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
             .await
             .unwrap();
         let (akid, secret) = ctl
-            .key_create(&first, &b1, Perms::Rw, 86_400)
+            .key_create(&first, &b1, Perms::Rw, azlin_proto::units::Secs::hours(24))
             .await
             .unwrap();
         ctl.bucket_create(
@@ -225,7 +225,9 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
                 .expect("a bucket of the cluster");
             assert_eq!(
                 req.quota_mut().map(|(_, q)| *q),
-                Some(QuotaCheck::of_quota(Some(quota)))
+                Some(QuotaCheck::of_quota(
+                    azlin_proto::units::ByteSize::from_i64(quota)
+                ))
             );
         }
 
@@ -361,7 +363,9 @@ fn a_fence_rekeys_every_block_the_node_held() {
         }
         // the fence `node replace` and `server add --replace` both run (TESTREVIEW27
         // cluster_keys_tests.rs:306): read while n1's rows are there, then run
-        let fence = super::super::fleet::Fence::read(&ctl, &n1, &b1).await.unwrap();
+        let fence = super::super::fleet::Fence::read(&ctl, &n1, &b1)
+            .await
+            .unwrap();
         let ids: Vec<i64> = fence.others.iter().map(|b| b.id).collect();
         assert_eq!(ids, [b2.id], "the cluster's other block it held");
         assert_eq!(
@@ -382,11 +386,24 @@ fn a_fence_rekeys_every_block_the_node_held() {
             let c = ctl.client.clone();
             async move {
                 let sql = format!("select count(*) as n from {table} where node_id = ?");
-                c.query(&sql, azlin_proto::args![node]).await.unwrap().first().map(|r| r.i64("n")).unwrap_or(-1)
+                c.query(&sql, azlin_proto::args![node])
+                    .await
+                    .unwrap()
+                    .first()
+                    .map(|r| r.i64("n"))
+                    .unwrap_or(-1)
             }
         };
-        assert_eq!(rows_of("block_keys", n1.id).await, 0, "a block key still sealed to n1");
-        assert_eq!(rows_of("node_tokens", n1.id).await, 0, "a token still waiting for n1");
+        assert_eq!(
+            rows_of("block_keys", n1.id).await,
+            0,
+            "a block key still sealed to n1"
+        );
+        assert_eq!(
+            rows_of("node_tokens", n1.id).await,
+            0,
+            "a token still waiting for n1"
+        );
         assert_eq!(rows_of("node_tokens", n2.id).await, 1, "n2's token stays");
         assert!(rows_of("block_keys", n2.id).await > 0, "n2's keys stay");
         let said = p.completed().join("\n");
@@ -450,13 +467,23 @@ fn a_fence_missing_a_key_it_needs_removes_nothing() {
         let nodes = ctl.nodes(None).await.unwrap();
         assert!(nodes.iter().any(|n| n.id == n1.id), "n1 keeps its row");
         assert_eq!(
-            ctl.held_cluster_blocks(&n1).await.unwrap().iter().map(|b| b.id).collect::<Vec<_>>(),
+            ctl.held_cluster_blocks(&n1)
+                .await
+                .unwrap()
+                .iter()
+                .map(|b| b.id)
+                .collect::<Vec<_>>(),
             [b2.id],
             "n1 still holds b2's key"
         );
         for (block, old) in [(&b1, &k1), (&b2, &k2)] {
             let now = ctl.block_by_name(&block.name).await.unwrap();
-            assert_eq!(now.box_pubkey, old.public_b64(), "{}: not rekeyed", block.name);
+            assert_eq!(
+                now.box_pubkey,
+                old.public_b64(),
+                "{}: not rekeyed",
+                block.name
+            );
         }
     });
 }

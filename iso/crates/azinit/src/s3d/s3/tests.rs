@@ -311,7 +311,12 @@ fn a_body_over_the_size_limit_is_entity_too_large_not_an_incomplete_body() {
 
 #[test]
 fn a_quota_check_never_overflows_and_a_zero_quota_holds_nothing() {
-    let quota = |q: i64| QuotaCheck::of_quota(Some(q));
+    // as control::row_bucket reads the column: below zero is 0
+    let quota = |q: i64| {
+        QuotaCheck::of_quota(Some(
+            azlin_proto::units::ByteSize::from_i64(q).unwrap_or_default(),
+        ))
+    };
     assert!(quota(100).refuses(u64::MAX - 1, 10, 0));
     assert!(quota(100).refuses(95, 10, 0));
     assert!(!quota(100).refuses(10, 10, 0));
@@ -1214,7 +1219,7 @@ fn a_share_s_credential_counts_only_with_its_live_grant() {
         owner_drive: "d_x".into(),
         grantee_drive: "d_y".into(),
         perms: "rw".into(),
-        cap_bytes: 1000,
+        cap_bytes: azlin_proto::units::ByteSize::new(1000),
         created_at: 1,
         accepted_at: Some(2),
         revoked_at: None,

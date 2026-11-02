@@ -159,7 +159,7 @@ pub struct DiskRow {
     pub live: Option<u64>,
     /// Their bytes.
     #[serde(default)]
-    pub live_bytes: Option<u64>,
+    pub live_bytes: Option<crate::units::ByteSize>,
     pub updated_at: i64,
 }
 

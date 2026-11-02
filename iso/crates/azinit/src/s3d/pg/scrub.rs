@@ -208,7 +208,11 @@ pub fn light_volume(
     let mut findings = Vec::new();
     let end = scan(&path, 0, u64::MAX, |found| {
         let h = &found.header;
-        budgets.disk_blocking(disk, SHARD_HEADER_LEN as u64, 1);
+        budgets.disk_blocking(
+            disk,
+            azlin_proto::units::ByteSize::of_len(SHARD_HEADER_LEN),
+            1,
+        );
         if h.is_tombstone() || h.is_void() {
             return Ok(());
         }
@@ -285,7 +289,11 @@ pub fn deep_volume(
         if found.offset >= limit {
             return Ok(());
         }
-        budgets.disk_blocking(disk, shard_needle_size(h.len), 0);
+        budgets.disk_blocking(
+            disk,
+            azlin_proto::units::ByteSize::new(shard_needle_size(h.len)),
+            0,
+        );
         if found.intact || h.is_tombstone() || h.is_void() {
             return Ok(());
         }

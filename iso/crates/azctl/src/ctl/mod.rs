@@ -4800,9 +4800,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             "bucket {} on block {} quota {} canary {}",
                             bu.name,
                             b.name,
-                            azlin_proto::units::ByteSize::from_i64(bu.quota_bytes)
-                                .unwrap_or_default()
-                                .iec(),
+                            bu.quota_bytes.iec(),
                             bu.canary
                         ),
                         json!({"bucket": bu.name, "block": b.name}),
@@ -4825,12 +4823,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}{}\n",
                                 b.name,
                                 b.block_id,
-                                azlin_proto::units::ByteSize::from_i64(b.quota_bytes)
-                                    .unwrap_or_default()
-                                    .iec(),
+                                b.quota_bytes.iec(),
                                 b.read_only,
                                 b.canary,
-                                b.retention_days,
+                                b.retention_days.get(),
                                 b.deleted_at.map(|_| " DELETED").unwrap_or(""),
                                 if pending.contains(&b.name) {
                                     " SWEEP PENDING (azctl bucket sweep)"
@@ -4924,6 +4920,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let p = azlin_proto::creds::Perms::parse(&perms)
                         .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
                     let secs = azlin_proto::time::parse_duration_secs(&expires)
+                        .and_then(azlin_proto::units::Secs::from_i64)
                         .ok_or_else(|| out::err(out::USAGE, "bad duration"))?;
                     // M13: a key of up to a year on a customer's bucket: asked in live, in the
                     // audit trail before it exists
@@ -7133,7 +7130,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let o = verify::VerifyOpts {
                 bucket,
                 records,
-                rate_bytes: control::parse_size(&rate)?.get(),
+                rate_bytes: control::parse_size(&rate)?,
                 limit,
             };
             let mut failures = 0u32;
@@ -7953,9 +7950,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     return Ok(finding(d.ok()));
                 }
                 (None, Some(RepairCmd::Pause { for_, cluster })) => {
-                    let secs = azlin_proto::time::parse_duration_secs(&for_).ok_or_else(|| {
-                        out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
-                    })?;
+                    let secs = azlin_proto::time::parse_duration_secs(&for_)
+                        .and_then(azlin_proto::units::Secs::from_i64)
+                        .ok_or_else(|| {
+                            out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
+                        })?;
                     let d = health::repair_trigger(&ops, &cluster, "pause", None, None, Some(secs))
                         .await?;
                     out::emit(&d, |d| d.text())?;

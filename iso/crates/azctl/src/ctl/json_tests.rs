@@ -282,15 +282,21 @@ fn a_node_is_up_down_or_not_ready_by_its_heartbeat() {
     let now = 1_759_900_000;
     let n = node(1, 1, 0);
     let fresh = status(1, now - 4, true);
-    assert_eq!(ops::node_row(&n, Some(&fresh), now, 30).state, "up");
+    assert_eq!(
+        ops::node_row(&n, Some(&fresh), now, azlin_proto::units::Secs::new(30)).state,
+        "up"
+    );
     let late = status(1, now - 31, true);
-    assert_eq!(ops::node_row(&n, Some(&late), now, 30).state, "down");
+    assert_eq!(
+        ops::node_row(&n, Some(&late), now, azlin_proto::units::Secs::new(30)).state,
+        "down"
+    );
     let starting = status(1, now - 4, false);
     assert_eq!(
-        ops::node_row(&n, Some(&starting), now, 30).state,
+        ops::node_row(&n, Some(&starting), now, azlin_proto::units::Secs::new(30)).state,
         "not_ready"
     );
-    let never = ops::node_row(&n, None, now, 30);
+    let never = ops::node_row(&n, None, now, azlin_proto::units::Secs::new(30));
     assert_eq!(never.state, "down");
     assert_eq!(never.heartbeat_age_secs, None);
 }
@@ -300,12 +306,22 @@ fn failed_disks_are_a_list_and_no_repair_has_no_eta() {
     let now = 1_759_900_000;
     let mut st = status(1, now, true);
     st.failed_disks = Some("azlin-data1,azlin-data2".into());
-    let row = ops::node_row(&node(1, 1, 0), Some(&st), now, 30);
+    let row = ops::node_row(
+        &node(1, 1, 0),
+        Some(&st),
+        now,
+        azlin_proto::units::Secs::new(30),
+    );
     assert_eq!(row.failed_disks, vec!["azlin-data1", "azlin-data2"]);
     assert_eq!(row.repair_eta_secs, None);
     st.missing_pieces = Some(4);
     st.repair_eta = Some(90);
-    let row = ops::node_row(&node(1, 1, 0), Some(&st), now, 30);
+    let row = ops::node_row(
+        &node(1, 1, 0),
+        Some(&st),
+        now,
+        azlin_proto::units::Secs::new(30),
+    );
     assert_eq!(row.repair_eta_secs, Some(90));
 }
 
@@ -333,7 +349,14 @@ fn the_status_document_keeps_its_shape() {
     let statuses = vec![status(1, now - 4, true)];
     let doc = ops::StatusDoc {
         control_url: "libsql://127.0.0.1:8080?tls=0".into(),
-        blocks: vec![ops::block_status(&b, &nodes, &statuses, None, now, 30)],
+        blocks: vec![ops::block_status(
+            &b,
+            &nodes,
+            &statuses,
+            None,
+            now,
+            azlin_proto::units::Secs::new(30),
+        )],
         open_pages: vec![ops::OpenPage {
             kind: "node-down".into(),
             message: "n2 is down".into(),
@@ -370,7 +393,14 @@ fn the_status_text_still_reads_as_before() {
     let statuses = vec![status(1, now - 4, true)];
     let doc = ops::StatusDoc {
         control_url: String::new(),
-        blocks: vec![ops::block_status(&b, &nodes, &statuses, None, now, 30)],
+        blocks: vec![ops::block_status(
+            &b,
+            &nodes,
+            &statuses,
+            None,
+            now,
+            azlin_proto::units::Secs::new(30),
+        )],
         open_pages: vec![],
     };
     let t = ops::status_text(&doc);

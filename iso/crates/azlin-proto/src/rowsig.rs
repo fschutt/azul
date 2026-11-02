@@ -126,10 +126,10 @@ pub fn bucket_msg(b: &Bucket, version: i64) -> Vec<u8> {
     let m = Msg::new("buckets")
         .text(&b.name)
         .int(b.block_id)
-        .int(b.quota_bytes)
+        .int(b.quota_bytes.to_i64())
         .int(b.read_only as i64)
         .int(b.canary as i64)
-        .int(b.retention_days)
+        .int(b.retention_days.to_i64())
         .opt_int(b.lockdown_until)
         .int(b.created_at)
         .opt_int(b.deleted_at)
@@ -634,8 +634,7 @@ impl Judge<'_> {
     /// Every revocation counts; the signed ones are remembered until moot.
     fn revocations(&mut self, rows: &mut Vec<Revocation>) {
         let now = self.policy.now;
-        let live =
-            |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS.to_i64().to_i64().to_i64() > now;
+        let live = |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS.to_i64() > now;
         self.sticky.revocations.retain(live);
         for r in rows.iter() {
             let seen = &self.sticky.revocations;
@@ -726,10 +725,10 @@ pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
             args![
                 b.name.clone(),
                 b.block_id,
-                b.quota_bytes,
+                b.quota_bytes.to_i64(),
                 b.read_only,
                 b.canary,
-                b.retention_days,
+                b.retention_days.to_i64(),
                 b.lockdown_until,
                 b.created_at,
                 b.deleted_at,
@@ -743,10 +742,10 @@ pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
         args![
             b.name.clone(),
             b.block_id,
-            b.quota_bytes,
+            b.quota_bytes.to_i64(),
             b.read_only,
             b.canary,
-            b.retention_days,
+            b.retention_days.to_i64(),
             b.lockdown_until,
             b.created_at,
             b.deleted_at,
@@ -880,10 +879,10 @@ impl BucketRow {
         let mut sets = String::from("block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?");
         let mut values = args![
             b.block_id,
-            b.quota_bytes,
+            b.quota_bytes.to_i64(),
             b.read_only,
             b.canary,
-            b.retention_days,
+            b.retention_days.to_i64(),
             b.lockdown_until,
             b.deleted_at
         ];
@@ -1991,7 +1990,7 @@ mod tests {
         newer.merge_older(&older);
         assert_eq!(newer, once);
     }
-    const OV: i64 = DEFAULT_OVERLAP_SECS.to_i64().to_i64().to_i64();
+    const OV: i64 = DEFAULT_OVERLAP_SECS.to_i64();
 
     fn master(gen: u32, fill: u8) -> MasterKey {
         MasterKey::new(gen, [fill; 32])
@@ -2040,12 +2039,12 @@ mod tests {
         Bucket {
             name: name.into(),
             block_id: 1,
-            quota_bytes: 100,
+            quota_bytes: crate::units::ByteSize::new(100),
             read_only: false,
             canary: false,
             created_at: T0 - 86_400,
             deleted_at: None,
-            retention_days: 14,
+            retention_days: crate::units::Days::new(14),
             lockdown_until: None,
             ban_until: None,
             read_only_reason: crate::control::ReadOnlyWhy::Unpaid,
@@ -2059,10 +2058,10 @@ mod tests {
         let before = Msg::new("buckets")
             .text(&b.name)
             .int(b.block_id)
-            .int(b.quota_bytes)
+            .int(b.quota_bytes.to_i64())
             .int(b.read_only as i64)
             .int(b.canary as i64)
-            .int(b.retention_days)
+            .int(b.retention_days.to_i64())
             .opt_int(b.lockdown_until)
             .int(b.created_at)
             .opt_int(b.deleted_at)
@@ -2748,7 +2747,7 @@ mod tests {
             "an unsigned lift lifts nothing it did not sign"
         );
         // moot after the longest credential
-        let moot = T0 - 60 + REVOCATION_MEMORY_SECS.to_i64().to_i64().to_i64();
+        let moot = T0 - 60 + REVOCATION_MEMORY_SECS.to_i64();
         let end = verify_snapshot(ControlSnapshot::default(), &t, &later.sticky, &policy(moot));
         assert!(
             end.snap.revocations.is_empty() && end.sticky.revocations.is_empty(),

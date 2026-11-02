@@ -109,7 +109,11 @@ fn a_running_burn_in_shows_its_phase_share_and_time_left() {
     let b = r.burnin.as_ref().unwrap();
     assert_eq!(b.phase, "write");
     assert_eq!(b.permille, 175);
-    assert!(b.eta_secs.is_some_and(|s| s > 36_000), "{:?}", b.eta_secs);
+    assert!(
+        b.eta_secs.is_some_and(|s| s.get() > 36_000),
+        "{:?}",
+        b.eta_secs
+    );
     assert!(life_text(&LifeDoc::from_rows(vec![r])).contains("burn-in 17.5 % (write)"));
 }
 

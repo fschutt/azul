@@ -188,7 +188,8 @@ pub async fn check(
         unreachable,
         config,
         smart,
-        offsite_lag_secs: super::offsite::lag_of(&offsite),
+        offsite_lag_secs: super::offsite::lag_of(&offsite)
+            .and_then(azlin_proto::units::Secs::from_i64),
     };
     let a = assess(&input);
     Ok(CheckDoc {
@@ -272,7 +273,7 @@ pub struct RepairStatusDoc {
     pub backlog: BTreeMap<Priority, u64>,
     pub bytes_left: u64,
     pub rate: u64,
-    pub eta_secs: Option<u64>,
+    pub eta_secs: Option<azlin_proto::units::Secs>,
     /// Nodes whose repair is paused.
     pub paused: Vec<String>,
     /// Every node answered and has every group whole and in place.
@@ -340,7 +341,7 @@ pub fn repair_status_text(d: &RepairStatusDoc) -> String {
             human_bytes(d.bytes_left),
             human_bytes(d.rate),
             d.eta_secs
-                .map(|s| human_secs(i64::try_from(s).unwrap_or(i64::MAX)))
+                .map(|s| human_secs(s.to_i64()))
                 .unwrap_or_else(|| "unknown".into())
         )
     };
@@ -422,7 +423,7 @@ pub async fn repair_trigger(
     action: &str,
     disk: Option<DiskId>,
     pg: Option<u32>,
-    for_secs: Option<i64>,
+    for_secs: Option<azlin_proto::units::Secs>,
 ) -> anyhow::Result<TriggerDoc> {
     let (m, nodes) = servers_of(ops, cluster).await?;
     let targets: Vec<&Node> = match disk {

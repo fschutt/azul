@@ -49,7 +49,7 @@ fn view(state: MoveState, moved: u64, left: u64, rate: Option<u64>, eta: Option<
             ..RebalanceDoc::default()
         },
         rate,
-        eta_secs: eta,
+        eta_secs: eta.map(azctl::api::Secs::new),
         moved_run_bytes: moved,
         done_permille: (state != MoveState::Idle && whole > 0)
             .then(|| u32::try_from(moved * 1000 / whole).unwrap()),

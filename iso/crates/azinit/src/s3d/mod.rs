@@ -1565,7 +1565,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         &cfg.dns,
         &cfg.dns_fallback,
         Some(home.file(state::StateFile::DnsCache)),
-        cfg.dev.dns_min_ttl_secs,
+        cfg.dev
+            .dns_min_ttl_secs
+            .map(azlin_proto::units::Secs::to_i64),
     );
     let client = control_url.as_deref().map(|u| {
         crate::util::http::control_client_trusting(
@@ -1579,11 +1581,19 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
     }
     let poll = poll_interval(cfg.dev.poll_interval_secs);
-    let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
+    let max_age = cfg
+        .dev
+        .cache_max_age_secs
+        .unwrap_or(azlin_proto::units::Secs::hours(24))
+        .to_i64();
     // the token-master trust: node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
     let pins = Some(home.file(state::StateFile::MasterPins));
-    let overlap = generation_overlap(cfg.dev.generation_overlap_secs);
+    let overlap = generation_overlap(
+        cfg.dev
+            .generation_overlap_secs
+            .map(azlin_proto::units::Secs::to_i64),
+    );
     let control = Control::new(
         node_id as i64,
         client,
@@ -1756,7 +1766,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let admin = admin::AdminToken::with_lifetime(
         admin_hash,
         cfg.admin_token_set_at,
-        admin_token_lifetime(cfg.dev.admin_token_lifetime_secs),
+        admin_token_lifetime(
+            cfg.dev
+                .admin_token_lifetime_secs
+                .map(azlin_proto::units::Secs::to_i64),
+        ),
         now(),
         persist_target(&a.node_toml),
     );
@@ -1963,8 +1977,9 @@ pub fn self_url(
 }
 
 /// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s.
-pub fn poll_interval(knob: Option<u64>) -> Duration {
-    Duration::from_secs(knob.unwrap_or(30))
+pub fn poll_interval(knob: Option<azlin_proto::units::Secs>) -> Duration {
+    knob.unwrap_or(azlin_proto::units::Secs::new(30))
+        .to_duration()
 }
 
 /// node.toml's `master_keys`; an entry that does not parse is logged and skipped.
@@ -2907,7 +2922,7 @@ pub fn stamp_quota(
     let row = snap
         .bucket(bucket)
         .ok_or_else(|| format!("bucket {bucket} is not in this leader's control state"))?;
-    let orphaned = i64::try_from(orphaned).unwrap_or(i64::MAX);
+    let orphaned = azlin_proto::units::ByteSize::new(orphaned);
     *quota = QuotaCheck::of_quota(Some(row.quota_bytes.saturating_sub(orphaned)));
     Ok(())
 }
@@ -3003,7 +3018,7 @@ pub fn retained_over_in(
     snap: &azlin_proto::control::ControlSnapshot,
     bucket: &str,
 ) -> Result<u64, ReadFailed> {
-    let quota = snap.bucket(bucket).map_or(0, |b| b.quota_bytes);
+    let quota = snap.bucket(bucket).map_or(0, |b| b.quota_bytes.to_i64());
     let retained = db
         .retained(bucket)
         .required("the drive's retained versions")?;
@@ -3076,7 +3091,7 @@ pub fn seal_entry(
         let upload_key =
             |bucket: &str, upload: &str| v.db.upload(bucket, upload).ok().flatten().map(|u| u.key);
         share_write_fits(g, inner, &upload_key).map_err(SealRefusal::Refused)?;
-        *cap_bytes = g.cap_bytes.max(0) as u64;
+        *cap_bytes = g.cap_bytes.get();
     }
     // the state machine leaves every share's bytes out of the owner's; those of a share that
     // is no longer live are the owner's again, so they come off the owner's quota here, and
@@ -3845,7 +3860,7 @@ mod tests {
             owner_drive: "d1".into(),
             grantee_drive: "d2".into(),
             perms: "rw".into(),
-            cap_bytes: 1 << 30,
+            cap_bytes: azlin_proto::units::ByteSize::gib(1),
             created_at: 1,
             accepted_at: Some(2),
             revoked_at: None,
@@ -3961,7 +3976,10 @@ mod tests {
     #[test]
     fn a_node_polls_turso_every_30_seconds_unless_the_dev_knob_says_otherwise() {
         assert_eq!(poll_interval(None), Duration::from_secs(30));
-        assert_eq!(poll_interval(Some(2)), Duration::from_secs(2));
+        assert_eq!(
+            poll_interval(Some(azlin_proto::units::Secs::new(2))),
+            Duration::from_secs(2)
+        );
     }
 
     #[test]
@@ -3995,8 +4013,8 @@ mod tests {
     fn a_release_build_takes_none_of_node_toml_dev_knobs_and_no_test_hooks() {
         let knobs = Dev {
             release_pubkeys: vec!["their release key".into()],
-            delete_flag_secs: Some(1),
-            generation_overlap_secs: Some(1),
+            delete_flag_secs: Some(azlin_proto::units::Secs::new(1)),
+            generation_overlap_secs: Some(azlin_proto::units::Secs::new(1)),
             clock_offset_secs: 5,
             ..Default::default()
         };
@@ -4013,8 +4031,8 @@ mod tests {
         let dev = cfg!(feature = "dev");
         let knobs = Dev {
             release_pubkeys: vec!["their release key".into()],
-            admin_token_lifetime_secs: Some(60),
-            generation_overlap_secs: Some(1),
+            admin_token_lifetime_secs: Some(azlin_proto::units::Secs::mins(1)),
+            generation_overlap_secs: Some(azlin_proto::units::Secs::new(1)),
             ..Default::default()
         };
         let (taken, dropped) = dev_knobs_as_built(knobs.clone());

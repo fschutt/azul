@@ -674,12 +674,12 @@ pub async fn check_all(
 
 /// The watcher's view: node_status from Turso through the paging rules (§7.8).
 pub async fn pages_from_turso(dev: &DevView) -> Result<Vec<azlin_proto::paging::Page>, String> {
-    pages_from_turso_with(dev, azlin_proto::paging::HEARTBEAT_DOWN_SECS.to_i64()).await
+    pages_from_turso_with(dev, azlin_proto::paging::HEARTBEAT_DOWN_SECS).await
 }
 
 pub async fn pages_from_turso_with(
     dev: &DevView,
-    down_secs: i64,
+    down_secs: azlin_proto::units::Secs,
 ) -> Result<Vec<azlin_proto::paging::Page>, String> {
     let ctl = dev.ctl();
     let statuses = ctl.statuses().await.map_err(|e| e.to_string())?;

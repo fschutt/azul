@@ -135,14 +135,14 @@ fn background_work_takes_half_the_disk_while_users_are_active_and_most_of_it_whe
 fn a_disk_s_cost_is_its_seeks_plus_its_bytes_at_its_measured_rate() {
     let hdd = DiskSpeed::HDD;
     let mib = 1u64 << 20;
-    let one = hdd.cost_us(mib, 1);
+    let one = hdd.cost_us(crate::units::ByteSize::new(mib), 1);
     let seek = 1_000_000 / u64::from(hdd.iops);
     let transfer = mib * 1_000_000 / hdd.seq_bytes_per_sec;
     assert_eq!(one, seek + transfer);
-    assert_eq!(hdd.cost_us(0, 0), 0);
+    assert_eq!(hdd.cost_us(crate::units::ByteSize::ZERO, 0), 0);
     let link = DiskSpeed::link(1_250_000_000);
     assert_eq!(
-        link.cost_us(1_250_000_000, 0),
+        link.cost_us(crate::units::ByteSize::new(1_250_000_000), 0),
         1_000_000,
         "a link is a disk without seeks"
     );
@@ -150,15 +150,22 @@ fn a_disk_s_cost_is_its_seeks_plus_its_bytes_at_its_measured_rate() {
         seq_bytes_per_sec: 0,
         iops: 0,
     };
-    assert!(broken.cost_us(mib, 1) > 0, "no division by zero");
+    assert!(
+        broken.cost_us(crate::units::ByteSize::new(mib), 1) > 0,
+        "no division by zero"
+    );
 }
 
 #[test]
 fn the_eta_is_the_bytes_left_at_the_current_rate() {
-    assert_eq!(eta_secs(0, 0), Some(0));
+    assert_eq!(eta_secs(0, 0), Some(crate::units::Secs::ZERO));
     assert_eq!(eta_secs(1000, 0), None, "no rate, no estimate");
-    assert_eq!(eta_secs(1000, 100), Some(10));
-    assert_eq!(eta_secs(1001, 100), Some(11), "rounded up");
+    assert_eq!(eta_secs(1000, 100), Some(crate::units::Secs::new(10)));
+    assert_eq!(
+        eta_secs(1001, 100),
+        Some(crate::units::Secs::new(11)),
+        "rounded up"
+    );
 }
 
 #[test]
@@ -168,20 +175,44 @@ fn a_disk_goes_into_maintenance_only_when_every_pg_is_whole_and_no_pg_shares_ano
     let placements = Placer::new(&map).all().expect("placeable");
     let none = BTreeSet::new();
     assert_eq!(
-        may_start_maintenance(3, &placements, &none, &full(), Some(60)),
+        may_start_maintenance(
+            3,
+            &placements,
+            &none,
+            &full(),
+            Some(crate::units::Secs::new(60))
+        ),
         Ok(())
     );
     let mut five = full();
     five.pgs[6] -= 1;
     five.pgs[5] += 1;
-    let refused = may_start_maintenance(3, &placements, &none, &five, Some(60));
+    let refused = may_start_maintenance(
+        3,
+        &placements,
+        &none,
+        &five,
+        Some(crate::units::Secs::new(60)),
+    );
     assert!(refused.is_err(), "a PG at 5 of 6 blocks maintenance");
-    let stale = may_start_maintenance(3, &placements, &none, &full(), Some(2 * 3600));
+    let stale = may_start_maintenance(
+        3,
+        &placements,
+        &none,
+        &full(),
+        Some(crate::units::Secs::hours(2)),
+    );
     assert!(stale.is_err(), "an old survey proves nothing");
     let unknown = may_start_maintenance(3, &placements, &none, &full(), None);
     assert!(unknown.is_err(), "no survey yet");
     let other: BTreeSet<u32> = [7].into_iter().collect();
-    let shared = may_start_maintenance(3, &placements, &other, &full(), Some(60));
+    let shared = may_start_maintenance(
+        3,
+        &placements,
+        &other,
+        &full(),
+        Some(crate::units::Secs::new(60)),
+    );
     assert!(
         shared.is_err(),
         "on one server disks 3 and 7 share PGs: only one of them may be away"
@@ -198,7 +229,7 @@ fn a_disk_goes_into_maintenance_only_when_every_pg_is_whole_and_no_pg_shares_ano
     });
     let p = Placer::new(&grown).all().expect("placeable");
     assert_eq!(
-        may_start_maintenance(13, &p, &other, &full(), Some(60)),
+        may_start_maintenance(13, &p, &other, &full(), Some(crate::units::Secs::new(60))),
         Ok(()),
         "a disk no PG uses shares nothing"
     );
@@ -317,7 +348,7 @@ fn input(now: i64) -> CheckInput {
             }],
         )],
         smart: Vec::new(),
-        offsite_lag_secs: Some(120),
+        offsite_lag_secs: Some(crate::units::Secs::new(120)),
     }
 }
 
@@ -395,7 +426,7 @@ fn a_node_on_an_older_epoch_a_paused_repair_or_an_old_deep_scrub_is_amber() {
 #[test]
 fn the_off_site_copy_an_hour_behind_is_red_and_unknown_on_one_server_is_amber() {
     let mut late = input(NOW);
-    late.offsite_lag_secs = Some(2 * 3600);
+    late.offsite_lag_secs = Some(crate::units::Secs::hours(2));
     assert_eq!(row(&assess(&late), "offsite").level, Level::Red);
     let mut unknown = input(NOW);
     unknown.offsite_lag_secs = None;

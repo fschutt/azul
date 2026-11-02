@@ -445,7 +445,7 @@ pub async fn drain(
         say!(
             "  move {} ({}) -> {}",
             b.name,
-            human_bytes(b.quota_bytes as u64),
+            human_bytes(b.quota_bytes.get()),
             dst.name
         );
     }
@@ -562,7 +562,7 @@ pub struct Evacuation {
     pub label: String,
     pub state: String,
     pub moved: u64,
-    pub bytes: u64,
+    pub bytes: azlin_proto::units::ByteSize,
     pub error: Option<String>,
 }
 
@@ -570,7 +570,7 @@ pub struct Evacuation {
 pub struct Rebalance {
     pub state: String,
     pub moved: u64,
-    pub bytes: u64,
+    pub bytes: azlin_proto::units::ByteSize,
 }
 
 /// The wire word of a move's state (`running`), as `disk status` shows it.
@@ -605,7 +605,7 @@ pub fn disk_status_from(node: &str, v: &DisksDoc) -> DiskStatusDoc {
                 label: e.label.clone(),
                 state: move_state_name(e.state).to_string(),
                 moved: e.moved,
-                bytes: e.bytes,
+                bytes: azlin_proto::units::ByteSize::new(e.bytes),
                 error: e.error.clone(),
             })
             .collect(),
@@ -614,7 +614,7 @@ pub fn disk_status_from(node: &str, v: &DisksDoc) -> DiskStatusDoc {
         last_rebalance: v.last_rebalance.as_ref().map(|r| Rebalance {
             state: move_state_name(r.state).to_string(),
             moved: r.moved,
-            bytes: r.bytes,
+            bytes: azlin_proto::units::ByteSize::new(r.bytes),
         }),
     }
 }
@@ -647,7 +647,7 @@ pub fn disk_status_text(doc: &DiskStatusDoc) -> String {
             e.label,
             e.state,
             e.moved,
-            human_bytes(e.bytes),
+            human_bytes(e.bytes.get()),
             e.error
                 .as_ref()
                 .map(|x| format!(": {x}"))
@@ -667,7 +667,7 @@ pub fn disk_status_text(doc: &DiskStatusDoc) -> String {
             "  last rebalance: {} ({} pieces, {})\n",
             r.state,
             r.moved,
-            human_bytes(r.bytes)
+            human_bytes(r.bytes.get())
         ));
     }
     out

@@ -43,8 +43,7 @@ pub const YOUNG_SECS: azlin_proto::units::Secs =
 /// writer still sending, so its chunk counts for what it has. Without the bound a holder whose
 /// clock ran an hour ahead kept a chunk of 3 of 6 "in flight" for that hour: not rebuilt, not
 /// counted lost, invisible to the upgrade gate.
-pub const FUTURE_SECS: azlin_proto::units::Secs =
-    azlin_proto::units::Secs::new(azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64().get());
+pub const FUTURE_SECS: azlin_proto::units::Secs = azlin_proto::alerts::CLOCK_AHEAD_SECS;
 
 /// Whether a shard stamped `written_at` is young at `now`: written less than [`YOUNG_SECS`] ago,
 /// and not further ahead than [`FUTURE_SECS`].
@@ -519,7 +518,7 @@ pub(super) fn code_of(info: &ShardInfo) -> Option<Code> {
 async fn read(cx: &Ctx<'_>, disk: DiskId, k: &ShardKey) -> Result<(ShardInfo, Bytes), ReadFail> {
     let r = cx.members.get(disk, k).await;
     if let Ok((_, b)) = &r {
-        let len = b.len() as u64;
+        let len = azlin_proto::units::ByteSize::of_len(b.len());
         if cx.members.is_mine(disk) {
             cx.budgets.disk(disk, len, 1).await;
         } else {
@@ -631,7 +630,7 @@ async fn rebuild(
         let Some(bytes) = s.shards.get(usize::from(p)) else {
             continue;
         };
-        let len = bytes.len() as u64;
+        let len = azlin_proto::units::ByteSize::of_len(bytes.len());
         let req = PutShard {
             from: u64::from(cx.members.me),
             disk: home,

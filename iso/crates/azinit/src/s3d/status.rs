@@ -1563,7 +1563,7 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         by_block
             .entry(block)
             .or_default()
-            .push((b.quota_bytes, bytes));
+            .push((b.quota_bytes.to_i64(), bytes));
     }
     let hour = t - t.rem_euclid(3600);
     by_block
@@ -2981,12 +2981,12 @@ mod tests {
         let open = Bucket {
             name: "d-x".into(),
             block_id: 1,
-            quota_bytes: 1,
+            quota_bytes: azlin_proto::units::ByteSize::new(1),
             read_only: false,
             canary: false,
             created_at: 0,
             deleted_at: None,
-            retention_days: 14,
+            retention_days: azlin_proto::units::Days::new(14),
             lockdown_until: None,
             ban_until: None,
             read_only_reason: ReadOnlyWhy::Unpaid,
@@ -3221,12 +3221,12 @@ mod tests {
         let bucket = |name: &str, block_id: i64, read_only: bool| Bucket {
             name: name.into(),
             block_id,
-            quota_bytes: 1 << 40,
+            quota_bytes: azlin_proto::units::ByteSize::tib(1),
             read_only,
             canary: false,
             created_at: 0,
             deleted_at: None,
-            retention_days: 14,
+            retention_days: azlin_proto::units::Days::new(14),
             lockdown_until: None,
             ban_until: None,
             read_only_reason: ReadOnlyWhy::Unpaid,

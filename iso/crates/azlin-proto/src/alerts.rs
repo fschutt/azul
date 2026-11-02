@@ -15,6 +15,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::units::Secs;
+
 use crate::paging::{self, BlockHealth, NodeHealth, HEARTBEAT_DOWN_SECS};
 
 /// How soon someone should look.
@@ -216,9 +218,9 @@ pub struct Rule {
     pub when: &'static str,
     /// The shortest time between two notices of the same key, across resolutions, so a flapping
     /// condition does not notify on every swing.
-    pub dedup_secs: i64,
+    pub dedup_secs: Secs,
     /// How long the condition must be gone before the page resolves (0: at once).
-    pub clear_secs: i64,
+    pub clear_secs: Secs,
     /// The class is an event: it holds for a window after the evidence and then closes quietly.
     pub event: bool,
 }
@@ -303,10 +305,6 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 /// A test page nobody could be told about closes after this long.
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
-const MIN: i64 = 60;
-const HOUR: i64 = 3600;
-const DAY: i64 = 86_400;
-
 /// The text table: one entry per [`Class`], in the enum's order.
 pub static RULES: [Rule; 56] = [
     Rule {
@@ -318,8 +316,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} serves again",
         todo: "The Overview page shows which of its nodes are down. Look at each one's last boot (`azctl node logs <node> --boot`) and reset a hung server (`azctl node reset`). The block serves again as soon as enough of its nodes report.",
         when: "more of the block's nodes are down (no heartbeat for 2 minutes, or not ready) than its parity covers",
-        dedup_secs: 30 * MIN,
-        clear_secs: 5 * MIN,
+        dedup_secs: Secs::mins(30),
+        clear_secs: Secs::mins(5),
         event: false,
     },
     Rule {
@@ -331,8 +329,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} is back within its redundancy",
         todo: "The block still serves, but one more failure stops it. The Overview and Disks pages show what failed. Bring the down node back or move the data off the failing disk first (`azctl node replace`, `azctl disk evacuate`).",
         when: "the block has lost its redundancy margin and a second problem appeared: another node down, a failed disk, or SMART warnings on a peer during a repair",
-        dedup_secs: 30 * MIN,
-        clear_secs: 5 * MIN,
+        dedup_secs: Secs::mins(30),
+        clear_secs: Secs::mins(5),
         event: false,
     },
     Rule {
@@ -344,8 +342,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) reports again",
         todo: "Look at the node's last boot (`azctl node logs {node} --boot`). If the server hangs, reset it (`azctl node reset`); if it is gone, replace it (`azctl node replace`).",
         when: "the node sent no heartbeat for 10 minutes (one that never reported: registered over an hour ago); not while its block cannot serve or its boot is stuck",
-        dedup_secs: HOUR,
-        clear_secs: 5 * MIN,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::mins(5),
         event: false,
     },
     Rule {
@@ -357,8 +355,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) serves after the update",
         todo: "Halt the rollout (`azctl rollout halt`) and read the boot's lines (`azctl node logs {node} --boot`). If the new release is at fault, roll back (`azctl rollback <version>`).",
         when: "the newest boot is an update and does not serve 15 minutes after it started, or the node handed over to an update 15 minutes ago and no newer boot came",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -370,8 +368,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) booted without a rollback",
         todo: "The node runs its previous release again. Halt the rollout (`azctl rollout halt`) and read why the new release did not come up (`azctl node logs {node} --boot`).",
         when: "the newest boot reports a rollback of another release: the update did not come up and the old slot booted",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -383,8 +381,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "The storage daemon failed to start five times in ten minutes and init went back to the other slot. Halt the rollout (`azctl rollout halt`) and read the crashed boot's lines (`azctl node logs {node} --boot`).",
         when: "a boot of the last 24 hours rolled its own release back",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -396,8 +394,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) finished booting",
         todo: "Read how far the boot got and its last warning (`azctl node logs {node} --boot`); a missing disk or a network without an address shows there.",
         when: "the newest boot (not an update) does not serve 15 minutes after it started",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -409,8 +407,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) has a synchronized clock again",
         todo: "Check that the node reaches its time servers (node.toml `ntp`, `azctl firewall status`). A wrong clock makes signatures, credentials and certificates fail.",
         when: "the node reports its time sync failing for an hour, or its newest boot never set the clock 15 minutes after it started, or its heartbeat is stamped more than 2 minutes in the future",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 15 * MIN,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::mins(15),
         event: false,
     },
     Rule {
@@ -422,8 +420,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) has its firewall up",
         todo: "The node serves without its firewall: the cluster port is still behind mutual TLS and the admin port behind its token. See why (`azctl firewall status`) and apply it again (`azctl firewall sync`).",
         when: "the node reports its firewall failed for 10 minutes",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 5 * MIN,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::mins(5),
         event: false,
     },
     Rule {
@@ -435,8 +433,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) resolves names through its own resolvers again",
         todo: "The node's own resolvers do not answer and the fallback resolvers do. Check the resolvers in node.toml (`dns`) and the node's network (`azctl dns check`).",
         when: "only the fallback resolvers answer the node, for 30 minutes",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 15 * MIN,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::mins(15),
         event: false,
     },
     Rule {
@@ -448,8 +446,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) has fresh DNS answers again",
         todo: "No resolver answers the node, so it keeps using its last good answers. See which names (`azctl dns stale`) and check the node's network (`azctl dns check`).",
         when: "the node serves a name from a stale answer, for 15 minutes",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 15 * MIN,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::mins(15),
         event: false,
     },
     Rule {
@@ -461,8 +459,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block}'s TLS certificate was renewed",
         todo: "Renew it (`azctl cert renew`); `azctl cert schedule` shows when renewals run.",
         when: "the block's TLS certificate ends within 14 days",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -474,8 +472,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block}'s TLS certificate is valid again",
         todo: "Clients refuse every HTTPS connection to the block. Renew it now (`azctl cert renew`, and `azctl cert renew --failover` for the failover domain).",
         when: "the block's certificate has ended, or one of its nodes reported serving an expired one in the last 2 hours",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -487,8 +485,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) has a renewed TLS certificate",
         todo: "The token server renews it at two thirds of its life and did not. `azctl cert status` shows the node's order and why it stopped; `azctl cert setup` checks the challenge delegation and the CAA records.",
         when: "the node's own certificate (tls_node_certs) ends within 14 days",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -500,8 +498,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) gets its TLS certificate renewed again",
         todo: "`azctl cert status` shows the order and the CA's words. A refused request: the node's CSR or its rows. A failed challenge: the _acme-challenge CNAME of its names (`azctl cert setup`). The CA or the DNS API not answering: the order is tried again; a failed one again after 6 hours.",
         when: "the node's renewal order failed, or the CA or the DNS API has not answered for 30 minutes",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -513,8 +511,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} survives the loss of any one datacenter",
         todo: "See where the block's pieces are (`azctl block placement`) and move a node to another datacenter (`azctl node move`).",
         when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority",
-        dedup_secs: 7 * DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(7 * 24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -526,8 +524,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) makes repair progress again",
         todo: "See the repair's progress (`azctl repair <block>`) and the node's warnings (`azctl logs --node {node} --level warn`). A peer that is down holds the repair until it is back.",
         when: "the node has missing pieces and not one was repaired for 2 hours",
-        dedup_secs: 12 * HOUR,
-        clear_secs: 15 * MIN,
+        dedup_secs: Secs::hours(12),
+        clear_secs: Secs::mins(15),
         event: false,
     },
     Rule {
@@ -539,8 +537,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "Data was lost: a chunk had fewer pieces left than it needs. Read the node's errors (`azctl logs --node {node} --level error`) and follow the data-loss runbook.",
         when: "the node reported a lost piece in the last 24 hours",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -552,8 +550,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "One more failed disk in those groups loses data. Run `azctl check` and `azctl disks`: find the failed or missing disks, keep the server running, and see `azctl repair status` for the backlog (a paused repair: `azctl repair resume`).",
         when: "the node reported a placement group at 4 of 6 shards or fewer for more than an hour in the last 24 hours",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -565,8 +563,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "Someone published a map the operator's key did not sign, deleted the newest maps, or signed two maps for one epoch. Read the node's errors (`azctl logs --node {node} --level error`), compare `azctl map show` and `azctl map key show`; if you did not do it, rotate the Turso token and the map key.",
         when: "the node refused a map row as forged, older than the epoch it holds, forked or off the hash chain in the last 24 hours",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -578,8 +576,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) has no failed disk any more",
         todo: "See the disk, its bay and serial (`azctl disk life {node}`): its groups heal from the other disks already. Swap it, then `azctl disk replace <serial> --dead` takes it out of the map and enrolls the new disk (burn-in first).",
         when: "the node reports a failed disk",
-        dedup_secs: DAY,
-        clear_secs: 15 * MIN,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::mins(15),
         event: false,
     },
     Rule {
@@ -591,8 +589,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "A disk should drain, is safe to pull, failed its burn-in, runs hot, or the map lets in a disk the node never burned in. `azctl disk life {node}` names the disk, its bay and serial, and the next command.",
         when: "the node reported a disk that needs the operator in the last 24 hours",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -604,8 +602,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "One symptom on most disks at the same time is the server's: a controller, a backplane, a cable, the kernel or its driver, not that many disks failing together, so no disk was advised to drain for it (draining them all at once has nowhere to go). `azctl disk life {node}` shows the symptom on each disk; read the kernel's log (`azctl logs --node {node} --level warn`), check the controller, its firmware and the cables. Drain no disk by hand for it.",
         when: "the node reported one symptom on most of its data disks at once in the last 24 hours",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -617,8 +615,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "A copy of the Raft log was left out or a row failed its check, meta.db failed its check, or a snapshot no longer matches its hash. Read the node's errors (`azctl logs --node {node} --level error`, kind meta_corrupt) and `/admin/status` store_v1.meta; replace the failing device; the recovery steps are in monetization5.md section 8.7.",
         when: "the node reported damage to a metadata copy in the last 24 hours",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -630,8 +628,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the WebDAV target unreachable, full, or its password changed).",
         when: "the node reported the off-site copy more than an hour behind in the last 24 hours",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -643,8 +641,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "With one server the off-site copy is the only backup: a lost server now loses every customer's data. Add the [offsite] section to node {node}'s node.toml (url, user, password from `<env>/offsite.*` in the secrets repo), then `azctl offsite status --node {node}` until the first round is copied, and run a restore drill (`azctl offsite restore`).",
         when: "the node that leads its metadata group reported in the last 24 hours that no [offsite] is configured (it says so every hour)",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -656,8 +654,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "The copy's audit found files the WebDAV target no longer lists, sidecars gone, or bytes that do not match their hashes; it wrote each one again from the server. `azctl offsite status --node {node}` shows the last audit and the gaps it could not write again. A target that keeps losing files is not a backup: ask the provider, and run a restore drill (`azctl offsite restore`) once the next audit finds nothing.",
         when: "the node reported a gap in the off-site copy in the last 24 hours (the audit runs every 6 hours, the node_config knob `offsite_audit_secs`)",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -669,8 +667,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) refreshed its copy of the control database",
         todo: "The node serves from its last copy and refuses writes once it is a day old. Read its warnings (`azctl logs --node {node} --level warn`); a refused signed row or an expired token shows there.",
         when: "the node's copy of the control tables is older than 30 minutes",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 5 * MIN,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::mins(5),
         event: false,
     },
     Rule {
@@ -682,8 +680,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the token server reported no errors for an hour",
         todo: "Read the token server's errors on the Logs page (node 0, level error).",
         when: "the token server recorded an error in the last hour",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -695,8 +693,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the token server's hourly upkeep runs again",
         todo: "Without it block secrets and node tokens are not renewed. Check the token Worker's cron trigger at Cloudflare and its log (`npx wrangler tail`).",
         when: "the token server's hourly upkeep has not run for 3 hours (once it has reported at all)",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -708,8 +706,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) has a renewed database token",
         todo: "The token server renews node tokens 4 days ahead and did not renew this one. Renew it by hand (`azctl node token renew`) and read the token server's errors.",
         when: "the node's Turso token ends within 3 days",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -721,8 +719,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the token server's database token was renewed",
         todo: "Make a new one at Turso (its dashboard, or `turso db tokens create <database> --expiration 90d`; `azctl jwt` signs only for a local sqld), put it into the secrets repo (`token-server.control_token`) and install it (`azctl secrets push token-server`).",
         when: "the token server's own Turso token ends within 14 days",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -734,8 +732,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the watcher's database token was renewed",
         todo: "Make a new one at Turso that reaches only the watcher's tables (fine-grained permissions: the reads and writes iso/crates/azlin-proto/src/watcher.rs lists as WATCHER_READS and WATCHER_WRITES; Setup's database step makes it so), put it into the secrets repo (`watcher.control_token`) and install it (`azctl secrets push watcher`).",
         when: "the watcher's own Turso token ends within 14 days",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -747,8 +745,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} has its sealed block secrets",
         todo: "Credentials of that period will not verify. Seal it now (`azctl block secret-rotate <block>`) and check the token server's upkeep.",
         when: "the block has no sealed secret for the current epoch, or none for the next one within 3 days of it",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -760,8 +758,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "node {node} (block {block}) ships all its log lines again",
         todo: "Some log lines did not reach Turso; the node's local ring may still hold them (`azctl node logs {node}`). Frequent drops mean the node logs too much or Turso refuses its writes.",
         when: "the node's boot counted dropped log lines, or the node reported dropped events, in the last hour",
-        dedup_secs: DAY,
-        clear_secs: HOUR,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::hours(1),
         event: false,
     },
     Rule {
@@ -773,8 +771,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the sold quota is below the growth threshold again",
         todo: "Order capacity before the tiers close: on one server, fill its free bays or order servers 2 and 3 in other datacenters. The Prices page shows the sold quota against the capacity (`azctl prices show`).",
         when: "the token server's capacity status says the sold quota passed the active ladder's growth alert (70 % of the sellable capacity by default)",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -786,8 +784,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the fill of the big tiers is below its alert again",
         todo: "A big tier's margin shrinks as it fills. Read the fill trend and the margins by fill on the Prices page; raise the big tiers' prices for new customers (`azctl prices draft`, `plan`, `apply`) and plan capacity.",
         when: "a watched tier's average fill passed the ladder's fill alert, or its 30-day trend reaches 100 % within 90 days",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -799,8 +797,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "every tier of the ladder is sold again",
         todo: "New customers see them as temporarily unavailable, and each refusal is counted. Add capacity, or push the year's issuer keys (`azctl secrets status`, `azctl secrets issuer-keys`).",
         when: "the token server's capacity status lists a closed tier of the active ladder",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -812,8 +810,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "every SEPA return and chargeback is decided",
         todo: "`azctl payments list` shows the open ones. A first one costs at most one period: `azctl payments accept <event>` keeps the drive running; `azctl payments stop-mandate <event>` stops issuing period tokens to that mandate (a repeat on a mandate stops it by itself).",
         when: "a SEPA return or chargeback of the last 30 days has no decision recorded",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -825,8 +823,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "Nothing to do: it checks that alerts reach you.",
         when: "`azctl alerts test` or the test button in AzCtl",
-        dedup_secs: 0,
-        clear_secs: 0,
+        dedup_secs: Secs::ZERO,
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -838,8 +836,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "AzCtl's Alerts page lists every open alert.",
         when: "more notices are due than 10 per run or 30 per hour",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -851,8 +849,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "Read it with `azctl report`.",
         when: "once a day from 07:00 UTC while servers are registered (the watcher), or `azctl report --discord`",
-        dedup_secs: 0,
-        clear_secs: 0,
+        dedup_secs: Secs::ZERO,
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -864,8 +862,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "Customer data may be damaged the same way. Read the round's detail (`azctl canary --report`), then the nodes' events of that time (`azctl incident`), and verify a test drive (`azctl verify`).",
         when: "a canary round in the last day found an object missing, unreadable or with other bytes than it wrote",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -877,8 +875,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the storage canary runs",
         todo: "Nobody checks the stored bytes around the clock until it runs. Start it (`azctl canary --loop`) on its host, or start it again and read why it stopped.",
         when: "the canary has not finished a round for 3 hours, or never one a day after the first server was registered",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -890,8 +888,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "no unknown certificate for our names is valid any more",
         todo: "The CT logs list a certificate for our names whose serial is none of ours (`select * from ct_certs where known = 0`: names, issuer, dates; crt.sh shows it whole). Treat it as a stolen challenge or a mis-issuing CA: check the _acme-challenge CNAMEs and the CAA records (`azctl cert setup`), rotate the challenge-zone token, and ask the issuer to revoke it. Once explained, `update ct_certs set known = 1 where serial = ...`.",
         when: "the daily CT check (crt.sh, every domain of tls_domains) found an unexpired certificate whose serial is not in tls_certs or tls_node_certs and that was logged after the watcher first looked",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -903,8 +901,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the control database was exported off site again",
         todo: "Accounts, payments, the tax journal and the cluster maps have no fresh copy outside Turso. The node(s) node_config turso_export_nodes names export them every day; their warnings say why it failed (`azctl logs --level warn`, kind backup_export): no export token yet (the token server's upkeep seals one within the hour), no `env` or `recipients` in node.toml's [offsite], the WebDAV target, or Turso. Make one by hand now (`azctl backup export --offsite`), then fix the server's export.",
         when: "node_config turso_export_nodes names an export node, and the newest export of the control database that went off site (an info backup_export event) is more than 26 hours old, or there is none of the last 3 days",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -916,8 +914,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "The control database (Turso) or an encrypted DNS server showed the node a certificate it does not trust: either that service moved to another CA, or something between them is not who it says. The node's errors name which (`azctl logs --node {node} --level error`, kind tls_pin); RUNBOOKS.md, The control plane's certificate is refused, has the steps. Every node at once: the service changed its CA; one node: look at its network.",
         when: "the node reported a certificate under none of its pinned roots in the last 24 hours (each far end at most once an hour)",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -929,8 +927,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "While the disk that holds the node's metadata group (meta.db, the Raft log, its snapshots) has almost no room, the node takes no new writes (503) and a snapshot waits; reads go on, and writes resume by themselves once there is room. The node's errors name the path (`azctl logs --node {node} --level error`, kind disk_full). Free space on that disk, or move the node to a server with a larger SSD for the metadata (`azctl node move` with --meta-disk). A data disk that fills is no page: new shards go to the other disks.",
         when: "the node reported its metadata disk full (an error disk_full event) in the last 24 hours",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -942,8 +940,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "For your information: someone with the live keychain made temporary credentials (`azctl creds`, 12 hours) or a long-lived S3 key (`azctl key create`) on a customer's bucket. `azctl audit --action creds` and `azctl audit --action key-create` show who, when and for which bucket, signed by that operator's audit key. Nothing to do if it was planned; if not, revoke the key (`azctl key revoke <id>`) and find out whose computer made it.",
         when: "azctl wrote an operator_credential event (beside the audit row of creds or key create, in live only) in the last hour",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -955,8 +953,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the sweep of the bucket move onto block {block} is done",
         todo: "A bucket switched to this block, but the sweep that brings over what its old block took in the last seconds before the switch (late writes, the owner's deletes) is not done: until it is, a file deleted then may still be here and a late write may be missing. The old copy is kept meanwhile. AzCtl: Capacity, Buckets, Finish move on the bucket's row (or `azctl bucket sweep <bucket>`; `azctl bucket list` names it). It waits for every node of both clusters to run a release that reads a move's entries, then runs the sweep again until it is done.",
         when: "a bucket's bucket_move_freeze knob names another block than its row for 15 minutes: the move switched and its sweep is not done",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -968,8 +966,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "no bucket move holds writes on block {block} any more",
         todo: "A bucket move froze a bucket of this block for its final pass (writes are refused read_only_moving, the owner's deletes and reads go on) and has not switched for over an hour: azctl stopped while it ran. Its writes wait until the move goes on: `azctl bucket move <bucket> --to <the block it was moving to>` resumes it (`azctl node-config` lists the knob bucket_move_freeze:<bucket> and bucket_move:<bucket>, which names both blocks).",
         when: "a bucket's bucket_move_freeze knob names its row's own block for over an hour",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -981,8 +979,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "",
         todo: "The node serves no shard: it stays not ready and refuses writes until one of its disks mounts (its pieces are rebuilt elsewhere only once the map takes them out). The disks did not come up, or not under their labels: check the server's disks, their cables and controller, and the kernel's log (`azctl logs --node {node} --level warn`); `azctl disk life {node}` lists what the node sees. A server whose disks are gone for good is replaced (`azctl node replace`).",
         when: "the node reported that the map names its data disks and none of them is mounted, in the last 24 hours (repeated every 12 hours while it lasts)",
-        dedup_secs: DAY,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
         event: true,
     },
     Rule {
@@ -994,8 +992,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} answers its customers' S3 requests again",
         todo: "Uploads and downloads on this block end in server errors (5xx): customers see them now. AzCtl Health shows the block's servers; each failed request is in its node's log under azlin::request_error (its request id, operation and code). Look for a server down or out of disk, a Raft group without its leader, or Turso unreachable first.",
         when: "over the last 15 minutes the block's leader answered at least 200 S3 requests and 5% or more of them with a server error (block_stats)",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -1007,8 +1005,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} answers its customers' S3 requests in time again",
         todo: "One request in a hundred on this block has taken 2 seconds or more for 15 minutes: customers' sync slows down. AzCtl Health shows the block's servers: a slow or failing disk, a repair or rebalance moving much data, a server short of memory, or a network path dropping packets.",
         when: "every 5-minute sample of the last 15 minutes (at least two) put the block's p99 at 2 seconds or more (block_stats)",
-        dedup_secs: 6 * HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -1020,8 +1018,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block}'s address answers from the internet again",
         todo: "Customers cannot reach the block although its servers may report fine: the watcher's GET of the block's address /health failed twice in a row. Check the load balancer's pool and the DNS records (`azctl lb status`), the servers' firewall (`azctl firewall status`) and their certificates (`azctl cert status`).",
         when: "the watcher's GET of the block's endpoint /health, from Cloudflare's network, failed in two runs in a row (4 minutes or more)",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: false,
     },
     Rule {
@@ -1033,8 +1031,8 @@ pub static RULES: [Rule; 56] = [
         cleared: "the token server answers at its address again",
         todo: "Devices cannot refresh their credentials (they last 6-12 hours), sign up or buy storage. Check the token Worker's route and its errors (`npx wrangler tail` in iso/azworker/token), and Cloudflare's status; if Cloudflare is down for long, see the runbook's token server on a VM.",
         when: "the watcher's GET of the token server's /v1/tiers (its TOKEN_URL) failed in two runs in a row (4 minutes or more)",
-        dedup_secs: HOUR,
-        clear_secs: 0,
+        dedup_secs: Secs::hours(1),
+        clear_secs: Secs::ZERO,
         event: false,
     },
 ];
@@ -1050,8 +1048,8 @@ static FALLBACK: Rule = Rule {
     cleared: "",
     todo: "AzCtl's Alerts page lists every open alert.",
     when: "",
-    dedup_secs: HOUR,
-    clear_secs: 0,
+    dedup_secs: Secs::hours(1),
+    clear_secs: Secs::ZERO,
     event: true,
 };
 
@@ -1208,7 +1206,7 @@ pub struct Facts {
     /// The run's time (unix seconds); every threshold counts from it.
     pub now: i64,
     /// Seconds without a heartbeat that count a node as down for the block rules.
-    pub down_secs: i64,
+    pub down_secs: Secs,
     /// Every block, for the block rules (down, second fault, certificate, secrets, datacenter loss).
     pub blocks: Vec<BlockFacts>,
     /// Every registered node, for the node rules.
@@ -1381,12 +1379,10 @@ impl NodeFacts {
     /// stamp is that far ahead of `now` (a clock behind cannot be told from silence there).
     pub fn clock_off(&self, now: i64) -> bool {
         match self.clock_offset {
-            Some(offset) => {
-                offset.unsigned_abs() > CLOCK_AHEAD_SECS.to_i64().to_i64().to_i64().unsigned_abs()
-            }
-            None => self.reported_at.is_some_and(|t| {
-                t.saturating_sub(now) > CLOCK_AHEAD_SECS.to_i64().to_i64().to_i64()
-            }),
+            Some(offset) => offset.unsigned_abs() > CLOCK_AHEAD_SECS.to_i64().unsigned_abs(),
+            None => self
+                .reported_at
+                .is_some_and(|t| t.saturating_sub(now) > CLOCK_AHEAD_SECS.to_i64()),
         }
     }
 }
@@ -1456,7 +1452,7 @@ pub struct ServiceFacts {
 pub const DAILY_REPORT_SECS_OF_DAY: i64 = 7 * 3600;
 
 /// How far back an undecided SEPA return or chargeback pages the operator.
-pub const REVERSALS_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(30 * DAY as u64);
+pub const REVERSALS_WINDOW_SECS: Secs = Secs::hours(30 * 24);
 
 /// What the token server's capacity status says (its tick writes it every 5 minutes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1498,8 +1494,7 @@ impl Facts {
                         failed_disks: if n.placed_storage { 0 } else { n.failed_disks },
                         smart_warning_disks: n.smart_warning_disks,
                         cert_expired: n.tls_expired_at.is_some_and(|t| {
-                            now.saturating_sub(t)
-                                < TLS_EXPIRED_WINDOW_SECS.to_i64().to_i64().to_i64()
+                            now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS.to_i64()
                         }),
                     })
                     .collect(),
@@ -1632,10 +1627,10 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
 /// Every alert that holds in `facts`, one covering another where a single incident would
 /// otherwise notify twice.
 pub fn evaluate(facts: &Facts) -> Vec<Alert> {
-    let down_secs = if facts.down_secs > 0 {
+    let down_secs = if facts.down_secs > Secs::ZERO {
         facts.down_secs
     } else {
-        HEARTBEAT_DOWN_SECS.to_i64().to_i64().to_i64()
+        HEARTBEAT_DOWN_SECS
     };
     let health = facts.health();
     let mut out: Vec<Alert> = Vec::new();
@@ -1679,14 +1674,13 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     // a node that serves an expired certificate pages its block whatever tls_certs says
     let served_expired = f.nodes.iter().any(|n| {
         n.block_id == b.id
-            && n.tls_expired_at.is_some_and(|t| {
-                now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS.to_i64().to_i64().to_i64()
-            })
+            && n.tls_expired_at
+                .is_some_and(|t| now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS.to_i64())
     });
     let left = b.cert_not_after.map(|t| t.saturating_sub(now));
     if served_expired || left.is_some_and(|l| l <= 0) {
         out.push(Alert::of_block(Class::CertExpired, b.id));
-    } else if left.is_some_and(|l| l < CERT_WARN_SECS.to_i64().to_i64().to_i64()) {
+    } else if left.is_some_and(|l| l < CERT_WARN_SECS.to_i64()) {
         out.push(Alert::of_block(Class::CertExpiring, b.id));
     }
     // credentials of an epoch verify only with its sealed block secret
@@ -1695,7 +1689,7 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     let (_, current_end) = crate::creds::epoch_window(current);
     let missing_now = !b.sealed_epochs.contains(&current);
     let missing_next = !b.sealed_epochs.contains(&next)
-        && current_end.saturating_sub(now) < EPOCH_WARN_SECS.to_i64().to_i64().to_i64();
+        && current_end.saturating_sub(now) < EPOCH_WARN_SECS.to_i64();
     if missing_now || missing_next {
         out.push(Alert::of_block(Class::SecretsEnding, b.id));
     }
@@ -1704,16 +1698,10 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     }
     // a bucket move left unfinished: its sweep pending here, or its freeze holding writes here
     let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
-    if lasted(
-        b.move_sweep_pending_since,
-        MOVE_SWEEP_GRACE_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if lasted(b.move_sweep_pending_since, MOVE_SWEEP_GRACE_SECS.to_i64()) {
         out.push(Alert::of_block(Class::MoveSweepPending, b.id));
     }
-    if lasted(
-        b.move_frozen_since,
-        MOVE_FROZEN_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if lasted(b.move_frozen_since, MOVE_FROZEN_SECS.to_i64()) {
         out.push(Alert::of_block(Class::MoveFrozen, b.id));
     }
     // what the block's customers see (M39): server errors, and every sample slow
@@ -1740,10 +1728,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     let mut out = Vec::new();
     // a page about the boot explains the node's silence: it covers node-down
     let mut explains_silence = false;
-    let crashed = within(
-        n.crash_rollback_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    );
+    let crashed = within(n.crash_rollback_at, EVENT_WINDOW_SECS.to_i64());
     if crashed {
         out.push(alert(Class::CrashLoopRollback));
         explains_silence = true;
@@ -1754,18 +1739,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         let stopping = b.phase == PHASE_STOPPING;
         let pending = upgrade.starts_with("pending:");
         let handover = upgrade.starts_with("handover:");
-        let stuck_update = (pending
-            && !serving
-            && lasted(
-                Some(b.started_at),
-                BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
-            ))
-            || (handover
-                && stopping
-                && lasted(
-                    Some(b.updated_at),
-                    BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
-                ));
+        let stuck_update =
+            (pending && !serving && lasted(Some(b.started_at), BOOT_STUCK_SECS.to_i64()))
+                || (handover && stopping && lasted(Some(b.updated_at), BOOT_STUCK_SECS.to_i64()));
         if stuck_update {
             out.push(alert(Class::UpgradeStuck));
             explains_silence = true;
@@ -1780,20 +1756,17 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
             && !handover
             && !serving
             && !stopping
-            && lasted(
-                Some(b.started_at),
-                BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
-            )
+            && lasted(Some(b.started_at), BOOT_STUCK_SECS.to_i64())
         {
             out.push(alert(Class::BootStuck));
             explains_silence = true;
         }
     }
     let age = n.heartbeat_age(now);
-    let down_after = NODE_DOWN_SECS.to_i64().to_i64().to_i64().max(f.down_secs);
+    let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
     let silent = match age {
         Some(a) => a > down_after,
-        None => now.saturating_sub(n.created_at) > NEVER_REPORTED_SECS.to_i64().to_i64().to_i64(),
+        None => now.saturating_sub(n.created_at) > NEVER_REPORTED_SECS.to_i64(),
     };
     if silent && !block_down && !explains_silence {
         out.push(alert(Class::NodeDown));
@@ -1804,141 +1777,85 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if reporting {
         let c = &n.conditions;
         let ahead = n.clock_off(now);
-        let never_set = n.boot.as_ref().is_some_and(|b| {
-            !b.clock_ok
-                && lasted(
-                    Some(b.started_at),
-                    BOOT_STUCK_SECS.to_i64().to_i64().to_i64(),
-                )
-        });
-        if lasted(
-            c.time_sync_failed_since,
-            TIME_SYNC_SECS.to_i64().to_i64().to_i64(),
-        ) || never_set
-            || ahead
-        {
+        let never_set = n
+            .boot
+            .as_ref()
+            .is_some_and(|b| !b.clock_ok && lasted(Some(b.started_at), BOOT_STUCK_SECS.to_i64()));
+        if lasted(c.time_sync_failed_since, TIME_SYNC_SECS.to_i64()) || never_set || ahead {
             out.push(alert(Class::TimeSync));
         }
-        if lasted(
-            c.firewall_failed_since,
-            FIREWALL_SECS.to_i64().to_i64().to_i64(),
-        ) {
+        if lasted(c.firewall_failed_since, FIREWALL_SECS.to_i64()) {
             out.push(alert(Class::Firewall));
         }
-        if lasted(
-            c.dns_fallback_since,
-            DNS_FALLBACK_SECS.to_i64().to_i64().to_i64(),
-        ) {
+        if lasted(c.dns_fallback_since, DNS_FALLBACK_SECS.to_i64()) {
             out.push(alert(Class::DnsFallback));
         }
-        if lasted(c.dns_stale_since, DNS_STALE_SECS.to_i64().to_i64().to_i64()) {
+        if lasted(c.dns_stale_since, DNS_STALE_SECS.to_i64()) {
             out.push(alert(Class::DnsStale));
         }
-        if lasted(c.control_at, CONTROL_STALE_SECS.to_i64().to_i64().to_i64()) {
+        if lasted(c.control_at, CONTROL_STALE_SECS.to_i64()) {
             out.push(alert(Class::ControlStale));
         }
         if n.failed_disks > 0 {
             out.push(alert(Class::DiskFailed));
         }
-        if n.missing_pieces > 0
-            && lasted(
-                n.repair_progress_at,
-                REPAIR_STUCK_SECS.to_i64().to_i64().to_i64(),
-            )
-        {
+        if n.missing_pieces > 0 && lasted(n.repair_progress_at, REPAIR_STUCK_SECS.to_i64()) {
             out.push(alert(Class::RepairStuck));
         }
     }
-    if within(
-        n.piece_lost_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.piece_lost_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::ChunksLost));
     }
-    if within(
-        n.pg_at_risk_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.pg_at_risk_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::PgAtRisk));
     }
-    if within(
-        n.map_refused_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.map_refused_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::MapRefused));
     }
-    if within(
-        n.disk_attention_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.disk_attention_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::DiskAttention));
     }
-    if within(
-        n.disks_server_wide_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.disks_server_wide_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::DisksServerWide));
     }
-    if within(
-        n.disks_missing_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.disks_missing_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::DisksMissing));
     }
-    if within(
-        n.meta_corrupt_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.meta_corrupt_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::MetaCorrupt));
     }
-    if within(
-        n.meta_disk_full_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.meta_disk_full_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::MetaDiskFull));
     }
-    if within(n.tls_pin_at, EVENT_WINDOW_SECS.to_i64().to_i64().to_i64()) {
+    if within(n.tls_pin_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::TlsPin));
     }
-    if within(
-        n.offsite_lag_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.offsite_lag_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::OffsiteLag));
     }
-    if within(
-        n.offsite_missing_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.offsite_missing_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::OffsiteMissing));
     }
-    if within(
-        n.offsite_gap_at,
-        EVENT_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.offsite_gap_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::OffsiteGap));
     }
     if n.token_until
-        .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64().to_i64().to_i64())
+        .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64())
     {
         out.push(alert(Class::NodeTokenEnding));
     }
     // from Turso's rows, not the node's report: they hold for a silent node too
     if n.own_cert_until
-        .is_some_and(|t| t.saturating_sub(now) < CERT_WARN_SECS.to_i64().to_i64().to_i64())
+        .is_some_and(|t| t.saturating_sub(now) < CERT_WARN_SECS.to_i64())
     {
         out.push(alert(Class::NodeCertExpiring));
     }
     if n.cert_renewal_failing {
         out.push(alert(Class::CertRenewalFailing));
     }
-    if within(
-        n.logs_dropped_at,
-        LOGS_DROPPED_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) || within(
-        n.events_dropped_at,
-        LOGS_DROPPED_WINDOW_SECS.to_i64().to_i64().to_i64(),
-    ) {
+    if within(n.logs_dropped_at, LOGS_DROPPED_WINDOW_SECS.to_i64())
+        || within(n.events_dropped_at, LOGS_DROPPED_WINDOW_SECS.to_i64())
+    {
         out.push(alert(Class::LogsDropped));
     }
     out
@@ -1949,9 +1866,7 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     let now = f.now;
     let s = &f.service;
     let ending = |t: Option<i64>| {
-        t.is_some_and(|t| {
-            t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS.to_i64().to_i64().to_i64()
-        })
+        t.is_some_and(|t| t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS.to_i64())
     };
     let mut out = Vec::new();
     if s.server_errors > 0 {
@@ -1960,9 +1875,9 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     if s.ct_unknown > 0 {
         out.push(Alert::plain(Class::CertUnknown));
     }
-    if s.token_server_tick_at.is_some_and(|t| {
-        now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS.to_i64().to_i64().to_i64()
-    }) {
+    if s.token_server_tick_at
+        .is_some_and(|t| now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS.to_i64())
+    {
         out.push(Alert::plain(Class::TokenServerStalled));
     }
     if ending(s.token_server_token_until) {
@@ -1972,7 +1887,7 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         out.push(Alert::plain(Class::WatcherTokenEnding));
     }
     if s.canary_failed_at
-        .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS.to_i64().to_i64().to_i64())
+        .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS.to_i64())
     {
         out.push(Alert::plain(Class::CanaryFailed));
     }
@@ -2000,18 +1915,18 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         out.push(Alert::plain(Class::CanaryStalled));
     }
     if s.turso_export_at
-        .is_some_and(|t| now.saturating_sub(t) >= BACKUP_STALE_SECS.to_i64().to_i64().to_i64())
+        .is_some_and(|t| now.saturating_sub(t) >= BACKUP_STALE_SECS.to_i64())
     {
         out.push(Alert::plain(Class::BackupStale));
     }
-    if s.operator_credential_at.is_some_and(|t| {
-        now.saturating_sub(t) < OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64().to_i64().to_i64()
-    }) {
+    if s.operator_credential_at
+        .is_some_and(|t| now.saturating_sub(t) < OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64())
+    {
         out.push(Alert::plain(Class::OperatorCredential));
     }
-    let fresh = s.capacity.filter(|c| {
-        now.saturating_sub(c.at) < CAPACITY_STATUS_STALE_SECS.to_i64().to_i64().to_i64()
-    });
+    let fresh = s
+        .capacity
+        .filter(|c| now.saturating_sub(c.at) < CAPACITY_STATUS_STALE_SECS.to_i64());
     if let Some(c) = fresh {
         if c.growth {
             out.push(Alert::plain(Class::CapacityGrowth));
@@ -2103,7 +2018,7 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
         // nothing evaluates a test page: it closes once it went out, or after a day
         if class == Class::Test {
             if r.delivered_at.is_some()
-                || now.saturating_sub(r.opened_at) > TEST_EXPIRES_SECS.to_i64().to_i64().to_i64()
+                || now.saturating_sub(r.opened_at) > TEST_EXPIRES_SECS.to_i64()
             {
                 steps.push(Step::Resolve { id: r.id });
             }
@@ -2111,12 +2026,12 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
         }
         let clear_secs = class.rule().clear_secs;
         match r.clear_since {
-            _ if clear_secs <= 0 => steps.push(Step::Resolve { id: r.id }),
+            _ if clear_secs == Secs::ZERO => steps.push(Step::Resolve { id: r.id }),
             None => steps.push(Step::Clearing {
                 id: r.id,
                 since: Some(now),
             }),
-            Some(t) if now.saturating_sub(t) >= clear_secs => {
+            Some(t) if now.saturating_sub(t) >= clear_secs.to_i64() => {
                 steps.push(Step::Resolve { id: r.id })
             }
             Some(_) => {}
@@ -2151,7 +2066,7 @@ impl Mute {
 
 /// The longest silence: 90 days. A silence always ends; a condition that should never page again
 /// is a change to the rules, not a silence.
-pub const MAX_SILENCE_SECS: crate::units::Secs = crate::units::Secs::new(90 * DAY as u64);
+pub const MAX_SILENCE_SECS: Secs = Secs::hours(90 * 24);
 
 /// The labels a silence can match on: the alert's class, the node and block it is about, the site
 /// its node stands at, and its severity.
@@ -2281,7 +2196,7 @@ impl Silence {
         id: i64,
         matchers: Vec<Matcher>,
         starts_at: i64,
-        secs: i64,
+        secs: Secs,
         reason: &str,
         author: &str,
     ) -> Result<Silence, String> {
@@ -2294,20 +2209,20 @@ impl Silence {
         if author.trim().is_empty() {
             return Err("a silence needs an author".into());
         }
-        if secs <= 0 {
+        if secs == Secs::ZERO {
             return Err("a silence needs a duration (--for 14d)".into());
         }
-        if secs > MAX_SILENCE_SECS.to_i64().to_i64().to_i64() {
+        if secs > MAX_SILENCE_SECS {
             return Err(format!(
                 "a silence lasts at most {} days",
-                MAX_SILENCE_SECS.to_i64().to_i64().to_i64() / DAY
+                MAX_SILENCE_SECS.get() / 86_400
             ));
         }
         Ok(Silence {
             id,
             matchers,
             starts_at,
-            ends_at: starts_at.saturating_add(secs),
+            ends_at: starts_at.saturating_add(secs.to_i64()),
             reason: reason.trim().to_string(),
             author: author.trim().to_string(),
         })
@@ -2468,7 +2383,7 @@ pub fn due_notices_with(
                     .filter(|o| o.key == r.key && o.id != r.id)
                     .filter_map(|o| o.delivered_at)
                     .max();
-                if last.is_some_and(|t| now.saturating_sub(t) < rule.dedup_secs) {
+                if last.is_some_and(|t| now.saturating_sub(t) < rule.dedup_secs.to_i64()) {
                     continue;
                 }
                 due.push((
@@ -2482,8 +2397,7 @@ pub fn due_notices_with(
                 if r.delivered_at.is_some()
                     && r.resolved_sent_at.is_none()
                     && !rule.cleared.is_empty()
-                    && now.saturating_sub(resolved)
-                        < RESOLVED_NOTICE_SECS.to_i64().to_i64().to_i64() =>
+                    && now.saturating_sub(resolved) < RESOLVED_NOTICE_SECS.to_i64() =>
             {
                 due.push((
                     (rule.severity, true, resolved, r.id),
@@ -2516,8 +2430,8 @@ pub fn due_notices_with(
         .max(critical);
     let held = due.len().saturating_sub(room);
     let mut notices: Vec<Notice> = due.into_iter().take(room).map(|(_, n)| n).collect();
-    let more_due =
-        last_more_at.is_none_or(|t| now.saturating_sub(t) >= Class::More.rule().dedup_secs);
+    let more_due = last_more_at
+        .is_none_or(|t| now.saturating_sub(t) >= Class::More.rule().dedup_secs.to_i64());
     if held > 0 && more_due {
         notices.push(Notice::opening(None, &Alert::plain(Class::More)));
     }

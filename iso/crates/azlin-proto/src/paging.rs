@@ -39,14 +39,15 @@ pub struct NodeHealth {
 
 impl NodeHealth {
     pub fn is_down(&self) -> bool {
-        self.is_down_after(HEARTBEAT_DOWN_SECS.to_i64())
+        self.is_down_after(HEARTBEAT_DOWN_SECS)
     }
 
     /// `is_down` with another heartbeat threshold (tests use seconds, the watcher minutes).
     /// A heartbeat stamped further ahead than `down_secs` is no sign of life either: a node whose
     /// clock ran ahead and then stopped would stay up for as long as it ran ahead (TESTREVIEW27
     /// paging.rs:260).
-    pub fn is_down_after(&self, down_secs: i64) -> bool {
+    pub fn is_down_after(&self, down_secs: crate::units::Secs) -> bool {
+        let down_secs = down_secs.to_i64();
         self.heartbeat_age
             .map(|a| a > down_secs || a < -down_secs)
             .unwrap_or(true)
@@ -99,10 +100,10 @@ pub struct BlockVerdict {
 }
 
 pub fn assess(block: &BlockHealth) -> BlockVerdict {
-    assess_with(block, HEARTBEAT_DOWN_SECS.to_i64())
+    assess_with(block, HEARTBEAT_DOWN_SECS)
 }
 
-pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
+pub fn assess_with(block: &BlockHealth, down_secs: crate::units::Secs) -> BlockVerdict {
     let is_down = |n: &NodeHealth| n.is_down_after(down_secs);
     let down: Vec<&NodeHealth> = block.nodes.iter().filter(|n| is_down(n)).collect();
     let failed_disks: u32 = block.nodes.iter().map(|n| n.failed_disks).sum();
@@ -169,10 +170,10 @@ pub fn cert_page(block: &BlockHealth) -> Option<Page> {
 
 /// Pages for every block, in block order.
 pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
-    pages_with(blocks, HEARTBEAT_DOWN_SECS.to_i64())
+    pages_with(blocks, HEARTBEAT_DOWN_SECS)
 }
 
-pub fn pages_with(blocks: &[BlockHealth], down_secs: i64) -> Vec<Page> {
+pub fn pages_with(blocks: &[BlockHealth], down_secs: crate::units::Secs) -> Vec<Page> {
     blocks
         .iter()
         .flat_map(|b| {

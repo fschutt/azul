@@ -3887,12 +3887,12 @@ mod move_tests {
             let mut b = azlin_proto::control::Bucket {
                 name: "d-x".into(),
                 block_id: 1,
-                quota_bytes: 1 << 30,
+                quota_bytes: azlin_proto::units::ByteSize::gib(1),
                 read_only: false,
                 canary: false,
                 created_at: 0,
                 deleted_at: None,
-                retention_days: 14,
+                retention_days: azlin_proto::units::Days::new(14),
                 lockdown_until: Some(5_000),
                 ban_until: Some(9_000),
                 read_only_reason: ReadOnlyWhy::default(),
@@ -4092,8 +4092,7 @@ mod move_tests {
             freeze_secs("live")
         );
         assert!(freeze_secs("prod") > 2 * live_poll);
-        let dev_poll =
-            azinit::s3d::poll_interval(Some(crate::ctl::dev::DEV_POLL_SECS.get())).as_secs();
+        let dev_poll = azinit::s3d::poll_interval(Some(crate::ctl::dev::DEV_POLL_SECS)).as_secs();
         assert!(freeze_secs("dev") > 2 * dev_poll, "{}", freeze_secs("dev"));
     }
 }

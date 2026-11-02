@@ -60,7 +60,7 @@ pub fn moves_line(v: &RebalanceView) -> String {
             "azctl-local-moves-eta",
             &[(
                 "eta",
-                Arg::from(format::duration(i64::try_from(eta).unwrap_or(i64::MAX))),
+                Arg::from(format::duration(eta.to_i64())),
             )],
         ));
     }

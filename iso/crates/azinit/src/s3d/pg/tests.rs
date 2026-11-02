@@ -745,7 +745,7 @@ async fn a_group_at_four_of_six_is_at_risk_from_when_it_dropped() {
 fn background_work_waits_for_its_share_of_the_disk() {
     let b = Budgets::new(DiskSpeed::HDD, budget::LINK_BYTES_PER_SEC);
     b.set_active(true);
-    let second = DiskSpeed::HDD.seq_bytes_per_sec;
+    let second = azlin_proto::units::ByteSize::new(DiskSpeed::HDD.seq_bytes_per_sec);
     assert_eq!(
         b.disk_wait(1, second, 0),
         Duration::ZERO,
@@ -762,7 +762,7 @@ fn background_work_waits_for_its_share_of_the_disk() {
         "another disk has its own bucket"
     );
     assert_eq!(
-        Budgets::unlimited().disk_wait(1, u64::MAX, 9),
+        Budgets::unlimited().disk_wait(1, azlin_proto::units::ByteSize::new(u64::MAX), 9),
         Duration::ZERO
     );
 }

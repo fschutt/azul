@@ -40,9 +40,8 @@ pub enum ExemptReason {
 impl QuotaCheck {
     /// The check for a bucket whose control row has `quota_bytes`; a bucket this node does not
     /// know, or a quota below zero, has room for nothing.
-    pub fn of_quota(quota_bytes: Option<i64>) -> QuotaCheck {
-        let bytes = quota_bytes.and_then(|q| u64::try_from(q).ok()).unwrap_or(0);
-        QuotaCheck::Enforce(StoredBytes(bytes))
+    pub fn of_quota(quota: Option<crate::units::ByteSize>) -> QuotaCheck {
+        QuotaCheck::Enforce(StoredBytes(quota.unwrap_or_default().get()))
     }
 
     /// Whether a write is refused: the bucket holds `held` bytes, the write adds `adding` and
@@ -574,8 +573,7 @@ pub const PAGED_PROTOCOL: u32 = 6;
 
 /// How long a request id answers again with its first answer ([`RaftRequest::Proposed`]): as
 /// long as an upload session stays open, far past any retry or late apply.
-pub const REQUEST_TTL_SECS: crate::units::Secs =
-    crate::units::Secs::new(SESSION_SECS.to_i64().get());
+pub const REQUEST_TTL_SECS: crate::units::Secs = SESSION_SECS;
 
 /// A request id drawn at random, for an entry proposed once.
 pub fn new_request_id() -> [u8; 16] {
@@ -1227,7 +1225,7 @@ mod tests {
 
     #[test]
     fn a_quota_check_counts_what_is_held_added_and_freed() {
-        let q = QuotaCheck::of_quota(Some(100));
+        let q = QuotaCheck::of_quota(Some(crate::units::ByteSize::new(100)));
         assert!(!q.refuses(90, 10, 0), "exactly the quota fits");
         assert!(q.refuses(90, 11, 0));
         assert!(!q.refuses(90, 11, 1), "the replaced bytes are freed");
@@ -1237,7 +1235,8 @@ mod tests {
             QuotaCheck::Enforce(StoredBytes(0))
         );
         assert_eq!(
-            QuotaCheck::of_quota(Some(-1)),
+            // a quota column below zero reads as none (control::row_bucket)
+            QuotaCheck::of_quota(crate::units::ByteSize::from_i64(-1)),
             QuotaCheck::Enforce(StoredBytes(0))
         );
     }

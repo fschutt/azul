@@ -218,7 +218,7 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
     t.events.rows.push(args![1i64, "tls_pin", NOW - HOUR]);
     t.events.rows.push(args![2i64, "disk_full", NOW - HOUR]);
     t.credentials = rows(&["at"], vec![args![NOW - 600]]);
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     let n = |id: i64| {
         f.nodes
             .iter()
@@ -240,7 +240,12 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
     );
     let mut none = fixture();
     none.credentials = rows(&["at"], vec![vec![Value::Null]]);
-    let f = facts_from(&none, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(
+        &none,
+        NOW,
+        crate::units::Secs::new(120),
+        Some(NOW + 3 * DAY),
+    );
     assert_eq!(
         f.service.operator_credential_at, None,
         "max(at) of no event"
@@ -284,7 +289,7 @@ fn the_bucket_moves_freeze_knobs_reach_their_blocks() {
             args!["d-d", "not a knob", 2i64],
         ],
     );
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     let b = |id: i64| {
         f.blocks
             .iter()
@@ -353,11 +358,21 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
 
 #[test]
 fn the_open_reversals_of_the_payment_side_reach_the_facts() {
-    let f = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(
+        &fixture(),
+        NOW,
+        crate::units::Secs::new(120),
+        Some(NOW + 3 * DAY),
+    );
     assert_eq!(f.service.open_reversals, 1);
     let mut none = fixture();
     none.reversals = rows(&["n"], vec![]);
-    let f = facts_from(&none, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(
+        &none,
+        NOW,
+        crate::units::Secs::new(120),
+        Some(NOW + 3 * DAY),
+    );
     assert_eq!(
         f.service.open_reversals, 0,
         "an older database without payments reads as none"
@@ -366,7 +381,12 @@ fn the_open_reversals_of_the_payment_side_reach_the_facts() {
 
 #[test]
 fn fixture_turso_rows_become_the_facts_the_rules_read() {
-    let f = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(
+        &fixture(),
+        NOW,
+        crate::units::Secs::new(120),
+        Some(NOW + 3 * DAY),
+    );
     assert_eq!(f.now, NOW);
     assert_eq!(f.blocks.len(), 2);
     assert_eq!(f.nodes.len(), 6);
@@ -437,7 +457,7 @@ fn a_datacenter_unknown_for_one_node_makes_no_claim_either_way() {
             args![3i64, 1i64, 2i64, "n3", "DC-A-1", NOW - DAY],
         ],
     );
-    let f = facts_from(&t, NOW, 120, None);
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), None);
     assert_eq!(f.blocks[0].survives_dc_loss, None);
 }
 
@@ -450,7 +470,7 @@ fn the_newest_boot_of_a_node_is_the_one_that_started_last_when_two_share_their_u
         *v = Value::Integer(NOW - 2 * DAY);
     }
     t.boots.rows = vec![newer, older];
-    let f = facts_from(&t, NOW, 120, None);
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), None);
     let b = f
         .nodes
         .iter()
@@ -830,7 +850,7 @@ fn facts_from_reads_the_heartbeat_on_the_control_database_s_clock() {
             status(3, NOW - 20, None),
         ],
     );
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     let n = |id: i64| {
         f.nodes
             .iter()

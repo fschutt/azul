@@ -634,12 +634,7 @@ pub async fn drive_create(
         .find(|b| b.id == bucket.block_id)
         .ok_or_else(|| anyhow::anyhow!("the bucket's block is gone"))?;
     let (akid, secret) = ctl
-        .key_create(
-            &bucket,
-            &block,
-            azlin_proto::creds::Perms::Rw,
-            KEY_SECS.to_i64(),
-        )
+        .key_create(&bucket, &block, azlin_proto::creds::Perms::Rw, KEY_SECS)
         .await?;
     say!("S3 key {akid} for {}", drive.bucket);
     drive.access_key_id = akid;

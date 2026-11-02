@@ -21,7 +21,7 @@ fn k8_parse_size_reads_a_quota_exactly_and_refuses_one_past_the_database() {
     assert!(past_sql.is_err(), "{past_sql:?}: 10^19 bytes is past i64");
     assert_eq!(
         super::control::quota_column(ByteSize::gb(100)).ok(),
-        Some(100_000_000_000)
+        Some(ByteSize::gb(100))
     );
 }
 
@@ -159,7 +159,12 @@ fn k8_a_node_s_heartbeat_age_is_read_on_the_control_database_s_clock() {
         datacenter: None,
         profile: None,
     };
-    let row = super::ops::node_row(&node, Some(&st), db_now + 600, 120);
+    let row = super::ops::node_row(
+        &node,
+        Some(&st),
+        db_now + 600,
+        azlin_proto::units::Secs::new(120),
+    );
     assert_eq!(row.state, "up", "a live node behind in time is up");
     // a row read without the database's clock: the old reading, against `now`
     let plain = azlin_proto::control::NodeStatus {

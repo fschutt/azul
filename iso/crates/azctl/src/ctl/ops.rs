@@ -38,7 +38,7 @@ pub struct Ops {
     pub cfg: CtlConfig,
     pub http: reqwest::Client,
     /// Heartbeat age that counts as down (the dev environment heartbeats every 10 s).
-    pub down_secs: i64,
+    pub down_secs: azlin_proto::units::Secs,
 }
 
 /// A node's admin port as azctl reaches it (ENTERPRISE27 B01): its `https://` URL and a TLS client
@@ -208,9 +208,9 @@ impl Ops {
             Ctl::connect(&cfg, &env)?
         };
         let down_secs = if super::env::Env::of(&env).is_dev() {
-            30
+            azlin_proto::units::Secs::new(30)
         } else {
-            HEARTBEAT_DOWN_SECS.to_i64()
+            HEARTBEAT_DOWN_SECS
         };
         Ok(Ops {
             ctl,
@@ -723,7 +723,7 @@ impl Ops {
                     .iter()
                     .find(|s| s.node_id == n.id)
                     .and_then(|s| s.age_at(t));
-                let down = age.map(|a| a > self.down_secs).unwrap_or(true);
+                let down = age.map(|a| a > self.down_secs.to_i64()).unwrap_or(true);
                 down.then(|| NodeDown {
                     name: n.name.clone(),
                     last_heartbeat_age_secs: age,
@@ -1024,7 +1024,7 @@ impl Ops {
                 .await?
                 .iter()
                 .filter(|x| x.deleted_at.is_none() && !pooled.contains(&x.name))
-                .map(|x| x.quota_bytes)
+                .map(|x| x.quota_bytes.to_i64())
                 .sum();
             // growth from the daily rollups of the last 14 days
             let growth = self.ctl.rows("select at, stored_bytes from stats_rollups where block_id = ? and period = 'day' and at >= ? order by at", args![b.id, t - 14 * DAY]).await?;
@@ -1519,9 +1519,14 @@ pub struct OpenPage {
 
 /// One node's row: its state by its heartbeat (`down_secs` without one is down), its Raft role and
 /// release, its disks and repair.
-pub fn node_row(n: &Node, st: Option<&NodeStatus>, now: i64, down_secs: i64) -> NodeRow {
+pub fn node_row(
+    n: &Node,
+    st: Option<&NodeStatus>,
+    now: i64,
+    down_secs: azlin_proto::units::Secs,
+) -> NodeRow {
     let age = st.and_then(|s| s.age_at(now));
-    let down = age.map(|a| a > down_secs).unwrap_or(true);
+    let down = age.map(|a| a > down_secs.to_i64()).unwrap_or(true);
     let state = match (down, st.map(|s| s.ready).unwrap_or(false)) {
         (true, _) => "down",
         (false, false) => "not_ready",
@@ -1572,7 +1577,7 @@ pub fn block_status(
     statuses: &[NodeStatus],
     verdict: Option<&BlockVerdict>,
     now: i64,
-    down_secs: i64,
+    down_secs: azlin_proto::units::Secs,
 ) -> BlockStatus {
     let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
     let status_of = |n: &Node| statuses.iter().find(|s| s.node_id == n.id);

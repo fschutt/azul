@@ -185,13 +185,14 @@ impl DiskSpeed {
     /// Microseconds of this disk's time for `seeks` random positionings and `bytes` transferred.
     /// A zero rate counts as 1 byte (or 1 seek) per second, so a broken measurement throttles
     /// hard instead of dividing by zero.
-    pub fn cost_us(&self, bytes: u64, seeks: u32) -> u64 {
+    pub fn cost_us(&self, bytes: crate::units::ByteSize, seeks: u32) -> u64 {
         let seek_us = if seeks == 0 {
             0
         } else {
             u64::from(seeks).saturating_mul(1_000_000) / u64::from(self.iops.max(1))
         };
-        let transfer_us = u128::from(bytes) * 1_000_000 / u128::from(self.seq_bytes_per_sec.max(1));
+        let transfer_us =
+            u128::from(bytes.get()) * 1_000_000 / u128::from(self.seq_bytes_per_sec.max(1));
         seek_us.saturating_add(u64::try_from(transfer_us).unwrap_or(u64::MAX))
     }
 }
@@ -243,14 +244,14 @@ impl TimeBucket {
 }
 
 /// Seconds until `bytes_left` are done at `bytes_per_sec`, rounded up; none without a rate.
-pub fn eta_secs(bytes_left: u64, bytes_per_sec: u64) -> Option<u64> {
+pub fn eta_secs(bytes_left: u64, bytes_per_sec: u64) -> Option<crate::units::Secs> {
     if bytes_left == 0 {
-        return Some(0);
+        return Some(crate::units::Secs::ZERO);
     }
     if bytes_per_sec == 0 {
         return None;
     }
-    Some(bytes_left.div_ceil(bytes_per_sec))
+    Some(crate::units::Secs::new(bytes_left.div_ceil(bytes_per_sec)))
 }
 
 /// Whether `disk` may leave service for maintenance now. Its groups are then read from their
@@ -263,14 +264,14 @@ pub fn may_start_maintenance(
     placements: &[Placement],
     unavailable: &BTreeSet<DiskId>,
     histogram: &Histogram,
-    survey_age_secs: Option<i64>,
+    survey_age_secs: Option<crate::units::Secs>,
 ) -> Result<(), String> {
     match survey_age_secs {
         None => return Err("no survey of the placement groups has finished yet".into()),
-        Some(age) if age > SURVEY_FRESH_SECS.to_i64() => {
+        Some(age) if age > SURVEY_FRESH_SECS => {
             return Err(format!(
                 "the last survey of the placement groups is {} minutes old",
-                age / 60
+                age.get() / 60
             ))
         }
         Some(_) => {}
@@ -468,7 +469,7 @@ pub struct PgHealth {
     /// Bytes still to copy or rebuild, and the rate of the last minute.
     pub bytes_left: u64,
     pub rate: u64,
-    pub eta_secs: Option<u64>,
+    pub eta_secs: Option<crate::units::Secs>,
     /// Shards copied or rebuilt since the node started.
     pub repaired: u64,
     /// Bytes of those shards: what the growth and drain drills compare with `map plan`'s
@@ -533,7 +534,7 @@ pub struct CheckInput {
     pub config: Vec<(String, Vec<Row>)>,
     pub smart: Vec<SmartFlag>,
     /// How far the off-site copy is behind; none when nothing reports it.
-    pub offsite_lag_secs: Option<i64>,
+    pub offsite_lag_secs: Option<crate::units::Secs>,
 }
 
 /// The verdict and its reasons.
@@ -823,7 +824,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
         ));
     } else if left > 0 {
         let eta = eta_secs(left, rate)
-            .map(|s| minutes(i64::try_from(s).unwrap_or(i64::MAX)))
+            .map(|s| minutes(s.to_i64()))
             .unwrap_or_else(|| "unknown".into());
         rows.push(row(
             "repair",
@@ -916,17 +917,17 @@ pub fn assess(input: &CheckInput) -> Assessment {
     // off-site copy (the one-server stage)
     if input.servers <= 1 {
         match input.offsite_lag_secs {
-            Some(lag) if lag > OFFSITE_LAG_SECS.to_i64() => rows.push(row(
+            Some(lag) if lag > OFFSITE_LAG_SECS => rows.push(row(
                 "offsite",
                 Level::Red,
-                format!("The off-site copy is {} behind", minutes(lag)),
+                format!("The off-site copy is {} behind", minutes(lag.to_i64())),
                 "On one server the off-site copy is what survives a lost server; a disaster now loses that much.",
                 "`azctl offsite status`; check the target's reachability and space.",
             )),
             Some(lag) => rows.push(row(
                 "offsite",
                 Level::Green,
-                format!("The off-site copy is {} behind", minutes(lag)),
+                format!("The off-site copy is {} behind", minutes(lag.to_i64())),
                 "The copy follows the commits within minutes.",
                 "",
             )),
