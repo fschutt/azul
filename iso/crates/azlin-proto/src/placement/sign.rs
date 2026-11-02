@@ -34,6 +34,17 @@ pub const KEY_OVERLAP_SECS: crate::units::Secs = crate::units::Secs::new(86_400)
 /// How many map rows a node reads per poll: the newest at or above the epoch it holds.
 pub const POLL_ROWS: usize = 16;
 
+/// The most bytes of map bodies one poll asks for, the newest row's always (ARCH27 K8 PATTERN:
+/// [`POLL_ROWS`] rows of up to [`MAX_BODY`] each are 16 MiB, past sqld's answer limit, and a poll
+/// refused for its size kept the node on its old map for good). The bodies travel as escaped
+/// JSON strings: a quarter more still fits the limit.
+pub const POLL_BUDGET: crate::units::ByteSize = crate::units::ByteSize::mib(6);
+
+const _: () = assert!(
+    POLL_BUDGET.get() / 4 * 5 < crate::release::SQLD_MAX_RESPONSE_BYTES.get()
+        && MAX_BODY as u64 <= POLL_BUDGET.get()
+);
+
 /// The canonical bytes of a map: what the signature and the hash chain cover. Lists are written
 /// in id order, so the bytes do not depend on the order the JSON lists things in.
 pub fn canonical(map: &ClusterMap) -> Vec<u8> {

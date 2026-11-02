@@ -281,7 +281,11 @@ fn a_node_refuses_a_disk_dropped_and_readded_across_an_epoch_gap() {
     let report = s.judge(&keys, &[key.sign(&back).unwrap()], T0);
     assert_eq!(report.took, None, "{:?}", report.refused);
     assert_eq!(
-        report.refused.iter().map(|r| (r.epoch, r.refusal.clone())).collect::<Vec<_>>(),
+        report
+            .refused
+            .iter()
+            .map(|r| (r.epoch, r.refusal.clone()))
+            .collect::<Vec<_>>(),
         vec![(
             3,
             Refusal::BadTransition {
@@ -437,5 +441,83 @@ fn k5_6_map_pins_that_do_not_read_trust_no_new_root() {
         std::fs::read(dir.path().join(MAP_PINS_FILE)).unwrap(),
         b"not json",
         "the unreadable pins were written over"
+    );
+}
+
+/// ARCH27 K8 PATTERN (map POLL_ROWS 16 x MAX_BODY 1 MiB vs sqld's 10 MB): a poll read the newest
+/// 16 rows whatever their size, up to 16 MiB of bodies, which sqld refuses (10 MB): every poll
+/// failed and the node kept its old map for good. The poll's read stops at POLL_BUDGET of bodies,
+/// newest first, the newest row always; a body over MAX_BODY arrives empty and counts nothing.
+#[test]
+fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_first() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "create table cluster_maps (cluster text not null, epoch integer not null, body text not \
+         null, hash text not null, key_gen integer not null, sig text not null, created_at \
+         integer not null, primary key (cluster, epoch));",
+    )
+    .unwrap();
+    let big = MAX_BODY - 100;
+    for epoch in 1..=20i64 {
+        let len = if epoch == 18 { MAX_BODY + 1 } else { big };
+        db.execute(
+            "insert into cluster_maps values ('eu1', ?1, ?2, 'h', 0, 's', 0)",
+            rusqlite::params![epoch, " ".repeat(len)],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "insert into cluster_maps values ('other', 99, ?1, 'h', 0, 's', 0)",
+        rusqlite::params![" ".repeat(big)],
+    )
+    .unwrap();
+    let read = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> Vec<(i64, usize)> {
+        let mut st = db.prepare(sql).unwrap();
+        st.query_map(args, |r| {
+            Ok((r.get::<_, i64>(1)?, r.get::<_, String>(2)?.len()))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let limit = MAX_BODY as i64;
+    let budget = POLL_BUDGET.to_i64();
+    let rows = read(&poll_maps_sql(), &[&limit, &"eu1", &budget]);
+    let bodies: usize = rows.iter().map(|(_, n)| n).sum();
+    assert!(
+        bodies as u64 <= POLL_BUDGET.get(),
+        "{bodies} bytes of bodies"
+    );
+    let epochs: Vec<i64> = rows.iter().map(|(e, _)| *e).collect();
+    assert_eq!(epochs[0], 20, "the newest first: {epochs:?}");
+    assert!(
+        epochs.windows(2).all(|w| w[0] == w[1] + 1),
+        "the newest in a row, none skipped: {epochs:?}"
+    );
+    assert!(
+        epochs.contains(&18),
+        "a body over MAX_BODY arrives (empty): {epochs:?}"
+    );
+    assert_eq!(
+        rows.iter().find(|(e, _)| *e == 18).map(|(_, n)| *n),
+        Some(0)
+    );
+    assert!(epochs.len() >= 6 && epochs.len() < POLL_ROWS, "{epochs:?}");
+    // the old read: 16 rows, about 16 MiB of bodies, past sqld's answer limit
+    let old = format!(
+        "select cluster, epoch, case when length(body) <= ?1 then body else '' end as body from \
+         cluster_maps where cluster = ?2 order by epoch desc limit {POLL_ROWS}"
+    );
+    let old_bodies: usize = read(&old, &[&limit, &"eu1"]).iter().map(|(_, n)| n).sum();
+    assert!(
+        old_bodies as u64 > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES.get(),
+        "{old_bodies}"
+    );
+    // small maps: all 16 newest, as before
+    db.execute("update cluster_maps set body = '{}'", [])
+        .unwrap();
+    assert_eq!(
+        read(&poll_maps_sql(), &[&limit, &"eu1", &budget]).len(),
+        POLL_ROWS
     );
 }

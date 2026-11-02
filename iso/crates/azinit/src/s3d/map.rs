@@ -25,7 +25,9 @@ use azlin_proto::args;
 use azlin_proto::control::rows;
 use azlin_proto::master::{self, GenerationRow, Pin, Trust};
 use azlin_proto::outcome::Read;
-use azlin_proto::placement::sign::{self, MapMemory, MapRefusal, MapRow, MAX_BODY, POLL_ROWS};
+use azlin_proto::placement::sign::{
+    self, MapMemory, MapRefusal, MapRow, MAX_BODY, POLL_BUDGET, POLL_ROWS,
+};
 use azlin_proto::placement::ClusterMap;
 use serde::{Deserialize, Serialize};
 
@@ -430,10 +432,8 @@ impl MapState {
         // judge sees it and refuses it with an alert instead of seeing nothing
         let maps = c
             .query(
-                &format!(
-                    "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit {POLL_ROWS}"
-                ),
-                args![MAX_BODY as i64, self.cluster.as_str()],
+                &poll_maps_sql(),
+                args![MAX_BODY as i64, self.cluster.as_str(), POLL_BUDGET.to_i64()],
             )
             .await;
         let (keys, maps) = match (keys, maps) {
@@ -487,6 +487,21 @@ impl MapState {
             last_poll: last,
         }
     }
+}
+
+/// A poll's read of the maps (args: [`MAX_BODY`], the cluster, [`POLL_BUDGET`]): the newest
+/// [`POLL_ROWS`] rows of the cluster, newest first, as long as their bodies add up to the budget,
+/// the newest row whatever its size. A body over [`MAX_BODY`] arrives empty (refused unparsed) and
+/// counts nothing. Rows past the budget are not read at all: the next poll reads them once the
+/// newer ones are taken.
+pub(crate) fn poll_maps_sql() -> String {
+    format!(
+        "select cluster, epoch, case when length(body) <= ?1 then body else '' end as body, hash, key_gen, sig, created_at from (\
+         select *, row_number() over (order by epoch desc) as n, \
+         sum(case when length(body) <= ?1 then length(body) else 0 end) over (order by epoch desc rows between unbounded preceding and current row) as upto \
+         from cluster_maps where cluster = ?2) \
+         where n <= {POLL_ROWS} and (n = 1 or upto <= ?3) order by epoch desc"
+    )
 }
 
 #[cfg(test)]
