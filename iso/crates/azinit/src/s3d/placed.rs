@@ -1501,8 +1501,7 @@ const LIVENESS_AGAIN_SECS: i64 = 300;
 /// the datacenters from its pings. The overlay the placement uses is the group's table with this
 /// server's own disks as it sees them this moment.
 pub async fn liveness_loop(node: Arc<Node>) {
-    let mut sent: Option<(Vec<LiveFact>, i64)> = None;
-    let mut down_since: BTreeMap<u32, i64> = BTreeMap::new();
+    let mut turns = LivenessTurns::default();
     // the first look at once: the node does not serve before its overlay holds the group's table
     let mut first = true;
     loop {
@@ -1510,87 +1509,184 @@ pub async fn liveness_loop(node: Arc<Node>) {
             tokio::time::sleep(LIVENESS_EVERY).await;
         }
         first = false;
-        if node.draining.load(Ordering::Relaxed) {
-            continue;
-        }
-        let Some(cur) = node.control.map().and_then(|m| m.current()) else {
-            // no map, nothing to look at: a block cluster serves without an overlay
-            node.startup.overlay_seen();
-            continue;
-        };
-        let Ok(me) = u32::try_from(node.node_id) else {
-            continue;
-        };
-        let t = now();
-        let mut own: Vec<(Subject, Liveness)> = match node.shards.get() {
-            Some(svc) => node.pg.overlay.entries(&cur.map, me, &svc.store, t),
+        liveness_turn(&*node, &mut turns, now()).await;
+    }
+}
+
+/// What [`liveness_turn`] keeps between turns.
+#[derive(Debug, Default)]
+pub(crate) struct LivenessTurns {
+    /// The facts last reported, and when.
+    sent: Option<(Vec<LiveFact>, i64)>,
+    /// On the leader: since when each other server has not answered.
+    down_since: BTreeMap<u32, i64>,
+}
+
+/// What a liveness turn needs of the node ([`Node`] is the only production side); a test brings
+/// its own (TESTREVIEW27: nothing showed that a node whose report waits for a leader still gets
+/// its first overlay).
+pub(crate) trait LivenessSide: Sync {
+    fn draining(&self) -> bool;
+    /// The map in use.
+    fn current(&self) -> Option<Arc<super::map::Current>>;
+    /// This server's id in the map.
+    fn me(&self) -> Option<u32>;
+    /// This server's disks and its own maintenance as it sees them at `t`.
+    fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)>;
+    /// The group's committed liveness table.
+    fn committed(&self) -> Vec<(Subject, Liveness)>;
+    fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>);
+    /// The start-up's mark that the first overlay is in.
+    fn overlay_seen(&self);
+    fn is_leader(&self) -> futures::future::BoxFuture<'_, bool>;
+    /// Whether each of `servers` answers a ping.
+    fn reaches(&self, servers: Vec<u32>) -> futures::future::BoxFuture<'_, Vec<(u32, bool)>>;
+    fn propose(&self, req: RaftRequest) -> futures::future::BoxFuture<'_, Result<(), String>>;
+}
+
+impl LivenessSide for Node {
+    fn draining(&self) -> bool {
+        self.draining.load(Ordering::Relaxed)
+    }
+
+    fn current(&self) -> Option<Arc<super::map::Current>> {
+        self.control.map().and_then(|m| m.current())
+    }
+
+    fn me(&self) -> Option<u32> {
+        u32::try_from(self.node_id).ok()
+    }
+
+    fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)> {
+        let mut own: Vec<(Subject, Liveness)> = match self.shards.get() {
+            Some(svc) => self.pg.overlay.entries(map, me, &svc.store, t),
             None => Vec::new(),
         };
         own.extend(own_server(
             me,
-            node.maintenance_until.load(Ordering::Relaxed),
+            self.maintenance_until.load(Ordering::Relaxed),
             t,
         ));
-        // the overlay first, from the group's table as it stands: a proposal below can wait
-        // for a leader for minutes, and the node does not serve before its first overlay
-        install_overlay(&node, &own);
-        node.startup.overlay_seen();
-        let mut report = own.clone();
-        if node.raft.is_leader().await {
-            let table = node.sm.lock().liveness().unwrap_or_default();
-            let flags = maintenance_flags(&table);
-            let others: Vec<u32> = cur
-                .map
-                .servers
-                .iter()
-                .map(|s| s.id)
-                .filter(|id| *id != me)
-                .collect();
+        own
+    }
+
+    fn committed(&self) -> Vec<(Subject, Liveness)> {
+        self.sm.lock().liveness().unwrap_or_default()
+    }
+
+    fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
+        self.maps.set_overlay(overlay);
+    }
+
+    fn overlay_seen(&self) {
+        self.startup.overlay_seen();
+    }
+
+    fn is_leader(&self) -> futures::future::BoxFuture<'_, bool> {
+        Box::pin(self.raft.is_leader())
+    }
+
+    fn reaches(&self, servers: Vec<u32>) -> futures::future::BoxFuture<'_, Vec<(u32, bool)>> {
+        Box::pin(async move {
             let pings = futures::future::join_all(
-                others.iter().map(|id| node.cluster.ping(u64::from(*id))),
+                servers.iter().map(|id| self.cluster.ping(u64::from(*id))),
             )
             .await;
-            let reach: Vec<(u32, bool)> = others
+            servers
                 .iter()
                 .zip(pings)
                 .map(|(id, r)| (*id, r.is_ok()))
-                .collect();
-            track_down(&mut down_since, &reach, &table, t);
-            report.extend(judge_servers(&cur.map, me, &reach, &down_since, &flags, t));
-        } else {
-            down_since.clear();
-        }
-        let facts: Vec<LiveFact> = report.iter().copied().map(LiveFact::from).collect();
-        let due = match &sent {
-            Some((f, at)) => *f != facts || t.saturating_sub(*at) >= LIVENESS_AGAIN_SECS,
-            None => true,
-        };
-        if due {
-            let req = RaftRequest::Liveness {
-                reporter: me,
-                at: 0,
-                entries: facts.clone(),
-            };
-            match node.propose(req).await {
-                Ok(_) => sent = Some((facts, t)),
-                Err(e) => log::debug!(target: "azlin::liveness", "liveness report: {e}"),
-            }
-        }
-        // again, with what this report committed
-        install_overlay(&node, &own);
+                .collect()
+        })
     }
+
+    fn propose(&self, req: RaftRequest) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            Node::propose(self, req)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// One look at liveness at `t`: this server's own facts go into the overlay first, from the
+/// group's table as it stands (a proposal below can wait for a leader for minutes, and the node
+/// does not serve before its first overlay); the leader judges the other servers; the report is
+/// proposed when it changed or is due again; the overlay is installed again with what it committed.
+pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
+    side: &S,
+    turns: &mut LivenessTurns,
+    t: i64,
+) {
+    if side.draining() {
+        return;
+    }
+    let Some(cur) = side.current() else {
+        // no map, nothing to look at: a block cluster serves without an overlay
+        side.overlay_seen();
+        return;
+    };
+    let Some(me) = side.me() else {
+        return;
+    };
+    let own = side.own(&cur.map, me, t);
+    install_overlay(side, &own);
+    side.overlay_seen();
+    let mut report = own.clone();
+    if side.is_leader().await {
+        let table = side.committed();
+        let flags = maintenance_flags(&table);
+        let others: Vec<u32> = cur
+            .map
+            .servers
+            .iter()
+            .map(|s| s.id)
+            .filter(|id| *id != me)
+            .collect();
+        let reach = side.reaches(others).await;
+        track_down(&mut turns.down_since, &reach, &table, t);
+        report.extend(judge_servers(
+            &cur.map,
+            me,
+            &reach,
+            &turns.down_since,
+            &flags,
+            t,
+        ));
+    } else {
+        turns.down_since.clear();
+    }
+    let facts: Vec<LiveFact> = report.iter().copied().map(LiveFact::from).collect();
+    let due = match &turns.sent {
+        Some((f, at)) => *f != facts || t.saturating_sub(*at) >= LIVENESS_AGAIN_SECS,
+        None => true,
+    };
+    if due {
+        let req = RaftRequest::Liveness {
+            reporter: me,
+            at: 0,
+            entries: facts.clone(),
+        };
+        match side.propose(req).await {
+            Ok(()) => turns.sent = Some((facts, t)),
+            Err(e) => log::debug!(target: "azlin::liveness", "liveness report: {e}"),
+        }
+    }
+    // again, with what this report committed
+    install_overlay(side, &own);
 }
 
 /// The overlay the placement uses: the group's committed table, with this server's own disks
 /// (`own`) as it sees them this moment.
-fn install_overlay(node: &Node, own: &[(Subject, Liveness)]) {
-    let committed = node.sm.lock().liveness().unwrap_or_default();
+fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) {
+    let committed = side.committed();
     let mut overlay: Vec<(Subject, Liveness)> = committed
         .into_iter()
         .filter(|(s, _)| !own.iter().any(|(o, _)| o == s))
         .collect();
     overlay.extend_from_slice(own);
-    node.maps.set_overlay(overlay);
+    side.set_overlay(overlay);
 }
 
 /// Every hour: a Raft snapshot (verified, so the off-site copy has a fresh one), SQLite's quick

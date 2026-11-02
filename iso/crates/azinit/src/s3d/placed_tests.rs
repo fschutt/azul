@@ -778,3 +778,139 @@ fn round2_a_map_whose_disks_none_mount_here_is_the_paged_disks_missing_event() {
         assert!(ev[0].message.contains(words), "{words}: {}", ev[0].message);
     }
 }
+
+/// A [`LivenessSide`] that records what the turn does; its proposal waits for a leader forever
+/// while `hang`.
+struct FakeLiveness {
+    cur: Arc<crate::s3d::map::Current>,
+    own: Vec<(Subject, Liveness)>,
+    committed: Vec<(Subject, Liveness)>,
+    hang: bool,
+    log: Mutex<Vec<&'static str>>,
+    overlay: Mutex<Vec<(Subject, Liveness)>>,
+}
+
+impl FakeLiveness {
+    fn new(m: &ClusterMap, hang: bool) -> FakeLiveness {
+        let row = MapKey::generate(0).sign(m).unwrap();
+        FakeLiveness {
+            cur: Arc::new(crate::s3d::map::Current {
+                row,
+                map: m.clone(),
+                memory: azlin_proto::placement::sign::MapMemory {
+                    cluster: "eu1".into(),
+                    epoch: m.epoch,
+                    hash: String::new(),
+                },
+            }),
+            own: vec![(
+                Subject::Server(1),
+                Liveness::Maintenance { until: T0 + 600 },
+            )],
+            committed: vec![
+                (Subject::Server(1), Liveness::Up),
+                (
+                    Subject::Server(2),
+                    Liveness::Down {
+                        since: T0 - 50,
+                        io_errors: false,
+                    },
+                ),
+            ],
+            hang,
+            log: Mutex::new(Vec::new()),
+            overlay: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl LivenessSide for FakeLiveness {
+    fn draining(&self) -> bool {
+        false
+    }
+    fn current(&self) -> Option<Arc<crate::s3d::map::Current>> {
+        Some(self.cur.clone())
+    }
+    fn me(&self) -> Option<u32> {
+        Some(1)
+    }
+    fn own(&self, _map: &ClusterMap, _me: u32, _t: i64) -> Vec<(Subject, Liveness)> {
+        self.own.clone()
+    }
+    fn committed(&self) -> Vec<(Subject, Liveness)> {
+        self.committed.clone()
+    }
+    fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
+        self.log.lock().unwrap().push("overlay");
+        *self.overlay.lock().unwrap() = overlay;
+    }
+    fn overlay_seen(&self) {
+        self.log.lock().unwrap().push("seen");
+    }
+    fn is_leader(&self) -> futures::future::BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+    fn reaches(&self, servers: Vec<u32>) -> futures::future::BoxFuture<'_, Vec<(u32, bool)>> {
+        Box::pin(async move { servers.into_iter().map(|s| (s, true)).collect() })
+    }
+    fn propose(&self, _req: RaftRequest) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.log.lock().unwrap().push("propose");
+            if self.hang {
+                futures::future::pending::<()>().await;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// TESTREVIEW27 (placed.rs, 08fd07d2): a node whose liveness report waits for a leader (minutes,
+/// while the group elects one) did not serve: its overlay and the start-up's mark came after the
+/// proposal. Both come first now, from the group's table with this server's own facts over it.
+#[tokio::test]
+async fn the_first_overlay_is_in_before_the_report_is_proposed() {
+    let m = map(3);
+    let side = FakeLiveness::new(&m, true);
+    let mut turns = LivenessTurns::default();
+    let r = tokio::time::timeout(
+        Duration::from_millis(200),
+        liveness_turn(&side, &mut turns, T0),
+    )
+    .await;
+    assert!(r.is_err(), "the proposal was to wait for a leader");
+    assert_eq!(*side.log.lock().unwrap(), ["overlay", "seen", "propose"]);
+    let overlay = side.overlay.lock().unwrap().clone();
+    assert_eq!(
+        overlay,
+        vec![
+            (
+                Subject::Server(2),
+                Liveness::Down {
+                    since: T0 - 50,
+                    io_errors: false,
+                },
+            ),
+            (
+                Subject::Server(1),
+                Liveness::Maintenance { until: T0 + 600 }
+            ),
+        ],
+        "the committed table with this server's own facts over it"
+    );
+    // a report that went through is not proposed again while it stands
+    let side = FakeLiveness::new(&m, false);
+    let mut turns = LivenessTurns::default();
+    liveness_turn(&side, &mut turns, T0).await;
+    liveness_turn(&side, &mut turns, T0 + 10).await;
+    let log = side.log.lock().unwrap().clone();
+    assert_eq!(
+        log.iter().filter(|e| **e == "propose").count(),
+        1,
+        "{log:?}"
+    );
+    assert_eq!(
+        log.last(),
+        Some(&"overlay"),
+        "installed again after the report"
+    );
+}
