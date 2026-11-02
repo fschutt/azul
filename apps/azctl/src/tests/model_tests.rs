@@ -1100,7 +1100,7 @@ fn the_quick_status_names_the_preset_the_store_and_the_disks() {
 #[test]
 fn azctls_audit_doc_reads_with_its_broken_chain() {
     let cli = azctl::api::AuditDoc {
-        days: 30,
+        days: azctl::api::Days::new(30),
         action: None,
         entries: vec![azctl::api::AuditEntry {
             at: 1,
