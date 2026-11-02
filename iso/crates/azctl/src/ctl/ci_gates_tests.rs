@@ -375,33 +375,148 @@ fn enum_variants(t: &[azlin_proto::pins::source::Tok]) -> Vec<(String, Vec<Strin
     out
 }
 
-/// Each `const ALL: [Type; N] = [...]` (or `static`) of `t`: its first token, its type and the
-/// `Type::Variant` names it lists.
-fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<(usize, String, Vec<String>)> {
+/// One `const ALL` (or `static`) of a file.
+#[derive(Debug, PartialEq)]
+struct AllList {
+    /// Its first token.
+    at: usize,
+    /// The enum it lists: `T` of a `[T; N]` or a `&[T]` (`Self` resolved to its impl's type);
+    /// None for any other type.
+    ty: Option<String>,
+    /// Its type as written, tokens joined.
+    written: String,
+    /// The `T::Variant` and `Self::Variant` names it lists.
+    listed: Vec<String>,
+}
+
+/// A token's text, for a type as written.
+fn tok_text(t: &azlin_proto::pins::source::Tok) -> String {
+    use azlin_proto::pins::source::Tok;
+    match t {
+        Tok::Ident(s) => s.clone(),
+        Tok::Str(s) => format!("{s:?}"),
+        Tok::Punct(c) => c.to_string(),
+    }
+}
+
+/// The type of the nearest `impl` before token `at` (`impl<..> T`, `impl X for T`).
+fn enclosing_impl(t: &[azlin_proto::pins::source::Tok], at: usize) -> Option<String> {
+    let k = (0..at).rev().find(|&k| t[k].is_ident("impl"))?;
+    let mut j = k + 1;
+    if t.get(j).is_some_and(|x| x.is_punct('<')) {
+        let mut depth = 0;
+        while j < at {
+            if t[j].is_punct('<') {
+                depth += 1;
+            } else if t[j].is_punct('>') {
+                depth -= 1;
+                if depth == 0 {
+                    j += 1;
+                    break;
+                }
+            }
+            j += 1;
+        }
+    }
+    let mut name = t.get(j)?.ident()?.to_string();
+    let mut m = j + 1;
+    while m < at && !t[m].is_punct('{') {
+        if t[m].is_ident("for") {
+            name = t.get(m + 1)?.ident()?.to_string();
+        }
+        m += 1;
+    }
+    Some(name)
+}
+
+/// Every `const ALL:` (or `static`) of `t`, whatever its type: the scan names what it cannot
+/// read instead of passing over it (TESTREVIEW27 ci_gates_tests.rs:416).
+fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<AllList> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i + 6 < t.len() {
+    while i + 3 < t.len() {
         let head = (t[i].is_ident("const") || t[i].is_ident("static"))
             && t[i + 1].is_ident("ALL")
-            && t[i + 2].is_punct(':')
-            && t[i + 3].is_punct('[')
-            && t[i + 5].is_punct(';');
-        let Some(ty) = t[i + 4].ident().filter(|_| head) else {
+            && t[i + 2].is_punct(':');
+        if !head {
             i += 1;
             continue;
-        };
+        }
         let end = azlin_proto::pins::source::item_end(t, i);
         let body = &t[i..end];
-        let listed = body
+        let eq = body
+            .iter()
+            .position(|x| x.is_punct('='))
+            .unwrap_or(body.len());
+        let ty_toks = &body[3..eq];
+        let written = ty_toks.iter().map(tok_text).collect::<String>();
+        let named = match ty_toks {
+            [open, name, semi, ..] if open.is_punct('[') && semi.is_punct(';') => name.ident(),
+            [amp, open, name, close]
+                if amp.is_punct('&') && open.is_punct('[') && close.is_punct(']') =>
+            {
+                name.ident()
+            }
+            _ => None,
+        };
+        let ty = match named {
+            Some("Self") => enclosing_impl(t, i),
+            other => other.map(str::to_string),
+        };
+        let listed = body[eq..]
             .windows(4)
-            .filter(|w| w[0].is_ident(ty) && w[1].is_punct(':') && w[2].is_punct(':'))
+            .filter(|w| {
+                (w[0].is_ident("Self") || ty.as_deref().is_some_and(|ty| w[0].is_ident(ty)))
+                    && w[1].is_punct(':')
+                    && w[2].is_punct(':')
+            })
             .filter_map(|w| w[3].ident().map(str::to_string))
             .collect();
-        out.push((i, ty.to_string(), listed));
+        out.push(AllList {
+            at: i,
+            ty,
+            written,
+            listed,
+        });
         i = end;
     }
     out
 }
+
+/// `ALL` lists the scan cannot check against an enum, each by its file and its type (the enum's
+/// name, or the type as written), with why. Anything else it cannot read fails.
+const ALL_UNCHECKED: &[(&str, &str, &str)] = &[
+    (
+        "apps/azctl/src/runbooks.rs",
+        "Runbook",
+        "a list of structs, no enum",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/testing/store_view.rs",
+        "&[&str]",
+        "a list of names",
+    ),
+    (
+        "iso/crates/azlin-tax/src/books.rs",
+        "[&str;5]",
+        "a list of names",
+    ),
+    (
+        "iso/crates/azlin-proto/src/placement/map.rs",
+        "[(&str,Rule);6]",
+        "named struct constants",
+    ),
+    (
+        "iso/crates/azinit/src/s3d/state.rs",
+        "StateFile",
+        "the macro writes the enum and its ALL from one table: complete by construction",
+    ),
+    (
+        "iso/crates/azlin-proto/src/events.rs",
+        "EventKind",
+        "the macro writes the enum and its ALL from one table: complete by construction",
+    ),
+];
 
 /// The lines of `code` (a file's `gate::code`) where an `ALL` leaves out a variant of that file's
 /// enum of its type: the scan's needle, read within one file.
@@ -411,15 +526,15 @@ fn all_gaps(code: &str) -> Vec<usize> {
     let enums = enum_variants(&t);
     all_lists(&t)
         .into_iter()
-        .filter(|(_, ty, listed)| {
+        .filter(|l| {
             enums.iter().any(|(n, v)| {
-                n == ty
+                l.ty.as_ref() == Some(n)
                     && !v.is_empty()
-                    && !listed.is_empty()
-                    && v.iter().any(|x| !listed.contains(x))
+                    && !l.listed.is_empty()
+                    && v.iter().any(|x| !l.listed.contains(x))
             })
         })
-        .map(|(i, _, _)| code[..spanned[i].1.start].matches('\n').count() + 1)
+        .map(|l| code[..spanned[l.at].1.start].matches('\n').count() + 1)
         .collect()
 }
 
@@ -455,19 +570,37 @@ fn rf12_every_all_list_names_every_variant_of_its_enum() {
         }
     }
     let (mut checked, mut wrong, mut used) = (0, Vec::new(), Vec::new());
+    let mut unchecked_used = Vec::new();
     for (p, t) in &files {
-        for (_, ty, listed) in all_lists(t) {
+        for list in all_lists(t) {
             // the enum of this file, else the one of that name anywhere
-            let found = enums
-                .iter()
-                .filter(|(_, n, v)| *n == ty && !v.is_empty())
-                .min_by_key(|(ep, _, _)| ep != p);
-            let Some((_, _, variants)) = found else {
+            let found = list.ty.as_ref().and_then(|ty| {
+                enums
+                    .iter()
+                    .filter(|(_, n, v)| n == ty && !v.is_empty())
+                    .min_by_key(|(ep, _, _)| ep != p)
+            });
+            let readable = found.filter(|_| !list.listed.is_empty());
+            let Some((_, _, variants)) = readable else {
+                // a list the scan cannot check is named in ALL_UNCHECKED or fails
+                let key = list.ty.clone().unwrap_or_else(|| list.written.clone());
+                match ALL_UNCHECKED
+                    .iter()
+                    .position(|(f, k, _)| p.ends_with(f) && *k == key)
+                {
+                    Some(k) => unchecked_used.push(k),
+                    None => wrong.push(format!(
+                        "{p}: ALL: {} cannot be checked against an enum (list it in ALL_UNCHECKED with why): {list:?}",
+                        list.written
+                    )),
+                }
                 continue;
             };
-            if listed.is_empty() {
-                continue;
-            }
+            let ty = list
+                .ty
+                .clone()
+                .expect("a list checked against its enum has one");
+            let listed = list.listed;
             checked += 1;
             let left: Vec<&String> = variants.iter().filter(|v| !listed.contains(v)).collect();
             if left.is_empty() {
@@ -494,6 +627,12 @@ fn rf12_every_all_list_names_every_variant_of_its_enum() {
             "ALL_SUBSETS names {e}, whose ALL is whole now"
         );
     }
+    for (k, (f, ty, _)) in ALL_UNCHECKED.iter().enumerate() {
+        assert!(
+            unchecked_used.contains(&k),
+            "ALL_UNCHECKED names {f} {ty}, which the scan reads now or which is gone"
+        );
+    }
 }
 
 /// The scan's readers: an enum's variants (with fields, discriminants, attributes) and an ALL's
@@ -509,22 +648,64 @@ fn rf12_the_all_scan_reads_variants_and_lists() {
             vec!["A".to_string(), "B".into(), "C".into(), "D".into()]
         )]
     );
-    // `[E<u8>; 2]` is no plain `[Type; N]`: only the second list is read
+    // `[E<u8>; 2]` is no plain `[Type; N]`: the scan names it as unreadable, it does not skip it
     assert_eq!(
         all_lists(&t)
             .into_iter()
-            .map(|(_, ty, listed)| (ty, listed))
+            .map(|l| (l.ty, l.written, l.listed))
             .collect::<Vec<_>>(),
-        vec![(
-            "E".to_string(),
-            vec!["A".to_string(), "C".into(), "D".into()]
-        )]
+        vec![
+            (None, "[E<u8>;2]".to_string(), vec![]),
+            (
+                Some("E".to_string()),
+                "[E;3]".to_string(),
+                vec!["A".to_string(), "C".into(), "D".into()]
+            ),
+        ]
     );
     // the needle names the line of the ALL that leaves a variant out, after a test module too
     let code = azlin_proto::pins::gate::code(
         "enum E { A, B }\n#[cfg(test)]\nmod t { const ALL: [E; 1] = [E::A]; }\nconst ALL: [E; 1] = [E::B];\n",
     );
     assert_eq!(all_gaps(&code), vec![4]);
+}
+
+/// TESTREVIEW27 ci_gates_tests.rs:416: the scan passed over (`continue`) a `[Self; N]`, a
+/// `&[T]`, `Self::X` entries and any list it could not read. `Self` resolves to its impl's type,
+/// a `&'static [T]` reads as `T`, and a list of another shape is named, not dropped.
+#[test]
+fn rf12_the_all_scan_names_what_it_cannot_read() {
+    use azlin_proto::pins::source::lex;
+    let t = lex("pub enum S { A, B }\nimpl S { pub const ALL: [Self; 2] = [Self::A, Self::B]; }\nimpl Tr for S { const ALL: &'static [S] = &[S::A]; }\nconst ALL: [(&str, S); 1] = [(\"a\", S::A)];");
+    let lists: Vec<_> = all_lists(&t)
+        .into_iter()
+        .map(|l| (l.ty, l.written, l.listed))
+        .collect();
+    assert_eq!(
+        lists,
+        vec![
+            (
+                Some("S".to_string()),
+                "[Self;2]".to_string(),
+                vec!["A".to_string(), "B".into()]
+            ),
+            (
+                Some("S".to_string()),
+                "&[S]".to_string(),
+                vec!["A".to_string()]
+            ),
+            (None, "[(&str,S);1]".to_string(), vec![]),
+        ]
+    );
+    // with its enum's variants, the second list is the one a check fails on (it misses B)
+    let variants = &enum_variants(&t)[0].1;
+    assert!(variants.iter().all(|v| lists[0].2.contains(v)));
+    assert!(!variants.iter().all(|v| lists[1].2.contains(v)));
+    // and the needle names it
+    let code = azlin_proto::pins::gate::code(
+        "enum S { A, B }\nimpl S { const ALL: [Self; 1] = [Self::A]; }\n",
+    );
+    assert_eq!(all_gaps(&code), vec![2]);
 }
 
 /// ARCH27 K13 (chaos-catalogue.sh:67-75): a scenario run that failed with one FAIL naming the
