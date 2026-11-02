@@ -313,11 +313,11 @@ pub struct NodeAdminStatus {
     /// The block store's disks: bytes used and their size.
     pub disk_used: u64,
     pub disk_total: u64,
-    /// What meta.db holds.
-    pub stored_bytes: u64,
-    pub objects: u64,
-    pub tombstones: i64,
-    pub garbage_bytes: u64,
+    /// What meta.db holds; `None` when meta.db could not be read (never a 0).
+    pub stored_bytes: Option<u64>,
+    pub objects: Option<u64>,
+    pub tombstones: Option<i64>,
+    pub garbage_bytes: Option<u64>,
     /// Pieces of this slot (`_block`: of the whole block) marked missing; -1 when meta.db could
     /// not count them.
     pub missing_pieces: i64,

@@ -193,16 +193,16 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
     let (missing, _) = reported_missing(db.missing_count(Some(node.my_slot())), 0);
     let (missing_all, _) = reported_missing(db.missing_count(None), 0);
     let (bytes, objects) = match db.totals() {
-        Read::Found((b, o)) => (json!(b), json!(o)),
-        Read::Absent | Read::Failed(_) => (serde_json::Value::Null, serde_json::Value::Null),
+        Read::Found((b, o)) => (Some(b), Some(o)),
+        Read::Absent | Read::Failed(_) => (None, None),
     };
     let garbage = match db.garbage_for_slot(node.my_slot()) {
-        Read::Found(g) => json!((g.max(0) as u64).saturating_add(node.store.garbage_bytes())),
-        Read::Absent | Read::Failed(_) => serde_json::Value::Null,
+        Read::Found(g) => Some((g.max(0) as u64).saturating_add(node.store.garbage_bytes())),
+        Read::Absent | Read::Failed(_) => None,
     };
     let tombstones = match db.tombstone_count() {
-        Read::Found(n) => json!(n),
-        Read::Absent | Read::Failed(_) => serde_json::Value::Null,
+        Read::Found(n) => Some(n),
+        Read::Absent | Read::Failed(_) => None,
     };
     drop(db);
     let (k, m_) = st.layout();

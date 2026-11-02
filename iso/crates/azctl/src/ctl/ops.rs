@@ -1607,10 +1607,10 @@ pub fn live_from(v: &azlin_proto::admin_doc::NodeAdminStatus) -> LiveStatus {
     let i = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
     LiveStatus {
         uptime_secs: v.uptime_secs,
-        objects: i(v.objects),
-        stored_bytes: v.stored_bytes,
-        garbage_bytes: v.garbage_bytes,
-        tombstones: v.tombstones,
+        objects: i(v.objects.unwrap_or_default()),
+        stored_bytes: v.stored_bytes.unwrap_or_default(),
+        garbage_bytes: v.garbage_bytes.unwrap_or_default(),
+        tombstones: v.tombstones.unwrap_or_default(),
         requests: i(v.requests),
         errors: i(v.errors),
         control_fresh: v.control_fresh,

@@ -389,10 +389,10 @@ fn the_status_text_still_reads_as_before() {
 fn the_live_figures_come_from_the_nodes_admin_status() {
     let live = ops::live_from(&azlin_proto::admin_doc::NodeAdminStatus {
         uptime_secs: 60,
-        objects: 7,
-        stored_bytes: 4096,
-        garbage_bytes: 0,
-        tombstones: 1,
+        objects: Some(7),
+        stored_bytes: Some(4096),
+        garbage_bytes: Some(0),
+        tombstones: Some(1),
         requests: 120,
         errors: 2,
         control_fresh: true,
