@@ -354,7 +354,7 @@ impl AzlinS3 {
             let cap = st
                 .share_grant(share)
                 .filter(|g| g.writable())
-                .map_or(0, |g| g.cap_bytes.max(0) as u64);
+                .map_or(0, |g| g.cap_bytes.get());
             let held = self
                 .node
                 .share_held(bucket, share)
@@ -576,7 +576,7 @@ fn list_body(
         .iter()
         .map(|e| Object {
             key: Some(list_key(&e.key, url_encode)),
-            size: Some(e.size as i64),
+            size: Some(e.size.to_i64()),
             e_tag: Some(etag_header(&e.etag)),
             last_modified: Some(ts(e.last_modified)),
             storage_class: Some(ObjectStorageClass::from_static(
@@ -782,7 +782,7 @@ pub fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
 /// The bytes of the object a completion of `up` with `parts` makes: its named parts' sizes.
 pub fn complete_size(up: &UploadMeta, parts: &[(u32, String)]) -> u64 {
     let sizes: std::collections::BTreeMap<u32, u64> =
-        up.parts.iter().map(|p| (p.number, p.size)).collect();
+        up.parts.iter().map(|p| (p.number, p.size.get())).collect();
     parts
         .iter()
         .filter_map(|(n, _)| sizes.get(n))
@@ -1038,14 +1038,14 @@ impl S3 for AzlinS3 {
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             if let Some(held) = &held {
-                if written.size > auth::INDEX_OBJECT_MAX {
+                if written.size.get() > auth::INDEX_OBJECT_MAX {
                     written.abort(&self.node).await;
                     return Err(self.held(&cx, held));
                 }
             }
             let meta = ObjectMeta {
                 version: 0,
-                size: azlin_proto::units::ByteSize::new(written.size),
+                size: written.size,
                 etag: written.md5.clone(),
                 content_type: input.content_type.map(|c| c.to_string()),
                 user_meta: own_meta(user_meta(&input.metadata), cx.caller.operator()),
@@ -1115,7 +1115,8 @@ impl S3 for AzlinS3 {
                 &input.if_modified_since,
                 &input.if_unmodified_since,
             )?;
-            let Some((start, end, partial)) = read_range(input.range.as_ref(), meta.size) else {
+            let Some((start, end, partial)) = read_range(input.range.as_ref(), meta.size.get())
+            else {
                 let mut e = errors::plain(
                     S3ErrorCode::InvalidRange,
                     "The requested range is not satisfiable",
@@ -1176,7 +1177,7 @@ impl S3 for AzlinS3 {
                 ..Default::default()
             };
             if partial {
-                out.content_range = Some(content_range(start, end, meta.size));
+                out.content_range = Some(content_range(start, end, meta.size.get()));
             }
             let mut resp = S3Response::new(out);
             resp.status = status;
@@ -1203,7 +1204,7 @@ impl S3 for AzlinS3 {
                 &input.if_unmodified_since,
             )?;
             Ok(S3Response::new(HeadObjectOutput {
-                content_length: Some(meta.size as i64),
+                content_length: Some(meta.size.to_i64()),
                 e_tag: Some(etag_header(&meta.etag)),
                 last_modified: Some(ts(meta.created_at)),
                 content_type: meta.content_type.as_deref().and_then(|c| c.parse().ok()),
@@ -1410,7 +1411,7 @@ impl S3 for AzlinS3 {
                 }
             }
             if src_key != input.key {
-                self.quota_precheck(&cx, &input.bucket, Some(&input.key), src.size)?;
+                self.quota_precheck(&cx, &input.bucket, Some(&input.key), src.size.get())?;
             }
             let replace = input
                 .metadata_directive
@@ -1422,7 +1423,7 @@ impl S3 for AzlinS3 {
             }
             let meta = ObjectMeta {
                 version: 0,
-                size: azlin_proto::units::ByteSize::new(src.size),
+                size: src.size,
                 etag: src.etag.clone(),
                 content_type: if replace {
                     input.content_type.map(|c| c.to_string())
@@ -1658,7 +1659,7 @@ impl S3 for AzlinS3 {
                     Ok(h) => h,
                     Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
                 },
-                st.share_grant(share).map_or(0, |g| g.cap_bytes),
+                st.share_grant(share).map_or(0, |g| g.cap_bytes.to_i64()),
                 None,
             ),
             None => {
@@ -1799,7 +1800,7 @@ impl S3 for AzlinS3 {
                 .await?;
             let part = azlin_proto::raft::PartMeta {
                 number: input.part_number as u32,
-                size: azlin_proto::units::ByteSize::new(written.size),
+                size: written.size,
                 etag: written.md5.clone(),
                 chunks: written.chunks.clone(),
                 at: now(),
@@ -1966,7 +1967,7 @@ impl S3 for AzlinS3 {
                 .filter(|p| p.number as i32 > marker)
                 .map(|p| Part {
                     part_number: Some(p.number as i32),
-                    size: Some(p.size as i64),
+                    size: Some(p.size.to_i64()),
                     e_tag: Some(etag_header(&p.etag)),
                     last_modified: Some(ts(p.at)),
                     ..Default::default()

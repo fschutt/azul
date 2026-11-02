@@ -147,7 +147,10 @@ async fn reserve<H: HttpPost>(svc: &Service<H>, grantee: &Drive) -> Result<(), R
         .map_err(db_err)?;
     let caps = rows.first().map_or(0, |r| r.i64("caps"));
     let left = quota_left(grantee.quota_bytes, caps);
-    drives::change_bucket(svc, &grantee.bucket, |b, _| b.quota_bytes = left).await
+    drives::change_bucket(svc, &grantee.bucket, |b, _| {
+        b.quota_bytes = azlin_proto::units::ByteSize::from_i64(left).unwrap_or_default()
+    })
+    .await
 }
 
 /// `POST /v1/drives/{owner}/shares`: the owner shares a folder of its bucket with another drive.
@@ -204,7 +207,8 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         owner_drive: owner.id.clone(),
         grantee_drive: grantee.id.clone(),
         perms: perms.as_str().to_string(),
-        cap_bytes: if perms.can_write() { cap } else { 0 },
+        cap_bytes: azlin_proto::units::ByteSize::from_i64(if perms.can_write() { cap } else { 0 })
+            .unwrap_or_default(),
         created_at: now,
         accepted_at: None,
         revoked_at: None,
@@ -285,10 +289,10 @@ pub async fn accept<H: HttpPost>(
         let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
         let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
         let caps = rows.first().map_or(0, |r| r.i64("caps"));
-        if caps.saturating_add(g.cap_bytes) >= grantee.quota_bytes {
+        if caps.saturating_add(g.cap_bytes.to_i64()) >= grantee.quota_bytes {
             let why = format!(
                 "the share's {} bytes do not fit what is left of this drive's quota",
-                g.cap_bytes
+                g.cap_bytes.get()
             );
             return Err(Response::error(409, "quota_too_small", why));
         }

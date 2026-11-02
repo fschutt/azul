@@ -2210,9 +2210,9 @@ fn restore_keys(
             // The key did not exist at `as_of`: a later creation is undone.
             if let Some(cur) = current(tx, bucket, key)? {
                 tombstone(tx, bucket, key, cur.version, at)?;
-                adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+                adjust_usage(tx, bucket, -cur.size.to_i64(), -1)?;
                 let w = writer_of(tx, bucket, key, cur.version)?;
-                adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
+                adjust_share(tx, bucket, w.as_deref(), -cur.size.to_i64(), -1)?;
                 restored += 1;
             }
             continue;
@@ -2222,9 +2222,9 @@ fn restore_keys(
         }
         if let Some(cur) = current(tx, bucket, key)? {
             tombstone(tx, bucket, key, cur.version, at)?;
-            adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+            adjust_usage(tx, bucket, -cur.size.to_i64(), -1)?;
             let w = writer_of(tx, bucket, key, cur.version)?;
-            adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
+            adjust_share(tx, bucket, w.as_deref(), -cur.size.to_i64(), -1)?;
         }
         let mut old = load_version(tx, bucket, key, version)?
             .ok_or_else(|| MetaError::Encoding("version vanished".into()))?;
@@ -2235,8 +2235,8 @@ fn restore_keys(
         // One new row per key per entry; versions only need to be unique per key.
         insert_object(tx, index, bucket, key, &old)?;
         set_writer(tx, bucket, key, index, w.as_deref())?;
-        adjust_usage(tx, bucket, old.size as i64, 1)?;
-        adjust_share(tx, bucket, w.as_deref(), old.size as i64, 1)?;
+        adjust_usage(tx, bucket, old.size.to_i64(), 1)?;
+        adjust_share(tx, bucket, w.as_deref(), old.size.to_i64(), 1)?;
         restored += 1;
     }
     Ok(restored)
@@ -2682,7 +2682,7 @@ fn part_put(
     }
     let (account, check) = account_of(charge, quota);
     let held = held_tx(tx, bucket, account, Skip::Part(upload_id, part.number))?;
-    if check.refuses(held, part.size, 0) {
+    if check.refuses(held, part.size.get(), 0) {
         return Ok(RaftResponse::QuotaExceeded);
     }
     let old: Option<Vec<u8>> = tx
@@ -2698,13 +2698,13 @@ fn part_put(
     let ids = insert_chunks(tx, &part.chunks)?;
     tx.execute(
         "insert or replace into parts(bucket, upload_id, part, size, etag, chunks, at, writer) values(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids)?, part.at, account],
+        params![bucket, upload_id, part.number, part.size.to_i64(), part.etag, enc(&ids)?, part.at, account],
     )?;
     Ok(RaftResponse::Written {
         version: index,
         etag: part.etag.clone(),
         last_modified: part.at,
-        size: part.size,
+        size: part.size.get(),
     })
 }
 
@@ -2738,7 +2738,7 @@ fn completed(
             version: cur.version,
             etag: cur.etag,
             last_modified: cur.created_at,
-            size: cur.size,
+            size: cur.size.get(),
         }))
 }
 
@@ -2904,7 +2904,7 @@ fn insert_object(
             bucket,
             key,
             version as i64,
-            meta.size as i64,
+            meta.size.to_i64(),
             meta.etag,
             meta.content_type,
             json_meta(&meta.user_meta),
@@ -2943,9 +2943,9 @@ fn delete_current(
     at: i64,
 ) -> Result<RaftResponse> {
     tombstone(tx, bucket, key, cur.version, at)?;
-    adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+    adjust_usage(tx, bucket, -cur.size.to_i64(), -1)?;
     let writer = writer_of(tx, bucket, key, cur.version)?;
-    adjust_share(tx, bucket, writer.as_deref(), -(cur.size as i64), -1)?;
+    adjust_share(tx, bucket, writer.as_deref(), -cur.size.to_i64(), -1)?;
     Ok(RaftResponse::Deleted { existed: true })
 }
 
@@ -3066,29 +3066,29 @@ fn put(
     // a share's write fits its cap; the owner's quota never counts a share's bytes
     let (account, check) = account_of(charge, quota);
     let freed = match &cur {
-        Some(c) if cur_writer.as_deref() == account => c.size,
+        Some(c) if cur_writer.as_deref() == account => c.size.get(),
         _ => 0,
     };
-    if check.refuses(held_tx(tx, bucket, account, skip)?, meta.size, freed) {
+    if check.refuses(held_tx(tx, bucket, account, skip)?, meta.size.get(), freed) {
         return Ok(RaftResponse::QuotaExceeded);
     }
     if let Some(c) = &cur {
         tombstone(tx, bucket, key, c.version, at)?;
-        adjust_usage(tx, bucket, -(c.size as i64), -1)?;
-        adjust_share(tx, bucket, cur_writer.as_deref(), -(c.size as i64), -1)?;
+        adjust_usage(tx, bucket, -c.size.to_i64(), -1)?;
+        adjust_share(tx, bucket, cur_writer.as_deref(), -c.size.to_i64(), -1)?;
     }
     let mut m = meta.clone();
     m.created_at = at;
     m.deleted_at = None;
     insert_object(tx, index, bucket, key, &m)?;
     set_writer(tx, bucket, key, index, account)?;
-    adjust_usage(tx, bucket, m.size as i64, 1)?;
-    adjust_share(tx, bucket, account, m.size as i64, 1)?;
+    adjust_usage(tx, bucket, m.size.to_i64(), 1)?;
+    adjust_share(tx, bucket, account, m.size.to_i64(), 1)?;
     Ok(RaftResponse::Written {
         version: index,
         etag: m.etag,
         last_modified: at,
-        size: m.size,
+        size: m.size.get(),
     })
 }
 

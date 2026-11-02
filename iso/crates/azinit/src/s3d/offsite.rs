@@ -960,7 +960,7 @@ pub struct ChunkHash {
 fn chunk_hashes(m: &ObjectMeta) -> Vec<ChunkHash> {
     let whole = !m.chunks.is_empty()
         && m.chunks.iter().all(|c| c.blake3 != [0u8; 32])
-        && m.chunks.iter().map(|c| u64::from(c.len)).sum::<u64>() == m.size;
+        && m.chunks.iter().map(|c| u64::from(c.len)).sum::<u64>() == m.size.get();
     if !whole {
         return Vec::new();
     }
@@ -1013,7 +1013,7 @@ impl Sidecar {
             bucket: row.bucket.clone(),
             key: row.key.clone(),
             version: row.version,
-            size: ByteSize::new(m.size),
+            size: m.size,
             etag: m.etag.clone(),
             content_type: m.content_type.clone(),
             user_meta: m.user_meta.clone(),
@@ -1385,7 +1385,7 @@ async fn copy_version<S: Source + ?Sized>(
     // WebDAV server may keep what a broken upload sent, and a version copied before (a copier
     // going over it again from an older cursor) must keep its whole copy when this read fails
     let part = format!("{path}.part");
-    let sent = dav.put_stream(&part, body, ByteSize::new(meta.size)).await;
+    let sent = dav.put_stream(&part, body, meta.size).await;
     let broke = read_error.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(e) = broke {
         if let Err(d) = dav.delete(&part).await {
@@ -1441,9 +1441,9 @@ async fn retry_set_aside<S: Source + ?Sized>(
         match copy_version(src, dav, &row, &meta).await {
             Ok(()) => {
                 done.objects += 1;
-                done.bytes = done.bytes.saturating_add(ByteSize::new(meta.size));
+                done.bytes = done.bytes.saturating_add(meta.size);
                 st.copied_objects = st.copied_objects.saturating_add(1);
-                st.copied_bytes = st.copied_bytes.saturating_add(ByteSize::new(meta.size));
+                st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
             }
             Err(CopyFailure::Source(e)) => {
                 a.error = e;
@@ -1561,7 +1561,7 @@ impl Source for Node {
             self.self_arc(),
             meta.chunks.clone(),
             0,
-            meta.size,
+            meta.size.get(),
             super::memory::cache::Reader::Background,
         );
         Box::pin(futures::stream::unfold(rx, |mut rx| async move {
@@ -1691,9 +1691,9 @@ pub async fn round_within<S: Source + ?Sized>(
             match copy_version(src, dav, &row, &meta).await {
                 Ok(()) => {
                     done.objects += 1;
-                    done.bytes = done.bytes.saturating_add(ByteSize::new(meta.size));
+                    done.bytes = done.bytes.saturating_add(meta.size);
                     st.copied_objects = st.copied_objects.saturating_add(1);
-                    st.copied_bytes = st.copied_bytes.saturating_add(ByteSize::new(meta.size));
+                    st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
                     if st.refused.as_ref().is_some_and(|r| r.is(&row)) {
                         st.refused = None;
                     }
@@ -3383,7 +3383,7 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
     }
     let meta = ObjectMeta {
         version: 0,
-        size: azlin_proto::units::ByteSize::new(written.size),
+        size: written.size,
         // a multipart object keeps its ETag
         etag: s.etag.clone(),
         content_type: s.content_type.clone(),
@@ -3459,7 +3459,7 @@ impl RestoreTarget for Arc<Node> {
             share,
             &s.bucket,
             &s.key,
-            s.size.get(),
+            s.size,
             s.content_type.clone(),
             s.user_meta.clone(),
             quota,
@@ -3513,7 +3513,7 @@ fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
         Read::Found(h) => h,
         Read::Absent | Read::Failed(_) => return None,
     };
-    let cap = u64::try_from(grant.cap_bytes).unwrap_or(0);
+    let cap = grant.cap_bytes.get();
     (held.saturating_add(s.size.get()) <= cap).then(|| share.to_string())
 }
 

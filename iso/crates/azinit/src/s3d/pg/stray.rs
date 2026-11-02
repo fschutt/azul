@@ -343,7 +343,7 @@ async fn copy_home(
     match members.put_to(req, bytes).await {
         Ok(_) => {
             out.copied = out.copied.saturating_add(1);
-            out.bytes = out.bytes.saturating_add(len);
+            out.bytes = out.bytes.saturating_add(len.get());
             true
         }
         Err(f) => {

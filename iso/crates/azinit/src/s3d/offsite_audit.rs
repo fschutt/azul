@@ -133,7 +133,7 @@ pub async fn verify_stream(
 ) -> Result<Result<u64, String>, String> {
     let hashed = !meta.chunks.is_empty()
         && meta.chunks.iter().all(|c| c.blake3 != [0u8; 32])
-        && meta.chunks.iter().map(|c| u64::from(c.len)).sum::<u64>() == meta.size;
+        && meta.chunks.iter().map(|c| u64::from(c.len)).sum::<u64>() == meta.size.get();
     let etag = meta.etag.trim_matches('"');
     let md5_etag = !hashed && etag.len() == 32 && etag.bytes().all(|b| b.is_ascii_hexdigit());
     let mut md5 = crate::util::Md5::default();
@@ -144,10 +144,10 @@ pub async fn verify_stream(
     while let Some(piece) = body.next().await {
         let piece = piece.map_err(|e| e.to_string())?;
         seen = seen.saturating_add(piece.len() as u64);
-        if seen > meta.size {
+        if seen > meta.size.get() {
             return Ok(Err(format!(
                 "the copy holds more than the version's {} bytes",
-                meta.size
+                meta.size.get()
             )));
         }
         if md5_etag {
@@ -177,10 +177,10 @@ pub async fn verify_stream(
             }
         }
     }
-    if seen != meta.size {
+    if seen != meta.size.get() {
         return Ok(Err(format!(
             "the copy holds {seen} of the version's {} bytes",
-            meta.size
+            meta.size.get()
         )));
     }
     if md5_etag && azlin_proto::hex(&md5.finish()) != etag.to_ascii_lowercase() {
@@ -210,7 +210,7 @@ async fn read_back(
             if s.bucket == row.bucket
                 && s.key == row.key
                 && s.version == row.version
-                && s.size.get() == meta.size => {}
+                && s.size == meta.size => {}
         Ok(_) => {
             return Ok(Err(GapKind::Damaged(
                 "the sidecar names another object".into(),
@@ -222,11 +222,7 @@ async fn read_back(
             ))))
         }
     }
-    let Some(body) = dav
-        .get_stream(path, ByteSize::new(meta.size))
-        .await
-        .map_err(dav_err)?
-    else {
+    let Some(body) = dav.get_stream(path, meta.size).await.map_err(dav_err)? else {
         return Ok(Err(GapKind::Missing));
     };
     Ok(verify_stream(body, meta).await?.map_err(GapKind::Damaged))
@@ -382,7 +378,7 @@ async fn check_one<S: Source + ?Sized>(
     let seed = audit.started_at;
     if gap.is_none()
         && sampled(seed, row, plan.sample_one_in)
-        && audit.read_bytes.saturating_add(meta.size) <= plan.read_budget
+        && audit.read_bytes.saturating_add(meta.size.get()) <= plan.read_budget
     {
         match read_back(dav, row, &meta, &path).await? {
             Ok(n) => {

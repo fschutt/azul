@@ -651,7 +651,7 @@ async fn rebuild(
         match cx.members.put(req, Bytes::copy_from_slice(bytes)).await {
             Ok(_) => {
                 out.written = out.written.saturating_add(1);
-                out.bytes = out.bytes.saturating_add(len);
+                out.bytes = out.bytes.saturating_add(len.get());
             }
             Err(e) => out.errors.push(e),
         }

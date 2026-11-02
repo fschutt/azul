@@ -818,7 +818,7 @@ async fn redeem_other_tier<H: HttpPost>(
     drives::change_bucket(svc, &drive.bucket, |b, holds| {
         holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
         if let Some(q) = quota {
-            b.quota_bytes = q;
+            b.quota_bytes = azlin_proto::units::ByteSize::from_i64(q).unwrap_or_default();
         }
     })
     .await?;

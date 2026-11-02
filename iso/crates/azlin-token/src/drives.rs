@@ -1317,7 +1317,7 @@ pub async fn create_drive<H: HttpPost>(
         bucket,
         block_id,
         tier,
-        quota_bytes: azlin_proto::units::ByteSize::from_i64(quota).unwrap_or_default(),
+        quota_bytes: quota,
         status: "active".into(),
         recovery_pubkey: None,
         recovery_mac: None,
