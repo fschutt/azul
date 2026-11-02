@@ -18,8 +18,8 @@
 #
 # Each scenario's output goes to $OUT/<scenario>.log (its environment's logs next to it when it
 # failed), one line per scenario to $OUT/summary.txt. The exit code is the number of scenarios that
-# did not pass; one of a phase not built yet is counted apart as pending, as the full run lists
-# it. Only the environments this script brought up are taken down, by `azctl dev down`.
+# did not pass; one that passed with an allowed check not run (a phase not built yet) is counted
+# apart as pending, as the full run lists it. Only the environments this script brought up are taken down, by `azctl dev down`.
 set -u
 kind=${1:?store, block or review27} share=${2:?the share, from 0} shares=${3:?the number of shares}
 AZCTL=${AZCTL:-./target/release/azctl}
@@ -73,15 +73,16 @@ for entry in $names; do
   # what the run left up after a failure or the timeout
   AZLIN_DEV_STATE=$STATE "$AZCTL" dev down >/dev/null 2>&1
   result=$(grep -E '^result:' "$OUT/$sc.log" | tail -1)
-  # a scenario of a phase that is not built yet (its only failed check names the features it
-  # needs, with the environment brought up as asked) is pending, as the full run lists it; a
-  # stage the run could not reach is a failure
-  needs=$(grep -o 'pending: needs .*' "$OUT/$sc.log" | head -1)
+  # the run itself fails a check that did not run unless its reason is an allowed one (mode (a)
+  # is not built, VM mode, ...: proof::ALLOWED_UNRUN) and says each allowed one; a failed run is a
+  # failure whatever its checks name (a FAIL naming the features it needs counted as pending,
+  # and the round stayed green: ARCH27 K13)
   if [ "$code" = 0 ] && [[ $result == "result: ok"* ]]; then
-    rm -rf "$OUT/$sc-logs"
-  elif [ -n "$needs" ] && [ "$(grep -c '^  FAIL ' "$OUT/$sc.log")" = 1 ] && ! grep -q 'not reached' "$OUT/$sc.log"; then
-    pending=$((pending + 1))
-    result="$needs"
+    allowed=$(grep -o 'not run (allowed: .*' "$OUT/$sc.log" | head -1)
+    if [ -n "$allowed" ]; then
+      pending=$((pending + 1))
+      result="$allowed"
+    fi
     rm -rf "$OUT/$sc-logs"
   else
     failed=$((failed + 1))

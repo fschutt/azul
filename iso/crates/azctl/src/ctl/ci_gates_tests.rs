@@ -526,3 +526,54 @@ fn rf12_the_all_scan_reads_variants_and_lists() {
     );
     assert_eq!(all_gaps(&code), vec![4]);
 }
+
+/// ARCH27 K13 (chaos-catalogue.sh:67-75): a scenario run that failed with one FAIL naming the
+/// features it needs was counted as pending, so a check that failed for a missing status
+/// feature left the round green. Run against a stand-in azctl: a failed run is a failure
+/// whatever its checks say; only a run that passed with an allowed check not run is pending.
+#[cfg(unix)]
+#[test]
+fn k13_a_failed_scenario_naming_its_needs_is_a_failure_not_pending() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("azctl");
+    std::fs::write(
+        &fake,
+        r#"#!/usr/bin/env bash
+case "$*" in
+  "test chaos --list") printf 'store scenario  stage  needs\na-fails  0  gc\nb-allowed  0  mode_a\n' ;;
+  *"--scenario a-fails"*) echo '  FAIL the environment has what the scenario needs  0 ms  pending: needs gc (P6 garbage)'; echo 'result: FAILED (1 checks)'; exit 1 ;;
+  *"--scenario b-allowed"*) echo '  pend the environment has what the scenario needs  0 ms  pending: needs mode_a (P7 mode (a))'; echo '  not run (allowed: client-side coding is not built): x: y'; echo 'result: ok (1 suites)' ;;
+  "dev down") ;;
+  *) echo "unexpected: $*" >&2; exit 3 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = dir.path().join("out");
+    let run = std::process::Command::new("bash")
+        .arg(repo().join("iso/tests/chaos-catalogue.sh"))
+        .args(["store", "0", "1"])
+        .env("AZCTL", &fake)
+        .env("OUT", &out)
+        .env("STATE", dir.path().join("state"))
+        .output()
+        .unwrap();
+    let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
+    assert!(
+        summary.contains("store share 0 of 1: 1 failed, 1 pending"),
+        "{summary}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.status.code(), Some(1), "{summary}");
+    let line = |name: &str| summary.lines().find(|l| l.starts_with(name)).map(String::from);
+    assert!(
+        line("a-fails").is_some_and(|l| l.contains("result: FAILED")),
+        "{summary}"
+    );
+    assert!(
+        line("b-allowed").is_some_and(|l| l.contains("not run (allowed:")),
+        "{summary}"
+    );
+}
