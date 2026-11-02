@@ -53,6 +53,29 @@ fn the_server_order_checks_its_fields() {
     assert!(!r.args.iter().any(|a| a == "--locations"), "no locations: azctl's choice");
 }
 
+/// ARCH27 C43: AzCtl had no field for the rescue system's host key, so its provisioning runs could
+/// only warn with the fingerprint they saw. The fingerprint read in the provider's console goes
+/// along as `--host-key` (trimmed); left empty, none.
+#[test]
+fn c43_the_rescue_host_key_read_in_the_console_goes_along() {
+    let form = ProvisionForm {
+        server: "2345003",
+        block: "b1",
+        slot: "2",
+        boot_disk: "/dev/sda",
+        data_disks: "/dev/sdb",
+        host_key: " SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8 ",
+        ..ProvisionForm::default()
+    };
+    let r = node_provision(&form).expect("valid");
+    assert_eq!(
+        r.args[r.args.len() - 2..],
+        v(&["--host-key", "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"])[..]
+    );
+    let none = node_provision(&ProvisionForm { host_key: "  ", ..form }).expect("valid");
+    assert!(!none.args.iter().any(|a| a == "--host-key"), "{:?}", none.args);
+}
+
 #[test]
 fn provisioning_takes_a_server_the_provider_has_or_creates_a_virtual_one() {
     let dedicated = node_provision(&ProvisionForm {

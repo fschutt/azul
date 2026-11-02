@@ -155,6 +155,7 @@ pub const PROV_IP: &str = "prov-ip";
 pub const PROV_BOOT_DISK: &str = "prov-boot-disk";
 pub const PROV_DATA_DISKS: &str = "prov-data-disks";
 pub const PROV_META_DISK: &str = "prov-meta-disk";
+pub const PROV_HOST_KEY: &str = "prov-host-key";
 pub const PROV_PLAN: &str = "prov-plan";
 pub const OVF_ENDPOINT: &str = "ovf-endpoint";
 pub const OVF_BUCKET: &str = "ovf-bucket";

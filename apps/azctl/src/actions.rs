@@ -421,10 +421,13 @@ pub struct ProvisionForm<'a> {
     pub data_disks: &'a str,
     /// The SSD for the metadata (optional; empty: the metadata stays on the data disks, twice).
     pub meta_disk: &'a str,
+    /// The rescue system's SSH host key fingerprint as the provider's console shows it (optional;
+    /// node.toml then goes only to a rescue system that shows it, ARCH27 C43).
+    pub host_key: &'a str,
 }
 
 /// `node provision <server> --block B --slot S [--create T --location L] [--ip IP]
-/// [--boot-disk D] [--data-disk D]... [--meta-disk D]`.
+/// [--boot-disk D] [--data-disk D]... [--meta-disk D] [--host-key SHA256:...]`.
 ///
 /// # Errors
 /// A missing server or block, a slot that is not a number, a dedicated server (no type to
@@ -461,6 +464,7 @@ pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String>
         args.push(d.to_string());
     }
     optional(&mut args, "--meta-disk", form.meta_disk);
+    optional(&mut args, "--host-key", form.host_key);
     Ok(ActionRequest::new(ActionKind::NodeProvision, args))
 }
 

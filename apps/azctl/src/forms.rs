@@ -21,6 +21,8 @@ pub enum Field {
     ProvDataDisks,
     /// The SSD for the metadata (optional; none: the metadata stays on the data disks).
     ProvMetaDisk,
+    /// The rescue system's SSH host key fingerprint, as the provider's console shows it (C43).
+    ProvHostKey,
     OvfEndpoint,
     OvfBucket,
     OvfName,
