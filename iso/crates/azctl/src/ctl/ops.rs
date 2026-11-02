@@ -981,17 +981,16 @@ impl Ops {
 
     /// The buckets of the drive pool's drives (made ahead of any purchase, not sold yet); none
     /// where the database has no `drives` table.
-    async fn pooled_buckets(&self) -> std::collections::HashSet<String> {
+    async fn pooled_buckets(&self) -> anyhow::Result<std::collections::HashSet<String>> {
         let sql = "select bucket from drives where status = 'pool'";
-        let rows = self.ctl.rows(sql, vec![]).await.unwrap_or_default();
-        rows.iter().map(|r| col(r, "bucket")).collect()
+        pooled_from(self.ctl.rows(sql, vec![]).await)
     }
 
     /// `capacity`: fill per block against the thresholds, the order date, what to do.
     pub async fn capacity_doc(&self) -> anyhow::Result<CapacityDoc> {
         let (blocks, nodes, statuses) = self.fleet().await?;
         let t = now();
-        let pooled = self.pooled_buckets().await;
+        let pooled = self.pooled_buckets().await?;
         let mut out = Vec::new();
         for b in &blocks {
             let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
@@ -2746,6 +2745,52 @@ pub fn admin_row_check(
     })?;
     let pins: Vec<_> = newest.into_iter().chain(next).collect();
     admin_row_trusted(&pins, generations_in_turso, row, sig)
+}
+
+/// The pooled buckets from the read of `drives`: none when the database has no such table; any
+/// other failure is an error (K5: it read as no pool, and the pool's unsold quota counted as sold).
+fn pooled_from(
+    rows: anyhow::Result<Vec<BTreeMap<String, String>>>,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    match rows {
+        Ok(rows) => Ok(rows.iter().map(|r| col(r, "bucket")).collect()),
+        Err(e) if no_table(&e) => Ok(Default::default()),
+        Err(e) => Err(e.context("the drive pool does not read")),
+    }
+}
+
+/// Whether `e` is SQLite's "no such table" (a database from before the table).
+fn no_table(e: &anyhow::Error) -> bool {
+    use azlin_proto::hrana::HranaError;
+    matches!(
+        e.downcast_ref::<HranaError>(),
+        Some(HranaError::Stmt(msg, _)) if msg.contains("no such table")
+    )
+}
+
+#[cfg(test)]
+mod pooled_tests {
+    use super::*;
+
+    /// K5 (ARCH27 PATTERN ops.rs pooled_buckets): a `drives` read that fails was no pool, and
+    /// the capacity plan counted the pool's unsold quota as sold. Only a database without the
+    /// table has no pool.
+    #[test]
+    fn k5_a_drive_pool_that_does_not_read_is_an_error_not_no_pool() {
+        let row = BTreeMap::from([("bucket".to_string(), "d-1".to_string())]);
+        let got = pooled_from(Ok(vec![row])).unwrap();
+        assert!(got.contains("d-1"), "setup: a read pool");
+        let missing = azlin_proto::hrana::HranaError::Stmt(
+            "no such table: drives".into(),
+            String::new(),
+        );
+        assert!(pooled_from(Err(missing.into())).unwrap().is_empty());
+        let down = anyhow::anyhow!("connection refused");
+        assert!(
+            pooled_from(Err(down)).is_err(),
+            "K5: a failed read of the pool read as no pool"
+        );
+    }
 }
 
 #[cfg(test)]
