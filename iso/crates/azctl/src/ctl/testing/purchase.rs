@@ -1251,7 +1251,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 format!("the plan's month is {}, the ladder's {month}", p.answer["amount_cents"]),
             )?;
             tick(st).await?;
-            let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid");
+            let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid")?;
             expect(
                 paid.len() == 1 && paid[0]["amount_cents"].as_i64() == Some(month),
                 format!("{}: the charged month booked as {paid:?}, the ladder's month {month}", p.id),
@@ -1725,7 +1725,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             )?;
             // ... and the token server recorded that payment once, at what was charged
             let list = azctl(&["payments", "list", "--all"])?;
-            let sale = events(&list, &p.id, "paid");
+            let sale = events(&list, &p.id, "paid")?;
             expect(
                 sale.len() == 1 && sale[0]["amount_cents"].as_i64() == Some(charged),
                 format!("{provider}: the sale of {} recorded as {sale:?}; the provider charged {charged} BRL", p.id),

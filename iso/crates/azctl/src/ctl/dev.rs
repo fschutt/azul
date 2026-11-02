@@ -2696,7 +2696,7 @@ pub async fn status() -> anyhow::Result<DevStatusDoc> {
                     leader: v.leader.and_then(|l| i64::try_from(l).ok()),
                     applied_index: v.applied_index.and_then(|i| i64::try_from(i).ok()),
                     missing_pieces: Some(v.missing_pieces),
-                    objects: i64::try_from(v.objects).ok(),
+                    objects: v.objects.and_then(|o| i64::try_from(o).ok()),
                 }),
                 None,
             ),

@@ -128,7 +128,10 @@ fn proc_stats(pid: u32) -> Option<(u64, u64)> {
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
     };
     let pid = pid.to_string();
-    let rss_kb: u64 = run("ps", &["-o", "rss=", "-p", &pid])?.trim().parse().ok()?;
+    let rss_kb: u64 = run("ps", &["-o", "rss=", "-p", &pid])?
+        .trim()
+        .parse()
+        .ok()?;
     let fds = run("lsof", &["-n", "-P", "-p", &pid, "-Ff"])?
         .lines()
         .filter(|l| l.starts_with('f'))
@@ -333,47 +336,50 @@ pub async fn check_all(
     // PUT failed passed I1 over the writes from before the fault (TESTREVIEW27
     // i1_nonempty_and_post_fault)
     suite
-        .run("I1c a write after the fault is acknowledged and reads back", || async {
-            let key = format!(
-                "chaos-after/{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos())
-            );
-            let body = super::super::canary::pattern(&key, 64 * 1024 + 7);
-            let wait = if exp.writes_wait { 360 } else { 120 };
-            let deadline = Instant::now() + Duration::from_secs(wait);
-            loop {
-                let put = send(
-                    &t.http,
-                    t.client.put_object(
-                        (t.now)(),
-                        &key,
-                        body.clone(),
-                        "application/octet-stream",
-                        vec![],
-                    ),
-                )
-                .await;
-                match put {
-                    Ok(r) if r.0 == 200 => break,
-                    other if Instant::now() > deadline => {
-                        return Err(format!(
-                            "no write acknowledged after the fault: {:?}",
-                            other.map(|r| r.0).map_err(|e| e.to_string())
-                        ))
+        .run(
+            "I1c a write after the fault is acknowledged and reads back",
+            || async {
+                let key = format!(
+                    "chaos-after/{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos())
+                );
+                let body = super::super::canary::pattern(&key, 64 * 1024 + 7);
+                let wait = if exp.writes_wait { 360 } else { 120 };
+                let deadline = Instant::now() + Duration::from_secs(wait);
+                loop {
+                    let put = send(
+                        &t.http,
+                        t.client.put_object(
+                            (t.now)(),
+                            &key,
+                            body.clone(),
+                            "application/octet-stream",
+                            vec![],
+                        ),
+                    )
+                    .await;
+                    match put {
+                        Ok(r) if r.0 == 200 => break,
+                        other if Instant::now() > deadline => {
+                            return Err(format!(
+                                "no write acknowledged after the fault: {:?}",
+                                other.map(|r| r.0).map_err(|e| e.to_string())
+                            ))
+                        }
+                        _ => tokio::time::sleep(Duration::from_secs(2)).await,
                     }
-                    _ => tokio::time::sleep(Duration::from_secs(2)).await,
                 }
-            }
-            let got = send(&t.http, t.client.get_object((t.now)(), &key, None, vec![]))
-                .await
-                .map_err(|e| e.to_string())?;
-            expect(got.0 == 200, format!("GET {key}: {}", got.0))?;
-            expect(got.2 == body, format!("GET {key}: other bytes"))?;
-            let _ = send(&t.http, t.client.delete_object((t.now)(), &key)).await;
-            Ok(format!("{key} written and read back"))
-        })
+                let got = send(&t.http, t.client.get_object((t.now)(), &key, None, vec![]))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                expect(got.0 == 200, format!("GET {key}: {}", got.0))?;
+                expect(got.2 == body, format!("GET {key}: other bytes"))?;
+                let _ = send(&t.http, t.client.delete_object((t.now)(), &key)).await;
+                Ok(format!("{key} written and read back"))
+            },
+        )
         .await;
 
     suite
@@ -397,7 +403,11 @@ pub async fn check_all(
                 total += events.len();
                 super::linearizability::check(events, None).map_err(|e| format!("{key}: {e}"))?;
             }
-            proof::seen(total, "CAS operations", format!("over {} hot keys", hist.len()))
+            proof::seen(
+                total,
+                "CAS operations",
+                format!("over {} hot keys", hist.len()),
+            )
         })
         .await;
 
@@ -406,9 +416,7 @@ pub async fn check_all(
         suite.skip(i4, "skipped: one node: nothing to compare across nodes");
     } else {
         suite
-        .run(
-            i4,
-            || async {
+            .run(i4, || async {
                 // every acknowledged key, not 20 of them in hash order (TESTREVIEW27
                 // i4_all_keys_all_nodes)
                 let keys: Vec<String> = ledger
@@ -455,9 +463,8 @@ pub async fn check_all(
                     "node pairs compared",
                     format!("{} keys over {} nodes", keys.len(), t.nodes.len()),
                 )
-            },
-        )
-        .await;
+            })
+            .await;
     }
 
     // the v1 store heals by placement group, the block store by missing pieces
@@ -490,7 +497,12 @@ pub async fn check_all(
                 let mut garbage = Vec::new();
                 for n in &dev.nodes {
                     let v = node_status(n).await?;
-                    garbage.push(format!("{}:{}", n.name, v.garbage_bytes));
+                    garbage.push(format!(
+                        "{}:{}",
+                        n.name,
+                        v.garbage_bytes
+                            .map_or("unread".to_string(), |g| g.to_string())
+                    ));
                 }
                 proof::seen(
                     vals.len(),
