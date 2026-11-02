@@ -3473,7 +3473,27 @@ fn rf3_a_restart_keeps_the_restore_and_drops_only_what_is_volatile() {
 #[tokio::test]
 async fn k5_a_listing_answer_without_a_single_href_is_an_error_not_an_empty_directory() {
     // a target that answers everything 200 with bytes that are no multistatus
-    let url = trickling_target(64, 64, Duration::from_millis(1), None).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(|_req: Request<Incoming>| async {
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(
+                        b"<html>no multistatus</html>",
+                    ))))
+                });
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+        }
+    });
+    let url = format!("http://{addr}/copy/");
     let c = client(&url);
     let r = c.list("objects/").await;
     assert!(

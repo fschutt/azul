@@ -10,7 +10,6 @@ use azlin_proto::receipt::Receipt;
 
 use super::check::{Catalog, CheckRequest};
 use super::tests::{chunk, write, Stage0};
-use super::*;
 
 /// Later than any shard the tests write, so none counts as young.
 const NOW: i64 = 4_000_000_000;
