@@ -95,3 +95,96 @@ fn a_round_that_verified_nothing_is_not_ok() {
     assert!(!unread.judge(), "written, never read back");
     assert!(unread.detail().contains("nothing verified"), "{}", unread.detail());
 }
+
+fn bucket(name: &str, block_id: i64) -> azlin_proto::control::Bucket {
+    azlin_proto::control::Bucket {
+        name: name.into(),
+        block_id,
+        quota_bytes: 1 << 30,
+        read_only: false,
+        canary: false,
+        created_at: 0,
+        deleted_at: None,
+        retention_days: 14,
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
+    }
+}
+
+/// ARCH27 M41: the canary had no production home - only `azctl canary --loop` on someone's
+/// computer wrote rounds. Each block's leader runs one on its own block's canary buckets: the
+/// shared name or `azlin-canary-*`, not another block's, a deleted or read-only one, or a name
+/// that only starts the same.
+#[test]
+fn m41_a_blocks_leader_finds_its_own_canary_buckets() {
+    let mut gone = bucket("azlin-canary-old", 1);
+    gone.deleted_at = Some(NOW);
+    let mut frozen = bucket("azlin-canary-ro", 1);
+    frozen.read_only = true;
+    let snap = ControlSnapshot {
+        buckets: vec![
+            bucket("azlin-canary", 1),
+            bucket("azlin-canary-b1x", 1),
+            bucket("azlin-canary-b2", 2),
+            bucket("azlin-canaryx", 1),
+            bucket("azlin-canary-", 1),
+            bucket("photos", 1),
+            gone,
+            frozen,
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        canary_buckets(&snap, 1),
+        vec!["azlin-canary".to_string(), "azlin-canary-b1x".to_string()]
+    );
+    assert_eq!(
+        canary_buckets(&snap, 2),
+        vec!["azlin-canary-b2".to_string()]
+    );
+    assert!(canary_buckets(&snap, 3).is_empty());
+}
+
+/// M41: a leader's rounds come often enough that one missed round never reads as a stopped
+/// canary, and what it records is the round `azctl canary --report` and the watcher read.
+#[test]
+fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
+    let every = i64::try_from(ROUND_EVERY_SECS).unwrap();
+    assert!(
+        3 * every < azlin_proto::alerts::CANARY_STALLED_SECS,
+        "two missed rounds do not page"
+    );
+    let mut r = Round {
+        at: NOW,
+        bucket: BUCKET.into(),
+        written: 5,
+        verified: 7,
+        ..Default::default()
+    };
+    r.lost.push(key(NOW - 600, 1, 1));
+    r.judge();
+    let stmts = record_stmts(&r);
+    assert_eq!(stmts.len(), 2);
+    let sql: Vec<String> = stmts.iter().map(|s| format!("{s:?}")).collect();
+    assert!(
+        sql[0].contains("insert or replace into canary_runs"),
+        "{}",
+        sql[0]
+    );
+    assert!(
+        sql[0].contains("1 lost"),
+        "the detail names the damage: {}",
+        sql[0]
+    );
+    assert!(
+        sql[1].contains("delete from canary_runs where at < ?"),
+        "{}",
+        sql[1]
+    );
+    assert!(
+        sql[1].contains(&(NOW - KEEP_RUNS_SECS).to_string()),
+        "rows older than 30 days go: {}",
+        sql[1]
+    );
+}

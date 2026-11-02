@@ -109,6 +109,8 @@ pub const NODE_WRITES: &[&str] = &[
     "restore_requests",
     "cold_bundles",
     "cold_bundle_bodies",
+    // ARCH27 M41: each block's leader runs the storage canary and records its rounds
+    "canary_runs",
 ];
 
 /// The body of a node token's mint: Turso's fine-grained permissions (`turso db tokens create
@@ -948,6 +950,26 @@ mod tests {
         pub fn upkeep_rs() -> PathBuf {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src/upkeep.rs")
         }
+    }
+
+    /// ARCH27 M41: the block leader's canary writes `canary_runs` with the node's own token; the
+    /// scan of the node's code finds the statement, and the token's writes cover it.
+    #[test]
+    fn m41_the_leaders_canary_writes_canary_runs_on_the_node_token() {
+        let (_, writes, _) = node_sql::node_tables();
+        let at = writes
+            .get("canary_runs")
+            .expect("the node writes canary_runs");
+        assert!(at.iter().any(|w| w.contains("canary")), "{at:?}");
+        assert!(NODE_WRITES.contains(&"canary_runs"));
+        let p = node_permissions();
+        let rules = p["fine_grained_permissions"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["t"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|t| t == "canary_runs"))
+            && r["a"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|a| a == "data_delete"))));
     }
 
     /// The pin (ARCH27 RF12, K9-11, C04): [`NODE_READS`] and [`NODE_WRITES`] are exactly the

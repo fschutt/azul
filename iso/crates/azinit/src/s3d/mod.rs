@@ -3,6 +3,7 @@
 
 pub mod admin;
 pub mod burnin;
+pub mod canary;
 pub mod cluster;
 pub mod coldexport;
 pub mod compaction;
@@ -1920,6 +1921,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));
+    // M41: the storage canary, from each block's leader
+    tokio::spawn(canary::canary_loop(node.clone()));
     tokio::spawn(remote::reconcile_loop(node.clone()));
     tokio::spawn(upgrade::run(node.clone()));
     // placed storage: the shard store once the map names this server's disks; the metadata

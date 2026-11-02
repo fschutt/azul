@@ -303,7 +303,13 @@ azctl test soak --minutes 20 --heavy                                # more worke
 The report (JSON) has the faults injected, what was lost, wrong, not linearizable or silent, the
 peak RSS and the file descriptors, and the verdict (`ok` / `failed`); the exit code follows it.
 
-## 6. The production canary: `azctl canary`
+## 6. The production canary
+
+Each block's leader runs the canary itself (M41): every 15 minutes a round on its block's canary
+bucket (`azlin-canary` on one block, `azlin-canary-<name>` on each other one; bucket names are
+global), through its own S3 port on the loopback with a credential it issues from its block's
+secret. A block without such a bucket runs none, and `canary-stalled` warns a day after the first
+server. `azctl canary` runs the same round from an operator's computer.
 
 Each round writes five objects into the canary bucket (empty, one byte, a page, past one shard,
 across the 4 MiB chunk border) whose bytes follow from their keys, reads back what it and the round
@@ -312,7 +318,7 @@ expects, and deletes objects past the retention (48 h). Reads and writes retry f
 so a restarting node does not page. Every round goes into `canary_runs` (kept 30 days).
 
 ```sh
-azctl --env live bucket ...                # once: the canary's bucket, `azlin-canary`
+azctl --env live bucket ...                # once per block: its canary bucket, `azlin-canary` / `azlin-canary-<name>`
 azctl --env live canary                    # one round, its verdict as the exit code
 azctl --env live canary --loop             # round after round, every 10 minutes (run it under a service manager)
 azctl --env live canary --report           # the newest rounds
