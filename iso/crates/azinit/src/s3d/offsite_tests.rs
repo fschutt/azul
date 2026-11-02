@@ -372,6 +372,18 @@ struct Mem {
     /// A key a client writes and deletes as a restore's write of it is about to commit (after
     /// the restore checked the key, before its commit applies: ST-34).
     before_commit: Mutex<Option<String>>,
+    /// A key a client writes and deletes while a restore's bytes of it come (after the check
+    /// before the download, before the check before the commit).
+    during_download: Mutex<Option<String>>,
+    /// A group with a node that does not read protocol 6 yet: the restore commits without
+    /// PutIfAbsent.
+    before_protocol_6: Mutex<bool>,
+    /// The bytes of each key's body written and not committed yet.
+    pending: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// The bodies given up ([`RestoreTarget::abort`]).
+    aborts: Mutex<u32>,
+    /// Each body written in parts: its key and whether its completion was absent-only.
+    in_parts: Mutex<Vec<(String, bool)>>,
 }
 
 impl Mem {
@@ -384,7 +396,23 @@ impl Mem {
             broken: Mutex::new(Default::default()),
             group: Mutex::new(None),
             before_commit: Mutex::new(None),
+            during_download: Mutex::new(None),
+            before_protocol_6: Mutex::new(false),
+            pending: Mutex::new(BTreeMap::new()),
+            aborts: Mutex::new(0),
+            in_parts: Mutex::new(Vec::new()),
         }
+    }
+
+    /// A client's write and delete of `key` (bucket "b") at `at`: the key has a deleted version.
+    fn client_put_delete(&self, key: &str, at: i64) {
+        self.put(key, b"a client's", at);
+        self.apply(RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at: at + 1,
+            if_match: None,
+        });
     }
 
     fn apply(&self, req: RaftRequest) -> RaftResponse {
@@ -397,8 +425,10 @@ impl Mem {
         r
     }
 
+    /// A version with the ETag a single-part upload of `body` has (its MD5), which a restore
+    /// checks the bytes against.
     fn put(&self, key: &str, body: &[u8], at: i64) -> u64 {
-        self.put_etag(key, body, at, "e")
+        self.put_md5(key, body, at)
     }
 
     /// A version whose ETag is the MD5 of its bytes, as a single-part upload's is.
@@ -934,9 +964,9 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
 
 // ---- the restore, key by key, into an in-memory server ----------------------------------------
 
-/// A restore's target over the in-memory meta.db: the commit applies as the node's does once
-/// every node reads protocol 6 (a PutIfAbsent of a Put with If-None-Match: *, exempt from the
-/// quota as the operator's restore), the bytes are kept by the version they were written under.
+/// A restore's target over the in-memory meta.db: [`restore_write`] runs on it as on the node;
+/// a body is the bytes kept by key until its commit, the commit applies to the meta.db (the
+/// node's leader would apply the same entry), a body in parts is committed as one Put.
 impl RestoreTarget for Mem {
     fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
         self.db
@@ -947,29 +977,67 @@ impl RestoreTarget for Mem {
             .map_err(|e| e.to_string())
     }
 
-    async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
-        let mut body = body;
-        let mut bytes = Vec::new();
-        while let Some(piece) = body.next().await {
-            bytes.extend_from_slice(&piece.map_err(|e| e.to_string())?);
-        }
-        if bytes.len() as u64 != s.size.get() {
+    async fn absent_only(&self) -> bool {
+        !*self.before_protocol_6.lock().unwrap()
+    }
+
+    fn charge(&self, _s: &Sidecar) -> Option<String> {
+        None
+    }
+
+    async fn write_body(
+        &self,
+        s: &Sidecar,
+        declared: u64,
+        max_size: u64,
+        quota: QuotaCheck,
+        body: BodyStream,
+    ) -> Result<BodyWritten, String> {
+        let bytes = read_all(body).await?;
+        if bytes.len() as u64 > max_size {
             return Err(format!(
-                "{path}: {} bytes back, the copy says {}",
-                bytes.len(),
-                s.size.get()
+                "{} bytes past the session's {max_size}",
+                bytes.len()
             ));
         }
-        let late = self.before_commit.lock().unwrap().take();
+        assert_eq!(
+            declared,
+            s.size.get(),
+            "the restore declares the object's length"
+        );
+        let mut md5 = crate::util::Md5::default();
+        md5.update(&bytes);
+        let size = bytes.len() as u64;
+        self.pending.lock().unwrap().insert(s.key.clone(), bytes);
+        let late = self.during_download.lock().unwrap().take();
         if let Some(key) = late {
-            self.put(&key, b"a client's", s.created_at + 1);
-            self.apply(RaftRequest::Delete {
-                bucket: "b".into(),
-                key,
-                at: s.created_at + 2,
-                if_match: None,
-            });
+            self.client_put_delete(&key, s.created_at + 1);
         }
+        Ok(BodyWritten {
+            chunks: Vec::new(),
+            md5: azlin_proto::hex(&md5.finish()),
+            sha256: String::new(),
+            size,
+            session: None,
+            receipts: Vec::new(),
+            quota,
+        })
+    }
+
+    async fn write_in_parts(
+        &self,
+        s: &Sidecar,
+        _share: Option<&str>,
+        quota: QuotaCheck,
+        body: BodyStream,
+        absent_only: bool,
+    ) -> Result<RaftResponse, String> {
+        let bytes = read_all(body).await?;
+        self.in_parts
+            .lock()
+            .unwrap()
+            .push((s.key.clone(), absent_only));
+        self.pending.lock().unwrap().insert(s.key.clone(), bytes);
         let put = RaftRequest::Put {
             bucket: s.bucket.clone(),
             key: s.key.clone(),
@@ -981,18 +1049,47 @@ impl RestoreTarget for Mem {
             },
             if_match: None,
             if_none_match_any: true,
-            quota: QuotaCheck::Exempt(ExemptReason::OffsiteRestore),
+            quota,
         };
-        // the node's own wrap, as it commits once every node reads protocol 6
-        let r = self.apply(restore_commit(put, true));
-        match r {
-            RaftResponse::Written { version, .. } => {
-                self.bytes.lock().unwrap().insert(version, bytes);
-                Ok(Restored::Written)
-            }
-            RaftResponse::PreconditionFailed => Ok(Restored::Newer),
-            other => Err(format!("{path}: {other:?}")),
+        self.propose(restore_commit(put, absent_only)).await
+    }
+
+    async fn abort(&self, _written: &BodyWritten) {
+        *self.aborts.lock().unwrap() += 1;
+        self.pending.lock().unwrap().clear();
+    }
+
+    async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, String> {
+        let late = self.before_commit.lock().unwrap().take();
+        if let Some(key) = late {
+            self.client_put_delete(&key, 1);
         }
+        let key = entry_key(&req);
+        let r = self.apply(req);
+        let body = self.pending.lock().unwrap().remove(&key);
+        if let (RaftResponse::Written { version, .. }, Some(body)) = (&r, body) {
+            self.bytes.lock().unwrap().insert(*version, body);
+        }
+        Ok(r)
+    }
+}
+
+/// Every byte of `body`.
+async fn read_all(body: BodyStream) -> Result<Vec<u8>, String> {
+    let mut body = body;
+    let mut bytes = Vec::new();
+    while let Some(piece) = body.next().await {
+        bytes.extend_from_slice(&piece.map_err(|e| e.to_string())?);
+    }
+    Ok(bytes)
+}
+
+/// The key a restore's commit writes.
+fn entry_key(req: &RaftRequest) -> String {
+    match req {
+        RaftRequest::Put { key, .. } | RaftRequest::Commit { key, .. } => key.clone(),
+        RaftRequest::PutIfAbsent { inner } | RaftRequest::Charged { inner, .. } => entry_key(inner),
+        other => panic!("not a restore's commit: {other:?}"),
     }
 }
 
@@ -2658,6 +2755,133 @@ async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
         None,
         "ST-34: the restore brought back a key deleted before its commit"
     );
+}
+
+/// A body of `bytes` as a restore downloads it.
+fn body_of(bytes: &[u8]) -> BodyStream {
+    let piece: Result<Bytes, NodeError> = Ok(Bytes::copy_from_slice(bytes));
+    Box::pin(futures::stream::iter(vec![piece]))
+}
+
+/// The sidecar of a single-part version of `bytes` as key `key` (ETag = its MD5).
+fn side_of(key: &str, bytes: &[u8]) -> Sidecar {
+    let mut md5 = crate::util::Md5::default();
+    md5.update(bytes);
+    let mut s = gen_side(key, 1, None);
+    s.size = ByteSize::new(bytes.len() as u64);
+    s.etag = azlin_proto::hex(&md5.finish());
+    s
+}
+
+/// TESTREVIEW27 (offsite_tests.rs:819, ST-34): the node target's own steps never ran: the check
+/// right before the commit, the MD5 check with its abort, the commit's protocol-6 wrap. Both
+/// targets run [`restore_write`] now. A client writes and deletes the key while the bytes come:
+/// before protocol 6 the commit's If-None-Match: * sees live versions only, so it is the check
+/// before the commit that keeps the key deleted, and the written body is given up. In the commit's
+/// own window (after that check) only protocol 6 keeps it deleted: before it the key comes back,
+/// the window this spec leaves open until every node reads protocol 6.
+#[tokio::test]
+async fn st34_a_delete_while_the_bytes_came_is_found_by_the_check_before_the_commit() {
+    let bytes = payload("k", 2_000);
+    for before_6 in [true, false] {
+        let dst = Mem::new();
+        *dst.before_protocol_6.lock().unwrap() = before_6;
+        *dst.during_download.lock().unwrap() = Some("k".into());
+        let r = restore_write(&dst, &side_of("k", &bytes), "p", body_of(&bytes))
+            .await
+            .unwrap();
+        assert_eq!(r, Restored::Newer, "protocol 6: {}", !before_6);
+        assert_eq!(stored(&dst, "k"), None, "the key stays deleted");
+        assert_eq!(*dst.aborts.lock().unwrap(), 1, "the body is given up");
+    }
+    for (before_6, comes_back) in [(true, true), (false, false)] {
+        let dst = Mem::new();
+        *dst.before_protocol_6.lock().unwrap() = before_6;
+        *dst.before_commit.lock().unwrap() = Some("k".into());
+        let r = restore_write(&dst, &side_of("k", &bytes), "p", body_of(&bytes))
+            .await
+            .unwrap();
+        if comes_back {
+            assert_eq!(r, Restored::Written);
+            assert_eq!(stored(&dst, "k"), Some(bytes.clone()));
+        } else {
+            assert_eq!(r, Restored::Newer, "ST-34: PutIfAbsent");
+            assert_eq!(stored(&dst, "k"), None);
+        }
+        assert_eq!(*dst.aborts.lock().unwrap(), 0);
+    }
+}
+
+/// TESTREVIEW27 (offsite_tests.rs:819): bytes that come back other than the copy's (another MD5,
+/// or cut short) are refused: the body is given up and nothing is written. A multipart ETag
+/// (with its "-") is no MD5 of the body and is not compared; the chunk hashes check those.
+#[tokio::test]
+async fn a_restored_body_unlike_the_copy_s_etag_or_length_is_given_up() {
+    let bytes = payload("k", 3_000);
+    let mut wrong_md5 = side_of("k", &bytes);
+    wrong_md5.etag = azlin_proto::hex(&[0u8; 16]);
+    let mut longer = side_of("k", &bytes);
+    longer.size = ByteSize::new(3_001);
+    for s in [wrong_md5, longer] {
+        let dst = Mem::new();
+        let e = restore_write(&dst, &s, "p", body_of(&bytes))
+            .await
+            .unwrap_err();
+        assert!(e.contains("the copy says"), "{e}");
+        assert_eq!(*dst.aborts.lock().unwrap(), 1, "{e}");
+        assert!(!dst.has_version("b", "k").unwrap(), "nothing written: {e}");
+    }
+    let mut multipart = side_of("k", &bytes);
+    multipart.etag = "0123456789abcdef0123456789abcdef-3".into();
+    let dst = Mem::new();
+    let r = restore_write(&dst, &multipart, "p", body_of(&bytes))
+        .await
+        .unwrap();
+    assert_eq!(r, Restored::Written);
+    assert_eq!(stored(&dst, "k"), Some(bytes));
+    assert_eq!(*dst.aborts.lock().unwrap(), 0);
+}
+
+/// TESTREVIEW27 (offsite_tests.rs:819): an object over one Commit entry goes in parts, and its
+/// completion carries the protocol-6 check: a key with only a deleted version is not written; a
+/// key with none is. One byte over the line goes in parts, one at it does not.
+#[tokio::test]
+async fn an_object_over_one_entry_is_restored_in_parts_absent_only() {
+    let line = crate::s3d::placed::ONE_ENTRY_BYTES;
+    let mut big = side_of("big", b"x");
+    big.size = ByteSize::new(line + 1);
+    let dst = Mem::new();
+    dst.client_put_delete("big", 10);
+    let r = restore_write(&dst, &big, "p", body_of(b"x")).await.unwrap();
+    assert_eq!(r, Restored::Newer, "ST-34 in parts");
+    assert_eq!(
+        *dst.in_parts.lock().unwrap(),
+        vec![("big".to_string(), true)]
+    );
+    assert!(dst
+        .db
+        .lock()
+        .unwrap()
+        .object("b", "big", false)
+        .unwrap()
+        .is_none());
+    let fresh = Mem::new();
+    let r = restore_write(&fresh, &big, "p", body_of(b"x"))
+        .await
+        .unwrap();
+    assert_eq!(r, Restored::Written);
+    assert_eq!(fresh.in_parts.lock().unwrap().len(), 1);
+    let mut at_line = side_of("k", b"x");
+    at_line.size = ByteSize::new(line);
+    let other = Mem::new();
+    let e = restore_write(&other, &at_line, "p", body_of(b"x"))
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("the copy says"),
+        "one Commit entry, its length checked: {e}"
+    );
+    assert!(other.in_parts.lock().unwrap().is_empty());
 }
 
 // ---- ARCH27 K8 (RF8): sizes and time limits of the copy -----------------------------------------

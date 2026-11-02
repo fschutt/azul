@@ -57,6 +57,7 @@ use serde_json::json;
 
 use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
+use super::placed::BodyWritten;
 use super::{Node, NodeError};
 use crate::util::now;
 
@@ -3069,18 +3070,43 @@ pub fn start_restore(node: &Arc<Node>) -> bool {
 }
 
 /// Where a restore writes its keys: this server ([`Node`], through its write path and Raft), or
-/// a test's in-memory metadata.
+/// a test's in-memory metadata. The steps only: what a restore does with them, the checks and
+/// the commit, is [`restore_write`], the same for both.
 pub(crate) trait RestoreTarget: Send + Sync {
     /// Whether `bucket`/`key` has any version here, live or deleted.
     fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String>;
-    /// Writes `body` (the copy's bytes of `s`, from `path`) as the key's version, only where the
-    /// key has no current version then (If-None-Match: *).
-    fn write(
+    /// Whether every node of the group reads protocol 6: the commit then goes as a
+    /// [`RaftRequest::PutIfAbsent`].
+    fn absent_only(&self) -> impl std::future::Future<Output = bool> + Send;
+    /// The share the restored `s` is charged to (n34); none: the bucket owner's.
+    fn charge(&self, s: &Sidecar) -> Option<String>;
+    /// Writes `body` (the copy's bytes of `s`) declaring `declared` bytes and taking at most
+    /// `max_size`, under `quota`, ready for its commit.
+    fn write_body(
         &self,
         s: &Sidecar,
-        path: &str,
+        declared: u64,
+        max_size: u64,
+        quota: QuotaCheck,
         body: BodyStream,
-    ) -> impl std::future::Future<Output = Result<Restored, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<BodyWritten, String>> + Send;
+    /// Writes and commits `body` as `s` in parts of their own entries (an object over one
+    /// Commit entry, [`super::placed::write_in_parts`]): the completion's answer.
+    fn write_in_parts(
+        &self,
+        s: &Sidecar,
+        share: Option<&str>,
+        quota: QuotaCheck,
+        body: BodyStream,
+        absent_only: bool,
+    ) -> impl std::future::Future<Output = Result<RaftResponse, String>> + Send;
+    /// Gives up a written body whose commit never happened.
+    fn abort(&self, written: &BodyWritten) -> impl std::future::Future<Output = ()> + Send;
+    /// Proposes `req` through Raft: its answer.
+    fn propose(
+        &self,
+        req: RaftRequest,
+    ) -> impl std::future::Future<Output = Result<RaftResponse, String>> + Send;
 }
 
 /// Writes one key back from the copy, only where the key has no version here at all, live or
@@ -3109,18 +3135,104 @@ async fn restore_one<T: RestoreTarget>(
     } else {
         checked_body(body, s.chunks.clone(), path.clone())
     };
-    t.write(s, &path, body).await
+    restore_write(t, s, &path, body).await
 }
 
-/// The restore writes on this server (on the `Arc` the restore holds): the normal write path, the
-/// commit through Raft.
+/// Writes `body` (the copy's bytes of `s`, from `path`) as the key's version, only where the key
+/// has no version then: the normal write path, the commit through Raft.
 ///
-/// The version check runs on this server's state machine before the download and again just
-/// before the commit is proposed. Once every node of the group reads protocol 6 the commit goes
-/// as a [`RaftRequest::PutIfAbsent`], which checks it again in its own apply, in log order: a
-/// client's delete committed between the last check and the commit (or not applied yet here, on
-/// a follower) no longer lets the deleted key come back (ST-34). Before that, the commit's
-/// If-None-Match: * (live versions only) leaves that window open.
+/// The version check runs on the target's state machine before the download ([`restore_one`])
+/// and again just before the commit is proposed. Once every node of the group reads protocol 6
+/// the commit goes as a [`RaftRequest::PutIfAbsent`], which checks it again in its own apply, in
+/// log order: a client's delete committed between the last check and the commit (or not applied
+/// yet here, on a follower) no longer lets the deleted key come back (ST-34). Before that, the
+/// commit's If-None-Match: * (live versions only) leaves that window open.
+pub(crate) async fn restore_write<T: RestoreTarget>(
+    t: &T,
+    s: &Sidecar,
+    path: &str,
+    body: BodyStream,
+) -> Result<Restored, String> {
+    let absent_only = t.absent_only().await;
+    // the operator's restore brings back what the drive held, whatever its quota is now: on
+    // the leader, which keeps its own exemption; a server that is not the leader writes
+    // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
+    let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    if s.size.get() > super::placed::ONE_ENTRY_BYTES {
+        // more chunks than one Commit entry carries: written and committed in parts, as a
+        // multipart upload is (the object gets the multipart ETag of these parts). Its
+        // version check is the one before the download.
+        let share = t.charge(s);
+        let r = t
+            .write_in_parts(s, share.as_deref(), quota, body, absent_only)
+            .await
+            .map_err(|e| format!("{path}: {e}"))?;
+        return match r {
+            RaftResponse::Written { .. } => Ok(Restored::Written),
+            RaftResponse::PreconditionFailed => Ok(Restored::Newer),
+            other => Err(format!("{path}: commit: {other:?}")),
+        };
+    }
+    // the session sized by the object's own length: an empty one too (TESTREVIEW27 report 5)
+    let (declared, max_size) = restore_sizes(s);
+    let written = t.write_body(s, declared, max_size, quota, body).await?;
+    if written.size != s.size.get() || (written.md5 != s.etag && !s.etag.contains('-')) {
+        t.abort(&written).await;
+        return Err(format!(
+            "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
+            written.size,
+            written.md5,
+            s.size.get(),
+            s.etag
+        ));
+    }
+    // a client may have written or deleted the key while the bytes came: checked again
+    // right before the commit, so the window left is the commit's own (ST-34)
+    match t.has_version(&s.bucket, &s.key) {
+        Ok(false) => {}
+        Ok(true) => {
+            t.abort(&written).await;
+            return Ok(Restored::Newer);
+        }
+        Err(e) => {
+            t.abort(&written).await;
+            return Err(e);
+        }
+    }
+    let meta = ObjectMeta {
+        version: 0,
+        size: written.size,
+        // a multipart object keeps its ETag
+        etag: s.etag.clone(),
+        content_type: s.content_type.clone(),
+        user_meta: s.user_meta.clone(),
+        created_at: now(),
+        chunks: written.chunks.clone(),
+        cache_control: s.cache_control.clone(),
+        content_disposition: s.content_disposition.clone(),
+        content_encoding: s.content_encoding.clone(),
+        deleted_at: None,
+    };
+    let share = t.charge(s);
+    let commit = super::s3::charged(
+        share.as_deref(),
+        written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
+    );
+    let commit = restore_commit(commit, absent_only);
+    match t.propose(commit).await {
+        Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
+        // the commit closed the upload session: its chunks go as garbage
+        Ok(RaftResponse::PreconditionFailed) => Ok(Restored::Newer),
+        Ok(other) => Err(format!("commit: {other:?}")),
+        Err(e) => {
+            t.abort(&written).await;
+            Err(e)
+        }
+    }
+}
+
+/// The restore writes on this server (on the `Arc` the restore holds): its write path, its
+/// Raft, its state machine.
 impl RestoreTarget for Arc<Node> {
     fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
         self.sm
@@ -3130,99 +3242,59 @@ impl RestoreTarget for Arc<Node> {
             .map_err(|e| e.to_string())
     }
 
-    async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
-        let node: &Node = self;
-        let absent_only = node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await;
-        // the operator's restore brings back what the drive held, whatever its quota is now: on
-        // the leader, which keeps its own exemption; a server that is not the leader writes
-        // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
-        let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
-        if s.size.get() > super::placed::ONE_ENTRY_BYTES {
-            // more chunks than one Commit entry carries: written and committed in parts, as a
-            // multipart upload is (the object gets the multipart ETag of these parts). Its
-            // version check is the one before the download.
-            let mut body = body;
-            let share = restore_charge(node, s);
-            let r = super::placed::write_in_parts(
-                node,
-                share.as_deref(),
-                &s.bucket,
-                &s.key,
-                s.size.get(),
-                s.content_type.clone(),
-                s.user_meta.clone(),
-                quota,
-                &mut body,
-                true,
-                absent_only,
-            )
+    async fn absent_only(&self) -> bool {
+        self.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await
+    }
+
+    fn charge(&self, s: &Sidecar) -> Option<String> {
+        restore_charge(self, s)
+    }
+
+    async fn write_body(
+        &self,
+        s: &Sidecar,
+        declared: u64,
+        max_size: u64,
+        quota: QuotaCheck,
+        body: BodyStream,
+    ) -> Result<BodyWritten, String> {
+        super::placed::write_body(self, &s.bucket, None, declared, quota, body, max_size, None)
             .await
-            .map_err(|e| format!("{path}: {e}"))?;
-            return match r {
-                RaftResponse::Written { .. } => Ok(Restored::Written),
-                RaftResponse::PreconditionFailed => Ok(Restored::Newer),
-                other => Err(format!("{path}: commit: {other:?}")),
-            };
-        }
-        // the session sized by the object's own length: an empty one too (TESTREVIEW27 report 5)
-        let (declared, max_size) = restore_sizes(s);
-        let written =
-            super::placed::write_body(node, &s.bucket, None, declared, quota, body, max_size, None)
-                .await
-                .map_err(|e| e.to_string())?;
-        if written.size != s.size.get() || (written.md5 != s.etag && !s.etag.contains('-')) {
-            written.abort(node).await;
-            return Err(format!(
-                "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
-                written.size,
-                written.md5,
-                s.size.get(),
-                s.etag
-            ));
-        }
-        // a client may have written or deleted the key while the bytes came: checked again
-        // right before the commit, so the window left is the commit's own (ST-34)
-        match self.has_version(&s.bucket, &s.key) {
-            Ok(false) => {}
-            Ok(true) => {
-                written.abort(node).await;
-                return Ok(Restored::Newer);
-            }
-            Err(e) => {
-                written.abort(node).await;
-                return Err(e);
-            }
-        }
-        let meta = ObjectMeta {
-            version: 0,
-            size: written.size,
-            // a multipart object keeps its ETag
-            etag: s.etag.clone(),
-            content_type: s.content_type.clone(),
-            user_meta: s.user_meta.clone(),
-            created_at: now(),
-            chunks: written.chunks.clone(),
-            cache_control: s.cache_control.clone(),
-            content_disposition: s.content_disposition.clone(),
-            content_encoding: s.content_encoding.clone(),
-            deleted_at: None,
-        };
-        let share = restore_charge(node, s);
-        let commit = super::s3::charged(
-            share.as_deref(),
-            written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
-        );
-        let commit = restore_commit(commit, absent_only);
-        match node.propose(commit).await {
-            Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
-            // the commit closed the upload session: its chunks go as garbage
-            Ok(RaftResponse::PreconditionFailed) => Ok(Restored::Newer),
-            Ok(other) => Err(format!("commit: {other:?}")),
-            Err(e) => {
-                written.abort(node).await;
-                Err(e.to_string())
-            }
-        }
+            .map_err(|e| e.to_string())
+    }
+
+    async fn write_in_parts(
+        &self,
+        s: &Sidecar,
+        share: Option<&str>,
+        quota: QuotaCheck,
+        body: BodyStream,
+        absent_only: bool,
+    ) -> Result<RaftResponse, String> {
+        let mut body = body;
+        super::placed::write_in_parts(
+            self,
+            share,
+            &s.bucket,
+            &s.key,
+            s.size.get(),
+            s.content_type.clone(),
+            s.user_meta.clone(),
+            quota,
+            &mut body,
+            true,
+            absent_only,
+        )
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    async fn abort(&self, written: &BodyWritten) {
+        written.abort(self).await
+    }
+
+    async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, String> {
+        Node::propose(self, req).await.map_err(|e| e.to_string())
     }
 }
 
