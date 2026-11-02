@@ -3275,3 +3275,24 @@ fn k4_a_copy_that_does_not_answer_lags_from_the_last_success_kept_here() {
     let st = unloaded_state(&src, "e", Some(&saved), 9_000, 9_500);
     assert_eq!(st.lag.get(), 9_400);
 }
+
+/// ARCH27 RF3 (`Volatile<T>`): what a restart drops on purpose says so in its type. The copier's
+/// published state is rebuilt from the saved cursor and the copy at its next turn, and the
+/// restore's write window only paces writes; the restore itself is kept.
+#[test]
+fn rf3_a_restart_keeps_the_restore_and_drops_only_what_is_volatile() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join(RESTORE_FILE);
+    let o = Offsite::default().with_restore_file(p.clone());
+    let copy: &Volatile<Mutex<Option<CopyState>>> = &o.copy;
+    *copy.lock().unwrap() = Some(CopyState {
+        updated_at: 7,
+        ..CopyState::default()
+    });
+    let _: &Volatile<Mutex<(String, i64)>> = &o.restore_saved;
+    o.set_restore(json!({ "state": "done", "objects": 2 }));
+    drop(o);
+    let again = Offsite::default().with_restore_file(p);
+    assert_eq!(*again.copy.lock().unwrap(), None);
+    assert_eq!(again.restore.lock().unwrap().clone().unwrap()["objects"], 2);
+}

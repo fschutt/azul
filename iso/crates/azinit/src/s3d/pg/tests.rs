@@ -1348,6 +1348,26 @@ async fn k4_4_the_settled_epoch_survives_a_restart() {
     );
 }
 
+/// ARCH27 RF3 (`Volatile<T>`): the engine's throwaway facts say so in their type (the last pass's
+/// health, the repair rate's window, the stop flag, the last pass's unreadable copies); a restart
+/// starts them over while the kept file's facts stay.
+#[test]
+fn rf3_a_restarted_engine_starts_only_its_volatile_facts_over() {
+    let home = tempfile::tempdir().unwrap();
+    let e = engine_in(home.path());
+    let _: &Volatile<Mutex<PgHealth>> = &e.health;
+    let _: &Volatile<AtomicBool> = &e.stop;
+    let _: &Volatile<Mutex<HashSet<(DiskId, ShardKey)>>> = &e.unreadable;
+    let rate: &Volatile<Mutex<(i64, u64, u64)>> = &e.rate;
+    e.count_bytes(NOW, 6_000);
+    e.count_bytes(NOW + 60, 0);
+    assert_eq!(e.rate(), 100);
+    assert_eq!(rate.lock().unwrap().0, NOW + 60);
+    drop(e);
+    let again = engine_in(home.path());
+    assert_eq!(again.rate(), 0, "the window starts over");
+}
+
 fn low(pg: u32, estimate: u8) -> GroupState {
     GroupState {
         pg,

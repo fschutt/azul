@@ -59,6 +59,7 @@ use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::placed::BodyWritten;
 use super::{Node, NodeError};
+use crate::util::durable::Volatile;
 use crate::util::now;
 
 /// A lag above this pages the operator.
@@ -1937,7 +1938,7 @@ pub async fn load_remote_state(dav: &DavClient) -> Result<Option<CopyState>, Str
 #[derive(Default)]
 pub struct Offsite {
     /// The copier's state after its last round.
-    pub copy: Mutex<Option<CopyState>>,
+    pub copy: Volatile<Mutex<Option<CopyState>>>,
     /// The running or last restore.
     pub restore: Mutex<Option<serde_json::Value>>,
     /// Lost chunks the PG engine's repair asked the copy for, when, and what came of it
@@ -1949,7 +1950,7 @@ pub struct Offsite {
     /// Where [`Offsite::restore`] is kept ([`RESTORE_FILE`]), and the state and time of its last
     /// write.
     restore_file: Option<crate::util::durable::DurableFile>,
-    restore_saved: Mutex<(String, i64)>,
+    restore_saved: Volatile<Mutex<(String, i64)>>,
 }
 
 /// The running or last restore's state on this server, in its state home: a restart in the middle

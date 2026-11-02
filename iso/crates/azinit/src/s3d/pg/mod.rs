@@ -64,7 +64,7 @@ use self::plan::{survey, GroupState, View};
 use self::stray::{push_strays, Pushed};
 use super::store::shard::ShardStore;
 use super::Node;
-use crate::util::durable::{Durable, DurableFile};
+use crate::util::durable::{Durable, DurableFile, Volatile};
 use crate::util::now;
 
 /// The engine's file on the first data disk: the operator's pause.
@@ -205,7 +205,7 @@ pub struct PgEngine {
     /// The map the last pass used, and the earlier ones whose holders are still listed.
     maps: Mutex<(Option<Arc<ClusterMap>>, Vec<Arc<ClusterMap>>)>,
     /// What the last pass found, for `/admin/pg/status` and the heartbeat.
-    health: Mutex<PgHealth>,
+    health: Volatile<Mutex<PgHealth>>,
     /// Shards rebuilt or copied since start.
     repaired: AtomicU64,
     /// Bytes of those shards.
@@ -213,9 +213,9 @@ pub struct PgEngine {
     /// Chunks found below 4 shards by the last pass.
     lost: AtomicU64,
     /// The rate: (window start, bytes in this window, bytes per second of the last window).
-    rate: Mutex<(i64, u64, u64)>,
+    rate: Volatile<Mutex<(i64, u64, u64)>>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
-    stop: AtomicBool,
+    stop: Volatile<AtomicBool>,
     /// Where [`MAPS_FILE`] is; none in tests that keep nothing.
     maps_file: Option<PathBuf>,
     /// This server's disks the disk monitor advises draining (bad counters): the passes treat
@@ -228,7 +228,7 @@ pub struct PgEngine {
     /// opens again after the restart is welcomed back as a re-seated disk is.
     failed_at_start: Mutex<BTreeSet<DiskId>>,
     /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
-    unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
+    unreadable: Volatile<Mutex<HashSet<(DiskId, ShardKey)>>>,
     /// Lost chunks the off-site repair cannot bring back now ([`PgEngine::set_unrecoverable`]).
     unrecoverable: Mutex<HashSet<[u8; 16]>>,
     /// The metadata's chunk lists ([`PgEngine::set_catalog`]): a short chunk none of them holds
@@ -281,17 +281,17 @@ impl PgEngine {
             kick: Notify::new(),
             kept: engine_file,
             maps: Mutex::new(maps),
-            health: Mutex::new(PgHealth::default()),
+            health: Volatile(Mutex::new(PgHealth::default())),
             repaired: AtomicU64::new(0),
             moved: AtomicU64::new(0),
             lost: AtomicU64::new(0),
-            rate: Mutex::new((0, 0, 0)),
-            stop: AtomicBool::new(false),
+            rate: Volatile(Mutex::new((0, 0, 0))),
+            stop: Volatile(AtomicBool::new(false)),
             maps_file,
             drain_advised: Mutex::new(BTreeSet::new()),
             left_out: Mutex::new(failed_at_start.clone()),
             failed_at_start: Mutex::new(failed_at_start),
-            unreadable: Mutex::new(HashSet::new()),
+            unreadable: Volatile(Mutex::new(HashSet::new())),
             unrecoverable: Mutex::new(HashSet::new()),
             committed: Mutex::new(Vec::new()),
             catalog: Mutex::new(None),
