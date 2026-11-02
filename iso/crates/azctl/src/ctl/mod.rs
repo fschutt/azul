@@ -3509,6 +3509,10 @@ pub enum TestCmd {
         duration: String,
         #[arg(long, default_value = "mixed")]
         mode: String,
+        /// The baseline file: the run fails below 80% of the median of its last passing runs, and
+        /// a passing run is added to it.
+        #[arg(long)]
+        baseline: Option<std::path::PathBuf>,
     },
     /// The overflow block (remote-s3 against s3s-fs as the object storage's stand-in) and bucket move.
     Overflow {
@@ -5394,8 +5398,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 processes: _,
                 duration,
                 mode,
+                baseline,
             } => {
-                let suite = testing::warp::run(&duration, &mode).await;
+                let suite = testing::warp::run(&duration, &mode, baseline.as_deref()).await;
                 return Ok(testing::summary(&[suite]));
             }
             TestCmd::Overflow {
