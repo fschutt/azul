@@ -681,28 +681,38 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     respond(svc.handle(r, now()).await)
 }
 
-/// The request's body, read in pieces under [`azlin_token::MAX_BODY_BYTES`] ([`azlin_token::CappedBody`],
-/// ARCH27 K8-16); a request without a body is an empty one. `Err(None)`: it could not be read.
+/// The request's body, read in pieces under [`azlin_token::MAX_BODY_BYTES`]
+/// ([`azlin_token::read_capped`], ARCH27 K8-16); a request without a body is an empty one.
+/// `Err(None)`: it could not be read.
 async fn read_body(
     req: &mut Request,
 ) -> std::result::Result<Vec<u8>, Option<azlin_token::BodyRefusal>> {
-    use futures_util::StreamExt;
     if req.inner().body().is_none() {
         return Ok(Vec::new());
     }
-    let mut stream = req.stream().map_err(|e| {
+    let stream = req.stream().map_err(|e| {
         console_sink(&format!("a request body could not be read: {e}"));
         None
     })?;
-    let mut body = azlin_token::CappedBody::default();
-    while let Some(piece) = stream.next().await {
-        let piece = piece.map_err(|e| {
+    match azlin_token::read_capped(&mut Pieces(stream)).await {
+        Ok(body) => Ok(body),
+        Err(azlin_token::CappedRead::Refused(r)) => Err(Some(r)),
+        Err(azlin_token::CappedRead::Broken(e)) => {
             console_sink(&format!("a request body could not be read: {e}"));
-            None
-        })?;
-        body.push(&piece).map_err(Some)?;
+            Err(None)
+        }
     }
-    Ok(body.into_bytes())
+}
+
+/// The Worker's request body as [`azlin_token::BodyPieces`].
+struct Pieces(worker::ByteStream);
+
+impl azlin_token::BodyPieces for Pieces {
+    type Error = worker::Error;
+    async fn next_piece(&mut self) -> Option<std::result::Result<Vec<u8>, worker::Error>> {
+        use futures_util::StreamExt;
+        self.0.next().await
+    }
 }
 
 /// Whether `url` came in on the pay site (`PAY_BASE_URL`), when that is an origin of its own.

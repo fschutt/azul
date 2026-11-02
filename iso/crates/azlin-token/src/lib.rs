@@ -234,6 +234,36 @@ impl CappedBody {
     }
 }
 
+/// A request body as its host hands it over, one piece at a time (the Worker's byte stream).
+pub trait BodyPieces {
+    type Error;
+    /// The next piece; none at the end of the body.
+    fn next_piece(
+        &mut self,
+    ) -> impl std::future::Future<Output = Option<Result<Vec<u8>, Self::Error>>>;
+}
+
+/// Why [`read_capped`] gave no body.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CappedRead<E> {
+    /// Past [`MAX_BODY_BYTES`]: no further piece was pulled.
+    Refused(BodyRefusal),
+    /// The host could not read it.
+    Broken(E),
+}
+
+/// `body` read through [`CappedBody`]: the pieces are pulled one by one, and the first that
+/// passes [`MAX_BODY_BYTES`] ends the read, the rest never pulled (ARCH27 K8-16; the Worker's
+/// `read_body`, kept here so the loop the Worker runs is the one the tests run).
+pub async fn read_capped<B: BodyPieces>(body: &mut B) -> Result<Vec<u8>, CappedRead<B::Error>> {
+    let mut capped = CappedBody::default();
+    while let Some(piece) = body.next_piece().await {
+        let piece = piece.map_err(CappedRead::Broken)?;
+        capped.push(&piece).map_err(CappedRead::Refused)?;
+    }
+    Ok(capped.into_bytes())
+}
+
 /// How long a host waits for one answer of the control database before it gives up (n13): a
 /// Turso that hangs must not hold every request and the tick. The Worker aborts the exchange.
 pub const DB_TIMEOUT_SECS: u64 = 10;

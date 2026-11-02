@@ -55,3 +55,67 @@ fn k8_16_a_chunked_body_is_refused_once_it_passes_the_cap_never_read_whole() {
     small.push(b"1}").unwrap();
     assert_eq!(small.into_bytes(), b"{\"a\":1}".to_vec());
 }
+
+/// A body that hands out `pieces` of `len` bytes, counting how many were pulled; `broken`: the
+/// piece at that index fails.
+struct Pieces {
+    len: usize,
+    pieces: usize,
+    pulled: usize,
+    broken: Option<usize>,
+}
+
+impl BodyPieces for Pieces {
+    type Error = &'static str;
+    async fn next_piece(&mut self) -> Option<Result<Vec<u8>, &'static str>> {
+        if self.pulled == self.pieces {
+            return None;
+        }
+        self.pulled += 1;
+        if self.broken == Some(self.pulled - 1) {
+            return Some(Err("reset"));
+        }
+        Some(Ok(vec![7u8; self.len]))
+    }
+}
+
+/// TESTREVIEW27 (report 6, on 2ed81c0a): the tests above ran `CappedBody` alone, and the Worker's
+/// `read_body` was built by no test, so a Worker back on `req.bytes()` stayed green. The Worker
+/// reads through [`read_capped`] now: a 1 MiB chunked body is refused at its fifth 64 KiB piece,
+/// and the pieces after it are never pulled; one within the cap comes through whole, and a body
+/// that breaks off is an error of its own, not a refusal.
+#[test]
+fn k8_16_read_capped_stops_pulling_at_the_fifth_64_kib_piece_of_a_1_mib_body() {
+    let mut big = Pieces {
+        len: 64 * 1024,
+        pieces: 16,
+        pulled: 0,
+        broken: None,
+    };
+    let got = super::tests::ready(read_capped(&mut big));
+    assert_eq!(got, Err(CappedRead::Refused(BodyRefusal::TooLarge)));
+    assert_eq!(
+        big.pulled, 5,
+        "four pieces fill the cap, the fifth passes it"
+    );
+    let mut small = Pieces {
+        len: 1000,
+        pieces: 3,
+        pulled: 0,
+        broken: None,
+    };
+    assert_eq!(
+        super::tests::ready(read_capped(&mut small)),
+        Ok(vec![7u8; 3000])
+    );
+    let mut broken = Pieces {
+        len: 10,
+        pieces: 3,
+        pulled: 0,
+        broken: Some(1),
+    };
+    assert_eq!(
+        super::tests::ready(read_capped(&mut broken)),
+        Err(CappedRead::Broken("reset"))
+    );
+}
