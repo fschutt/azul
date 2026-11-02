@@ -758,11 +758,20 @@ impl Heard {
 
     /// [`Heard::age`], or for a node of a release before `received_at` its `reported_at` taken
     /// on the database's clock (nodes keep theirs in step by SNTP, and a clock that is off
-    /// raises time-sync); a stamp from the future is none, never 0 s old.
+    /// raises time-sync). A stamp up to [`crate::alerts::CLOCK_AHEAD_SECS`] in the database's
+    /// future is 0 s old (a node a second or two ahead dropped out just after each heartbeat,
+    /// TESTREVIEW27); one further ahead is none, never 0 s old.
     pub fn age_or_reported(&self) -> Option<Secs> {
         match self.received_at {
             Some(_) => self.age(),
-            None => self.db_now.since(self.reported_at?.on::<DbClock>()),
+            None => {
+                let reported = self.reported_at?.on::<DbClock>();
+                self.db_now.since(reported).or_else(|| {
+                    (reported.distance(self.db_now)
+                        <= Secs::new(crate::alerts::CLOCK_AHEAD_SECS.unsigned_abs()))
+                    .then_some(Secs::ZERO)
+                })
+            }
         }
     }
 
