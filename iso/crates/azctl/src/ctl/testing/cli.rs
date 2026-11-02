@@ -288,7 +288,9 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         0,
         |v| {
             no_error(v)?;
-            let env = v["effective"]["env"].as_str().unwrap_or_default();
+            let env = v["effective"]["env"]
+                .as_str()
+                .ok_or_else(|| format!("no effective.env: {v}"))?;
             if !crate::ctl::env::Env::of(env).is_dev()
                 || !v["dev"]["running"].as_bool().unwrap_or(false)
             {

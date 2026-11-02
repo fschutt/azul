@@ -740,7 +740,7 @@ async fn sell_ladder(s: &Stack, name: &str, ladder: &Value) -> Result<(), String
 async fn deliveries(s: &Stack, reference: &str, kind: &str) -> Result<Vec<String>, String> {
     let (status, v) = s.get("/v1/dev/webhooks").await?;
     expect(status == 200, format!("the token server's journal: {status} {v}"))?;
-    Ok(v["journal"]
+    v["journal"]
         .as_array()
         .map(|a| {
             a.iter()
@@ -748,7 +748,7 @@ async fn deliveries(s: &Stack, reference: &str, kind: &str) -> Result<Vec<String
                 .filter_map(|e| e["outcome"].as_str().map(String::from))
                 .collect()
         })
-        .unwrap_or_default())
+        .ok_or_else(|| format!("the token server's journal holds no list: {v}"))
 }
 
 /// The payment events of `checkout` of `kind` in `payments list --all`.

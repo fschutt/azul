@@ -1344,7 +1344,8 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             expect(last == "approved", format!("after 15 s: {last}"))?;
             // an approval seen within the first 4 s broke the loop before the check above: it is
             // checked here (TESTREVIEW27 e2e.rs:1218)
-            let after = approved_after.unwrap_or_default();
+            let after = approved_after
+                .ok_or_else(|| "approved, but no poll saw when".to_string())?;
             expect(
                 after >= std::time::Duration::from_secs(4),
                 format!("approved after {} ms, before its 5 s", after.as_millis()),

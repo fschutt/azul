@@ -327,7 +327,7 @@ pub async fn run(view: &DevView) -> Suite {
             let log = state["webhooks"]["log"]
                 .as_array()
                 .cloned()
-                .unwrap_or_default();
+                .ok_or_else(|| format!("the sandbox's state has no webhooks.log: {state}"))?;
             let since: Vec<&Value> = log.iter().skip(before.min(log.len())).collect();
             let refused = since.iter().any(|d| d["outcome"] != "200");
             let retried = since

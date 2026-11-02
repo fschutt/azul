@@ -742,8 +742,11 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         async move {
             for _ in 0..secs {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let st = dh::admin_json(victim, "/admin/status").await;
-                if st["control_fetched_at"].as_i64().unwrap_or(0) > after {
+                // a node that does not answer (restarting) has not polled yet
+                if dh::node_status(victim)
+                    .await
+                    .is_ok_and(|st| st.control_fetched_at > after)
+                {
                     return true;
                 }
             }
@@ -766,7 +769,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
                     toml.to_toml().as_bytes(),
                 )
                 .map_err(|e| e.to_string())?;
-                dh::kill_node(&victim, true);
+                dh::kill_node(&victim, true)?;
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let t0 = azinit::util::now();
                 dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
@@ -821,11 +824,16 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         .await;
     suite
         .run("node.toml restored, the node restarted", || async {
-            std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
-            dh::kill_node(&victim, true);
+            super::super::config::write_private(
+                std::path::Path::new(&toml_path),
+                original.as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
+            // restarted whether or not it still ran; a kill that found nothing is said
+            let killed = dh::kill_node(&victim, true);
             tokio::time::sleep(Duration::from_secs(1)).await;
             dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
-            Ok("restored".into())
+            Ok(format!("restored; {}", killed.unwrap_or_else(|e| e)))
         })
         .await;
     drop(front);
