@@ -52,7 +52,7 @@ pub fn local() -> Option<(Source, String)> {
     }
     let dev = esps.first()?;
     // After a panic init runs again in the same boot, and the earlier run may have mounted it.
-    if !disks::mounted_as(ESP_MOUNT, Some("vfat")) {
+    if disks::mounted_as(ESP_MOUNT, Some("vfat")) != Some(true) {
         if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
             crate::initwarn!("{ESP_MOUNT}: {e}");
         }

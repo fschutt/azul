@@ -135,16 +135,31 @@ fn tune(disk: &str) {
     }
 }
 
-/// Whether `target` is a mount point, according to `/proc/self/mounts`.
-pub fn is_mounted(target: &str) -> bool {
+/// Whether `target` is a mount point, according to `/proc/self/mounts`; none when that does not
+/// read (said). A caller mounts on none (the same file system mounted again shows the same
+/// files) and unmounts on none: unknown is never "not mounted, nothing to do".
+pub fn is_mounted(target: &str) -> Option<bool> {
     mounted_as(target, None)
 }
 
 /// Like [`is_mounted`], but the file system type must also be `fstype`, if given.
-pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
-    std::fs::read_to_string("/proc/self/mounts")
-        .map(|m| parse::mounts_lists(&m, target, fstype))
-        .unwrap_or(false)
+pub fn mounted_as(target: &str, fstype: Option<&str>) -> Option<bool> {
+    mounted_in(std::fs::read_to_string("/proc/self/mounts"), target, fstype)
+}
+
+/// [`mounted_as`] over the read of the mount table (K5: a failed read was "not mounted").
+fn mounted_in(
+    mounts: std::io::Result<String>,
+    target: &str,
+    fstype: Option<&str>,
+) -> Option<bool> {
+    match mounts {
+        Ok(m) => Some(parse::mounts_lists(&m, target, fstype)),
+        Err(e) => {
+            initwarn!("/proc/self/mounts: {e}: whether {target} is mounted is not known");
+            None
+        }
+    }
 }
 
 /// Mounts every `azlin-data*` file system that is not mounted yet, owned by `uid` (s3d), and
@@ -200,7 +215,7 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
     }
     for (label, dev) in plan {
         let target = format!("{DATA_ROOT}/{label}");
-        if is_mounted(&target) {
+        if is_mounted(&target) == Some(true) {
             continue;
         }
         if let Err(e) = std::fs::create_dir_all(&target) {
@@ -283,7 +298,7 @@ pub const META_LABEL: &str = "azlin-meta";
 /// data disks, mirrored, and says so).
 pub fn mount_meta(uid: u32) -> Option<String> {
     let target = format!("{DATA_ROOT}/{META_LABEL}");
-    if is_mounted(&target) {
+    if is_mounted(&target) == Some(true) {
         return Some(target);
     }
     let found: Vec<String> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
@@ -763,6 +778,22 @@ mod tests {
             mounts,
             vec![format!("{DATA_ROOT}/azlin-data3")],
             "acted on a staged unmount"
+        );
+    }
+
+    /// K5 (init/disks.rs is_mounted): a mount table that does not read was "not mounted", so
+    /// the shutdown left the metadata SSD mounted under a power-off. It is unknown now, which
+    /// the callers mount and unmount on.
+    #[test]
+    fn k5_a_mount_table_that_does_not_read_is_unknown_not_unmounted() {
+        let table = "/dev/sdb1 /data/azlin-meta xfs rw,noatime 0 0\n".to_string();
+        assert_eq!(mounted_in(Ok(table.clone()), "/data/azlin-meta", None), Some(true));
+        assert_eq!(mounted_in(Ok(table), "/data/azlin-data1", None), Some(false));
+        let failed = std::io::Error::other("injected: /proc is gone");
+        assert_eq!(
+            mounted_in(Err(failed), "/data/azlin-meta", None),
+            None,
+            "K5: an unread mount table read as not mounted"
         );
     }
 }

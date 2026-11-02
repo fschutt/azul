@@ -701,7 +701,7 @@ fn shutdown(
     disks::unmount_all(data_dirs);
     // the metadata SSD after s3d stopped (R01)
     let meta = format!("{}/{}", disks::DATA_ROOT, disks::META_LABEL);
-    if disks::is_mounted(&meta) {
+    if disks::is_mounted(&meta) != Some(false) {
         disks::unmount_all(std::slice::from_ref(&meta));
     }
     match sys::umount(config::ESP_MOUNT) {
