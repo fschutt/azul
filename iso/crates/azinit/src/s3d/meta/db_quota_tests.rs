@@ -29,7 +29,7 @@ fn put(key: &str, size: u64, quota: QuotaCheck) -> RaftRequest {
         bucket: B.into(),
         key: key.into(),
         meta: ObjectMeta {
-            size,
+            size: azlin_proto::units::ByteSize::new(size),
             etag: azlin_proto::hex(&[7; 16]),
             ..Default::default()
         },
@@ -60,7 +60,7 @@ fn part(upload: &str, number: u32, size: u64) -> RaftRequest {
         upload_id: upload.into(),
         part: PartMeta {
             number,
-            size,
+            size: azlin_proto::units::ByteSize::new(size),
             etag: etag(number),
             chunks: Vec::new(),
             at: 2,

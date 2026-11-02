@@ -329,7 +329,7 @@ impl Mem {
             bucket: "b".into(),
             key: key.into(),
             meta: ObjectMeta {
-                size: body.len() as u64,
+                size: azlin_proto::units::ByteSize::new(body.len() as u64),
                 etag: "e".into(),
                 created_at: at,
                 ..Default::default()
@@ -1107,7 +1107,7 @@ async fn r42_the_copy_of_a_multipart_object_carries_a_hash_to_check_it_by() {
         },
         meta: ObjectMeta {
             version: 7,
-            size: body.len() as u64,
+            size: azlin_proto::units::ByteSize::new(body.len() as u64),
             // two parts: the MD5 of their MD5s, which the bytes alone cannot be checked against
             etag: "0123456789abcdef0123456789abcdef-2".into(),
             created_at: 100,

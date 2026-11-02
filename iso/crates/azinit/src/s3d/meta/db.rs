@@ -748,10 +748,10 @@ impl MetaDb {
                     if !etag_matches(etag, &p.etag) {
                         return Ok(RaftResponse::InvalidPart);
                     }
-                    if i + 1 < parts.len() && p.size < MIN_PART_SIZE.get() {
+                    if i + 1 < parts.len() && p.size < MIN_PART_SIZE {
                         return Ok(RaftResponse::EntityTooSmall);
                     }
-                    size += p.size;
+                    size += p.size.get();
                     chunks.extend(p.chunks.iter().cloned());
                     md5s.extend(azlin_proto::hex_decode(&p.etag).unwrap_or_default());
                 }
@@ -765,7 +765,7 @@ impl MetaDb {
                 );
                 let meta = ObjectMeta {
                     version: 0,
-                    size,
+                    size: azlin_proto::units::ByteSize::new(size),
                     etag,
                     content_type: up.content_type.clone(),
                     user_meta: up.user_meta.clone(),
@@ -1307,7 +1307,7 @@ impl MetaDb {
         let entry = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ListEntry> {
             Ok(ListEntry {
                 key: r.get(0)?,
-                size: r.get::<_, i64>(1)? as u64,
+                size: azlin_proto::units::ByteSize::new(r.get::<_, i64>(1)? as u64),
                 etag: r.get(2)?,
                 last_modified: r.get(3)?,
             })
@@ -2788,7 +2788,7 @@ fn load_version(
     }
     Ok(Some(ObjectMeta {
         version,
-        size: size as u64,
+        size: azlin_proto::units::ByteSize::new(size as u64),
         etag,
         content_type,
         user_meta: parse_meta(&user_meta),
@@ -3181,7 +3181,7 @@ fn read_upload(
         }
         parts.push(PartMeta {
             number: number as u32,
-            size: size as u64,
+            size: azlin_proto::units::ByteSize::new(size as u64),
             etag,
             chunks: refs,
             at,
@@ -3413,7 +3413,7 @@ mod tests {
 
     fn meta(etag: &str, seed: u8) -> ObjectMeta {
         ObjectMeta {
-            size: 100,
+            size: azlin_proto::units::ByteSize::new(100),
             etag: etag.into(),
             chunks: vec![chunk(seed)],
             ..Default::default()
@@ -4150,7 +4150,7 @@ mod tests {
         );
         let part = |n, seed, size| PartMeta {
             number: n,
-            size,
+            size: azlin_proto::units::ByteSize::new(size),
             etag: azlin_proto::hex(&[seed; 16]),
             chunks: vec![chunk(seed)],
             at: 1,

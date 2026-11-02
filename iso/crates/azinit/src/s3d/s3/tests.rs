@@ -262,7 +262,7 @@ fn a_body_s_digests_are_checked_the_same_for_a_put_and_a_part() {
 fn a_multipart_object_is_held_to_5_tb_like_any_other() {
     let part = |number, size| azlin_proto::raft::PartMeta {
         number,
-        size,
+        size: azlin_proto::units::ByteSize::new(size),
         etag: format!("e{number}"),
         chunks: Vec::new(),
         at: 0,
@@ -1319,7 +1319,7 @@ fn a_share_s_parts_are_charged_to_it() {
         upload_id: "u".into(),
         part: azlin_proto::raft::PartMeta {
             number: 1,
-            size: 5,
+            size: azlin_proto::units::ByteSize::new(5),
             etag: "e".into(),
             chunks: Vec::new(),
             at: 0,

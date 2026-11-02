@@ -1397,7 +1397,7 @@ mod tests {
             bucket: bucket.into(),
             key: key.into(),
             meta: ObjectMeta {
-                size: 10,
+                size: azlin_proto::units::ByteSize::new(10),
                 etag: "e".into(),
                 created_at: 1,
                 ..Default::default()

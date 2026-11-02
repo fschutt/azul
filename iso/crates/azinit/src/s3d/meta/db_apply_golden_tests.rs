@@ -36,7 +36,7 @@ fn put(key: &str, at: i64) -> RaftRequest {
         bucket: B.into(),
         key: key.into(),
         meta: ObjectMeta {
-            size: 10,
+            size: azlin_proto::units::ByteSize::new(10),
             etag: format!("e-{key}"),
             created_at: at,
             ..Default::default()
@@ -61,7 +61,7 @@ fn proof(session: u8) -> Proof {
 fn part(number: u32, chunks: Vec<ChunkRef>) -> PartMeta {
     PartMeta {
         number,
-        size: 5,
+        size: azlin_proto::units::ByteSize::new(5),
         etag: azlin_proto::hex(&[number as u8; 16]),
         chunks,
         at: 30,
@@ -305,7 +305,7 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 bucket: B.into(),
                 key: "placed".into(),
                 meta: ObjectMeta {
-                    size: 20,
+                    size: azlin_proto::units::ByteSize::new(20),
                     etag: "ep".into(),
                     created_at: 40,
                     chunks: vec![placed(0), placed(1)],
@@ -631,7 +631,7 @@ fn c06_each_variant_s_refusing_branch_answers_as_the_spec_says() {
         bucket: B.into(),
         key: "placed".into(),
         meta: ObjectMeta {
-            size: 20,
+            size: azlin_proto::units::ByteSize::new(20),
             etag: "ep".into(),
             created_at: 40,
             chunks,

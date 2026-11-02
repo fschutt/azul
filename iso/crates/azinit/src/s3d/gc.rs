@@ -671,7 +671,7 @@ mod tests {
             bucket: "b".into(),
             key: "k".into(),
             meta: ObjectMeta {
-                size: u64::from(n) * 100,
+                size: azlin_proto::units::ByteSize::new(u64::from(n) * 100),
                 etag: "e".into(),
                 created_at: 11,
                 chunks: (0..n)

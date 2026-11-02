@@ -316,7 +316,7 @@ pub fn share_grant_msg(g: &crate::control::ShareGrant, version: i64) -> Vec<u8> 
         .text(&g.owner_drive)
         .text(&g.grantee_drive)
         .text(&g.perms)
-        .int(g.cap_bytes)
+        .int(g.cap_bytes.to_i64())
         .int(g.created_at)
         .opt_int(g.accepted_at)
         .opt_int(g.revoked_at)
@@ -2456,7 +2456,7 @@ mod tests {
             owner_drive: "d_x".into(),
             grantee_drive: "d_y".into(),
             perms: "rw".into(),
-            cap_bytes: 1 << 30,
+            cap_bytes: crate::units::ByteSize::gib(1),
             created_at: T0 - 60,
             accepted_at: Some(T0 - 30),
             revoked_at: None,
@@ -2489,7 +2489,7 @@ mod tests {
         );
         assert!(planted.snap.share_grants.is_empty(), "unsigned: no share");
         let bigger = crate::control::ShareGrant {
-            cap_bytes: 1 << 40,
+            cap_bytes: crate::units::ByteSize::tib(1),
             ..grant.clone()
         };
         let mut changed = snap_of(&grant, 2, true);

@@ -88,6 +88,38 @@ impl Value {
     }
 }
 
+/// The unit types are SQL integers: a size in bytes, a span in seconds, milliseconds or days, a
+/// time in unix seconds (ARCH27 RF8).
+impl From<crate::units::ByteSize> for Value {
+    fn from(v: crate::units::ByteSize) -> Self {
+        Value::Integer(v.to_i64())
+    }
+}
+
+impl From<crate::units::Secs> for Value {
+    fn from(v: crate::units::Secs) -> Self {
+        Value::Integer(v.to_i64())
+    }
+}
+
+impl From<crate::units::Millis> for Value {
+    fn from(v: crate::units::Millis) -> Self {
+        Value::Integer(i64::try_from(v.get()).unwrap_or(i64::MAX))
+    }
+}
+
+impl From<crate::units::Days> for Value {
+    fn from(v: crate::units::Days) -> Self {
+        Value::Integer(v.to_i64())
+    }
+}
+
+impl<C: crate::units::Clock> From<crate::units::UnixSecs<C>> for Value {
+    fn from(v: crate::units::UnixSecs<C>) -> Self {
+        Value::Integer(v.get())
+    }
+}
+
 impl From<i64> for Value {
     fn from(v: i64) -> Self {
         Value::Integer(v)

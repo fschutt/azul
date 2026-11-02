@@ -3268,7 +3268,7 @@ pub(crate) trait RestoreTarget: Send + Sync {
         &self,
         s: &Sidecar,
         declared: u64,
-        max_size: u64,
+        max_size: ByteSize,
         quota: QuotaCheck,
         body: BodyStream,
     ) -> impl std::future::Future<Output = Result<BodyWritten, String>> + Send;
@@ -3358,11 +3358,11 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
     // the session sized by the object's own length: an empty one too (TESTREVIEW27 report 5)
     let (declared, max_size) = restore_sizes(s);
     let written = t.write_body(s, declared, max_size, quota, body).await?;
-    if written.size != s.size.get() || (written.md5 != s.etag && !s.etag.contains('-')) {
+    if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
         t.abort(&written).await;
         return Err(format!(
             "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
-            written.size,
+            written.size.get(),
             written.md5,
             s.size.get(),
             s.etag
@@ -3383,7 +3383,7 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
     }
     let meta = ObjectMeta {
         version: 0,
-        size: written.size,
+        size: azlin_proto::units::ByteSize::new(written.size),
         // a multipart object keeps its ETag
         etag: s.etag.clone(),
         content_type: s.content_type.clone(),
@@ -3436,7 +3436,7 @@ impl RestoreTarget for Arc<Node> {
         &self,
         s: &Sidecar,
         declared: u64,
-        max_size: u64,
+        max_size: ByteSize,
         quota: QuotaCheck,
         body: BodyStream,
     ) -> Result<BodyWritten, String> {
@@ -3483,8 +3483,8 @@ impl RestoreTarget for Arc<Node> {
 /// What a restore's write of `s` declares and the most it takes (the session's size): exactly the
 /// object's length, so an empty object opens a session of one chunk id, not one sized for the
 /// largest object (which the leader refuses as over one entry, TESTREVIEW27 report 5).
-pub(crate) fn restore_sizes(s: &Sidecar) -> (u64, u64) {
-    (s.size.get(), s.size.get())
+pub(crate) fn restore_sizes(s: &Sidecar) -> (u64, ByteSize) {
+    (s.size.get(), s.size)
 }
 
 /// A restore's commit of one key as the node proposes it: once every node of the group reads

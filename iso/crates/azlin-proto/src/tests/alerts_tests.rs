@@ -824,7 +824,7 @@ fn a_nodes_conditions_read_back_and_a_broken_or_huge_text_is_failed() {
     );
     let huge = format!(
         r#"{{"dns_stale_since":1,"pad":"{}"}}"#,
-        "x".repeat(NodeConditions::MAX_BYTES)
+        "x".repeat(NodeConditions::MAX_BYTES.to_usize())
     );
     assert!(NodeConditions::parse(&huge).is_failed());
     assert_eq!(

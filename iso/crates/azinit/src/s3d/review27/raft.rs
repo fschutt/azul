@@ -46,7 +46,7 @@ fn put(key: &str) -> RaftRequest {
         bucket: "b".into(),
         key: key.into(),
         meta: ObjectMeta {
-            size: 1,
+            size: azlin_proto::units::ByteSize::new(1),
             etag: "e".into(),
             ..Default::default()
         },

@@ -443,7 +443,7 @@ impl Mem {
             bucket: "b".into(),
             key: key.into(),
             meta: ObjectMeta {
-                size: body.len() as u64,
+                size: azlin_proto::units::ByteSize::new(body.len() as u64),
                 etag: etag.into(),
                 created_at: at,
                 ..Default::default()
@@ -669,7 +669,7 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
             bucket: "b".into(),
             key: "shared/written by s1.txt".into(),
             meta: ObjectMeta {
-                size: 3,
+                size: azlin_proto::units::ByteSize::new(3),
                 etag: "e".into(),
                 created_at: 101,
                 ..Default::default()
@@ -989,15 +989,16 @@ impl RestoreTarget for Mem {
         &self,
         s: &Sidecar,
         declared: u64,
-        max_size: u64,
+        max_size: ByteSize,
         quota: QuotaCheck,
         body: BodyStream,
     ) -> Result<BodyWritten, String> {
         let bytes = read_all(body).await?;
-        if bytes.len() as u64 > max_size {
+        if ByteSize::of_len(bytes.len()) > max_size {
             return Err(format!(
-                "{} bytes past the session's {max_size}",
-                bytes.len()
+                "{} bytes past the session's {}",
+                bytes.len(),
+                max_size.get()
             ));
         }
         assert_eq!(
@@ -1007,7 +1008,7 @@ impl RestoreTarget for Mem {
         );
         let mut md5 = crate::util::Md5::default();
         md5.update(&bytes);
-        let size = bytes.len() as u64;
+        let size = ByteSize::of_len(bytes.len());
         self.pending.lock().unwrap().insert(s.key.clone(), bytes);
         let late = self.during_download.lock().unwrap().take();
         if let Some(key) = late {
@@ -1042,7 +1043,7 @@ impl RestoreTarget for Mem {
             bucket: s.bucket.clone(),
             key: s.key.clone(),
             meta: ObjectMeta {
-                size: s.size.get(),
+                size: azlin_proto::units::ByteSize::new(s.size.get()),
                 etag: s.etag.clone(),
                 created_at: s.created_at,
                 ..Default::default()
@@ -2372,7 +2373,7 @@ async fn the_read_back_checks_each_chunk_s_blake3() {
     let a = vec![1u8; 10];
     let b = vec![2u8; 7];
     let meta = ObjectMeta {
-        size: 17,
+        size: azlin_proto::units::ByteSize::new(17),
         etag: "x-2".into(),
         chunks: vec![
             azlin_proto::raft::ChunkRef::placed([1; 16], 10, *blake3::hash(&a).as_bytes(), 1),
@@ -3264,7 +3265,7 @@ fn st34_the_restore_commit_at_protocol_6_writes_nothing_over_a_deleted_version()
         bucket: "b".into(),
         key: "k".into(),
         meta: ObjectMeta {
-            size: 1,
+            size: azlin_proto::units::ByteSize::new(1),
             etag: "e".into(),
             created_at: at,
             ..Default::default()
@@ -3322,12 +3323,12 @@ fn every_write_body_caller_opens_a_session_within_one_entry() {
         MAX_OBJECT_SIZE.get(),
         u64::MAX,
     ] {
-        let limit = crate::s3d::placed::session_chunk_limit(0, max_size);
+        let limit = crate::s3d::placed::session_chunk_limit(0, ByteSize::new(max_size));
         assert!(limit <= most, "{max_size}: {limit} chunk ids");
         assert!(limit >= 1);
     }
     assert_eq!(
-        crate::s3d::placed::session_chunk_limit(0, MAX_PUT_SIZE.get()),
+        crate::s3d::placed::session_chunk_limit(0, MAX_PUT_SIZE),
         1280
     );
     for size in [0, 1, 4 << 20, crate::s3d::placed::ONE_ENTRY_BYTES.get()] {
@@ -3410,7 +3411,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
         quota,
     };
     let meta = ObjectMeta {
-        size: 0,
+        size: azlin_proto::units::ByteSize::new(0),
         etag: s.etag.clone(),
         ..Default::default()
     };

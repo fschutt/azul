@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::raft::{ChunkRef, Locator, CHUNK_SIZE};
+use azlin_proto::units::ByteSize;
 use bytes::{Bytes, BytesMut};
 use futures::stream::{FuturesUnordered, StreamExt};
 
@@ -407,7 +408,7 @@ pub struct Chunked<T> {
     /// SHA-256 of the whole body, hex: checked against `x-amz-content-sha256`.
     pub sha256: String,
     /// Bytes in the body.
-    pub size: u64,
+    pub size: ByteSize,
 }
 
 /// Cuts a streamed body into 4 MiB chunks and starts `spawn(index, bytes)` for each as it is
@@ -418,7 +419,7 @@ pub struct Chunked<T> {
 /// the block write and the placed (mode b) write.
 pub async fn chunked<S, T, F>(
     mut body: S,
-    max_size: u64,
+    max_size: ByteSize,
     mut spawn: F,
 ) -> Result<Chunked<T>, (NodeError, Vec<T>)>
 where
@@ -439,7 +440,7 @@ where
         match body.next().await {
             Some(Ok(bytes)) => {
                 size += bytes.len() as u64;
-                if size > max_size {
+                if size > max_size.get() {
                     return Err(failed(NodeError::TooLarge, chunks, inflight).await);
                 }
                 md5.update(&bytes);
@@ -483,7 +484,7 @@ where
         chunks,
         md5: azlin_proto::hex(&md5.finish()),
         sha256: azlin_proto::hex(&sha.finalize()),
-        size,
+        size: ByteSize::new(size),
     })
 }
 
@@ -507,8 +508,8 @@ async fn failed<T>(
 pub async fn write_body<S>(
     node: &Node,
     body: S,
-    max_size: u64,
-) -> Result<(Vec<ChunkRef>, String, String, u64), NodeError>
+    max_size: ByteSize,
+) -> Result<(Vec<ChunkRef>, String, String, ByteSize), NodeError>
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
 {

@@ -1176,8 +1176,8 @@ impl NodeConditions {
         if text.is_empty() {
             return Read::Absent;
         }
-        if text.len() > Self::MAX_BYTES {
-            return Read::Failed(format!("{} bytes, over {}", text.len(), Self::MAX_BYTES));
+        if text.len() > Self::MAX_BYTES.to_usize() {
+            return Read::Failed(format!("{} bytes, over {}", text.len(), Self::MAX_BYTES.to_usize()));
         }
         match serde_json::from_str(text) {
             Ok(c) => Read::Found(c),

@@ -258,7 +258,7 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
 fn round2_a_disks_missing_event_reaches_the_facts_and_pages() {
     let mut t = fixture();
     t.events.rows.push(args![2i64, "disks_missing", NOW - HOUR]);
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     let n = |id: i64| {
         f.nodes
             .iter()
@@ -763,7 +763,7 @@ fn silences_round_trip_through_their_rows_and_expire_ends_them_now() {
             alerts::Matcher::parse("node=7").unwrap(),
         ],
         NOW,
-        14 * DAY,
+        crate::units::Secs::new(14 * DAY as u64),
         "stage 1 keeps no copy",
         "felix",
     )

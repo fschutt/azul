@@ -38,7 +38,7 @@ const PROPOSED: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
 fn part(number: u32) -> PartMeta {
     PartMeta {
         number,
-        size: 1,
+        size: azlin_proto::units::ByteSize::new(1),
         etag: "e".into(),
         chunks: Vec::new(),
         at: 0,

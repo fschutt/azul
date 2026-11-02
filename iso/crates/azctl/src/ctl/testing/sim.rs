@@ -565,7 +565,7 @@ async fn leader_put(
         return Msg::Unavailable(format!("only {present} of {} pieces written", layout.n()));
     }
     let meta = ObjectMeta {
-        size: body.len() as u64,
+        size: azlin_proto::units::ByteSize::new(body.len() as u64),
         etag: azinit::util::md5_hex(&body),
         created_at: turmoil::elapsed().as_secs() as i64,
         chunks: vec![ChunkRef {
@@ -1269,7 +1269,7 @@ mod tests {
             bucket: "b".into(),
             key: key.into(),
             meta: ObjectMeta {
-                size: 1,
+                size: azlin_proto::units::ByteSize::new(1),
                 etag: format!("e-{key}"),
                 created_at: at,
                 ..Default::default()

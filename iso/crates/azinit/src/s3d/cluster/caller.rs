@@ -375,7 +375,7 @@ mod tests {
         };
         let part = || PartMeta {
             number: 1,
-            size: 1,
+            size: azlin_proto::units::ByteSize::new(1),
             etag: "e".into(),
             chunks: Vec::new(),
             at: 0,

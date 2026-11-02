@@ -135,7 +135,7 @@ impl ChunkRef {
 pub struct ObjectMeta {
     /// Set by the state machine: the log index of the write (monotonic, unique per block).
     pub version: u64,
-    pub size: u64,
+    pub size: crate::units::ByteSize,
     pub etag: String,
     pub content_type: Option<String>,
     pub user_meta: Vec<(String, String)>,
@@ -152,7 +152,7 @@ pub struct ObjectMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartMeta {
     pub number: u32,
-    pub size: u64,
+    pub size: crate::units::ByteSize,
     pub etag: String,
     pub chunks: Vec<ChunkRef>,
     pub at: i64,
@@ -1067,7 +1067,7 @@ pub struct MissingPiece {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListEntry {
     pub key: String,
-    pub size: u64,
+    pub size: crate::units::ByteSize,
     pub etag: String,
     pub last_modified: i64,
 }
@@ -1122,7 +1122,7 @@ mod tests {
                 upload_id: "u".into(),
                 part: PartMeta {
                     number: 1,
-                    size: 5,
+                    size: crate::units::ByteSize::new(5),
                     etag: "e".into(),
                     chunks: Vec::new(),
                     at: 1,

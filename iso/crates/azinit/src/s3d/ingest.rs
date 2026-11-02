@@ -307,7 +307,7 @@ pub struct Written {
     /// SHA-256 of the body, hex.
     pub sha256: String,
     /// Bytes in the body.
-    pub size: u64,
+    pub size: azlin_proto::units::ByteSize,
 }
 
 /// The chunk ids a session needs for a body of `declared` bytes: one per started 4 MiB, at least
@@ -327,7 +327,7 @@ pub async fn write_body<T, S, V>(
     nonce: [u8; 32],
     limit: u32,
     body: S,
-    max_size: u64,
+    max_size: azlin_proto::units::ByteSize,
 ) -> Result<Written, NodeError>
 where
     T: Shards,

@@ -64,7 +64,7 @@ fn commit(sid: u8, key: &str, size: u64, at: i64) -> RaftRequest {
         bucket: B.into(),
         key: key.into(),
         meta: ObjectMeta {
-            size,
+            size: azlin_proto::units::ByteSize::new(size),
             etag: format!("etag-{sid}"),
             created_at: at,
             chunks: chunks(sid, 1, size as u32),
@@ -443,7 +443,7 @@ fn a_put_of_a_placed_chunk_that_no_commit_proved_is_refused() {
         bucket: B.into(),
         key: "k".into(),
         meta: ObjectMeta {
-            size: 100,
+            size: azlin_proto::units::ByteSize::new(100),
             etag: "e".into(),
             chunks: chunks(1, 1, 100),
             ..Default::default()
@@ -495,7 +495,7 @@ fn a_placed_part_commits_with_its_own_session_and_completes_like_any_part() {
         upload_id: "u1".into(),
         part: PartMeta {
             number: 1,
-            size: 100,
+            size: azlin_proto::units::ByteSize::new(100),
             etag: "00112233445566778899aabbccddeeff".into(),
             chunks: chunks(1, 1, 100),
             at: 11,

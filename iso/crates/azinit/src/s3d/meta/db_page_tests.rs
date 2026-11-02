@@ -20,7 +20,7 @@ fn put(key: &str, at: i64) -> RaftRequest {
         bucket: B.into(),
         key: key.into(),
         meta: ObjectMeta {
-            size: 10,
+            size: azlin_proto::units::ByteSize::new(10),
             etag: format!("e-{key}-{at}"),
             created_at: at,
             ..Default::default()

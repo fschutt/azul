@@ -46,7 +46,7 @@ const AT: i64 = 1_700_000_002;
 fn meta() -> ObjectMeta {
     ObjectMeta {
         version: 0,
-        size: 4196,
+        size: crate::units::ByteSize::new(4196),
         etag: "etag".into(),
         content_type: Some("text/plain".into()),
         user_meta: vec![("k".into(), "v".into())],
@@ -62,7 +62,7 @@ fn meta() -> ObjectMeta {
 fn part() -> PartMeta {
     PartMeta {
         number: 2,
-        size: 5_242_880,
+        size: crate::units::ByteSize::new(5_242_880),
         etag: "pe".into(),
         chunks: vec![chunk_placed()],
         at: 1_700_000_001,

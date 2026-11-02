@@ -39,7 +39,7 @@ fn put(key: &str, etag: &str, at: i64) -> RaftRequest {
         bucket: B.into(),
         key: key.into(),
         meta: ObjectMeta {
-            size: 10,
+            size: azlin_proto::units::ByteSize::new(10),
             etag: etag.into(),
             created_at: at,
             ..Default::default()
@@ -369,7 +369,7 @@ fn a_refused_late_commit_ends_its_session() {
         bucket: B.into(),
         key: "k".into(),
         meta: ObjectMeta {
-            size: 10,
+            size: azlin_proto::units::ByteSize::new(10),
             etag: "e".into(),
             created_at: 11,
             chunks: vec![ChunkRef::placed(
@@ -460,7 +460,7 @@ fn st_34_a_refused_restore_commit_ends_its_session() {
         bucket: B.into(),
         key: "k".into(),
         meta: ObjectMeta {
-            size: 10,
+            size: azlin_proto::units::ByteSize::new(10),
             etag: "e".into(),
             created_at: 13,
             chunks: vec![ChunkRef::placed(
@@ -608,7 +608,7 @@ fn k12_1_a_session_is_committed_only_by_its_opener() {
         bucket: B.into(),
         key: "k".into(),
         meta: ObjectMeta {
-            size: 10,
+            size: azlin_proto::units::ByteSize::new(10),
             etag: "e".into(),
             created_at: 11,
             chunks: vec![ChunkRef::placed(

@@ -285,7 +285,7 @@ fn row(seed: &Seed) -> DiskRow {
         health: Some(health(clean(100))),
         assessment: None,
         live: Some(0),
-        live_bytes: Some(0),
+        live_bytes: Some(crate::units::ByteSize::ZERO),
         updated_at: 5000,
     }
 }

@@ -39,6 +39,7 @@ use azlin_proto::raft::{
     SESSION_SECS,
 };
 use azlin_proto::receipt::Receipt;
+use azlin_proto::units::ByteSize;
 use bytes::Bytes;
 use openraft::BasicNode;
 
@@ -455,7 +456,7 @@ pub struct BodyWritten {
     /// SHA-256 of the body, hex.
     pub sha256: String,
     /// Bytes in the body.
-    pub size: u64,
+    pub size: ByteSize,
     /// The upload session of a placed write; none for a block write.
     pub session: Option<[u8; 16]>,
     /// The shards' receipts of a placed write.
@@ -637,7 +638,8 @@ pub fn write_route<'a>(
 /// ([`super::raft::MAX_CHUNKS_PER_ENTRY`]): the leader refuses a session over it (the GC derives
 /// no more ids from an ended session's nonce), and a body that would need more is cut off at it
 /// (TESTREVIEW27 report 5: an empty object's restore asked for 5 TiB's ids and was refused).
-pub fn session_chunk_limit(declared: u64, max_size: u64) -> u32 {
+pub fn session_chunk_limit(declared: u64, max_size: ByteSize) -> u32 {
+    let max_size = max_size.get();
     let wanted = ingest::chunk_limit(if declared > 0 { declared } else { max_size });
     let most = u32::try_from(super::raft::MAX_CHUNKS_PER_ENTRY).unwrap_or(u32::MAX);
     wanted.min(most)
@@ -650,7 +652,7 @@ pub fn session_open(
     bucket: &str,
     replaces: Option<&str>,
     declared: u64,
-    max_size: u64,
+    max_size: ByteSize,
     quota: QuotaCheck,
     session: [u8; 16],
     nonce: [u8; 32],
@@ -680,7 +682,7 @@ pub async fn write_body<S>(
     declared: u64,
     quota: QuotaCheck,
     body: S,
-    max_size: u64,
+    max_size: ByteSize,
     share: Option<&str>,
 ) -> Result<BodyWritten, NodeError>
 where
@@ -795,7 +797,7 @@ pub async fn put_in_parts(
         let etag = chunks_etag(chunks);
         let part = PartMeta {
             number,
-            size: chunks.iter().map(|c| u64::from(c.len)).sum(),
+            size: azlin_proto::units::ByteSize::new(chunks.iter().map(|c| u64::from(c.len)).sum()),
             etag: etag.clone(),
             chunks: chunks.to_vec(),
             at: now(),
@@ -843,7 +845,7 @@ pub async fn write_in_parts<S>(
     share: Option<&str>,
     bucket: &str,
     key: &str,
-    size: u64,
+    size: ByteSize,
     content_type: Option<String>,
     user_meta: Vec<(String, String)>,
     quota: QuotaCheck,
@@ -857,7 +859,7 @@ where
     let upload_id = create_upload(node, bucket, key, content_type, user_meta).await?;
     let mut parts = Vec::new();
     let mut carry: Option<Bytes> = None;
-    let mut left = size;
+    let mut left = size.get();
     let mut number = 0u32;
     while left > 0 {
         number = number.saturating_add(1);
@@ -867,7 +869,17 @@ where
             carry: &mut carry,
             left: want,
         };
-        let written = match write_body(node, bucket, None, want, quota, part_body, want, None).await
+        let written = match write_body(
+            node,
+            bucket,
+            None,
+            want,
+            quota,
+            part_body,
+            ByteSize::new(want),
+            None,
+        )
+        .await
         {
             Ok(w) => w,
             Err(e) => {
@@ -875,12 +887,12 @@ where
                 return Err(e);
             }
         };
-        if written.size != want {
+        if written.size != ByteSize::new(want) {
             written.abort(node).await;
             abort_upload(node, bucket, &upload_id).await;
             return Err(NodeError::Body(format!(
                 "part {number}: {} bytes, {want} expected",
-                written.size
+                written.size.get()
             )));
         }
         let part = PartMeta {

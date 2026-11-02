@@ -1024,7 +1024,7 @@ impl S3 for AzlinS3 {
                 declared,
                 quota,
                 &mut body,
-                MAX_PUT_SIZE.get(),
+                MAX_PUT_SIZE,
                 cx.caller.share(),
             )
             .await
@@ -1045,7 +1045,7 @@ impl S3 for AzlinS3 {
             }
             let meta = ObjectMeta {
                 version: 0,
-                size: written.size,
+                size: azlin_proto::units::ByteSize::new(written.size),
                 etag: written.md5.clone(),
                 content_type: input.content_type.map(|c| c.to_string()),
                 user_meta: own_meta(user_meta(&input.metadata), cx.caller.operator()),
@@ -1422,7 +1422,7 @@ impl S3 for AzlinS3 {
             }
             let meta = ObjectMeta {
                 version: 0,
-                size: src.size,
+                size: azlin_proto::units::ByteSize::new(src.size),
                 etag: src.etag.clone(),
                 content_type: if replace {
                     input.content_type.map(|c| c.to_string())
@@ -1784,7 +1784,7 @@ impl S3 for AzlinS3 {
                 declared,
                 quota,
                 &mut body,
-                MAX_PUT_SIZE.get(),
+                MAX_PUT_SIZE,
                 cx.caller.share(),
             )
             .await
@@ -1799,7 +1799,7 @@ impl S3 for AzlinS3 {
                 .await?;
             let part = azlin_proto::raft::PartMeta {
                 number: input.part_number as u32,
-                size: written.size,
+                size: azlin_proto::units::ByteSize::new(written.size),
                 etag: written.md5.clone(),
                 chunks: written.chunks.clone(),
                 at: now(),

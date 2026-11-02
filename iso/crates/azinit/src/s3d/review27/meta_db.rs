@@ -60,7 +60,7 @@ fn create_upload(db: &mut MetaDb, index: u64) {
 fn put_part(db: &mut MetaDb, index: u64, number: u32, size: u64, seeds: &[u8]) {
     let part = PartMeta {
         number,
-        size,
+        size: azlin_proto::units::ByteSize::new(size),
         etag: azlin_proto::hex(&[number as u8; 16]),
         chunks: seeds.iter().map(|s| chunk(*s)).collect(),
         at: 1,

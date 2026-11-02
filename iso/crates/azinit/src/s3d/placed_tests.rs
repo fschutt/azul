@@ -261,7 +261,7 @@ fn a_placed_write_commits_with_its_proof_and_a_block_write_puts() {
     ));
     let part = PartMeta {
         number: 1,
-        size: 10,
+        size: azlin_proto::units::ByteSize::new(10),
         etag: "e".into(),
         chunks: Vec::new(),
         at: 0,

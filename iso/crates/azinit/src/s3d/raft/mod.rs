@@ -763,7 +763,7 @@ mod tests {
             bucket: "b".into(),
             key: key.into(),
             meta: azlin_proto::raft::ObjectMeta {
-                size: 1,
+                size: azlin_proto::units::ByteSize::new(1),
                 etag: "e".into(),
                 user_meta: vec![("x".into(), "y".repeat(meta_bytes))],
                 ..Default::default()

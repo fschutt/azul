@@ -923,7 +923,7 @@ mod tests {
                 bucket: bucket.into(),
                 key: key.into(),
                 meta: ObjectMeta {
-                    size: 100,
+                    size: azlin_proto::units::ByteSize::new(100),
                     etag: format!("e{id}"),
                     chunks: vec![chunk],
                     ..Default::default()
