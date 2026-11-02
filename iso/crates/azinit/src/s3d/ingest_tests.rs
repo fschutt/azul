@@ -134,7 +134,7 @@ async fn write(s: &Stage0, b: &[u8], limit: u32) -> Result<Written, NodeError> {
         NONCE,
         limit,
         stream(b),
-        1 << 40,
+        azlin_proto::units::ByteSize::tib(1),
     )
     .await
 }
@@ -163,7 +163,7 @@ async fn a_10_mib_object_becomes_three_chunks_of_six_shards_and_reads_back() {
     let s = stage0();
     let b = body(10 << 20);
     let w = write(&s, &b, 3).await.unwrap();
-    assert_eq!(w.size, b.len() as u64);
+    assert_eq!(w.size, azlin_proto::units::ByteSize::of_len(b.len()));
     assert_eq!(w.md5, azlin_proto::hex(&azlin_proto::s3req::md5_digest(&b)));
     assert_eq!(w.chunks.len(), 3);
     for (i, c) in w.chunks.iter().enumerate() {
@@ -281,7 +281,7 @@ async fn an_empty_body_has_no_chunks() {
     let s = stage0();
     let w = write(&s, &[], 1).await.unwrap();
     assert!(w.chunks.is_empty() && w.receipts.is_empty());
-    assert_eq!(w.size, 0);
+    assert_eq!(w.size, azlin_proto::units::ByteSize::ZERO);
 }
 
 #[test]
@@ -331,7 +331,7 @@ async fn a_write_puts_nothing_on_a_disk_the_overlay_skips() {
         NONCE,
         3,
         stream(&b),
-        1 << 40,
+        azlin_proto::units::ByteSize::tib(1),
     )
     .await
     .unwrap();

@@ -231,7 +231,7 @@ fn a_placed_write_commits_with_its_proof_and_a_block_write_puts() {
         chunks: vec![ChunkRef::placed([1; 16], 10, [2; 32], 4)],
         md5: "m".into(),
         sha256: "s".into(),
-        size: 10,
+        size: azlin_proto::units::ByteSize::new(10),
         session: Some([7; 16]),
         receipts: Vec::new(),
         quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(100)),

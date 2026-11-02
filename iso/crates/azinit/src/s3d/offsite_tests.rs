@@ -1401,7 +1401,7 @@ async fn a_lost_chunk_comes_back_from_the_copy_byte_for_byte() {
         [9; 32],
         3,
         futures::stream::iter(pieces),
-        1 << 40,
+        azlin_proto::units::ByteSize::tib(1),
     )
     .await
     .unwrap();
@@ -2954,7 +2954,7 @@ async fn a_restored_body_unlike_the_copy_s_etag_or_length_is_given_up() {
 async fn an_object_over_one_entry_is_restored_in_parts_absent_only() {
     let line = crate::s3d::placed::ONE_ENTRY_BYTES;
     let mut big = side_of("big", b"x");
-    big.size = ByteSize::new(line + 1);
+    big.size = line.saturating_add(ByteSize::new(1));
     let dst = Mem::new();
     dst.client_put_delete("big", 10);
     let r = restore_write(&dst, &big, "p", body_of(b"x")).await.unwrap();
@@ -2977,7 +2977,7 @@ async fn an_object_over_one_entry_is_restored_in_parts_absent_only() {
     assert_eq!(r, Restored::Written);
     assert_eq!(fresh.in_parts.lock().unwrap().len(), 1);
     let mut at_line = side_of("k", b"x");
-    at_line.size = ByteSize::new(line);
+    at_line.size = line;
     let other = Mem::new();
     let e = restore_write(&other, &at_line, "p", body_of(b"x"))
         .await
@@ -3405,7 +3405,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
         chunks: Vec::new(),
         md5: s.etag.clone(),
         sha256: String::new(),
-        size: 0,
+        size: ByteSize::ZERO,
         session: Some([7; 16]),
         receipts: Vec::new(),
         quota,
@@ -3429,7 +3429,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
         .object("b", "empty", false)
         .unwrap()
         .expect("the empty object");
-    assert_eq!(m.size, 0);
+    assert_eq!(m.size, ByteSize::ZERO);
 }
 
 /// DURABLE27 round 2 (a K4 pattern): a restore's progress lived in memory. A restart in the middle

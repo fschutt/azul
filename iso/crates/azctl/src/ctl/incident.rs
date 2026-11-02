@@ -209,7 +209,7 @@ pub fn share_rows(
                 grantee: g.grantee_drive,
                 prefix: g.prefix,
                 perms: g.perms,
-                cap: azlin_proto::units::ByteSize::from_i64(g.cap_bytes).unwrap_or_default(),
+                cap: g.cap_bytes,
                 created_at: g.created_at,
                 accepted_at: g.accepted_at,
                 revoked_at: g.revoked_at,
@@ -1220,7 +1220,11 @@ mod revoke_tests {
             }
             let on_owner = "from revocations where drive = 'd_y'";
             revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
-            assert_eq!(count(&ctl, on_owner).await, 0, "a member's revoke cuts no share");
+            assert_eq!(
+                count(&ctl, on_owner).await,
+                0,
+                "a member's revoke cuts no share"
+            );
             let done = revoke(&ctl, "d_x", None, false).await.unwrap();
             assert_eq!(done.result["shares_revoked"], json!(1), "{}", done.result);
             let rows = ctl
@@ -1242,7 +1246,11 @@ mod revoke_tests {
             };
             let sig = r.opt_str("sig");
             assert!(
-                rowsig::signed_by_any(&[master()], &rowsig::revocation_msg(&signed), sig.as_deref()),
+                rowsig::signed_by_any(
+                    &[master()],
+                    &rowsig::revocation_msg(&signed),
+                    sig.as_deref()
+                ),
                 "the nodes honour it signed: {sig:?}"
             );
             assert_eq!(

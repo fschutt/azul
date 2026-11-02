@@ -1201,7 +1201,7 @@ mod tests {
         };
         let mut put = entry(1, "k");
         if let EntryPayload::Normal(RaftRequest::Put { meta, .. }) = &mut put.payload {
-            meta.size = 1000;
+            meta.size = azlin_proto::units::ByteSize::new(1000);
             meta.chunks = vec![chunk.clone()];
         }
         sm.apply(vec![put]).await.unwrap();

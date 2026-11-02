@@ -186,7 +186,7 @@ fn r22_an_uploads_head_is_read_without_its_parts_chunk_lists() {
     db.conn.execute("delete from chunks", []).unwrap();
     let up = db.upload("b", "u");
     let parts: Vec<(u32, u64)> = match &up {
-        Ok(Some(u)) => u.parts.iter().map(|p| (p.number, p.size)).collect(),
+        Ok(Some(u)) => u.parts.iter().map(|p| (p.number, p.size.get())).collect(),
         _ => Vec::new(),
     };
     assert!(

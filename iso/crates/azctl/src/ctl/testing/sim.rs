@@ -441,7 +441,7 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
                 let objects = db.list(BUCKET, "", None, None, 1000).map(|l| {
                     l.entries
                         .into_iter()
-                        .map(|e| (e.key, e.etag, e.size))
+                        .map(|e| (e.key, e.etag, e.size.get()))
                         .collect::<Vec<_>>()
                 });
                 (missing, objects)
@@ -637,7 +637,7 @@ async fn get(h: &Arc<Host>, key: &str) -> Msg {
         Ok(None) => return Msg::NotFound,
         Err(e) => return Msg::Unavailable(e.to_string()),
     };
-    let mut out = Vec::with_capacity(meta.size as usize);
+    let mut out = Vec::with_capacity(meta.size.to_usize());
     for chunk in &meta.chunks {
         let have = fetch_pieces(h, chunk).await;
         match ec::decode(h.layout, chunk.len as usize, &have) {

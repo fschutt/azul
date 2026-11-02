@@ -555,3 +555,43 @@ fn four_of_six_without_a_start_time_is_red() {
         row(&a, "redundancy")
     );
 }
+
+/// ARCH27 K8 PATTERN (`health.rs` pghealth::assess against the operator's now): a node's
+/// `at_risk_since` and scrub stamps are on its own clock, and were read against this computer's.
+/// A node two hours behind with a group at risk for ten minutes paged red at once, and one two
+/// hours ahead with a group at risk for three hours stayed amber. Each stamp is read against the
+/// time its node took the report (`health.at`).
+#[test]
+fn k8_a_node_s_stamps_are_read_on_its_own_clock_not_the_operator_s() {
+    let at_risk = |offset: i64, for_secs: i64| {
+        let mut i = input(NOW);
+        let h = &mut i.nodes[0].health;
+        *h = health(NOW + offset);
+        h.histogram.pgs[6] -= 1;
+        h.histogram.pgs[4] += 1;
+        h.at_risk_since = Some(NOW + offset - for_secs);
+        row(&assess(&i), "redundancy").level
+    };
+    assert_eq!(
+        at_risk(-2 * 3600, 600),
+        Level::Amber,
+        "two hours behind, ten minutes"
+    );
+    assert_eq!(
+        at_risk(2 * 3600, 3 * 3600),
+        Level::Red,
+        "two hours ahead, three hours"
+    );
+    assert_eq!(at_risk(0, 2 * 3600), Level::Red);
+    // a deep scrub a day ago on a node 40 days behind is not late
+    let mut i = input(NOW);
+    i.nodes[0].health = health(NOW - 40 * 86_400);
+    let a = assess(&i);
+    assert!(
+        a.rows
+            .iter()
+            .all(|r| r.id != "scrub" || r.level == Level::Green),
+        "a scrub a day old on the node's clock is late on this one: {:?}",
+        a.rows
+    );
+}

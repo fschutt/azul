@@ -180,7 +180,7 @@ fn disk_fills(d: &DiskStatusDoc) -> Vec<DiskFill> {
                 .evacuations
                 .iter()
                 .find(|e| e.label == x.label && e.state == "running")
-                .map(|e| e.bytes),
+                .map(|e| e.bytes.get()),
         })
         .collect()
 }
@@ -210,7 +210,7 @@ pub fn node_fill_block(d: &DiskStatusDoc) -> NodeFill {
     if !running.is_empty() {
         n.state = MoveState::Evacuating;
         n.moved_pieces = running.iter().map(|e| e.moved).sum();
-        n.moved_bytes = running.iter().map(|e| e.bytes).sum();
+        n.moved_bytes = running.iter().map(|e| e.bytes.get()).sum();
         // what of each evacuating disk did not move yet (its volumes keep their bytes until
         // the disk is let go, so its use less what moved is what is left)
         n.remaining_bytes = n
@@ -223,7 +223,7 @@ pub fn node_fill_block(d: &DiskStatusDoc) -> NodeFill {
     }
     if let Some(r) = &d.last_rebalance {
         n.moved_pieces = r.moved;
-        n.moved_bytes = r.bytes;
+        n.moved_bytes = r.bytes.get();
     }
     if d.rebalancing {
         n.state = MoveState::Rebalancing;

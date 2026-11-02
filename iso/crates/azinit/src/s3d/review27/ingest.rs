@@ -128,7 +128,16 @@ async fn write<T: Shards, V: Views + Clone>(
     b: &[u8],
 ) -> Result<Written, NodeError> {
     let limit = u32::try_from(b.len().div_ceil(4 << 20).max(1)).unwrap();
-    write_body(t.clone(), views, BUCKET, NONCE, limit, stream(b), 1 << 40).await
+    write_body(
+        t.clone(),
+        views,
+        BUCKET,
+        NONCE,
+        limit,
+        stream(b),
+        azlin_proto::units::ByteSize::tib(1),
+    )
+    .await
 }
 
 /// R20: a ranged read (AzDrive's one GET per file of a pack) asks only the data shard(s) holding

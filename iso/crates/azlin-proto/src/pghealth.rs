@@ -566,6 +566,16 @@ fn some(items: &[String]) -> String {
     }
 }
 
+/// The time `h`'s node took its report, on its own clock: what the node's stamps are read
+/// against. A report without one (from before the field), this computer's now.
+fn node_now(input: &CheckInput, h: &PgHealth) -> i64 {
+    if h.at > 0 {
+        h.at
+    } else {
+        input.now
+    }
+}
+
 /// The verdict of `azctl check`: one row per thing looked at, the worst row decides.
 pub fn assess(input: &CheckInput) -> Assessment {
     let mut rows = Vec::new();
@@ -685,11 +695,17 @@ pub fn assess(input: &CheckInput) -> Assessment {
 
     // redundancy per placement group
     let lost: u64 = input.nodes.iter().map(|n| n.health.lost_chunks).sum();
-    let at_risk = input
+    // how long a group has been at risk: each node's stamp read on its own clock, against the
+    // time that node took its report (ARCH27 K8 PATTERN: against this computer's now, a node
+    // whose clock ran two hours behind paged at once, one ahead never did)
+    let at_risk_age = input
         .nodes
         .iter()
-        .filter_map(|n| n.health.at_risk_since)
-        .min();
+        .filter_map(|n| {
+            let since = n.health.at_risk_since?;
+            Some(node_now(input, &n.health).saturating_sub(since))
+        })
+        .max();
     let gap = u64::from(PG_COUNT).saturating_sub(hist.total());
     let low4 = hist.below(5);
     let low5 = hist.below(6).saturating_sub(low4);
@@ -710,7 +726,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
         ));
     } else if low4 > 0 {
         // K5: groups at 4 of 6 since a time nobody reported may be past the page already
-        let since = at_risk.map(|t| input.now.saturating_sub(t));
+        let since = at_risk_age;
         let level = match since {
             Some(s) if s <= AT_RISK_PAGE_SECS.to_i64() => Level::Amber,
             Some(_) | None => Level::Red,
@@ -850,7 +866,9 @@ pub fn assess(input: &CheckInput) -> Assessment {
         for d in &n.health.disks {
             findings = findings.saturating_add(d.findings);
             let old = match d.deep_scrub_at {
-                Some(t) => input.now.saturating_sub(t) > DEEP_SCRUB_LATE_SECS.to_i64(),
+                Some(t) => {
+                    node_now(input, &n.health).saturating_sub(t) > DEEP_SCRUB_LATE_SECS.to_i64()
+                }
                 None => true,
             };
             if old && d.condition == DiskCondition::In {
