@@ -225,3 +225,28 @@ fn the_stamp_takes_retained_bytes_and_orphaned_shares_off_the_quota() {
         assert_eq!(stamped(&mut req), restore, "{req:?}");
     }
 }
+
+/// K1-6: an index commit on a read-only drive carries the drive's line (its bytes at the freeze
+/// and an allowance) as its quota; the leader replaced it with the plan's, so concurrent commits,
+/// each fitting the line alone, applied past it. The line stays when it is the lower; a drive
+/// that takes writes is stamped with the plan's quota whatever the front put there.
+#[test]
+fn k1_6_a_read_only_drive_keeps_its_index_line() {
+    let mut frozen = bucket("d-ro", 1000);
+    frozen.read_only = true;
+    let st = snap(vec![frozen, bucket("d-a", 1000)]);
+    let line = QuotaCheck::Enforce(StoredBytes(300));
+    for mut req in writes("d-ro", line) {
+        stamp_quota(&mut req, &st, 0, true).expect("a known bucket");
+        assert_eq!(stamped(&mut req), line, "the line was lifted: {req:?}");
+    }
+    // never above the plan's quota less what it no longer owns
+    for mut req in writes("d-ro", QuotaCheck::Enforce(StoredBytes(5000))) {
+        stamp_quota(&mut req, &st, 900, true).expect("a known bucket");
+        assert_eq!(stamped(&mut req), QuotaCheck::Enforce(StoredBytes(100)));
+    }
+    for mut req in writes("d-a", line) {
+        stamp_quota(&mut req, &st, 0, true).expect("a known bucket");
+        assert_eq!(stamped(&mut req), QuotaCheck::Enforce(StoredBytes(1000)));
+    }
+}

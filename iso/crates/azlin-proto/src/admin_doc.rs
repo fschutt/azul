@@ -771,7 +771,7 @@ pub struct GcStatus {
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct GcPass {
     pub at: i64,
-    /// Chunk ids the queues named.
+    /// Chunk ids this pass's page of the queues named (a pass reads a page of them).
     pub queued: u64,
     /// Shards dropped from this server's disks.
     pub dropped: u64,
