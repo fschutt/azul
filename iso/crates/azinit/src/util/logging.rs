@@ -384,7 +384,12 @@ mod tests {
     /// The production code of a source file: test modules (`#[cfg(test)] mod ...` to the end)
     /// cut off.
     fn production(src: &str) -> &str {
-        src.find("#[cfg(test)]\nmod ").map_or(src, |at| &src[..at])
+        // an inline test module (`mod tests {`), not a declared one (`mod tests;`)
+        let inline = src.match_indices("#[cfg(test)]\nmod ").find(|(at, _)| {
+            let line = src[*at..].lines().nth(1).unwrap_or("");
+            line.trim_end().ends_with('{')
+        });
+        inline.map_or(src, |(at, _)| &src[..at])
     }
 
     /// The literal `"kind"` right after `rest` (spaces and line breaks skipped).
@@ -405,7 +410,7 @@ mod tests {
             let rest = &code[i + "target: \"azlin::".len()..];
             let k: String = rest
                 .chars()
-                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
                 .collect();
             if !k.is_empty() {
                 out.push(k);

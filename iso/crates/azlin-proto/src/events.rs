@@ -79,6 +79,7 @@ event_kinds! {
     BucketMove = "bucket_move" => EventClass::Info, Origin::Node;
     Burnin = "burnin" => EventClass::Info, Origin::Node;
     Cache = "cache" => EventClass::Info, Origin::Node;
+    Canary = "canary" => EventClass::Info, Origin::Node;
     ChunkMismatch = "chunk_mismatch" => EventClass::Info, Origin::Node;
     Cluster = "cluster" => EventClass::Info, Origin::Node;
     ClusterIdentity = "cluster_identity" => EventClass::Info, Origin::Node;
@@ -108,6 +109,7 @@ event_kinds! {
     DisksServerWide = "disks_server_wide" => EventClass::Paged, Origin::Node;
     Dns = "dns" => EventClass::Info, Origin::Node;
     DnsForget = "dns_forget" => EventClass::Info, Origin::Node;
+    Durable = "durable" => EventClass::Info, Origin::Node;
     Evacuation = "evacuation" => EventClass::Info, Origin::Node;
     EventsDropped = "events_dropped" => EventClass::Paged, Origin::Node;
     Firewall = "firewall" => EventClass::Info, Origin::Node;
@@ -122,6 +124,7 @@ event_kinds! {
     Kernel = "kernel" => EventClass::Info, Origin::Node;
     Kmsg = "kmsg" => EventClass::Info, Origin::Node;
     Leader = "leader" => EventClass::Info, Origin::Node;
+    LeaderJobs = "leader_jobs" => EventClass::Info, Origin::Node;
     Limits = "limits" => EventClass::Info, Origin::Node;
     Liveness = "liveness" => EventClass::Info, Origin::Node;
     Log = "log" => EventClass::Info, Origin::Node;
@@ -142,6 +145,7 @@ event_kinds! {
     Panic = "panic" => EventClass::Info, Origin::Node;
     Persist = "persist" => EventClass::Info, Origin::Node;
     PgAtRisk = "pg_at_risk" => EventClass::Paged, Origin::Node;
+    PgCheck = "pg_check" => EventClass::Info, Origin::Node;
     PgEngine = "pg_engine" => EventClass::Info, Origin::Node;
     PgRepair = "pg_repair" => EventClass::Info, Origin::Node;
     PieceLost = "piece_lost" => EventClass::Paged, Origin::Node;
@@ -184,6 +188,8 @@ event_kinds! {
     Vswitch = "vswitch" => EventClass::Info, Origin::Node;
     OperatorCredential = "operator_credential" => EventClass::OwnQuery, Origin::ControlPlane;
     LockdownPending = "lockdown_pending" => EventClass::Info, Origin::ControlPlane;
+    Platform = "platform" => EventClass::Info, Origin::Node;
+    S3 = "s3" => EventClass::Info, Origin::Node;
 }
 
 impl EventKind {
