@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use azlin_proto::admin_doc::NetStatus;
 use azlin_proto::node_toml::NodeToml;
+use azlin_proto::units::UnixSecs;
 
 use super::firewall::{self, Firewall, Kernel};
 
@@ -195,7 +196,7 @@ impl NetExtras {
         self.firewall_failed_since =
             azlin_proto::alerts::since(self.firewall_failed_since, failed, t);
         let doc = NetStatus {
-            at: Some(t),
+            at: Some(UnixSecs::new(t)),
             firewall: azlin_proto::admin_doc::FirewallStatus {
                 failed_since: self.firewall_failed_since,
                 ..now.firewall.clone()
