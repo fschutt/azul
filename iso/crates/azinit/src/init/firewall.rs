@@ -1210,13 +1210,19 @@ mod tests {
         }
     }
 
+    /// Off is a dev build's choice alone (a release build keeps it on); the default is on.
+    #[cfg(feature = "dev")]
     #[test]
     fn with_the_firewall_off_nothing_filters_and_a_left_over_table_is_removed() {
+        let off = || FwCfg {
+            enabled: false,
+            ..FwCfg::default()
+        };
         let mut nf = Fake {
             fail: None,
             sent: vec![],
         };
-        let fw = Firewall::boot(Some(&node(FwCfg::default())), &mut nf, 1);
+        let fw = Firewall::boot(Some(&node(off())), &mut nf, 1);
         assert!(!fw.enabled && !fw.applied && fw.error.is_none());
         assert_eq!(fw.status().state, FirewallState::Off);
         assert_eq!(
@@ -1231,7 +1237,7 @@ mod tests {
             fail: Some("Protocol not supported".into()),
             sent: vec![],
         };
-        let fw = Firewall::boot(Some(&node(FwCfg::default())), &mut none, 1);
+        let fw = Firewall::boot(Some(&node(off())), &mut none, 1);
         assert!(fw.error.is_none(), "off is off, whatever the kernel has");
         let fw = Firewall::boot(None, &mut none, 1);
         assert_eq!(fw.status().state, FirewallState::Off, "no node.toml");
