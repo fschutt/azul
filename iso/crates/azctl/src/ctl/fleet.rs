@@ -1538,6 +1538,14 @@ async fn provision_steps(
             format!("a node named {name} exists already"),
         ));
     }
+    // the run that stopped created its server before it registered the node: another
+    // --create would order (and bill) a second one
+    if resuming && o.create.is_some() {
+        return Err(out::err(
+            out::REFUSED,
+            format!("{name} was registered by a run that created its server already: run it again with that server (--server <id> --ip <ip>), not --create"),
+        ));
+    }
     let offsite = offsite.map_err(|e| out::err(out::REFUSED, e))?;
     let boot = boot?;
     if let Some(e) = disks_refused {
