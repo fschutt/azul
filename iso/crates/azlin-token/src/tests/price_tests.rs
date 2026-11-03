@@ -536,7 +536,7 @@ fn a_tokens_only_order_is_stored_as_one() {
 fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
     use crate::drives::pending_tests::{call, rows, T};
     let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
-    let redeem = |ladder: Ladder| -> (u16, Value, Vec<String>) {
+    let redeem_on = |ladders: &[(Ladder, bool)]| -> (u16, Value, Vec<String>) {
         let mut answers = rows("owner", false);
         let voucher: Row = vec![
             ("tier", json!(null)),
@@ -546,7 +546,7 @@ fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
             ("voided", json!(0)),
         ];
         answers.push(("from vouchers where code_hash", vec![voucher]));
-        answers.extend(priced_answers(&[(ladder, true)]));
+        answers.extend(priced_answers(ladders));
         let (svc, sent) = priced(answers);
         let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
         let sql = sent
@@ -557,8 +557,10 @@ fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
             .collect();
         (r.status, body_of(&r), sql)
     };
+    let redeem = |ladder: Ladder| redeem_on(&[(ladder, true)]);
     // EUR 10 on 100GB at EUR 1.49 a month: 1000 x 30 / 149 = 201 days
     let monthly = with_price(decided(1, 0), "100GB", 149, 1490);
+    let monthly_v1 = monthly.clone();
     let (status, answer, sql) = redeem(monthly.clone());
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["days_added"], 201, "{answer}");
@@ -597,6 +599,16 @@ fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
         !sql.iter().any(|s| s.contains("update vouchers")),
         "not spent: {sql:#?}"
     );
+    // TESTREVIEW27 price_tests.rs:383 (`tier_anywhere`): the drive's tier is no longer sold - the
+    // active ladder (version 2) dropped it - and its worth is still read from the signed ladder
+    // that sold it (version 1): 201 days, the voucher spent
+    let mut dropped = with_price(decided(2, 0), "100GB", 149, 1490);
+    dropped.tiers.retain(|t| t.id != "100GB");
+    assert!(!dropped.tiers.is_empty(), "the active ladder sells other tiers");
+    let (status, answer, sql) = redeem_on(&[(monthly_v1, true), (dropped, true)]);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["days_added"], 201, "{answer}");
+    assert!(sql.iter().any(|s| s.contains("update vouchers")));
 }
 
 #[test]
