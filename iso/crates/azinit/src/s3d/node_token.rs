@@ -392,7 +392,7 @@ mod tests {
         );
         // it can again: the next look stores it, and nothing is pending after
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "node_id = 3\ncontrol_token = \"old\"\n").unwrap();
+        std::fs::write(&path, node_toml("old").to_toml()).unwrap();
         assert_eq!(persist_pending(&target, pending).await, None);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(&renewed), "{text}");
@@ -526,12 +526,12 @@ mod tests {
         assert!(unseal(&sealed, &other).is_err());
     }
 
-    #[test]
-    fn the_renewed_token_reaches_node_toml_and_nothing_else_changes() {
-        let n = NodeToml {
+    /// A whole node.toml (node 4) holding `token`.
+    fn node_toml(token: &str) -> NodeToml {
+        NodeToml {
             node_id: 4,
             seed: Seed::generate(),
-            control_token: "eyJold".into(),
+            control_token: token.into(),
             control_url: None,
             admin_token_sha256: Some("ab".repeat(32)),
             admin_token_set_at: None,
@@ -552,7 +552,12 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn the_renewed_token_reaches_node_toml_and_nothing_else_changes() {
+        let n = node_toml("eyJold");
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());
         assert_eq!(

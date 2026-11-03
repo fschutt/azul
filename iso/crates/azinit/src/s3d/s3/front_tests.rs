@@ -428,9 +428,11 @@ async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_
     let list = [("list-type", "2")];
     // the line itself over HTTP (TESTREVIEW27 front_tests.rs:389): each request is made right
     // after a second begins, so s3s's clock and the one that dated it read the same second, and
-    // exactly 900 s either way is taken while 901 s is refused and named; a margin either side
+    // 900 s ahead is taken while 901 s is refused and named; behind, s3s's sub-second clock
+    // reads a date 900 s old as 900.02 s (TESTROUND28), so 899 s is the last one taken; a margin
+    // either side
     for (offset, taken) in [
-        (-900, true),
+        (-899, true),
         (900, true),
         (-901, false),
         (901, false),

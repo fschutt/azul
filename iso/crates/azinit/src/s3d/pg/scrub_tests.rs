@@ -178,7 +178,7 @@ async fn a_scrub_step_on_a_lost_volume_forgets_its_rows_and_moves_on_but_an_unmo
 ) {
     let s = Stage0::with_volume(64 * 1024);
     let disk = s.placement(chunk(4).pg).disks[0];
-    fill(&s, disk, 40).await;
+    fill(&s, disk, 80).await;
     let sealed: Vec<u32> = s
         .store
         .volumes(disk)
@@ -192,7 +192,7 @@ async fn a_scrub_step_on_a_lost_volume_forgets_its_rows_and_moves_on_but_an_unmo
     let (dir, _) = s.store.paths(disk).unwrap();
     // a shard the first sealed volume holds
     let mut in_first = None;
-    for i in 0..40u32 {
+    for i in 0..80u32 {
         let c = chunk(10_000 + i);
         let (path, _, _) = s.store.locate(disk, &skey(&c, 0)).await.unwrap();
         if volume_of(&path) == sealed[0] {

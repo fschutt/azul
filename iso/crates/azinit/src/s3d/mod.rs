@@ -3417,14 +3417,22 @@ mod tests {
         let beside: Vec<&str> = std::iter::once(CONTROL_CACHE_FILE)
             .chain(control_files)
             .collect();
+        // the sticky file is decoded and merged at start (4a39174f): a real one, empty
+        let content = |name: &str| {
+            if name == control::STICKY_FILE {
+                serde_json::to_string(&azlin_proto::rowsig::Sticky::default()).unwrap()
+            } else {
+                format!("{name} of d1")
+            }
+        };
         for name in &beside {
-            std::fs::write(d1.join(name), format!("{name} of d1")).unwrap();
+            std::fs::write(d1.join(name), content(name)).unwrap();
         }
         settle_state_home(&state::StateHome::at(&ssd), &[d1.clone(), d2.clone()]).unwrap();
         for name in &beside {
             assert_eq!(
                 std::fs::read_to_string(ssd.join(name)).ok(),
-                Some(format!("{name} of d1")),
+                Some(content(name)),
                 "{name} is not carried to the state home (the state::StateFile registry)"
             );
         }

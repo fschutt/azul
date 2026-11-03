@@ -344,9 +344,17 @@ async fn r21_a_newer_map_that_moves_a_position_gets_the_shard_at_its_new_home() 
         "R21: position 3 was not resent to its new home (old home {})",
         home.disks[3]
     );
-    assert!(
-        w.receipts.iter().all(|r| r.epoch == 2),
-        "R21: receipts of the old epoch: {:?}",
-        w.receipts.iter().map(|r| r.epoch).collect::<Vec<_>>()
-    );
+    // every position at its epoch-2 home; a disk both epochs place the same answers the resend
+    // with the receipt it kept (epoch 1), which a commit takes (an older epoch is not refused)
+    for r in &w.receipts {
+        let p = usize::from(r.pos);
+        assert_eq!(
+            r.disk, moved.disks[p],
+            "R21: position {p} is not at its epoch-2 home"
+        );
+        assert!(
+            r.epoch == 2 || home.disks[p] == moved.disks[p],
+            "R21: position {p} moved but kept its epoch-1 receipt"
+        );
+    }
 }
