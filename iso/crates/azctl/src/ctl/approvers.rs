@@ -528,9 +528,9 @@ pub fn plan_of_doc(
     })
 }
 
-/// The groups that signed `doc` with `sigs`, for people: one line per valid signature line
-/// ("release key <id>", "approver <name>"). Two approvers are still one group: the count that
-/// decides is [`approval::groups`].
+/// The groups that signed `doc` with `sigs`, for people: one line per release key that signed
+/// ("release key <id>") and one line for all approvers that signed ("approver <name>, <name>"),
+/// since two approvers are one group, as in [`approval::groups`], the count that decides.
 pub fn groups_of(
     doc: &str,
     sigs: &str,
@@ -538,6 +538,7 @@ pub fn groups_of(
     previous: Option<&ApproverSet>,
 ) -> Vec<String> {
     let mut named = Vec::new();
+    let mut approvers: Vec<&str> = Vec::new();
     for line in sigs.lines() {
         if approval::groups(doc, &format!("{line}\n"), keys, previous) == 0 {
             continue;
@@ -545,17 +546,23 @@ pub fn groups_of(
         let mut p = line.split_whitespace();
         let what = match (p.next(), p.next()) {
             (Some("release"), Some(kid)) => format!("release key {kid}"),
-            (Some("approver"), Some(id)) => format!(
-                "approver {}",
-                previous
+            (Some("approver"), Some(id)) => {
+                let name = previous
                     .and_then(|s| s.approvers.iter().find(|a| a.device_id == id))
-                    .map_or(id, |a| a.name.as_str())
-            ),
+                    .map_or(id, |a| a.name.as_str());
+                if !approvers.contains(&name) {
+                    approvers.push(name);
+                }
+                continue;
+            }
             _ => continue,
         };
         if !named.contains(&what) {
             named.push(what);
         }
+    }
+    if !approvers.is_empty() {
+        named.push(format!("approver {}", approvers.join(", ")));
     }
     named
 }
