@@ -44,7 +44,7 @@ fn row(lifecycle: Lifecycle, state: Option<DiskState>) -> DiskRow {
         }),
         assessment: None,
         live: None,
-        live_bytes: Some(0),
+        live_bytes: Some(azlin_proto::units::ByteSize::new(0)),
         updated_at: T0,
     }
 }

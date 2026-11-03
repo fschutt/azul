@@ -457,7 +457,7 @@ fn the_moves_need_a_running_environment_and_the_tracker_needs_no_node() {
     t.push(doc(0, 0, 1000));
     let v = t.push(doc(1_000, 100, 900));
     assert_eq!(v.rate, Some(100));
-    assert_eq!(v.eta_secs, Some(9));
+    assert_eq!(v.eta_secs, Some(azlin_proto::units::Secs::new(9)));
 }
 
 /// `azctl lb` is the operator's command for the Cloudflare load balancer and DNS (`lb sync` in the

@@ -524,7 +524,7 @@ async fn a_data_disks_disk_full_is_not_a_meta_disk_page() {
     let t = azlin_proto::watcher::read_tables(&c, NOW).await.unwrap();
     assert!(t.missing.is_empty(), "{:?}", t.missing);
     assert_eq!(t.events.rows.len(), 1, "{:?}", t.events.rows);
-    let f = azlin_proto::watcher::facts_from(&t, NOW, 120, None);
+    let f = azlin_proto::watcher::facts_from(&t, NOW, azlin_proto::units::Secs::new(120), None);
     let at = |id: i64| f.nodes.iter().find(|n| n.id == id).map(|n| n.meta_disk_full_at);
     assert_eq!(at(1), Some(None), "a data disk's disk_full is a warning");
     assert_eq!(at(2), Some(Some(NOW - 3600)));
@@ -572,7 +572,7 @@ async fn a_populated_database_reads_through_the_current_queries() {
     );
     assert_eq!(t.nodes.rows.len(), 3);
     assert_eq!(t.status.rows.len(), 3);
-    let f = azlin_proto::watcher::facts_from(&t, NOW, 120, None);
+    let f = azlin_proto::watcher::facts_from(&t, NOW, azlin_proto::units::Secs::new(120), None);
     let node = |id: i64| f.nodes.iter().find(|n| n.id == id).cloned().unwrap();
     assert_eq!(node(1).token_until, Some(NOW + 10 * DAY), "its own report");
     assert_eq!(node(2).token_until, Some(NOW + 20 * DAY), "the delivered one");
@@ -601,7 +601,7 @@ async fn expire_moves_ends_at_to_now_only_for_a_live_silence() {
             0,
             vec![alerts::Matcher::parse("node=7").unwrap()],
             starts,
-            secs,
+            azlin_proto::units::Secs::new(secs as u64),
             reason,
             "felix",
         )

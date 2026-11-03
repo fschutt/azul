@@ -760,7 +760,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
             env: "trial".into(),
             cfg: Default::default(),
             http: crate::ctl::http::shared(),
-            down_secs: 60,
+            down_secs: azlin_proto::units::Secs::new(60),
         };
         let db = &ops.ctl.client;
         db.execute(

@@ -91,7 +91,7 @@ fn c04_a_nodes_control_poll_runs_on_its_grants_and_nothing_beyond_them() {
                 .await
                 .unwrap();
             let (akid, secret) = ctl
-                .key_create(&bucket, &block, Perms::Rw, 86_400)
+                .key_create(&bucket, &block, Perms::Rw, azlin_proto::units::Secs::new(86_400))
                 .await
                 .unwrap();
 

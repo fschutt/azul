@@ -448,7 +448,7 @@ fn c18_a_rekey_between_a_polls_statements_leaves_the_node_every_secret() {
             .await
             .unwrap();
         let (akid, secret) = ctl
-            .key_create(&bucket, &block, Perms::Rw, 86_400)
+            .key_create(&bucket, &block, Perms::Rw, azlin_proto::units::Secs::new(86_400))
             .await
             .unwrap();
 

@@ -326,7 +326,7 @@ fn rf5_two_bucket_writers_at_once_keep_both_changes() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.bucket.quota_bytes, 5 << 30, "B's change stands");
+        assert_eq!(row.bucket.quota_bytes, azlin_proto::units::ByteSize::new(5 << 30), "B's change stands");
         assert_eq!(row.bucket.lockdown_until, Some(99), "A's too");
         assert_eq!(row.version, seen.version + 2);
     });
