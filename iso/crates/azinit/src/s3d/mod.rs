@@ -504,9 +504,32 @@ impl Node {
                 chunk_id,
                 slot,
                 locator: None,
-            } => Some(self.guard_mark(*chunk_id, *slot).await?),
+            }
+            | RaftRequest::PieceMissing { chunk_id, slot, .. } => {
+                Some(self.guard_mark(*chunk_id, *slot).await?)
+            }
             _ => None,
         };
+        // and apply checks it again with the layout's k once the group reads protocol 7: two
+        // marks across a leader change both passed the check above (keep-k)
+        // (the leader's k, whatever a proposer put there)
+        let speaks_7 = matches!(
+            req,
+            RaftRequest::PieceRelocated { locator: None, .. }
+        ) && self.raft.speaks(azlin_proto::raft::KEEP_K_PROTOCOL).await;
+        let mark = match &req {
+            RaftRequest::PieceMissing { chunk_id, slot, .. } => Some((*chunk_id, *slot)),
+            RaftRequest::PieceRelocated {
+                chunk_id,
+                slot,
+                locator: None,
+            } if speaks_7 => Some((*chunk_id, *slot)),
+            _ => None,
+        };
+        if let Some((chunk_id, slot)) = mark {
+            let k = u32::try_from(self.layout().k).unwrap_or(u32::MAX);
+            req = RaftRequest::PieceMissing { chunk_id, slot, k };
+        }
         // a placed commit counts only with receipts that save every chunk under the newest map
         placed::check_proof(self, &mut req)?;
         // another server's liveness report speaks only of its own disks

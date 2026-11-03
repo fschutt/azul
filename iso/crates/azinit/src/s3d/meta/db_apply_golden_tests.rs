@@ -185,6 +185,7 @@ fn variant_index(r: &RaftRequest) -> usize {
         RaftRequest::RetentionPage { .. } => 25,
         RaftRequest::RestorePage { .. } => 26,
         RaftRequest::PutIfAbsent { .. } => 27,
+        RaftRequest::PieceMissing { .. } => 28,
     }
 }
 
@@ -422,6 +423,14 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 inner: Box::new(absent),
             },
         ),
+        (
+            "piece_missing",
+            RaftRequest::PieceMissing {
+                chunk_id: [9; 16],
+                slot: 0,
+                k: 1,
+            },
+        ),
     ]
 }
 
@@ -474,7 +483,7 @@ fn rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
     seen.dedup();
     assert_eq!(
         seen,
-        (0..=27).collect::<Vec<_>>(),
+        (0..=28).collect::<Vec<_>>(),
         "one example of every variant"
     );
     let golden: Vec<(String, String)> = include_str!("raft_apply_golden.txt")

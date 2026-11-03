@@ -341,6 +341,14 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 inner: Box::new(put()),
             },
         ),
+        (
+            "piece_missing",
+            RaftRequest::PieceMissing {
+                chunk_id: [4; 16],
+                slot: 2,
+                k: 3,
+            },
+        ),
     ]
 }
 

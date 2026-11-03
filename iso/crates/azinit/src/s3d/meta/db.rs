@@ -877,43 +877,9 @@ impl MetaDb {
                 chunk_id,
                 slot,
                 locator,
-            } => {
-                let row: Option<Vec<u8>> = tx
-                    .query_row(
-                        "select pieces from chunks where id=?1",
-                        params![&chunk_id[..]],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(row) = row else {
-                    return Ok(RaftResponse::NotFound);
-                };
-                let mut pieces: Vec<Option<Locator>> = dec(&row)?;
-                let Some(piece) = pieces.get_mut(*slot as usize) else {
-                    return Ok(RaftResponse::Error("bad slot".into()));
-                };
-                if let Some(old) = piece.take() {
-                    if locator.as_ref() != Some(&old) {
-                        add_garbage(tx, *slot, &old)?;
-                    }
-                }
-                *piece = locator.clone();
-                tx.execute(
-                    "update chunks set pieces=?1 where id=?2",
-                    params![enc(&pieces)?, &chunk_id[..]],
-                )?;
-                if locator.is_some() {
-                    tx.execute(
-                        "delete from missing where slot=?1 and chunk_id=?2",
-                        params![slot, &chunk_id[..]],
-                    )?;
-                } else {
-                    tx.execute(
-                        "insert or ignore into missing(slot, chunk_id) values(?1, ?2)",
-                        params![slot, &chunk_id[..]],
-                    )?;
-                }
-                RaftResponse::Ok
+            } => relocate(tx, chunk_id, *slot, locator.as_ref(), None)?,
+            RaftRequest::PieceMissing { chunk_id, slot, k } => {
+                relocate(tx, chunk_id, *slot, None, Some(*k))?
             }
             RaftRequest::BucketPurge { bucket, at } => {
                 let (objects, bytes) = purge_rows(
@@ -3010,6 +2976,61 @@ fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) ->
 /// The share a version's bytes are charged to (S14), none for the bucket's owner.
 /// Deletes `cur`, the key's current version: its tombstone, the bucket's usage and the share
 /// that wrote it.
+/// [`RaftRequest::PieceRelocated`]: the chunk's locator for `slot` becomes `locator`; none marks
+/// the piece missing. With `keep_k` ([`RaftRequest::PieceMissing`]) a mark that would leave the
+/// chunk fewer than that many other locators is refused (`PreconditionFailed`), nothing changed.
+fn relocate(
+    tx: &Transaction<'_>,
+    chunk_id: &[u8; 16],
+    slot: u32,
+    locator: Option<&Locator>,
+    keep_k: Option<u32>,
+) -> Result<RaftResponse> {
+    let row: Option<Vec<u8>> = tx
+        .query_row(
+            "select pieces from chunks where id=?1",
+            params![&chunk_id[..]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(row) = row else {
+        return Ok(RaftResponse::NotFound);
+    };
+    let mut pieces: Vec<Option<Locator>> = dec(&row)?;
+    if let Some(k) = keep_k {
+        if pieces.get(slot as usize).is_some()
+            && !crate::s3d::repair::mark_keeps_k(&pieces, slot, k as usize)
+        {
+            return Ok(RaftResponse::PreconditionFailed);
+        }
+    }
+    let Some(piece) = pieces.get_mut(slot as usize) else {
+        return Ok(RaftResponse::Error("bad slot".into()));
+    };
+    if let Some(old) = piece.take() {
+        if locator != Some(&old) {
+            add_garbage(tx, slot, &old)?;
+        }
+    }
+    *piece = locator.cloned();
+    tx.execute(
+        "update chunks set pieces=?1 where id=?2",
+        params![enc(&pieces)?, &chunk_id[..]],
+    )?;
+    if locator.is_some() {
+        tx.execute(
+            "delete from missing where slot=?1 and chunk_id=?2",
+            params![slot, &chunk_id[..]],
+        )?;
+    } else {
+        tx.execute(
+            "insert or ignore into missing(slot, chunk_id) values(?1, ?2)",
+            params![slot, &chunk_id[..]],
+        )?;
+    }
+    Ok(RaftResponse::Ok)
+}
+
 fn delete_current(
     tx: &Transaction<'_>,
     bucket: &str,
@@ -3787,6 +3808,51 @@ mod tests {
             RaftResponse::Deleted { existed: false }
         );
         assert_eq!(db.retained("b").required("retained").unwrap(), 300);
+    }
+
+    /// keep-k (ARCH27 PATTERN, s3d/mod.rs guard_mark): the leader checked that a missing mark
+    /// leaves the chunk k locators against meta.db before the entry, its marks in flight in its
+    /// memory; two marks across a leader change both passed and the chunk went below k. A
+    /// `PieceMissing` carries k and apply checks it: the second mark is refused and changes
+    /// nothing, where a `PieceRelocated` without a locator would take the last piece.
+    #[test]
+    fn keep_k_a_missing_mark_that_would_leave_a_chunk_below_k_is_refused_in_apply() {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(
+            &mut db,
+            1,
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "k".into(),
+                meta: meta("e", 7),
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            },
+        );
+        let id = [7u8; 16];
+        let mark = |slot: u32| RaftRequest::PieceMissing {
+            chunk_id: id,
+            slot,
+            k: 1,
+        };
+        // d0, d1 and an empty slot: d0 may go, d1 keeps the chunk at k = 1
+        assert_eq!(apply(&mut db, 2, mark(0)), RaftResponse::Ok);
+        assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 1);
+        assert_eq!(apply(&mut db, 3, mark(1)), RaftResponse::PreconditionFailed);
+        let pieces = db.chunk(&id).required("the chunk row").unwrap().pieces;
+        assert_eq!(pieces[1].as_ref().map(|l| l.disk.as_str()), Some("d1"), "the last piece went");
+        assert_eq!(db.missing_count(Some(1)).required("count").unwrap(), 0);
+        // a slot already empty stays markable (nothing is taken)
+        assert_eq!(apply(&mut db, 4, mark(2)), RaftResponse::Ok);
+        // the old entry has no k: what the leader let through, apply took
+        let old = RaftRequest::PieceRelocated {
+            chunk_id: id,
+            slot: 1,
+            locator: None,
+        };
+        assert_eq!(apply(&mut db, 5, old), RaftResponse::Ok);
+        assert_eq!(db.chunk(&id).required("the chunk row").unwrap().pieces[1], None);
     }
 
     /// TESTREVIEW27 (new, meta/db.rs:719-727): `PieceRelocated { locator: None }` marks a piece
