@@ -97,6 +97,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-proto",
  "console_error_panic_hook",
+ "futures-util",
  "js-sys",
  "serde_json",
  "wasm-bindgen",
