@@ -125,13 +125,24 @@ pub fn needs_publish(
     }
 }
 
+/// How often a node that serves its own certificate looks for a renewed one: [`FETCH_SECS`], and
+/// 10 s in a dev build, whose chaos runs wait a minute for a renewal to be served (CHAOSBLOCK28
+/// tls-renewal: the renewed certificate was in Turso, the node looked again 5 minutes later).
+pub const fn fetch_every() -> i64 {
+    if cfg!(feature = "dev") {
+        10
+    } else {
+        FETCH_SECS.to_i64()
+    }
+}
+
 /// Whether to look for the certificate now: at the first poll, at every poll while the node has
-/// no certificate of its own, else every [`FETCH_SECS`].
+/// no certificate of its own, else every [`fetch_every`].
 pub fn fetch_due(fetched_at: Option<i64>, has_own: bool, now: i64) -> bool {
     match fetched_at {
         None => true,
         Some(_) if !has_own => true,
-        Some(f) => now.saturating_sub(f) >= FETCH_SECS.to_i64(),
+        Some(f) => now.saturating_sub(f) >= fetch_every(),
     }
 }
 

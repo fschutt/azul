@@ -131,10 +131,18 @@ fn the_certificate_is_looked_for_every_poll_while_the_node_waits_and_then_every_
         fetch_due(Some(1_000), false, 1_010),
         "no own certificate yet: every poll"
     );
-    assert!(!fetch_due(
-        Some(1_000),
-        true,
-        1_000 + FETCH_SECS.to_i64() - 1
-    ));
-    assert!(fetch_due(Some(1_000), true, 1_000 + FETCH_SECS.to_i64()));
+    assert!(!fetch_due(Some(1_000), true, 1_000 + fetch_every() - 1));
+    assert!(fetch_due(Some(1_000), true, 1_000 + fetch_every()));
+}
+
+/// CHAOSBLOCK28 tls-renewal: a dev node looks for its renewed certificate well within the minute
+/// the chaos run waits for it to be served (it looked every 5 minutes); a release build every 5.
+#[test]
+fn a_dev_node_looks_for_its_renewed_certificate_within_the_chaos_runs_minute() {
+    if cfg!(feature = "dev") {
+        assert!(fetch_every() <= 15, "{}", fetch_every());
+        assert!(fetch_due(Some(1_000), true, 1_015));
+    } else {
+        assert_eq!(fetch_every(), FETCH_SECS.to_i64());
+    }
 }
