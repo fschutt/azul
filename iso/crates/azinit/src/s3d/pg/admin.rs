@@ -302,7 +302,7 @@ pub async fn handle(
                     bucket: b.bucket,
                     key: b.key,
                     version: meta.version,
-                    size: meta.size,
+                    size: meta.size.get(),
                     created_at: meta.created_at,
                     deleted_at: meta.deleted_at,
                     chunks,

@@ -336,11 +336,11 @@ pub fn retention_stmts(node_id: u64, now: i64) -> [Stmt; 2] {
     [
         Stmt::new(
             "delete from node_logs where node_id = ? and at < ?",
-            azlin_proto::args![node_id, now - LOGS_KEPT_SECS],
+            azlin_proto::args![node_id, now - LOGS_KEPT_SECS.to_i64()],
         ),
         Stmt::new(
             "delete from node_boot where node_id = ? and updated_at < ?",
-            azlin_proto::args![node_id, now - BOOTS_KEPT_SECS],
+            azlin_proto::args![node_id, now - BOOTS_KEPT_SECS.to_i64()],
         ),
     ]
 }

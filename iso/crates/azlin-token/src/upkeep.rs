@@ -564,7 +564,7 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
             .collect(),
         ..Renewal::default()
     };
-    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS.to_i64()) {
+    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS) {
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };

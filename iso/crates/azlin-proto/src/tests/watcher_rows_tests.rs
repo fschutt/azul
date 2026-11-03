@@ -335,14 +335,14 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
     for (i, k) in paged.iter().enumerate() {
         let mut t = fixture();
         t.events.rows.push(args![1i64, *k, NOW - HOUR]);
-        let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+        let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
         let n1 = f
             .nodes
             .iter()
             .find(|n| n.id == 1)
             .cloned()
             .unwrap_or_default();
-        let base = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
+        let base = facts_from(&fixture(), NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
         let n1_before = base
             .nodes
             .iter()
@@ -913,7 +913,7 @@ fn m39_the_blocks_s3_samples_reach_their_facts() {
         &["block_id", "requests", "errors", "p99_min", "samples"],
         vec![args![1i64, 900i64, 60i64, 2_400i64, 3i64]],
     );
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     let b = |id: i64| f.blocks.iter().find(|b| b.id == id).cloned();
     let one = b(1).expect("block 1");
     assert_eq!(
@@ -957,10 +957,10 @@ fn n14_the_status_pages_cache_key_ignores_the_query() {
 fn n19_the_newest_daily_report_page_reaches_the_facts() {
     let mut t = fixture();
     t.daily = rows(&["at"], vec![args![NOW - HOUR]]);
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     assert_eq!(f.service.daily_report_at, Some(NOW - HOUR));
     t.daily = rows(&["at"], vec![vec![Value::Null]]);
-    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
     assert_eq!(f.service.daily_report_at, None, "no page yet");
     assert!(DAILY_SQL.contains("from pages") && DAILY_SQL.contains("kind = ?"));
     assert_eq!(Class::DailyReport.id(), "daily-report");
