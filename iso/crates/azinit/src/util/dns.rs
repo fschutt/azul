@@ -1068,16 +1068,22 @@ impl NodeResolver {
             .zip(&i.answered_by)
             .map(|(t, n)| (t.label().to_string(), n.load(Ordering::Relaxed)))
             .collect();
+        let stale_names = self.stale_names();
+        // one guard: a second `i.state()` in this literal waited on the first for good
+        let (own_zones, names) = {
+            let st = i.state();
+            (st.own_zones.clone(), st.names.len() as u64)
+        };
         azlin_proto::admin_doc::DnsStatus {
-            stale_names: self.stale_names(),
-            own_zones: i.state().own_zones.clone(),
+            stale_names,
+            own_zones,
             tiers: i.tiers.iter().map(|t| t.label().to_string()).collect(),
             lookups: i.lookups.load(Ordering::Relaxed),
             cached: i.cached.load(Ordering::Relaxed),
             stale: i.stale.load(Ordering::Relaxed),
             failed: i.failed.load(Ordering::Relaxed),
             answered_by,
-            names: i.state().names.len() as u64,
+            names,
             last_error: i
                 .last_error
                 .lock()
