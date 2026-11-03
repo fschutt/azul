@@ -1,3 +1,0 @@
--- Schema version 2 (M13): rollout_log's chain columns (key_id, prev_hash, hash, sig), the table
--- operator_keys, rollout_log's append-only triggers and the unique index on its prev_hash. All
--- additive: control.sql's apply after this step makes them. The rows from before stay unchained.

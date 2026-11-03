@@ -320,6 +320,7 @@ create table if not exists vouchers (            -- D57; never the code itself, 
   redeemed integer not null default 0, voided integer not null default 0);
 create table if not exists schema_meta (       -- M51: the schema's version, one row (azctl ctl/schema.rs VERSION); Turso has no user_version to write
   id integer primary key check (id = 1),
+  epoch integer not null default 0,     -- raised by a squash (azctl ctl/schema.rs EPOCH); a database of an earlier one is rebuilt (local) or refused
   version integer not null,             -- written by `schema apply` once control.sql applied; older: azctl migrates (schema/migrations) or rebuilds a local one
   applied_at integer not null);
 create table if not exists rollout_log (       -- the operator's actions (`azctl audit`); M13: append-only, hash-chained, signed
@@ -498,7 +499,7 @@ create table if not exists drive_archives (    -- the cold archive's index: a dr
   locked_at integer not null,                    -- when it was locked (its period end + grace + read-only time); a drive locked again later gets a row of its own
   period_until integer,                          -- its period when it was locked
   state text not null default 'locked',          -- locked | restore_pending | restored
-  keep_until integer,                            -- unused since schema version 4 (no date is promised, the owner 2026-10-29): NULL; an older token server still writes one during a rollout
+  keep_until integer,                            -- unused (no date is promised, the owner 2026-10-29): NULL; an older token server still writes one during a rollout
   disk_label text, disk_path text,               -- the offline disk and the folder on it (azctl archive export)
   exported_at integer, exported_by text,
   objects integer, bytes integer,                -- what the archive holds

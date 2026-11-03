@@ -167,14 +167,14 @@ fn every_version_has_its_migration_step() {
 #[test]
 fn the_verdict_goes_on_refuses_or_brings_an_older_database_up() {
     let at = |epoch, version| Found::At { epoch, version };
-    assert_eq!(verdict(Found::Empty, (0, 3)), Verdict::Go);
-    assert_eq!(verdict(at(0, 3), (0, 3)), Verdict::Go);
-    assert_eq!(verdict(at(0, 0), (0, 3)), Verdict::Older(0));
-    assert_eq!(verdict(at(0, 2), (0, 3)), Verdict::Older(2));
+    assert_eq!(verdict(Found::Empty, (1, 3)), Verdict::Go);
+    assert_eq!(verdict(at(1, 3), (1, 3)), Verdict::Go);
+    assert_eq!(verdict(at(1, 0), (1, 3)), Verdict::Older(0));
+    assert_eq!(verdict(at(1, 2), (1, 3)), Verdict::Older(2));
     assert_eq!(
-        verdict(at(0, 4), (0, 3)),
+        verdict(at(1, 4), (1, 3)),
         Verdict::Newer {
-            epoch: 0,
+            epoch: 1,
             version: 4
         }
     );
@@ -327,351 +327,34 @@ async fn version(ctl: &Ctl) -> i64 {
     }
 }
 
-#[test]
-fn an_older_trial_database_is_migrated_and_keeps_its_rows_and_old_columns() {
-    let dir = tempfile::tempdir().unwrap();
-    with_db(dir.path(), "trial", |ctl| async move {
-        old_database(&ctl).await;
-        assert_eq!(
-            found(&ctl).await.unwrap(),
-            Found::At {
-                epoch: 0,
-                version: 0
-            }
-        );
-        let done = gate(&ctl).await.unwrap();
-        assert_eq!(done, Gated::Migrated { from: 0 });
-        assert_eq!(version(&ctl).await, VERSION);
-        let keys = ctl
-            .client
-            .query("select id from recovery_keys order by id", vec![])
-            .await
-            .unwrap();
-        let ids: Vec<String> = keys.iter().map(|r| r.str("id")).collect();
-        assert_eq!(ids, vec!["rk_a"], "the oldest of the twice-held key stays");
-        let n = ctl
-            .client
-            .query(
-                "select target, profile from nodes where name = 'n1'",
-                vec![],
-            )
-            .await
-            .unwrap();
-        let row = n.iter().next().expect("the node row stays");
-        assert_eq!(row.str("profile"), "storage-x86-v1", "copied in its place");
-        assert_eq!(
-            row.str("target"),
-            "storage-x86-v1",
-            "the old column stays (rollback)"
-        );
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
-    });
-}
-
-/// `drive_archives` as schema version 3 made it: `keep_until` NOT NULL (ten years after the lock).
-const V3_DRIVE_ARCHIVES: &str = "create table drive_archives (drive text not null references drives(id), bucket text not null, locked_at integer not null, period_until integer, state text not null default 'locked', keep_until integer not null, disk_label text, disk_path text, exported_at integer, exported_by text, objects integer, bytes integer, manifest_blake3 text, verified_at integer, released_at integer, mac text, proof_at integer, proof_key text, restore_requested_at integer, restored_at integer, restored_by text, primary key (drive, locked_at))";
-
-/// Schema version 4: the cold archive promises no date (the owner, 2026-10-29), so the token
-/// server writes an index row without `keep_until`. A version 3 database, whose column is NOT
-/// NULL, is brought up with its archive rows kept and takes such a row afterwards.
-#[test]
-fn a_version_3_database_keeps_its_archive_rows_and_takes_one_without_a_date() {
-    let dir = tempfile::tempdir().unwrap();
-    with_db(dir.path(), "trial", |ctl| async move {
-        ctl.apply_schema().await.unwrap();
-        for sql in [
-            "drop table drive_archives",
-            V3_DRIVE_ARCHIVES,
-            D1,
-            "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, objects) values('d1', 'd-1', 100, 10, 'locked', 999, 'AZ-COLD-07', 3)",
-            "update schema_meta set version = 3",
-        ] {
-            ctl.client.execute(sql, vec![]).await.unwrap();
-        }
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 3 });
-        assert_eq!(version(&ctl).await, VERSION);
-        let rows = ctl
-            .client
-            .query(
-                "select state, keep_until, disk_label, objects from drive_archives where drive = 'd1'",
-                vec![],
-            )
-            .await
-            .unwrap();
-        let row = rows.iter().next().expect("the archive row stays");
-        assert_eq!(row.str("state"), "locked");
-        assert_eq!(row.str("disk_label"), "AZ-COLD-07");
-        assert_eq!(row.opt_i64("objects"), Some(3));
-        assert_eq!(row.opt_i64("keep_until"), None, "no date any more");
-        ctl.client
-            .execute(
-                "insert into drive_archives(drive, bucket, locked_at, period_until, state) values('d1', 'd-1', 200, 20, 'locked')",
-                vec![],
-            )
-            .await
-            .expect("an index row without a date");
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
-    });
-}
-
-/// Every column of `drive_archives` of `d1`'s row at `locked_at`, by name, as text.
-async fn archive_row(ctl: &Ctl, locked_at: i64) -> Vec<(String, Option<String>)> {
-    let cols = [
-        "drive",
-        "bucket",
-        "locked_at",
-        "period_until",
-        "state",
-        "disk_label",
-        "disk_path",
-        "exported_at",
-        "exported_by",
-        "objects",
-        "bytes",
-        "manifest_blake3",
-        "verified_at",
-        "released_at",
-        "mac",
-        "proof_at",
-        "proof_key",
-        "restore_requested_at",
-        "restored_at",
-        "restored_by",
-    ];
-    let rows = ctl
-        .client
-        .query(
-            &format!(
-                "select {} from drive_archives where drive = 'd1' and locked_at = ?",
-                cols.join(", ")
-            ),
-            azlin_proto::args![locked_at],
-        )
-        .await
-        .unwrap();
-    let row = rows.first().expect("the archive row");
-    cols.iter()
-        .map(|c| (c.to_string(), row.opt_str(c)))
-        .collect()
-}
-
-/// TESTREVIEW27 (schema_tests.rs:189): migration 004 rebuilds `drive_archives` by naming its 21
-/// columns: every one of a full row comes through as it was (`keep_until` alone becomes null),
-/// so a dropped or swapped `mac`, `manifest_blake3`, `verified_at` or `released_at` - what
-/// release-live trusts - fails here.
-#[test]
-fn migration_004_keeps_every_archive_column() {
-    let dir = tempfile::tempdir().unwrap();
-    with_db(dir.path(), "trial", |ctl| async move {
-        ctl.apply_schema().await.unwrap();
-        for sql in [
-            "drop table drive_archives",
-            V3_DRIVE_ARCHIVES,
-            D1,
-            "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, disk_path, exported_at, exported_by, objects, bytes, manifest_blake3, verified_at, released_at, mac, proof_at, proof_key, restore_requested_at, restored_at, restored_by) values('d1', 'd-1', 100, 10, 'restore_pending', 999, 'AZ-COLD-07', '/Volumes/AZ/d1', 110, 'op', 3, 4096, 'b3hash', 120, 130, 'g0:mac', 140, 'recovery_key:rk_1', 150, 160, 'op2')",
-            "update schema_meta set version = 3",
-        ] {
-            ctl.client.execute(sql, vec![]).await.unwrap();
-        }
-        let before = archive_row(&ctl, 100).await;
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 3 });
-        let after = archive_row(&ctl, 100).await;
-        assert_eq!(after, before, "every column as it was");
-        let keep = ctl
-            .client
-            .query(
-                "select keep_until from drive_archives where drive = 'd1'",
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert_eq!(keep.first().unwrap().opt_i64("keep_until"), None);
-    });
-}
-
 /// TESTREVIEW27 (schema_tests.rs:148): `migrate` says a failure leaves the version and the next
 /// connect runs the steps again - so every step, run a second time over its own result, comes to
-/// the same database: the rows stay, nothing is doubled, and the version is recorded once.
+/// the same database, and the version is recorded once. No steps right after a squash.
 #[test]
 fn every_migration_step_runs_twice_with_the_same_result() {
-    let dir = tempfile::tempdir().unwrap();
-    with_db(dir.path(), "trial", |ctl| async move {
-        ctl.apply_schema().await.unwrap();
-        for sql in [
-            "drop table drive_archives",
-            V3_DRIVE_ARCHIVES,
-            D1,
-            "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, objects) values('d1', 'd-1', 100, 10, 'locked', 999, 'AZ-COLD-07', 3)",
-            "update schema_meta set version = 0",
-        ] {
-            ctl.client.execute(sql, vec![]).await.unwrap();
-        }
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 0 });
-        let once = archive_row(&ctl, 100).await;
-        // the crash before the version was recorded: every step again
-        ctl.client
-            .execute("update schema_meta set version = 0", vec![])
-            .await
-            .unwrap();
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 0 });
-        assert_eq!(archive_row(&ctl, 100).await, once, "the same row");
-        let rows = ctl
-            .client
-            .query("select count(*) as n from drive_archives", vec![])
-            .await
-            .unwrap();
-        assert_eq!(rows.first().unwrap().i64("n"), 1, "nothing doubled");
-        assert_eq!(version(&ctl).await, VERSION);
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready);
-    });
-}
-
-/// The ids of `sql`'s rows (`select id ...`), in order.
-async fn ids(ctl: &Ctl, sql: &str) -> Vec<i64> {
-    ctl.client
-        .query(sql, vec![])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.i64("id"))
-        .collect()
-}
-
-/// K2-17 / TURSO27's `payment_events_once`: a version 6 database may hold a provider's event
-/// twice (two deliveries at once), and the unique index could not be made over it, so `schema
-/// apply` failed. Migration 007 keeps the earliest row of each event (the lowest id, none booked
-/// here) with its fx row; another kind, another checkout and the events without a provider
-/// reference all stay.
-#[test]
-fn k2_17_a_version_6_database_holding_an_event_twice_keeps_the_earliest_and_gets_the_index() {
-    let dir = tempfile::tempdir().unwrap();
-    with_db(dir.path(), "trial", |ctl| async move {
-        ctl.apply_schema().await.unwrap();
-        for sql in [
-            "drop index payment_events_once",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(1, 100, 'c1', 'paid', 500, 'pi_1')",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(2, 101, 'c1', 'paid', 500, 'pi_1')",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(3, 102, 'c1', 'paid', 500, 'pi_1')",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(4, 103, 'c1', 'refund', 200, 'pi_1')",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(5, 104, 'c2', 'paid', 700, 'pi_1')",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(6, 105, 'c1', 'declined', 0, null)",
-            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(7, 106, 'c1', 'declined', 0, null)",
-            "insert into payment_fx(event_id, currency, charged_cents, eur_cents) values(1, 'PLN', 2100, 500)",
-            "insert into payment_fx(event_id, currency, charged_cents, eur_cents) values(2, 'PLN', 2100, 500)",
-            "update schema_meta set version = 6",
-        ] {
-            ctl.client.execute(sql, vec![]).await.unwrap();
-        }
-        assert_eq!(
-            gate(&ctl).await.unwrap(),
-            Gated::Migrated { from: 6 },
-            "the duplicate no longer stops the apply"
-        );
-        assert_eq!(version(&ctl).await, VERSION);
-        assert_eq!(
-            ids(&ctl, "select id from payment_events order by id").await,
-            vec![1, 4, 5, 6, 7],
-            "the earliest copy stays; another kind or checkout and the events without a reference are no copies"
-        );
-        assert_eq!(
-            ids(
-                &ctl,
-                "select event_id as id from payment_fx order by event_id"
-            )
-            .await,
-            vec![1],
-            "a dropped copy's fx row goes with it, the kept one's stays"
-        );
-        let again = ctl
-            .client
-            .execute(
-                "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values(107, 'c1', 'paid', 500, 'pi_1')",
-                vec![],
-            )
-            .await;
-        assert!(again.is_err(), "the index holds now: {again:?}");
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
-    });
-}
-
-/// A tax journal booking of event `event` of `checkout` at `seq` (a sale, every column it needs).
-fn booking(seq: i64, checkout: &str, event: i64) -> String {
-    format!(
-        "insert into tax_journal(seq, day, kind, checkout_id, event_id, country, scheme, rate_permille, gross_cents, net_cents, vat_cents, month, quarter, evidence, rule, service, prev_hash, hash, booked_day) values({seq}, 20390, 'sale', '{checkout}', {event}, 'DE', 'domestic', 190, 500, 420, 80, '2025-10', '2025-Q4', 'declared', 'r', 's', '', 'h{seq}', 20390)"
-    )
-}
-
-/// TESTREVIEW (report 3) on migration 007: what the books hold after the dedupe. The journal
-/// books every event it has not booked yet and never deletes a booking (append-only):
-/// - it booked a later copy only (c3: 9 of 8 and 9): that copy stays, the unbooked earlier one
-///   goes, so the next journal run books nothing again;
-/// - it booked two copies (c1: 1 and 2 of 1, 2, 3): the earliest booked stays, both bookings
-///   stay, and the dropped copy's booking is the one the step's query finds for a correction.
-#[test]
-fn k2_17_the_copy_the_tax_journal_booked_stays_and_its_bookings_are_kept() {
-    let dir = tempfile::tempdir().unwrap();
-    with_db(dir.path(), "trial", |ctl| async move {
-        ctl.apply_schema().await.unwrap();
-        let mut sqls: Vec<String> = vec!["drop index payment_events_once".to_string()];
-        for (id, checkout) in [(1, "c1"), (2, "c1"), (3, "c1"), (8, "c3"), (9, "c3")] {
-            sqls.push(format!(
-                "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values({id}, {}, '{checkout}', 'paid', 500, 'pi_{checkout}')",
-                100 + id
-            ));
-        }
-        for event in [1, 2, 8, 9] {
-            sqls.push(format!("insert into payment_fx(event_id, currency, charged_cents, eur_cents) values({event}, 'PLN', 2100, 500)"));
-        }
-        sqls.push(booking(1, "c1", 1));
-        sqls.push(booking(2, "c1", 2));
-        sqls.push(booking(3, "c3", 9));
-        sqls.push("update schema_meta set version = 6".to_string());
-        for sql in &sqls {
-            ctl.client.execute(sql, vec![]).await.unwrap();
-        }
-        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 6 });
-        assert_eq!(
-            ids(&ctl, "select id from payment_events order by id").await,
-            vec![1, 9],
-            "c1: the earliest booked copy; c3: the booked later copy, not the unbooked earlier one"
-        );
-        assert_eq!(
-            ids(
-                &ctl,
-                "select event_id as id from payment_fx order by event_id"
-            )
-            .await,
-            vec![1, 9],
-            "each kept copy keeps its fx row"
-        );
-        assert_eq!(
-            ids(&ctl, "select seq as id from tax_journal order by seq").await,
-            vec![1, 2, 3],
-            "no booking is deleted (the journal is append-only)"
-        );
-        let unbooked = ctl
-            .client
-            .query(
-                "select count(*) as n from payment_events p where p.kind = 'paid' and not exists (select 1 from tax_journal tj where tj.event_id = p.id)",
-                vec![],
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            unbooked.first().unwrap().i64("n"),
-            0,
-            "no kept sale waits to be booked a second time"
-        );
-        assert_eq!(
-            ids(
-                &ctl,
-                "select seq as id from tax_journal where event_id is not null and event_id not in (select id from payment_events)"
-            )
-            .await,
-            vec![2],
-            "the booking of the dropped copy is the one the step's query names for its correction"
-        );
-    });
+    for (v, _) in STEPS {
+        let dir = tempfile::tempdir().unwrap();
+        with_db(dir.path(), "trial", |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let schema = "select type, name, sql from sqlite_master order by type, name";
+            ctl.client
+                .execute("update schema_meta set version = ?", azlin_proto::args![v - 1])
+                .await
+                .unwrap();
+            assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: v - 1 });
+            let once = format!("{:?}", ctl.client.query(schema, vec![]).await.unwrap());
+            // the crash before the version was recorded: the step again
+            ctl.client
+                .execute("update schema_meta set version = ?", azlin_proto::args![v - 1])
+                .await
+                .unwrap();
+            assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: v - 1 });
+            let twice = format!("{:?}", ctl.client.query(schema, vec![]).await.unwrap());
+            assert_eq!(twice, once, "the same database");
+            assert_eq!(version(&ctl).await, VERSION);
+            assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready);
+        });
+    }
 }
 
 #[test]
@@ -816,7 +499,6 @@ fn rf12_squash_a_database_of_a_later_epoch_is_refused_as_newer() {
     with_db(dir.path(), "trial", |ctl| async move {
         ctl.apply_schema().await.unwrap();
         for sql in [
-            "alter table schema_meta add column epoch integer not null default 0",
             "update schema_meta set version = 1",
         ] {
             ctl.client.execute(sql, vec![]).await.unwrap();

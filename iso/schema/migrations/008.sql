@@ -1,5 +1,0 @@
--- Schema version 8 (UNITS27, ARCH27 K8-5, K8-9): node_status.received_at, the time this
--- database took a node's heartbeat, by its own clock (`strftime('%s','now')` in the node's
--- update). A heartbeat's age is read against the same clock (azlin_proto::control::Heard), never
--- an operator's computer's or the node's own. Additive: control.sql's apply adds the column, and
--- a node of an older release leaves it null (its reported_at counts then). Nothing to run.

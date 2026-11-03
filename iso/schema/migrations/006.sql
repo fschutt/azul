@@ -1,4 +1,0 @@
--- Schema version 6: bucket_frozen, a read-only bucket's stored bytes when it turned read-only
--- (sealed to its block key), which its block's leader writes and the nodes read: an owner's index
--- commits on an unpaid or held drive may go INDEX_ALLOWANCE past them (CONTRACT27). Additive:
--- control.sql's apply makes the table. Nothing to run.

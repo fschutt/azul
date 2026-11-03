@@ -34,45 +34,37 @@ use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 
 /// The schema this build writes and expects. Bump it with every change of control.sql, add
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
-/// beyond control.sql's additive apply; a comment alone when nothing), then regenerate the pin
-/// ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
-pub const VERSION: i64 = 8;
+/// beyond control.sql's additive apply; a comment alone when nothing) and its line in [`STEPS`],
+/// then regenerate the pin ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
+pub const VERSION: i64 = 1;
 
-/// The schema's epoch. Epoch 0 is the lineage of migrations 001.. (its `schema_meta` has no epoch
-/// column: read as 0). A squash makes control.sql the one schema again, in one commit: `epoch`
-/// added to `schema_meta` in control.sql, EPOCH raised, [`FIRST`] and [`VERSION`] set to 1,
-/// schema/migrations and [`STEPS`] emptied (with the tests of their steps), and the pin
-/// regenerated (`UPDATE_PINS=1`, `repin` takes a higher epoch at any version). A database of an
-/// earlier epoch was made before the squash: [`Verdict::BeforeSquash`].
-pub const EPOCH: i64 = 0;
+/// The schema's epoch. Epoch 0 was the lineage of migrations 001..008 (its `schema_meta` had no
+/// epoch column: read as 0); epoch 1 is the squash of 2026-11 (SQUASH28), control.sql its version 1.
+/// A squash makes control.sql the one schema again, in one commit: EPOCH raised, [`FIRST`] and
+/// [`VERSION`] set to 1, schema/migrations and [`STEPS`] emptied (with the tests of their steps),
+/// and the pin regenerated (`UPDATE_PINS=1`, `repin` takes a higher epoch at any version). A
+/// database of an earlier epoch was made before the squash: [`Verdict::BeforeSquash`].
+pub const EPOCH: i64 = 1;
 
-/// The oldest version a database of this epoch can be at, and so where [`STEPS`] start: 0 in
-/// epoch 0 (tables from before versions), 1 after a squash (control.sql is version 1).
+/// The oldest version a database of this epoch can be at, and so where [`STEPS`] start: 1 after a
+/// squash (control.sql is version 1).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const FIRST: i64 = 0;
+pub const FIRST: i64 = 1;
 
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count), written by the
 /// test `rf12_pin_control_sql_schema_hash` under `UPDATE_PINS=1`, never by hand.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "18a5bc37230f577a82052c9c18d2604f45bc060fe30fbdf0fbeb910278d22b41";
+pub const SCHEMA_SHA256: &str = "3c3e7adc87b33b664a44b39da866ea34f2a681b35b5f9f3bb31f73105135fa7a";
 
 /// The (epoch, version) [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (0, 8);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 1);
 
-/// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there.
-pub const STEPS: &[(i64, &str)] = &[
-    (1, include_str!("../../../../schema/migrations/001.sql")),
-    (2, include_str!("../../../../schema/migrations/002.sql")),
-    (3, include_str!("../../../../schema/migrations/003.sql")),
-    (4, include_str!("../../../../schema/migrations/004.sql")),
-    (5, include_str!("../../../../schema/migrations/005.sql")),
-    (6, include_str!("../../../../schema/migrations/006.sql")),
-    (7, include_str!("../../../../schema/migrations/007.sql")),
-    (8, include_str!("../../../../schema/migrations/008.sql")),
-];
+/// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
+/// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..). None since the squash.
+pub const STEPS: &[(i64, &str)] = &[];
 
 /// What a database says about its schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,17 +130,9 @@ pub fn steps_after(
         .collect()
 }
 
-/// The statement that records [`VERSION`] (and after a squash [`EPOCH`]) once control.sql
-/// applied: never lowers them. Epoch 0's `schema_meta` has no epoch column.
+/// The statement that records [`EPOCH`] and [`VERSION`] once control.sql applied: never lowers
+/// them.
 pub fn record_version(now: i64) -> Stmt {
-    if EPOCH == 0 {
-        return Stmt::new(
-            "insert into schema_meta(id, version, applied_at) values(1, ?, ?) \
-             on conflict(id) do update set version = excluded.version, applied_at = excluded.applied_at \
-             where excluded.version > schema_meta.version",
-            azlin_proto::args![VERSION, now],
-        );
-    }
     Stmt::new(
         "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, ?, ?) \
          on conflict(id) do update set epoch = excluded.epoch, version = excluded.version, applied_at = excluded.applied_at \
@@ -241,7 +225,7 @@ pub enum Gated {
     Rebuilt { from: i64, kept: PathBuf },
 }
 
-/// What `ctl`'s database says about its schema. Epoch 0's `schema_meta` has no epoch column:
+/// What `ctl`'s database says about its schema. Epoch 0's `schema_meta` had no epoch column:
 /// a row without one is epoch 0.
 pub async fn found(ctl: &Ctl) -> anyhow::Result<Found> {
     match ctl

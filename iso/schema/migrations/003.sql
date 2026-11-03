@@ -1,5 +1,0 @@
--- Schema version 3: the table export_tokens (B10: the daily export's own read-only token) is
--- additive, control.sql's apply makes it. sites.provider's default is '' from this version on
--- (PROVIDERS27: a site's provider is the name of a configured provider, no provider is a
--- default); SQLite keeps an existing table's default, which nothing reads: every insert names
--- the provider. Nothing to run.
