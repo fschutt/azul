@@ -72,7 +72,7 @@ pub fn status(doc: Option<&PaymentsDoc>, live: bool) -> StepStatus {
     // on live, every offered provider is in live mode: "test", "sandbox", "TEST" or any other
     // word is not
     if live {
-        if let Some(p) = offered.iter().find(|p| p.mode.as_deref() != Some("live")) {
+        if let Some(p) = offered.iter().find(|p| p.mode.as_deref().and_then(PayMode::parse) != Some(PayMode::Live)) {
             return StepStatus::to_do(t_args("azctl-golive-pay-status-test", &[("provider", Arg::from(provider_name(&p.id)))]));
         }
     }
