@@ -250,3 +250,30 @@ fn k1_6_a_read_only_drive_keeps_its_index_line() {
         assert_eq!(stamped(&mut req), QuotaCheck::Enforce(StoredBytes(1000)));
     }
 }
+
+/// ARCH27 PATTERN (s3d/mod.rs delete pause): the leader read the pause from whatever control
+/// state it had; a leader whose poll lagged let deletes through a lockdown. It refuses deletes
+/// while its state is too old to tell, as the front refuses writes.
+#[test]
+fn a_leader_with_an_old_control_state_does_not_delete_through_a_pause() {
+    use super::delete_pause_refusal;
+    assert!(delete_pause_refusal(false, None, 100).is_some(), "old state, no pause known");
+    assert!(delete_pause_refusal(true, Some(200), 100).is_some(), "the pause holds");
+    assert!(delete_pause_refusal(true, Some(100), 100).is_none(), "ended");
+    assert!(delete_pause_refusal(true, None, 100).is_none());
+}
+
+/// ARCH27 PATTERN (s3d/mod.rs delete throttle): the per-bucket count lived in the leader's
+/// memory and started over at every leader change. A bucket's first delete in a window starts
+/// from what meta.db applied in it (`seed`): a new leader refuses at the limit too.
+#[test]
+fn the_delete_throttle_goes_on_from_the_window_s_applied_deletes() {
+    use super::count_delete;
+    let mut w = (0i64, std::collections::HashMap::new());
+    // the last leader applied 9 of 10 in window 5: one more, then refused
+    assert!(count_delete(&mut w, 5, "b", Some(9), 10));
+    assert!(!count_delete(&mut w, 5, "b", None, 10), "a new leader counted from 0");
+    // another bucket and the next window start on their own
+    assert!(count_delete(&mut w, 5, "c", Some(0), 10));
+    assert!(count_delete(&mut w, 6, "b", Some(0), 10));
+}

@@ -1459,6 +1459,19 @@ impl MetaDb {
         reserved_tx(&self.conn, bucket, None, i64::MIN)
     }
 
+    /// The deletes of `bucket` applied at or after `since`: its tombstones from then whose key
+    /// has no live version (an overwrite's tombstone leaves one), the leader's delete count
+    /// after a leader change ([`crate::s3d::Node::delete_throttle`]). The tombstones index
+    /// bounds it to that window's.
+    pub fn deletes_since(&self, bucket: &str, since: i64) -> Result<u64> {
+        let n: i64 = self.conn.query_row(
+            "select count(*) from objects o where o.deleted_at >= ?2 and o.bucket = ?1 and not exists (select 1 from objects c where c.bucket = o.bucket and c.key = o.key and c.deleted_at is null)",
+            params![bucket, since],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// The oldest sessions that ended without a commit, for the garbage collection.
     pub fn orphans(&self, limit: usize) -> Result<Vec<OrphanRow>> {
         self.orphans_after(None, limit)
@@ -3808,6 +3821,52 @@ mod tests {
             RaftResponse::Deleted { existed: false }
         );
         assert_eq!(db.retained("b").required("retained").unwrap(), 300);
+    }
+
+    /// The delete throttle's count after a leader change: a bucket's deletes applied since a
+    /// time, its tombstones then whose key has no live version (an overwrite's has one).
+    #[test]
+    fn deletes_since_counts_the_deletes_not_the_overwrites() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let put = |key: &str| RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: meta("e", 7),
+            if_match: None,
+            if_none_match_any: false,
+            quota: ROOMY,
+        };
+        let delete = |key: &str, at: i64| RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at,
+            if_match: None,
+        };
+        apply(&mut db, 1, put("a"));
+        apply(&mut db, 2, put("x"));
+        apply(&mut db, 3, put("y"));
+        apply(&mut db, 4, delete("a", 50));
+        apply(&mut db, 5, delete("x", 105));
+        apply(&mut db, 6, delete("y", 107));
+        assert_eq!(db.deletes_since("b", 100).unwrap(), 2);
+        assert_eq!(db.deletes_since("c", 0).unwrap(), 0);
+        // an overwrite's tombstone is no delete (the key has a live version)
+        if let RaftRequest::Put { mut meta, .. } = put("x") {
+            meta.created_at = 108;
+            apply(
+                &mut db,
+                7,
+                RaftRequest::Put {
+                    bucket: "b".into(),
+                    key: "y".into(),
+                    meta,
+                    if_match: None,
+                    if_none_match_any: false,
+                    quota: ROOMY,
+                },
+            );
+        }
+        assert_eq!(db.deletes_since("b", 100).unwrap(), 1, "the key put back is live");
     }
 
     /// keep-k (ARCH27 PATTERN, s3d/mod.rs guard_mark): the leader checked that a missing mark

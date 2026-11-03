@@ -428,7 +428,10 @@ impl Node {
     }
 
     /// Deletes above 2,000 per bucket per 10 s (node_config `delete_rate_per_10s`) answer
-    /// `SlowDown`.
+    /// `SlowDown`. The count lives in the leader's memory; a bucket's first delete in a window
+    /// here starts it from the deletes meta.db applied in that window already, so a new leader
+    /// goes on counting where the last one was (ARCH27 PATTERN: the throttle started over at
+    /// every leader change). Unread: refused, never counted from 0.
     pub async fn delete_throttle(&self, bucket: &str) -> Result<(), NodeError> {
         let limit: u32 = self
             .control
@@ -436,17 +439,30 @@ impl Node {
             .config("delete_rate_per_10s")
             .and_then(|v| v.parse().ok())
             .unwrap_or(2000);
-        let mut w = self.delete_window.lock().unwrap_or_else(|p| p.into_inner());
         let t = now() / 10;
-        if w.0 != t {
-            *w = (t, Default::default());
+        let known = {
+            let w = self.delete_window.lock().unwrap_or_else(|p| p.into_inner());
+            w.0 == t && w.1.contains_key(bucket)
+        };
+        let seed = if known {
+            None
+        } else {
+            let b = bucket.to_string();
+            let n = self
+                .sm
+                .read(move |db| db.deletes_since(&b, t.saturating_mul(10)))
+                .await
+                .map_err(|e| {
+                    NodeError::Unavailable(format!("the bucket's recent deletes do not read: {e}"))
+                })?;
+            Some(u32::try_from(n).unwrap_or(u32::MAX))
+        };
+        let mut w = self.delete_window.lock().unwrap_or_else(|p| p.into_inner());
+        if count_delete(&mut w, t, bucket, seed, limit) {
+            Ok(())
+        } else {
+            Err(NodeError::Unavailable("delete rate limit".into()))
         }
-        let n = w.1.entry(bucket.to_string()).or_insert(0);
-        *n += 1;
-        if *n > limit {
-            return Err(NodeError::Unavailable("delete rate limit".into()));
-        }
-        Ok(())
     }
 
     // ---- metadata through the leader -----------------------------------------------------------------
@@ -483,15 +499,19 @@ impl Node {
         }
         // the delete throttle counts at the leader, so the limit holds per bucket across the block;
         // a lockdown's delete pause holds here too, whatever the forwarding node's snapshot said
-        // (a move's sweep deletes as a client's delete does)
-        if let RaftRequest::Delete { bucket, .. } | RaftRequest::DeleteMoved { bucket, .. } = &req {
-            let until = self
-                .control
-                .get()
-                .bucket(bucket)
-                .and_then(|b| b.lockdown_until);
-            if s3::auth::delete_paused(until, now()) {
-                let why = "deletes are paused after a lockdown".to_string();
+        // (a move's sweep deletes as a client's delete does, a share's inside its Charged). The
+        // pause is read from a control state fresh enough for writes, as the front reads it: a
+        // leader whose poll lagged (a new one, Turso unreachable from it) let deletes through
+        // a lockdown the block's other servers knew of
+        if let RaftRequest::Delete { bucket, .. } | RaftRequest::DeleteMoved { bucket, .. } =
+            req.uncharged()
+        {
+            if !self.control.is_fresh() {
+                self.control.refresh_now().await;
+            }
+            let st = self.control.get();
+            let until = st.bucket(bucket).and_then(|b| b.lockdown_until);
+            if let Some(why) = delete_pause_refusal(self.control.is_fresh(), until, now()) {
                 return Err(ProposeError::NotProposed(why));
             }
             self.delete_throttle(bucket)
@@ -3012,6 +3032,35 @@ pub enum SealRefusal {
     Refused(String),
     /// The leader's state machine did not read.
     Failed(String),
+}
+
+/// Why the leader refuses a delete under a lockdown's pause (`until`), at `now`: a pause that
+/// holds, or a control state too old (`fresh` false) to say whether one does.
+pub fn delete_pause_refusal(fresh: bool, until: Option<i64>, now: i64) -> Option<String> {
+    if !fresh {
+        return Some(
+            "this leader's control state is too old to check the delete pause; tried again".into(),
+        );
+    }
+    s3::auth::delete_paused(until, now).then(|| "deletes are paused after a lockdown".into())
+}
+
+/// One delete of `bucket` in the leader's window (`w`: the 10 s window `t` and the count per
+/// bucket): whether it is within `limit`. `seed` is what meta.db applied in this window already,
+/// for a bucket this window has no count of yet.
+pub fn count_delete(
+    w: &mut (i64, std::collections::HashMap<String, u32>),
+    t: i64,
+    bucket: &str,
+    seed: Option<u32>,
+    limit: u32,
+) -> bool {
+    if w.0 != t {
+        *w = (t, Default::default());
+    }
+    let n = w.1.entry(bucket.to_string()).or_insert(seed.unwrap_or(0));
+    *n = n.saturating_add(1);
+    *n <= limit
 }
 
 impl<T> meta::sm::Unread for Result<T, SealRefusal> {
