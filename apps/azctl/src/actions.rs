@@ -266,6 +266,7 @@ impl ActionRequest {
                 if let Some(f) = plan.details["file"].as_str().filter(|f| !f.is_empty()) {
                     let call = crate::golive::Call::BackupRestore {
                         file: Some(f.to_string()),
+                        sha256: plan.details["sha256"].as_str().map(str::to_string),
                         dry_run: true,
                     };
                     r = crate::golive::request(crate::golive::Plan::BackupRestore, &call);

@@ -512,3 +512,32 @@ fn a_run_works_on_a_thread_with_a_small_stack() {
     assert_eq!(code, 0, "{err}");
     assert!(document(&out).is_object(), "{out:?}");
 }
+
+/// TESTREVIEW27 prices_tests.rs:457: a confirmed restore names the export file its plan opened and
+/// that file's SHA-256 (the plan's `details.sha256`); the same name holding other bytes since the
+/// plan is refused before anything is read from it or written anywhere. The bytes the plan saw go
+/// past that check (and on to the export's own reading).
+#[test]
+fn restore_refuses_a_file_changed_since_its_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = || {
+        let mut io = azctl::Io::new(Sink::default(), Sink::default());
+        for (k, v) in isolated(dir.path()) {
+            io = io.with_var(k, v);
+        }
+        io
+    };
+    let file = dir.path().join("turso-trial-2026-10-29.azlb");
+    std::fs::write(&file, b"the export the plan opened").unwrap();
+    let planned = azlin_proto::sigv4::sha256_hex(b"the export the plan opened");
+    std::fs::write(&file, b"another export under the same name").unwrap();
+    let f = azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
+        .expect_err("refused");
+    assert_eq!(f.kind, "refused", "{f:?}");
+    assert!(f.message.contains("changed since its plan"), "{}", f.message);
+    // the bytes the plan saw: past the check, refused by what follows (no export to decrypt)
+    std::fs::write(&file, b"the export the plan opened").unwrap();
+    let f = azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
+        .expect_err("not an export");
+    assert!(!f.message.contains("changed since its plan"), "{f:?}");
+}
