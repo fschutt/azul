@@ -932,7 +932,7 @@ async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
     );
     // what the node sent before: the retry writes the row again
     let plain = node_event(9, 1_000, "warn", "slow_disk", "sda: 900 ms", 3);
-    c.execute_many(&[plain.clone()]).await.unwrap();
+    c.execute_many(std::slice::from_ref(&plain)).await.unwrap();
     c.execute_many(&[plain]).await.unwrap();
     assert_eq!(
         count("select count(*) as n from node_events where node_id = 9").await,

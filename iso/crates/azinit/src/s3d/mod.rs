@@ -675,6 +675,7 @@ impl Node {
     /// [`Node::propose`] under request id `id`: the same entry proposed again under the same id
     /// (after an answer that never came, or by a new leader for the same operator's order) gets
     /// the first answer, and nothing applies twice (RF4).
+    #[allow(clippy::match_single_binding)] // the answer named once, where its arms read it
     pub async fn propose_with_id(
         &self,
         req: RaftRequest,

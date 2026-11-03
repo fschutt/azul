@@ -1618,7 +1618,7 @@ async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Resu
                 continue;
             }
         };
-        let newest = |label: &str| runs.iter().filter(|b| b.label == label).next_back();
+        let newest = |label: &str| runs.iter().rfind(|b| b.label == label);
         let mut waiting = Vec::new();
         for label in labels {
             match newest(label).map(|b| (b.result, b.reason.clone())) {
@@ -4933,7 +4933,7 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
             || async {
                 let deadline = Instant::now() + Duration::from_secs(90);
                 loop {
-                    let at = sv::disk_life(&r.node, &label).await?.map(|d| d.updated_at);
+                    let at = sv::disk_life(&r.node, label).await?.map(|d| d.updated_at);
                     if let Some(t) = at.filter(|t| *t >= started) {
                         return Ok(format!(
                             "looked {} s after the gate check began",

@@ -1008,9 +1008,7 @@ async fn a_count_that_fails_refuses_the_restore() {
         all.iter().any(|b| b.contains("select count(*)")),
         "setup: the count was asked and failed (the fault fired)"
     );
-    let e = r
-        .err()
-        .expect("K5: a restore whose row count failed went ahead");
+    let e = r.expect_err("K5: a restore whose row count failed went ahead");
     assert!(e.to_string().contains("nothing was restored"), "{e:#}");
     assert!(
         !all.iter().any(|b| b.contains("insert or replace")),

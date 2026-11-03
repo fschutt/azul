@@ -1702,7 +1702,7 @@ fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<S
             &control.snap.buckets,
             &recorded,
             |b| key_of(b.block_id).is_some(),
-            &generation,
+            generation,
             &kept,
         )
         .into_iter()

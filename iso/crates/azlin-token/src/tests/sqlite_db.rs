@@ -149,7 +149,7 @@ impl Sqlite {
     /// Every row change the database made since it was opened (a test's own included): the same
     /// before and after a request that wrote nothing.
     pub(crate) fn changes(&self) -> u64 {
-        self.conn.lock().unwrap().total_changes() as u64
+        self.conn.lock().unwrap().total_changes()
     }
 
     /// The tables with a row holding `text` in a text column: where a value the server must never

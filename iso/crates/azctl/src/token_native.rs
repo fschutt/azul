@@ -394,7 +394,7 @@ fn renewer(o: &Opts, dev_server: bool) -> anyhow::Result<Option<azlin_token::ren
         dns_api,
         zone_id: o.challenge_zone_id.clone().unwrap_or_default(),
         zone_name: o.challenge_zone.clone().unwrap_or_default(),
-        zone_token: o.challenge_token.clone().unwrap_or_default().into(),
+        zone_token: o.challenge_token.clone().unwrap_or_default(),
         timing: match o.acme_wait_secs {
             Some(secs) => azlin_proto::acme::order::Timing {
                 dns_wait: secs,

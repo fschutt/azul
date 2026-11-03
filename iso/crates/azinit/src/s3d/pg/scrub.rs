@@ -128,7 +128,7 @@ fn load(shard_dir: &Path) -> DiskScrub {
 fn save(shard_dir: &Path, s: &DiskScrub) {
     let res = serde_json::to_vec(s)
         .map_err(io::Error::other)
-        .and_then(|b| crate::util::durable::DurableFile::new(&file_of(shard_dir)).replace(&b));
+        .and_then(|b| crate::util::durable::DurableFile::new(file_of(shard_dir)).replace(&b));
     if let Err(e) = res {
         crate::event!(
             log::Level::Error,

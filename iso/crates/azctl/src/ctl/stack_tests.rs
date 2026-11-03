@@ -104,7 +104,7 @@ fn the_stacks_keys_are_made_once_and_signed_by_the_right_key() {
     assert_eq!(watcher["sub"], "watcher");
     assert!(claims(&control_rw)
         .get("fine_grained_permissions")
-        .map_or(true, |v| v.is_null()));
+        .is_none_or(|v| v.is_null()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

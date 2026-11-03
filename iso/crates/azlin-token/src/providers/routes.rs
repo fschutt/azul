@@ -1286,7 +1286,7 @@ pub(crate) async fn apply<H: HttpPost>(
         OutcomeKind::Paid { period } => {
             // the note goes with the last effect: the month or the euros when there is one, else
             // the approval (one note per event, so a second delivery at once is refused)
-            let later = matches!(period, Some(_) if c.recurring) || eur.is_some();
+            let later = period.is_some() && c.recurring || eur.is_some();
             // a checkout its reversal reached first books the sale it takes back (late_sale)
             if c.status == "pending" || c.status == "reversed" {
                 authorize(svc, &c, now, (!later).then_some(note)).await?;

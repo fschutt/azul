@@ -56,7 +56,7 @@ fn concurrent_replaces_of_one_file_never_tear_it() {
             let mut torn = Vec::new();
             while !done.load(Ordering::Relaxed) {
                 let got = std::fs::read(&p).unwrap();
-                if !bodies.iter().any(|b| *b == got) {
+                if !bodies.contains(&got) {
                     torn.push(got.len());
                 }
                 reads += 1;
@@ -91,7 +91,7 @@ fn concurrent_replaces_of_one_file_never_tear_it() {
     assert!(torn.is_empty(), "torn reads (their lengths): {torn:?}");
     let now = std::fs::read(&p).unwrap();
     assert!(
-        bodies.iter().any(|b| *b == now),
+        bodies.contains(&now),
         "the file is torn: {} bytes, not one whole body",
         now.len()
     );

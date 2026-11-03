@@ -286,7 +286,7 @@ pub fn test_items(t: &[Tok]) -> Vec<Range<usize>> {
         if let Some(end) = attribute_end(t, i) {
             if tests_only(&t[i..end]) {
                 if t.get(i + 1).is_some_and(|x| x.is_punct('!')) {
-                    return vec![0..t.len()];
+                    return std::iter::once(0..t.len()).collect();
                 }
                 // the item's other attributes, then the item
                 let mut j = end;

@@ -963,12 +963,7 @@ async fn wait_passed(nd: &DevNode, label: &str) -> anyhow::Result<()> {
         // (the last run with a result was taken, so a running burn-in read as passed)
         let newest = dh::admin_doc::<azlin_proto::admin_doc::DiskLifeDoc>(nd, "/admin/disks/life")
             .await
-            .map(|v| {
-                v.burnins
-                    .into_iter()
-                    .filter(|b| b.label == label)
-                    .next_back()
-            });
+            .map(|v| v.burnins.into_iter().rfind(|b| b.label == label));
         let last = match newest {
             Ok(Some(b)) => match b.result {
                 Some(BurnInResult::Passed) => return Ok(()),

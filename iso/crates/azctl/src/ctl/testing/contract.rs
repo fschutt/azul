@@ -718,7 +718,7 @@ mod tests {
         // the e-mail straddles the first piece's end, in a file bigger than one piece
         let mut big = vec![b'x'; PIECE - 5];
         big.extend_from_slice(PAYER_EMAIL.as_bytes());
-        big.extend(std::iter::repeat(b'y').take(PIECE));
+        big.extend(std::iter::repeat_n(b'y', PIECE));
         let file = inner.join("token.log");
         std::fs::write(&file, &big).unwrap();
         std::fs::write(dir.path().join("clean.log"), "checkout approved").unwrap();

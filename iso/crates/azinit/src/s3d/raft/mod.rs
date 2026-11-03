@@ -465,6 +465,7 @@ impl RaftNode {
 
     /// Proposes at this node (must be the leader) and waits for the apply result. An entry that
     /// needs a newer Raft protocol than every member speaks is refused for now ([`Self::gate`]).
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, ProposeError> {
         if let Some(free) = self
             .sm

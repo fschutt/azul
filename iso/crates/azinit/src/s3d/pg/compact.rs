@@ -301,7 +301,7 @@ fn load(shard_dir: &Path) -> Result<Option<JobFile>, String> {
 
 fn save(shard_dir: &Path, f: &JobFile) -> io::Result<()> {
     let b = serde_json::to_vec(f).map_err(io::Error::other)?;
-    crate::util::durable::DurableFile::new(&job_path(shard_dir)).replace(&b)
+    crate::util::durable::DurableFile::new(job_path(shard_dir)).replace(&b)
 }
 
 /// One live shard of a window.

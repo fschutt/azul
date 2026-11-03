@@ -215,11 +215,11 @@ fn read_info(p: &Path) -> Option<SnapInfo> {
 fn rotate_snapshots(snap_dir: &Path, info: &SnapInfo) -> std::io::Result<()> {
     if let Some(old) = read_info(&snap_dir.join(CURRENT)) {
         if old.file != info.file {
-            crate::util::durable::DurableFile::new(&snap_dir.join(PREVIOUS))
+            crate::util::durable::DurableFile::new(snap_dir.join(PREVIOUS))
                 .replace(&serde_json::to_vec(&old).map_err(io_err)?)?;
         }
     }
-    crate::util::durable::DurableFile::new(&snap_dir.join(CURRENT))
+    crate::util::durable::DurableFile::new(snap_dir.join(CURRENT))
         .replace(&serde_json::to_vec(info).map_err(io_err)?)?;
     let keep: Vec<String> = [CURRENT, PREVIOUS]
         .iter()

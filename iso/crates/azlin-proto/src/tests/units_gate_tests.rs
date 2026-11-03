@@ -621,7 +621,7 @@ fn rf8_the_files_left_to_convert_each_hold_exactly_their_count() {
         total, LEFT,
         "LEFT is the sum of the counts; it only goes down"
     );
-    assert!(LEFT <= 993, "the raw units left only go down: {LEFT}");
+    const { assert!(LEFT <= 993, "the raw units left only go down") };
 }
 
 /// The gate finds what it is there to find: each shape of the bug in a made-up module, and

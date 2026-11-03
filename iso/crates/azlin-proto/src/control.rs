@@ -177,7 +177,7 @@ fn default_retention() -> Days {
 }
 
 /// Who holds a bucket read-only (ARCH27 K1-1): each owner of a reason sets and lifts only its own
-/// - the operator's freeze ([`ReadOnlyWhy::Operator`]), the unpaid period
+/// the operator's freeze ([`ReadOnlyWhy::Operator`]), the unpaid period
 /// ([`ReadOnlyWhy::Unpaid`]), a pending recovery lockdown ([`ReadOnlyWhy::LockdownPending`]) and
 /// the lock of an unpaid drive ([`ReadOnlyWhy::Archived`]) - so a payment never lifts an
 /// operator's freeze, nor a lockdown's end an unpaid period. The row's signed `read_only` and

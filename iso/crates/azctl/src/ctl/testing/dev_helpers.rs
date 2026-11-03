@@ -403,6 +403,7 @@ pub fn corrupt_needle_of(n: &DevNode, marker: &[u8]) -> Result<String, String> {
 }
 
 /// Flips one bit in the first needle of the first hot volume of a node's first disk (§16.4 "flip a bit").
+#[allow(dead_code)] // the bit-flip scenario to come (§16.4)
 pub fn corrupt_first_needle(n: &DevNode) -> anyhow::Result<String> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let disk = std::fs::read_dir(&n.dir)?

@@ -714,7 +714,10 @@ mod tests {
             serde_json::to_vec(&req).unwrap(),
         )
         .unwrap();
-        assert_eq!(answer_requests(requests.path(), &[target.clone()], None), 1);
+        assert_eq!(
+            answer_requests(requests.path(), std::slice::from_ref(&target), None),
+            1
+        );
         assert!(requests.path().join("r1.done").exists());
         assert_eq!(read(&target).admin_token_sha256, Some(hash("new")));
         assert!(!left.exists(), "the crash's staging file stayed on the ESP");
@@ -740,7 +743,10 @@ mod tests {
         let request = requests.path().join("r1.json");
         std::fs::write(&request, serde_json::to_vec(&req).unwrap()).unwrap();
         let ops = crate::util::durable::record(|| {
-            assert_eq!(answer_requests(requests.path(), &[target.clone()], None), 1);
+            assert_eq!(
+                answer_requests(requests.path(), std::slice::from_ref(&target), None),
+                1
+            );
         });
         let taken = ops
             .iter()

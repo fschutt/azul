@@ -95,7 +95,7 @@ pub fn load_done(path: &std::path::Path) -> Dropped {
         return Dropped::default();
     }
     let mut done = Dropped::default();
-    for r in bytes.chunks_exact(DONE_RECORD) {
+    for r in bytes.as_chunks::<DONE_RECORD>().0 {
         let (Ok(chunk), Ok(disk)) = (
             <[u8; 16]>::try_from(&r[..16]),
             <[u8; 4]>::try_from(&r[16..]),

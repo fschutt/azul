@@ -73,11 +73,10 @@ pub mod feature {
 
 /// The `node_events.kind` values the v1 store must write for the faults the tests inject. A
 /// fault that leaves none of its kinds in Turso failed silently.
+///
+/// `a|b` means any of them counts: the read path, the scrub and the check each report a bad
+/// shard under their own kind.
 pub mod kind {
-    //! The `node_events` kinds the scenarios wait for: each an [`EventKind`] the node writes (a
-    //! name nothing emits waited forever, or `|disk` matched any of 28 emitters: K9-8, K9-10).
-    //! `a|b` means any of them counts: the read path, the scrub and the check each report a bad
-    //! shard under their own kind.
     use azlin_proto::events::EventKind as K;
 
     /// A disk's write or read failed and the disk was marked failed.
@@ -136,6 +135,7 @@ pub mod kind {
     pub const META_CORRUPT: &str = K::MetaCorrupt.as_str();
 
     /// Every kind the scenarios name, for the test that each is one the node writes.
+    #[cfg(test)]
     pub const ALL: &[&str] = &[
         DISK_FAILED,
         DISK_RETURNED,
@@ -208,6 +208,7 @@ pub struct DiskStatus {
     /// Shards written to it since the node started.
     pub puts: u64,
     /// It refused a write for space.
+    #[allow(dead_code)] // read by the disk-full scenarios to come
     pub full: bool,
 }
 

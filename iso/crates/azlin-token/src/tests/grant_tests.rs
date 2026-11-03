@@ -70,6 +70,7 @@ pub(crate) fn wrote(probe: &Probe, needle: &str) -> bool {
 }
 
 /// The kept answer the first try wrote, as the database answers its lookup.
+#[allow(dead_code)]
 pub(crate) fn kept_row(probe: &Probe) -> Row {
     let insert = statement(probe, "insert into idempotent_answers")
         .expect("the answer is kept with the grant");

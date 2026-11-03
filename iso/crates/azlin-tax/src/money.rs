@@ -111,7 +111,7 @@ impl Rate {
     /// charge in); none for one that is not (7.25 %), never a rounded one.
     #[must_use]
     pub const fn as_per_mille(self) -> Option<u32> {
-        if self.0 % 1000 == 0 {
+        if self.0.is_multiple_of(1000) {
             Some(self.0 / 1000)
         } else {
             None

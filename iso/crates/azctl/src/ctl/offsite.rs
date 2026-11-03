@@ -279,7 +279,6 @@ where
             }
             Ok(st) if st.ended() => return Ok(st),
             Ok(st) => {
-                problem = None;
                 if st != seen {
                     if let RestoreState::Writing(p) = &st {
                         log::info!("restore: {} of {} objects", p.done, p.total);

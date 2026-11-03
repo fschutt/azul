@@ -868,7 +868,7 @@ mod tests {
                 }
                 let last = m.path.last().map(String::as_str).unwrap_or("azlin_proto");
                 for item in source::items(&m.toks) {
-                    if !item.strings().any(|s| is_sql(s)) {
+                    if !item.strings().any(&is_sql) {
                         continue;
                     }
                     let called = match &item.owner {
@@ -1399,7 +1399,7 @@ mod tests {
                 &client,
                 &api,
                 &platform(),
-                Some(&[m.clone()]),
+                Some(std::slice::from_ref(&m)),
                 now,
             ))
             .unwrap();

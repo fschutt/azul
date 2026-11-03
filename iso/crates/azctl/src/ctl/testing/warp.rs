@@ -47,7 +47,7 @@ pub fn judge(history: &[f64], now: f64) -> Result<String, String> {
     }
     h.sort_by(f64::total_cmp);
     let mid = h.len() / 2;
-    let median = if h.len() % 2 == 0 {
+    let median = if h.len().is_multiple_of(2) {
         (h[mid - 1] + h[mid]) / 2.0
     } else {
         h[mid]

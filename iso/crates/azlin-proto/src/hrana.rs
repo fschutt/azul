@@ -1189,9 +1189,9 @@ mod tests {
             ]
         );
         assert!(steps[0].get("condition").is_none(), "BEGIN runs first");
-        for i in 1..=3 {
+        for (i, step) in steps.iter().enumerate().take(4).skip(1) {
             assert_eq!(
-                steps[i]["condition"],
+                step["condition"],
                 json!({"type": "ok", "step": i - 1}),
                 "step {i} runs only after step {} went through",
                 i - 1

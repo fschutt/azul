@@ -5,7 +5,6 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -322,7 +321,7 @@ fn a_torn_power_cut_keeps_a_sector_aligned_part_of_the_tail_with_garbage_at_its_
         .expect("a seed whose cut keeps more than a sector of the tail");
     let (now, bytes) = cut(seed);
     let now = now as usize;
-    assert!(now > 4096 + 512 && now % 512 == 0, "{now}");
+    assert!(now > 4096 + 512 && now.is_multiple_of(512), "{now}");
     assert_eq!(bytes.len(), now);
     assert!(
         bytes[4096..now - 512].iter().all(|b| *b == 2),

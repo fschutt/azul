@@ -498,8 +498,8 @@ fn c18_a_rekey_between_a_polls_statements_leaves_the_node_every_secret() {
                 let body = serde_json::json!({"baton": null, "requests": part}).to_string();
                 serde_json::from_slice(&db.handle(m, p, a, body.as_bytes()).body).unwrap()
             };
-            let mut answer = ask(&*before, head);
-            let rest = ask(&*after, tail);
+            let mut answer = ask(&before, head);
+            let rest = ask(&after, tail);
             let results = answer["results"].as_array_mut().unwrap();
             results.extend(rest["results"].as_array().unwrap().iter().cloned());
             Reply {

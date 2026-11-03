@@ -1950,9 +1950,7 @@ mod tests {
         std::fs::write(&rec, &others).unwrap();
         let new_key = age::x25519::Identity::generate().to_public().to_string();
         let r = lay_out(repo.path(), &new_key);
-        let e = r
-            .err()
-            .expect("K5-7: unreadable recipients were taken as none");
+        let e = r.expect_err("K5-7: unreadable recipients were taken as none");
         assert!(e.to_string().contains("nothing was changed"), "{e:#}");
         assert_eq!(
             std::fs::read(&rec).unwrap(),

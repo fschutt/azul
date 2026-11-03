@@ -914,7 +914,7 @@ impl Ctl {
         for r in certs.iter() {
             let sealed = reseal(&r.str("key_sealed"), "the TLS key")?;
             stmts.push(rowsig::tls_cert_upsert(
-                &master,
+                master,
                 block.id,
                 &r.str("cert_pem"),
                 &sealed,
@@ -934,7 +934,7 @@ impl Ctl {
             let domain = r.str("domain");
             let sealed = reseal(&r.str("key_sealed"), &format!("the TLS key of {domain}"))?;
             stmts.push(rowsig::tls_domain_cert_upsert(
-                &master,
+                master,
                 block.id,
                 &domain,
                 &r.str("cert_pem"),
@@ -955,7 +955,7 @@ impl Ctl {
         if let Some(r) = config.first() {
             let sealed = reseal(&r.str("value"), "the remote-S3 secret")?;
             stmts.push(rowsig::config_stmt(
-                &master,
+                master,
                 &remote,
                 &sealed,
                 r.i64("version"),

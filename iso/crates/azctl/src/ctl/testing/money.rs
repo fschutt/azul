@@ -301,7 +301,7 @@ pub async fn run(view: &DevView) -> Suite {
             let before = st.sandbox_state().await?["webhooks"]["log"]
                 .as_array()
                 .map_or(0, Vec::len);
-            super::dev_helpers::stop_sqld();
+            super::dev_helpers::stop_sqld()?;
             let paid = card(st, &p, PAYS).await;
             // sqld comes back once a delivery has met the outage - not after a fixed 3 s, which a
             // slow first delivery outran (TESTREVIEW27 money.rs:233); the provider's later

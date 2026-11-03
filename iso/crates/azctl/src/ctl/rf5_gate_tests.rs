@@ -105,7 +105,7 @@ fn normalized(text: &str) -> (String, Vec<usize>) {
         for l in c.to_lowercase() {
             let before = out.len();
             out.push(l);
-            lines.extend(std::iter::repeat(line).take(out.len() - before));
+            lines.extend(std::iter::repeat_n(line, out.len() - before));
         }
     }
     (out, lines)
@@ -314,7 +314,7 @@ fn rf5_gate_reads_code_and_leaves_out_test_modules() {
 
 /// TESTREVIEW27 (rf5_gate_tests.rs:20, :151, P1): every needle of every rule is found in a line
 /// planted for it, written each way code may write it, and a statement of another kind is no hit
-/// - each needle's own cases, run by the shared gate's self-test (also in a test module and in a
+/// each needle's own cases, run by the shared gate's self-test (also in a test module and in a
 /// comment, where it must not be found).
 #[test]
 fn rf5_gate_finds_every_needle_however_it_is_written() {
