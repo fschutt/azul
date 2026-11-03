@@ -310,7 +310,7 @@ fn a_jurisdiction_without_sales_needs_no_exchange_rate() {
 #[test]
 fn k8_10_a_checkout_rate_of_7_25_percent_is_not_rounded_to_7_3() {
     use crate::money::Rate;
-    let t = table();
+    let t = real();
     let ca = t.get("US-CA").expect("California");
     assert_eq!(checkout_rate(ca), Rate::ppm(72_500));
     assert_eq!(checkout_rate(ca).percent_text(), "7.25");
