@@ -207,7 +207,7 @@ pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
     let (status, text) = match answer {
         Ok(r) => {
             let st = r.status().as_u16();
-            (Some(st), r.text().await.unwrap_or_default())
+            (Some(st), azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default())
         }
         Err(e) => (None, e.to_string()),
     };
@@ -375,7 +375,7 @@ async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let (status, body) = match answer {
         Ok(r) => {
             let st = r.status().as_u16();
-            (Some(st), r.text().await.unwrap_or_default())
+            (Some(st), azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default())
         }
         Err(e) => (None, e.to_string()),
     };
@@ -551,7 +551,7 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
         .send()
         .await?;
     let status = r.status();
-    let text = r.text().await?;
+    let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await?;
     if !status.is_success() {
         // the node's refusal names why; any other body is shown as it came
         let why = serde_json::from_str::<azlin_proto::admin_doc::AdminRefusal>(&text)

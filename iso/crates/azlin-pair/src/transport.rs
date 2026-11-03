@@ -98,6 +98,8 @@ pub(crate) fn expect_alpn(ch: &dyn Channel, alpn: &[u8]) -> Result<(), PairError
 
 /// An in-memory network for the tests: endpoints by id, each serving a set of protocols, and a
 /// record of every frame that crossed it (what a relay would see).
+// a test network whose queues hold what one test sends (ARCH27 RF9's bound is for the product)
+#[allow(clippy::disallowed_methods)]
 pub mod memory {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

@@ -178,6 +178,8 @@ async fn send_timed(
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let head = t.elapsed().as_secs_f64();
     let status = resp.status().as_u16();
+    // the body is what the speed test measures, of the size the test asked for
+    #[allow(clippy::disallowed_methods)]
     let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
     Ok((status, head, t.elapsed().as_secs_f64(), body))
 }

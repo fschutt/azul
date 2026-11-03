@@ -123,7 +123,7 @@ fn no_answer(e: reqwest::Error) -> anyhow::Error {
 /// GitHub's own explanation of a failed answer (its `message`), else the status.
 async fn message(r: reqwest::Response) -> String {
     let status = r.status();
-    let body = r.bytes().await.unwrap_or_default();
+    let body = azinit::util::http::bytes_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
     serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| {
@@ -255,7 +255,7 @@ impl GitHub {
             .map_err(no_answer)?;
         match r.status().as_u16() {
             200 => {
-                let sha = r.text().await.map_err(no_answer)?.trim().to_string();
+                let sha = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.map_err(|e| out::err(out::UNREACHABLE, format!("GitHub did not answer: {e}")))?.trim().to_string();
                 anyhow::ensure!(
                     sha.len() >= 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
                     "GitHub answered {sha:?} for the commit of the tag {tag}"
@@ -305,7 +305,7 @@ impl GitHub {
             self.shows_repository().await?;
             return Err(self.refused("the repository", r).await);
         }
-        let info: serde_json::Value = r.json().await.map_err(no_answer)?;
+        let info: serde_json::Value = azinit::util::http::json_capped(r, azinit::util::http::ANSWER_MAX).await.map_err(|e| out::err(out::UNREACHABLE, format!("GitHub did not answer: {e}")))?;
         let branch = info["default_branch"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("GitHub named no default branch of {}", self.repo))?

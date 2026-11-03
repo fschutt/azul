@@ -159,7 +159,7 @@ impl TokenServer {
             .send()
             .await?;
         anyhow::ensure!(r.status().is_success(), "signup: {}", r.status());
-        Ok(r.json().await?)
+        json_capped(r).await
     }
 
     /// Credential refresh with the drive token (§4.9): new credentials, the current endpoint, the node
@@ -172,7 +172,7 @@ impl TokenServer {
             .send()
             .await?;
         anyhow::ensure!(r.status().is_success(), "refresh: {}", r.status());
-        Ok(r.json().await?)
+        json_capped(r).await
     }
 }
 
@@ -219,7 +219,11 @@ impl Transport {
                     .iter()
                     .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
                     .collect();
-                Ok((status, headers, resp.bytes().await?.to_vec()))
+                // an object's body, whole, as this API hands it over (an object's size is the
+                // caller's to ask for)
+                #[allow(clippy::disallowed_methods)]
+                let body = resp.bytes().await?.to_vec();
+                Ok((status, headers, body))
             }
             #[cfg(feature = "iroh")]
             Transport::Iroh { endpoint, node } => {
@@ -644,4 +648,22 @@ mod tests {
         assert_eq!(b.node_urls(), vec!["http://127.0.0.1:9001".to_string()]);
         assert_eq!(b.creds().expires_at, 5);
     }
+}
+
+/// The longest answer of the token server read ([`json_capped`]).
+const ANSWER_MAX: usize = 1 << 20;
+
+/// A JSON answer of at most [`ANSWER_MAX`] bytes (ARCH27 RF9).
+async fn json_capped<T: serde::de::DeserializeOwned>(
+    mut r: reqwest::Response,
+) -> anyhow::Result<T> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = r.chunk().await? {
+        anyhow::ensure!(
+            buf.len() + chunk.len() <= ANSWER_MAX,
+            "an answer over {ANSWER_MAX} bytes"
+        );
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&buf)?)
 }

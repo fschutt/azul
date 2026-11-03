@@ -130,7 +130,7 @@ impl AdminEndpoint {
             header(at::HEADER_EXPIRES_AT).as_deref(),
         );
         let expired = status == 401 && header(at::HEADER_STATE).as_deref() == Some("expired");
-        let body = resp.text().await.unwrap_or_default();
+        let body = azinit::util::http::text_capped(resp, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
         Ok(AdminAnswer {
             status,
             body,
