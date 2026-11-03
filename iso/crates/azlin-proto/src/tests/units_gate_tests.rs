@@ -461,8 +461,6 @@ fn rf8_no_converted_module_holds_a_raw_size_or_span_in_its_public_api() {
         "the gate reads the crates: {} files",
         files.len()
     );
-    let converted = files.iter().filter(|f| allowed(&rel(f)) == 0).count();
-    assert!(converted > 250, "{converted} converted files");
     let mut found = Vec::new();
     for f in &files {
         let raw = found_in(&f.text);
@@ -484,6 +482,18 @@ fn rf8_no_converted_module_holds_a_raw_size_or_span_in_its_public_api() {
          azlin_proto::units):\n{}",
         found.join("\n")
     );
+}
+
+/// More than 250 files are converted. Its own test: as the first assert of the gate it failed
+/// before any file was read, and hid 63 raw units in files counted converted (TESTROUND29).
+#[test]
+fn rf8_more_than_250_files_are_converted() {
+    let files = gate::files(&ROOTS);
+    let converted = files
+        .iter()
+        .filter(|f| allowed(f.rel.trim_start_matches("iso/crates/")) == 0)
+        .count();
+    assert!(converted > 250, "{converted} converted files");
 }
 
 /// The rule's needles, each with its own cases (the coordinator's gate rules): every unit ending
