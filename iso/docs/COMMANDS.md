@@ -1636,14 +1636,15 @@ The same random operations against our cluster, s3s-fs and MinIO (§16.5)
 azctl test differential [OPTIONS]
 
 Options:
-      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
-      --processes    
-      --ops <OPS>    [default: 2000]
-      --yes          Answer yes to confirmations (scripted tests against a test account only)
-      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --seed <SEED>  [default: 1]
-      --no-up        
-  -h, --help         Print help
+      --env <ENV>           Environment: trial | live (dev commands use their own `dev` environment)
+      --processes           
+      --ops <OPS>           [default: 2000]
+      --yes                 Answer yes to confirmations (scripted tests against a test account only)
+      --json                One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --seed <SEED>         [default: 1]
+      --no-up               
+      --require-references  Every reference server must start (the nightly): a run against one reference whose known differences excuse the most is no comparison (a missing one fails instead of being skipped)
+  -h, --help                Print help
 ```
 
 #### `azctl test s3tests`
@@ -1676,6 +1677,7 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --mode <MODE>          [default: mixed]
+      --baseline <BASELINE>  The baseline file: the run fails below 80% of the median of its last passing runs, and a passing run is added to it
   -h, --help                 Print help
 ```
 
@@ -2492,14 +2494,15 @@ Sign the draft with the map key and publish it into cluster_maps
 azctl map apply [OPTIONS]
 
 Options:
-      --cluster <CLUSTER>      [default: eu1]
-      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
-      --link-mbps <LINK_MBPS>  
-      --yes                    Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run                
-      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --dev-skip-burnin        The dev environment's process-mode disks have no burn-in: skip the gate there
-  -h, --help                   Print help
+      --cluster <CLUSTER>        [default: eu1]
+      --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
+      --link-mbps <LINK_MBPS>    
+      --yes                      Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run                  
+      --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --dev-skip-burnin          The dev environment's process-mode disks have no burn-in: skip the gate there
+      --draft-hash <DRAFT_HASH>  The `draft_hash` of the plan that was confirmed: another draft is refused
+  -h, --help                     Print help
 ```
 
 #### `azctl map progress`
@@ -3715,6 +3718,7 @@ Options:
       --currencies <CURRENCIES>  The currencies its euro rows are frozen into: all, none, or a list like PLN,CHF
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --dry-run                  
+      --draft-hash <DRAFT_HASH>  The `draft_hash` of the plan that was confirmed: another draft is refused
   -h, --help                     Print help
 ```
 
