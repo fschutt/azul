@@ -23,6 +23,7 @@ fn body(text: &str) -> Body {
 
 #[test]
 fn the_dns_check_reads_which_api_holds_the_zone_and_what_to_set() {
+    crate::l10n::in_english();
     let Body::DnsCheck(d) = body(fixture!("dns-check.json")) else {
         panic!("dns check reads into its own view");
     };
@@ -186,6 +187,7 @@ fn the_providers_cards_show_only_where_a_server_provider_is_set_up() {
 /// words of their own.
 #[test]
 fn c47_the_dns_answers_are_words_of_both_languages() {
+    crate::l10n::in_english();
     let value = |src: &str, key: &str| -> Option<String> {
         src.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix(" = ").map(str::to_string))
