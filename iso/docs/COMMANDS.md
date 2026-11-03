@@ -5,15 +5,6 @@ after a section's help block is written by hand and kept by the generator. From 
 `python3 scripts/gen_commands_md.py target/debug/azctl` regenerates this file, and with `--check` it exits 1 and
 names the commands whose help changed when the file is stale.
 
-Not regenerated since the build of 2026-10-17: the sections and flags added since (the profile, image and
-release key commands and `--profile`; `test purchase`, `payments unsettled` / `settle`, `prices rates`,
-`--currencies`; `backup export --dir`, `backup schedule`, `server add --offsite`) were written by hand from the
-code, and some commands are missing (`dev add-server`, `dev restart`, `test money`, `test contract`,
-`payments refund`, `payments import-settlement`). Since then, also by hand: `block rekey`, `node token give`,
-`--meta-disk` on `node provision`, `node move` and `node replace`, `--data-disk` on `node replace`. The final
-compile of the 2026-10-29 round regenerates the help blocks from the built azctl (`python3
-scripts/gen_commands_md.py target/debug/azctl`); the notes under them are kept. Then delete this paragraph.
-
 Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
 The node binary has two roles: `azinit` (PID 1 of the image) and `azinit s3d --node-toml <path> [--data-dir <dir>]... [--max-volume-bytes N] [--fast-raft]`; `azctl dev up` starts it for you.
