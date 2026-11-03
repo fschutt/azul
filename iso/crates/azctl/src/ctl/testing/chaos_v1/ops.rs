@@ -230,7 +230,7 @@ async fn ssd_on_small_fs(
         Err(e) => {
             let _ = std::fs::remove_dir(&ssd);
             let _ = std::fs::rename(&saved, &ssd);
-            let _ = r.start();
+            let _ = r.start().await;
             return Err(e);
         }
     };
@@ -238,10 +238,10 @@ async fn ssd_on_small_fs(
         let _ = fs.unmount();
         let _ = std::fs::remove_dir(&ssd);
         let _ = std::fs::rename(&saved, &ssd);
-        let _ = r.start();
+        let _ = r.start().await;
         return Err(e);
     }
-    r.start()?;
+    r.start().await?;
     r.routed(Duration::from_secs(90)).await?;
     Ok(fs)
 }
@@ -258,7 +258,7 @@ async fn ssd_back(r: &Run<'_>, fs: &SmallFs) -> Result<String, String> {
     std::fs::remove_dir(&ssd).map_err(|e| format!("{}: {e}", ssd.display()))?;
     std::fs::rename(&after, &ssd).map_err(|e| format!("{}: {e}", after.display()))?;
     let _ = std::fs::remove_dir_all(ssd.with_extension("before"));
-    r.start()?;
+    r.start().await?;
     r.routed(Duration::from_secs(90)).await
 }
 
@@ -472,7 +472,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
                         "it runs".to_string()
                     });
                 }
-                r.start()?;
+                r.start().await?;
                 r.routed(Duration::from_secs(90)).await
             },
         )
@@ -852,7 +852,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
                 r.stop().await?;
                 let moved = with_control_addr(&original, &format!("127.0.0.1:{}", proxy.listen));
                 std::fs::write(&toml_path, moved).map_err(|e| e.to_string())?;
-                r.start()?;
+                r.start().await?;
                 link = Some(proxy);
                 r.routed(Duration::from_secs(120)).await
             },
@@ -860,7 +860,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let Some(proxy) = link else {
         let _ = std::fs::write(&toml_path, &original);
-        let _ = r.start();
+        let _ = r.start().await;
         return;
     };
     let load = r.cx.load(r.sc.name);
@@ -908,7 +908,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
         .run("the node back on its own control URL", || async {
             r.stop().await?;
             std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
-            r.start()?;
+            r.start().await?;
             r.routed(Duration::from_secs(90)).await
         })
         .await;
@@ -936,7 +936,7 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
                 dh::stop_sqld()?;
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 dh::kill_node(&r.node, true)?;
-                r.start()
+                r.start().await
             },
         )
         .await;

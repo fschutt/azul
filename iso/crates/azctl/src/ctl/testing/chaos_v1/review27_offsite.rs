@@ -113,7 +113,7 @@ async fn lose(r: &Run<'_>, suite: &mut Suite) -> bool {
         .await;
     suite
         .run(&format!("start {} empty", r.node.name), || async {
-            r.start()
+            r.start().await
         })
         .await;
     suite

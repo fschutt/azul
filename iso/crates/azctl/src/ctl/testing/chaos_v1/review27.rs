@@ -385,7 +385,7 @@ async fn events_count(dev: &DevView, kind: &str, since: i64) -> Result<i64, Stri
 /// Restarts the node and waits until the balancer routes to it again.
 async fn restart(r: &Run<'_>) -> Result<String, String> {
     r.stop().await?;
-    r.start()?;
+    r.start().await?;
     if !super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
         return Err(format!(
             "{} is not healthy 120 s after its start",
@@ -522,7 +522,7 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
         .run(&format!("restart with {first} not mounted"), || async {
             r.stop().await?;
             let what = unmount(&dir)?;
-            r.start()?;
+            r.start().await?;
             // the node may refuse to serve without its group; it must not serve an empty one
             let healthy =
                 super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(90)).await;
@@ -602,7 +602,7 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
 
 /// Starts the stopped node and waits until the balancer routes to it.
 async fn restart_after_stop(r: &Run<'_>) -> Result<String, String> {
-    r.start()?;
+    r.start().await?;
     if !super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
         return Err(format!(
             "{} is not healthy 120 s after its start",
@@ -1782,7 +1782,7 @@ async fn r34(r: &Run<'_>, suite: &mut Suite) {
                     std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
                     gone += 1;
                 }
-                r.start()?;
+                r.start().await?;
                 // the admin port answers long before a map could load
                 let deadline = Instant::now() + Duration::from_secs(60);
                 while dh::node_status(&r.node).await.is_err() {

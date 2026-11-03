@@ -1943,10 +1943,30 @@ impl Run<'_> {
         dh::kill_node(&self.node, false)
     }
 
-    fn start(&self) -> Result<String, String> {
-        dh::restart_node(self.dev(), &self.node)
-            .map(|()| "started".to_string())
-            .map_err(|e| format!("{e:#}"))
+    /// Starts the node and waits until its admin port answers, or its process exits (a scenario
+    /// whose node must not come up checks that itself): a check right after a bare spawn found
+    /// nothing listening (TESTROUND28: abandoned-upload, no-passed-marker-no-writes).
+    async fn start(&self) -> Result<String, String> {
+        dh::restart_node(self.dev(), &self.node).map_err(|e| format!("{e:#}"))?;
+        let t0 = Instant::now();
+        loop {
+            if self.status().await.is_ok() {
+                return Ok(format!(
+                    "started, answering after {} ms",
+                    t0.elapsed().as_millis()
+                ));
+            }
+            if dh::node_pid(&self.node).is_some_and(|pid| !dev::pid_alive(pid)) {
+                return Ok(format!("started; {} exited", self.node.name));
+            }
+            if t0.elapsed() > Duration::from_secs(60) {
+                return Err(format!(
+                    "{}: its admin port does not answer 60 s after its start",
+                    self.node.name
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 }
 
@@ -2254,6 +2274,24 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
     let logged = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(4)).await;
+    // the harness's writes just before the crash: with the load running, a crash after 3 passes
+    // often comes before any write of the loop below is answered (TESTROUND28: crash-after-fsync
+    // "no write of the harness was answered before the crash")
+    let mut acked: Vec<(String, [u8; 32])> = Vec::new();
+    suite
+        .run("3 writes of the harness just before the crash", || async {
+            for i in 0..3 {
+                let key = format!("chaos-store/{}/before/{i}", r.sc.name);
+                let body = pattern(&key, 256 * 1024 + i);
+                match r.put(&key, body.clone()).await {
+                    Ok((200, _)) => acked.push((key, *blake3::hash(&body).as_bytes())),
+                    Ok((st, _)) => return Err(format!("PUT {key}: {st}")),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok("3 answered".to_string())
+        })
+        .await;
     suite
         .run(
             &format!("arm a crash at {point} (after 3 passes)"),
@@ -2267,7 +2305,6 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
         .await;
     // the harness writes too while the node dies: the writes it got no answer to were in flight
     // at the crash (TESTREVIEW27 crash_point_fired_inflight_whole_or_absent)
-    let mut acked: Vec<(String, [u8; 32])> = Vec::new();
     let mut inflight: Vec<(String, Vec<u8>)> = Vec::new();
     suite
         .run("the node dies there under load", || async {
@@ -2289,12 +2326,14 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
             }
             Ok(format!(
                 "pid {pid} is down; of its {i} own writes {} were answered",
-                acked.len()
+                acked.len().saturating_sub(3)
             ))
         })
         .await;
     suite
-        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .run(&format!("restart {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run(
@@ -2436,7 +2475,9 @@ async fn power_cut_body(r: &Run<'_>, suite: &mut Suite, torn: bool) {
         })
         .await;
     suite
-        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .run(&format!("restart {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     let exp = Expect {
         expect_serving: false,
@@ -3197,7 +3238,9 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run("the node is back", || async {
@@ -3269,7 +3312,9 @@ async fn lying_fsync(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .run(&format!("restart {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run("a light scrub compares the PG members", || async {
@@ -3500,7 +3545,9 @@ async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
             damage(),
         );
         suite
-            .run(&format!("start {}", r.node.name), || async { r.start() })
+            .run(&format!("start {}", r.node.name), || async {
+                r.start().await
+            })
             .await;
         suite
             .run(
@@ -3607,7 +3654,9 @@ async fn disk_index(r: &Run<'_>, suite: &mut Suite) {
             .await;
     }
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run(
@@ -3795,7 +3844,9 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .run(&format!("restart {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     // the crash left the upload's receipted shards on the disks: what GC is to drop (when none
     // appeared, "dropped" below proved nothing)
@@ -3856,17 +3907,18 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    suite
-        .run("the live objects read back after the GC", || {
-            r.reads_back(&objs)
-        })
-        .await;
-    // the node's clock back: a clock left 8 days on skews every later scenario
+    // the node's clock back before the reads: requests signed now are 8 days early for it (403,
+    // TESTROUND28), and a clock left 8 days on skews every later scenario
     suite
         .run("the node's clock is this machine's again", || async {
             dh::set_fault(&r.node, json!({"clock_offset": 0}))
                 .await
                 .map(|()| "reset".to_string())
+        })
+        .await;
+    suite
+        .run("the live objects read back after the GC", || {
+            r.reads_back(&objs)
         })
         .await;
     events(r, suite).await;
@@ -3978,7 +4030,9 @@ async fn ingest_crash(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .run(&format!("restart {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run(
@@ -4128,7 +4182,7 @@ async fn small_disks(r: &Run<'_>, suite: &mut Suite, bytes: u64) {
                 std::fs::write(&file, bytes.to_string())
                     .map_err(|e| format!("{}: {e}", file.display()))?;
                 r.stop().await?;
-                r.start()?;
+                r.start().await?;
                 if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
                     return Err("not healthy after 120 s".to_string());
                 }
@@ -4826,7 +4880,9 @@ async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     let load = r.cx.load(r.sc.name);
     gate_holds(r, suite, &label, "no burn-in marker").await;
@@ -4845,7 +4901,9 @@ async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     gate_holds(r, suite, &label, "does not count").await;
     suite
@@ -4863,7 +4921,9 @@ async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run(&format!("{label} takes shards again"), || async {
@@ -4895,7 +4955,15 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
         .run(&format!("{label} takes no shards: {why}"), || async {
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                let st = r.status().await?;
+                // the node may still be starting: its admin port answers within the minute
+                let st = match r.status().await {
+                    Ok(st) => st,
+                    Err(e) if Instant::now() > deadline => return Err(e),
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    }
+                };
                 let disk = st.disk(label);
                 if let Some(reason) = disk.and_then(|d| d.burnin.clone()) {
                     before = disk.map(|d| d.puts).unwrap_or(0);
@@ -5350,7 +5418,9 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run(
@@ -5400,7 +5470,9 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run("nothing deleted comes back", || async {
@@ -5768,7 +5840,7 @@ async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run(&format!("start {} empty", r.node.name), || async {
-            r.start()
+            r.start().await
         })
         .await;
     suite
@@ -6021,7 +6093,9 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .run(&format!("start {}", r.node.name), || async {
+            r.start().await
+        })
         .await;
     suite
         .run("its object fails closed, the others are served", || async {
