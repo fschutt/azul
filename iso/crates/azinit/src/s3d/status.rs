@@ -2410,11 +2410,29 @@ impl EventQueue {
             return;
         }
         if self.items.len() >= EVENT_QUEUE_MAX {
-            // the oldest warning goes first: an error is what the watcher pages on
-            let at = self
-                .items
+            // the flood drops itself: the oldest event of the kind with the most queued (of equal
+            // ones a warning's kind), so a lone error the watcher pages on and a lone warning stay
+            // (three-disks-die, TESTROUND28: 8 800 distinct `log` errors evicted every
+            // `offsite_repair` warning the moment the next error came)
+            let mut sizes: Vec<(&str, bool, usize)> = Vec::new();
+            for q in &self.items {
+                let error = q.level == "error";
+                match sizes
+                    .iter_mut()
+                    .find(|(k, e, _)| *k == q.kind && *e == error)
+                {
+                    Some((_, _, n)) => *n += 1,
+                    None => sizes.push((q.kind.as_str(), error, 1)),
+                }
+            }
+            let at = sizes
                 .iter()
-                .position(|q| q.level != "error")
+                .max_by_key(|(_, error, n)| (*n, !*error))
+                .and_then(|(k, error, _)| {
+                    self.items
+                        .iter()
+                        .position(|q| q.kind == *k && (q.level == "error") == *error)
+                })
                 .unwrap_or(0);
             if self.items.remove(at).is_some() {
                 self.dropped = self.dropped.saturating_add(1);
@@ -2818,6 +2836,32 @@ mod tests {
         }
         assert_eq!(q.len(), EVENT_QUEUE_MAX);
         assert_eq!(q.batch(1)[0].kind, "piece_lost", "the error stayed");
+    }
+
+    /// A full queue drops from the flood, not the lone warning: three disks died under load, 8 800
+    /// distinct `log` errors filled the queue and each evicted the `offsite_repair` warning queued
+    /// just before it (chaos three-disks-die, TESTROUND28: "silent failure: no node_events of kind
+    /// offsite_repair").
+    #[test]
+    fn a_full_queue_of_errors_keeps_a_lone_warning() {
+        let mut q = EventQueue::default();
+        q.push(err("piece_lost", "42 chunks have fewer than 4 shards"));
+        for i in 0..EVENT_QUEUE_MAX {
+            q.push(err("log", &format!("r{i}: 503")));
+        }
+        q.push(ev(
+            "offsite_repair",
+            "chunk a came back from the off-site copy",
+        ));
+        for i in 0..100 {
+            q.push(err("log", &format!("s{i}: 503")));
+        }
+        assert_eq!(q.len(), EVENT_QUEUE_MAX);
+        let kinds: Vec<String> = q.batch(3).into_iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            ["piece_lost", "log", "offsite_repair", "events_dropped"]
+        );
     }
 
     /// A flood of one kind of warning must not hold back the first of another. Three disks
