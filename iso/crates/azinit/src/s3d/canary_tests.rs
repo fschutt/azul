@@ -2,13 +2,21 @@
 
 use super::*;
 
-const NOW: i64 = 1_791_590_400;
+const NOW: UnixSecs = UnixSecs::new(1_791_590_400);
+
+fn at(offset: i64) -> UnixSecs {
+    UnixSecs::new(NOW.get() + offset)
+}
+
+fn sz(n: usize) -> ByteSize {
+    ByteSize::of_len(n)
+}
 
 #[test]
 fn a_canary_key_names_its_round_and_size_and_parses_back() {
-    let k = key(NOW, 3, 4 * 1024 * 1024 + 1);
-    assert_eq!(k, format!("canary/{NOW}/03-4194305"));
-    assert_eq!(parse_key(&k), Some((NOW, 4 * 1024 * 1024 + 1)));
+    let k = key(NOW, 3, sz(4 * 1024 * 1024 + 1));
+    assert_eq!(k, format!("canary/{}/03-4194305", NOW.get()));
+    assert_eq!(parse_key(&k), Some((NOW, sz(4 * 1024 * 1024 + 1))));
     assert_eq!(parse_key("canary/x/01-5"), None);
     assert_eq!(
         parse_key("other/123/01-5"),
@@ -22,12 +30,12 @@ fn a_canary_key_names_its_round_and_size_and_parses_back() {
 /// any object without a ledger, and two objects never share their bytes.
 #[test]
 fn the_bytes_of_an_object_follow_from_its_key() {
-    let a = key(NOW, 0, 5000);
-    let b = key(NOW, 1, 5000);
-    assert_eq!(pattern(&a, 5000), pattern(&a, 5000));
-    assert_ne!(pattern(&a, 5000), pattern(&b, 5000));
-    assert_eq!(pattern(&a, 0), Vec::<u8>::new());
-    assert_eq!(pattern(&a, 5000).len(), 5000);
+    let a = key(NOW, 0, sz(5000));
+    let b = key(NOW, 1, sz(5000));
+    assert_eq!(pattern(&a, sz(5000)), pattern(&a, sz(5000)));
+    assert_ne!(pattern(&a, sz(5000)), pattern(&b, sz(5000)));
+    assert_eq!(pattern(&a, sz(0)), Vec::<u8>::new());
+    assert_eq!(pattern(&a, sz(5000)).len(), 5000);
 }
 
 /// A round reads back what it just wrote and what the round before wrote, plus a sample of the
@@ -35,11 +43,11 @@ fn the_bytes_of_an_object_follow_from_its_key() {
 /// listing does not have.
 #[test]
 fn a_round_verifies_the_new_the_previous_and_a_sample_and_deletes_the_expired() {
-    let retention = 2 * 86_400;
-    let old = key(NOW - 3 * 86_400, 0, 1);
-    let kept: Vec<String> = (0..40).map(|i| key(NOW - 86_400 + i, 0, 1)).collect();
-    let previous = vec![key(NOW - 600, 0, 1), key(NOW - 600, 1, 4096)];
-    let fresh = vec![key(NOW, 0, 1)];
+    let retention = Secs::hours(48);
+    let old = key(at(-3 * 86_400), 0, sz(1));
+    let kept: Vec<String> = (0..40).map(|i| key(at(-86_400 + i), 0, sz(1))).collect();
+    let previous = vec![key(at(-600), 0, sz(1)), key(at(-600), 1, sz(4096))];
+    let fresh = vec![key(NOW, 0, sz(1))];
     let mut listed = vec![old.clone(), previous[0].clone(), fresh[0].clone()];
     listed.extend(kept.iter().cloned());
     let plan = plan_round(&listed, &previous, &fresh, NOW, retention, 8, 7);
@@ -73,7 +81,7 @@ fn a_round_with_damage_is_not_ok_and_its_detail_names_it() {
         ..Default::default()
     };
     assert!(r.judge(), "a round that wrote and read back is ok");
-    r.wrong.push(key(NOW, 0, 1));
+    r.wrong.push(key(NOW, 0, sz(1)));
     assert!(!r.judge());
     assert!(r.detail().contains("wrong bytes"), "{}", r.detail());
 }
@@ -83,7 +91,7 @@ fn a_round_with_damage_is_not_ok_and_its_detail_names_it() {
 #[test]
 fn a_round_that_verified_nothing_is_not_ok() {
     let mut nothing = Round {
-        write_failures: vec![format!("{}: 503", key(NOW, 0, 1))],
+        write_failures: vec![format!("{}: 503", key(NOW, 0, sz(1)))],
         ..Default::default()
     };
     assert!(!nothing.judge());
@@ -127,7 +135,7 @@ fn bucket(name: &str, block_id: i64) -> azlin_proto::control::Bucket {
 #[test]
 fn m41_a_blocks_leader_finds_its_own_canary_buckets() {
     let mut gone = bucket("azlin-canary-old", 1);
-    gone.deleted_at = Some(NOW);
+    gone.deleted_at = Some(NOW.get());
     let mut frozen = bucket("azlin-canary-ro", 1);
     frozen.read_only = true;
     let snap = ControlSnapshot {
@@ -158,7 +166,7 @@ fn m41_a_blocks_leader_finds_its_own_canary_buckets() {
 /// canary, and what it records is the round `azctl canary --report` and the watcher read.
 #[test]
 fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
-    let every = i64::try_from(ROUND_EVERY_SECS).unwrap();
+    let every = ROUND_EVERY.to_i64();
     assert!(
         3 * every < azlin_proto::alerts::CANARY_STALLED_SECS.to_i64(),
         "two missed rounds do not page"
@@ -170,7 +178,7 @@ fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
         verified: 7,
         ..Default::default()
     };
-    r.lost.push(key(NOW - 600, 1, 1));
+    r.lost.push(key(at(-600), 1, sz(1)));
     r.judge();
     let stmts = record_stmts(&r);
     assert_eq!(stmts.len(), 2);
@@ -191,7 +199,7 @@ fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
         sql[1]
     );
     assert!(
-        sql[1].contains(&(NOW - KEEP_RUNS_SECS).to_string()),
+        sql[1].contains(&NOW.minus(KEEP_RUNS).get().to_string()),
         "rows older than 30 days go: {}",
         sql[1]
     );

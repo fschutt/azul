@@ -44,7 +44,7 @@ impl Layout {
         (self.k + self.m).saturating_sub(1).max(self.k)
     }
     /// Bytes per piece of a chunk of `len` bytes, as the shard store's range reads expect it.
-    pub fn shard_size(&self, len: usize) -> usize {
+    pub fn piece_len(&self, len: usize) -> usize {
         azlin_proto::shard::shard_len(len, self.k)
     }
     /// Which piece index the node in `slot` holds for chunk number `chunk` (`ChunkRef` carries the
@@ -75,7 +75,7 @@ pub enum EcError {
 
 /// Encodes `data` into `k + m` pieces of equal length (`pieces[0..k]` data, then parity).
 pub fn encode(layout: Layout, data: &[u8]) -> Result<Vec<Vec<u8>>, EcError> {
-    let shard = layout.shard_size(data.len());
+    let shard = layout.piece_len(data.len());
     let mut pieces: Vec<Vec<u8>> = (0..layout.k)
         .map(|i| {
             let start = (i * shard).min(data.len());
@@ -102,7 +102,7 @@ pub fn decode(layout: Layout, len: usize, have: &[(usize, Vec<u8>)]) -> Result<V
             need: layout.k,
         });
     }
-    let shard = layout.shard_size(len);
+    let shard = layout.piece_len(len);
     let mut data: BTreeMap<usize, &[u8]> = have
         .iter()
         .filter(|(i, _)| *i < layout.k)
@@ -189,7 +189,7 @@ mod tests {
                 4 << 20,
             ] {
                 let want = azlin_proto::shard::shard_len(len, k as usize);
-                assert_eq!(layout.shard_size(len), want, "k {k}, {len} bytes");
+                assert_eq!(layout.piece_len(len), want, "k {k}, {len} bytes");
             }
         }
         let chunk = data(1_000_000);
@@ -323,7 +323,7 @@ mod independent {
             .collect();
         let pieces = encode(layout, &data).unwrap();
         assert_eq!(pieces.len(), layout.n());
-        let shard = layout.shard_size(len);
+        let shard = layout.piece_len(len);
         for (i, p) in pieces.iter().enumerate().take(layout.k) {
             let start = (i * shard).min(len);
             let end = ((i + 1) * shard).min(len);

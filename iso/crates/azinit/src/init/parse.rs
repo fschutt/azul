@@ -26,7 +26,7 @@ pub struct Lease {
     pub server: Option<Ipv4Addr>,
     /// The lease time (option 51); 3600 s when the server sends none. The renewal thread times T1
     /// and T2 from it.
-    pub lease_secs: u32,
+    pub lease: azlin_proto::units::Secs,
 }
 
 fn ip4(b: &[u8]) -> Option<Ipv4Addr> {
@@ -64,7 +64,7 @@ pub fn dhcp_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
         router: None,
         dns: vec![],
         server: None,
-        lease_secs: 3600,
+        lease: azlin_proto::units::Secs::hours(1),
     };
     let mut kind = 0;
     let mut i = 240usize;
@@ -95,7 +95,7 @@ pub fn dhcp_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
             }
             51 => {
                 if let Some(s) = v.get(0..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
-                    lease.lease_secs = u32::from_be_bytes(s);
+                    lease.lease = azlin_proto::units::Secs::new(u64::from(u32::from_be_bytes(s)));
                 }
             }
             54 => lease.server = ip4(v).or(lease.server),
@@ -550,22 +550,22 @@ mod tests {
             lease.dns,
             vec![Ipv4Addr::new(10, 0, 2, 3), Ipv4Addr::new(9, 9, 9, 9)]
         );
-        assert_eq!(lease.lease_secs, 86_400);
+        assert_eq!(lease.lease.get(), 86_400);
         assert_eq!(lease.server, Some(Ipv4Addr::new(10, 0, 2, 2)));
         // without option 51: the hour by default; a lease of 0 is read as given (the renewal
         // asks for a new one at once, its tries at least 10 s apart)
         let (_, none) = dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 255]), 7).expect("an ack");
-        assert_eq!(none.lease_secs, 3600);
+        assert_eq!(none.lease.get(), 3600);
         let (_, zero) = dhcp_reply(
             &reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 4, 0, 0, 0, 0, 255]),
             7,
         )
         .expect("an ack");
-        assert_eq!(zero.lease_secs, 0);
+        assert_eq!(zero.lease.get(), 0);
         // a cut option 51 keeps the default
         let (_, cut) = dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 2, 0, 1, 255]), 7)
             .expect("an ack");
-        assert_eq!(cut.lease_secs, 3600);
+        assert_eq!(cut.lease.get(), 3600);
         assert_eq!(
             dhcp_reply(&reply(7, [10, 0, 2, 15], &opts), 8),
             None,
@@ -628,7 +628,10 @@ mod tests {
             // padding and an unknown option in between
             opts.extend_from_slice(&[0, 0, 99, 3, 1, 2, 3, 255]);
             let (kind, lease) = dhcp_reply(&reply(9, addr.octets(), &opts), 9).expect("offer");
-            assert_eq!((kind, lease.addr, lease.lease_secs), (2, addr, secs));
+            assert_eq!(
+                (kind, lease.addr, lease.lease.get()),
+                (2, addr, u64::from(secs))
+            );
         }
     }
 

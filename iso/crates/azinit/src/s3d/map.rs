@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::control::read_json_state;
 use crate::util::http::ControlClient;
+use azlin_proto::units::UnixSecs;
 
 /// The map this node took last and its memory, on the first data disk.
 pub const MAP_FILE: &str = "cluster-map.json";
@@ -327,7 +328,7 @@ impl MapState {
             self.log_refusal(r);
         }
         let mut report = PollReport {
-            at: now,
+            at: UnixSecs::new(now),
             took: None,
             refused: out.refused,
             error: None,
@@ -449,7 +450,7 @@ impl MapState {
                     log::warn!(target: "azlin::map", "cluster map: the poll failed ({msg}); keeping epoch {held}");
                 }
                 let report = PollReport {
-                    at: now,
+                    at: UnixSecs::new(now),
                     took: None,
                     refused: Vec::new(),
                     error: Some(msg),

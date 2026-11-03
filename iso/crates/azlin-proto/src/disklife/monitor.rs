@@ -189,7 +189,7 @@ impl Finding {
 
 /// How long a SMART counter the disk reported before may stay unreported before it is a finding:
 /// one failed read is no sign, a day of them is.
-pub const SILENT_COUNTER_SECS: i64 = 24 * 3600;
+pub const SILENT_COUNTER_SECS: crate::units::Secs = crate::units::Secs::hours(24);
 
 /// The verdict over `history` (oldest first) and the faults seen now.
 pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessment {
@@ -264,7 +264,9 @@ pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits) -> Vec<Fin
         // K5: a counter the disk reported within the week and has not for a day is no "nothing
         // grew": its SMART reads may be failing, which is a disk to look at
         if let Some(last_known) = week.iter().rev().find(|s| get(s).is_some()) {
-            if get(n).is_none() && n.at.saturating_sub(last_known.at) >= SILENT_COUNTER_SECS {
+            if get(n).is_none()
+                && n.at.saturating_sub(last_known.at) >= SILENT_COUNTER_SECS.to_i64()
+            {
                 found.push(Finding::new(
                     Level::Suspect,
                     symptom,

@@ -33,7 +33,7 @@ pub const NODE_TOKEN_DAYS: Days = Days::new(7);
 /// table, so a compromised export node keeps that for at most this long (ARCH27 C19).
 pub const EXPORT_TOKEN_DAYS: Days = Days::new(2);
 /// An export token is renewed this long before it ends: every day.
-pub const EXPORT_RENEW_BEFORE_SECS: i64 = 86_400;
+pub const EXPORT_RENEW_BEFORE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(24);
 /// Turso's Platform API.
 pub const PLATFORM_API: &str = "https://api.turso.tech";
 
@@ -564,7 +564,7 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
             .collect(),
         ..Renewal::default()
     };
-    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS) {
+    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS.to_i64()) {
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };
@@ -1145,7 +1145,7 @@ mod tests {
         let nodes: Vec<(i64, String)> = (1..=3).map(|i| (i, format!("key{i}"))).collect();
         let newest = vec![(1, now + 2 * day), (2, now + day - 1)];
         assert_eq!(
-            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS),
+            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS.to_i64()),
             vec![2, 3]
         );
         assert!(

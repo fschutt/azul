@@ -757,7 +757,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
                 // a node that does not answer (restarting) has not polled yet
                 if dh::node_status(victim)
                     .await
-                    .is_ok_and(|st| st.control_fetched_at > after)
+                    .is_ok_and(|st| st.control_fetched_at.get() > after)
                 {
                     return true;
                 }

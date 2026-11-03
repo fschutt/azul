@@ -120,11 +120,15 @@ fn failure(r: &SgResult, sense: &[u8]) -> String {
 
 /// Reads one data disk: its identity, its counters, its self-tests. What fails is named in
 /// `error`; what was read stays.
-pub fn read_health(label: &str, dev: &str, now: i64) -> DiskHealth {
+pub fn read_health(
+    label: &str,
+    dev: &str,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+) -> DiskHealth {
     let mut h = DiskHealth {
         label: label.to_string(),
         dev: dev.to_string(),
-        at: now,
+        at: now.get(),
         protocol: protocol_of(dev),
         ..DiskHealth::default()
     };

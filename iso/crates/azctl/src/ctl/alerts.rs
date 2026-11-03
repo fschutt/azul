@@ -550,6 +550,7 @@ pub fn silence_ends_at(duration: &str, now: i64) -> Result<i64, String> {
     let secs = (d.len() <= 6)
         .then(|| azlin_proto::time::parse_duration_secs(d))
         .flatten()
+        .map(azlin_proto::units::Secs::to_i64)
         .ok_or_else(|| format!("`{d}` is no duration (2h, 14d)"))?;
     if secs <= 0 {
         return Err("a silence needs a duration".to_string());
@@ -658,6 +659,7 @@ pub fn mute_until(duration: &str, now: i64) -> Result<i64, String> {
     let secs = (d.len() <= 6)
         .then(|| azlin_proto::time::parse_duration_secs(d))
         .flatten()
+        .map(azlin_proto::units::Secs::to_i64)
         .ok_or_else(|| format!("`{d}` is no duration (2h, 30m, 1d)"))?;
     if secs <= 0 {
         return Err("a mute needs a duration; `azctl alerts unmute` lifts one".to_string());
@@ -754,7 +756,7 @@ pub async fn test(
     let now = azinit::util::now();
     let r = ctl
         .client
-        .execute_many(&[watcher::test_stmt(now)])
+        .execute_many(&[watcher::test_stmt(azlin_proto::units::UnixSecs::new(now))])
         .await
         .map_err(schema_hint)?;
     let page = r.first().and_then(|r| r.first()).map(|r| r.i64("id"));

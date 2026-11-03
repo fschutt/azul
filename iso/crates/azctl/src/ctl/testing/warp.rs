@@ -38,12 +38,12 @@ pub fn throughput_mib(text: &str) -> Option<f64> {
         .or_else(|| lines().filter(|l| l.contains("Average")).find_map(of))
 }
 
-/// `now` against the median of `history` (MiB/s): below [`FLOOR`] of it is a regression. No
-/// history passes (the first run records).
-pub fn judge(history: &[f64], now: f64) -> Result<String, String> {
+/// The `measured` rate against the median of `history` (both MiB/s): below [`FLOOR`] of it is a
+/// regression. No history passes (the first run records).
+pub fn judge(history: &[f64], measured: f64) -> Result<String, String> {
     let mut h: Vec<f64> = history.iter().copied().filter(|v| v.is_finite()).collect();
     if h.is_empty() {
-        return Ok(format!("{now:.1} MiB/s, no baseline yet"));
+        return Ok(format!("{measured:.1} MiB/s, no baseline yet"));
     }
     h.sort_by(f64::total_cmp);
     let mid = h.len() / 2;
@@ -52,15 +52,15 @@ pub fn judge(history: &[f64], now: f64) -> Result<String, String> {
     } else {
         h[mid]
     };
-    if now < median * FLOOR {
+    if measured < median * FLOOR {
         Err(format!(
-            "{now:.1} MiB/s is below {:.0}% of the baseline {median:.1} MiB/s (the median of {} runs)",
+            "{measured:.1} MiB/s is below {:.0}% of the baseline {median:.1} MiB/s (the median of {} runs)",
             FLOOR * 100.0,
             h.len()
         ))
     } else {
         Ok(format!(
-            "{now:.1} MiB/s against the baseline {median:.1} MiB/s"
+            "{measured:.1} MiB/s against the baseline {median:.1} MiB/s"
         ))
     }
 }

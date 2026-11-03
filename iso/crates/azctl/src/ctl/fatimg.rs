@@ -39,12 +39,16 @@ const SHORT_FOLDER: &[u8; 11] = b"AZLIN      ";
 /// The largest node.toml the image holds.
 pub const MAX_FILE: usize = (CLUSTERS as usize - 1) * CLUSTER_BYTES;
 
-/// The config disk holding `node_toml` as `azlin/node.toml`, dated `now` (unix seconds). Its
+/// The config disk holding `node_toml` as `azlin/node.toml`, dated `now`. Its
 /// volume serial is taken from the file's hash, so the same file makes the same image.
 ///
 /// # Errors
 /// A file larger than [`MAX_FILE`].
-pub fn config_disk(node_toml: &[u8], now: i64) -> anyhow::Result<Vec<u8>> {
+pub fn config_disk(
+    node_toml: &[u8],
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
+) -> anyhow::Result<Vec<u8>> {
+    let now = now.get();
     anyhow::ensure!(
         node_toml.len() <= MAX_FILE,
         "node.toml is {} bytes, the config disk holds at most {MAX_FILE}",

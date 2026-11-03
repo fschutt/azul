@@ -6,6 +6,7 @@
 use azlin_proto::control::{Block, Node, NodeStatus};
 use azlin_proto::hrana::HranaError;
 use azlin_proto::paging::BlockVerdict;
+use azlin_proto::units::{ByteSize, Secs};
 use serde_json::{json, Value};
 
 use super::out::{self, Action};
@@ -82,7 +83,7 @@ fn every_document_starts_with_the_contract_the_command_the_environment_and_the_t
         &json!({"blocks": []}),
         Some("status"),
         Some("dev"),
-        1_759_900_000,
+        azlin_proto::units::UnixSecs::new(1_759_900_000),
     )
     .expect("serializes");
     let v: Value = serde_json::from_str(&doc).expect("one JSON document");
@@ -100,8 +101,10 @@ fn every_document_starts_with_the_contract_the_command_the_environment_and_the_t
 
 #[test]
 fn a_document_without_a_parsed_command_says_null_rather_than_guessing() {
-    let v: Value =
-        serde_json::from_str(&out::envelope(&json!({}), None, None, 1).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(
+        &out::envelope(&json!({}), None, None, azlin_proto::units::UnixSecs::new(1)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(v["command"], Value::Null);
     assert_eq!(v["env"], Value::Null);
 }
@@ -419,10 +422,10 @@ fn the_status_text_still_reads_as_before() {
 #[test]
 fn the_live_figures_come_from_the_nodes_admin_status() {
     let live = ops::live_from(&azlin_proto::admin_doc::NodeAdminStatus {
-        uptime_secs: 60,
+        uptime_secs: Secs::new(60),
         objects: Some(7),
-        stored_bytes: Some(4096),
-        garbage_bytes: Some(0),
+        stored_bytes: Some(ByteSize::new(4096)),
+        garbage_bytes: Some(ByteSize::new(0)),
         tombstones: Some(1),
         requests: 120,
         errors: 2,

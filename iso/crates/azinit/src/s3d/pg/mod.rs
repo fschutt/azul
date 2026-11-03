@@ -881,7 +881,7 @@ impl PgEngine {
                     self.keep(|k| k.full_scans.insert(disk, (view.key, now)));
                 }
                 self.repaired.fetch_add(p.copied, Ordering::Relaxed);
-                self.count_bytes(now, p.bytes);
+                self.count_bytes(now, p.bytes.get());
                 note(&mut errors, &p.errors, p.errors_more);
                 report.pushed.push((disk, p));
             }
@@ -1041,7 +1041,7 @@ impl PgEngine {
             map.clone(),
             members.me,
             &entries,
-            now,
+            azlin_proto::units::UnixSecs::new(now),
             &earlier,
             &self.drain_advised(),
         );
@@ -1078,7 +1078,7 @@ impl PgEngine {
                         {
                             found.at = Some(d);
                             found.len = Some(*len);
-                            found.written_at = Some(*written_at);
+                            found.written_at = Some(azlin_proto::units::UnixSecs::new(*written_at));
                             found.state =
                                 if Some(d) == home { "ok" } else { "substitute" }.to_string();
                             break;
@@ -1190,7 +1190,16 @@ pub(crate) async fn view_of(
     earlier: Vec<Arc<ClusterMap>>,
     draining: BTreeSet<DiskId>,
 ) -> View {
-    let build = move || View::build(map, me, &entries, now, &earlier, &draining);
+    let build = move || {
+        View::build(
+            map,
+            me,
+            &entries,
+            azlin_proto::units::UnixSecs::new(now),
+            &earlier,
+            &draining,
+        )
+    };
     match tokio::task::spawn_blocking(build).await {
         Ok(view) => view,
         // a panic in the placement code stays the caller's panic

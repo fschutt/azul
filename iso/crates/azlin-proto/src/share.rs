@@ -198,7 +198,7 @@ pub fn parse_link(link: &str) -> Result<ShareLink, ShareError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedObject {
     pub key: String,
-    pub stored_size: u64,
+    pub stored_size: crate::units::ByteSize,
 }
 
 /// The objects of the AZS1 manifest `sealed`, opened with the share key `key`.
@@ -237,7 +237,7 @@ pub fn open_manifest(key: &[u8; 32], sealed: &[u8]) -> Result<Vec<SharedObject>,
                 .ok_or_else(|| ShareError::Damaged("an entry's object".into()))?;
             Ok(SharedObject {
                 key,
-                stored_size: e.stored_size,
+                stored_size: crate::units::ByteSize::new(e.stored_size),
             })
         })
         .collect()

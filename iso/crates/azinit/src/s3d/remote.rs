@@ -135,7 +135,12 @@ pub async fn get_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError
 /// than an upload may take ([`UPLOAD_EXPIRY_SECS`]). Every chunk of a PUT is uploaded before the
 /// Raft entry that references it commits, so a younger object may belong to a write still in
 /// flight. A `LastModified` that does not parse is kept.
-pub fn is_orphan(last_modified: &str, now: i64, has_row: bool) -> bool {
+pub fn is_orphan(
+    last_modified: &str,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    has_row: bool,
+) -> bool {
+    let now = now.get();
     if has_row {
         return false;
     }
@@ -179,7 +184,11 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
                 };
                 // A row that does not read counts as present: never delete on a doubt.
                 let has_row = !matches!(db.chunk(&id), Read::Absent);
-                if is_orphan(&o.last_modified, t, has_row) {
+                if is_orphan(
+                    &o.last_modified,
+                    azlin_proto::units::UnixSecs::new(t),
+                    has_row,
+                ) {
                     orphans.push(o.key.clone());
                 }
             }
@@ -244,13 +253,33 @@ mod tests {
         let fresh = azlin_proto::time::rfc3339(now - 60);
         // a chunk object without a row, uploaded a minute ago: the PUT that wrote it may not have
         // committed yet (a big single PUT uploads every chunk before its Raft entry)
-        assert!(!is_orphan(&fresh, now, false));
+        assert!(!is_orphan(
+            &fresh,
+            azlin_proto::units::UnixSecs::new(now),
+            false
+        ));
         // without a row for longer than an upload may take: garbage
-        assert!(is_orphan(&old, now, false));
+        assert!(is_orphan(
+            &old,
+            azlin_proto::units::UnixSecs::new(now),
+            false
+        ));
         // a referenced chunk never goes
-        assert!(!is_orphan(&old, now, true));
+        assert!(!is_orphan(
+            &old,
+            azlin_proto::units::UnixSecs::new(now),
+            true
+        ));
         // a date that does not parse: kept
-        assert!(!is_orphan("yesterday", now, false));
-        assert!(!is_orphan("", now, false));
+        assert!(!is_orphan(
+            "yesterday",
+            azlin_proto::units::UnixSecs::new(now),
+            false
+        ));
+        assert!(!is_orphan(
+            "",
+            azlin_proto::units::UnixSecs::new(now),
+            false
+        ));
     }
 }

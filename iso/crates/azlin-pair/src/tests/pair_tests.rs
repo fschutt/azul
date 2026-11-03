@@ -201,8 +201,14 @@ async fn an_expired_code_is_refused_on_both_sides() {
     let later = qr.expires + 1;
     let p = phone_pair(&phone_ep, &qr, phone_info("Phone", &face_key(7)), later).await;
     assert_eq!(p.err(), Some(PairError::Expired));
-    assert_eq!(qr.check_fresh(later), Err(PairError::Expired));
-    assert_eq!(qr.check_fresh(qr.expires - 1), Ok(()));
+    assert_eq!(
+        qr.check_fresh(azlin_proto::units::UnixSecs::new(later)),
+        Err(PairError::Expired)
+    );
+    assert_eq!(
+        qr.check_fresh(azlin_proto::units::UnixSecs::new(qr.expires - 1)),
+        Ok(())
+    );
     assert_eq!(
         pairing.wait(&mac_ep, later).await.err(),
         Some(PairError::Expired)

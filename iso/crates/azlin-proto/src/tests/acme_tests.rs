@@ -15,6 +15,7 @@ use crate::acme::{
     relative_name, renewal_due, thumbprint, x509, BoxFut, ChallengeZone, Dns, Es256,
 };
 use crate::hrana::ready;
+use crate::units::UnixSecs;
 use crate::{b64url, b64url_decode, sha256};
 
 const CSR_P256: &str = include_str!("../../../../fixtures/acme/csr-p256.pem");
@@ -134,12 +135,12 @@ fn a_txt_record_name_is_relative_to_its_zone() {
 fn a_certificate_is_due_for_renewal_after_two_thirds_of_its_life() {
     let (nb, day) = (1_790_000_000, 86_400);
     let na = nb + 90 * day;
-    assert!(!renewal_due(nb, na, nb + 59 * day));
-    assert!(renewal_due(nb, na, nb + 60 * day + 1));
-    assert!(renewal_due(nb, na, na + 1), "expired");
+    assert!(!renewal_due(nb, na, UnixSecs::new(nb + 59 * day)));
+    assert!(renewal_due(nb, na, UnixSecs::new(nb + 60 * day + 1)));
+    assert!(renewal_due(nb, na, UnixSecs::new(na + 1)), "expired");
     let short = nb + 45 * day;
-    assert!(!renewal_due(nb, short, nb + 29 * day));
-    assert!(renewal_due(nb, short, nb + 31 * day));
+    assert!(!renewal_due(nb, short, UnixSecs::new(nb + 29 * day)));
+    assert!(renewal_due(nb, short, UnixSecs::new(nb + 31 * day)));
 }
 
 #[test]

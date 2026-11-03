@@ -30,7 +30,8 @@ const PUSH_WINDOW: usize = 64;
 pub struct Pushed {
     /// Shards copied home.
     pub copied: u64,
-    pub bytes: u64,
+    /// Their bytes.
+    pub bytes: azlin_proto::units::ByteSize,
     /// Local copies dropped after their home held them.
     pub deleted: u64,
     /// Strays left: their home cannot be written now, or holds other bytes.
@@ -343,7 +344,7 @@ async fn copy_home(
     match members.put_to(req, bytes).await {
         Ok(_) => {
             out.copied = out.copied.saturating_add(1);
-            out.bytes = out.bytes.saturating_add(len.get());
+            out.bytes = out.bytes.saturating_add(len);
             true
         }
         Err(f) => {

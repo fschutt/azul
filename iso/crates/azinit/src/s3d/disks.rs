@@ -37,6 +37,7 @@ const SCAN: usize = 4096;
 /// document's type. A second evacuation of a disk is refused while it is running.
 pub use azlin_proto::admin_doc::DiskMove as Progress;
 use azlin_proto::admin_doc::MoveState;
+use azlin_proto::units::{ByteSize, UnixSecs};
 
 /// The node's disk work, shown by `GET /admin/disks` ([`DiskOps::snapshot`]).
 #[derive(Default)]
@@ -70,7 +71,7 @@ impl DiskOps {
             .unwrap_or_else(|e| e.into_inner()) = Some(Progress {
             label: "*".into(),
             state: MoveState::Running,
-            started_at,
+            started_at: UnixSecs::new(started_at),
             ..Default::default()
         });
     }
@@ -87,7 +88,7 @@ impl DiskOps {
                     .get_mut(label)
                 {
                     p.moved = moved;
-                    p.bytes = bytes;
+                    p.bytes = ByteSize::new(bytes);
                 }
             }
             Report::Rebalance {
@@ -100,7 +101,7 @@ impl DiskOps {
                     .unwrap_or_else(|e| e.into_inner());
                 if let Some(p) = last.as_mut().filter(|p| p.state == MoveState::Running) {
                     p.moved = before.saturating_add(moved);
-                    p.bytes = before_bytes.saturating_add(bytes);
+                    p.bytes = ByteSize::new(before_bytes.saturating_add(bytes));
                 }
             }
         }
@@ -303,7 +304,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
             Progress {
                 label: label.clone(),
                 state: MoveState::Running,
-                started_at: crate::util::now(),
+                started_at: UnixSecs::new(crate::util::now()),
                 ..Default::default()
             },
         );
@@ -324,7 +325,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
         match res {
             Ok((moved, bytes, unreadable)) => {
                 p.moved = moved;
-                p.bytes = bytes;
+                p.bytes = ByteSize::new(bytes);
                 p.state = MoveState::Done;
                 drop(ev);
                 // the marker says the evacuation ended: a disk put back serves again
@@ -429,14 +430,14 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
             .unwrap_or_else(|e| e.into_inner()) = Some(Progress {
             label: "*".into(),
             moved,
-            bytes,
+            bytes: ByteSize::new(bytes),
             state: if err.is_some() {
                 MoveState::Error
             } else {
                 MoveState::Done
             },
             error: err.clone(),
-            started_at: started,
+            started_at: UnixSecs::new(started),
         });
         node.disks.rebalancing.store(false, Ordering::Relaxed);
         match err {

@@ -88,7 +88,11 @@ async fn a_whole_shard_read_reads_exactly_its_needle_and_checks_it() {
     assert_eq!(&got[..], &p[..]);
     let s = r.stats();
     assert_eq!((s.reads, s.preads), (1, 1));
-    assert_eq!(s.bytes, len, "the needle up to its payload's end, no more");
+    assert_eq!(
+        s.bytes,
+        ByteSize::new(len),
+        "the needle up to its payload's end, no more"
+    );
     if cfg!(target_os = "linux") {
         assert!(s.advised >= 1, "the volume is read with FADV_RANDOM");
     }
@@ -109,7 +113,7 @@ async fn a_range_read_reads_and_checks_only_the_blocks_it_lies_in() {
     assert_eq!(len, 65_536);
     let got = r.read(1, off, len, check).await.unwrap();
     assert_eq!(&got[..], &p[150_000..160_000]);
-    assert_eq!(r.stats().bytes, 65_536);
+    assert_eq!(r.stats().bytes, ByteSize::new(65_536));
     let (_, len, check) = range_plan(at, 300_000, &table, 290_000, 10_000).unwrap();
     assert_eq!(len, 300_000 - 262_144, "the short last block");
     let (off2, _, _) = range_plan(at, 300_000, &table, 290_000, 10_000).unwrap();
@@ -234,7 +238,7 @@ async fn reads_that_lie_close_together_are_merged_into_one_pread() {
         (2, 1, 1),
         "blocks 0 and 1 in one read"
     );
-    assert_eq!(s.bytes, 131_072);
+    assert_eq!(s.bytes, ByteSize::new(131_072));
 }
 
 #[tokio::test]
@@ -374,7 +378,7 @@ async fn a_read_past_the_timeout_counts_as_timed_out() {
     r.read(1, at, len, whole(0, &p)).await.unwrap();
     assert_eq!(r.stats().timeouts, 0, "a quick read");
     let slow = DiskFault {
-        slow_io_ms: Some(120),
+        slow_io_ms: Some(Millis::new(120)),
         ..Default::default()
     };
     faults.set("azlin-data0", slow);

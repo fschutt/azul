@@ -7,7 +7,7 @@
 //! when the rounds stop (`canary-stalled`).
 //!
 //! Its production home (ARCH27 M41): each block's leader runs a round every
-//! [`ROUND_EVERY_SECS`] on its block's canary buckets ([`canary_buckets`]) through its own S3
+//! [`ROUND_EVERY`] on its block's canary buckets ([`canary_buckets`]) through its own S3
 //! port on the loopback, with a credential it issues from the block secret it holds unsealed (as
 //! the archives do). `azctl canary` runs the same round from an operator's computer.
 
@@ -21,6 +21,7 @@ use azlin_proto::control::ControlSnapshot;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::Stmt;
 use azlin_proto::s3req::{self, S3Client};
+use azlin_proto::units::{ByteSize, Days, Secs, UnixSecs};
 use serde::Serialize;
 
 use super::Node;
@@ -30,11 +31,11 @@ use crate::util::http::ControlClient;
 /// names are global), so every block's leader finds its own ([`canary_buckets`]).
 pub const BUCKET: &str = "azlin-canary";
 /// How often a block's leader runs a round: well inside `canary-stalled`'s 3 hours.
-pub const ROUND_EVERY_SECS: u64 = 15 * 60;
+pub const ROUND_EVERY: Secs = Secs::mins(15);
 /// What a leader's round writes, reads back and keeps: `azctl canary`'s defaults.
 pub const OBJECTS: usize = 5;
 pub const SAMPLE: usize = 16;
-pub const RETENTION_SECS: i64 = 48 * 3600;
+pub const RETENTION: Secs = Secs::hours(48);
 /// The largest answer a round reads: its biggest object, with room.
 const BODY_MAX: usize = 8 << 20;
 
@@ -46,26 +47,29 @@ pub const SIZES: [usize; 5] = [0, 1, 4096, (1 << 20) + 7, (4 << 20) + 1];
 /// The most canary objects one round lists, so memory stays bounded whatever the bucket holds.
 pub const MAX_LISTED: usize = 200_000;
 /// `canary_runs` rows are kept this long.
-pub const KEEP_RUNS_SECS: i64 = 30 * 86_400;
+pub const KEEP_RUNS: Secs = Days::new(30).secs();
 /// A read or write is tried this often, 2 s apart, before it counts as failed: a node that
 /// restarts must not page.
 pub const TRIES: u32 = 15;
 
-pub fn key(round_at: i64, i: usize, size: usize) -> String {
-    format!("{PREFIX}{round_at}/{i:02}-{size}")
+pub fn key(round_at: UnixSecs, i: usize, size: ByteSize) -> String {
+    format!("{PREFIX}{}/{i:02}-{}", round_at.get(), size.get())
 }
 
 /// `(round, size)` of a canary key; none for any other key.
-pub fn parse_key(key: &str) -> Option<(i64, usize)> {
+pub fn parse_key(key: &str) -> Option<(UnixSecs, ByteSize)> {
     let rest = key.strip_prefix(PREFIX)?;
     let (round, name) = rest.split_once('/')?;
     let (_, size) = name.split_once('-')?;
-    Some((round.parse().ok()?, size.parse().ok()?))
+    Some((
+        UnixSecs::new(round.parse().ok()?),
+        ByteSize::new(size.parse().ok()?),
+    ))
 }
 
 /// The bytes of the object under `key`: BLAKE3's output stream over the key.
-pub fn pattern(key: &str, size: usize) -> Vec<u8> {
-    let mut out = vec![0u8; size];
+pub fn pattern(key: &str, size: ByteSize) -> Vec<u8> {
+    let mut out = vec![0u8; size.to_usize()];
     let mut h = blake3::Hasher::new();
     h.update(b"azlin-canary-v1");
     h.update(key.as_bytes());
@@ -98,13 +102,15 @@ pub fn plan_round(
     listed: &[String],
     previous: &[String],
     fresh: &[String],
-    now: i64,
-    retention: i64,
+    now: UnixSecs,
+    retention: Secs,
     sample: usize,
     seed: u64,
 ) -> RoundPlan {
     let set: BTreeSet<&String> = listed.iter().collect();
-    let expired = |k: &str| parse_key(k).is_some_and(|(at, _)| now.saturating_sub(at) > retention);
+    let expired = |k: &str| {
+        parse_key(k).is_some_and(|(at, _)| now.since(at).is_some_and(|age| age > retention))
+    };
     let mut plan = RoundPlan {
         delete: listed.iter().filter(|k| expired(k)).cloned().collect(),
         ..Default::default()
@@ -137,7 +143,7 @@ pub fn plan_round(
 /// One round's outcome, as `canary_runs` and the text show it.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Round {
-    pub at: i64,
+    pub at: UnixSecs,
     pub bucket: String,
     pub written: u64,
     /// Writes that failed: never acknowledged, so not damage, but shown.
@@ -195,7 +201,7 @@ pub struct CanaryOpts {
     pub bucket: String,
     /// Objects one round writes (sizes cycle through [`SIZES`]).
     pub objects: usize,
-    pub retention_secs: i64,
+    pub retention: Secs,
     /// Older objects one round reads back.
     pub sample: usize,
 }
@@ -255,7 +261,7 @@ pub async fn run_round(
     previous: &[String],
 ) -> anyhow::Result<(Round, Vec<String>)> {
     let now = crate::util::now;
-    let at = now();
+    let at = UnixSecs::new(now());
     let mut round = Round {
         at,
         bucket: o.bucket.clone(),
@@ -263,7 +269,7 @@ pub async fn run_round(
     };
     let mut fresh = Vec::new();
     for i in 0..o.objects {
-        let size = SIZES.get(i % SIZES.len()).copied().unwrap_or(0);
+        let size = ByteSize::of_len(SIZES.get(i % SIZES.len()).copied().unwrap_or(0));
         let k = key(at, i, size);
         let body = pattern(&k, size);
         match with_retries(http, || c.put_object(now(), &k, body.clone(), "", vec![])).await {
@@ -281,14 +287,14 @@ pub async fn run_round(
         previous,
         &fresh,
         at,
-        o.retention_secs,
+        o.retention,
         o.sample,
-        at as u64,
+        at.get().unsigned_abs(),
     );
     round.lost = plan.missing.clone();
     for k in &plan.verify {
         round.verified += 1;
-        let size = parse_key(k).map(|(_, s)| s).unwrap_or(0);
+        let size = parse_key(k).map(|(_, s)| s).unwrap_or_default();
         match with_retries(http, || c.get_object(now(), k, None, vec![])).await {
             Ok(r) if r.0 == 200 && r.1 == pattern(k, size) => {}
             Ok(r) if r.0 == 200 => round.wrong.push(format!("{k}: {} bytes differ", r.1.len())),
@@ -317,11 +323,11 @@ pub fn record_stmts(r: &Round) -> Vec<Stmt> {
     vec![
         Stmt::new(
             "insert or replace into canary_runs (at, bucket, ok, written, verified, lost, wrong, unreadable, detail) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            args![r.at, r.bucket.as_str(), r.ok, n(r.written), n(r.verified), count(&r.lost), count(&r.wrong), count(&r.unreadable), detail.as_str()],
+            args![r.at.get(), r.bucket.as_str(), r.ok, n(r.written), n(r.verified), count(&r.lost), count(&r.wrong), count(&r.unreadable), detail.as_str()],
         ),
         Stmt::new(
             "delete from canary_runs where at < ?",
-            args![r.at.saturating_sub(KEEP_RUNS_SECS)],
+            args![r.at.minus(KEEP_RUNS).get()],
         ),
     ]
 }
@@ -374,14 +380,14 @@ fn self_client(node: &Node, bucket: &str) -> Result<(S3Client, reqwest::Client),
     Ok((S3Client::new(&url, bucket, &c), http))
 }
 
-/// Every [`ROUND_EVERY_SECS`], from each block's leader, a round on each of its block's canary
+/// Every [`ROUND_EVERY`], from each block's leader, a round on each of its block's canary
 /// buckets into `canary_runs` (ARCH27 M41). A block without one runs none (`canary-stalled` warns
 /// a day after the first server).
 pub async fn canary_loop(node: Arc<Node>) {
     tokio::time::sleep(Duration::from_secs(if cfg!(feature = "dev") {
         60
     } else {
-        ROUND_EVERY_SECS
+        ROUND_EVERY.get()
     }))
     .await;
     // what each bucket's round before wrote, while this node leads
@@ -404,7 +410,7 @@ pub async fn canary_loop(node: Arc<Node>) {
             // a node that leads again starts over: another leader's rounds came between
             previous.clear();
         }
-        tokio::time::sleep(Duration::from_secs(ROUND_EVERY_SECS)).await;
+        tokio::time::sleep(ROUND_EVERY.to_duration()).await;
     }
 }
 
@@ -421,7 +427,7 @@ async fn leader_round(
     let o = CanaryOpts {
         bucket: bucket.to_string(),
         objects: OBJECTS,
-        retention_secs: RETENTION_SECS,
+        retention: RETENTION,
         sample: SAMPLE,
     };
     let prev = previous.remove(bucket).unwrap_or_default();

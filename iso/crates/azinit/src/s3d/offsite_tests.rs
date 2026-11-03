@@ -3178,18 +3178,35 @@ async fn paced_server(
 /// TESTREVIEW27 (report 6, MAJOR on 6fc36b1c): the K8-3 test above counted the limits itself and
 /// ran `idle_bounded` alone, so `get_stream` back on its old limit (size at 5 MB/s + 60 s) or
 /// without the idle bound, `get()` without `next_piece`, and `put_stream` without its
-/// TRANSFER_IDLE all stayed green. Here the client's own calls talk to a target that sends at
-/// 64 KiB per 10 s (6.4 KiB/s, far under 5 MB/s) on a paused clock: each transfer comes through
-/// whole, past the old 60 s, and one that stalls ends TRANSFER_IDLE after its last byte.
-#[tokio::test(start_paused = true)]
+/// TRANSFER_IDLE all stayed green. Here the client's own calls talk to a target that sends 64 KiB
+/// per piece far slower than the old limit allows: each transfer comes through whole, past the
+/// old limit, and one that stalls ends TRANSFER_IDLE after its last byte, not at its outer limit.
+///
+/// F4 (TESTROUND28): on a paused clock with a loopback socket, tokio auto-advanced to the client's
+/// request timeout while the target's bytes were in flight (alone it failed at once, in a full run
+/// it took 230 s for 140 s). The client runs every limit divided by [`DIV`] instead, on the real
+/// clock, so a piece every 200 ms stands for one every 10 s and the idle bound is 2.4 s.
+#[tokio::test]
 async fn k8_3_a_slow_dav_body_restores_and_a_stalled_one_ends() {
+    const DIV: u32 = 50;
+    let limits = Limits { div: DIV };
     let piece = 64 << 10;
     let len = 16 * piece;
     let size = ByteSize::of_len(len);
-    let every = Duration::from_secs(10);
+    let every = Duration::from_secs(10) / DIV;
+    let idle = limits.idle();
     let want = vec![b'z'; len];
+    let client = |url: &str| client(url).with_limits_div(DIV);
+    // the old limit of a 1 MiB download, divided alike: the slow transfers below outlast it
+    let old = Duration::from_secs_f64((size.get() as f64 / 5e6 + 60.0) / f64::from(DIV));
+    let outer = limits.of(deadline_for(size, SLOWEST_RATE, TRANSFER_SLACK));
+    assert!(
+        every * 16 > old && every * 16 < outer && every < idle,
+        "{old:?} {outer:?}"
+    );
+    let ends = |e: String, what: &str| assert!(e.contains(&format!("{what} for 2.4 s")), "{e}");
 
-    // get_stream (the restore's download): 160 s for 1 MiB, whole
+    // get_stream (the restore's download): 16 pieces at the target's pace, whole
     let c = client(&paced_server(len, piece, every, None).await);
     let started = tokio::time::Instant::now();
     let mut body = c.get_stream("objects/o", size).await.unwrap().unwrap();
@@ -3198,24 +3215,30 @@ async fn k8_3_a_slow_dav_body_restores_and_a_stalled_one_ends() {
         got.extend_from_slice(&p.unwrap());
     }
     assert_eq!(got, want, "the slow restore download came through whole");
-    assert_eq!(started.elapsed(), every * 16, "it took the target's pace");
+    assert!(started.elapsed() >= every * 16, "it took the target's pace");
 
-    // get_stream that stalls after 2 pieces: an error 120 s after the second, not at 616 s
+    // get_stream that stalls after 2 pieces: an error TRANSFER_IDLE after the second, not at
+    // its outer limit
     let c = client(&paced_server(len, piece, every, Some(2)).await);
     let mut body = c.get_stream("objects/o", size).await.unwrap().unwrap();
-    let mut last = tokio::time::Instant::now();
+    let (mut last, mut pieces) = (tokio::time::Instant::now(), 0);
     let e = loop {
         match body
             .next()
             .await
             .expect("the stream ends with an error, not quietly")
         {
-            Ok(_) => last = tokio::time::Instant::now(),
+            Ok(p) => {
+                pieces += p.len();
+                last = tokio::time::Instant::now();
+            }
             Err(e) => break e,
         }
     };
-    assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
-    assert_eq!(last.elapsed(), TRANSFER_IDLE);
+    ends(e.to_string(), "no byte came");
+    assert_eq!(pieces, 2 * piece, "both pieces came before the stall");
+    let quiet = last.elapsed();
+    assert!(quiet >= idle && quiet < outer, "{quiet:?}");
 
     // get() (metadata reads) under a 64 MiB cap: whole at this pace, and a stall ends the same way
     let cap = ByteSize::mib(64);
@@ -3225,8 +3248,9 @@ async fn k8_3_a_slow_dav_body_restores_and_a_stalled_one_ends() {
     let c = client(&paced_server(len, piece, every, Some(2)).await);
     let started = tokio::time::Instant::now();
     let e = c.get("objects/o", None, cap).await.unwrap_err();
-    assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
-    assert_eq!(started.elapsed(), every * 2 + TRANSFER_IDLE);
+    ends(e.to_string(), "no byte came");
+    let took = started.elapsed();
+    assert!(took >= every * 2 + idle && took < outer, "{took:?}");
 
     // put_stream (the copier's upload): a body sent at the same pace goes up whole ...
     let c = client(&paced_server(0, piece, every, None).await);
@@ -3237,20 +3261,33 @@ async fn k8_3_a_slow_dav_body_restores_and_a_stalled_one_ends() {
         tokio::time::sleep(every).await;
         Some((Ok(Bytes::from(vec![b'z'; piece])), i + 1))
     }));
+    let started = tokio::time::Instant::now();
     c.put_stream("objects/o", slow, size).await.unwrap();
-    // ... and one that stops after its first piece is given up within a tick of TRANSFER_IDLE
+    assert!(
+        started.elapsed() >= every * 16,
+        "the upload took the body's pace"
+    );
+    // ... and one that stops after its first piece is given up TRANSFER_IDLE on
     let stalled: BodyStream = Box::pin(
         futures::stream::iter(vec![Ok(Bytes::from(vec![b'z'; piece]))])
             .chain(futures::stream::pending()),
     );
     let started = tokio::time::Instant::now();
     let e = c.put_stream("objects/o2", stalled, size).await.unwrap_err();
-    assert!(e.to_string().contains("no byte moved for 120 s"), "{e}");
+    ends(e.to_string(), "no byte moved");
     let took = started.elapsed();
-    assert!(
-        took >= TRANSFER_IDLE && took <= TRANSFER_IDLE + Duration::from_secs(10),
-        "{took:?}"
-    );
+    assert!(took >= idle && took < outer, "{took:?}");
+}
+
+/// F4: the client in service runs the limits as they are written, and divided ones say their
+/// span in the error as it is.
+#[test]
+fn f4_the_client_runs_its_limits_undivided_in_service() {
+    assert_eq!(client("http://127.0.0.1:1/").limits, Limits::SERVICE);
+    assert_eq!(Limits::SERVICE.idle(), TRANSFER_IDLE);
+    assert_eq!(Limits::SERVICE.of(SMALL), Duration::from_secs(30));
+    assert_eq!(secs_text(TRANSFER_IDLE), "120 s");
+    assert_eq!(secs_text(Limits { div: 50 }.idle()), "2.4 s");
 }
 
 /// TESTREVIEW27 (report 5, P2 on daa8108a): the `Mem` target wrapped its own Put in a

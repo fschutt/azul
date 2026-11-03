@@ -274,7 +274,7 @@ pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -
                     not_before: Some(nb),
                     not_after: Some(na),
                     days_left: Some((na - now).div_euclid(86_400)),
-                    due: !own && acme::renewal_due(nb, na, now),
+                    due: !own && acme::renewal_due(nb, na, azlin_proto::units::UnixSecs::new(now)),
                     own,
                 },
                 None => CertState {

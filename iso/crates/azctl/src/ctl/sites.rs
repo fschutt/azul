@@ -605,7 +605,7 @@ pub fn disk_status_from(node: &str, v: &DisksDoc) -> DiskStatusDoc {
                 label: e.label.clone(),
                 state: move_state_name(e.state).to_string(),
                 moved: e.moved,
-                bytes: azlin_proto::units::ByteSize::new(e.bytes),
+                bytes: e.bytes,
                 error: e.error.clone(),
             })
             .collect(),
@@ -614,7 +614,7 @@ pub fn disk_status_from(node: &str, v: &DisksDoc) -> DiskStatusDoc {
         last_rebalance: v.last_rebalance.as_ref().map(|r| Rebalance {
             state: move_state_name(r.state).to_string(),
             moved: r.moved,
-            bytes: azlin_proto::units::ByteSize::new(r.bytes),
+            bytes: r.bytes,
         }),
     }
 }

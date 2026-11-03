@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use azlin_proto::units::ByteSize;
 use bytes::Bytes;
 
 use super::*;
@@ -137,10 +138,10 @@ fn a_rate_of_eio_is_the_same_for_the_same_seed() {
 fn latency_has_its_base_jitter_and_spikes_and_stays_under_the_cap() {
     let faults = only(DiskFault {
         latency: Some(Latency {
-            base_ms: 10,
-            jitter_ms: 5,
+            base_ms: Millis::new(10),
+            jitter_ms: Millis::new(5),
             spike_per_million: 100_000,
-            spike_ms: 500,
+            spike_ms: Millis::new(500),
         }),
         seed: 3,
         ..Default::default()
@@ -160,7 +161,7 @@ fn latency_has_its_base_jitter_and_spikes_and_stays_under_the_cap() {
         "d0",
         DiskFault {
             latency: Some(Latency {
-                base_ms: u64::MAX,
+                base_ms: Millis::new(u64::MAX),
                 ..Default::default()
             }),
             ..Default::default()
@@ -179,8 +180,8 @@ fn a_slow_then_dead_disk_gets_slower_and_then_fails_every_io() {
     let (path, f) = file_in(dir.path(), "v00000001.dat");
     let faults = only(DiskFault {
         slow_then_dead: Some(SlowThenDead {
-            start_ms: 1,
-            step_ms: 10,
+            start_ms: Millis::new(1),
+            step_ms: Millis::new(10),
             every: 2,
             dead_after: 6,
         }),
@@ -242,7 +243,10 @@ fn a_lying_fsync_loses_everything_after_the_last_real_sync_at_the_power_cut() {
     let cuts = faults.power_cut(&PowerCut::default());
     assert_eq!(cuts.len(), 1, "{cuts:?}");
     let c = &cuts[0];
-    assert_eq!((c.synced, c.was, c.now), (4096, 12288, 4096));
+    assert_eq!(
+        (c.synced.get(), c.was.get(), c.now.get()),
+        (4096, 12288, 4096)
+    );
     assert!(c.error.is_none());
     assert_eq!(
         read_all(&path),
@@ -299,7 +303,7 @@ fn a_torn_power_cut_keeps_a_sector_aligned_part_of_the_tail_with_garbage_at_its_
             torn_tail: true,
             seed,
         });
-        (cuts[0].now, read_all(&path))
+        (cuts[0].now.get(), read_all(&path))
     };
     let (now, bytes) = cut(5);
     assert!(
@@ -341,7 +345,7 @@ fn a_torn_write_leaves_a_prefix_on_disk_and_fails() {
     let faults = only(DiskFault {
         torn_write: Some(TornWrite {
             after_writes: 1,
-            keep_bytes: Some(100),
+            keep_bytes: Some(ByteSize::new(100)),
             crash: false,
         }),
         ..Default::default()
@@ -368,7 +372,7 @@ fn a_torn_write_with_a_crash_stops_the_disk_in_a_test() {
     let faults = only(DiskFault {
         torn_write: Some(TornWrite {
             after_writes: 0,
-            keep_bytes: Some(100),
+            keep_bytes: Some(ByteSize::new(100)),
             crash: true,
         }),
         ..Default::default()
@@ -391,7 +395,8 @@ fn a_misdirected_write_lands_elsewhere_and_reports_success() {
     let faults = only(DiskFault {
         misdirected: Some(Misdirect {
             every: 2,
-            shift_bytes: -4096,
+            shift_bytes: ByteSize::new(4096),
+            backward: true,
         }),
         ..Default::default()
     });
@@ -430,7 +435,7 @@ fn the_disk_fills_after_its_byte_budget() {
     let dir = tempfile::tempdir().unwrap();
     let (path, f) = file_in(dir.path(), "v00000001.dat");
     let faults = only(DiskFault {
-        enospc_after_bytes: Some(10_000),
+        enospc_after_bytes: Some(ByteSize::new(10_000)),
         ..Default::default()
     });
     faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
@@ -538,7 +543,7 @@ fn a_volume_written_through_a_torn_write_reopens_at_its_last_whole_needle() {
         DiskFault {
             torn_write: Some(TornWrite {
                 after_writes: 0,
-                keep_bytes: Some(70),
+                keep_bytes: Some(ByteSize::new(70)),
                 crash: false,
             }),
             ..Default::default()
@@ -562,7 +567,7 @@ fn after_a_failed_partial_write_the_next_needle_takes_its_place() {
     let faults = only(DiskFault {
         torn_write: Some(TornWrite {
             after_writes: 1,
-            keep_bytes: Some(100),
+            keep_bytes: Some(ByteSize::new(100)),
             crash: false,
         }),
         ..Default::default()
@@ -596,7 +601,8 @@ fn a_misdirected_write_in_the_middle_of_a_volume_costs_only_the_needles_it_hit()
     let faults = only(DiskFault {
         misdirected: Some(Misdirect {
             every: 5,
-            shift_bytes: -(3 * size as i64),
+            shift_bytes: ByteSize::new(3 * size as u64),
+            backward: true,
         }),
         ..Default::default()
     });
@@ -665,8 +671,8 @@ async fn a_disk_that_dies_slowly_is_marked_failed_and_writes_go_to_the_next_disk
         "azlin-data0",
         DiskFault {
             slow_then_dead: Some(SlowThenDead {
-                start_ms: 1,
-                step_ms: 1,
+                start_ms: Millis::new(1),
+                step_ms: Millis::new(1),
                 every: 1,
                 dead_after: 2,
             }),
@@ -703,7 +709,7 @@ async fn a_torn_write_fails_the_piece_and_the_store_writes_it_on_another_disk() 
     let torn = DiskFault {
         torn_write: Some(TornWrite {
             after_writes: 0,
-            keep_bytes: Some(10),
+            keep_bytes: Some(ByteSize::new(10)),
             crash: false,
         }),
         ..Default::default()
@@ -831,7 +837,7 @@ fn rf11_every_io_a_fault_changes_counts_as_a_hit() {
     assert!(removed.sync("d0", &path, &f).is_err());
     assert_eq!(hits(&removed).map(|h| h.0), Some(2));
     let slow = only(DiskFault {
-        slow_io_ms: Some(1),
+        slow_io_ms: Some(Millis::new(1)),
         ..Default::default()
     });
     assert!(slow.io_delay("d0").is_some());

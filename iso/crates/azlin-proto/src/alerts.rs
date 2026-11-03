@@ -264,19 +264,19 @@ pub const TOKEN_SERVER_STALLED_SECS: crate::units::Secs = crate::units::Secs::ne
 pub const CANARY_STALLED_SECS: crate::units::Secs = crate::units::Secs::new(3 * 3600);
 /// A canary that never finished a round warns this long after the first server was registered
 /// (`canary-stalled`, ENTERPRISE27 M41): a cluster that stores bytes has its canary running.
-pub const CANARY_FIRST_SECS: i64 = 24 * 3600;
+pub const CANARY_FIRST_SECS: crate::units::Secs = crate::units::Secs::hours(24);
 /// The control database's last off-site export this old is stale (`backup-stale`): the export
 /// runs daily, so two hours of retries pass before it pages.
 pub const BACKUP_STALE_SECS: crate::units::Secs = crate::units::Secs::new(26 * 3600);
 /// The window the customer-facing S3 alerts judge (ENTERPRISE27 M39): `block_stats` holds a row
 /// every 5 minutes from each block's leader.
-pub const S3_WINDOW_SECS: i64 = 15 * 60;
+pub const S3_WINDOW_SECS: crate::units::Secs = crate::units::Secs::mins(15);
 /// `s3-errors`: this share (in percent) of the window's requests ended in a server error...
 pub const S3_ERROR_PERCENT: i64 = 5;
 /// ... of at least this many requests (a quiet block's single failure pages nobody).
 pub const S3_MIN_REQUESTS: i64 = 200;
 /// `s3-latency`: every sample of the window had a p99 at least this long...
-pub const S3_P99_MS: i64 = 2_000;
+pub const S3_P99_MS: crate::units::Millis = crate::units::Millis::new(2_000);
 /// ... and the window held at least this many samples.
 pub const S3_MIN_SAMPLES: i64 = 2;
 /// A bucket move's sweep pending this long after its freeze pages its destination block
@@ -1273,7 +1273,8 @@ impl S3Window {
 
     /// `s3-latency`: at least [`S3_MIN_SAMPLES`] samples, each with a p99 of [`S3_P99_MS`] or more.
     pub fn slow(&self) -> bool {
-        self.samples >= S3_MIN_SAMPLES && self.p99_min_ms >= S3_P99_MS
+        self.samples >= S3_MIN_SAMPLES
+            && self.p99_min_ms >= i64::try_from(S3_P99_MS.get()).unwrap_or(i64::MAX)
     }
 }
 
@@ -1371,7 +1372,8 @@ impl NodeFacts {
     /// Seconds since the heartbeat; none if the node never sent one. On the control database's
     /// clock when the heartbeat carries `received_at` (ARCH27 K8-9: a node 700 s behind paged
     /// node-down while it reported); else the node's stamp against `now`.
-    pub fn heartbeat_age(&self, now: i64) -> Option<i64> {
+    pub fn heartbeat_age(&self, now: crate::units::UnixSecs) -> Option<i64> {
+        let now = now.get();
         match self.heard_age {
             Some(age) => Some(age.to_i64()),
             None => self.reported_at.map(|t| now.saturating_sub(t)),
@@ -1381,7 +1383,8 @@ impl NodeFacts {
     /// Whether the node's clock is off: by more than [`CLOCK_AHEAD_SECS`] either way from the
     /// control database's at its last heartbeat; a node without `received_at` only when its
     /// stamp is that far ahead of `now` (a clock behind cannot be told from silence there).
-    pub fn clock_off(&self, now: i64) -> bool {
+    pub fn clock_off(&self, now: crate::units::UnixSecs) -> bool {
+        let now = now.get();
         match self.clock_offset {
             Some(offset) => offset.unsigned_abs() > CLOCK_AHEAD_SECS.to_i64().unsigned_abs(),
             None => self
@@ -1492,7 +1495,7 @@ impl Facts {
                     .map(|n| NodeHealth {
                         node_id: n.id,
                         name: n.name.clone(),
-                        heartbeat_age: n.heartbeat_age(now),
+                        heartbeat_age: n.heartbeat_age(crate::units::UnixSecs::new(now)),
                         ready: n.ready,
                         missing_pieces: n.missing_pieces,
                         failed_disks: if n.placed_storage { 0 } else { n.failed_disks },
@@ -1534,7 +1537,7 @@ pub const PROBE_MARK: &str = "probe:b";
 pub const TOKEN_PROBE_MARK: &str = "probe:token";
 /// A block address that has not answered the watcher this long pages (`endpoint-unreachable`):
 /// two runs in a row of the 5-minute cron, so one lost request pages nobody.
-pub const PROBE_FAIL_SECS: i64 = 4 * 60;
+pub const PROBE_FAIL_SECS: crate::units::Secs = crate::units::Secs::mins(4);
 
 /// The marks after this run, and the times they give `facts`' nodes (`logs_dropped_at`,
 /// `repair_progress_at`). Marks of other keys pass through.
@@ -1716,7 +1719,7 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
         out.push(Alert::of_block(Class::S3Latency, b.id));
     }
     // its address from the internet (M40), after two failed runs in a row
-    if lasted(b.unreachable_since, PROBE_FAIL_SECS) {
+    if lasted(b.unreachable_since, PROBE_FAIL_SECS.to_i64()) {
         out.push(Alert::of_block(Class::EndpointUnreachable, b.id));
     }
     out
@@ -1766,7 +1769,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
             explains_silence = true;
         }
     }
-    let age = n.heartbeat_age(now);
+    let age = n.heartbeat_age(crate::units::UnixSecs::new(now));
     let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
     let silent = match age {
         Some(a) => a > down_after,
@@ -1780,7 +1783,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     let reporting = age.is_some_and(|a| a <= down_after);
     if reporting {
         let c = &n.conditions;
-        let ahead = n.clock_off(now);
+        let ahead = n.clock_off(crate::units::UnixSecs::new(now));
         let never_set = n
             .boot
             .as_ref()
@@ -1897,7 +1900,7 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     }
     // M40: the token server's address from the internet, after two failed runs in a row
     if s.token_unreachable_since
-        .is_some_and(|t| now.saturating_sub(t) >= PROBE_FAIL_SECS)
+        .is_some_and(|t| now.saturating_sub(t) >= PROBE_FAIL_SECS.to_i64())
     {
         out.push(Alert::plain(Class::TokenServerUnreachable));
     }
@@ -1911,7 +1914,7 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     // been registered for a day
     let first_server = f.nodes.iter().map(|n| n.created_at).min();
     let never = s.canary_at.is_none()
-        && first_server.is_some_and(|t| now.saturating_sub(t) >= CANARY_FIRST_SECS);
+        && first_server.is_some_and(|t| now.saturating_sub(t) >= CANARY_FIRST_SECS.to_i64());
     if never
         || s.canary_at
             .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS.to_i64())

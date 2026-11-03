@@ -1221,7 +1221,7 @@ fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
         "M41: servers for 30 days and never a canary round"
     );
     for n in &mut f.nodes {
-        n.created_at = NOW - CANARY_FIRST_SECS + 600;
+        n.created_at = NOW - CANARY_FIRST_SECS.to_i64() + 600;
     }
     assert!(
         keys(&f).is_empty(),
@@ -1771,10 +1771,10 @@ fn m39_a_block_failing_or_slow_for_its_customers_pages() {
     );
     f.blocks[0].s3 = w(S3_MIN_REQUESTS - 1, S3_MIN_REQUESTS - 1, 300, 3);
     assert!(keys(&f).is_empty(), "a quiet block's failures alone");
-    f.blocks[0].s3 = w(1_000, 0, S3_P99_MS, 3);
+    f.blocks[0].s3 = w(1_000, 0, S3_P99_MS.get() as i64, 3);
     assert_eq!(keys(&f), strings(&["s3-latency:b1"]));
     assert_eq!(Class::S3Latency.rule().severity, Severity::Warning);
-    f.blocks[0].s3 = w(1_000, 0, S3_P99_MS - 1, 3);
+    f.blocks[0].s3 = w(1_000, 0, S3_P99_MS.get() as i64 - 1, 3);
     assert!(keys(&f).is_empty(), "one sample under 2 s");
     f.blocks[0].s3 = w(1_000, 0, 9_000, 1);
     assert!(keys(&f).is_empty(), "a single slow sample");

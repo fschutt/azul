@@ -887,10 +887,38 @@ async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
         .await
         .unwrap();
     let batch = [
-        node_event_once(7, 1_000, "warn", "slow_disk", "sda: 900 ms", 3),
-        node_event_once(7, 1_000, "warn", "slow_disk", "sdb: 900 ms", 1),
-        node_event_once(7, 1_001, "warn", "slow_disk", "sda: 900 ms", 3),
-        node_event_once(8, 1_000, "warn", "slow_disk", "sda: 900 ms", 3),
+        node_event_once(
+            7,
+            azlin_proto::units::UnixSecs::new(1_000),
+            "warn",
+            "slow_disk",
+            "sda: 900 ms",
+            3,
+        ),
+        node_event_once(
+            7,
+            azlin_proto::units::UnixSecs::new(1_000),
+            "warn",
+            "slow_disk",
+            "sdb: 900 ms",
+            1,
+        ),
+        node_event_once(
+            7,
+            azlin_proto::units::UnixSecs::new(1_001),
+            "warn",
+            "slow_disk",
+            "sda: 900 ms",
+            3,
+        ),
+        node_event_once(
+            8,
+            azlin_proto::units::UnixSecs::new(1_000),
+            "warn",
+            "slow_disk",
+            "sda: 900 ms",
+            3,
+        ),
     ];
     c.execute_many(&batch).await.unwrap();
     // the answer was lost: the whole batch again, then its tail once more
@@ -918,7 +946,7 @@ async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
     // the same event with another count is another row: the queue folded more repeats into it
     c.execute_many(&[node_event_once(
         7,
-        1_000,
+        azlin_proto::units::UnixSecs::new(1_000),
         "warn",
         "slow_disk",
         "sda: 900 ms",
@@ -955,7 +983,9 @@ async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
     let now = azinit::util::now();
     // a test page waits for its notice
     admin
-        .execute_many(&[azlin_proto::watcher::test_stmt(now)])
+        .execute_many(&[azlin_proto::watcher::test_stmt(
+            azlin_proto::units::UnixSecs::new(now),
+        )])
         .await
         .unwrap();
     let grants = azlin_proto::watcher::watcher_permissions()["fine_grained_permissions"].clone();

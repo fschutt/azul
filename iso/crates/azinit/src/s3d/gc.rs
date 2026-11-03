@@ -34,6 +34,7 @@ use azlin_proto::ingest::chunk_id;
 use azlin_proto::placement::{pg_of, SHARDS};
 use azlin_proto::raft::RaftRequest;
 use azlin_proto::shard::{Held, ShardKey, MAX_PEEK};
+use azlin_proto::units::{Secs, UnixSecs};
 
 use super::meta::db::{MetaDb, MetaError};
 use super::store::shard::ShardStore;
@@ -146,7 +147,7 @@ impl GcState {
     /// The last pass, for `/admin/status` `store_v1.gc`.
     pub fn status(&self) -> azlin_proto::admin_doc::GcStatus {
         azlin_proto::admin_doc::GcStatus {
-            every_secs: GC_EVERY.as_secs(),
+            every_secs: Secs::new(GC_EVERY.as_secs()),
             last: *self.last.lock().unwrap_or_else(|p| p.into_inner()),
         }
     }
@@ -350,7 +351,7 @@ pub async fn gc_loop(node: Arc<Node>) {
             }
         };
         let mut pass = Pass {
-            at: crate::util::now(),
+            at: UnixSecs::new(crate::util::now()),
             queued: q.chunks.len() as u64,
             ..Pass::default()
         };

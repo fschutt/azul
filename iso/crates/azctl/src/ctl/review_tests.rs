@@ -1472,7 +1472,7 @@ fn the_drive_pool_shows_its_ready_slots_per_tier_and_the_oldest_day() {
     assert_eq!(p[0].tier, "100GB");
     assert_eq!(p[0].slots, 12);
     assert_eq!(
-        p[0].oldest_at,
+        p[0].oldest_at.map(azlin_proto::units::UnixSecs::get),
         Some(20_000 * 86_400),
         "a pool day is unix days"
     );

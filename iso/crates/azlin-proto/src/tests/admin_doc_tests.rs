@@ -5,20 +5,21 @@
 use serde_json::json;
 
 use crate::admin_doc::*;
+use crate::units::{ByteSize, Days, Millis, Secs, UnixSecs};
 
 fn report(done: u64, total: u64, kept: u64, failed: &[&str]) -> RestoreReport {
     RestoreReport {
         done,
         total,
-        bytes: 10 * done,
+        bytes: ByteSize::new(10 * done),
         kept,
         failed: failed.iter().map(|f| f.to_string()).collect(),
         buckets: vec![RestoredBucket {
             bucket: "d-a".into(),
             as_of: Some(1000),
         }],
-        listing_ms: 5,
-        writing_ms: 70,
+        listing_ms: Millis::new(5),
+        writing_ms: Millis::new(70),
     }
 }
 
@@ -80,10 +81,10 @@ fn every_restore_state_reads_back_as_itself() {
         of_dirs: 3,
         done: 40,
         total: 100,
-        bytes: 4000,
+        bytes: ByteSize::new(4000),
         kept: 2,
         failed: 1,
-        writing_ms: 1200,
+        writing_ms: Millis::new(1200),
     };
     for st in [
         RestoreState::Idle,
@@ -118,16 +119,16 @@ fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
         copied_bytes: Some(crate::units::ByteSize::new(3000)),
         snapshot_index: Some(40),
         unreadable: Some(0),
-        updated_at: Some(1_700_000_000),
+        updated_at: Some(UnixSecs::new(1_700_000_000)),
         audit: Some(OffsiteAudit {
             running: false,
             checked: 0,
             last: Some(AuditPass {
-                started_at: 1,
-                done_at: 2,
+                started_at: UnixSecs::new(1),
+                done_at: UnixSecs::new(2),
                 checked: 40,
                 read_back: 2,
-                read_bytes: 10,
+                read_bytes: ByteSize::new(10),
                 found: 1,
                 rewritten: 1,
                 gaps: vec![AuditGap {
@@ -177,7 +178,7 @@ fn full_status() -> NodeAdminStatus {
             fault: faults["azlin-data1"].clone(),
             writes: 3,
             ios: 9,
-            bytes: 12_288,
+            bytes: ByteSize::new(12_288),
             dead: false,
             failed_reads: 2,
             failed_writes: 0,
@@ -193,7 +194,7 @@ fn full_status() -> NodeAdminStatus {
         ready: true,
         reason: "serving".into(),
         draining: false,
-        uptime_secs: 4_000,
+        uptime_secs: Secs::new(4_000),
         role: RaftRole::Leader,
         term: 7,
         leader: Some(3),
@@ -218,16 +219,16 @@ fn full_status() -> NodeAdminStatus {
         iroh_addrs: vec![],
         disk_used: 10,
         disk_total: 100,
-        stored_bytes: Some(5),
+        stored_bytes: Some(ByteSize::new(5)),
         objects: Some(2),
         tombstones: Some(0),
-        garbage_bytes: Some(0),
+        garbage_bytes: Some(ByteSize::new(0)),
         missing_pieces: 0,
         missing_pieces_block: -1,
         repair_bytes_left: 0,
         repair_rate: 0,
         audit: SlotAudit::default(),
-        control_fetched_at: 1_700_000_000,
+        control_fetched_at: UnixSecs::new(1_700_000_000),
         control_fresh: true,
         control_error: None,
         requests: 40,
@@ -246,14 +247,14 @@ fn full_status() -> NodeAdminStatus {
             keys: vec![TrustedKey {
                 gen: 1,
                 key_id: "k1".into(),
-                activated_at: 1,
+                activated_at: UnixSecs::new(1),
                 retires_at: None,
             }],
             refused: vec![crate::master::Refusal {
                 gen: 0,
                 why: "not vouched".into(),
             }],
-            overlap_secs: 86_400,
+            overlap_secs: Secs::new(86_400),
         },
         cluster_map: Some(HeldMap {
             cluster: "c1".into(),
@@ -262,7 +263,7 @@ fn full_status() -> NodeAdminStatus {
             usable: true,
             anchored: true,
             last_poll: MapPoll {
-                at: 5,
+                at: UnixSecs::new(5),
                 took: None,
                 refused: vec![crate::placement::sign::MapRefusal {
                     epoch: 5,
@@ -275,7 +276,7 @@ fn full_status() -> NodeAdminStatus {
             loaded: true,
             expired: Some(false),
             not_after: Some(2_000_000_000),
-            expires_in_days: Some(60),
+            expires_in_days: Some(Days::new(60)),
             fingerprint: Some("ff".into()),
             names: Some(vec!["n3.s3.test".into()]),
             refused: None,
@@ -289,7 +290,7 @@ fn full_status() -> NodeAdminStatus {
             stale_names: vec![StaleName {
                 name: "turso.example".into(),
                 addrs: vec!["10.0.0.7".parse().unwrap()],
-                answered_at: 1,
+                answered_at: UnixSecs::new(1),
                 stale_since: 2,
                 nxdomain: false,
                 own: false,
@@ -305,10 +306,10 @@ fn full_status() -> NodeAdminStatus {
                 label: "azlin-data1".into(),
                 failed: false,
                 full: false,
-                queued_bytes: 0,
-                queued_peak_bytes: 4096,
+                queued_bytes: ByteSize::new(0),
+                queued_peak_bytes: ByteSize::new(4096),
                 puts: 9,
-                written_bytes: 900,
+                written_bytes: ByteSize::new(900),
                 batches: 3,
                 index_on_hdd: None,
                 opened: IndexOpened::Kept,
@@ -337,9 +338,9 @@ fn full_status() -> NodeAdminStatus {
             },
             offsite: OffsiteStatus::default(),
             gc: GcStatus {
-                every_secs: 300,
+                every_secs: Secs::new(300),
                 last: Some(GcPass {
-                    at: 1,
+                    at: UnixSecs::new(1),
                     queued: 2,
                     dropped: 2,
                     errors: 0,
@@ -364,11 +365,11 @@ fn full_status() -> NodeAdminStatus {
             },
             vswitch: VswitchStatus::default(),
             time: TimeStatus::default(),
-            at: Some(5),
+            at: Some(UnixSecs::new(5)),
         }),
         admin_token: AdminTokenLife {
-            set_at: 1,
-            expires_at: 2,
+            set_at: UnixSecs::new(1),
+            expires_at: UnixSecs::new(2),
         },
         memory: json!({"mem_total": 8}),
         object_cache: json!({"bytes": 0}),

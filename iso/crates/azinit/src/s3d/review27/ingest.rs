@@ -25,6 +25,7 @@ use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
 use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
 use crate::s3d::NodeError;
+use azlin_proto::units::Millis;
 
 const BUCKET: &str = "drive-a";
 const NONCE: [u8; 32] = [9; 32];
@@ -165,7 +166,7 @@ async fn r20_a_ranged_read_does_not_wait_out_a_hung_data_disk() {
         faults.set(
             &label(p.disks[usize::from(r.pos)]),
             DiskFault {
-                slow_io_ms: Some(12_000),
+                slow_io_ms: Some(Millis::new(12_000)),
                 ..Default::default()
             },
         );

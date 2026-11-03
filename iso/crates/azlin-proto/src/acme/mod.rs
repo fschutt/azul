@@ -238,7 +238,8 @@ pub fn relative_name(fqdn: &str, zone: &str) -> Option<String> {
 
 /// Whether a certificate valid from `not_before` to `not_after` is due for renewal at `now`: after
 /// two thirds of its life, which leaves a month of a 90-day certificate for retries.
-pub fn renewal_due(not_before: i64, not_after: i64, now: i64) -> bool {
+pub fn renewal_due(not_before: i64, not_after: i64, now: crate::units::UnixSecs) -> bool {
+    let now = now.get();
     let life = not_after.saturating_sub(not_before);
     now >= not_before.saturating_add(life.saturating_mul(2) / 3)
 }

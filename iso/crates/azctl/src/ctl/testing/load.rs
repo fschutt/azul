@@ -25,7 +25,7 @@ pub struct LoadOpts {
     pub op_timeout: Duration,
     /// Writes stop (reads, deletes and CAS continue) once this many bytes were put: the dev environment
     /// has no compaction yet and a laptop's disk is finite.
-    pub write_budget_bytes: u64,
+    pub write_budget_bytes: azlin_proto::units::ByteSize,
     /// The whole generator writes at most this many bytes per second.
     pub write_rate_bytes: u64,
     /// Seeds the workers' choices: the soak harness runs each window with its own seed, so a run
@@ -43,7 +43,7 @@ impl Default for LoadOpts {
             with_multipart: true,
             retries: 12,
             op_timeout: Duration::from_secs(20),
-            write_budget_bytes: 256 * 1024 * 1024,
+            write_budget_bytes: azlin_proto::units::ByteSize::mib(256),
             write_rate_bytes: 12 * 1024 * 1024,
             seed: 0,
         }
@@ -136,7 +136,7 @@ impl Ledger {
         }
     }
     fn budget_left(&self, opts: &LoadOpts) -> bool {
-        self.bytes_written.load(Ordering::Relaxed) < opts.write_budget_bytes
+        self.bytes_written.load(Ordering::Relaxed) < opts.write_budget_bytes.get()
     }
 }
 

@@ -194,8 +194,8 @@ pub struct ShardInfo {
     pub chunk_len: Option<u32>,
     /// BLAKE3 of the whole chunk, from the shard's header (whole-shard reads only).
     pub chunk_blake3: Option<[u8; 32]>,
-    /// When it was written, unix seconds.
-    pub written_at: i64,
+    /// When it was written, on the node's clock.
+    pub written_at: crate::units::UnixSecs<crate::units::NodeClock>,
     /// The epoch the shard's header on the disk names (whole-shard reads only), which a whole
     /// read compares with `epoch`, the one the store recorded for it. Absent from older nodes.
     #[serde(default)]

@@ -79,7 +79,7 @@ pub struct PairedView {
     /// How its approval key checks the owner, and at which tier.
     pub method: String,
     pub tier: String,
-    pub paired_at: i64,
+    pub paired_at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
     /// Whether it is in the current approver list (only then can it approve).
     pub in_list: bool,
 }
@@ -441,8 +441,9 @@ pub fn view(
 pub fn plan(
     current: Option<&ApproverSet>,
     edit: &ApproverEdit,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
 ) -> Result<ApproverPlan, String> {
+    let now = now.get();
     let before: Vec<Approver> = current.map(|c| c.approvers.clone()).unwrap_or_default();
     let mut after = before.clone();
     let (remove, add) = match edit {
@@ -637,7 +638,11 @@ pub async fn change(
     })?;
     let plan = match &cosign.doc {
         Some(doc) => plan_of_doc(cur.as_ref(), edit, doc),
-        None => plan(cur.as_ref(), edit, azinit::util::now()),
+        None => plan(
+            cur.as_ref(),
+            edit,
+            azlin_proto::units::UnixSecs::new(azinit::util::now()),
+        ),
     }
     .map_err(|e| out::err(out::REFUSED, e))?;
     let mut sigs = String::new();
@@ -782,8 +787,12 @@ pub async fn change_action(
             format!("the approver chain does not hold: {e}"),
         )
     })?;
-    let p =
-        plan(cur.as_ref(), &edit, azinit::util::now()).map_err(|e| out::err(out::REFUSED, e))?;
+    let p = plan(
+        cur.as_ref(),
+        &edit,
+        azlin_proto::units::UnixSecs::new(azinit::util::now()),
+    )
+    .map_err(|e| out::err(out::REFUSED, e))?;
     let dev = !super::relkey::KEYCHAIN_SIGNER;
     let mut a = out::Action::new(
         "setup approver-change",

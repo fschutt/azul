@@ -183,14 +183,14 @@ pub fn console_no_flow_control(f: &std::fs::File) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits at most `ms` milliseconds for `f` to take a write; a negative `ms` waits without a limit.
-pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
-    let limit = Timespec {
-        tv_sec: i64::from(ms / 1000),
-        tv_nsec: i64::from(ms % 1000) * 1_000_000,
-    };
+/// Waits at most `limit` for `f` to take a write; none waits without a limit.
+pub fn wait_writable(f: &std::fs::File, limit: Option<azlin_proto::units::Millis>) -> bool {
+    let limit = limit.map(|ms| Timespec {
+        tv_sec: i64::try_from(ms.get() / 1000).unwrap_or(i64::MAX),
+        tv_nsec: i64::try_from(ms.get() % 1000).unwrap_or(0) * 1_000_000,
+    });
     let mut fds = [PollFd::new(f, PollFlags::OUT)];
-    let r = rustix::event::poll(&mut fds, (ms >= 0).then_some(&limit));
+    let r = rustix::event::poll(&mut fds, limit.as_ref());
     matches!(r, Ok(n) if n > 0) && fds.iter().any(|p| p.revents().contains(PollFlags::OUT))
 }
 

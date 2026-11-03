@@ -49,12 +49,13 @@ pub fn node_event(
 /// twice, so the watcher's alerts and the rollups count each event once.
 pub fn node_event_once(
     node_id: i64,
-    at: i64,
+    at: crate::units::UnixSecs<crate::units::NodeClock>,
     level: &str,
     kind: &str,
     message: &str,
     count: i64,
 ) -> Stmt {
+    let at = at.get();
     Stmt::new(
         "insert into node_events(node_id, at, level, kind, message, count) \
          select ?1, ?2, ?3, ?4, ?5, ?6 where not exists (select 1 from node_events \

@@ -843,7 +843,7 @@ mod tests {
         let tear = DiskFault {
             torn_write: Some(TornWrite {
                 after_writes: 1,
-                keep_bytes: Some(300),
+                keep_bytes: Some(azlin_proto::units::ByteSize::new(300)),
                 crash: false,
             }),
             ..Default::default()

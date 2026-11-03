@@ -1,4 +1,5 @@
 use super::*;
+use azlin_proto::units::UnixSecs;
 
 /// Writes `body` as `f` in `dir`. The sticky file is a real one (the start merges its copies): a
 /// memory of signed rows whose revoked keys are `body`'s comma-separated names.
@@ -51,7 +52,7 @@ fn k1_2_the_sticky_revocations_move_with_the_state_home() {
     put(d0.path(), StateFile::TlsKey, "-----BEGIN PRIVATE KEY-----");
     let home = StateHome::at(ssd.path());
     let dirs = vec![d0.path().to_path_buf(), d1.path().to_path_buf()];
-    let s = settle(&home, &dirs, 1_000);
+    let s = settle(&home, &dirs, UnixSecs::new(1_000));
     assert_eq!(s.problems, Vec::<String>::new());
     assert_eq!(
         get(ssd.path(), StateFile::ControlSticky).as_deref(),
@@ -84,13 +85,13 @@ fn k4_12_events_left_on_a_data_disk_are_moved_and_not_sent_again() {
     );
     let home = StateHome::at(ssd.path());
     let dirs = vec![d0.path().to_path_buf()];
-    let first = settle(&home, &dirs, 1_000);
+    let first = settle(&home, &dirs, UnixSecs::new(1_000));
     assert!(first.carried.contains(&StateFile::EventsUnsent));
     assert!(get(ssd.path(), StateFile::EventsUnsent).is_some());
     assert_eq!(get(d0.path(), StateFile::EventsUnsent), None);
     // the node sent them and removed its file; the restart carries nothing back
     std::fs::remove_file(home.file(StateFile::EventsUnsent)).unwrap();
-    let again = settle(&home, &dirs, 2_000);
+    let again = settle(&home, &dirs, UnixSecs::new(2_000));
     assert_eq!(again.carried, Vec::<StateFile>::new());
     assert_eq!(get(ssd.path(), StateFile::EventsUnsent), None);
 }
@@ -112,7 +113,7 @@ fn k4_12_when_the_home_flips_back_the_newer_set_wins() {
     mark(d1.path(), 200);
     put(d1.path(), StateFile::ControlSticky, "new");
     let home = StateHome::at(ssd.path());
-    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
     assert_eq!(s.problems, Vec::<String>::new());
     assert_eq!(s.took_from.as_deref(), Some(d1.path()));
     // the newer set wins, and the SSD's revocations from before the flip are merged into it
@@ -142,7 +143,7 @@ fn an_older_set_on_a_data_disk_never_wins_and_is_removed() {
     put(d1.path(), StateFile::ControlSticky, "stale");
     put(d1.path(), StateFile::EventsUnsent, "stale events");
     let home = StateHome::at(ssd.path());
-    let s = settle(&home, &[d1.path().to_path_buf()], 400);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(400));
     assert_eq!(s.took_from, None);
     // the home keeps its set; the stale copy's revocations are merged in before it goes
     assert_eq!(
@@ -170,7 +171,7 @@ fn the_release_floor_is_copied_and_stays_on_the_data_disks() {
         r#"{"highest":"2026.10.30"}"#,
     );
     let home = StateHome::at(ssd.path());
-    settle(&home, &[d0.path().to_path_buf()], 1_000);
+    settle(&home, &[d0.path().to_path_buf()], UnixSecs::new(1_000));
     assert!(get(ssd.path(), StateFile::ReleaseFloor).is_some());
     assert!(get(d0.path(), StateFile::ReleaseFloor).is_some());
 }
@@ -185,7 +186,7 @@ fn a_failed_carry_removes_nothing_and_marks_nothing() {
     // the cache's copy into the home fails (a disk that does not take the write)
     let home = StateHome::at(ssd.path());
     crate::util::durable::fail_next_stage(&home.file(StateFile::ControlCache));
-    let s = settle(&home, &[d0.path().to_path_buf()], 1_000);
+    let s = settle(&home, &[d0.path().to_path_buf()], UnixSecs::new(1_000));
     assert!(
         !crate::util::durable::stage_fault_waits(&home.file(StateFile::ControlCache)),
         "the fault never fired"
@@ -369,7 +370,7 @@ fn the_start_removes_the_staging_files_a_crash_left_in_the_home() {
     let other = ssd.path().join("unrelated.4242.7.new");
     std::fs::write(&other, b"not ours").unwrap();
     let home = StateHome::at(ssd.path());
-    let s = settle(&home, &[], 200);
+    let s = settle(&home, &[], UnixSecs::new(200));
     assert!(s.removed.contains(&left), "{:?}", s.removed);
     assert!(!left.exists());
     assert!(
@@ -401,7 +402,7 @@ fn a_damaged_marker_moves_nothing_and_is_a_problem() {
     put(d1.path(), StateFile::EventsUnsent, "unsent");
     std::fs::write(d1.path().join(MARKER), b"{torn").unwrap();
     let home = StateHome::at(ssd.path());
-    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
     assert_eq!(s.damaged.len(), 1, "{s:?}");
     assert!(s.damaged[0].contains(MARKER), "{:?}", s.damaged);
     assert_eq!(
@@ -431,7 +432,7 @@ fn a_damaged_marker_moves_nothing_and_is_a_problem() {
     mark(d1.path(), 50);
     put(d1.path(), StateFile::ControlSticky, "old");
     let home = StateHome::at(ssd.path());
-    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
     assert!(!s.damaged.is_empty());
     assert_eq!(s.took_from, None);
     assert_eq!(
@@ -487,7 +488,7 @@ fn k1_2_every_file_written_in_the_state_home_is_a_registry_file() {
         crate::util::dns::Options::default(),
     );
     assert_eq!(dns.forget_request("gone.example", 5), Some(false));
-    settle(&home, &[], 1_000);
+    settle(&home, &[], UnixSecs::new(1_000));
     let left = crate::s3d::state::unregistered_files(d.path());
     assert!(
         left.is_empty(),
@@ -542,7 +543,7 @@ fn round2_a_home_flipping_back_merges_the_older_copy_s_revocations() {
     mark(d1.path(), 200);
     std::fs::write(d1.path().join(STICKY), serde_json::to_vec(&on_d1).unwrap()).unwrap();
     let home = StateHome::at(ssd.path());
-    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
     assert_eq!(s.problems, Vec::<String>::new());
     assert_eq!(
         s.took_from.as_deref(),
@@ -568,7 +569,11 @@ fn round2_a_home_flipping_back_merges_the_older_copy_s_revocations() {
     mark(ssd.path(), 100);
     mark(d1.path(), 200);
     std::fs::write(d1.path().join(STICKY), b"{torn").unwrap();
-    let s = settle(&StateHome::at(ssd.path()), &[d1.path().to_path_buf()], 300);
+    let s = settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(300),
+    );
     assert!(!s.problems.is_empty());
     assert!(
         d1.path().join(STICKY).exists(),

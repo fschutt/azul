@@ -14,6 +14,7 @@ use azlin_proto::keys::Seed;
 use super::*;
 use crate::s3d::health::{HealthFiles, HealthRequest};
 use crate::s3d::store::faults::{DiskFault, Faults};
+use azlin_proto::units::Millis;
 
 const NODE: u64 = 7;
 
@@ -148,7 +149,7 @@ fn a_disk_with_a_run_going_on_takes_no_second_one() {
     faults.set(
         "d0",
         DiskFault {
-            slow_io_ms: Some(30),
+            slow_io_ms: Some(Millis::new(30)),
             ..DiskFault::default()
         },
     );

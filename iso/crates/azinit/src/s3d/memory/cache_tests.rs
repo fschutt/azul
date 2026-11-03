@@ -167,7 +167,7 @@ async fn an_overwrite_after_a_cached_read_returns_the_new_data() {
     });
     assert!(!cache.contains(&key(&c1, 0)));
     assert!(!cache.contains(&key(&c2, 0)));
-    assert_eq!(cache.bytes(), 0);
+    assert_eq!(cache.bytes().get(), 0);
     assert_eq!(
         read(&cache, &c2, &disks2, 0, v2.len(), &client("k")).await,
         v2
@@ -235,7 +235,7 @@ async fn a_delete_a_completed_upload_a_purge_and_a_restore_give_their_names_bloc
         at: 1,
     });
     assert!(!in_cache(4));
-    assert_eq!(cache.bytes(), 0);
+    assert_eq!(cache.bytes().get(), 0);
     assert_eq!(cache.json()["invalidations"], 5);
 }
 
@@ -323,7 +323,11 @@ async fn the_cache_stays_within_its_budget_and_a_scan_does_not_push_out_blocks_t
     for i in 0..400u32 {
         let v = data(BLOCK, (i % 251) as u8);
         read_all(&cache, &numbered(2, i, &v), &v, &client("scan")).await;
-        assert!(cache.bytes() <= budget, "{} > {budget}", cache.bytes());
+        assert!(
+            cache.bytes().get() <= budget,
+            "{} > {budget}",
+            cache.bytes().get()
+        );
         if i % 20 == 19 {
             for (c, v) in &hot {
                 read_all(&cache, c, v, &client("hot")).await;
@@ -363,7 +367,7 @@ async fn a_scan_by_one_drive_does_not_evict_another_drives_hot_blocks() {
         for i in 0..200u32 {
             let v = data(BLOCK, (i % 251) as u8);
             read_all(&cache, &numbered(2, i, &v), &v, &drive("drive-b", "y")).await;
-            assert!(cache.bytes() <= budget);
+            assert!(cache.bytes().get() <= budget);
         }
     }
     for (c, _) in &a {
@@ -398,7 +402,7 @@ async fn under_a_budget_small_hot_blocks_survive_and_a_large_one_time_read_does_
             read(&cache, &p, &disks, i * BLOCK, BLOCK, &client("pack")).await;
         }
     }
-    assert_eq!(cache.bytes(), budget);
+    assert_eq!(cache.bytes().get(), budget);
     // a small object (four seeks for 10 KB) read twice
     let small = data(10_000, 2);
     let s = placed(2, &small);
@@ -434,7 +438,7 @@ async fn under_a_budget_small_hot_blocks_survive_and_a_large_one_time_read_does_
         );
     }
     assert!(cache.json()["rejected"].as_u64().unwrap() >= 128);
-    assert!(cache.bytes() <= budget);
+    assert!(cache.bytes().get() <= budget);
 }
 
 #[tokio::test]
@@ -444,7 +448,7 @@ async fn a_large_object_read_again_and_again_displaces_one_time_reads() {
     let once = data(4 << 20, 1);
     let o = placed(1, &once);
     read_all(&cache, &o, &once, &client("once")).await;
-    assert_eq!(cache.bytes(), budget);
+    assert_eq!(cache.bytes().get(), budget);
     let again = data(4 << 20, 2);
     let a = placed(2, &again);
     for _ in 0..3 {
@@ -485,9 +489,9 @@ async fn a_lower_limit_evicts_at_once_and_a_cache_without_budget_holds_nothing()
     let v = data(4 << 20, 9);
     let c = placed(9, &v);
     read_all(&cache, &c, &v, &client("k")).await;
-    assert_eq!(cache.bytes(), 16 * ENTRY);
+    assert_eq!(cache.bytes().get(), 16 * ENTRY);
     cache.set_limit(4 * ENTRY);
-    assert!(cache.bytes() <= 4 * ENTRY);
+    assert!(cache.bytes().get() <= 4 * ENTRY);
     cache.set_limit(u64::MAX);
     assert_eq!(cache.limit(), 16 * ENTRY, "never above the budget");
 
@@ -496,7 +500,7 @@ async fn a_lower_limit_evicts_at_once_and_a_cache_without_budget_holds_nothing()
     assert_eq!(read(&off, &c, &disks, 0, v.len(), &client("k")).await, v);
     assert_eq!(read(&off, &c, &disks, 0, v.len(), &client("k")).await, v);
     assert_eq!(disks.calls(), 2);
-    assert_eq!(off.bytes(), 0);
+    assert_eq!(off.bytes().get(), 0);
     off.set_admit(true);
     assert!(!off.admitting());
 }
@@ -545,7 +549,7 @@ async fn a_background_read_takes_hits_but_admits_nothing() {
         read(&cache, &c, &disks, 0, v.len(), &Reader::Background).await,
         v
     );
-    assert_eq!(cache.bytes(), 0);
+    assert_eq!(cache.bytes().get(), 0);
     read(&cache, &c, &disks, 0, v.len(), &client("k")).await;
     assert_eq!(
         read(&cache, &c, &disks, 0, v.len(), &Reader::Background).await,
@@ -561,5 +565,5 @@ async fn a_background_read_takes_hits_but_admits_nothing() {
         &v[10..30]
     );
     assert_eq!(*other.asked.lock().unwrap(), vec![(10, 20)]);
-    assert_eq!(cache.bytes(), 0);
+    assert_eq!(cache.bytes().get(), 0);
 }

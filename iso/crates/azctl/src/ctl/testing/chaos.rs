@@ -25,7 +25,8 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub(super) fn hold(&self, secs: u64) -> Duration {
+    pub(super) fn hold(&self, span: azlin_proto::units::Secs) -> Duration {
+        let secs = span.get();
         Duration::from_secs(if self.quick { secs.clamp(3, 8) } else { secs })
     }
     pub(super) fn load(&self, name: &str) -> LoadGen {
@@ -512,7 +513,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
     match name {
         "kill-node" | "kill-leader" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             // the scenario's target is the leader or a follower the nodes name, never a guess
             let leader = match dev.need_leader().await {
                 Ok(l) => l,
@@ -633,7 +634,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("started".into())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(5)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
             finish(
                 cx,
                 &mut suite,
@@ -648,7 +649,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "pause-leader" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let Some(n) = (match dev.need_leader().await {
                 Ok(l) => dev.node(&l).cloned(),
                 Err(e) => {
@@ -665,7 +666,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     dh::signal_node(&n, "STOP")
                 })
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             let new_leader = dev.leader().await;
             suite
                 .run(
@@ -684,7 +685,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     dh::signal_node(&n, "CONT")
                 })
                 .await;
-            tokio::time::sleep(cx.hold(5)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
             finish(
                 cx,
                 &mut suite,
@@ -699,7 +700,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "restart-loop" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             for n in dev.nodes.clone() {
                 suite
                     .run(&format!("restart {}", n.name), || async {
@@ -714,7 +715,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         Ok("ok".into())
                     })
                     .await;
-                tokio::time::sleep(cx.hold(3)).await;
+                tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             }
             finish(
                 cx,
@@ -730,7 +731,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "corrupt-needle" | "double-fault" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(5)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
             // an object of the scenario's own, so the damaged needle belongs to a live object
             // whose read must find it (a bit flipped in the first needle could hit a deleted
             // object and prove nothing, ARCH27 K13)
@@ -797,7 +798,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             dh::kill_node(o, true)
                         })
                         .await;
-                    tokio::time::sleep(cx.hold(8)).await;
+                    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
                 }
                 other = o;
                 exp = Expect {
@@ -858,12 +859,12 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     })
                     .await;
             }
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             finish(cx, &mut suite, load, exp).await;
         }
         "delete-meta-db" | "delete-meta-and-log" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             if name == "delete-meta-and-log" {
                 suite
                     .run("snapshot on every node", || dh::trigger_snapshot(dev))
@@ -906,7 +907,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             finish(
                 cx,
                 &mut suite,
@@ -929,7 +930,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let Some(n) = (match dev.need_leader().await {
                 Ok(l) => dev.node(&l).cloned(),
                 Err(e) => {
@@ -959,7 +960,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     super::proof::proxy_rules_fired(proxy, &[port], Duration::from_secs(30)).await
                 })
                 .await;
-            tokio::time::sleep(cx.hold(10)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(10))).await;
             let new_leader = dev.leader().await;
             suite
                 .run("the followers elected a new leader", || async {
@@ -1006,7 +1007,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("cleared".to_string())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1058,7 +1059,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     super::proof::proxy_rules_fired(proxy, &ports, Duration::from_secs(30))
                 })
                 .await;
-            tokio::time::sleep(cx.hold(15)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(15))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1073,7 +1074,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "turso-down" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             suite.run("stop sqld", || async { dh::stop_sqld() }).await;
             // Turso is down for the nodes too: their control fetches fail while the load runs
             suite
@@ -1081,14 +1082,14 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     control_fetch_fails(dev, Duration::from_secs(60))
                 })
                 .await;
-            tokio::time::sleep(cx.hold(12)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(12))).await;
             suite
                 .run("start sqld", || async {
                     dh::start_sqld().map_err(|e| e.to_string())?;
                     Ok("started".into())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(5)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1157,7 +1158,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1172,7 +1173,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "disk-enospc" | "disk-slow" | "disk-removed" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let Some(n) = dev.nodes.get(1).cloned() else {
                 suite.add(
                     "a second node",
@@ -1202,7 +1203,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     super::proof::disk_faults_fired(&n, &label, Duration::from_secs(60))
                 })
                 .await;
-            tokio::time::sleep(cx.hold(10)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(10))).await;
             if name != "disk-slow" {
                 // the node's other disks took the writes azlin-data0 refused
                 suite
@@ -1250,7 +1251,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // block keeps writing with k + m - 1 pieces, the node counts the pieces it misses,
             // and the repair fills them in once the fault is cleared
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let Some(n) = dev.nodes.get(1).cloned() else {
                 suite.add(
                     "a second node",
@@ -1267,7 +1268,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("set".into())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             let what = format!(
                 "the block writes on without {}, which counts the pieces it misses",
                 n.name
@@ -1331,7 +1332,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .map(|()| "set".to_string())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             // what depends on the skew: a request signed 7 minutes in the past is within SigV4's
             // 15 minutes for a node on time and 17 minutes off for the skewed one (the old check
             // sent a client 20 minutes off, which every node refuses, skew or not)
@@ -1390,7 +1391,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "two-down" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let (Some(a), Some(b)) = (dev.nodes.first().cloned(), dev.nodes.get(1).cloned()) else {
                 suite.add("two nodes", std::time::Instant::now(), Err("fewer".into()));
                 finish(cx, &mut suite, load, Expect::default()).await;
@@ -1404,7 +1405,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             let can_serve = 2 <= m;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             if !can_serve {
                 suite
                     .run(
@@ -1492,7 +1493,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("started".to_string())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1597,7 +1598,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(Duration::from_secs(3)).await;
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1676,7 +1677,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1819,7 +1820,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1865,7 +1866,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("token server silent, S3 answers".into())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             suite
                 .run("start the token server", || async {
                     dh::start_token(dev)
@@ -1873,7 +1874,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .map_err(|e| e.to_string())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             finish(
                 cx,
                 &mut suite,
@@ -1888,7 +1889,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "rolling-upgrade" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let ctl = dev.ctl();
             let version = format!("v-chaos-{}", azinit::util::now() % 100_000);
             suite
@@ -1946,7 +1947,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "bad-release" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(2)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(2))).await;
             let ctl = dev.ctl();
             let version = format!("v-bad-{}", azinit::util::now() % 100_000);
             suite
@@ -2050,7 +2051,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "crashloop" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let Some(victim) = dev.nodes.last().cloned() else {
                 suite.add("a node", std::time::Instant::now(), Err("none".into()));
                 finish(cx, &mut suite, load, Expect::default()).await;
@@ -2071,7 +2072,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             finish(
                 cx,
                 &mut suite,
@@ -2088,7 +2089,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "restart-all" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             suite
                 .run("every node killed at once, then restarted", || async {
                     for n in &dev.nodes {
@@ -2101,7 +2102,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok(format!("{} nodes restarted", dev.nodes.len()))
                 })
                 .await;
-            tokio::time::sleep(cx.hold(10)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(10))).await;
             suite
                 .run("the block serves again within 20 s", || async {
                     for _ in 0..20 {
@@ -2152,7 +2153,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "sqld-restart" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             suite
                 .run("sqld stopped and started three times", || async {
                     for i in 0..3 {
@@ -2164,7 +2165,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("3 restarts".into())
                 })
                 .await;
-            tokio::time::sleep(cx.hold(5)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
             finish(
                 cx,
                 &mut suite,
@@ -2181,7 +2182,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "cold-start" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let Some(victim) = dev.nodes.get(1).cloned() else {
                 suite.add(
                     "a second node",
@@ -2232,7 +2233,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             finish(
                 cx,
                 &mut suite,
@@ -2249,7 +2250,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "quota-exceeded" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(2)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(2))).await;
             let ctl = dev.ctl();
             let bucket = format!("d-quota-{}", azinit::util::now() % 100_000);
             suite
@@ -2323,7 +2324,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 "hang"
             };
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let ctl = dev.ctl();
             let version = format!("v-{behaviour}-{}", azinit::util::now() % 100_000);
             let Some(canary) = dev.nodes.iter().max_by_key(|n| n.slot).cloned() else {
@@ -2420,7 +2421,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok(format!("{killed}; restarted"))
                 })
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             finish(
                 cx,
                 &mut suite,
@@ -2437,7 +2438,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "mixed-versions" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let ctl = dev.ctl();
             let version = format!("v-mixed-{}", azinit::util::now() % 100_000);
             suite
@@ -2468,7 +2469,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             // mixed releases serve together for a while
-            tokio::time::sleep(cx.hold(12)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(12))).await;
             suite
                 .run(
                     "the rest follow (rollout start again, 2 s soak)",
@@ -2512,7 +2513,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "node-replace" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let Some(old) = dev.nodes.iter().max_by_key(|n| n.slot).cloned() else {
                 suite.add(
                     "a node to replace",
@@ -2629,7 +2630,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             finish(
                 &cx2,
                 &mut suite,
@@ -2646,7 +2647,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "secret-rotation" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let ctl = dev.ctl();
             suite
                 .run(
@@ -2717,7 +2718,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "disk-hot-add" | "disk-evacuate" => {
             use azlin_proto::admin_doc::{DisksDoc, MoveState};
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let Some(n) = dev.nodes.get(1).cloned() else {
                 suite.add(
                     "a second node",
@@ -2761,7 +2762,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             let after_add = dh::admin_doc::<DisksDoc>(&n, "/admin/disks").await;
             suite
                 .run("new writes land on the new disk", || async {
@@ -2823,7 +2824,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                                         expect(!listed, "evacuated disk still listed".into())?;
                                         return Ok(format!(
                                             "{} pieces, {} bytes",
-                                            ev.moved, ev.bytes
+                                            ev.moved,
+                                            ev.bytes.get()
                                         ));
                                     }
                                     MoveState::Error => return Err(format!("{ev:?}")),
@@ -2842,7 +2844,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         Ok("pulled".into())
                     })
                     .await;
-                tokio::time::sleep(cx.hold(6)).await;
+                tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
                 // RC28: nothing the node still references was on the pulled disk (a piece the
                 // evacuation could not read was marked missing and rebuilt from the peers)
                 suite
@@ -2875,7 +2877,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "site-drain" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let ctl = dev.ctl();
             let layout = format!("{}+{}", dev.k, dev.m);
             let sites_mod = super::super::sites::sites;
@@ -2965,7 +2967,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let ledger = load.stop().await;
             suite
                 .run("every acknowledged object reads back from b2", || async {
@@ -3022,7 +3024,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "bucket-move-under-load" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let ctl = dev.ctl();
             let layout = format!("{}+{}", dev.k, dev.m);
             suite
@@ -3075,7 +3077,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let followed: Result<Followed, String> = match follower.await {
                 Ok(r) => r,
@@ -3273,7 +3275,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "list-under-churn" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(2)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(2))).await;
             let c = cx.target.client.clone();
             let prefix = "chaos/list-churn/";
             suite
@@ -3415,7 +3417,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "big-object-kill" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(2)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(2))).await;
             // a follower dies under the PUT; the PUT goes to the leader itself, not through the
             // balancer, which could hand its connection to the very node killed
             let pair = match dev.need_leader().await {
@@ -3539,7 +3541,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     })
                     .await;
             }
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             finish(
                 cx,
                 &mut suite,
@@ -3557,7 +3559,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "multipart-leader-kill" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(2)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(2))).await;
             let c = cx.target.client.clone();
             // the killed leader, restarted after the check whatever it found
             let killed: std::sync::Mutex<Option<super::super::dev::DevNode>> =
@@ -3701,7 +3703,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .await;
                 }
             }
-            tokio::time::sleep(cx.hold(8)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             finish(
                 cx,
                 &mut suite,
@@ -3719,7 +3721,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "lockdown-under-load" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(2)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(2))).await;
             let Some(token_url) = cx.target.token_url.clone() else {
                 // TESTREVIEW27 (chaos.rs:3046): a lockdown is the token server's; a target
                 // without one tested nothing, which is no pass
@@ -3847,7 +3849,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         "lb-drain" => {
             let load = cx.load(name);
-            tokio::time::sleep(cx.hold(3)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let n = dev.nodes[2].clone();
             suite
                 .run(
@@ -3886,7 +3888,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            tokio::time::sleep(cx.hold(6)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             suite
                 .run("the balancer removed it", || async {
                     let v: serde_json::Value = cx
@@ -3912,7 +3914,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     dh::admin_post(&n, "/admin/undrain", json!({})).await
                 })
                 .await;
-            tokio::time::sleep(cx.hold(4)).await;
+            tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             finish(
                 cx,
                 &mut suite,
@@ -4231,7 +4233,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     let m = dev.m as usize;
     let load = cx.load("master-rotation");
-    tokio::time::sleep(cx.hold(3)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
     let old = cx.target.client.clone();
     let before = gen_of(&old.access_key_id);
     let cfg = match super::super::config::CtlConfig::load() {
@@ -4384,7 +4386,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
     let overlap = match dev.nodes.first() {
         Some(n1) => dh::node_status(n1)
             .await
-            .map(|s| s.master_trust.overlap_secs),
+            .map(|s| s.master_trust.overlap_secs.to_i64()),
         None => Err("no node".to_string()),
     };
     let title = format!("after the overlap ({overlap:?} s) only the new generation works");
@@ -4449,7 +4451,7 @@ pub(super) fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
 /// the disk's serial or tag nor on a disk that holds data.
 async fn burnin_gate(cx: &Ctx, suite: &mut Suite, m: usize) {
     let load = cx.load("burnin-gate");
-    tokio::time::sleep(cx.hold(5)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
     let Some(n) = cx.dev.nodes.first().cloned() else {
         suite
             .run("a node to ask", || async { Err("no node".to_string()) })
@@ -4550,7 +4552,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
             super::proof::disk_faults_fired(n, &labels, Duration::from_secs(60)).await
         })
         .await;
-    tokio::time::sleep(cx.hold(5)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
     suite
         .run("the test faults are cleared", || dh::clear_faults(dev))
         .await;
@@ -4793,8 +4795,14 @@ async fn polled_after(
     for _ in 0..secs {
         tokio::time::sleep(Duration::from_secs(1)).await;
         match dh::node_status(n).await {
-            Ok(st) if st.control_fetched_at > after => return Ok(st.dns),
-            Ok(st) => last = format!("last poll {}; dns {:?}", st.control_fetched_at, st.dns),
+            Ok(st) if st.control_fetched_at.get() > after => return Ok(st.dns),
+            Ok(st) => {
+                last = format!(
+                    "last poll {}; dns {:?}",
+                    st.control_fetched_at.get(),
+                    st.dns
+                )
+            }
             Err(e) => last = e,
         }
     }
@@ -4861,7 +4869,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         }
     };
     let load = cx.load("dns-outage");
-    tokio::time::sleep(cx.hold(3)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
     suite
         .run(
             &format!(
@@ -5025,7 +5033,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
     let mut nodes = dev.nodes.clone();
     nodes.sort_by_key(|x| x.slot);
     let load = cx.load("datacenter-loss");
-    tokio::time::sleep(cx.hold(4)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
     // 1. round robin over ceil(n / m) datacenters: at most m pieces in each
     let spread = n.div_ceil(m.max(1)).max(1);
     let spread_dcs: Vec<String> = (0..n).map(|s| format!("dc-{}", s % spread + 1)).collect();
@@ -5070,7 +5078,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
             super::proof::seen(lost.len(), "nodes down", "dc-1")
         })
         .await;
-    tokio::time::sleep(cx.hold(8)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
     suite
         .run(
             "every object acknowledged before the loss reads back with its bytes",
@@ -5161,7 +5169,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
             super::proof::seen(lost_a.len(), "nodes down", "dc-a")
         })
         .await;
-    tokio::time::sleep(cx.hold(8)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
     suite
         .run(
             "reads fail while dc-a is down, as the claim says (the data is back with it)",
@@ -5195,7 +5203,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
             tag_datacenters(cx, &nodes, &none).await.map(|p| p.verdict)
         })
         .await;
-    tokio::time::sleep(cx.hold(6)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
     finish(
         cx,
         suite,

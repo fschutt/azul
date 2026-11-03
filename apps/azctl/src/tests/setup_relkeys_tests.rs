@@ -119,7 +119,7 @@ fn a_phone_confirms_a_change_only_when_a_paired_approver_stays_in_the_list() {
         platform: "ios".to_string(),
         method: "face".to_string(),
         tier: "strong".to_string(),
-        paired_at: 0,
+        paired_at: Default::default(),
         in_list,
     };
     let d = ApproversDoc {

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use azlin_proto::admin_doc::{FirewallState, NetStatus, VlanState};
 use azlin_proto::control::ControlSnapshot;
+use azlin_proto::units::{NodeClock, UnixSecs};
 
 use super::admin::{self, AdminError, ConfigRequest, FirewallChange, VswitchChange};
 use super::Node;
@@ -36,8 +37,9 @@ pub const MAX_STATUS_BYTES: azlin_proto::units::ByteSize =
 pub fn firewall_failed_since(
     prev: Option<i64>,
     status: Option<&NetStatus>,
-    now: i64,
+    now: UnixSecs<NodeClock>,
 ) -> Option<i64> {
+    let now = now.get();
     let failed = status.is_some_and(|s| s.firewall.state == FirewallState::Failed);
     // init's own time first: it outlives s3d, whose restart would start the 10 minutes over (K4-10)
     let by_init = status
@@ -401,7 +403,7 @@ fn tick(node: &Node, seen: &mut Seen) {
         }
     };
     let prev = Some(FIREWALL_FAILED_SINCE.load(Ordering::Relaxed)).filter(|t| *t > 0);
-    let since = firewall_failed_since(prev, Some(&status), now);
+    let since = firewall_failed_since(prev, Some(&status), UnixSecs::new(now));
     FIREWALL_FAILED_SINCE.store(since.unwrap_or(0), Ordering::Relaxed);
     for e in status_events(seen.status.as_ref(), &status) {
         match e.kind {
@@ -457,14 +459,20 @@ mod tests {
     fn a_failed_firewall_counts_from_when_s3d_first_saw_it_and_an_up_one_not_at_all() {
         let failed = net(FirewallState::Failed, VlanState::Off, None);
         let on = net(FirewallState::On, VlanState::Off, None);
-        assert_eq!(firewall_failed_since(None, Some(&failed), 100), Some(100));
         assert_eq!(
-            firewall_failed_since(Some(100), Some(&failed), 400),
+            firewall_failed_since(None, Some(&failed), UnixSecs::new(100)),
             Some(100)
         );
-        assert_eq!(firewall_failed_since(Some(100), Some(&on), 500), None);
         assert_eq!(
-            firewall_failed_since(None, None, 500),
+            firewall_failed_since(Some(100), Some(&failed), UnixSecs::new(400)),
+            Some(100)
+        );
+        assert_eq!(
+            firewall_failed_since(Some(100), Some(&on), UnixSecs::new(500)),
+            None
+        );
+        assert_eq!(
+            firewall_failed_since(None, None, UnixSecs::new(500)),
             None,
             "no status: no claim"
         );
@@ -479,18 +487,21 @@ mod tests {
         failed.firewall.state = FirewallState::Failed;
         failed.firewall.failed_since = Some(1_000);
         assert_eq!(
-            firewall_failed_since(None, Some(&failed), 5_000),
+            firewall_failed_since(None, Some(&failed), UnixSecs::new(5_000)),
             Some(1_000),
             "the restart started the 10 minutes over"
         );
         assert_eq!(
-            firewall_failed_since(Some(3_000), Some(&failed), 5_000),
+            firewall_failed_since(Some(3_000), Some(&failed), UnixSecs::new(5_000)),
             Some(1_000)
         );
         // init's time stays when the firewall is up again: nothing is failed
         let mut on = NetStatus::default();
         on.firewall.state = FirewallState::On;
-        assert_eq!(firewall_failed_since(Some(1_000), Some(&on), 5_000), None);
+        assert_eq!(
+            firewall_failed_since(Some(1_000), Some(&on), UnixSecs::new(5_000)),
+            None
+        );
         // the file as init writes it carries the time
         let back: NetStatus =
             serde_json::from_str(&serde_json::to_string(&failed).unwrap()).unwrap();

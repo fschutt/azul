@@ -23,6 +23,7 @@ use azlin_proto::admin_doc::{CertStatus, TlsStatus};
 use azlin_proto::control::{TlsCert, TlsDomainCert};
 use azlin_proto::keys::BoxKey;
 use azlin_proto::node_toml::Tls as TlsConfig;
+use azlin_proto::units::Days;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
@@ -457,7 +458,8 @@ impl BlockCert {
                 loaded: true,
                 expired: Some(l.not_after <= now),
                 not_after: Some(l.not_after),
-                expires_in_days: Some((l.not_after - now).div_euclid(86_400)),
+                // an expired certificate has 0 days left (`expired` says so, `not_after` since when)
+                expires_in_days: Days::from_i64((l.not_after - now).div_euclid(86_400).max(0)),
                 fingerprint: Some(l.fingerprint.clone()),
                 names: Some(l.names.clone()),
                 refused,

@@ -443,6 +443,7 @@ impl Ops {
         raw: bool,
     ) -> anyhow::Result<LogsDoc> {
         let secs = parse_duration_secs(since)
+            .map(azlin_proto::units::Secs::to_i64)
             .ok_or_else(|| out::err(out::USAGE, format!("bad --since {since}")))?;
         let t = now();
         let nodes = self.ctl.nodes(None).await?;
@@ -499,6 +500,7 @@ impl Ops {
         since: &str,
     ) -> anyhow::Result<()> {
         let secs = parse_duration_secs(since)
+            .map(azlin_proto::units::Secs::to_i64)
             .ok_or_else(|| out::err(out::USAGE, format!("bad --since {since}")))?;
         let t = now();
         let nodes = self.ctl.nodes(None).await?;
@@ -1611,10 +1613,10 @@ pub fn block_status(
 pub fn live_from(v: &azlin_proto::admin_doc::NodeAdminStatus) -> LiveStatus {
     let i = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
     LiveStatus {
-        uptime_secs: v.uptime_secs,
+        uptime_secs: v.uptime_secs.to_i64(),
         objects: i(v.objects.unwrap_or_default()),
-        stored_bytes: v.stored_bytes.unwrap_or_default(),
-        garbage_bytes: v.garbage_bytes.unwrap_or_default(),
+        stored_bytes: v.stored_bytes.unwrap_or_default().get(),
+        garbage_bytes: v.garbage_bytes.unwrap_or_default().get(),
         tombstones: v.tombstones.unwrap_or_default(),
         requests: i(v.requests),
         errors: i(v.errors),

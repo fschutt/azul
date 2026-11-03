@@ -84,7 +84,12 @@ impl PinReports {
     }
 
     /// The line to log for a refusal by `end` at `now`, when one is due.
-    pub fn report(&self, end: Pinned, now: i64) -> Option<String> {
+    pub fn report(
+        &self,
+        end: Pinned,
+        now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    ) -> Option<String> {
+        let now = now.get();
         let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
         match last.iter_mut().find(|(e, _)| *e == end) {
             Some((_, at)) if now.saturating_sub(*at) < PIN_REPORT_SECS.to_i64() => return None,
@@ -112,7 +117,9 @@ pub static PIN_REPORTS: PinReports = PinReports::new();
 
 /// Logs a refusal by `end` as an error event of kind `tls_pin`, at most once an hour.
 pub fn pin_refused(end: Pinned) {
-    if let Some(line) = PIN_REPORTS.report(end, crate::util::now()) {
+    if let Some(line) =
+        PIN_REPORTS.report(end, azlin_proto::units::UnixSecs::new(crate::util::now()))
+    {
         log::error!(target: "azlin::tls_pin", "{line}");
     }
 }
@@ -530,18 +537,30 @@ mod tests {
     #[test]
     fn a_pin_refusal_is_reported_once_an_hour_per_far_end() {
         let r = PinReports::new();
-        let line = r.report(Pinned::ControlPlane, 1000).expect("at once");
+        let line = r
+            .report(
+                Pinned::ControlPlane,
+                azlin_proto::units::UnixSecs::new(1000),
+            )
+            .expect("at once");
         assert!(line.contains("control_roots"), "{line}");
         assert_eq!(
-            r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS.to_i64() - 1),
+            r.report(
+                Pinned::ControlPlane,
+                azlin_proto::units::UnixSecs::new(1000 + PIN_REPORT_SECS.to_i64() - 1)
+            ),
             None
         );
         assert!(
-            r.report(Pinned::PublicDns, 1001).is_some(),
+            r.report(Pinned::PublicDns, azlin_proto::units::UnixSecs::new(1001))
+                .is_some(),
             "another far end"
         );
         assert!(r
-            .report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS.to_i64())
+            .report(
+                Pinned::ControlPlane,
+                azlin_proto::units::UnixSecs::new(1000 + PIN_REPORT_SECS.to_i64())
+            )
             .is_some());
         assert_eq!(r.last(Pinned::PublicDns), Some(1001));
     }

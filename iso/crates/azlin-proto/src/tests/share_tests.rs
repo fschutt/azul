@@ -64,7 +64,7 @@ fn a_manifest_opened_with_its_share_key_names_its_objects_and_never_their_names(
             format!("data/00/{B}").as_str()
         ]
     );
-    assert_eq!(objects[0].stored_size, 1200);
+    assert_eq!(objects[0].stored_size, crate::units::ByteSize::new(1200));
     assert!(!format!("{objects:?}").contains("films"), "no names");
 }
 

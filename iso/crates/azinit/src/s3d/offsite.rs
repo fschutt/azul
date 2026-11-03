@@ -53,7 +53,7 @@ use azlin_proto::raft::{
     ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, CHUNK_SIZE, MAX_OBJECT_SIZE,
     MAX_PARTS,
 };
-use azlin_proto::units::{deadline_for, ByteSize, ChunkCount, Secs, Throughput};
+use azlin_proto::units::{deadline_for, ByteSize, ChunkCount, Millis, Secs, Throughput, UnixSecs};
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,38 @@ const TRANSFER_SLACK: Secs = Secs::mins(10);
 /// How long a transfer may move no byte before it is given up (R17, K8-3): a slow link copies
 /// on, a dead one does not hold the copier or the restore.
 const TRANSFER_IDLE: Duration = Duration::from_secs(120);
+/// How often an upload looks whether its bytes still move.
+const TRANSFER_TICK: Duration = Duration::from_secs(5);
+
+/// The client's time limits, the constants above divided by `div`: 1 in service. A test divides
+/// them (F4 of TESTROUND28) to run a slow and a stalled transfer through the client's own calls on
+/// a real clock at milliseconds: on a paused clock a loopback socket races tokio's auto-advance,
+/// which fired the client's request timeout while the target's bytes were on their way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limits {
+    div: u32,
+}
+
+impl Limits {
+    const SERVICE: Limits = Limits { div: 1 };
+
+    fn of(self, limit: Secs) -> Duration {
+        limit.to_duration() / self.div
+    }
+
+    fn idle(self) -> Duration {
+        TRANSFER_IDLE / self.div
+    }
+
+    fn tick(self) -> Duration {
+        TRANSFER_TICK / self.div
+    }
+}
+
+/// A span in seconds as an error says it: `120 s`, or `1.2 s` under divided [`Limits`].
+fn secs_text(d: Duration) -> String {
+    format!("{} s", d.as_secs_f64())
+}
 /// Rounds in a row the target may refuse one version while it answers other requests (a file size
 /// limit, a path rule) before the version is set aside and the copy goes on past it (R17).
 const TARGET_TRIES: u32 = 3;
@@ -257,6 +289,8 @@ pub struct DavClient {
     seal: Option<[u8; 32]>,
     /// `[offsite] read_plain`: whether a plain metadata file is read with a key.
     plain: seal::PlainFiles,
+    /// The time limits: [`Limits::SERVICE`] but in a test.
+    limits: Limits,
 }
 
 impl DavClient {
@@ -299,7 +333,15 @@ impl DavClient {
             caps: Mutex::new(None),
             seal: seal::key_of(cfg)?,
             plain: seal::PlainFiles::of(cfg),
+            limits: Limits::SERVICE,
         })
+    }
+
+    /// The same client with every time limit divided by `div` (F4: a test on a real clock).
+    #[cfg(test)]
+    fn with_limits_div(mut self, div: u32) -> DavClient {
+        self.limits = Limits { div };
+        self
     }
 
     /// The base URL, for the status (it carries no credentials).
@@ -320,6 +362,7 @@ impl DavClient {
             caps: Mutex::new(None),
             seal: self.seal,
             plain: self.plain,
+            limits: self.limits,
         }
     }
 
@@ -392,7 +435,7 @@ impl DavClient {
         r: reqwest::RequestBuilder,
         limit: Secs,
     ) -> Result<reqwest::Response, DavError> {
-        r.timeout(limit.to_duration())
+        r.timeout(self.limits.of(limit))
             .send()
             .await
             .map_err(|e| DavError::Http(e.to_string()))
@@ -614,7 +657,7 @@ impl DavClient {
             .body(reqwest::Body::wrap_stream(counted));
         let send = self.send(r, deadline_for(size, SLOWEST_RATE, TRANSFER_SLACK));
         tokio::pin!(send);
-        let tick = Duration::from_secs(5);
+        let (tick, idle) = (self.limits.tick(), self.limits.idle());
         let (mut seen, mut quiet) = (0u64, Duration::ZERO);
         let r = loop {
             tokio::select! {
@@ -627,10 +670,10 @@ impl DavClient {
                         quiet = Duration::ZERO;
                     } else {
                         quiet += tick;
-                        if quiet >= TRANSFER_IDLE {
+                        if quiet >= idle {
                             return Err(DavError::Http(format!(
-                                "PUT {path}: no byte moved for {} s ({seen} of {} sent)",
-                                quiet.as_secs(),
+                                "PUT {path}: no byte moved for {} ({seen} of {} sent)",
+                                secs_text(quiet),
                                 size.get()
                             )));
                         }
@@ -690,7 +733,7 @@ impl DavClient {
         let mut body = BytesMut::new();
         let mut seen = 0u64;
         let mut stream = resp.bytes_stream();
-        while let Some(piece) = next_piece(&mut stream, path).await? {
+        while let Some(piece) = next_piece(&mut stream, path, self.limits.idle()).await? {
             let start = seen;
             seen = seen.saturating_add(piece.len() as u64);
             let len = piece.len();
@@ -727,7 +770,7 @@ impl DavClient {
                     resp.bytes_stream()
                         .map(|r| r.map_err(|e| NodeError::Body(e.to_string()))),
                 ),
-                TRANSFER_IDLE,
+                self.limits.idle(),
                 format!("GET {path}"),
             ))),
             status => Err(status_err("GET", path, status)),
@@ -818,19 +861,23 @@ impl DavClient {
     }
 }
 
-/// The next piece of a download, or an error once none came for [`TRANSFER_IDLE`] (K8-3): a
-/// slow target sends on at any pace, a stalled one does not hold the read until its outer limit.
-async fn next_piece<S>(stream: &mut S, path: &str) -> Result<Option<Bytes>, DavError>
+/// The next piece of a download, or an error once none came for `idle` ([`TRANSFER_IDLE`], K8-3):
+/// a slow target sends on at any pace, a stalled one does not hold the read until its outer limit.
+async fn next_piece<S>(
+    stream: &mut S,
+    path: &str,
+    idle: Duration,
+) -> Result<Option<Bytes>, DavError>
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
 {
-    match tokio::time::timeout(TRANSFER_IDLE, stream.next()).await {
+    match tokio::time::timeout(idle, stream.next()).await {
         Ok(Some(Ok(piece))) => Ok(Some(piece)),
         Ok(Some(Err(e))) => Err(DavError::Http(e.to_string())),
         Ok(None) => Ok(None),
         Err(_) => Err(DavError::Http(format!(
-            "GET {path}: no byte came for {} s",
-            TRANSFER_IDLE.as_secs()
+            "GET {path}: no byte came for {}",
+            secs_text(idle)
         ))),
     }
 }
@@ -847,8 +894,8 @@ fn idle_bounded(body: BodyStream, idle: Duration, what: String) -> BodyStream {
                 Ok(None) => None,
                 Err(_) => Some((
                     Err(NodeError::Body(format!(
-                        "{what}: no byte came for {} s",
-                        idle.as_secs()
+                        "{what}: no byte came for {}",
+                        secs_text(idle)
                     ))),
                     None,
                 )),
@@ -2477,7 +2524,7 @@ pub fn status(node: &Node) -> OffsiteStatus {
         copied_bytes: copy.as_ref().map(|c| c.copied_bytes),
         snapshot_index: copy.as_ref().and_then(|c| c.snapshot_index),
         unreadable: copy.as_ref().map(|c| c.unreadable.len() as u64),
-        updated_at: copy.as_ref().map(|c| c.updated_at),
+        updated_at: copy.as_ref().map(|c| UnixSecs::new(c.updated_at)),
         audit: copy.as_ref().map(|c| audit::status(&c.audit)),
         restore,
     }
@@ -3094,10 +3141,10 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             of_dirs,
             done,
             total,
-            bytes,
+            bytes: ByteSize::new(bytes),
             kept,
             failed: failed as u64,
-            writing_ms: ms_since(writing),
+            writing_ms: Millis::new(ms_since(writing)),
         })
     };
     // each bucket's newest write in the copy: the moment its restored data is from, which the
@@ -3180,12 +3227,12 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     let report = RestoreReport {
         done,
         total,
-        bytes,
+        bytes: ByteSize::new(bytes),
         kept,
         failed,
         buckets,
-        listing_ms,
-        writing_ms,
+        listing_ms: Millis::new(listing_ms),
+        writing_ms: Millis::new(writing_ms),
     };
     progress(RestoreState::Done(report.clone()));
     // a restore is what a disaster ends with: it reaches node_events either way

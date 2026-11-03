@@ -100,7 +100,7 @@ pub fn console_write_hurry(f: &mut std::fs::File, line: &[u8], hurry: bool) -> b
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !waited => {
                 waited = true;
-                if !super::sys::wait_writable(f, 50) {
+                if !super::sys::wait_writable(f, Some(azlin_proto::units::Millis::new(50))) {
                     return false;
                 }
             }

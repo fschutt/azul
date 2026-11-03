@@ -45,9 +45,10 @@ impl DiskWriter {
     pub fn spawn(
         label: String,
         dir: PathBuf,
-        max_volume_bytes: u64,
+        max_volume: azlin_proto::units::ByteSize,
         faults: Arc<Faults>,
     ) -> io::Result<DiskWriter> {
+        let max_volume_bytes = max_volume.get();
         let (tx, rx) = mpsc::channel::<WriteReq>();
         let mut hot = open_latest(&dir, false)?;
         let mut cold = open_latest(&dir, true)?;

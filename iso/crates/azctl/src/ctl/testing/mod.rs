@@ -61,7 +61,7 @@ pub struct Check {
     pub ok: bool,
     pub outcome: Outcome,
     pub detail: String,
-    pub ms: u64,
+    pub ms: azlin_proto::units::Millis,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -97,7 +97,7 @@ impl Suite {
     }
 
     fn record(&mut self, name: &str, started: Instant, outcome: Outcome, detail: String) {
-        let ms = started.elapsed().as_millis() as u64;
+        let ms = azlin_proto::units::Millis::from_duration(started.elapsed());
         let tag = match outcome {
             Outcome::Passed => "ok  ",
             Outcome::Failed => "FAIL",
@@ -109,7 +109,7 @@ impl Suite {
         say!(
             "  {tag} {:<52} {:>6} ms  {}",
             name,
-            ms,
+            ms.get(),
             truncate(&detail, 90)
         );
         self.checks.push(Check {

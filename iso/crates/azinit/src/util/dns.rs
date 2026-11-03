@@ -37,6 +37,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::trust::TrustPolicy;
+use azlin_proto::units::UnixSecs;
 
 /// The file on the first data disk that keeps the last good answers across restarts.
 pub const CACHE_FILE: &str = "dns-cache.json";
@@ -1034,7 +1035,7 @@ impl NodeResolver {
                 Some(StaleName {
                     name: name.clone(),
                     addrs: e.addrs.clone(),
-                    answered_at: e.at,
+                    answered_at: UnixSecs::new(e.at),
                     stale_since: m.since,
                     nxdomain: m.nxdomain,
                     own: own_in(&st.own_zones, name),
@@ -1589,7 +1590,7 @@ mod tests {
         assert_eq!(s.name, "n3.s3.azlin.io");
         assert_eq!(
             (s.nxdomain, s.own, s.answered_at, s.stale_since),
-            (true, true, 1_000, 4_600)
+            (true, true, UnixSecs::new(1_000), 4_600)
         );
         assert_eq!(
             r.status().stale_names.first().map(|n| n.name.as_str()),

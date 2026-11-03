@@ -30,6 +30,7 @@ use futures::StreamExt;
 
 use super::{datapath, Node, NodeError};
 use crate::util::now;
+use azlin_proto::units::UnixSecs;
 
 /// What the repair and the slot audit are doing, for `/admin/status`, the heartbeat and the
 /// upgrade gate.
@@ -131,7 +132,7 @@ impl AuditState {
             last_checked: r(&self.last_checked),
             last_absent: r(&self.last_absent),
             last_errors: r(&self.last_errors),
-            last_pass_at: r(&self.last_pass_at),
+            last_pass_at: UnixSecs::new(i64::try_from(r(&self.last_pass_at)).unwrap_or(i64::MAX)),
         }
     }
 }

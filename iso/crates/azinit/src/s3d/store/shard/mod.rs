@@ -44,6 +44,7 @@ use self::reader::{range_plan, Check, ReadConfig, ReadError, Reader};
 use self::writer::{DiskStatus, Job, WriterState};
 use crate::s3d::store::faults::Faults;
 use crate::util::ioclass::IoClass;
+use azlin_proto::units::ByteSize;
 
 /// The file in a disk's shard directory that holds the disk's map id.
 pub const DISK_ID_FILE: &str = "DISK";
@@ -564,10 +565,10 @@ impl ShardDisk {
             label: self.label.clone(),
             failed: s.failed.load(Ordering::Relaxed),
             full: s.full.load(Ordering::Relaxed),
-            queued_bytes: used.saturating_mul(BUDGET_UNIT),
-            queued_peak_bytes: s.queued_peak_bytes.load(Ordering::Relaxed),
+            queued_bytes: ByteSize::new(used.saturating_mul(BUDGET_UNIT)),
+            queued_peak_bytes: ByteSize::new(s.queued_peak_bytes.load(Ordering::Relaxed)),
             puts: s.puts.load(Ordering::Relaxed),
-            written_bytes: s.bytes.load(Ordering::Relaxed),
+            written_bytes: ByteSize::new(s.bytes.load(Ordering::Relaxed)),
             batches: s.batches.load(Ordering::Relaxed),
             index_on_hdd: self.index_on_hdd,
             opened: self.opened,
@@ -1815,7 +1816,7 @@ fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
         blake3: e.blake3,
         chunk_len: header.map(|h| h.chunk_len),
         chunk_blake3: header.map(|h| h.chunk_blake3),
-        written_at: e.written_at,
+        written_at: azlin_proto::units::UnixSecs::new(e.written_at),
         header_epoch: header.map(|h| h.epoch),
     }
 }

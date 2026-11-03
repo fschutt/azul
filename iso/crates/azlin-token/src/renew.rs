@@ -159,7 +159,13 @@ pub fn plan(
     now: i64,
 ) -> Plan {
     let current = cert.filter(|c| c.key_sha256 == key && c.names == names);
-    let fresh = current.is_some_and(|c| !renewal_due(c.not_before, c.not_after, now));
+    let fresh = current.is_some_and(|c| {
+        !renewal_due(
+            c.not_before,
+            c.not_after,
+            azlin_proto::units::UnixSecs::new(now),
+        )
+    });
     match order.filter(|o| o.key_sha256 == key && o.names == names) {
         Some(o) if !o.phase.finished() => {
             if now >= o.next_at {

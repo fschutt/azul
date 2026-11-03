@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use azlin_proto::paging::{BlockHealth, NodeHealth};
+use azlin_proto::units::ByteSize;
 
 use super::dev_helpers::{node_status, DevView};
 use super::load::Ledger;
@@ -105,8 +106,8 @@ impl Resources {
 
 /// The resident memory of process `pid` in bytes; None when it cannot be read (no sample, never
 /// a 0). It runs `ps` and `lsof` on macOS: call it off the runtime's threads.
-pub fn rss_bytes(pid: u32) -> Option<u64> {
-    proc_stats(pid).map(|(rss, _)| rss)
+pub fn rss_bytes(pid: u32) -> Option<ByteSize> {
+    proc_stats(pid).map(|(rss, _)| ByteSize::new(rss))
 }
 
 #[cfg(target_os = "linux")]
@@ -351,7 +352,7 @@ pub async fn check_all(
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_nanos())
                 );
-                let body = super::super::canary::pattern(&key, 64 * 1024 + 7);
+                let body = super::super::canary::pattern(&key, ByteSize::of_len(64 * 1024 + 7));
                 let wait = if exp.writes_wait { 360 } else { 120 };
                 let deadline = Instant::now() + Duration::from_secs(wait);
                 loop {
@@ -517,7 +518,7 @@ pub async fn check_all(
                         "{}:{}",
                         n.name,
                         v.garbage_bytes
-                            .map_or("unread".to_string(), |g| g.to_string())
+                            .map_or("unread".to_string(), |g| g.get().to_string())
                     ));
                 }
                 proof::seen(

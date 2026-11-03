@@ -6,6 +6,7 @@ use azlin_proto::admin_doc::{DiskMove, DiskUsage, DisksDoc, MoveState as AdminMo
 
 use super::*;
 use crate::ctl::sites::disk_status_from;
+use azlin_proto::units::{ByteSize, UnixSecs};
 
 const GIB: u64 = 1 << 30;
 
@@ -71,10 +72,10 @@ fn mv(label: &str, state: AdminMove, moved: u64, bytes: u64) -> DiskMove {
     DiskMove {
         label: label.into(),
         moved,
-        bytes,
+        bytes: ByteSize::new(bytes),
         state,
         error: None,
-        started_at: 0,
+        started_at: UnixSecs::new(0),
     }
 }
 

@@ -489,12 +489,12 @@ fn a_blank_disk_without_a_serial_is_confirmed_by_its_tag() {
 fn process_mode_s_read_times_are_the_store_s() {
     let prev = ReadStats {
         preads: 10,
-        read_ms: 100,
+        read_ms: Millis::new(100),
         ..Default::default()
     };
     let now = ReadStats {
         preads: 14,
-        read_ms: 1700,
+        read_ms: Millis::new(1700),
         ..Default::default()
     };
     assert_eq!(read_ms(store_stat(&prev), store_stat(&now)), Some(400));

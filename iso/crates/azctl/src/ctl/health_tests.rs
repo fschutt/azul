@@ -43,7 +43,7 @@ fn doc(rows: Vec<Row>) -> CheckDoc {
     let verdict = azlin_proto::hwcheck::worst(&rows);
     CheckDoc {
         cluster: "eu1".into(),
-        at: 0,
+        at: azlin_proto::units::UnixSecs::new(0),
         epoch: Some(3),
         verdict,
         rows,

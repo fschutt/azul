@@ -1238,7 +1238,7 @@ async fn sealed_signup<H: HttpPost>(
 /// never waits for it. The dev provider's delayed approval of this checkout is its one
 /// exception ([`crate::providers::fake::due_approval`]).
 pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
-    crate::providers::fake::due_approval(svc, id, now).await?;
+    crate::providers::fake::due_approval(svc, id, azlin_proto::units::UnixSecs::new(now)).await?;
     let with_provider = "select status, tier, months, amount_cents, method, created_at, provider, provider_method, recurring, recurring_ended from checkouts where id = ?";
     let r = match svc.db.query(with_provider, args![id]).await {
         Ok(r) => r,

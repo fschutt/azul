@@ -4,6 +4,7 @@
 //! plane is down, and clients send sizes past every limit or read without end. Each scenario ends
 //! with the invariants, as every other one of the catalogue does.
 
+use azlin_proto::units::ByteSize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -264,7 +265,7 @@ async fn ssd_back(r: &Run<'_>, fs: &SmallFs) -> Result<String, String> {
 
 /// One PUT of a small object that must get an answer within a minute: its status.
 async fn put_answer(r: &Run<'_>, key: &str) -> Result<u16, String> {
-    let body = pattern(key, 4096);
+    let body = pattern(key, ByteSize::of_len(4096));
     match tokio::time::timeout(Duration::from_secs(60), r.put(key, body)).await {
         Ok(Ok((st, _))) => Ok(st),
         Ok(Err(e)) => Err(e),
@@ -278,7 +279,7 @@ async fn writes_resume(r: &Run<'_>, prefix: &str, limit: Duration) -> Result<Str
     let mut i = 0;
     loop {
         let key = format!("{prefix}{i:04}");
-        let body = pattern(&key, 8192);
+        let body = pattern(&key, ByteSize::of_len(8192));
         let hash = *blake3::hash(&body).as_bytes();
         let last = match r.put(&key, body).await {
             Ok((200, _)) => {
@@ -369,7 +370,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     };
     let ssd = ssd_dir(r);
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let mut before = Vec::new();
     suite
         .run("objects acknowledged before the SSD fills", || async {
@@ -396,7 +397,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
             },
         )
         .await;
-    tokio::time::sleep(r.cx.hold(15)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(15))).await;
     // Two designs are right: the node keeps serving reads and refuses writes with 503, or it
     // exits so that init starts it again once it can work (REVIEW27 R04). Wrong is a node that
     // runs on and answers 500 or nothing: Raft stopped behind a /health that says 200.
@@ -617,8 +618,8 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         }
     };
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
-    let hold = r.cx.hold(45).as_secs();
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
+    let hold = r.cx.hold(azlin_proto::units::Secs::new(45)).as_secs();
     let (taken_tx, taken_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     let file = db.clone();
     let holder = tokio::task::spawn_blocking(move || -> Result<String, String> {
@@ -681,7 +682,7 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     suite
         .run(
             "the node and the control side still run while it is locked",
@@ -865,7 +866,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
     };
     let load = r.cx.load(r.sc.name);
     let slow_from = azinit::util::now();
-    tokio::time::sleep(r.cx.hold(30)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(30))).await;
     suite
         .run("heartbeats reach Turso through the slow link", || {
             heartbeat_after(r, slow_from, Duration::from_secs(60))
@@ -882,7 +883,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
-    tokio::time::sleep(r.cx.hold(40)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(40))).await;
     suite
         .run("the node still runs", || async { node_alive(r) })
         .await;
@@ -919,7 +920,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
 /// up from its control cache and serves.
 pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let mut before = Vec::new();
     suite
         .run("objects acknowledged before", || async {
@@ -973,7 +974,7 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
 /// freezes it, then thawed.
 pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let mut before = Vec::new();
     suite
         .run("objects acknowledged before", || async {
@@ -983,7 +984,7 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
             Ok(format!("{} objects", before.len()))
         })
         .await;
-    let frozen = r.cx.hold(20);
+    let frozen = r.cx.hold(azlin_proto::units::Secs::new(20));
     suite
         .run(
             &format!("SIGSTOP {} for {} s", r.node.name, frozen.as_secs()),
@@ -1147,7 +1148,7 @@ async fn accepted_at_head(
 /// is stored: a PutObject over 5 GiB, a part over 5 GiB, a part number over 10,000.
 pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(3)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(3))).await;
     let t = &r.cx.target;
     let key = format!("chaos-store/{}/huge", r.sc.name);
     let gib5 = 5 * 1024 * MIB;
@@ -1248,7 +1249,7 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
         .run(&format!("{readers} objects of 32 MiB"), || async {
             for i in 0..readers {
                 let key = format!("chaos-store/{}/big-{i:02}", r.sc.name);
-                let body = pattern(&key, size);
+                let body = pattern(&key, ByteSize::of_len(size));
                 let hash = *blake3::hash(&body).as_bytes();
                 match r.put(&key, body).await? {
                     (200, _) => objects.push((key, hash)),
@@ -1276,7 +1277,7 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
     // the load starts once the readers are measured: alone it takes the node from about 200 to
     // 750-800 MiB (I9 of the other scenarios), and the readers were blamed for it (TESTROUND28:
     // 202 -> 764 MiB)
-    let reading = r.cx.hold(30);
+    let reading = r.cx.hold(azlin_proto::units::Secs::new(30));
     let mut tasks = Vec::new();
     for key in objects.iter().map(|(k, _)| k.clone()) {
         let t = t.clone();
@@ -1352,7 +1353,7 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
         },
     );
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     suite
         .run("the objects read back whole at full speed", || {
             r.reads_back(&objects)
@@ -1435,7 +1436,7 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
     };
     let load = r.cx.load(r.sc.name);
     let key = format!("chaos-store/{}/big", r.sc.name);
-    let body = pattern(&key, 16 * MIB as usize);
+    let body = pattern(&key, ByteSize::of_len(16 * MIB as usize));
     let hash = *blake3::hash(&body).as_bytes();
     let _ = r.put(&key, body).await;
     let mut readers = Vec::new();
@@ -1446,7 +1447,7 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
             let _ = send(&t.http, t.client.get_object((t.now)(), &key, None, vec![])).await;
         }));
     }
-    tokio::time::sleep(r.cx.hold(40)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(40))).await;
     for task in readers {
         let _ = task.await;
     }

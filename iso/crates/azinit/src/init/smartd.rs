@@ -104,7 +104,11 @@ fn run() {
             let Some(dev) = disks.get(&label) else {
                 continue;
             };
-            let h = crate::s3d::smart::read_health(&label, dev, crate::util::now());
+            let h = crate::s3d::smart::read_health(
+                &label,
+                dev,
+                azlin_proto::units::UnixSecs::new(crate::util::now()),
+            );
             let last = errors.entry(label.clone()).or_default();
             if *last != h.error {
                 match &h.error {

@@ -83,8 +83,9 @@ impl Liveness {
         self.shutdown_until.store(until, Ordering::Relaxed);
     }
 
-    /// Whether to kick the watchdog `now` seconds after start.
-    pub fn should_kick(&self, now: u64) -> bool {
+    /// Whether to kick the watchdog `now` after start.
+    pub fn should_kick(&self, now: azlin_proto::units::Secs) -> bool {
+        let now = now.get();
         let until = self.shutdown_until.load(Ordering::Relaxed);
         if until != 0 {
             return now < until;
@@ -183,7 +184,7 @@ fn run(live: &Liveness, hold: &AtomicBool) {
             // The liveness probe holds the kicks. It logged that when it set the hold.
             if hold.load(Ordering::Relaxed) {
                 last_kick = Some(now);
-            } else if live.should_kick(now) {
+            } else if live.should_kick(azlin_proto::units::Secs::new(now)) {
                 let kicked = with_file(|f| match f.as_mut() {
                     Some(f) => f.write_all(b"\n"),
                     None => Ok(()),
@@ -248,27 +249,27 @@ mod tests {
     fn the_watchdog_is_kicked_only_while_the_main_thread_beats() {
         let l = Liveness::new(std::thread::current().id());
         l.beat();
-        assert!(l.should_kick(0));
-        assert!(l.should_kick(STALL_SECS.get() - 1));
+        assert!(l.should_kick(azlin_proto::units::Secs::new(0)));
+        assert!(l.should_kick(azlin_proto::units::Secs::new(STALL_SECS.get() - 1)));
         assert!(
-            !l.should_kick(STALL_SECS.get()),
+            !l.should_kick(STALL_SECS),
             "no heartbeat for the stall limit"
         );
-        assert!(!l.should_kick(STALL_SECS.get() + 600));
+        assert!(!l.should_kick(azlin_proto::units::Secs::new(STALL_SECS.get() + 600)));
     }
 
     #[test]
     fn a_heartbeat_from_another_thread_does_not_count() {
         let l = std::sync::Arc::new(Liveness::new(std::thread::current().id()));
         l.beat_at(1000);
-        assert!(l.should_kick(1100));
+        assert!(l.should_kick(azlin_proto::units::Secs::new(1100)));
         // a helper thread (sntp's loop, the DHCP renewal, a pipe reader) calling alive()
         let other = l.clone();
         std::thread::spawn(move || other.beat_at(5000))
             .join()
             .unwrap();
         assert!(
-            !l.should_kick(5100),
+            !l.should_kick(azlin_proto::units::Secs::new(5100)),
             "another thread kept the main loop alive"
         );
     }
@@ -281,11 +282,14 @@ mod tests {
         // stall limit, then no more
         l.shutting_down_at(200, Duration::from_secs(150));
         assert!(
-            l.should_kick(STALL_SECS.get() + 10),
+            l.should_kick(azlin_proto::units::Secs::new(STALL_SECS.get() + 10)),
             "the shutdown may outlast the stall limit"
         );
-        assert!(l.should_kick(349));
-        assert!(!l.should_kick(350), "a shutdown that hangs is reset");
+        assert!(l.should_kick(azlin_proto::units::Secs::new(349)));
+        assert!(
+            !l.should_kick(azlin_proto::units::Secs::new(350)),
+            "a shutdown that hangs is reset"
+        );
     }
 
     #[test]

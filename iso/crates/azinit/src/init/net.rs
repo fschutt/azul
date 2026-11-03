@@ -245,7 +245,7 @@ pub fn exchange(
     Err(io::Error::new(io::ErrorKind::TimedOut, why))
 }
 
-/// What the renewal thread does for a lease held `elapsed` seconds of `lease_secs` (RFC 2131
+/// What the renewal thread does for a lease held `elapsed` seconds of `lease` (RFC 2131
 /// §4.4.5): wait until T1 (half the lease), then RENEW (a REQUEST to the lease's server; with no
 /// server named, straight to rebinding), from T2 (7/8) REBIND (the REQUEST broadcast), once the
 /// lease ran out DISCOVER again.
@@ -261,9 +261,9 @@ pub enum RenewStep {
     Discover,
 }
 
-/// The step for a lease held `elapsed` of `lease_secs` seconds.
-pub fn renew_step(elapsed: u64, lease_secs: u32, has_server: bool) -> RenewStep {
-    let lease = u64::from(lease_secs);
+/// The step for a lease held `elapsed` seconds of `lease`.
+pub fn renew_step(elapsed: u64, lease: azlin_proto::units::Secs, has_server: bool) -> RenewStep {
+    let lease = lease.get();
     if lease == 0 || elapsed >= lease {
         return RenewStep::Discover;
     }
@@ -280,13 +280,17 @@ pub fn renew_step(elapsed: u64, lease_secs: u32, has_server: bool) -> RenewStep 
 
 /// How long after a failed RENEW or REBIND the next one goes (RFC 2131 §4.4.5): half the time
 /// left until T2 (renewing) or until the lease runs out (rebinding), 60 s at least.
-pub fn renew_retry_secs(step: RenewStep, elapsed: u64, lease_secs: u32) -> u64 {
-    let lease = u64::from(lease_secs);
+pub fn renew_retry_secs(
+    step: RenewStep,
+    elapsed: u64,
+    lease: azlin_proto::units::Secs,
+) -> azlin_proto::units::Secs {
+    let lease = lease.get();
     let until = match step {
         RenewStep::Renew => lease.saturating_mul(7) / 8,
         _ => lease,
     };
-    (until.saturating_sub(elapsed) / 2).max(60)
+    azlin_proto::units::Secs::new((until.saturating_sub(elapsed) / 2).max(60))
 }
 
 /// What a renewal exchange got.
@@ -390,6 +394,7 @@ const DHCP_TRIES: usize = 4;
 #[cfg(test)]
 mod dhcp_tests {
     use super::*;
+    use azlin_proto::units::Secs;
 
     /// A fake link. It answers every packet it is sent, and fails its first `fail_sends` sends.
     struct Fake {
@@ -513,20 +518,42 @@ mod dhcp_tests {
     #[test]
     fn a_lease_renews_at_t1_rebinds_at_t2_and_starts_over_when_it_ran_out() {
         // a day's lease: T1 at 12 h, T2 at 21 h
-        assert_eq!(renew_step(0, 86_400, true), RenewStep::Wait(43_200));
-        assert_eq!(renew_step(43_199, 86_400, true), RenewStep::Wait(1));
-        assert_eq!(renew_step(43_200, 86_400, true), RenewStep::Renew);
-        assert_eq!(renew_step(75_599, 86_400, true), RenewStep::Renew);
-        assert_eq!(renew_step(75_600, 86_400, true), RenewStep::Rebind);
-        assert_eq!(renew_step(86_400, 86_400, true), RenewStep::Discover);
         assert_eq!(
-            renew_step(43_200, 86_400, false),
+            renew_step(0, Secs::new(86_400), true),
+            RenewStep::Wait(43_200)
+        );
+        assert_eq!(
+            renew_step(43_199, Secs::new(86_400), true),
+            RenewStep::Wait(1)
+        );
+        assert_eq!(
+            renew_step(43_200, Secs::new(86_400), true),
+            RenewStep::Renew
+        );
+        assert_eq!(
+            renew_step(75_599, Secs::new(86_400), true),
+            RenewStep::Renew
+        );
+        assert_eq!(
+            renew_step(75_600, Secs::new(86_400), true),
+            RenewStep::Rebind
+        );
+        assert_eq!(
+            renew_step(86_400, Secs::new(86_400), true),
+            RenewStep::Discover
+        );
+        assert_eq!(
+            renew_step(43_200, Secs::new(86_400), false),
             RenewStep::Rebind,
             "no server named in the lease: nobody to ask directly"
         );
-        assert_eq!(renew_step(0, 0, true), RenewStep::Discover, "a zero lease");
         assert_eq!(
-            renew_step(0, 30, true),
+            renew_step(0, Secs::new(0), true),
+            RenewStep::Discover,
+            "a zero lease"
+        );
+        assert_eq!(
+            renew_step(0, Secs::new(30), true),
             RenewStep::Wait(15),
             "short leases renew at their own T1"
         );
@@ -539,7 +566,7 @@ mod dhcp_tests {
             router: Some(Ipv4Addr::new(10, 0, 2, 2)),
             dns: vec![],
             server: Some(Ipv4Addr::new(10, 0, 2, 2)),
-            lease_secs: 86_400,
+            lease: azlin_proto::units::Secs::new(86_400),
         }
     }
 
@@ -904,7 +931,7 @@ pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
                         }
                     }
                     let elapsed = since.elapsed().as_secs();
-                    let step = renew_step(elapsed, lease.lease_secs, lease.server.is_some());
+                    let step = renew_step(elapsed, lease.lease, lease.server.is_some());
                     let result = match step {
                         RenewStep::Wait(secs) => {
                             wait = wait.min(secs);
@@ -927,14 +954,14 @@ pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
                             *since = Instant::now();
                             *not_before = None;
                             if let RenewStep::Wait(secs) =
-                                renew_step(0, lease.lease_secs, lease.server.is_some())
+                                renew_step(0, lease.lease, lease.server.is_some())
                             {
                                 wait = wait.min(secs);
                             }
                         }
                         Ok(Renewed::Nak) => {}
                         Err(e) => {
-                            let retry = renew_retry_secs(step, elapsed, lease.lease_secs);
+                            let retry = renew_retry_secs(step, elapsed, lease.lease).get();
                             initwarn!("{iface}: dhcp renewal: {e}; the address stays, next try in {retry} s");
                             *not_before = Some(Instant::now() + Duration::from_secs(retry));
                             wait = wait.min(retry);

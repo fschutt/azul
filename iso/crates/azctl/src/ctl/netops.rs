@@ -169,7 +169,7 @@ pub fn stale_rows(status: &NodeAdminStatus) -> Vec<StaleRow> {
         .map(|r| StaleRow {
             name: r.name.clone(),
             addrs: r.addrs.iter().map(ToString::to_string).collect(),
-            answered_at: r.answered_at,
+            answered_at: r.answered_at.get(),
             stale_since: r.stale_since,
             nxdomain: r.nxdomain,
             own: r.own,
@@ -869,7 +869,7 @@ mod tests {
             stale_names: vec![azlin_proto::admin_doc::StaleName {
                 name: "n3.s3.azlin.io".into(),
                 addrs: vec!["203.0.113.12".parse().unwrap()],
-                answered_at: 1000,
+                answered_at: azlin_proto::units::UnixSecs::new(1000),
                 stale_since: 4600,
                 nxdomain: true,
                 own: true,

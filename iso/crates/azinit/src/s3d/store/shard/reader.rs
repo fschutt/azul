@@ -33,6 +33,7 @@ use tokio::sync::oneshot;
 
 use super::volume::{advise, open_read, read_at, volume_path, Hint};
 use crate::s3d::store::faults::Faults;
+use azlin_proto::units::{ByteSize, Millis};
 
 /// A read that starts at most this far after the end of the one before it, in the same volume,
 /// joins it in one `pread`. Reading 32 KiB more costs an HDD a fraction of a millisecond; a seek
@@ -317,12 +318,12 @@ impl Reader {
         ReadStats {
             reads: c.reads.load(Ordering::Relaxed),
             preads: c.preads.load(Ordering::Relaxed),
-            bytes: c.bytes.load(Ordering::Relaxed),
+            bytes: ByteSize::new(c.bytes.load(Ordering::Relaxed)),
             merged: c.merged.load(Ordering::Relaxed),
             advised: c.advised.load(Ordering::Relaxed),
             corrupt: c.corrupt.load(Ordering::Relaxed),
             io_errors: c.io_errors.load(Ordering::Relaxed),
-            read_ms: c.read_us.load(Ordering::Relaxed) / 1000,
+            read_ms: Millis::new(c.read_us.load(Ordering::Relaxed) / 1000),
             timeouts: c.timeouts.load(Ordering::Relaxed),
             queued: self.queued() as u64,
         }

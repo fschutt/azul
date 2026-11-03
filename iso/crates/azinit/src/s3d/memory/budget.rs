@@ -66,8 +66,8 @@ const SHARED_OBJECT_MAX: u64 = 128 * MIB;
 /// The kernel's free-page floor (`vm.min_freekbytes`, set by init) for `mem_total` bytes of RAM:
 /// 1/256 of it, between 8 MiB and 1 GiB. Network receive buffers are allocated in interrupt
 /// context, where nothing can be reclaimed; at 10 Gbit a burst needs this much ready.
-pub fn min_free_bytes(mem_total: u64) -> u64 {
-    (mem_total / 256).clamp(8 * MIB, GIB)
+pub fn min_free_bytes(mem_total: u64) -> azlin_proto::units::ByteSize {
+    azlin_proto::units::ByteSize::new((mem_total / 256).clamp(8 * MIB, GIB))
 }
 
 /// The machine the budget is for.
@@ -109,7 +109,7 @@ impl Reserve {
         let read = ReadConfig::default();
         Reserve {
             os: OS_BASE + m.mem_total / OS_SHARE,
-            min_free: min_free_bytes(m.mem_total),
+            min_free: min_free_bytes(m.mem_total).get(),
             connections: (limits::MAX_CONNECTIONS + crate::s3d::cluster::MAX_CONNECTIONS) as u64
                 * CONNECTION_BYTES,
             ec_work: EC_WORK_BYTES,
@@ -425,10 +425,10 @@ mod tests {
 
     #[test]
     fn the_free_page_floor_grows_with_the_ram_between_8_mib_and_1_gib() {
-        assert_eq!(min_free_bytes(GIB), 8 * MIB);
-        assert_eq!(min_free_bytes(4 * GIB), 16 * MIB);
-        assert_eq!(min_free_bytes(64 * GIB), 256 * MIB);
-        assert_eq!(min_free_bytes(128 * GIB), 512 * MIB);
-        assert_eq!(min_free_bytes(1024 * GIB), GIB);
+        assert_eq!(min_free_bytes(GIB).get(), 8 * MIB);
+        assert_eq!(min_free_bytes(4 * GIB).get(), 16 * MIB);
+        assert_eq!(min_free_bytes(64 * GIB).get(), 256 * MIB);
+        assert_eq!(min_free_bytes(128 * GIB).get(), 512 * MIB);
+        assert_eq!(min_free_bytes(1024 * GIB).get(), GIB);
     }
 }

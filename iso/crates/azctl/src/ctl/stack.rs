@@ -1275,7 +1275,7 @@ pub fn outcome_of(suite: &super::testing::Suite, at: i64) -> CheckOutcome {
             name: c.name.clone(),
             ok: c.ok,
             detail: c.detail.clone(),
-            ms: c.ms,
+            ms: c.ms.get(),
         })
         .collect();
     CheckOutcome {

@@ -26,7 +26,7 @@ use crate::inventory::BurnInResult;
 use crate::master::{Refusal, TrustMode};
 use crate::placement::liveness::{Liveness, Subject};
 use crate::placement::sign::MapRefusal;
-use crate::units::{ByteSize, Secs};
+use crate::units::{ByteSize, Days, Millis, Secs, UnixSecs};
 
 /// The off-site restore (`POST /admin/offsite/restore`) as `/admin/offsite` `restore` and
 /// `/admin/status` `store_v1.offsite.restore` report it. `state` names the variant on the wire.
@@ -109,14 +109,14 @@ pub struct RestoreProgress {
     /// Objects written, of the `total` found so far.
     pub done: u64,
     pub total: u64,
-    pub bytes: u64,
+    pub bytes: ByteSize,
     /// Keys that had a version already and kept it.
     pub kept: u64,
     /// Objects that could not be written (each logged).
     pub failed: u64,
     /// How long the restore has been writing, milliseconds (0 before its first object).
     #[serde(default)]
-    pub writing_ms: u64,
+    pub writing_ms: Millis,
 }
 
 /// What a restore that ran to its end did.
@@ -126,7 +126,7 @@ pub struct RestoreReport {
     /// Objects written back, of the `total` live objects the copy holds.
     pub done: u64,
     pub total: u64,
-    pub bytes: u64,
+    pub bytes: ByteSize,
     /// Keys that had a version already (a client wrote it while the restore ran, or an earlier
     /// run put it back): kept, not written over with the copy's older one.
     pub kept: u64,
@@ -138,9 +138,9 @@ pub struct RestoreReport {
     /// How long listing the copy took, and writing the objects back, milliseconds (R44: the
     /// writing is parallel, its time is what a regression shows in).
     #[serde(default)]
-    pub listing_ms: u64,
+    pub listing_ms: Millis,
     #[serde(default)]
-    pub writing_ms: u64,
+    pub writing_ms: Millis,
 }
 
 impl RestoreReport {
@@ -204,7 +204,7 @@ pub struct OffsiteStatus {
     /// Versions the copier set aside because their bytes did not read; each round tries them.
     pub unreadable: Option<u64>,
     /// When the copier's last round ended.
-    pub updated_at: Option<i64>,
+    pub updated_at: Option<UnixSecs>,
     /// The audit of the copy.
     pub audit: Option<OffsiteAudit>,
     /// The running or the last restore.
@@ -226,13 +226,13 @@ pub struct OffsiteAudit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct AuditPass {
-    pub started_at: i64,
-    pub done_at: i64,
+    pub started_at: UnixSecs,
+    pub done_at: UnixSecs,
     /// Versions whose place in the copy was checked.
     pub checked: u64,
     /// Versions read back whole, and their bytes.
     pub read_back: u64,
-    pub read_bytes: u64,
+    pub read_bytes: ByteSize,
     /// Gaps found, and how many of them were written again.
     pub found: u64,
     pub rewritten: u64,
@@ -293,7 +293,7 @@ pub struct NodeAdminStatus {
     /// `POST /admin/drain` asked it to stop serving.
     pub draining: bool,
     /// Seconds since s3d started: a restart shows as a smaller number than before.
-    pub uptime_secs: i64,
+    pub uptime_secs: Secs,
     /// Its role in its metadata group's Raft.
     pub role: RaftRole,
     pub term: u64,
@@ -314,10 +314,10 @@ pub struct NodeAdminStatus {
     pub disk_used: u64,
     pub disk_total: u64,
     /// What meta.db holds; `None` when meta.db could not be read (never a 0).
-    pub stored_bytes: Option<u64>,
+    pub stored_bytes: Option<ByteSize>,
     pub objects: Option<u64>,
     pub tombstones: Option<i64>,
-    pub garbage_bytes: Option<u64>,
+    pub garbage_bytes: Option<ByteSize>,
     /// Pieces of this slot (`_block`: of the whole block) marked missing; -1 when meta.db could
     /// not count them.
     pub missing_pieces: i64,
@@ -328,7 +328,7 @@ pub struct NodeAdminStatus {
     /// The block store's slot audit.
     pub audit: SlotAudit,
     /// The control snapshot: when it was fetched, whether it is fresh, the last fetch's error.
-    pub control_fetched_at: i64,
+    pub control_fetched_at: UnixSecs,
     pub control_fresh: bool,
     pub control_error: Option<String>,
     /// S3 requests and errors since start, connections open now.
@@ -445,7 +445,7 @@ pub struct SlotAudit {
     pub last_checked: u64,
     pub last_absent: u64,
     pub last_errors: u64,
-    pub last_pass_at: u64,
+    pub last_pass_at: UnixSecs,
 }
 
 /// The token-master generations the node trusts (`/admin/status` `master_trust`).
@@ -460,7 +460,7 @@ pub struct MasterTrustStatus {
     /// Generations it does not trust, and why.
     pub refused: Vec<Refusal>,
     /// How long an older generation stays trusted after a newer one is activated, seconds.
-    pub overlap_secs: i64,
+    pub overlap_secs: Secs,
 }
 
 impl Default for MasterTrustStatus {
@@ -472,7 +472,7 @@ impl Default for MasterTrustStatus {
             newest: None,
             keys: Vec::new(),
             refused: Vec::new(),
-            overlap_secs: 0,
+            overlap_secs: Secs::new(0),
         }
     }
 }
@@ -483,10 +483,10 @@ impl Default for MasterTrustStatus {
 pub struct TrustedKey {
     pub gen: u32,
     pub key_id: String,
-    pub activated_at: i64,
+    pub activated_at: UnixSecs,
     /// When it stops being trusted (its successor's activation plus the overlap); None while it
     /// is the newest.
-    pub retires_at: Option<i64>,
+    pub retires_at: Option<UnixSecs>,
 }
 
 /// The cluster map the node holds (`/admin/status` `cluster_map`).
@@ -508,7 +508,7 @@ pub struct HeldMap {
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct MapPoll {
     /// When the poll ran.
-    pub at: i64,
+    pub at: UnixSecs,
     /// The epoch taken by this poll, if any.
     pub took: Option<u64>,
     /// The rows refused, and why.
@@ -525,7 +525,7 @@ pub struct CertStatus {
     pub expired: Option<bool>,
     /// The end-entity certificate's `notAfter`, unix seconds.
     pub not_after: Option<i64>,
-    pub expires_in_days: Option<i64>,
+    pub expires_in_days: Option<Days>,
     /// SHA-256 (hex) of the end-entity certificate.
     pub fingerprint: Option<String>,
     /// The host names it was checked for.
@@ -542,7 +542,7 @@ pub struct TlsStatus {
     pub loaded: bool,
     pub expired: Option<bool>,
     pub not_after: Option<i64>,
-    pub expires_in_days: Option<i64>,
+    pub expires_in_days: Option<Days>,
     pub fingerprint: Option<String>,
     pub names: Option<Vec<String>>,
     pub refused: Option<String>,
@@ -600,7 +600,7 @@ pub struct StaleName {
     /// The addresses served for it.
     pub addrs: Vec<IpAddr>,
     /// When a tier last answered it (unix seconds).
-    pub answered_at: i64,
+    pub answered_at: UnixSecs,
     /// Since when it is served stale.
     pub stale_since: i64,
     /// A tier said the name does not exist.
@@ -644,13 +644,13 @@ pub struct ShardDiskStats {
     /// The last new volume found no room.
     pub full: bool,
     /// Bytes of puts in its queue or being written right now.
-    pub queued_bytes: u64,
+    pub queued_bytes: ByteSize,
     /// The most that ever were at once since start.
-    pub queued_peak_bytes: u64,
+    pub queued_peak_bytes: ByteSize,
     /// Shards appended since start.
     pub puts: u64,
     /// Payload bytes appended since start.
-    pub written_bytes: u64,
+    pub written_bytes: ByteSize,
     /// Batches synced since start.
     pub batches: u64,
     /// The index lies on a rotating disk (no SSD) and is kept in RAM; None where that cannot be
@@ -689,7 +689,7 @@ pub struct ReadStats {
     /// `pread` calls: fewer than reads when close ones were merged.
     pub preads: u64,
     /// Bytes read from the disk.
-    pub bytes: u64,
+    pub bytes: ByteSize,
     /// Reads that joined the one before them.
     pub merged: u64,
     /// Volume files opened with `FADV_RANDOM` taken by the kernel.
@@ -701,7 +701,7 @@ pub struct ReadStats {
     pub io_errors: u64,
     /// The milliseconds the `pread`s took, as the kernel counts the time spent reading in
     /// `/sys/block/<d>/stat`: process mode's disk monitor judges a disk's read times by it.
-    pub read_ms: u64,
+    pub read_ms: Millis,
     /// `pread`s that took longer than the reader's timeout, answered or failed: the disk
     /// monitor's read timeouts.
     pub timeouts: u64,
@@ -761,7 +761,7 @@ pub struct SnapshotInfo {
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct GcStatus {
     /// Seconds between passes.
-    pub every_secs: u64,
+    pub every_secs: Secs,
     /// The last pass; None before the first.
     pub last: Option<GcPass>,
 }
@@ -770,7 +770,7 @@ pub struct GcStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct GcPass {
-    pub at: i64,
+    pub at: UnixSecs,
     /// Chunk ids the queues named.
     pub queued: u64,
     /// Shards dropped from this server's disks.
@@ -799,8 +799,8 @@ pub struct StoreIo {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct AdminTokenLife {
-    pub set_at: i64,
-    pub expires_at: i64,
+    pub set_at: UnixSecs,
+    pub expires_at: UnixSecs,
 }
 
 /// The release floor (`azctl rollback`).
@@ -829,7 +829,7 @@ pub struct NetStatus {
     pub time: TimeStatus,
     /// When init wrote it, unix seconds.
     #[serde(default)]
-    pub at: Option<i64>,
+    pub at: Option<UnixSecs>,
 }
 
 /// The node firewall's state.
@@ -948,13 +948,13 @@ pub struct DiskMove {
     /// Pieces moved and recorded so far.
     pub moved: u64,
     /// Bytes moved so far.
-    pub bytes: u64,
+    pub bytes: ByteSize,
     /// A second evacuation of a disk is refused while one runs.
     pub state: MoveState,
     /// Why it failed.
     pub error: Option<String>,
     /// Unix seconds when it started.
-    pub started_at: i64,
+    pub started_at: UnixSecs,
 }
 
 /// Where an evacuation or a rebalance is.
@@ -986,10 +986,10 @@ pub struct BurnInView {
     pub phase_permille: u32,
     /// How far the whole run is.
     pub permille: u32,
-    pub started_at: i64,
-    pub updated_at: i64,
+    pub started_at: UnixSecs,
+    pub updated_at: UnixSecs,
     /// Seconds left at the run's pace; None before any progress and after the end.
-    pub eta_secs: Option<i64>,
+    pub eta_secs: Option<Secs>,
     pub target: u64,
     pub written: u64,
     pub verified: u64,
@@ -997,7 +997,7 @@ pub struct BurnInView {
     pub read_errors: u64,
     pub write_errors: u64,
     pub slow_reads: u64,
-    pub max_read_ms: u64,
+    pub max_read_ms: Millis,
     pub write_mbps: Option<u32>,
     pub read_mbps: Option<u32>,
     pub short_test: Option<TestOutcome>,
@@ -1012,7 +1012,7 @@ pub struct BurnInView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct NodeEventDoc {
-    pub at: i64,
+    pub at: UnixSecs,
     pub level: String,
     pub kind: String,
     pub message: String,
@@ -1032,7 +1032,7 @@ pub struct FaultRequest {
     /// back to node.toml's.
     pub clear: bool,
     /// The control snapshot is this much older than it is.
-    pub control_age_secs: Option<i64>,
+    pub control_age_secs: Option<Secs>,
     /// The cluster port drops every peer's requests.
     pub blackhole_peers: Option<bool>,
     /// One disk's faults: `disk` + `fault`.
@@ -1073,7 +1073,7 @@ pub struct DiskFault {
     pub enospc: bool,
     /// Each needle read and each write batch waits this long first (a fixed latency; `latency`
     /// adds a distribution on top).
-    pub slow_io_ms: Option<u64>,
+    pub slow_io_ms: Option<Millis>,
     /// Flip one bit in the next N reads from this disk.
     pub bitflip_reads: u64,
     /// Pulled while running: every read and write fails with `NotFound`. Also set when the disk
@@ -1098,7 +1098,7 @@ pub struct DiskFault {
     /// from the ones the checksum was computed over.
     pub bitflip_writes: u64,
     /// The disk fills after this many more bytes: every write past it fails with ENOSPC.
-    pub enospc_after_bytes: Option<u64>,
+    pub enospc_after_bytes: Option<ByteSize>,
     /// The disk vanishes (ENODEV) in the middle of the write after this many: half of that write
     /// lands, then every I/O fails as with `removed`.
     pub vanish_after_writes: Option<u64>,
@@ -1128,10 +1128,10 @@ pub struct EioRule {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Latency {
-    pub base_ms: u64,
-    pub jitter_ms: u64,
+    pub base_ms: Millis,
+    pub jitter_ms: Millis,
     pub spike_per_million: u32,
-    pub spike_ms: u64,
+    pub spike_ms: Millis,
 }
 
 /// A gradual failure: the n-th I/O waits `start_ms + step_ms * (n / every)`; after `dead_after`
@@ -1139,8 +1139,8 @@ pub struct Latency {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SlowThenDead {
-    pub start_ms: u64,
-    pub step_ms: u64,
+    pub start_ms: Millis,
+    pub step_ms: Millis,
     pub every: u64,
     pub dead_after: u64,
 }
@@ -1151,16 +1151,19 @@ pub struct SlowThenDead {
 #[serde(default, deny_unknown_fields)]
 pub struct TornWrite {
     pub after_writes: u64,
-    pub keep_bytes: Option<u64>,
+    pub keep_bytes: Option<ByteSize>,
     pub crash: bool,
 }
 
-/// Every `every`-th write lands `shift_bytes` away from where it was asked to go.
+/// Every `every`-th write lands `shift_bytes` after (or with `backward`, before) where it was asked
+/// to go.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Misdirect {
     pub every: u64,
-    pub shift_bytes: i64,
+    pub shift_bytes: ByteSize,
+    /// The write lands `shift_bytes` before the asked offset instead of after it.
+    pub backward: bool,
 }
 
 /// An armed crash point: the node dies the `after + 1`-th time the write path reaches `point`.
@@ -1216,7 +1219,7 @@ pub struct DiskFaultState {
     /// I/Os whose delay was asked for.
     pub ios: u64,
     /// Bytes written.
-    pub bytes: u64,
+    pub bytes: ByteSize,
     /// The disk died (`slow_then_dead` ran out).
     pub dead: bool,
     /// Reads and writes the fault failed.
@@ -1257,7 +1260,7 @@ pub struct RemoteReconcile {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactRequest {
     #[serde(default)]
-    pub raw_secs: Option<i64>,
+    pub raw_secs: Option<Secs>,
 }
 
 /// `POST /admin/compact`: what one compaction pass did (the daily loop logs it too).
@@ -1341,9 +1344,9 @@ pub struct PgObjectDoc {
     pub bucket: String,
     pub key: String,
     pub version: u64,
-    pub size: u64,
-    pub created_at: i64,
-    pub deleted_at: Option<i64>,
+    pub size: ByteSize,
+    pub created_at: UnixSecs,
+    pub deleted_at: Option<UnixSecs>,
     pub chunks: Vec<PgObjectChunk>,
 }
 

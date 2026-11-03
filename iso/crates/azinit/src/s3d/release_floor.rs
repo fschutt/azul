@@ -22,7 +22,7 @@ pub const FILE: &str = "release-floor.json";
 /// How long a downgrade the operator allowed stays allowed: `azctl rollback` is for now, not a
 /// standing licence that a later Turso change of `desired_release` could use (DURABLE27 round 2:
 /// an allowance never expired).
-pub const ALLOW_SECS: i64 = 7 * 86_400;
+pub const ALLOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(7 * 24);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Floor {
@@ -109,7 +109,9 @@ impl Floor {
             ));
         }
         let floor = self.highest.as_deref()?;
-        if !release::is_downgrade(want, floor) || self.allowed(want, crate::util::now()) {
+        if !release::is_downgrade(want, floor)
+            || self.allowed(want, azlin_proto::units::UnixSecs::new(crate::util::now()))
+        {
             return None;
         }
         Some(format!(
@@ -124,20 +126,28 @@ impl Floor {
     pub fn allow(&mut self, version: &str, permission: &str) {
         self.allow = Some(version.to_string());
         self.permission = Some(permission.to_string());
-        self.allow_until = Some(crate::util::now().saturating_add(ALLOW_SECS));
+        self.allow_until = Some(crate::util::now().saturating_add(ALLOW_SECS.to_i64()));
     }
 
     /// Whether the operator allowed `version` and the allowance still holds at `now`.
-    pub fn allowed(&self, version: &str, now: i64) -> bool {
+    pub fn allowed(
+        &self,
+        version: &str,
+        now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    ) -> bool {
+        let now = now.get();
         self.allow.as_deref() == Some(version) && self.allow_until.is_some_and(|until| now < until)
     }
 
     /// The permission to hand to init with a kernel for `version`, if the operator allowed it and
     /// the allowance still holds.
     pub fn permission_for(&self, version: &str) -> Option<&str> {
-        self.allowed(version, crate::util::now())
-            .then_some(self.permission.as_deref())
-            .flatten()
+        self.allowed(
+            version,
+            azlin_proto::units::UnixSecs::new(crate::util::now()),
+        )
+        .then_some(self.permission.as_deref())
+        .flatten()
     }
 }
 
@@ -212,10 +222,13 @@ mod tests {
         };
         f.allow("2026.10.20", "azlin-downgrade-v1 k 2026.10.20 s");
         let now = crate::util::now();
-        assert!(f.allowed("2026.10.20", now));
+        assert!(f.allowed("2026.10.20", azlin_proto::units::UnixSecs::new(now)));
         assert_eq!(f.refuses("2026.10.20"), None);
         assert!(
-            !f.allowed("2026.10.20", now + ALLOW_SECS + 1),
+            !f.allowed(
+                "2026.10.20",
+                azlin_proto::units::UnixSecs::new(now + ALLOW_SECS.to_i64() + 1)
+            ),
             "the allowance never expired"
         );
         f.allow_until = Some(now - 1);

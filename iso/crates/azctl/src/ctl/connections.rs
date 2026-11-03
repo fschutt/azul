@@ -34,7 +34,7 @@ pub struct PoolTier {
     pub tier: String,
     pub slots: i64,
     /// The oldest slot's day (unix seconds; slots retire after 7 days).
-    pub oldest_at: Option<i64>,
+    pub oldest_at: Option<azlin_proto::units::UnixSecs<azlin_proto::units::DbClock>>,
 }
 
 /// The tiers of `select tier, count(*) as slots, min(day) as oldest from drive_pool group by
@@ -44,7 +44,9 @@ pub fn pool_of(rows: &azlin_proto::hrana::Rows) -> Vec<PoolTier> {
         .map(|r| PoolTier {
             tier: r.str("tier"),
             slots: r.i64("slots"),
-            oldest_at: r.opt_i64("oldest").map(|d| d.saturating_mul(86_400)),
+            oldest_at: r
+                .opt_i64("oldest")
+                .map(|d| azlin_proto::units::UnixSecs::new(d.saturating_mul(86_400))),
         })
         .collect()
 }
@@ -325,7 +327,7 @@ pub fn text(d: &ConnectionsDoc) -> String {
             p.tier,
             p.slots,
             p.oldest_at
-                .map(|t| format!(", the oldest made {}", azlin_proto::time::ymd(t)))
+                .map(|t| format!(", the oldest made {}", azlin_proto::time::ymd(t.get())))
                 .unwrap_or_default()
         ));
     }

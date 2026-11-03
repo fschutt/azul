@@ -8,6 +8,7 @@ use azlin_pair::device::{device_id, DeviceInfo, DeviceKey, Method, Platform, Sof
 use azlin_pair::pair::PairedPhone;
 use azlin_pair::{DeviceRecord, Secret32};
 use azlin_proto::approval::{self, ApproverSet, ListRow};
+use azlin_proto::units::UnixSecs;
 
 use super::*;
 
@@ -21,7 +22,7 @@ fn record(n: u8, name: &str) -> DeviceRecord {
         device_id: device_id(&key.public_key()),
         info: DeviceInfo::approver(name, Platform::Ios, &key),
         endpoint_id: azlin_proto::hex(&[n; 32]),
-        paired_at: 1_792_000_000,
+        paired_at: azlin_proto::units::UnixSecs::new(1_792_000_000),
     }
 }
 
@@ -45,7 +46,7 @@ fn genesis(n: u8) -> (ListRow, Vec<String>, ApproverSet) {
     let p = plan(
         None,
         &ApproverEdit::Add(record(n, "Anna's iPhone")),
-        1_792_000_000,
+        UnixSecs::new(1_792_000_000),
     )
     .unwrap();
     let sigs = format!(
@@ -68,7 +69,12 @@ fn genesis(n: u8) -> (ListRow, Vec<String>, ApproverSet) {
 #[test]
 fn the_first_list_is_the_genesis_naming_the_paired_phone() {
     let r = record(7, "Anna's iPhone");
-    let p = plan(None, &ApproverEdit::Add(r.clone()), 1_792_000_000).unwrap();
+    let p = plan(
+        None,
+        &ApproverEdit::Add(r.clone()),
+        UnixSecs::new(1_792_000_000),
+    )
+    .unwrap();
     assert_eq!(p.seq, 1);
     assert!(p
         .doc
@@ -88,7 +94,7 @@ fn the_next_list_is_on_top_of_the_current_one_and_keeps_its_lines() {
     let p = plan(
         Some(&set),
         &ApproverEdit::Add(record(9, "iPad")),
-        1_792_100_000,
+        UnixSecs::new(1_792_100_000),
     )
     .unwrap();
     assert_eq!(p.seq, 2);
@@ -106,15 +112,30 @@ fn the_next_list_is_on_top_of_the_current_one_and_keeps_its_lines() {
 #[test]
 fn an_approver_is_not_added_twice_and_a_stranger_is_not_removed() {
     let (_row, _keys, set) = genesis(7);
-    assert!(plan(Some(&set), &ApproverEdit::Add(record(7, "again")), 1).is_err());
-    assert!(plan(Some(&set), &ApproverEdit::Remove("nobody".into()), 1).is_err());
+    assert!(plan(
+        Some(&set),
+        &ApproverEdit::Add(record(7, "again")),
+        UnixSecs::new(1)
+    )
+    .is_err());
+    assert!(plan(
+        Some(&set),
+        &ApproverEdit::Remove("nobody".into()),
+        UnixSecs::new(1)
+    )
+    .is_err());
 }
 
 #[test]
 fn the_last_approver_is_never_removed_but_can_be_replaced() {
     let (_row, _keys, set) = genesis(7);
     let only = set.approvers[0].device_id.clone();
-    let why = plan(Some(&set), &ApproverEdit::Remove(only.clone()), 1).unwrap_err();
+    let why = plan(
+        Some(&set),
+        &ApproverEdit::Remove(only.clone()),
+        UnixSecs::new(1),
+    )
+    .unwrap_err();
     assert!(why.contains("no approver"), "{why}");
     let p = plan(
         Some(&set),
@@ -122,7 +143,7 @@ fn the_last_approver_is_never_removed_but_can_be_replaced() {
             remove: only.clone(),
             add: record(9, "the new phone"),
         },
-        1,
+        UnixSecs::new(1),
     )
     .unwrap();
     assert_eq!(p.after.len(), 1);
@@ -134,17 +155,17 @@ fn the_last_approver_is_never_removed_but_can_be_replaced() {
 fn a_record_whose_id_is_not_its_keys_or_whose_name_spans_lines_is_refused() {
     let mut r = record(7, "Phone");
     r.device_id = "0".repeat(32);
-    assert!(plan(None, &ApproverEdit::Add(r), 1).is_err());
+    assert!(plan(None, &ApproverEdit::Add(r), UnixSecs::new(1)).is_err());
     let mut r = record(7, "Phone");
     r.info.name = "Phone\napprover=evil".into();
-    assert!(plan(None, &ApproverEdit::Add(r), 1).is_err());
+    assert!(plan(None, &ApproverEdit::Add(r), UnixSecs::new(1)).is_err());
 }
 
 #[test]
 fn a_kept_list_must_still_be_the_next_one_and_make_the_change() {
     let (_row, _keys, set) = genesis(7);
     let edit = ApproverEdit::Add(record(9, "iPad"));
-    let p = plan(Some(&set), &edit, 1_792_100_000).unwrap();
+    let p = plan(Some(&set), &edit, UnixSecs::new(1_792_100_000)).unwrap();
     assert_eq!(plan_of_doc(Some(&set), &edit, &p.doc).unwrap().doc, p.doc);
     // the list moved on meanwhile: the kept document is no longer the next one
     let moved = ApproverSet::parse(&p.doc).unwrap();
@@ -158,7 +179,12 @@ fn two_groups_are_needed_and_two_approvers_are_one() {
     let (_row, keys, set) = genesis(7);
     let (cur, _) = release(41);
     let (next, _) = release(42);
-    let p = plan(Some(&set), &ApproverEdit::Add(record(9, "iPad")), 1).unwrap();
+    let p = plan(
+        Some(&set),
+        &ApproverEdit::Add(record(9, "iPad")),
+        UnixSecs::new(1),
+    )
+    .unwrap();
     let mac = approval::sign_approvers_release(&cur, &p.doc);
     let phone = approval::sign_approvers_device(
         &approval::approval_key_from_seed([7; 32]).unwrap(),
@@ -183,7 +209,12 @@ fn two_groups_are_needed_and_two_approvers_are_one() {
     let keys_only = format!("{mac}{offline}");
     assert_eq!(approval::groups(&p.doc, &keys_only, &keys, Some(&set)), 2);
     // a signature over another document names no group
-    let other = plan(Some(&set), &ApproverEdit::Add(record(11, "other")), 1).unwrap();
+    let other = plan(
+        Some(&set),
+        &ApproverEdit::Add(record(11, "other")),
+        UnixSecs::new(1),
+    )
+    .unwrap();
     let wrong = approval::sign_approvers_release(&next, &other.doc);
     assert_eq!(
         groups_of(&p.doc, &format!("{mac}{wrong}"), &keys, Some(&set)).len(),
@@ -199,10 +230,20 @@ fn two_device_signatures_count_one_group() {
     let (_row, keys, set) = genesis(7);
     let (cur, _) = release(41);
     // list 2 names two phones, 7 and 9; list 3 is signed on top of it
-    let two = plan(Some(&set), &ApproverEdit::Add(record(9, "iPad")), 1).unwrap();
+    let two = plan(
+        Some(&set),
+        &ApproverEdit::Add(record(9, "iPad")),
+        UnixSecs::new(1),
+    )
+    .unwrap();
     let set2 = ApproverSet::parse(&two.doc).unwrap();
     assert_eq!(set2.approvers.len(), 2);
-    let p = plan(Some(&set2), &ApproverEdit::Add(record(11, "Mac")), 2).unwrap();
+    let p = plan(
+        Some(&set2),
+        &ApproverEdit::Add(record(11, "Mac")),
+        UnixSecs::new(2),
+    )
+    .unwrap();
     let phone = |n: u8| {
         approval::sign_approvers_device(
             &approval::approval_key_from_seed([n; 32]).unwrap(),
@@ -239,7 +280,12 @@ fn two_device_signatures_count_one_group() {
 fn the_view_shows_the_list_the_chain_reaches_and_which_paired_phones_approve() {
     let (row, keys, set) = genesis(7);
     let (cur, _) = release(41);
-    let p = plan(Some(&set), &ApproverEdit::Add(record(9, "iPad")), 1).unwrap();
+    let p = plan(
+        Some(&set),
+        &ApproverEdit::Add(record(9, "iPad")),
+        UnixSecs::new(1),
+    )
+    .unwrap();
     // list 2 carries one group only: the chain stops at list 1
     let weak = ListRow {
         seq: 2,

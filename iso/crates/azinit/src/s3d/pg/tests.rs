@@ -14,6 +14,7 @@ use azlin_proto::pghealth::DiskSpeed;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
 use azlin_proto::shard::{Held, PutShard, ShardKey};
+use azlin_proto::units::Millis;
 use bytes::Bytes;
 
 /// Later than any shard the tests write, so none counts as young.
@@ -487,7 +488,7 @@ async fn a_slow_draining_disk_moves_strays_of_many_groups_at_once() {
     s.store.faults().set(
         "azlin-data3",
         DiskFault {
-            slow_io_ms: Some(slow),
+            slow_io_ms: Some(Millis::new(slow)),
             ..Default::default()
         },
     );

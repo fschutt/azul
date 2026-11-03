@@ -293,8 +293,9 @@ pub fn verify_handover(
     esp: &EspEvidence,
     machine: &Machine,
     release_build: bool,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
 ) -> Result<Handover, String> {
+    let now = now.get();
     use crate::s3d::upgrade::{APPROVALS_FILE, APPROVERS_FILE, MANIFEST_FILE, MANIFEST_SIG_FILE};
     // the version goes into the ESP's `pending` and into log lines: a plain token only
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
@@ -401,7 +402,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         &evidence,
         &Machine::this(),
         !crate::s3d::dev_build(),
-        crate::util::now(),
+        azlin_proto::units::UnixSecs::new(crate::util::now()),
     )?;
     let bytes = handover.kernel;
     let cur = current_slot();
@@ -957,6 +958,7 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use azlin_proto::units::UnixSecs;
 
     static CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
     static FAIL_RO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1238,12 +1240,30 @@ mod tests {
         let esp = open_esp();
         // the control: a plain version signed the same way is taken
         handover(d.path(), "v2.1.0", b"k", &k, Channel::Dev);
-        verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0)
-            .expect("a plain version");
+        verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0),
+        )
+        .expect("a plain version");
         for bad in ["v3\nslot b", "../v3", "v3 x"] {
             handover(d.path(), bad, b"k", &k, Channel::Dev);
-            let why = verify_handover(d.path(), bad, &keys, "v1", &esp, &machine(), false, 0)
-                .expect_err(bad);
+            let why = verify_handover(
+                d.path(),
+                bad,
+                &keys,
+                "v1",
+                &esp,
+                &machine(),
+                false,
+                UnixSecs::new(0),
+            )
+            .expect_err(bad);
             assert!(why.contains("is not a release version"), "{bad:?}: {why}");
         }
     }
@@ -1349,36 +1369,87 @@ mod tests {
         let keys = vec![public.clone()];
         let esp = open_esp();
         handover(d.path(), "v2.1.0", b"the kernel", &k, Channel::Dev);
-        let ok =
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).unwrap();
+        let ok = verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0),
+        )
+        .unwrap();
         assert_eq!(ok.kernel, b"the kernel");
         // the kernel s3d leaves is not the one listed
         std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
-        assert!(
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).is_err()
-        );
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         // s3d names another version than the signed manifest
         handover(d.path(), "v2.0.9", b"the kernel", &k, Channel::Dev);
-        assert!(
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).is_err()
-        );
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         // a key the image does not trust, or none at all
         let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
         handover(d.path(), "v2.1.0", b"the kernel", &other, Channel::Dev);
-        assert!(
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).is_err()
-        );
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         handover(d.path(), "v2.1.0", b"the kernel", &k, Channel::Dev);
-        assert!(
-            verify_handover(d.path(), "v2.1.0", &[], "v1", &esp, &machine(), false, 0).is_err()
-        );
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &[],
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         // this machine is arm64: an x86 image is refused (check 2)
         let arm = Machine {
             arch: Some(azlin_proto::profile::Arch::Arm64),
             cpu: None,
             pci: None,
         };
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &arm, false, 0).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &arm,
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         // its disk controller's driver is not in the image (check 5)
         let hba = Machine {
             pci: Some(vec![azlin_proto::profile::PciFunction {
@@ -1387,8 +1458,17 @@ mod tests {
             }]),
             ..machine()
         };
-        let why =
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &hba, false, 0).unwrap_err();
+        let why = verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &esp,
+            &hba,
+            false,
+            UnixSecs::new(0),
+        )
+        .unwrap_err();
         assert!(why.contains("megaraid_sas"), "{why}");
     }
 
@@ -1411,7 +1491,7 @@ mod tests {
             &esp,
             &machine(),
             true,
-            0,
+            UnixSecs::new(0),
         )
         .unwrap_err();
         assert!(
@@ -1431,7 +1511,7 @@ mod tests {
             &floor,
             &machine(),
             false,
-            0,
+            UnixSecs::new(0),
         )
         .unwrap_err();
         assert!(why.contains("below"), "{why}");
@@ -1448,7 +1528,7 @@ mod tests {
             &floor,
             &machine(),
             false,
-            0,
+            UnixSecs::new(0),
         )
         .unwrap_err();
         assert!(
@@ -1474,7 +1554,7 @@ mod tests {
             &signed,
             &machine(),
             false,
-            0,
+            UnixSecs::new(0),
         )
         .unwrap_err();
         assert!(why.contains("no permission lifts it"), "{why}");
@@ -1493,7 +1573,7 @@ mod tests {
             &open_esp(),
             &machine(),
             false,
-            0
+            UnixSecs::new(0)
         )
         .is_ok());
     }
@@ -1511,7 +1591,7 @@ mod tests {
             &open_esp(),
             &machine(),
             true,
-            0,
+            UnixSecs::new(0),
         )
         .unwrap_err();
         assert!(why.starts_with("check 1"), "{why}");
@@ -1537,7 +1617,7 @@ mod tests {
             &open_esp(),
             &machine(),
             true,
-            100,
+            UnixSecs::new(100),
         )
         .unwrap_err();
         assert!(why.contains("check 7"), "{why}");
@@ -1589,7 +1669,7 @@ mod tests {
             &open_esp(),
             &machine(),
             true,
-            100,
+            UnixSecs::new(100),
         )
         .unwrap();
         assert_eq!(ok.approvers.map(|a| a.seq), Some(1));
@@ -1603,7 +1683,7 @@ mod tests {
             &open_esp(),
             &machine(),
             true,
-            1001
+            UnixSecs::new(1001)
         )
         .is_err());
     }
@@ -1630,14 +1710,44 @@ mod tests {
         let esp = open_esp();
         handover(d.path(), "v3", b"k", &k, Channel::Dev);
         std::fs::remove_file(d.path().join("manifest.sig")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys, "v1", &esp, &machine(), false, 0).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v3",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         handover(d.path(), "v3", b"k", &k, Channel::Dev);
         std::fs::remove_file(d.path().join("manifest.json")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys, "v1", &esp, &machine(), false, 0).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v3",
+            &keys,
+            "v1",
+            &esp,
+            &machine(),
+            false,
+            UnixSecs::new(0)
+        )
+        .is_err());
         for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
             handover(d.path(), "v3", b"k", &k, Channel::Dev);
             assert!(
-                verify_handover(d.path(), bad, &keys, "v1", &esp, &machine(), false, 0).is_err(),
+                verify_handover(
+                    d.path(),
+                    bad,
+                    &keys,
+                    "v1",
+                    &esp,
+                    &machine(),
+                    false,
+                    UnixSecs::new(0)
+                )
+                .is_err(),
                 "{bad:?}"
             );
         }

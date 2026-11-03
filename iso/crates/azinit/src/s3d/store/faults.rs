@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
+use azlin_proto::units::{ByteSize, Millis};
 use serde::Serialize;
 
 /// The longest wait a latency fault adds to one I/O. The disk threads sleep for it, so an
@@ -59,11 +60,11 @@ pub use azlin_proto::admin_doc::{
 pub struct Cut {
     pub path: PathBuf,
     /// The file's length at its last real sync.
-    pub synced: u64,
+    pub synced: azlin_proto::units::ByteSize,
     /// Its length before the cut.
-    pub was: u64,
+    pub was: azlin_proto::units::ByteSize,
     /// Its length after the cut.
-    pub now: u64,
+    pub now: azlin_proto::units::ByteSize,
     /// The cut failed: the file was not changed (or only in part).
     pub error: Option<String>,
 }
@@ -137,14 +138,14 @@ impl Live {
             return None;
         }
         self.ios = self.ios.saturating_add(1);
-        let mut ms = self.fault.slow_io_ms.unwrap_or(0);
+        let mut ms = self.fault.slow_io_ms.map_or(0, Millis::get);
         if let Some(l) = self.fault.latency.clone() {
-            ms = ms.saturating_add(l.base_ms);
-            if l.jitter_ms > 0 {
-                ms = ms.saturating_add(self.next() % l.jitter_ms.saturating_add(1));
+            ms = ms.saturating_add(l.base_ms.get());
+            if l.jitter_ms.get() > 0 {
+                ms = ms.saturating_add(self.next() % l.jitter_ms.get().saturating_add(1));
             }
             if self.roll(l.spike_per_million) {
-                ms = ms.saturating_add(l.spike_ms);
+                ms = ms.saturating_add(l.spike_ms.get());
             }
         }
         if let Some(s) = self.fault.slow_then_dead.clone() {
@@ -154,8 +155,8 @@ impl Live {
             }
             let steps = self.ios / s.every.max(1);
             ms = ms
-                .saturating_add(s.start_ms)
-                .saturating_add(s.step_ms.saturating_mul(steps));
+                .saturating_add(s.start_ms.get())
+                .saturating_add(s.step_ms.get().saturating_mul(steps));
         }
         let wait = (ms > 0).then(|| Duration::from_millis(ms.min(MAX_DELAY_MS.get())));
         if wait.is_some() {
@@ -175,7 +176,7 @@ impl Live {
         let n = self.writes;
         let len64 = len as u64;
         if let Some(budget) = self.fault.enospc_after_bytes {
-            if self.bytes.saturating_add(len64) > budget {
+            if self.bytes.saturating_add(len64) > budget.get() {
                 return WritePlan::Fail(enospc());
             }
         }
@@ -194,7 +195,7 @@ impl Live {
         if let Some(t) = self.fault.torn_write.clone() {
             if n == t.after_writes.saturating_add(1) {
                 let keep = match t.keep_bytes {
-                    Some(k) => usize::try_from(k).unwrap_or(usize::MAX).min(len),
+                    Some(k) => k.to_usize().min(len),
                     None => usize::try_from(self.next() % len64.max(1)).unwrap_or(0),
                 };
                 return WritePlan::Torn {
@@ -206,7 +207,11 @@ impl Live {
         if let Some(m) = self.fault.misdirected.clone() {
             if m.every > 0 && n.is_multiple_of(m.every) {
                 return WritePlan::Misdirect {
-                    to: offset.saturating_add_signed(m.shift_bytes),
+                    to: if m.backward {
+                        offset.saturating_sub(m.shift_bytes.get())
+                    } else {
+                        offset.saturating_add(m.shift_bytes.get())
+                    },
                 };
             }
         }
@@ -376,7 +381,7 @@ impl Faults {
                     fault: l.fault.clone(),
                     writes: l.writes,
                     ios: l.ios,
-                    bytes: l.bytes,
+                    bytes: ByteSize::new(l.bytes),
                     dead: l.dead,
                     failed_reads: l.failed_reads,
                     failed_writes: l.failed_writes,
@@ -783,13 +788,13 @@ impl Faults {
 fn cut_file(path: &Path, synced: u64, torn: bool, rng: &mut u64) -> Cut {
     let mut cut = Cut {
         path: path.to_path_buf(),
-        synced,
+        synced: azlin_proto::units::ByteSize::new(synced),
         ..Default::default()
     };
     let mut apply = || -> io::Result<()> {
         let f = OpenOptions::new().read(true).write(true).open(path)?;
         let was = f.metadata()?.len();
-        cut.was = was;
+        cut.was = azlin_proto::units::ByteSize::new(was);
         let durable = synced.min(was);
         let mut keep = durable;
         if torn && was > durable {
@@ -802,7 +807,7 @@ fn cut_file(path: &Path, synced: u64, torn: bool, rng: &mut u64) -> Cut {
             let garbage: Vec<u8> = (0..n).map(|_| next_random(rng) as u8).collect();
             write_all_at(&f, keep - n, &garbage)?;
         }
-        cut.now = keep;
+        cut.now = azlin_proto::units::ByteSize::new(keep);
         Ok(())
     };
     let applied = apply();

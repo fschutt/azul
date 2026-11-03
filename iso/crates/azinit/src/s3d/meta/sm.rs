@@ -1242,7 +1242,7 @@ mod tests {
             !cache.contains(&block),
             "the deleted name's blocks are given back"
         );
-        assert_eq!(cache.bytes(), 0);
+        assert_eq!(cache.bytes().get(), 0);
     }
 
     #[tokio::test]

@@ -44,7 +44,7 @@ pub fn text(r: &Round) -> String {
     format!(
         "canary {} round {}: {} written, {} read back, {} deleted: {}\n",
         r.bucket,
-        r.at,
+        r.at.get(),
         r.written,
         r.verified,
         r.deleted,

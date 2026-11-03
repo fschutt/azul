@@ -106,7 +106,12 @@ impl Disk {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "disk".into());
-        let writer = DiskWriter::spawn(label.clone(), dir.to_path_buf(), max_volume_bytes, faults)?;
+        let writer = DiskWriter::spawn(
+            label.clone(),
+            dir.to_path_buf(),
+            azlin_proto::units::ByteSize::new(max_volume_bytes),
+            faults,
+        )?;
         let garbage = std::fs::read(dir.join("garbage.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())

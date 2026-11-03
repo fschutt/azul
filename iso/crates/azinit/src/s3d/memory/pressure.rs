@@ -138,15 +138,15 @@ impl Guard {
             }
             Level::Tight => {
                 cache.set_admit(false);
-                cache.set_limit(cache.limit().min(cache.bytes()));
+                cache.set_limit(cache.limit().min(cache.bytes().get()));
             }
             Level::Critical => {
                 cache.set_admit(false);
-                cache.set_limit(cache.bytes() / 2);
+                cache.set_limit(cache.bytes().get() / 2);
             }
         }
         if now != was {
-            log::warn!(target: "azlin::memory", "memory {now:?} (MemAvailable {:?} MiB, PSI some avg10 {:?}): the object cache holds {} MiB, limit {} MiB, admitting {}", sample.available.map(|a| a >> 20), sample.some_avg10, cache.bytes() >> 20, cache.limit() >> 20, cache.admitting());
+            log::warn!(target: "azlin::memory", "memory {now:?} (MemAvailable {:?} MiB, PSI some avg10 {:?}): the object cache holds {} MiB, limit {} MiB, admitting {}", sample.available.map(|a| a >> 20), sample.some_avg10, cache.bytes().get() >> 20, cache.limit() >> 20, cache.admitting());
         }
         now
     }
@@ -282,7 +282,7 @@ mod tests {
         let budget = 64 * (BLOCK as u64 + ENTRY_OVERHEAD);
         let cache = ObjectCache::new(budget);
         fill(&cache, 1).await;
-        assert_eq!(cache.bytes(), budget);
+        assert_eq!(cache.bytes().get(), budget);
         let floor = 256 * MIB;
         let guard = Guard::new(floor);
         let script = Script::new(&[
@@ -293,25 +293,25 @@ mod tests {
             avail(4096), // normal
         ]);
         assert_eq!(guard.tick(&script, &cache), Level::Critical);
-        assert!(cache.bytes() <= budget / 2, "{}", cache.bytes());
+        assert!(cache.bytes().get() <= budget / 2, "{}", cache.bytes().get());
         assert!(!cache.admitting());
         fill(&cache, 3).await;
         assert!(
-            cache.bytes() <= budget / 2,
+            cache.bytes().get() <= budget / 2,
             "nothing admitted under pressure"
         );
         assert_eq!(guard.tick(&script, &cache), Level::Critical);
-        assert!(cache.bytes() <= budget / 4, "{}", cache.bytes());
-        let held = cache.bytes();
+        assert!(cache.bytes().get() <= budget / 4, "{}", cache.bytes().get());
+        let held = cache.bytes().get();
         assert_eq!(guard.tick(&script, &cache), Level::Tight);
-        assert_eq!(cache.bytes(), held, "tight keeps what is there");
+        assert_eq!(cache.bytes().get(), held, "tight keeps what is there");
         assert!(cache.limit() <= held, "and does not grow");
         assert_eq!(guard.tick(&script, &cache), Level::Tight);
         assert_eq!(guard.tick(&script, &cache), Level::Normal);
         assert!(cache.admitting());
         assert_eq!(cache.limit(), budget);
         fill(&cache, 4).await;
-        assert!(cache.bytes() > held, "admitting again");
+        assert!(cache.bytes().get() > held, "admitting again");
         let j = guard.json();
         assert_eq!(j["level"], "normal");
         assert_eq!(j["pressured_looks"], 4);

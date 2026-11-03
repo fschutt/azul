@@ -25,7 +25,7 @@ use crate::placement::{DiskId, Placement, DATA_SHARDS, PG_COUNT, SHARDS};
 pub const AT_RISK_PAGE_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// A node's survey of its groups older than this proves nothing about them now: `azctl check`
 /// says so instead of reading the old histogram as today's (K5).
-pub const SURVEY_STALE_SECS: i64 = 30 * 60;
+pub const SURVEY_STALE_SECS: crate::units::Secs = crate::units::Secs::mins(30);
 /// Every disk is read end to end and checked against its hashes this often.
 pub const DEEP_SCRUB_SECS: crate::units::Secs = crate::units::Secs::new(28 * 86_400);
 /// A deep scrub older than this is reported: the 4 weeks plus a week of slack for busy disks.
@@ -626,7 +626,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
         .filter(|n| {
             n.health
                 .survey_at
-                .is_none_or(|t| input.now.saturating_sub(t) > SURVEY_STALE_SECS)
+                .is_none_or(|t| input.now.saturating_sub(t) > SURVEY_STALE_SECS.to_i64())
         })
         .map(|n| match n.health.survey_at {
             Some(t) => format!("{} ({} ago)", n.name, minutes(input.now.saturating_sub(t))),

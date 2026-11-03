@@ -152,7 +152,7 @@ pub fn save_config_disk(
             format!("no node.toml of {server} on this computer: register the server here first"),
         )
     })?;
-    let img = super::fatimg::config_disk(&text, now)?;
+    let img = super::fatimg::config_disk(&text, azlin_proto::units::UnixSecs::new(now))?;
     super::config::write_private(dest, &img)?;
     saved(dest)
 }

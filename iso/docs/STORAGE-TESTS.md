@@ -232,7 +232,7 @@ The disk faults the scenarios set, as `/admin/fault` takes them (`{"disk": "azli
 | `slow_then_dead` | slower every `every` I/Os by `step_ms`, dead after `dead_after` |
 | `lying_fsync` | fdatasync answers yes and does nothing; a power cut takes what it lied about |
 | `torn_write` | the write after `after_writes` lands in part (`keep_bytes`), then EIO, or the node crashes (`crash`) |
-| `misdirected` | every `every`-th write lands `shift_bytes` away and the disk says it worked |
+| `misdirected` | every `every`-th write lands `shift_bytes` away (before the asked offset with `backward: true`) and the disk says it worked |
 | `bitflip_reads`, `bitflip_writes` | a bit flipped in the next N reads / writes |
 | `vanish_after_writes` | ENODEV in the middle of a write, then gone |
 | `seed` | the generator of the rate-based faults |

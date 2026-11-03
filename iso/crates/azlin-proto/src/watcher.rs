@@ -356,7 +356,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     // the bucket moves left unfinished: a sweep pending, a freeze that outlived its move
     t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
     // what the blocks' customers saw (M39): the leaders' 5-minute samples of the window
-    t.s3 = rows_or_none(db, S3_SQL, args![now - alerts::S3_WINDOW_SECS], m).await?;
+    t.s3 = rows_or_none(db, S3_SQL, args![now - alerts::S3_WINDOW_SECS.to_i64()], m).await?;
     // the watcher's own daily-report notice: once a day (n19)
     let key = alerts::Class::DailyReport.id();
     t.daily = rows_or_none(db, DAILY_SQL, args![key], m).await?;
@@ -827,8 +827,8 @@ pub fn sites_from(rows: &Rows) -> std::collections::BTreeMap<i64, String> {
 }
 
 /// A test page: the watcher sends it on its next run through every channel, the real path.
-pub fn test_stmt(now: i64) -> Stmt {
-    open_stmt(&Alert::plain(alerts::Class::Test), now)
+pub fn test_stmt(now: crate::units::UnixSecs<crate::units::OperatorClock>) -> Stmt {
+    open_stmt(&Alert::plain(alerts::Class::Test), now.get())
 }
 
 /// The block health view from the control tables (the status page, `azctl status`).

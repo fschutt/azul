@@ -6,6 +6,8 @@
 //! the killed s3d is still there after [`KILL_GRACE_SECS`], it is stuck in the kernel. Then init
 //! stops kicking the hardware watchdog, and the watchdog resets the machine.
 
+use azlin_proto::units::Secs;
+
 /// How often the admin port is asked.
 pub const PROBE_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 /// No answer this long: s3d is hung.
@@ -41,8 +43,9 @@ impl Liveness {
     /// Judges one probe. `now` and `started` are [`mono`] seconds. `started` is when the running
     /// s3d started, None when none runs. `answered` says whether its admin port gave any HTTP
     /// answer.
-    pub fn step(&mut self, now: u64, started: Option<u64>, answered: bool) -> Verdict {
-        let Some(started) = started else {
+    pub fn step(&mut self, now: Secs, started: Option<Secs>, answered: bool) -> Verdict {
+        let now = now.get();
+        let Some(started) = started.map(Secs::get) else {
             self.last_ok = None;
             self.killed_at = None;
             return Verdict::Fine;
@@ -108,7 +111,7 @@ pub fn thread(
                 let s = started.load(Ordering::Relaxed);
                 let running = (s > 0).then(|| s - 1);
                 let answered = super::upgrade::http_status(admin_port).is_some();
-                match l.step(mono(), running, answered) {
+                match l.step(Secs::new(mono()), running.map(Secs::new), answered) {
                     Verdict::Fine => {
                         if hold.swap(false, Ordering::Relaxed) {
                             crate::initlog!("liveness: s3d answers again; kicking the watchdog");
@@ -142,49 +145,94 @@ mod tests {
     fn an_s3d_that_answers_is_fine() {
         let mut l = Liveness::default();
         for t in (0..1000).step_by(30) {
-            assert_eq!(l.step(t, Some(0), true), Verdict::Fine);
+            assert_eq!(
+                l.step(Secs::new(t), Some(Secs::new(0)), true),
+                Verdict::Fine
+            );
         }
     }
 
     #[test]
     fn an_s3d_that_stops_answering_is_killed_after_90_seconds() {
         let mut l = Liveness::default();
-        assert_eq!(l.step(30, Some(0), true), Verdict::Fine);
-        assert_eq!(l.step(60, Some(0), false), Verdict::Fine);
-        assert_eq!(l.step(119, Some(0), false), Verdict::Fine);
-        assert_eq!(l.step(120, Some(0), false), Verdict::Kill);
+        assert_eq!(
+            l.step(Secs::new(30), Some(Secs::new(0)), true),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(60), Some(Secs::new(0)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(119), Some(Secs::new(0)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(120), Some(Secs::new(0)), false),
+            Verdict::Kill
+        );
         // The kill worked: the supervisor started a new s3d at 125, and it gets its own grace.
-        assert_eq!(l.step(150, Some(125), false), Verdict::Fine);
-        assert_eq!(l.step(214, Some(125), false), Verdict::Fine);
-        assert_eq!(l.step(215, Some(125), false), Verdict::Kill);
+        assert_eq!(
+            l.step(Secs::new(150), Some(Secs::new(125)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(214), Some(Secs::new(125)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(215), Some(Secs::new(125)), false),
+            Verdict::Kill
+        );
     }
 
     #[test]
     fn a_fresh_s3d_gets_its_grace_before_it_counts_as_hung() {
         let mut l = Liveness::default();
-        assert_eq!(l.step(30, Some(0), false), Verdict::Fine);
-        assert_eq!(l.step(60, Some(0), false), Verdict::Fine);
-        assert_eq!(l.step(90, Some(0), false), Verdict::Kill);
+        assert_eq!(
+            l.step(Secs::new(30), Some(Secs::new(0)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(60), Some(Secs::new(0)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(90), Some(Secs::new(0)), false),
+            Verdict::Kill
+        );
     }
 
     #[test]
     fn a_killed_s3d_that_never_goes_stops_the_watchdog() {
         let mut l = Liveness::default();
-        assert_eq!(l.step(90, Some(0), false), Verdict::Kill);
         assert_eq!(
-            l.step(120, Some(0), false),
+            l.step(Secs::new(90), Some(Secs::new(0)), false),
+            Verdict::Kill
+        );
+        assert_eq!(
+            l.step(Secs::new(120), Some(Secs::new(0)), false),
             Verdict::Fine,
             "waiting for the kill"
         );
-        assert_eq!(l.step(209, Some(0), false), Verdict::Fine);
-        assert_eq!(l.step(210, Some(0), false), Verdict::StopKicking);
+        assert_eq!(
+            l.step(Secs::new(209), Some(Secs::new(0)), false),
+            Verdict::Fine
+        );
+        assert_eq!(
+            l.step(Secs::new(210), Some(Secs::new(0)), false),
+            Verdict::StopKicking
+        );
         // The killed s3d went away after all and the new one answers: the kicks start again.
-        assert_eq!(l.step(240, Some(230), true), Verdict::Fine);
+        assert_eq!(
+            l.step(Secs::new(240), Some(Secs::new(230)), true),
+            Verdict::Fine
+        );
     }
 
     #[test]
     fn no_s3d_running_is_the_supervisor_s_business() {
         let mut l = Liveness::default();
-        assert_eq!(l.step(500, None, false), Verdict::Fine);
+        assert_eq!(l.step(Secs::new(500), None, false), Verdict::Fine);
     }
 }

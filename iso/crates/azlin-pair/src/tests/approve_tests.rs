@@ -592,7 +592,7 @@ fn a_request_with_image_fields_out_of_order_is_not_posted() {
             device_id: "d1".into(),
             info: crate::fixtures::phone_info("Phone", &face_key(7)),
             endpoint_id: crate::transport::id_hex(&id(7)),
-            paired_at: 0,
+            paired_at: azlin_proto::units::UnixSecs::new(0),
         },
         pair_key: crate::Secret32::random(),
     };

@@ -756,7 +756,7 @@ pub struct AnnualDoc {
 pub struct FileRow {
     pub name: String,
     pub path: String,
-    pub bytes: usize,
+    pub bytes: azlin_proto::units::ByteSize,
     pub what: String,
 }
 
@@ -1014,7 +1014,7 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8], what: &str) -> anyhow::Resul
     Ok(FileRow {
         name: name.to_string(),
         path: path.display().to_string(),
-        bytes: bytes.len(),
+        bytes: azlin_proto::units::ByteSize::of_len(bytes.len()),
         what: what.to_string(),
     })
 }
@@ -2063,7 +2063,9 @@ pub fn files_text(d: &FilesDoc) -> String {
     for f in &d.files {
         out.push_str(&format!(
             "wrote {} ({} bytes): {}\n",
-            f.path, f.bytes, f.what
+            f.path,
+            f.bytes.get(),
+            f.what
         ));
     }
     for c in &d.checks {

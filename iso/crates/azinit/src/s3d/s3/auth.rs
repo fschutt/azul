@@ -811,7 +811,7 @@ impl S3Access for Auth {
                         return Err(errors::azlin_after(
                             AzlinError::DeletePaused,
                             "deletes are paused for 24 h after a lockdown",
-                            left,
+                            azlin_proto::units::Secs::new(left),
                             &alt,
                             &rid,
                         ));
@@ -888,7 +888,7 @@ impl S3Access for Auth {
                 return Err(errors::azlin_after(
                     AzlinError::Unavailable,
                     "too many requests in flight on this drive",
-                    1,
+                    azlin_proto::units::Secs::new(1),
                     &[],
                     &rid,
                 ));
@@ -904,7 +904,7 @@ impl S3Access for Auth {
                 return Err(errors::azlin_after(
                     AzlinError::Unavailable,
                     "this drive asks more of this node than its share; slow down",
-                    secs,
+                    azlin_proto::units::Secs::new(secs),
                     &[],
                     &rid,
                 ));

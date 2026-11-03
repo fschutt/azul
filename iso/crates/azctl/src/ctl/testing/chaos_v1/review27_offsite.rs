@@ -408,11 +408,11 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
                 wall.as_secs()
             )),
             Some(rep) => {
-                let writing = rep.writing_ms as f64 / 1000.0;
+                let writing = rep.writing_ms.get() as f64 / 1000.0;
                 if writing < 9.0 {
                     Ok(format!(
                         "wrote 60 objects in {writing:.1} s (listing {:.1} s)",
-                        rep.listing_ms as f64 / 1000.0
+                        rep.listing_ms.get() as f64 / 1000.0
                     ))
                 } else {
                     Err(format!(
@@ -442,6 +442,7 @@ async fn node_rss(r: &Run<'_>) -> Result<u64, String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the memory of pid {pid} did not read"))
+        .map(azlin_proto::units::ByteSize::get)
 }
 
 /// R44's memory half (TESTREVIEW27 r44_restore_of_many_objects_under_an_rss_cap): a restore of

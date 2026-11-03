@@ -10,6 +10,7 @@ use super::{
     ProviderEvent, Reversal, Secrets, Session, SessionRequest, Verified, WebhookError,
 };
 use azlin_proto::hrana::HttpPost;
+use azlin_proto::units::{UnixSecs, WorkerClock};
 
 use crate::payments::{webhook_event_time, webhook_signature_ok, SIGNATURE_HEADER};
 use crate::{Request, Response, Service};
@@ -20,8 +21,9 @@ use crate::{Request, Response, Service};
 pub async fn due_approval<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
-    now: i64,
+    now: UnixSecs<WorkerClock>,
 ) -> Result<(), Response> {
+    let now = now.get();
     let due = {
         let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         let due = st.pending_approvals.get(id).is_some_and(|at| *at <= now);

@@ -329,10 +329,14 @@ pub fn log_stmts(node_id: u64, boot: &str, chunks: &[Chunk]) -> Vec<Stmt> {
 }
 
 /// The `node_boot` upsert of `st`.
-/// The hourly retention at unix second `now`: this node's log chunks older than
+/// The hourly retention at `now`: this node's log chunks older than
 /// [`LOGS_KEPT_SECS`] and its boot rows not updated for [`BOOTS_KEPT_SECS`]. Other nodes' rows
 /// are theirs to delete.
-pub fn retention_stmts(node_id: u64, now: i64) -> [Stmt; 2] {
+pub fn retention_stmts(
+    node_id: u64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+) -> [Stmt; 2] {
+    let now = now.get();
     [
         Stmt::new(
             "delete from node_logs where node_id = ? and at < ?",
@@ -703,7 +707,10 @@ impl Shipper {
         let hour = Duration::from_secs(3600);
         if self.pruned.is_none_or(|t| t.elapsed() >= hour) {
             self.pruned = Some(Instant::now());
-            let stmts = retention_stmts(cfg.node_id, crate::util::now());
+            let stmts = retention_stmts(
+                cfg.node_id,
+                azlin_proto::units::UnixSecs::new(crate::util::now()),
+            );
             if let Err(e) = client.execute_many(&stmts).await {
                 say("WARN", &format!("retention: {}", turso_error(e)));
             }
@@ -979,7 +986,11 @@ mod tests {
         );
         // the retention deletes the old chunks: the first one (its lines at 1_790_000_001..256)
         let t = 1_790_000_000 + LOGS_KEPT_SECS.to_i64() + 2;
-        let gone = run(&db, &retention_stmts(7, t)[0]).unwrap();
+        let gone = run(
+            &db,
+            &retention_stmts(7, azlin_proto::units::UnixSecs::new(t))[0],
+        )
+        .unwrap();
         assert_eq!(gone, 1, "the first chunk (its lines at 1_790_000_001..256)");
     }
 
@@ -1020,7 +1031,7 @@ mod tests {
         st.updated_at = now - 60;
         run(&db, &boot_stmt(7, &st)).unwrap();
         let mut deleted = 0;
-        for s in retention_stmts(7, now) {
+        for s in retention_stmts(7, azlin_proto::units::UnixSecs::new(now)) {
             deleted += run(&db, &s).unwrap();
         }
         let count = |table: &str, node: u64, boot: &str| -> i64 {

@@ -437,7 +437,13 @@ pub fn restore_text(r: &RestoreState) -> String {
         RestoreState::Starting | RestoreState::Listing => format!("{} the copy", r.name()),
         RestoreState::Writing(p) => format!(
             "writing: {} of {} objects ({} bytes), {} kept, {} failed, directory {} of {}",
-            p.done, p.total, p.bytes, p.kept, p.failed, p.dirs, p.of_dirs
+            p.done,
+            p.total,
+            p.bytes.get(),
+            p.kept,
+            p.failed,
+            p.dirs,
+            p.of_dirs
         ),
         RestoreState::Done(_) => match r.passes() {
             Ok(line) => format!("done: {line}"),
@@ -460,10 +466,10 @@ pub fn audit_text(a: Option<&OffsiteAudit>) -> String {
     let Some(last) = &a.last else {
         return format!("audit: no pass finished yet{running}\n");
     };
-    let done = azlin_proto::time::rfc3339(last.done_at);
+    let done = azlin_proto::time::rfc3339(last.done_at.get());
     let mut out = format!(
         "audit: last pass {done}{running}: {} versions checked, {} read back ({} bytes), {} gaps found, {} written again\n",
-        last.checked, last.read_back, last.read_bytes, last.found, last.rewritten
+        last.checked, last.read_back, last.read_bytes.get(), last.found, last.rewritten
     );
     for g in last.gaps.iter().filter(|g| !g.rewritten) {
         out.push_str(&format!(

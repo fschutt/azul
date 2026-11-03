@@ -59,7 +59,7 @@ async fn cas_only_one_writer_wins() -> anyhow::Result<()> {
 #[ignore]
 async fn big_object_multipart_and_parallel_get() -> anyhow::Result<()> {
     let mut b = bucket().await?;
-    b.part_size = 5 * 1024 * 1024;
+    b.part_size = azlin_proto::units::ByteSize::mib(5);
     let data: Vec<u8> = (0..23 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
     let h = blake3::hash(&data);
     b.put("t/big.bin", data).await?;

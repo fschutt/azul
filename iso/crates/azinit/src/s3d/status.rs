@@ -36,6 +36,7 @@ use serde_json::json;
 use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
+use azlin_proto::units::{ByteSize, Secs, UnixSecs};
 
 /// Status events: what a long operation does (membership changes, the slot audit, repair,
 /// rebalances, upgrade gates), for `node_events` at level `info`. The heartbeat ships them next
@@ -220,7 +221,7 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
         ready,
         reason,
         draining: node.draining.load(Ordering::Relaxed),
-        uptime_secs: now() - node.started_at,
+        uptime_secs: Secs::from_i64(now() - node.started_at).unwrap_or_default(),
         role: role_of(&m),
         term: m.current_term,
         leader: m.current_leader,
@@ -255,16 +256,16 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
         iroh_addrs: super::IROH_ADDRS.get().cloned().unwrap_or_default(),
         disk_used: used,
         disk_total: total,
-        stored_bytes: bytes,
+        stored_bytes: bytes.map(ByteSize::new),
         objects,
         tombstones,
-        garbage_bytes: garbage,
+        garbage_bytes: garbage.map(ByteSize::new),
         missing_pieces: missing,
         missing_pieces_block: missing_all,
         repair_bytes_left: node.repair.bytes_left.load(Ordering::Relaxed),
         repair_rate: node.repair.rate.load(Ordering::Relaxed),
         audit: node.repair.audit.status(),
-        control_fetched_at: st.snap.fetched_at,
+        control_fetched_at: UnixSecs::new(st.snap.fetched_at),
         control_fresh: node.control.is_fresh(),
         control_error: node
             .control
@@ -298,8 +299,8 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
         // init's node firewall and vSwitch VLAN
         net: super::netops::status(),
         admin_token: AdminTokenLife {
-            set_at: token_set_at,
-            expires_at: token_expires_at,
+            set_at: UnixSecs::new(token_set_at),
+            expires_at: UnixSecs::new(token_expires_at),
         },
         // how s3d split the RAM, the object cache's size and hits, what the pressure guard last
         // saw: shown as they are (no code reads them)
@@ -1298,7 +1299,7 @@ async fn route(
                 node.control.extra_age.store(0, Ordering::Relaxed);
             }
             if let Some(a) = v.control_age_secs {
-                node.control.extra_age.store(a, Ordering::Relaxed);
+                node.control.extra_age.store(a.to_i64(), Ordering::Relaxed);
             }
             if let Some(b) = v.blackhole_peers {
                 node.cluster.blackhole.store(b, Ordering::Relaxed);
@@ -1384,7 +1385,7 @@ async fn route(
             let docs: Vec<NodeEventDoc> = ev
                 .iter()
                 .map(|e| NodeEventDoc {
-                    at: e.at,
+                    at: UnixSecs::new(e.at),
                     level: e.level.to_string(),
                     kind: e.kind.to_string(),
                     message: scrub(&e.message),
@@ -2098,7 +2099,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 // sent again after a lost answer or a failed statement: each row once (K2-7)
                 azlin_proto::stmts::node_event_once(
                     node.node_id as i64,
-                    q.at,
+                    azlin_proto::units::UnixSecs::new(q.at),
                     &q.level,
                     &q.kind,
                     &q.message,

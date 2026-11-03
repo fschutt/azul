@@ -2151,7 +2151,7 @@ fn remove_staging_left(dirs: &[PathBuf]) -> Vec<PathBuf> {
 /// moved in whole, the copies left on the data disks removed (K1-2, K4-12). Said in the log; a
 /// problem is an event, and the next start tries again.
 fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) -> anyhow::Result<()> {
-    let s = state::settle(home, dirs, now());
+    let s = state::settle(home, dirs, azlin_proto::units::UnixSecs::new(now()));
     if !s.damaged.is_empty() {
         // never a guess: which set is the node's newest decides what is removed (test review 3)
         crate::event!(

@@ -140,8 +140,12 @@ pub fn fold_day_now(day: &str, last_day: &str, batch_full: bool, days_in_batch: 
 /// Rows of `block_stats` / `disk_health` read at once.
 const PAGE: i64 = 4000;
 
-/// One compaction pass. `raw_secs` overrides the 3-day raw window (test hooks only).
-pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, String> {
+/// One compaction pass. `raw_window` overrides the 3-day raw window (test hooks only).
+pub async fn compact(
+    node: &Node,
+    raw_window: Option<azlin_proto::units::Secs>,
+) -> Result<Outcome, String> {
+    let raw_secs = raw_window.map(azlin_proto::units::Secs::to_i64);
     let client = node.control.client().ok_or("no control plane")?;
     let st = node.control.get();
     let block_id = st.block().ok_or("no block")?.id;

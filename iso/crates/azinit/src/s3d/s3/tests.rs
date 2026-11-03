@@ -1230,7 +1230,13 @@ fn the_delete_pause_answers_delete_paused_and_how_long_it_still_holds() {
     );
     assert_eq!(auth::delete_pause_left(Some(1_000), 1_000), None);
     assert_eq!(auth::delete_pause_left(None, 1_000), None);
-    let e = errors::azlin_after(AzlinError::DeletePaused, "paused", 86_400, &[], "n1-2");
+    let e = errors::azlin_after(
+        AzlinError::DeletePaused,
+        "paused",
+        azlin_proto::units::Secs::hours(24),
+        &[],
+        "n1-2",
+    );
     let h = e.headers().cloned().unwrap_or_default();
     assert_eq!(h.get("x-azlin-error").unwrap(), "delete_paused");
     assert_eq!(h.get("retry-after").unwrap(), "86400");

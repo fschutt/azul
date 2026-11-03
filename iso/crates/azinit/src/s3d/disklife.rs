@@ -53,6 +53,7 @@ use super::health::HealthFiles;
 use super::store::shard::reader::ReadStats;
 use super::Node;
 use crate::util::{now, safe_fs};
+use azlin_proto::units::{Millis, Secs, UnixSecs};
 
 /// How often every disk is looked at on the image, and in process mode.
 pub const LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
@@ -329,7 +330,7 @@ fn keep_hour(seen: &mut Vec<(i64, u64)>, now: i64) {
 pub fn store_stat(r: &ReadStats) -> BlockStat {
     BlockStat {
         reads: r.preads,
-        read_ms: r.read_ms,
+        read_ms: r.read_ms.get(),
     }
 }
 
@@ -558,9 +559,9 @@ pub fn progress_view(p: &Progress) -> azlin_proto::admin_doc::BurnInView {
         phase: p.phase,
         phase_permille: p.phase_permille,
         permille,
-        started_at: p.started_at,
-        updated_at: p.updated_at,
-        eta_secs: eta,
+        started_at: UnixSecs::new(p.started_at),
+        updated_at: UnixSecs::new(p.updated_at),
+        eta_secs: eta.and_then(Secs::from_i64),
         target: p.target,
         written: p.written,
         verified: p.verified,
@@ -568,7 +569,7 @@ pub fn progress_view(p: &Progress) -> azlin_proto::admin_doc::BurnInView {
         read_errors: p.read_errors,
         write_errors: p.write_errors,
         slow_reads: p.slow_reads,
-        max_read_ms: p.max_read_ms,
+        max_read_ms: Millis::new(p.max_read_ms),
         write_mbps: p.write_mbps,
         read_mbps: p.read_mbps,
         short_test: p.short_test,

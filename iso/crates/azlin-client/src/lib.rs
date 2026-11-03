@@ -321,7 +321,7 @@ pub struct Bucket {
     pub transport: Transport,
     /// Direct node URLs (layer 3) and what `x-azlin-alt-endpoints` told us (layer 2).
     pub alternatives: Arc<Mutex<Vec<String>>>,
-    pub part_size: usize,
+    pub part_size: azlin_proto::units::ByteSize,
     pub parallel: usize,
 }
 
@@ -333,7 +333,7 @@ impl Bucket {
             creds,
             transport: Transport::http(),
             alternatives: Arc::new(Mutex::new(vec![])),
-            part_size: 8 * 1024 * 1024,
+            part_size: azlin_proto::units::ByteSize::mib(8),
             parallel: 4,
         }
     }
@@ -383,7 +383,7 @@ impl Bucket {
     }
 
     pub async fn put(&self, key: &str, data: Vec<u8>) -> anyhow::Result<String> {
-        if data.len() > self.part_size * 2 {
+        if data.len() > self.part_size.to_usize() * 2 {
             return self.put_multipart(key, data).await;
         }
         let (st, h, body) = self
@@ -475,12 +475,12 @@ impl Bucket {
         let Some((len, _)) = self.head(key).await? else {
             return Ok(None);
         };
-        if len as usize <= self.part_size {
+        if len as usize <= self.part_size.to_usize() {
             return self.get(key).await;
         }
         let ranges: Vec<(u64, u64)> = (0..len)
-            .step_by(self.part_size)
-            .map(|s| (s, (s + self.part_size as u64 - 1).min(len - 1)))
+            .step_by(self.part_size.to_usize())
+            .map(|s| (s, (s + self.part_size.get() - 1).min(len - 1)))
             .collect();
         let mut out = vec![0u8; len as usize];
         let sem = Arc::new(tokio::sync::Semaphore::new(self.parallel));
@@ -525,7 +525,7 @@ impl Bucket {
         let data = Arc::new(data);
         let sem = Arc::new(tokio::sync::Semaphore::new(self.parallel));
         let mut tasks = Vec::new();
-        let n_parts = data.len().div_ceil(self.part_size);
+        let n_parts = data.len().div_ceil(self.part_size.to_usize());
         for i in 0..n_parts {
             let me = self.clone();
             let key = key.to_string();
@@ -537,8 +537,8 @@ impl Bucket {
                     .acquire_owned()
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
-                let start = i * me.part_size;
-                let end = ((i + 1) * me.part_size).min(data.len());
+                let start = i * me.part_size.to_usize();
+                let end = ((i + 1) * me.part_size.to_usize()).min(data.len());
                 let part = data[start..end].to_vec();
                 let (st, h, body) = me
                     .send(|c| c.upload_part(now(), &key, &id, i as u32 + 1, part.clone()))

@@ -279,8 +279,8 @@ impl ObjectCache {
     }
 
     /// Bytes held now, the entries' overhead included.
-    pub fn bytes(&self) -> u64 {
-        self.lock().bytes
+    pub fn bytes(&self) -> azlin_proto::units::ByteSize {
+        azlin_proto::units::ByteSize::new(self.lock().bytes)
     }
 
     /// The limit now.

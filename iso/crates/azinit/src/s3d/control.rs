@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::util::http::ControlClient;
 use crate::util::now;
+use azlin_proto::units::{Secs, UnixSecs};
 
 /// The snapshot plus everything unsealed from it. Replaced whole on every successful poll.
 pub struct Unsealed {
@@ -538,8 +539,8 @@ impl Control {
             .map(|p| azlin_proto::admin_doc::TrustedKey {
                 gen: p.gen,
                 key_id: master::key_id(&p.pubkey),
-                activated_at: p.activated_at,
-                retires_at: t.retires_at(p.gen, st.overlap),
+                activated_at: UnixSecs::new(p.activated_at),
+                retires_at: t.retires_at(p.gen, st.overlap).map(UnixSecs::new),
             })
             .collect();
         azlin_proto::admin_doc::MasterTrustStatus {
@@ -548,7 +549,7 @@ impl Control {
             newest: t.newest(),
             keys,
             refused: t.refused.clone(),
-            overlap_secs: st.overlap,
+            overlap_secs: Secs::from_i64(st.overlap).unwrap_or_default(),
         }
     }
 

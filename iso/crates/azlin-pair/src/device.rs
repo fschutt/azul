@@ -224,8 +224,8 @@ pub struct DeviceRecord {
     /// Its iroh endpoint id in hex, as the connection proved it: the only peer the approval
     /// endpoint lets in for this device.
     pub endpoint_id: String,
-    /// When it was paired (unix seconds).
-    pub paired_at: i64,
+    /// When it was paired, on the computer's clock.
+    pub paired_at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
 }
 
 impl DeviceRecord {

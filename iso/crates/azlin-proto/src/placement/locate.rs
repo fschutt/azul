@@ -59,7 +59,8 @@ pub struct ShardFound {
     /// `ok` (at its home), `substitute` (held elsewhere), `missing`, `unreachable`.
     pub state: String,
     pub len: Option<u32>,
-    pub written_at: Option<i64>,
+    /// When the copy was written, on the holding node's clock.
+    pub written_at: Option<crate::units::UnixSecs<crate::units::NodeClock>>,
 }
 
 /// What a node answers for `POST /admin/pg/locate`: the shards of one chunk as it finds them.

@@ -8,6 +8,7 @@
 //! what it was; where it stands is part of [`CopyState`], so a restarted server goes on with it.
 
 use super::*;
+use azlin_proto::units::UnixSecs;
 
 /// node_config's key for the time between two passes (seconds; [`AUDIT_SECS`] when unset).
 pub const AUDIT_KEY: &str = "offsite_audit_secs";
@@ -246,13 +247,13 @@ pub async fn step<S: Source + ?Sized>(
             .audit
             .last
             .as_ref()
-            .is_none_or(|l| now.saturating_sub(l.done_at) >= plan.every_secs);
+            .is_none_or(|l| now.saturating_sub(l.done_at.get()) >= plan.every_secs);
         if !due {
             return Ok(None);
         }
         st.audit.cursor = Some(VersionCursor::default());
         st.audit.running = Summary {
-            started_at: now,
+            started_at: UnixSecs::new(now),
             ..Summary::default()
         };
     }
@@ -290,7 +291,7 @@ pub async fn step<S: Source + ?Sized>(
         return Ok(None);
     }
     let mut summary = std::mem::take(&mut st.audit.running);
-    summary.done_at = now;
+    summary.done_at = UnixSecs::new(now);
     st.audit.cursor = None;
     st.audit.last = Some(summary.clone());
     Ok(Some(summary))
@@ -375,16 +376,16 @@ async fn check_one<S: Source + ?Sized>(
     } else {
         None
     };
-    let seed = audit.started_at;
+    let seed = audit.started_at.get();
     if gap.is_none()
         && sampled(seed, row, plan.sample_one_in)
-        && audit.read_bytes.saturating_add(meta.size.get()) <= plan.read_budget
+        && audit.read_bytes.saturating_add(meta.size) <= ByteSize::new(plan.read_budget)
     {
         match read_back(dav, row, &meta, &path).await? {
             Ok(n) => {
                 let audit = &mut st.audit.running;
                 audit.read_back = audit.read_back.saturating_add(1);
-                audit.read_bytes = audit.read_bytes.saturating_add(n);
+                audit.read_bytes = audit.read_bytes.saturating_add(ByteSize::new(n));
             }
             Err(kind) => gap = Some(kind),
         }

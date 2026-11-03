@@ -111,7 +111,7 @@ pub fn smart_flags(rows: &[DiskRow]) -> Vec<SmartFlag> {
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckDoc {
     pub cluster: String,
-    pub at: i64,
+    pub at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
     /// The published map's epoch.
     pub epoch: Option<u64>,
     pub verdict: Level,
@@ -194,7 +194,7 @@ pub async fn check(
     let a = assess(&input);
     Ok(CheckDoc {
         cluster: cluster.to_string(),
-        at: input.now,
+        at: azlin_proto::units::UnixSecs::new(input.now),
         epoch: Some(m.epoch),
         verdict: a.verdict,
         rows: a.rows,

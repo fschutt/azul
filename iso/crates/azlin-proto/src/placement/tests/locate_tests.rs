@@ -132,7 +132,7 @@ fn a_chunk_is_whole_with_all_six_at_home_and_readable_with_four_held() {
         at,
         state: state.into(),
         len: at.map(|_| 1024),
-        written_at: at.map(|_| 1_760_000_000),
+        written_at: at.map(|_| crate::units::UnixSecs::new(1_760_000_000)),
     };
     let mut w = ChunkWhere {
         pg: 7,

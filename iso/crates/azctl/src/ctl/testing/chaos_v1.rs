@@ -26,6 +26,7 @@ use azlin_proto::pghealth::{ChunkCheck, NodeCheck, ShardState};
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::ClusterMap;
+use azlin_proto::units::ByteSize;
 use serde_json::{json, Value};
 
 use super::super::canary::pattern;
@@ -227,7 +228,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         needs: SCRUBS,
         stage: Stage::Zero,
         quick: false,
-        body: Body::Disks { count: 1, fault: r#"{"misdirected": {"every": 7, "shift_bytes": -1048576}}"#, gap: 0, hold: 10, heal: true },
+        body: Body::Disks { count: 1, fault: r#"{"misdirected": {"every": 7, "shift_bytes": 1048576, "backward": true}}"#, gap: 0, hold: 10, heal: true },
     },
     StoreScenario {
         name: "bit-rot-data-shard",
@@ -1797,7 +1798,7 @@ impl Run<'_> {
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let key = format!("{prefix}{i:06}");
-            let body = pattern(&key, size);
+            let body = pattern(&key, ByteSize::of_len(size));
             let hash = *blake3::hash(&body).as_bytes();
             let (st, _) = self.put(&key, body).await?;
             if st != 200 {
@@ -2242,11 +2243,11 @@ async fn disks_body(
         }
     };
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let parsed: Result<Value, String> = serde_json::from_str(fault).map_err(|e| e.to_string());
     for (i, label) in victims.iter().enumerate() {
         if i > 0 {
-            tokio::time::sleep(r.cx.hold(gap)).await;
+            tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(gap))).await;
         }
         suite
             .run(&format!("{label}: {fault}"), || async {
@@ -2272,7 +2273,7 @@ async fn disks_body(
             )
             .await;
     }
-    tokio::time::sleep(r.cx.hold(hold)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(hold))).await;
     // every victim's fault changed an I/O: a fault that never fired judged a healthy store
     // (ARCH27 K13: every Body::Disks proves its fault)
     suite
@@ -2356,7 +2357,7 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
     let log = Path::new(&r.node.dir).join("s3d.log");
     let logged = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     // the harness's writes just before the crash: with the load running, a crash after 3 passes
     // often comes before any write of the loop below is answered (TESTROUND28: crash-after-fsync
     // "no write of the harness was answered before the crash")
@@ -2365,7 +2366,7 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
         .run("3 writes of the harness just before the crash", || async {
             for i in 0..3 {
                 let key = format!("chaos-store/{}/before/{i}", r.sc.name);
-                let body = pattern(&key, 256 * 1024 + i);
+                let body = pattern(&key, ByteSize::of_len(256 * 1024 + i));
                 match r.put(&key, body.clone()).await {
                     Ok((200, _)) => acked.push((key, *blake3::hash(&body).as_bytes())),
                     Ok((st, _)) => return Err(format!("PUT {key}: {st}")),
@@ -2400,7 +2401,7 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
                     return Err(format!("{} still runs after 90 s", r.node.name));
                 }
                 let key = format!("chaos-store/{}/inflight/{i:06}", r.sc.name);
-                let body = pattern(&key, 256 * 1024 + i);
+                let body = pattern(&key, ByteSize::of_len(256 * 1024 + i));
                 match r.put(&key, body.clone()).await {
                     Ok((200, _)) => acked.push((key, *blake3::hash(&body).as_bytes())),
                     _ => inflight.push((key, body)),
@@ -2513,7 +2514,7 @@ async fn power_cut_body(r: &Run<'_>, suite: &mut Suite, torn: bool) {
         })
         .await;
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(6)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(6))).await;
     let log = Path::new(&r.node.dir).join("s3d.log");
     let logged = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     suite
@@ -3107,7 +3108,7 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
     // load managed to write on a busy machine
     let objs = seed_step(r, suite, 400, 1024).await;
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(8)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(8))).await;
     // repair is paused, so the three failures overlap as they would within one rebuild
     suite.run("pause repair", || r.pause_repair(true)).await;
     // a chunk written within the copier's lag before its three disks die exists nowhere else
@@ -3315,7 +3316,9 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
         .run("one chunk written with a wrong parity shard", || async {
             dh::set_fault(&r.node, json!({"corrupt_parity": 1})).await?;
             let key = format!("chaos-store/{}/wrong-parity", r.sc.name);
-            let (st, _) = r.put(&key, pattern(&key, 4 * 1024 * 1024)).await?;
+            let (st, _) = r
+                .put(&key, pattern(&key, ByteSize::of_len(4 * 1024 * 1024)))
+                .await?;
             if st == 200 {
                 Ok(key)
             } else {
@@ -3417,7 +3420,7 @@ async fn lying_fsync(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     suite
         .run("cut the power", || async {
             // the node dies without answering: a transport error is the expected reply
@@ -3921,7 +3924,7 @@ async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     finish(r, suite, load, expect_of(0, 6)).await;
     // a temp file: the next drill writes its own
     let _ = std::fs::remove_file(&export);
@@ -3951,7 +3954,9 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
                 .await?;
                 let key = format!("chaos-store/{}/abandoned", r.sc.name);
                 // the PUT never gets an answer: the node dies first
-                let _ = r.put(&key, pattern(&key, 9 * 1024 * 1024)).await;
+                let _ = r
+                    .put(&key, pattern(&key, ByteSize::of_len(9 * 1024 * 1024)))
+                    .await;
                 wait_dead(&r.node, Duration::from_secs(30)).await?;
                 crash_logged(&log, logged, "before_commit")
             },
@@ -4040,7 +4045,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
 
 async fn leader_loss(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     let leader = r.dev().leader().await;
     let victim = leader.as_deref().and_then(|l| r.dev().node(l)).cloned();
     let Some(victim) = victim else {
@@ -4058,7 +4063,7 @@ async fn leader_loss(r: &Run<'_>, suite: &mut Suite) {
             || async { dh::kill_node(&victim, true) },
         )
         .await;
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     suite
         .run("a new leader took over", || async {
             match r.dev().leader().await {
@@ -4083,7 +4088,7 @@ async fn leader_loss(r: &Run<'_>, suite: &mut Suite) {
             let key = format!("chaos-store/{}/after", r.sc.name);
             let mut last = 0;
             for _ in 0..10 {
-                last = r.put(&key, pattern(&key, 4096)).await?.0;
+                last = r.put(&key, pattern(&key, ByteSize::of_len(4096))).await?.0;
                 if last == 200 {
                     return Ok("200".to_string());
                 }
@@ -4103,7 +4108,12 @@ async fn ingest_crash(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
     let t = &r.cx.target;
     let key = format!("chaos-store/{}/multipart", r.sc.name);
-    let part = |i: u32| pattern(&format!("{key}#{i}"), 5 * 1024 * 1024 + i as usize);
+    let part = |i: u32| {
+        pattern(
+            &format!("{key}#{i}"),
+            ByteSize::of_len(5 * 1024 * 1024 + i as usize),
+        )
+    };
     let mut etags: Vec<(u32, String)> = Vec::new();
     let mut upload = String::new();
     let started = Instant::now();
@@ -4227,11 +4237,13 @@ async fn all_full(r: &Run<'_>, suite: &mut Suite) {
             })
             .await;
     }
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     suite
         .run("a PUT fails cleanly, never 200", || async {
             let key = format!("chaos-store/{}/no-room", r.sc.name);
-            let (st, _) = r.put(&key, pattern(&key, 300 * 1024)).await?;
+            let (st, _) = r
+                .put(&key, pattern(&key, ByteSize::of_len(300 * 1024)))
+                .await?;
             if st == 507 || st == 503 {
                 Ok(format!("{st}"))
             } else {
@@ -4265,7 +4277,9 @@ async fn all_full(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("with space back, writes work again", || async {
             let key = format!("chaos-store/{}/room-again", r.sc.name);
-            let (st, _) = r.put(&key, pattern(&key, 300 * 1024)).await?;
+            let (st, _) = r
+                .put(&key, pattern(&key, ByteSize::of_len(300 * 1024)))
+                .await?;
             if st == 200 {
                 Ok("200".to_string())
             } else {
@@ -4409,7 +4423,7 @@ async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
                     ));
                 }
                 let key = format!("chaos-store/{}/fill/{i:06}", r.sc.name);
-                let (st, _) = r.put(&key, pattern(&key, OBJECT as usize)).await?;
+                let (st, _) = r.put(&key, pattern(&key, ByteSize::of_len(OBJECT as usize))).await?;
                 if st != 200 {
                     return Err(format!("PUT {key}: {st} at {:.0} %", fill(r).await? * 100.0));
                 }
@@ -4498,7 +4512,7 @@ async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
 
 async fn weight_storm(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let ids: Vec<u32> = match r.status().await {
         Ok(st) => st.disks.iter().filter_map(|d| d.id).collect(),
         Err(e) => {
@@ -5094,7 +5108,7 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
             }
         })
         .await;
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     suite
         .run(&format!("no new shard lands on {label}"), || async {
             let now = r.status().await?.disk(label).map(|d| d.puts).unwrap_or(0);
@@ -5749,7 +5763,7 @@ async fn audit_finds_no_gap(r: &Run<'_>, suite: &mut Suite) {
             wait_audit(
                 r,
                 after,
-                |l| l.started_at >= after && l.checked > 0 && l.read_back > 0 && l.found == 0,
+                |l| l.started_at.get() >= after && l.checked > 0 && l.read_back > 0 && l.found == 0,
                 Duration::from_secs(300),
             )
         })
@@ -6053,7 +6067,7 @@ async fn wait_audit(
     let mut seen = String::from("none");
     loop {
         match last_audit(r).await {
-            Ok(Some(l)) if l.done_at > after => {
+            Ok(Some(l)) if l.done_at.get() > after => {
                 if ok(&l) {
                     return Ok(super::truncate(&format!("{l:?}"), 300));
                 }
@@ -6284,7 +6298,13 @@ async fn put_on(
     let t = &r.cx.target;
     let resp = send(
         &t.http,
-        c.put_object((t.now)(), key, pattern(key, size), "", vec![]),
+        c.put_object(
+            (t.now)(),
+            key,
+            pattern(key, ByteSize::of_len(size)),
+            "",
+            vec![],
+        ),
     )
     .await
     .map_err(|e| format!("PUT {key}: {e:#}"))?;
@@ -6423,7 +6443,7 @@ async fn quota_overwrite_and_multipart(
                     .to_string();
                 let part = send(
                     &t.http,
-                    c.upload_part((t.now)(), "mp.bin", &id, 1, pattern("mp.bin", part_size)),
+                    c.upload_part((t.now)(), "mp.bin", &id, 1, pattern("mp.bin", ByteSize::of_len(part_size))),
                 )
                 .await
                 .map_err(|e| format!("{e:#}"))?;
@@ -6470,7 +6490,7 @@ async fn quota_overwrite_and_multipart(
                     .to_string();
                 let part = send(
                     &t.http,
-                    c.upload_part((t.now)(), "mp2.bin", &id, 1, pattern("mp2.bin", part_size)),
+                    c.upload_part((t.now)(), "mp2.bin", &id, 1, pattern("mp2.bin", ByteSize::of_len(part_size))),
                 )
                 .await
                 .map_err(|e| format!("{e:#}"))?;
@@ -6554,7 +6574,13 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
                         .to_string();
                 let part = send(
                     &t.http,
-                    c.upload_part((t.now)(), &key, &id, 1, pattern(&key, 512 * 1024)),
+                    c.upload_part(
+                        (t.now)(),
+                        &key,
+                        &id,
+                        1,
+                        pattern(&key, ByteSize::of_len(512 * 1024)),
+                    ),
                 )
                 .await
                 .map_err(|e| format!("{e:#}"))?;
@@ -6583,7 +6609,11 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
         .run("their reserved bytes are free again", || async {
             let later = Ahead::new(r, &c.bucket, "d_quota", 8 * 86_400)?;
             match later
-                .put(r, "big.bin", pattern("big.bin", 1024 * 1024))
+                .put(
+                    r,
+                    "big.bin",
+                    pattern("big.bin", ByteSize::of_len(1024 * 1024)),
+                )
                 .await?
             {
                 (200, _) => Ok("1 MiB fits".to_string()),
@@ -6759,7 +6789,13 @@ async fn multipart_abort(r: &Run<'_>, suite: &mut Suite) {
                 for i in 1..=2u32 {
                     let part = send(
                         &t.http,
-                        c.upload_part((t.now)(), key, &id, i, pattern(key, 600 * 1024)),
+                        c.upload_part(
+                            (t.now)(),
+                            key,
+                            &id,
+                            i,
+                            pattern(key, ByteSize::of_len(600 * 1024)),
+                        ),
                     )
                     .await
                     .map_err(|e| format!("{e:#}"))?;
@@ -6816,7 +6852,7 @@ async fn edge_sizes(r: &Run<'_>, suite: &mut Suite) {
         let key = format!("chaos-store/{}/{size}", r.sc.name);
         suite
             .run(&format!("{size} B: bytes, size and ETag"), || async {
-                let body = pattern(&key, size);
+                let body = pattern(&key, ByteSize::of_len(size));
                 let (st, etag) = r.put(&key, body.clone()).await?;
                 if st != 200 {
                     return Err(format!("PUT {st}"));
@@ -6877,7 +6913,7 @@ async fn small_files(r: &Run<'_>, suite: &mut Suite) {
             || async {
                 let failed: Vec<String> = futures::stream::iter(keys.iter())
                     .map(|(key, size)| async move {
-                        match r.put(key, pattern(key, *size)).await {
+                        match r.put(key, pattern(key, ByteSize::of_len(*size))).await {
                             Ok((200, _)) => None,
                             Ok((st, _)) => Some(format!("{key}: {st}")),
                             Err(e) => Some(e),
@@ -6904,7 +6940,7 @@ async fn small_files(r: &Run<'_>, suite: &mut Suite) {
             let bad: Vec<String> = futures::stream::iter(keys.iter())
                 .map(|(key, size)| async move {
                     match r.get(key).await {
-                        Ok((200, body)) if body == pattern(key, *size) => None,
+                        Ok((200, body)) if body == pattern(key, ByteSize::of_len(*size)) => None,
                         Ok((200, _)) => Some(format!("{key}: WRONG BYTES")),
                         Ok((st, _)) => Some(format!("{key}: {st}")),
                         Err(e) => Some(e),
@@ -7117,7 +7153,7 @@ async fn slowloris(r: &Run<'_>, suite: &mut Suite) {
             Ok(None)
         }));
     }
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     // the node counts the slow connections while they are open (well before the 30 s header
     // timeout), and stays within its cap (ARCH27 K13 slowloris: this check passed on any answer)
     suite
@@ -7234,7 +7270,7 @@ async fn conn_reset(r: &Run<'_>, suite: &mut Suite) {
     let mut unknown = Vec::new();
     for i in 0..60 {
         let key = format!("chaos-store/{}/{i:03}", r.sc.name);
-        let body = pattern(&key, 1024 * 1024 + i);
+        let body = pattern(&key, ByteSize::of_len(1024 * 1024 + i));
         let mut done = false;
         for _ in 0..8 {
             match send(
@@ -7342,7 +7378,12 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
     // an upload begun before the jump, a part while the clock is ahead, completed after it is
     // back: its session spans both jumps (TESTREVIEW27 session_spans_clock_jump)
     let key = format!("chaos-store/{}/across-the-jump", r.sc.name);
-    let part = |i: u32| pattern(&format!("{key}#{i}"), 5 * 1024 * 1024 + i as usize);
+    let part = |i: u32| {
+        pattern(
+            &format!("{key}#{i}"),
+            ByteSize::of_len(5 * 1024 * 1024 + i as usize),
+        )
+    };
     let mut upload: Option<(String, Vec<(u32, String)>)> = None;
     suite
         .run(
@@ -7362,7 +7403,7 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     // the node took each offset: its status says so (nothing proved it applied)
     let set_offset = |secs: i64| async move {
         dh::set_fault(&r.node, json!({"clock_offset": secs})).await?;
@@ -7386,7 +7427,7 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
             Ok("taken".to_string())
         })
         .await;
-    tokio::time::sleep(r.cx.hold(15)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(15))).await;
     suite.run("and back", || set_offset(0)).await;
     suite
         .run("the upload completes after the jump, whole", || async {
@@ -7412,7 +7453,7 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
@@ -7475,7 +7516,7 @@ async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
             idle.push(s);
         }
     }
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     suite
         .run("the node is alive with 400 idle clients", || async {
             let alive = dh::node_pid(&r.node).map(dev::pid_alive).unwrap_or(false);
@@ -7494,7 +7535,7 @@ async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
             "fd_cap_s3_serves_after: S3 serves again once the idle clients went",
             || async {
                 let key = format!("chaos-store/{}/after-the-cap", r.sc.name);
-                let body = pattern(&key, 4096);
+                let body = pattern(&key, ByteSize::of_len(4096));
                 let deadline = Instant::now() + Duration::from_secs(60);
                 loop {
                     let put = r.put(&key, body.clone()).await;
@@ -7969,7 +8010,7 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
     };
     let victims = vec![victim.clone()];
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(4)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     suite
         .run(&format!("{victim}: {LATENCY_TAIL}"), || async {
             let f: Value = serde_json::from_str(LATENCY_TAIL).map_err(|e| e.to_string())?;
@@ -7999,7 +8040,7 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
     }
     for i in 0..60u32 {
         let key = format!("chaos-store/{}/tail/{i}", r.sc.name);
-        let body = pattern(&key, 256 * 1024);
+        let body = pattern(&key, ByteSize::of_len(256 * 1024));
         let started = Instant::now();
         let put = r.put(&key, body).await;
         puts.push(started.elapsed().as_millis() as u64);
@@ -8081,7 +8122,7 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
     // the same load before and during: measured without it first, the load alone took p99 from
     // 11 ms to 271 ms on a laptop and the check blamed the repair
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     let before = p99(&objs).await;
     kill_disks(r, suite, 1).await;
     // measured once repair moves: 5 s after the failure it had repaired nothing yet (running,
@@ -8366,7 +8407,7 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
         return;
     };
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     suite
         .run(
             &format!("datacenter 3 goes dark ({} servers)", gone.len()),
@@ -8434,7 +8475,7 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
             || async {
                 let deadline = Instant::now() + Duration::from_secs(120);
                 loop {
-                    match r.put(&key, pattern(&key, SIZE)).await {
+                    match r.put(&key, pattern(&key, ByteSize::of_len(SIZE))).await {
                         Ok((200, _)) => {
                             acked = true;
                             return Ok("200".to_string());
@@ -8538,7 +8579,7 @@ async fn server_liveness(dev: &DevView) -> Result<Vec<(u64, Liveness)>, String> 
 
 async fn upgrade_in_maintenance(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     let dev = r.dev();
     let ctl = dev.ctl();
     let version = format!("v-maint-{}", azinit::util::now() % 100_000);
@@ -8769,7 +8810,7 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
             })
             .await;
     }
-    tokio::time::sleep(r.cx.hold(30)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(30))).await;
     suite
         .run(
             "shard_resets_on_every_link: the proxy reset transfers to every server",

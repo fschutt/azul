@@ -109,7 +109,7 @@ struct Envelope<'a, T: Serialize> {
     contract: u32,
     command: Option<&'a str>,
     env: Option<&'a str>,
-    at: i64,
+    at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
     #[serde(flatten)]
     body: &'a T,
 }
@@ -119,7 +119,7 @@ pub fn envelope<T: Serialize>(
     body: &T,
     command: Option<&str>,
     env: Option<&str>,
-    at: i64,
+    at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
 ) -> serde_json::Result<String> {
     serde_json::to_string(&Envelope {
         contract: CONTRACT,
@@ -137,7 +137,7 @@ pub fn document<T: Serialize>(body: &T) -> anyhow::Result<String> {
         body,
         command.as_deref(),
         env.as_deref(),
-        azinit::util::now(),
+        azlin_proto::units::UnixSecs::new(azinit::util::now()),
     )?)
 }
 

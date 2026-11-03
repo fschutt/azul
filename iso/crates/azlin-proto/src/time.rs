@@ -216,7 +216,7 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
 
 /// Parses a duration like `30d`, `24h`, `15m`, `90s`, or plain seconds; none for one that does
 /// not fit in seconds (ST-16: never a wrap or a panic).
-pub fn parse_duration_secs(s: &str) -> Option<i64> {
+pub fn parse_duration_secs(s: &str) -> Option<crate::units::Secs> {
     let s = s.trim();
     let (num, unit) = match s.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
         Some((i, _)) => s.split_at(i),
@@ -231,7 +231,7 @@ pub fn parse_duration_secs(s: &str) -> Option<i64> {
         "w" => 7 * 86_400,
         _ => return None,
     };
-    n.checked_mul(per)
+    n.checked_mul(per).and_then(crate::units::Secs::from_i64)
 }
 
 #[cfg(test)]
@@ -269,13 +269,14 @@ mod tests {
         assert_eq!(rfc3339(1_791_255_600), "2026-10-06T03:00:00Z");
         assert_eq!(http_date(1_791_255_600), "Tue, 06 Oct 2026 03:00:00 GMT");
         assert_eq!(rfc3339(1_767_225_600), "2026-01-01T00:00:00Z");
-        assert_eq!(parse_duration_secs("30d"), Some(2_592_000));
-        assert_eq!(parse_duration_secs("2w"), Some(1_209_600));
-        assert_eq!(parse_duration_secs("90"), Some(90));
+        let secs = |s| parse_duration_secs(s).map(crate::units::Secs::get);
+        assert_eq!(secs("30d"), Some(2_592_000));
+        assert_eq!(secs("2w"), Some(1_209_600));
+        assert_eq!(secs("90"), Some(90));
         // ST-16 (n30): too long for seconds is no duration, never a wrap or a panic
         assert_eq!(parse_duration_secs("9999999999999999w"), None);
         assert_eq!(parse_duration_secs("9223372036854775807m"), None);
-        assert_eq!(parse_duration_secs("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(secs("9223372036854775807"), Some(i64::MAX as u64));
     }
 
     /// TESTREVIEW27 (time.rs:160): a zone's offset is taken off, and a date the calendar does not

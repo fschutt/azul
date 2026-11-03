@@ -38,7 +38,7 @@ pub fn vm_settings(mem_total: u64) -> Vec<(&'static str, String)> {
     vec![
         (
             "vm.min_free_kbytes",
-            (min_free_bytes(mem_total) / 1024).to_string(),
+            (min_free_bytes(mem_total).get() / 1024).to_string(),
         ),
         ("vm.watermark_scale_factor", "100".to_string()),
         ("vm.vfs_cache_pressure", "50".to_string()),
@@ -78,7 +78,7 @@ mod tests {
         for gib in [4, 64, 128] {
             assert_eq!(
                 get(gib * GIB, "vm.min_free_kbytes") * 1024,
-                min_free_bytes(gib * GIB)
+                min_free_bytes(gib * GIB).get()
             );
         }
         assert_eq!(get(64 * GIB, "vm.min_free_kbytes"), 262_144);

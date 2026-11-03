@@ -707,8 +707,8 @@ pub struct ServerDoc {
     pub name: String,
     /// No report yet: the wizard's "waiting for the node".
     pub waiting: bool,
-    /// When it reported, and what (verified with its node key).
-    pub reported_at: Option<i64>,
+    /// When it reported, on its clock, and what (verified with its node key).
+    pub reported_at: Option<azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>>,
     pub inventory: Option<Inventory>,
     /// The configuration check and its worst level.
     pub check: Vec<hwcheck::Row>,
@@ -805,7 +805,7 @@ pub async fn status(
         server,
         name,
         waiting: false,
-        reported_at: Some(at),
+        reported_at: Some(azlin_proto::units::UnixSecs::new(at)),
         worst: Some(hwcheck::worst(&check)),
         check,
         inventory: Some(inv),
@@ -920,7 +920,7 @@ pub async fn confirm(
             .map(|s| s.name.clone())
             .unwrap_or_default(),
         waiting: false,
-        reported_at: Some(at),
+        reported_at: Some(azlin_proto::units::UnixSecs::new(at)),
         worst: Some(hwcheck::worst(&check)),
         check,
         inventory: Some(inv),

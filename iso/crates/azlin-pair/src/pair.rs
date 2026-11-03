@@ -316,7 +316,7 @@ impl MacCheck {
                 device_id: self.device_id(),
                 info: self.phone.clone(),
                 endpoint_id: id_hex(&self.phone_endpoint),
-                paired_at: now,
+                paired_at: azlin_proto::units::UnixSecs::new(now),
             },
             pair_key: pair_key(&self.secret, self.shared.as_bytes(), &self.t),
         })
@@ -331,7 +331,7 @@ pub async fn phone_pair(
     me: DeviceInfo,
     now: i64,
 ) -> Result<PhoneCheck, PairError> {
-    qr.check_fresh(now)?;
+    qr.check_fresh(azlin_proto::units::UnixSecs::new(now))?;
     me.check(true)?;
     let deadline = deadline_in(qr.expires - now);
     let connect_by = deadline.min(Instant::now() + CONNECT_SECS.to_duration());

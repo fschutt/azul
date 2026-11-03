@@ -457,7 +457,9 @@ pub async fn run(
         let span = left.min(Duration::from_secs(o.window_minutes.max(1) * 60));
         let mut opts = LoadOpts {
             seed: o.seed.wrapping_mul(1000).wrapping_add(window),
-            write_budget_bytes: o.budget_bytes.saturating_sub(written).max(1),
+            write_budget_bytes: azlin_proto::units::ByteSize::new(
+                o.budget_bytes.saturating_sub(written).max(1),
+            ),
             ..LoadOpts::default()
         };
         if o.heavy {

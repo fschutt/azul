@@ -472,7 +472,7 @@ async fn r33_enospc_in_the_middle_of_a_batch_answers_each_put_and_marks_the_disk
     faults.set(
         "azlin-data1",
         DiskFault {
-            enospc_after_bytes: Some(45_000),
+            enospc_after_bytes: Some(ByteSize::new(45_000)),
             ..Default::default()
         },
     );
@@ -540,7 +540,7 @@ async fn r33_an_empty_newest_volume_on_a_full_disk_marks_it_full_not_failed() {
     // the disk is full from the reopen on
     let faults = Arc::new(Faults::default());
     let full = DiskFault {
-        enospc_after_bytes: Some(0),
+        enospc_after_bytes: Some(ByteSize::new(0)),
         ..Default::default()
     };
     faults.set("azlin-data1", full);

@@ -865,13 +865,22 @@ fn facts_from_reads_the_heartbeat_on_the_control_database_s_clock() {
     };
     assert_eq!(n(1).heard_age, Some(crate::units::Secs::new(10)));
     assert_eq!(n(1).clock_offset, Some(-700));
-    assert_eq!(n(1).heartbeat_age(NOW), Some(10));
+    assert_eq!(
+        n(1).heartbeat_age(crate::units::UnixSecs::new(NOW)),
+        Some(10)
+    );
     assert_eq!(n(2).heard_age, Some(crate::units::Secs::new(900)));
     assert_eq!(n(2).clock_offset, Some(HOUR));
-    assert_eq!(n(2).heartbeat_age(NOW), Some(900));
+    assert_eq!(
+        n(2).heartbeat_age(crate::units::UnixSecs::new(NOW)),
+        Some(900)
+    );
     assert_eq!(n(3).heard_age, None);
     assert_eq!(n(3).clock_offset, None);
-    assert_eq!(n(3).heartbeat_age(NOW), Some(20));
+    assert_eq!(
+        n(3).heartbeat_age(crate::units::UnixSecs::new(NOW)),
+        Some(20)
+    );
     let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
     let has = |k: &str| keys.iter().any(|x| x == k);
     assert!(has("time-sync:n1"), "{keys:?}");

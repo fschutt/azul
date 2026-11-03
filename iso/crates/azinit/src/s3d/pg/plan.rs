@@ -62,10 +62,11 @@ impl View {
         map: Arc<ClusterMap>,
         me: ServerId,
         entries: &[(Subject, Liveness)],
-        now: i64,
+        now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
         earlier: &[Arc<ClusterMap>],
         draining: &BTreeSet<DiskId>,
     ) -> View {
+        let now = now.get();
         let map = if draining.is_empty() {
             map
         } else {

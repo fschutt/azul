@@ -13,6 +13,7 @@
 use super::*;
 
 use azlin_proto::s3req::S3Client;
+use azlin_proto::units::ByteSize;
 
 /// Names the open scenarios to run anyway (`all`, names, R-ids).
 pub const RUN_OPEN_ENV: &str = "AZLIN_CHAOS_RUN_OPEN";
@@ -299,7 +300,7 @@ async fn multipart_via(r: &Run<'_>, c: &S3Client, key: &str) -> Result<String, S
     let id = azlin_proto::s3req::xml_text(&xml, "UploadId")
         .ok_or_else(|| format!("no UploadId in {}", super::super::truncate(&xml, 200)))?
         .to_string();
-    let part = pattern(key, 1 << 20);
+    let part = pattern(key, ByteSize::of_len(1 << 20));
     let (st, h, b) = send(&t.http, c.upload_part((t.now)(), key, &id, 1, part))
         .await
         .map_err(|e| format!("UploadPart {key}: {e:#}"))?;
@@ -330,7 +331,7 @@ async fn seed_via(
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let key = format!("{prefix}{i:06}");
-        let body = pattern(&key, size);
+        let body = pattern(&key, ByteSize::of_len(size));
         let hash = *blake3::hash(&body).as_bytes();
         put_via(r, c, &key, body).await?;
         out.push((key, hash));
@@ -563,7 +564,7 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
                     }
                     // a write in this window is acknowledged only if it is kept (I1, checked below)
                     let key = format!("chaos-store/{}/while-out/{:03}", r.sc.name, written.len());
-                    let body = pattern(&key, 4096);
+                    let body = pattern(&key, ByteSize::of_len(4096));
                     let hash = *blake3::hash(&body).as_bytes();
                     let st = r.put(&key, body).await.map(|(st, _)| st).unwrap_or(0);
                     answers.push(st);
@@ -626,7 +627,7 @@ async fn writes_through_every_server(
     for n in &dev.nodes {
         let c = client_of(r, n);
         let key = format!("chaos-store/{}/{round}/{}", r.sc.name, n.name);
-        let put = put_via(r, &c, &key, pattern(&key, 64 * 1024)).await;
+        let put = put_via(r, &c, &key, pattern(&key, ByteSize::of_len(64 * 1024))).await;
         let mp = multipart_via(r, &c, &format!("{key}-multipart")).await;
         ok &= put.is_ok() && mp.is_ok();
         lines.push(format!(
@@ -761,7 +762,7 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
                 let key = format!("chaos-store/{}/during", r.sc.name);
                 match tokio::time::timeout(
                     Duration::from_secs(20),
-                    put_via(r, &c, &key, pattern(&key, 4096)),
+                    put_via(r, &c, &key, pattern(&key, ByteSize::of_len(4096))),
                 )
                 .await
                 {
@@ -813,7 +814,7 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
                 loop {
                     let key = format!("chaos-store/{}/after/{i:03}", r.sc.name);
                     i += 1;
-                    let got = r.put(&key, pattern(&key, 4096)).await;
+                    let got = r.put(&key, pattern(&key, ByteSize::of_len(4096))).await;
                     if let Ok((200, _)) = got {
                         return Ok(format!("PUT 200 after {i} tries"));
                     }
@@ -989,7 +990,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
         .run("24 objects of other groups", || async {
             for i in 0..24 {
                 let k = format!("chaos-store/{}/other-{i}", r.sc.name);
-                match r.put(&k, pattern(&k, 64 * 1024)).await {
+                match r.put(&k, pattern(&k, ByteSize::of_len(64 * 1024))).await {
                     Ok((200, _)) => {}
                     Ok((st, _)) => return Err(format!("PUT {k} {st}")),
                     Err(e) => return Err(e),
@@ -1003,7 +1004,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
         .run(
             "one object of one chunk, the last write of the node",
             || async {
-                r.put(&key, pattern(&key, 64 * 1024))
+                r.put(&key, pattern(&key, ByteSize::of_len(64 * 1024)))
                     .await
                     .and_then(|(st, _)| {
                         if st == 200 {
@@ -1336,7 +1337,7 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
     };
     let c = client_of(r, &first);
     let key = format!("chaos-store/{}/big", r.sc.name);
-    let body = pattern(&key, 64 << 20);
+    let body = pattern(&key, ByteSize::of_len(64 << 20));
     let hash = *blake3::hash(&body).as_bytes();
     suite
         .run("a 64 MiB object, written through n1", || {
@@ -1441,7 +1442,7 @@ async fn r23(r: &Run<'_>, suite: &mut Suite) {
                 let started = Instant::now();
                 let got = tokio::time::timeout(
                     Duration::from_secs(60),
-                    send(&t.http, c.put_object((t.now)(), &key, pattern(&key, 4096), "", vec![])),
+                    send(&t.http, c.put_object((t.now)(), &key, pattern(&key, ByteSize::of_len(4096)), "", vec![])),
                 )
                 .await;
                 let secs = started.elapsed().as_secs();
@@ -1582,13 +1583,13 @@ async fn r24(r: &Run<'_>, suite: &mut Suite) {
     let key = format!("chaos-store/{}/big", r.sc.name);
     suite
         .run("a 32 MiB object", || {
-            put_via(r, &c, &key, pattern(&key, SIZE))
+            put_via(r, &c, &key, pattern(&key, ByteSize::of_len(SIZE)))
         })
         .await;
     let small = format!("chaos-store/{}/small", r.sc.name);
     suite
         .run("a small object", || {
-            put_via(r, &c, &small, pattern(&small, 4096))
+            put_via(r, &c, &small, pattern(&small, ByteSize::of_len(4096)))
         })
         .await;
     let mut conns = Vec::new();

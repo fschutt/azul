@@ -1,6 +1,7 @@
 use super::*;
 use crate::s3d::store::faults::{CrashArm, DiskFault, EioRule, PowerCut, TornWrite};
 use azlin_proto::shard::data_ranges;
+use azlin_proto::units::Millis;
 use ed25519_dalek::SigningKey;
 
 pub(super) fn key() -> SigningKey {
@@ -355,7 +356,7 @@ async fn a_small_range_read_touches_one_shard_on_one_disk() {
     for s in store.stats() {
         if s.disk == disk {
             assert_eq!((s.read.reads, s.read.preads), (1, 1), "disk {}", s.disk);
-            assert_eq!(s.read.bytes, 65_536, "one block");
+            assert_eq!(s.read.bytes, ByteSize::new(65_536), "one block");
         } else {
             assert_eq!(s.read.reads, 0, "disk {} is not touched", s.disk);
         }
@@ -403,7 +404,7 @@ async fn writes_beyond_a_disk_s_queue_are_answered_busy_and_its_memory_stays_bou
     c.queue_wait = Duration::from_millis(50);
     let store = Arc::new(open(dir.path(), &[1], c));
     let slow = DiskFault {
-        slow_io_ms: Some(300),
+        slow_io_ms: Some(Millis::new(300)),
         ..Default::default()
     };
     store.faults().set("azlin-data1", slow);
@@ -430,8 +431,11 @@ async fn writes_beyond_a_disk_s_queue_are_answered_busy_and_its_memory_stays_bou
     // the disk's own high-water mark: no sample can miss a moment (TESTREVIEW27
     // shard/tests.rs:415)
     let peak = store.stats()[0].queued_peak_bytes;
-    assert!(peak > 0, "the mark counts the puts");
-    assert!(peak <= 1 << 20, "at most the queue's bytes wait: {peak}");
+    assert!(peak > ByteSize::new(0), "the mark counts the puts");
+    assert!(
+        peak <= ByteSize::new(1 << 20),
+        "at most the queue's bytes wait: {peak:?}"
+    );
     assert!(busy > 0, "past the queue a put is told to go elsewhere");
     assert!(!stored.is_empty());
     // every put that was answered Ok reads back as it was sent
@@ -856,7 +860,7 @@ async fn a_torn_shard_write_fails_the_put_and_is_never_served_after_a_reopen() {
         let tear = DiskFault {
             torn_write: Some(TornWrite {
                 after_writes: 0,
-                keep_bytes: Some(300),
+                keep_bytes: Some(ByteSize::new(300)),
                 crash: false,
             }),
             ..Default::default()
@@ -1341,7 +1345,7 @@ async fn a_disk_that_hangs_past_the_probe_time_is_failed() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path(), &[1, 2], cfg());
     let hung = DiskFault {
-        slow_io_ms: Some(2_000),
+        slow_io_ms: Some(Millis::new(2_000)),
         ..Default::default()
     };
     store.faults().set("azlin-data1", hung);
@@ -1429,7 +1433,7 @@ async fn a_disk_s_reads_count_the_milliseconds_they_took() {
     put(&store, 1, c, 0, 1000).await;
     let before = store.stats()[0].read;
     let slow = DiskFault {
-        slow_io_ms: Some(40),
+        slow_io_ms: Some(Millis::new(40)),
         ..Default::default()
     };
     store.faults().set("azlin-data1", slow);
@@ -1439,7 +1443,10 @@ async fn a_disk_s_reads_count_the_milliseconds_they_took() {
     let after = store.stats()[0].read;
     let preads = after.preads - before.preads;
     assert!(preads >= 3, "{after:?}");
-    assert!(after.read_ms - before.read_ms >= preads * 40, "{after:?}");
+    assert!(
+        after.read_ms.get() - before.read_ms.get() >= preads * 40,
+        "{after:?}"
+    );
 }
 
 /// A failed disk's index is not read any more. On a pulled disk the file system is gone and

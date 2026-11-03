@@ -160,7 +160,7 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     let n = dev.nodes.len();
     let load = cx.load("release-rollback");
-    tokio::time::sleep(cx.hold(3)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
     let ctl = dev.ctl();
     let major = 1000 + azinit::util::now() % 100_000;
     let (old, new) = (format!("v{major}.1"), format!("v{major}.2"));
@@ -349,7 +349,7 @@ fn with_lines_of(mine: &str, theirs: &str, keys: &[&str]) -> String {
 pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     let load = cx.load("bad-config");
-    tokio::time::sleep(cx.hold(4)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
     let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
     let followers = dev.followers(&leader);
     let (Some(victim), Some(other)) = (

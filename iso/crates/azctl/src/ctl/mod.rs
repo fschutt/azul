@@ -3724,6 +3724,7 @@ fn as_of_secs(s: &str) -> Option<i64> {
 
 fn duration_secs(s: &str) -> Result<i64, String> {
     azlin_proto::time::parse_duration_secs(s)
+        .map(azlin_proto::units::Secs::to_i64)
         .ok_or_else(|| format!("{s}: a duration like 30m, 24h, 7d or seconds"))
 }
 
@@ -4920,7 +4921,6 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let p = azlin_proto::creds::Perms::parse(&perms)
                         .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
                     let secs = azlin_proto::time::parse_duration_secs(&expires)
-                        .and_then(azlin_proto::units::Secs::from_i64)
                         .ok_or_else(|| out::err(out::USAGE, "bad duration"))?;
                     // M13: a key of up to a year on a customer's bucket: asked in live, in the
                     // audit trail before it exists
@@ -5127,7 +5127,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             } else {
                                 st.release.as_str()
                             },
-                            st.uptime_secs,
+                            st.uptime_secs.get(),
                             st.ready,
                             st.dev_build
                         )
@@ -7074,11 +7074,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let o = canary::CanaryOpts {
                 bucket,
                 objects,
-                retention_secs: azlin_proto::time::parse_duration_secs(&retention)
+                retention: azlin_proto::time::parse_duration_secs(&retention)
                     .ok_or_else(|| anyhow::anyhow!("--retention: {retention} is not a duration"))?,
                 sample,
             };
             let pause = azlin_proto::time::parse_duration_secs(&interval)
+                .map(azlin_proto::units::Secs::to_i64)
                 .ok_or_else(|| anyhow::anyhow!("--interval: {interval} is not a duration"))?;
             let mut previous: Vec<String> = Vec::new();
             let mut failures = 0u32;
@@ -7248,6 +7249,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(0);
             }
             let secs = azlin_proto::time::parse_duration_secs(&expires)
+                .map(azlin_proto::units::Secs::to_i64)
                 .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
             let exp = azinit::util::now() + secs;
             let jwt = control::mint_jwt(&seed, &access, exp, sub.as_deref())?;
@@ -7953,11 +7955,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     return Ok(finding(d.ok()));
                 }
                 (None, Some(RepairCmd::Pause { for_, cluster })) => {
-                    let secs = azlin_proto::time::parse_duration_secs(&for_)
-                        .and_then(azlin_proto::units::Secs::from_i64)
-                        .ok_or_else(|| {
-                            out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
-                        })?;
+                    let secs = azlin_proto::time::parse_duration_secs(&for_).ok_or_else(|| {
+                        out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
+                    })?;
                     let d = health::repair_trigger(&ops, &cluster, "pause", None, None, Some(secs))
                         .await?;
                     out::emit(&d, |d| d.text())?;

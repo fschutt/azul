@@ -13,6 +13,7 @@ use std::time::Duration;
 use azlin_proto::admin_doc::MasterTrustStatus;
 use azlin_proto::control::Node;
 use azlin_proto::master::TrustMode;
+use azlin_proto::units::UnixSecs;
 use serde_json::json;
 
 use super::config::{self, secret_name, CtlConfig};
@@ -497,8 +498,9 @@ pub enum AnchorDecision {
 pub fn anchor_decision(
     master_trust: &MasterTrustStatus,
     master: &azlin_proto::master::MasterKey,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
 ) -> AnchorDecision {
+    let now = now.get();
     let ours = azlin_proto::master::key_id(&master.public_b64());
     let gen = master.gen;
     let keys = &master_trust.keys;
@@ -509,11 +511,14 @@ pub fn anchor_decision(
         return AnchorDecision::Skip;
     }
     let live = |t: Option<i64>| t.is_some_and(|t| t > now);
-    match keys.iter().find(|k| k.gen < gen && live(k.retires_at)) {
+    match keys
+        .iter()
+        .find(|k| k.gen < gen && live(k.retires_at.map(UnixSecs::get)))
+    {
         Some(k) => AnchorDecision::Later(format!(
             "generation {} is in its overlap until {}",
             k.gen,
-            k.retires_at.unwrap_or_default()
+            k.retires_at.unwrap_or_default().get()
         )),
         None => AnchorDecision::Anchor,
     }
@@ -526,7 +531,11 @@ pub async fn anchor_after_upgrade(ops: &Ops, n: &Node) -> Result<String, String>
     // a status that does not answer or read is no decision: anchoring blind would cut a node's
     // older generation off in its overlap (it was read as null, and null anchors)
     let status = ops.node_status(n).await?;
-    match anchor_decision(&status.master_trust, &master, azinit::util::now()) {
+    match anchor_decision(
+        &status.master_trust,
+        &master,
+        azlin_proto::units::UnixSecs::new(azinit::util::now()),
+    ) {
         AnchorDecision::Skip => Ok(format!("anchored to generation {} already", master.gen)),
         AnchorDecision::Later(why) => Ok(format!("not anchored now: {why} (secrets anchor later)")),
         AnchorDecision::Anchor => {
@@ -581,8 +590,8 @@ mod tests {
                 .map(|(gen, kid, retires)| azlin_proto::admin_doc::TrustedKey {
                     gen: *gen,
                     key_id: kid.to_string(),
-                    activated_at: 0,
-                    retires_at: *retires,
+                    activated_at: UnixSecs::new(0),
+                    retires_at: retires.map(UnixSecs::new),
                 })
                 .collect(),
             ..Default::default()
@@ -594,7 +603,8 @@ mod tests {
         let m1 = MasterKey::new(1, [5; 32]);
         let ours = key_id(&m1.public_b64());
         let ours = ours.as_str();
-        let decide = |v: &MasterTrustStatus| anchor_decision(v, &m1, NOW);
+        let decide =
+            |v: &MasterTrustStatus| anchor_decision(v, &m1, azlin_proto::units::UnixSecs::new(NOW));
         let retired = Some(NOW - 10);
         let done = trust(
             TrustMode::Anchored,
@@ -618,7 +628,8 @@ mod tests {
         let m1 = MasterKey::new(1, [5; 32]);
         let ours = key_id(&m1.public_b64());
         let ours = ours.as_str();
-        let decide = |v: &MasterTrustStatus| anchor_decision(v, &m1, NOW);
+        let decide =
+            |v: &MasterTrustStatus| anchor_decision(v, &m1, azlin_proto::units::UnixSecs::new(NOW));
         let live = Some(NOW + 3600);
         let overlap = trust(TrustMode::Pinned, &[(0, "aaaaaaaa", live), (1, ours, None)]);
         let later = decide(&overlap);

@@ -62,7 +62,7 @@ pub struct Opts {
     pub challenge_token: Option<azlin_proto::Secret<String>>,
     /// `--acme-wait-secs`: the DNS wait and the poll interval of an order (default the cron's);
     /// the local stack's mock CA answers at once.
-    pub acme_wait_secs: Option<i64>,
+    pub acme_wait: Option<azlin_proto::units::Secs>,
     /// The payment providers' settings as the Worker's variables name them (`PROVIDERS`,
     /// `PROVIDER_<ID>_SECRET_KEY`, ...), from `--provider ID:MODE` and the `--provider-*
     /// ID=VALUE` switches ([`provider_keys`]); empty: the v1 checkout only. Every value is a
@@ -97,7 +97,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         challenge_zone: None,
         challenge_zone_id: None,
         challenge_token: None,
-        acme_wait_secs: None,
+        acme_wait: None,
         provider_env: std::collections::BTreeMap::new(),
         pay_base_url: None,
     };
@@ -219,8 +219,9 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             "--acme-wait-secs" => {
                 let v = next()?;
-                o.acme_wait_secs = Some(
+                o.acme_wait = Some(
                     v.parse()
+                        .map(azlin_proto::units::Secs::new)
                         .map_err(|_| anyhow::anyhow!("--acme-wait-secs: not a number: {v}"))?,
                 );
                 i += 1;
@@ -395,10 +396,10 @@ fn renewer(o: &Opts, dev_server: bool) -> anyhow::Result<Option<azlin_token::ren
         zone_id: o.challenge_zone_id.clone().unwrap_or_default(),
         zone_name: o.challenge_zone.clone().unwrap_or_default(),
         zone_token: o.challenge_token.clone().unwrap_or_default(),
-        timing: match o.acme_wait_secs {
-            Some(secs) => azlin_proto::acme::order::Timing {
-                dns_wait: secs,
-                poll: secs,
+        timing: match o.acme_wait {
+            Some(wait) => azlin_proto::acme::order::Timing {
+                dns_wait: wait.to_i64(),
+                poll: wait.to_i64(),
                 ..azlin_proto::acme::order::Timing::CRON
             },
             None => azlin_proto::acme::order::Timing::CRON,
@@ -662,7 +663,12 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
         let doc = keys_document(&keys, &new, file.as_deref(), year);
         outln!(
             "{}",
-            crate::ctl::out::envelope(&doc, Some("token keys"), None, azinit::util::now())?
+            crate::ctl::out::envelope(
+                &doc,
+                Some("token keys"),
+                None,
+                azlin_proto::units::UnixSecs::new(azinit::util::now()),
+            )?
         );
     } else {
         outln!("{text}");

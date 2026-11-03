@@ -231,7 +231,12 @@ fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> 
 /// of them): the set of the newest home the disks show is moved in, whole; a home that never had
 /// a marker (before RF3) takes the newest copy of each file it lacks. Then the home is marked, and
 /// the copies left on the other disks are removed, except the release floor's.
-pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
+pub fn settle(
+    home: &StateHome,
+    dirs: &[PathBuf],
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+) -> Settled {
+    let now = now.get();
     let mut s = Settled::default();
     let others: Vec<&Path> = dirs
         .iter()

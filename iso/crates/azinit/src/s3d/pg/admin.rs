@@ -32,6 +32,7 @@ use super::members::Members;
 use super::{my_server, Focus, DEFAULT_PAUSE_SECS};
 use crate::s3d::Node;
 use crate::util::now;
+use azlin_proto::units::UnixSecs;
 
 #[derive(Debug, Deserialize)]
 struct RepairBody {
@@ -302,9 +303,9 @@ pub async fn handle(
                     bucket: b.bucket,
                     key: b.key,
                     version: meta.version,
-                    size: meta.size.get(),
-                    created_at: meta.created_at,
-                    deleted_at: meta.deleted_at,
+                    size: meta.size,
+                    created_at: UnixSecs::new(meta.created_at),
+                    deleted_at: meta.deleted_at.map(UnixSecs::new),
                     chunks,
                 },
             )

@@ -10,6 +10,8 @@
 
 use std::net::SocketAddr;
 
+use azlin_proto::units::UnixSecs;
+
 use crate::transport::{id_hex, EndpointId, PeerAddr};
 use crate::{PairError, Secret32};
 
@@ -111,8 +113,8 @@ impl QrPayload {
     }
 
     /// Refuses a code past its expiry at `now`.
-    pub fn check_fresh(&self, now: i64) -> Result<(), PairError> {
-        if now >= self.expires {
+    pub fn check_fresh(&self, now: UnixSecs) -> Result<(), PairError> {
+        if now.get() >= self.expires {
             return Err(PairError::Expired);
         }
         Ok(())

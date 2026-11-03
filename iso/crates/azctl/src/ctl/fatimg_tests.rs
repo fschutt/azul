@@ -3,6 +3,7 @@
 //! bytes along its cluster chain.
 
 use super::*;
+use azlin_proto::units::UnixSecs;
 
 /// The label as azinit's `fat_label` reads a boot sector: the extended boot signature before
 /// it, at offset 43 on FAT12/16.
@@ -75,7 +76,7 @@ fn read_node_toml(img: &[u8]) -> Option<Vec<u8>> {
 
 #[test]
 fn the_config_disk_carries_the_label_init_looks_for() {
-    let img = config_disk(b"[node]\nname = \"s2\"\n", 1_790_000_000).unwrap();
+    let img = config_disk(b"[node]\nname = \"s2\"\n", UnixSecs::new(1_790_000_000)).unwrap();
     assert_eq!(img.len(), SECTORS as usize * 512);
     assert_eq!(label_of(&img[..512]).as_deref(), Some(LABEL));
     // FAT12 by its cluster count, as Linux tells the type
@@ -90,7 +91,7 @@ fn the_config_disk_carries_the_label_init_looks_for() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_servers_own_reader_finds_the_label() {
-    let img = config_disk(b"x", 0).unwrap();
+    let img = config_disk(b"x", UnixSecs::new(0)).unwrap();
     assert_eq!(
         azinit::init::parse::fat_label(&img[..512]).as_deref(),
         Some(LABEL)
@@ -100,21 +101,24 @@ fn the_servers_own_reader_finds_the_label() {
 #[test]
 fn node_toml_reads_back_from_the_azlin_folder_under_its_long_name() {
     let text = b"[node]\nname = \"s2\"\n[map]\nkeys = [\"g1:abc\"]\n";
-    let img = config_disk(text, 1_790_000_000).unwrap();
+    let img = config_disk(text, UnixSecs::new(1_790_000_000)).unwrap();
     assert_eq!(read_node_toml(&img).as_deref(), Some(&text[..]));
 }
 
 #[test]
 fn a_file_longer_than_one_cluster_follows_its_chain() {
     let text: Vec<u8> = (0..10_000u32).map(|i| b'a' + (i % 26) as u8).collect();
-    let img = config_disk(&text, 0).unwrap();
+    let img = config_disk(&text, UnixSecs::new(0)).unwrap();
     assert_eq!(read_node_toml(&img), Some(text));
 }
 
 #[test]
 fn the_same_file_makes_the_same_image_and_a_file_too_large_is_refused() {
-    assert_eq!(config_disk(b"a", 5).unwrap(), config_disk(b"a", 5).unwrap());
-    assert!(config_disk(&vec![0u8; MAX_FILE + 1], 0).is_err());
+    assert_eq!(
+        config_disk(b"a", UnixSecs::new(5)).unwrap(),
+        config_disk(b"a", UnixSecs::new(5)).unwrap()
+    );
+    assert!(config_disk(&vec![0u8; MAX_FILE + 1], UnixSecs::new(0)).is_err());
 }
 
 #[test]
