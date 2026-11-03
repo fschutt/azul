@@ -312,7 +312,7 @@ pub async fn run(view: &DevView) -> Suite {
                     let log = st.sandbox_state().await?["webhooks"]["log"]
                         .as_array()
                         .cloned()
-                        .unwrap_or_default();
+                        .ok_or("the sandbox's state has no webhook log")?;
                     if log.iter().skip(before.min(log.len())).any(|d| d["outcome"] != "200") {
                         return Ok::<(), String>(());
                     }
@@ -410,7 +410,7 @@ pub async fn run(view: &DevView) -> Suite {
                     let log = st.sandbox_state().await?["webhooks"]["log"]
                         .as_array()
                         .cloned()
-                        .unwrap_or_default();
+                        .ok_or("the sandbox's state has no webhook log")?;
                     if log.iter().skip(seen.min(log.len())).any(|d| d["outcome"] != "200") {
                         break;
                     }
