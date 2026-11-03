@@ -152,12 +152,15 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
         }
     }
     let k = node.layout().k;
-    let rebuildable = node.sm.lock().missing_rebuildable(k, 10_000);
+    let rebuildable = node
+        .sm
+        .read(move |db| db.missing_rebuildable(k, 10_000))
+        .await;
     match rebuildable {
         Ok(Some(false)) => {}
         Ok(Some(true)) => {
             // the count is for the message only: the gate is already closed
-            let n = match node.sm.lock().missing_count(None) {
+            let n = match node.sm.read(|db| db.missing_count(None)).await {
                 Read::Found(n) => n.to_string(),
                 Read::Absent | Read::Failed(_) => "an unknown number of".into(),
             };

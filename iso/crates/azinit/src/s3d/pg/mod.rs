@@ -1271,7 +1271,7 @@ pub async fn run(node: Arc<Node>) {
                 Err(e) => log::debug!(target: "azlin::liveness", "drain advice: {e}"),
             }
         }
-        match node.sm.lock().drain_advice() {
+        match node.sm.read(|db| db.drain_advice()).await {
             Read::Found(d) => shared = d,
             Read::Absent => shared.clear(),
             // unread: the advice read last stays, never forgotten (writers would place on the

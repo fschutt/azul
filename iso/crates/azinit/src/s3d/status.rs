@@ -183,28 +183,47 @@ impl Stats {
 }
 
 /// `GET /admin/status`.
-pub fn admin_status(node: &Node) -> NodeAdminStatus {
+pub async fn admin_status(node: &Node) -> NodeAdminStatus {
     let m = node.raft.metrics();
     let (ready, reason) = node.is_ready();
     let st = node.control.get();
     let (used, total) = node.store.usage();
-    // shown as read: an unread count is MISSING_UNKNOWN (-1), an unread total null, never a 0
-    let db = node.sm.lock();
-    let (missing, _) = reported_missing(db.missing_count(Some(node.my_slot())), 0);
-    let (missing_all, _) = reported_missing(db.missing_count(None), 0);
-    let (bytes, objects) = match db.totals() {
+    // shown as read: an unread count is MISSING_UNKNOWN (-1), an unread total null, never a 0;
+    // one read through a reader connection, never under the apply's mutex (K7-8)
+    let slot = node.my_slot();
+    let counts = node
+        .sm
+        .read(move |db| {
+            Read::Found((
+                db.missing_count(Some(slot)),
+                db.missing_count(None),
+                db.totals(),
+                db.garbage_for_slot(slot),
+                db.tombstone_count(),
+            ))
+        })
+        .await;
+    let (mine, all, totals, garbage, tombstones) = match counts {
+        Read::Found(c) => c,
+        Read::Absent | Read::Failed(_) => {
+            let f = || Read::Failed("meta.db did not read".to_string());
+            (f(), f(), Read::Failed(String::new()), f(), f())
+        }
+    };
+    let (missing, _) = reported_missing(mine, 0);
+    let (missing_all, _) = reported_missing(all, 0);
+    let (bytes, objects) = match totals {
         Read::Found((b, o)) => (Some(b), Some(o)),
         Read::Absent | Read::Failed(_) => (None, None),
     };
-    let garbage = match db.garbage_for_slot(node.my_slot()) {
+    let garbage = match garbage {
         Read::Found(g) => Some((g.max(0) as u64).saturating_add(node.store.garbage_bytes())),
         Read::Absent | Read::Failed(_) => None,
     };
-    let tombstones = match db.tombstone_count() {
+    let tombstones = match tombstones {
         Read::Found(n) => Some(n),
         Read::Absent | Read::Failed(_) => None,
     };
-    drop(db);
     let (k, m_) = st.layout();
     // the piece bytes this node's disks took and gave since s3d started
     let (written, read) = node.store.io_bytes();
@@ -293,7 +312,7 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
             .map(|b| azlin_proto::control::placement(b, &st.snap.nodes)),
         dns: node.dns.status(),
         // placed storage: the map epoch, the shard disks, the metadata group's copies and snapshots
-        store_v1: super::placed::status(node),
+        store_v1: super::placed::status(node).await,
         store_io: StoreIo { written, read },
         // init's node firewall and vSwitch VLAN
         net: super::netops::status(),
@@ -846,7 +865,7 @@ async fn route(
             }
             reply(
                 StatusCode::OK,
-                json!(admin_status(&node)).to_string(),
+                json!(admin_status(&node).await).to_string(),
                 "application/json",
             )
         }
@@ -1181,7 +1200,7 @@ async fn route(
         }
         ("GET", "/admin/offsite") => reply(
             StatusCode::OK,
-            json!(super::offsite::status(&node)).to_string(),
+            json!(super::offsite::status(&node).await).to_string(),
             "application/json",
         ),
         ("POST", "/admin/offsite/repair") => {
@@ -1536,12 +1555,16 @@ const QUOTA_REPORT_MAX_BUCKETS: usize = 100_000;
 /// many there are and what they store. The token server watches the fill of the big tiers with
 /// them; no row names a bucket. The cluster's one leader reports its other blocks too, each under
 /// its own id (REVIEW27 R03); the old copy of a moved bucket counts in this block.
-fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
+async fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
     let control = node.control.get();
     let Some(block_id) = control.block().map(|b| b.id) else {
         return Vec::new();
     };
-    let usage = match node.sm.lock().usage_all(QUOTA_REPORT_MAX_BUCKETS) {
+    let usage = match node
+        .sm
+        .read(|db| db.usage_all(QUOTA_REPORT_MAX_BUCKETS))
+        .await
+    {
         Ok(u) => u,
         Err(e) => {
             log::warn!(target: "azlin::heartbeat", "quota usage not read: {e}");
@@ -1658,63 +1681,86 @@ pub(crate) fn refrozen(
 /// term keeps knowing which freeze each record is of.
 pub const FROZEN_FILE: &str = "frozen-generations.json";
 
+/// The box key of block `block`: this server's own, or a cluster block's.
+fn block_box_key(
+    control: &super::control::Unsealed,
+    own: &azlin_proto::control::Block,
+    block: i64,
+) -> Option<String> {
+    if block == own.id {
+        return Some(own.box_pubkey.clone());
+    }
+    control
+        .snap
+        .cluster_blocks
+        .iter()
+        .find(|c| c.block.id == block)
+        .map(|c| c.block.box_pubkey.clone())
+}
+
+/// The version of `name`'s signed bucket row.
+fn bucket_generation(control: &super::control::Unsealed, name: &str) -> Option<i64> {
+    control
+        .snap
+        .sigs
+        .get(&azlin_proto::rowsig::bucket_key(name))
+        .map(|s| s.version)
+}
+
 /// The leader's `bucket_frozen` statements ([`frozen_changes`]): each read-only bucket of its
 /// cluster that has no record gets its stored bytes now (as the state machine counts them for the
 /// quota), sealed to the bucket's block key so the control database holds no bucket's usage in
 /// the clear; written once ("insert or ignore") and dropped once the bucket takes writes again.
-fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<String, i64>) {
+async fn frozen_stmts(
+    node: &Node,
+    t: i64,
+) -> (Vec<Stmt>, std::collections::BTreeMap<String, i64>) {
     let control = node.control.get();
     let mut kept = node.frozen_gens.get();
     let Some(own) = control.block().cloned() else {
         return (Vec::new(), kept);
     };
-    let key_of = |block: i64| -> Option<String> {
-        if block == own.id {
-            return Some(own.box_pubkey.clone());
-        }
-        control
-            .snap
-            .cluster_blocks
-            .iter()
-            .find(|c| c.block.id == block)
-            .map(|c| c.block.box_pubkey.clone())
-    };
+    let key_of = |block: i64| block_box_key(&control, &own, block);
     let recorded: std::collections::BTreeSet<String> = control
         .snap
         .frozen
         .iter()
         .map(|f| f.bucket.clone())
         .collect();
-    let generation = |name: &str| {
-        control
-            .snap
-            .sigs
-            .get(&azlin_proto::rowsig::bucket_key(name))
-            .map(|s| s.version)
+    let generation = |name: &str| bucket_generation(&control, name);
+    // one read of meta.db, never under the apply's mutex (RF9)
+    let read = {
+        let (control, own, recorded, kept) =
+            (control.clone(), own.clone(), recorded.clone(), kept.clone());
+        node.sm
+            .read(move |db| {
+                let ours = |b: &azlin_proto::control::Bucket| {
+                    block_box_key(&control, &own, b.block_id).is_some()
+                };
+                let (record, thawed) =
+                    frozen_changes(&control.snap.buckets, &recorded, ours, |name| db.held(name));
+                let again: Vec<(String, u64)> = refrozen(
+                    &control.snap.buckets,
+                    &recorded,
+                    ours,
+                    |name| bucket_generation(&control, name),
+                    &kept,
+                )
+                .into_iter()
+                // unread: left alone, the next heartbeat makes the record again
+                .filter_map(|name| match db.held(&name) {
+                    Read::Found(bytes) => Some((name, bytes)),
+                    Read::Absent | Read::Failed(_) => None,
+                })
+                .collect();
+                Read::Found((record, thawed, again))
+            })
+            .await
     };
-    let (record, thawed, again) = {
-        let db = node.sm.lock();
-        let (record, thawed) = frozen_changes(
-            &control.snap.buckets,
-            &recorded,
-            |b| key_of(b.block_id).is_some(),
-            |name| db.held(name),
-        );
-        let again: Vec<(String, u64)> = refrozen(
-            &control.snap.buckets,
-            &recorded,
-            |b| key_of(b.block_id).is_some(),
-            generation,
-            &kept,
-        )
-        .into_iter()
-        // unread: left alone, the next heartbeat makes the record again
-        .filter_map(|name| match db.held(&name) {
-            Read::Found(bytes) => Some((name, bytes)),
-            Read::Absent | Read::Failed(_) => None,
-        })
-        .collect();
-        (record, thawed, again)
+    let (record, thawed, again) = match read {
+        Read::Found(r) => r,
+        // unread: nothing recorded or dropped, the next heartbeat tries again
+        Read::Absent | Read::Failed(_) => return (Vec::new(), kept),
     };
     // a record of another freeze goes first; the insert below writes this one's bytes
     let mut stmts = Vec::new();
@@ -1836,7 +1882,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
-        let missing_read = node.sm.lock().missing_count(Some(slot));
+        let missing_read = node.sm.read(move |db| db.missing_count(Some(slot))).await;
         // The bytes repair can still rebuild. A lost chunk is reported by its event, not as work
         // left.
         let mut bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
@@ -1946,18 +1992,23 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if m.state == openraft::ServerState::Leader && t - last_stats >= 300 {
             last_stats = t;
             let (req, err, p50, p99) = node.stats.take_window();
-            let stats = {
-                let db = node.sm.lock();
-                db.totals()
-                    .required("the stored totals")
-                    .and_then(|(b, o)| {
-                        let mut g = 0i64;
-                        for s in 0..node.layout().n() as u32 {
-                            g = g.saturating_add(db.garbage_for_slot(s).required("the garbage")?);
-                        }
-                        Ok((b, o, g))
-                    })
-            };
+            let slots = node.layout().n() as u32;
+            let stats = node
+                .sm
+                .read(move |db| {
+                    db.totals()
+                        .required("the stored totals")
+                        .and_then(|(b, o)| {
+                            let mut g = 0i64;
+                            for s in 0..slots {
+                                g = g.saturating_add(
+                                    db.garbage_for_slot(s).required("the garbage")?,
+                                );
+                            }
+                            Ok((b, o, g))
+                        })
+                })
+                .await;
             match stats {
                 Ok((bytes, objects, garbage)) => {
                     let block_id = node.control.get().block().map(|b| b.id).unwrap_or(0);
@@ -1976,7 +2027,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         }
         if m.state == openraft::ServerState::Leader && t - last_quota >= 3600 {
             last_quota = t;
-            stmts.extend(quota_usage_stmts(&node, t));
+            stmts.extend(quota_usage_stmts(&node, t).await);
         }
         if let Err(e) = client.execute_many(&stmts).await {
             if failing_since.is_none() {
@@ -2048,7 +2099,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             // the leader's record of each read-only bucket's bytes at its freeze (CONTRACT27):
             // a database before the table refuses these alone
             if m.state == openraft::ServerState::Leader {
-                let (frozen, gens) = frozen_stmts(&node, t);
+                let (frozen, gens) = frozen_stmts(&node, t).await;
                 let written = if frozen.is_empty() {
                     true
                 } else {

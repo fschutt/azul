@@ -1491,34 +1491,39 @@ impl MetaCatalog {
 }
 
 impl super::pg::check::Catalog for MetaCatalog {
-    fn chunk(&self, chunk: &[u8; 16]) -> Read<(u32, [u8; 32])> {
-        match self.sm.lock().chunk(chunk) {
-            Read::Found(c) if c.is_placed() => Read::Found((c.len, c.blake3)),
-            // a row of the block store is no commit of a placement group
-            Read::Found(_) | Read::Absent => Read::Absent,
-            Read::Failed(e) => Read::Failed(e),
-        }
+    fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        let chunk = *chunk;
+        Box::pin(async move {
+            match self.sm.read(move |db| db.chunk(&chunk)).await {
+                Read::Found(c) if c.is_placed() => Read::Found((c.len, c.blake3)),
+                // a row of the block store is no commit of a placement group
+                Read::Found(_) | Read::Absent => Read::Absent,
+                Read::Failed(e) => Read::Failed(e),
+            }
+        })
     }
 
-    fn receipts(&self, chunk: &[u8; 16]) -> Read<Vec<Receipt>> {
-        let db = self.sm.lock();
-        db.chunk(chunk).and_then(|c| {
-            db.chunk_shards(chunk).map(|shards| {
-                shards
-                    .into_iter()
-                    .map(|(pos, disk, blake3)| Receipt {
-                        epoch: c.epoch,
-                        bucket: 0,
-                        chunk: *chunk,
-                        pos,
-                        disk,
-                        len: c.piece_len,
-                        blake3,
-                        sig: [0; 64],
-                    })
-                    .collect()
+    fn receipts(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
+        let chunk = *chunk;
+        Box::pin(self.sm.read(move |db| {
+            db.chunk(&chunk).and_then(|c| {
+                db.chunk_shards(&chunk).map(|shards| {
+                    shards
+                        .into_iter()
+                        .map(|(pos, disk, blake3)| Receipt {
+                            epoch: c.epoch,
+                            bucket: 0,
+                            chunk,
+                            pos,
+                            disk,
+                            len: c.piece_len,
+                            blake3,
+                            sig: [0; 64],
+                        })
+                        .collect()
+                })
             })
-        })
+        }))
     }
 }
 
@@ -1566,7 +1571,7 @@ pub(crate) trait LivenessSide: Sync {
     /// This server's disks and its own maintenance as it sees them at `t`.
     fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)>;
     /// The group's committed liveness table; failed when it does not read (K5-4).
-    fn committed(&self) -> Read<Vec<(Subject, Liveness)>>;
+    fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>>;
     fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>);
     /// The start-up's mark that the first overlay is in.
     fn overlay_seen(&self);
@@ -1602,8 +1607,8 @@ impl LivenessSide for Node {
         own
     }
 
-    fn committed(&self) -> Read<Vec<(Subject, Liveness)>> {
-        self.sm.lock().liveness()
+    fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>> {
+        Box::pin(self.sm.read(|db| db.liveness()))
     }
 
     fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
@@ -1663,12 +1668,12 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
         return;
     };
     let own = side.own(&cur.map, me, t);
-    install_overlay(side, &own);
+    install_overlay(side, &own).await;
     side.overlay_seen();
     let mut report = own.clone();
     if side.is_leader().await {
         // K5-4: an unread table is not an empty one (see leader_view)
-        let (table, flags) = match leader_view(side.committed()) {
+        let (table, flags) = match leader_view(side.committed().await) {
             Ok(v) => v,
             Err(e) => {
                 log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); no report this round");
@@ -1712,14 +1717,14 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
         }
     }
     // again, with what this report committed
-    install_overlay(side, &own);
+    install_overlay(side, &own).await;
 }
 
 /// The overlay the placement uses: the group's committed table, with this server's own disks
 /// (`own`) as it sees them this moment.
-fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) {
+async fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) {
     // unread: the overlay stays as it was (read as empty, every other server would look up)
-    let committed = match side.committed() {
+    let committed = match side.committed().await {
         Read::Found(l) => l,
         Read::Absent => Vec::new(),
         Read::Failed(e) => {
@@ -1784,7 +1789,8 @@ pub async fn care_loop(node: Arc<Node>) {
 }
 
 /// `/admin/status` `store_v1`: the map epoch, the shard disks, the metadata group's files.
-pub fn status(node: &Node) -> azlin_proto::admin_doc::StoreV1 {
+pub async fn status(node: &Node) -> azlin_proto::admin_doc::StoreV1 {
+    let offsite = super::offsite::status(node).await;
     azlin_proto::admin_doc::StoreV1 {
         map_epoch: node.maps.current().map(|(e, _)| e),
         placed: node.placed.get().is_some(),
@@ -1799,7 +1805,7 @@ pub fn status(node: &Node) -> azlin_proto::admin_doc::StoreV1 {
             copies: node.meta_log.status(),
             snapshots: node.sm.snapshots(),
         },
-        offsite: super::offsite::status(node),
+        offsite,
         // the delete queues' last pass here (M31)
         gc: node.gc.status(),
         // what this node counts up, down or in maintenance (disks, servers, datacenters): the

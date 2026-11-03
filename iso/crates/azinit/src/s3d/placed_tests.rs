@@ -888,8 +888,11 @@ impl LivenessSide for FakeLiveness {
     fn own(&self, _map: &ClusterMap, _me: u32, _t: i64) -> Vec<(Subject, Liveness)> {
         self.own.clone()
     }
-    fn committed(&self) -> Read<Vec<(Subject, Liveness)>> {
+    fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>> {
+        let r = (|| -> Read<Vec<(Subject, Liveness)>> {
         Read::Found(self.committed.clone())
+    })();
+        Box::pin(std::future::ready(r))
     }
     fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
         self.log.lock().unwrap().push("overlay");

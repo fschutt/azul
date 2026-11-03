@@ -163,27 +163,40 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
             return Err(format!("remote list {st}"));
         }
         let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
-        let mut orphans = Vec::new();
         let t = now();
-        {
-            let db = node.sm.lock();
-            for o in &page.contents {
-                seen += 1;
-                let Some(hex) = o.key.strip_prefix("chunks/") else {
-                    continue;
-                };
-                let Some(id) =
-                    azlin_proto::hex_decode(hex).and_then(|v| <[u8; 16]>::try_from(v).ok())
-                else {
-                    continue;
-                };
-                // A row that does not read counts as present: never delete on a doubt.
-                let has_row = !matches!(db.chunk(&id), Read::Absent);
-                if is_orphan(&o.last_modified, t, has_row) {
-                    orphans.push(o.key.clone());
+        seen += page.contents.len() as u64;
+        let listed: Vec<(String, String)> = page
+            .contents
+            .iter()
+            .map(|o| (o.key.clone(), o.last_modified.clone()))
+            .collect();
+        let read = node
+            .sm
+            .read(move |db| {
+                let mut orphans = Vec::new();
+                for (key, last_modified) in &listed {
+                    let Some(hex) = key.strip_prefix("chunks/") else {
+                        continue;
+                    };
+                    let Some(id) =
+                        azlin_proto::hex_decode(hex).and_then(|v| <[u8; 16]>::try_from(v).ok())
+                    else {
+                        continue;
+                    };
+                    // A row that does not read counts as present: never delete on a doubt.
+                    let has_row = !matches!(db.chunk(&id), Read::Absent);
+                    if is_orphan(last_modified, t, has_row) {
+                        orphans.push(key.clone());
+                    }
                 }
-            }
-        }
+                Ok::<_, String>(orphans)
+            })
+            .await;
+        // a page meta.db did not read deletes nothing: every row may be there
+        let orphans = read.unwrap_or_else(|e| {
+            log::warn!(target: "azlin::remote", "remote reconcile: a page was not checked: {e}");
+            Vec::new()
+        });
         if !orphans.is_empty() {
             let (dst, _, body) =
                 crate::util::http::send_signed(&node.http, c.delete_objects(now(), &orphans))

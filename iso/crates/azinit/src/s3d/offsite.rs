@@ -1176,12 +1176,12 @@ pub async fn open_group<S: Source + ?Sized>(
 ) -> Result<Option<GroupCopy>, String> {
     // K5-5: an id that does not read is no proof of a group from before the ids; read as
     // absent, this group's versions went into the copy's root, which belongs to those groups
-    let id = match src.group_id() {
+    let id = match src.group_id().await {
         Read::Found(id) => Some(id),
         Read::Absent => None,
         Read::Failed(e) => return Err(format!("the metadata group's id does not read: {e}")),
     };
-    if id.is_none() && src.versions_after(&VersionCursor::default(), 1)?.is_empty() {
+    if id.is_none() && src.versions_after(&VersionCursor::default(), 1).await?.is_empty() {
         return Ok(None);
     }
     let groups = copy_groups(root).await?;
@@ -1397,7 +1397,7 @@ async fn copy_version<S: Source + ?Sized>(
     dav.rename(&part, &path)
         .await
         .map_err(|e| CopyFailure::Target(dav_err(e)))?;
-    let writer = src.writer(row).map_err(CopyFailure::Source)?;
+    let writer = src.writer(row).await.map_err(CopyFailure::Source)?;
     let side = serde_json::to_vec(&Sidecar::of(row, meta, writer))
         .map_err(|e| CopyFailure::Target(e.to_string()))?;
     dav.put_meta(&sidecar_path(&path), &side)
@@ -1427,7 +1427,7 @@ async fn retry_set_aside<S: Source + ?Sized>(
             continue;
         }
         let row = a.row();
-        let meta = match src.version(&row) {
+        let meta = match src.version(&row).await {
             Ok(Some(m)) => m,
             // purged meanwhile: nothing to copy any more
             Ok(None) => continue,
@@ -1482,77 +1482,103 @@ pub struct RoundDone {
 }
 
 /// What the copier reads: the node's metadata group and read path (tests use a stand-in).
+///
+/// Every metadata read is async: the node's reads go to the blocking pool through a reader
+/// connection, never under the state machine's mutex on a runtime worker (K7-1, K7-6, RF9).
 pub trait Source: Send + Sync {
     fn versions_after(
         &self,
         after: &VersionCursor,
         limit: usize,
-    ) -> Result<Vec<VersionRow>, String>;
+    ) -> impl std::future::Future<Output = Result<Vec<VersionRow>, String>> + Send;
     /// The version's metadata; None once it was purged.
-    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String>;
-    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String>;
-    /// The newest snapshot whose bytes match their hash.
-    fn snapshot(&self) -> Option<VerifiedSnapshot>;
+    fn version(
+        &self,
+        row: &VersionRow,
+    ) -> impl std::future::Future<Output = Result<Option<ObjectMeta>, String>> + Send;
+    fn purges_after(
+        &self,
+        seq: i64,
+        limit: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<PurgeRow>, String>> + Send;
+    /// The newest snapshot whose bytes match their hash (hashing it: off the runtime's workers).
+    fn snapshot(&self) -> impl std::future::Future<Output = Option<VerifiedSnapshot>> + Send;
     /// The newest snapshot's index without hashing it: a round hashes only a new one.
-    fn snapshot_index(&self) -> Option<u64> {
-        self.snapshot().and_then(|s| s.index)
+    fn snapshot_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
+        async { self.snapshot().await.and_then(|s| s.index) }
     }
     /// The version's bytes.
     fn read(&self, meta: &ObjectMeta) -> BodyStream;
     /// The metadata group's id from its founding entry; absent for a group from before the ids,
     /// failed when it does not read (never read as absent: K5-5).
-    fn group_id(&self) -> Read<String> {
-        Read::Absent
+    fn group_id(&self) -> impl std::future::Future<Output = Read<String>> + Send {
+        async { Read::Absent }
     }
     /// The share that wrote the version (S14); none for the bucket's owner.
-    fn writer(&self, _row: &VersionRow) -> Result<Option<String>, String> {
-        Ok(None)
+    fn writer(
+        &self,
+        _row: &VersionRow,
+    ) -> impl std::future::Future<Output = Result<Option<String>, String>> + Send {
+        async { Ok(None) }
     }
 }
 
 impl Source for Node {
-    fn versions_after(
+    async fn versions_after(
         &self,
         after: &VersionCursor,
         limit: usize,
     ) -> Result<Vec<VersionRow>, String> {
+        let after = after.clone();
         self.sm
-            .lock()
-            .versions_after(Some(after), limit)
-            .map_err(|e| e.to_string())
+            .read(move |db| {
+                db.versions_after(Some(&after), limit)
+                    .map_err(|e| e.to_string())
+            })
+            .await
     }
 
-    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+    async fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+        let row = row.clone();
         self.sm
-            .lock()
-            .version(&row.bucket, &row.key, row.version)
-            .map_err(|e| e.to_string())
+            .read(move |db| {
+                db.version(&row.bucket, &row.key, row.version)
+                    .map_err(|e| e.to_string())
+            })
+            .await
     }
 
-    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+    async fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
         self.sm
-            .lock()
-            .purges_after(seq, limit)
-            .map_err(|e| e.to_string())
+            .read(move |db| db.purges_after(seq, limit).map_err(|e| e.to_string()))
+            .await
     }
 
-    fn snapshot(&self) -> Option<VerifiedSnapshot> {
-        self.sm.verified_snapshot()
+    async fn snapshot(&self) -> Option<VerifiedSnapshot> {
+        // BLAKE3 of the whole file: seconds per GB, on the blocking pool (K7-6)
+        let sm = self.sm.clone();
+        tokio::task::spawn_blocking(move || sm.verified_snapshot())
+            .await
+            .ok()
+            .flatten()
     }
 
-    fn snapshot_index(&self) -> Option<u64> {
+    async fn snapshot_index(&self) -> Option<u64> {
         self.sm.snapshot_index()
     }
 
-    fn group_id(&self) -> Read<String> {
-        self.sm.lock().group_id()
+    async fn group_id(&self) -> Read<String> {
+        self.sm.read(|db| db.group_id()).await
     }
 
-    fn writer(&self, row: &VersionRow) -> Result<Option<String>, String> {
+    async fn writer(&self, row: &VersionRow) -> Result<Option<String>, String> {
+        let row = row.clone();
         self.sm
-            .lock()
-            .writer(&row.bucket, &row.key, row.version)
-            .map_err(|e| e.to_string())
+            .read(move |db| {
+                db.writer(&row.bucket, &row.key, row.version)
+                    .map_err(|e| e.to_string())
+            })
+            .await
     }
 
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
@@ -1593,15 +1619,15 @@ pub async fn step<S: Source + ?Sized>(
             since
         });
     }
-    st.lag = live_lag(src, st, now);
+    st.lag = live_lag(src, st, now).await;
     res
 }
 
 /// The copy's lag at `now`, read from the copier's cursor: the age of the oldest version not
 /// copied yet, and while rounds fail at least the time since the last success. Versions written
 /// since the copier's last round count at once.
-pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> Secs {
-    let pending = match src.versions_after(&st.cursor, 1) {
+pub async fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> Secs {
+    let pending = match src.versions_after(&st.cursor, 1).await {
         Ok(rows) => lag(rows.first().map(|r| r.created_at), now),
         Err(e) => {
             // the metadata cannot say what waits: the lag of the last attempt stands
@@ -1618,7 +1644,7 @@ pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> Secs {
 /// last success kept in its saved state (`local`, of this group), else from `since` (when this
 /// server's copier took its turn). ARCH27 K4: it counted from the round's own start, so a copy
 /// that never answered after a restart showed no failure age, and an empty group no lag at all.
-pub(crate) fn unloaded_state<S: Source + ?Sized>(
+pub(crate) async fn unloaded_state<S: Source + ?Sized>(
     src: &S,
     error: &str,
     local: Option<&CopyState>,
@@ -1636,15 +1662,16 @@ pub(crate) fn unloaded_state<S: Source + ?Sized>(
         failing_since: Some(from),
         ..CopyState::default()
     };
-    state.lag = live_lag(src, &state, now);
+    state.lag = live_lag(src, &state, now).await;
     state
 }
 
 /// Whether a version waits for the copier (written after its cursor); `None` when the metadata
 /// cannot say. Unlike the lag, which is an age in whole seconds, this says "the copy has every
 /// version" exactly: a version written in the current second waits with a lag of 0.
-pub fn waiting<S: Source + ?Sized>(src: &S, st: &CopyState) -> Option<bool> {
-    src.versions_after(&st.cursor, 1)
+pub async fn waiting<S: Source + ?Sized>(src: &S, st: &CopyState) -> Option<bool> {
+    src.versions_after(&st.cursor, 1).await
+        .await
         .ok()
         .map(|rows| !rows.is_empty())
 }
@@ -1677,7 +1704,7 @@ pub async fn round_within<S: Source + ?Sized>(
     if !st.unreadable.is_empty() {
         retry_set_aside(src, dav, st, &mut done, now, started, limit).await?;
     }
-    let rows = src.versions_after(&st.cursor, BATCH)?;
+    let rows = src.versions_after(&st.cursor, BATCH).await?;
     done.more = rows.len() >= BATCH;
     let mut cut = false;
     for row in rows {
@@ -1687,7 +1714,7 @@ pub async fn round_within<S: Source + ?Sized>(
             break;
         }
         // a version purged since it was listed is gone: nothing to copy
-        if let Some(meta) = src.version(&row)? {
+        if let Some(meta) = src.version(&row).await? {
             match copy_version(src, dav, &row, &meta).await {
                 Ok(()) => {
                     done.objects += 1;
@@ -1777,17 +1804,17 @@ pub async fn round_within<S: Source + ?Sized>(
     let purges = if cut {
         Vec::new()
     } else {
-        let mut p = src.purges_after(st.purge_seq, BATCH)?;
+        let mut p = src.purges_after(st.purge_seq, BATCH).await?;
         // R13: the purge log is numbered by SQLite's rowid, which starts again at 1 once the
         // 30-day cleanup emptied the table (and a snapshot's VACUUM may renumber it). When nothing
         // follows the cursor and its own row is gone, what the table holds came after such a
         // restart: the log is read again from its start (a purged version deleted twice is
         // harmless). META27's purge sequence keeps the numbering from restarting at all.
         if p.is_empty() && st.purge_seq > 0 {
-            let own = src.purges_after(st.purge_seq - 1, 1)?;
+            let own = src.purges_after(st.purge_seq - 1, 1).await?;
             if own.first().is_none_or(|r| r.seq != st.purge_seq) {
                 st.purge_seq = 0;
-                p = src.purges_after(0, BATCH)?;
+                p = src.purges_after(0, BATCH).await?;
             }
         }
         p
@@ -1799,14 +1826,14 @@ pub async fn round_within<S: Source + ?Sized>(
         st.purge_seq = p.seq;
         done.purged += 1;
     }
-    let index = src.snapshot_index();
+    let index = src.snapshot_index().await;
     if !cut && index.is_some() && index != st.snapshot_index {
-        if let Some(s) = src.snapshot() {
+        if let Some(s) = src.snapshot().await {
             upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
         }
     }
-    let pending = src.versions_after(&st.cursor, 1)?;
+    let pending = src.versions_after(&st.cursor, 1).await?;
     st.lag = lag(pending.first().map(|r| r.created_at), now);
     let ok = CopyState {
         updated_at: now,
@@ -2356,7 +2383,7 @@ pub async fn copier_loop(node: Arc<Node>) {
             }
             Err(e) => {
                 let local = load_local(&node).filter(|l| l.group == gid);
-                let state = unloaded_state(&*node, &e, local.as_ref(), since, t);
+                let state = unloaded_state(&*node, &e, local.as_ref(), since, t).await;
                 (state, Err(e), false)
             }
         };
@@ -2455,7 +2482,7 @@ async fn own_group(node: &Node, root: &DavClient) -> Result<DavClient, String> {
 }
 
 /// `/admin/status` `store_v1.offsite` and `/admin/offsite`.
-pub fn status(node: &Node) -> OffsiteStatus {
+pub async fn status(node: &Node) -> OffsiteStatus {
     let copy = node
         .offsite
         .copy
@@ -2468,10 +2495,14 @@ pub fn status(node: &Node) -> OffsiteStatus {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
+    let (lag_secs, waiting_now) = match copy.as_ref() {
+        Some(c) => (Some(live_lag(node, c, now()).await), waiting(node, c).await),
+        None => (None, None),
+    };
     OffsiteStatus {
         target: node.cfg.offsite.url.as_deref().map(shown_url),
-        lag_secs: copy.as_ref().map(|c| live_lag(node, c, now())),
-        waiting: copy.as_ref().and_then(|c| waiting(node, c)),
+        lag_secs,
+        waiting: waiting_now,
         last_error: copy.as_ref().and_then(|c| c.last_error.clone()),
         copied_objects: copy.as_ref().map(|c| c.copied_objects),
         copied_bytes: copy.as_ref().map(|c| c.copied_bytes),
@@ -2498,10 +2529,11 @@ pub async fn repair_object(
         .get()
         .ok_or("this server runs no placed storage")?;
     let view = node.maps.view().ok_or("no cluster map")?;
+    let (b, k) = (bucket.to_string(), key.to_string());
     let meta = node
         .sm
-        .lock()
-        .object(bucket, key, true)
+        .read(move |db| db.object(&b, &k, true))
+        .await
         .map_err(|e| e.to_string())?
         .ok_or("no such object")?;
     let (mut fine, mut repaired) = (0u64, 0u64);
@@ -2732,7 +2764,11 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
     let mut uses: Vec<ChunkUse> = Vec::new();
     let mut after = 0i64;
     loop {
-        let page = node.sm.lock().versions_holding(&wanted, after, SCAN_PAGE);
+        let want = wanted.clone();
+        let page = node
+            .sm
+            .read(move |db| db.versions_holding(&want, after, SCAN_PAGE))
+            .await;
         match page {
             Ok((hits, next)) => {
                 uses.extend(hits);
@@ -3256,12 +3292,16 @@ fn ms_since(t: std::time::Instant) -> u64 {
 /// the commit, is [`restore_write`], the same for both.
 pub(crate) trait RestoreTarget: Send + Sync {
     /// Whether `bucket`/`key` has any version here, live or deleted.
-    fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String>;
+    fn has_version(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> impl std::future::Future<Output = Result<bool, String>> + Send;
     /// Whether every node of the group reads protocol 6: the commit then goes as a
     /// [`RaftRequest::PutIfAbsent`].
     fn absent_only(&self) -> impl std::future::Future<Output = bool> + Send;
     /// The share the restored `s` is charged to (n34); none: the bucket owner's.
-    fn charge(&self, s: &Sidecar) -> Option<String>;
+    fn charge(&self, s: &Sidecar) -> impl std::future::Future<Output = Option<String>> + Send;
     /// Writes `body` (the copy's bytes of `s`) declaring `declared` bytes and taking at most
     /// `max_size`, under `quota`, ready for its commit.
     fn write_body(
@@ -3301,7 +3341,7 @@ async fn restore_one<T: RestoreTarget>(
     dav: &DavClient,
     s: &Sidecar,
 ) -> Result<Restored, String> {
-    if t.has_version(&s.bucket, &s.key)? {
+    if t.has_version(&s.bucket, &s.key).await? {
         return Ok(Restored::Newer);
     }
     let path = object_path(&s.bucket, &s.key, s.version);
@@ -3344,7 +3384,7 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
         // more chunks than one Commit entry carries: written and committed in parts, as a
         // multipart upload is (the object gets the multipart ETag of these parts). Its
         // version check is the one before the download.
-        let share = t.charge(s);
+        let share = t.charge(s).await;
         let r = t
             .write_in_parts(s, share.as_deref(), quota, body, absent_only)
             .await
@@ -3370,7 +3410,7 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
     }
     // a client may have written or deleted the key while the bytes came: checked again
     // right before the commit, so the window left is the commit's own (ST-34)
-    match t.has_version(&s.bucket, &s.key) {
+    match t.has_version(&s.bucket, &s.key).await {
         Ok(false) => {}
         Ok(true) => {
             t.abort(&written).await;
@@ -3395,7 +3435,7 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
         content_encoding: s.content_encoding.clone(),
         deleted_at: None,
     };
-    let share = t.charge(s);
+    let share = t.charge(s).await;
     let commit = super::s3::charged(
         share.as_deref(),
         written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
@@ -3416,10 +3456,11 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
 /// The restore writes on this server (on the `Arc` the restore holds): its write path, its
 /// Raft, its state machine.
 impl RestoreTarget for Arc<Node> {
-    fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
+    async fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
+        let (b, k) = (bucket.to_string(), key.to_string());
         self.sm
-            .lock()
-            .object(bucket, key, true)
+            .read(move |db| db.object(&b, &k, true))
+            .await
             .map(|v| v.is_some())
             .map_err(|e| e.to_string())
     }
@@ -3428,8 +3469,8 @@ impl RestoreTarget for Arc<Node> {
         self.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await
     }
 
-    fn charge(&self, s: &Sidecar) -> Option<String> {
-        restore_charge(self, s)
+    async fn charge(&self, s: &Sidecar) -> Option<String> {
+        restore_charge(self, s).await
     }
 
     async fn write_body(
@@ -3504,12 +3545,13 @@ pub(crate) fn restore_commit(commit: RaftRequest, absent_only: bool) -> RaftRequ
 /// grant is live and writable and the version fits in its cap; else none, and it is the bucket
 /// owner's, as the bytes of a share that is no longer live are. A restore must bring every
 /// object back, so it never lets a cap refuse one.
-fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
+async fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
     let share = s.writer.as_deref()?;
     let st = node.control.get();
     let grant = st.share_grant(share).filter(|g| g.writable())?;
     // unread: the owner's, as for a share that is no longer live; the restore brings it back
-    let held = match node.sm.lock().share_held(&s.bucket, share) {
+    let (b, sh) = (s.bucket.clone(), share.to_string());
+    let held = match node.sm.read(move |db| db.share_held(&b, &sh)).await {
         Read::Found(h) => h,
         Read::Absent | Read::Failed(_) => return None,
     };
@@ -3540,10 +3582,11 @@ pub async fn locate_object(
     bucket: &str,
     key: &str,
 ) -> Result<azlin_proto::admin_doc::OffsiteLocate, String> {
+    let (b, k) = (bucket.to_string(), key.to_string());
     let meta = node
         .sm
-        .lock()
-        .object(bucket, key, true)
+        .read(move |db| db.object(&b, &k, true))
+        .await
         .map_err(|e| e.to_string())?
         .ok_or("no such object")?;
     let Some(root) = client(node) else {

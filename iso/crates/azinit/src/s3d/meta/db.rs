@@ -159,6 +159,9 @@ pub enum MetaError {
     /// A stored value did not decode.
     #[error("encoding: {0}")]
     Encoding(String),
+    /// No reader connection could read meta.db (it did not open), so nothing was read.
+    #[error("meta.db did not read: {0}")]
+    Unread(String),
 }
 
 type Result<T> = std::result::Result<T, MetaError>;
@@ -428,6 +431,61 @@ impl MetaDb {
         let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         Ok(MetaDb { conn })
+    }
+
+    /// A reader of the state machine's meta.db ([`super::sm::StateMachine::read`]): it never
+    /// writes (`query_only`), and waits for a lock no longer than one read may take.
+    pub fn open_query_only(path: &Path, budget: std::time::Duration) -> Result<MetaDb> {
+        let conn = crate::util::sqlite::open(path)?;
+        conn.busy_timeout(budget)?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(MetaDb { conn })
+    }
+
+    /// A read transaction for a read of several statements, so it sees one state of meta.db;
+    /// none inside a transaction already (an apply's, or a read's through
+    /// [`MetaDb::read_within`]), whose state it sees then.
+    fn read_tx(&self) -> Result<Option<Transaction<'_>>> {
+        if self.conn.is_autocommit() {
+            Ok(Some(self.conn.unchecked_transaction()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// `f` over one consistent state of meta.db, stopped by SQLite once it ran `budget` (its
+    /// statements then fail with "interrupted", which `f` answers as any failed read). The
+    /// second value says whether the budget stopped it (K7, RF9). An error, `f` not run, when
+    /// the budget cannot be set.
+    pub fn read_within<T>(
+        &self,
+        budget: std::time::Duration,
+        f: impl FnOnce(&MetaDb) -> T,
+    ) -> Result<(T, bool)> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let deadline = std::time::Instant::now() + budget;
+        let flag = stopped.clone();
+        self.conn.progress_handler(
+            1_000,
+            Some(move || {
+                let over = std::time::Instant::now() >= deadline;
+                if over {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                over
+            }),
+        )?;
+        // one state for every statement of `f`; a reader's transaction only reads, so it ends
+        // in a rollback
+        let tx = self.conn.unchecked_transaction();
+        let out = f(self);
+        if let Ok(tx) = tx {
+            let _ = tx.rollback();
+        }
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        Ok((out, stopped.load(Ordering::Relaxed)))
     }
 
     pub fn open_memory() -> Result<MetaDb> {
@@ -1245,17 +1303,18 @@ impl MetaDb {
         key: &str,
         include_deleted: bool,
     ) -> Result<Option<ObjectMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
         let r = if include_deleted {
             let v: Option<u64> = tx
                 .query_row("select version from objects where bucket=?1 and key=?2 order by (deleted_at is null) desc, version desc limit 1", params![bucket, key], |r| r.get::<_, i64>(0).map(|v| v as u64))
                 .optional()?;
             match v {
-                Some(v) => load_version(&tx, bucket, key, v)?,
+                Some(v) => load_version(tx, bucket, key, v)?,
                 None => None,
             }
         } else {
-            current(&tx, bucket, key)?
+            current(tx, bucket, key)?
         };
         Ok(r)
     }
@@ -1263,7 +1322,8 @@ impl MetaDb {
     /// Every version of a key, newest first.
     #[cfg(test)]
     pub fn versions(&self, bucket: &str, key: &str) -> Result<Vec<ObjectMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
         let versions: Vec<u64> = {
             let mut st = tx.prepare(
                 "select version from objects where bucket=?1 and key=?2 order by version desc",
@@ -1275,7 +1335,7 @@ impl MetaDb {
         };
         let mut out = Vec::new();
         for v in versions {
-            if let Some(m) = load_version(&tx, bucket, key, v)? {
+            if let Some(m) = load_version(tx, bucket, key, v)? {
                 out.push(m);
             }
         }
@@ -1385,8 +1445,9 @@ impl MetaDb {
     /// machine's mutex was O(parts x chunks) per request while the apply waited. Each part's
     /// `chunks` is empty here; the completion's apply reads them itself.
     pub fn upload(&self, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
-        read_upload(&tx, bucket, upload_id, false)
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
+        read_upload(tx, bucket, upload_id, false)
     }
 
     pub fn uploads(
@@ -1433,11 +1494,22 @@ impl MetaDb {
 
     /// The oldest sessions that ended without a commit, for the garbage collection.
     pub fn orphans(&self, limit: usize) -> Result<Vec<OrphanRow>> {
+        self.orphans_after(None, limit)
+    }
+
+    /// [`MetaDb::orphans`] after the session `after` (its time and id), in the same order: the
+    /// garbage collection reads them a page per pass (K7-4).
+    pub fn orphans_after(
+        &self,
+        after: Option<(i64, [u8; 16])>,
+        limit: usize,
+    ) -> Result<Vec<OrphanRow>> {
+        let (at, session) = after.map_or((i64::MIN, Vec::new()), |(a, s)| (a, s.to_vec()));
         let mut st = self.conn.prepare(
-            "select session, bucket, nonce, chunk_limit, at from orphans order by at, session limit ?1",
+            "select session, bucket, nonce, chunk_limit, at from orphans where (at, session) > (?1, ?2) order by at, session limit ?3",
         )?;
         let rows: Vec<(Vec<u8>, String, Vec<u8>, i64, i64)> = st
-            .query_map(params![limit as i64], |r| {
+            .query_map(params![at, session, limit as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -1597,7 +1669,8 @@ impl MetaDb {
         after: i64,
         limit: usize,
     ) -> Result<(Vec<ChunkUse>, Option<i64>)> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
         let rows: Vec<(i64, String, String, i64, Vec<u8>)> = {
             let mut st = tx.prepare(
                 "select rowid, bucket, key, version, chunks from objects where rowid > ?1 order by rowid limit ?2",
@@ -1615,7 +1688,7 @@ impl MetaDb {
             }
             let mut offset = 0u64;
             for id in &ids {
-                let c = must_chunk(&tx, id)?;
+                let c = must_chunk(tx, id)?;
                 let len = u64::from(c.len);
                 if wanted.contains(id) {
                     out.push(ChunkUse {
@@ -1639,8 +1712,9 @@ impl MetaDb {
 
     /// One version's metadata, tombstoned or not (the off-site copy reads what it copies).
     pub fn version(&self, bucket: &str, key: &str, version: u64) -> Result<Option<ObjectMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
-        load_version(&tx, bucket, key, version)
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
+        load_version(tx, bucket, key, version)
     }
 
     /// The share a version's bytes are charged to (S14), none for the bucket's owner or a
@@ -2747,7 +2821,7 @@ fn etag_matches(cond: &str, etag: &str) -> bool {
     c == "*" || c == etag.trim_matches('"')
 }
 
-fn current(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<Option<ObjectMeta>> {
+fn current(tx: &Connection, bucket: &str, key: &str) -> Result<Option<ObjectMeta>> {
     let v: Option<i64> = tx
         .query_row(
             "select version from objects where bucket=?1 and key=?2 and deleted_at is null",
@@ -2762,7 +2836,7 @@ fn current(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<Option<Objec
 }
 
 fn load_version(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,

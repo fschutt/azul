@@ -31,20 +31,26 @@ impl Unreadable {
 }
 
 impl Catalog for Unreadable {
-    fn chunk(&self, chunk: &[u8; 16]) -> Read<(u32, [u8; 32])> {
+    fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        let r = (|| -> Read<(u32, [u8; 32])> {
         if *chunk != self.chunk {
             return Read::Absent;
         }
         self.asked.fetch_add(1, Ordering::Relaxed);
         Read::Failed("database disk image is malformed".into())
+    })();
+        Box::pin(std::future::ready(r))
     }
 
-    fn receipts(&self, chunk: &[u8; 16]) -> Read<Vec<Receipt>> {
+    fn receipts(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
+        let r = (|| -> Read<Vec<Receipt>> {
         if *chunk != self.chunk {
             return Read::Absent;
         }
         self.asked.fetch_add(1, Ordering::Relaxed);
         Read::Failed("database disk image is malformed".into())
+    })();
+        Box::pin(std::future::ready(r))
     }
 }
 

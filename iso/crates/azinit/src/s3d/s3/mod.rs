@@ -250,7 +250,7 @@ impl AzlinS3 {
     /// it through only as one ([`auth::IndexCommit`]): refused as the gate would have unless it
     /// fits the drive's line ([`auth::index_put_fits`]), which its Raft entry holds it to again.
     /// `Ok(None)` for any other write.
-    fn index_quota(
+    async fn index_quota(
         &self,
         cx: &Ctx,
         held: Option<&auth::IndexCommit>,
@@ -263,16 +263,18 @@ impl AzlinS3 {
         };
         // as the state machine counts the owner's bytes for the quota; unread: 503, nothing is
         // decided from a default
-        let stored_now = self
+        let (b, k) = (bucket.to_string(), key.to_string());
+        let (stored_now, replaced) = self
             .node
             .sm
-            .lock()
-            .held(bucket)
-            .required("the drive's stored bytes")
-            .map_err(|e| self.unread(cx, e))?;
-        let replaced = self
-            .node
-            .charged_size(bucket, key, None)
+            .read(move |db| {
+                let stored = db.held(&b).required("the drive's stored bytes")?;
+                let replaced = db
+                    .charged_size(&b, &k, None)
+                    .required("the size an overwrite frees")?;
+                Ok((stored, replaced))
+            })
+            .await
             .map_err(|e| self.unread(cx, e))?;
         let fits = auth::index_put_fits(
             held.access,
@@ -333,7 +335,7 @@ impl AzlinS3 {
     /// same size. A share's write is held against the share's cap and the share's bytes instead
     /// (S14); the owner's quota never counts it. The state machine checks again when the write
     /// applies, with the leader's quota and in log order.
-    fn quota_precheck(
+    async fn quota_precheck(
         &self,
         cx: &Ctx,
         bucket: &str,
@@ -346,6 +348,7 @@ impl AzlinS3 {
             Some(key) => self
                 .node
                 .charged_size(bucket, key, share)
+                .await
                 .map_err(|e| self.unread(cx, e))?,
             None => 0,
         };
@@ -358,6 +361,7 @@ impl AzlinS3 {
             let held = self
                 .node
                 .share_held(bucket, share)
+                .await
                 .map_err(|e| self.unread(cx, e))?;
             if QuotaCheck::Enforce(StoredBytes(cap)).refuses(held, incoming, freed) {
                 return Err(self.azlin(cx, AzlinError::QuotaExceeded, "the share is full"));
@@ -365,10 +369,15 @@ impl AzlinS3 {
             return Ok(());
         }
         // trash and versions past 1x the quota count too (OD28)
+        let (b, st) = (bucket.to_string(), self.node.control.get());
         let held = self
             .node
-            .held(bucket)
-            .and_then(|h| Ok(h.saturating_add(self.node.retained_over(bucket)?)))
+            .sm
+            .read(move |db| {
+                let h = super::held_in(db, &st.snap, &b)?;
+                Ok(h.saturating_add(super::retained_over_in(db, &st.snap, &b)?))
+            })
+            .await
             .map_err(|e| self.unread(cx, e))?;
         if self.quota_of(bucket).refuses(held, incoming, freed) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
@@ -994,14 +1003,20 @@ impl S3 for AzlinS3 {
             // an owner's index commit on a drive that takes no writes: within the drive's line
             // (its object's size checked again once the body is in)
             let index_quota =
-                match self.index_quota(&cx, held.as_ref(), &input.bucket, &input.key, declared) {
+                match self
+                    .index_quota(&cx, held.as_ref(), &input.bucket, &input.key, declared)
+                    .await
+                {
                     Ok(q) => q,
                     Err(e) => {
                         Self::drain(input.body, 16 << 20).await;
                         return Err(e);
                     }
                 };
-            if let Err(e) = self.quota_precheck(&cx, &input.bucket, Some(&input.key), declared) {
+            if let Err(e) = self
+                .quota_precheck(&cx, &input.bucket, Some(&input.key), declared)
+                .await
+            {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
                 // early makes most clients report a connection error instead of the XML
                 Self::drain(input.body, 16 << 20).await;
@@ -1411,7 +1426,8 @@ impl S3 for AzlinS3 {
                 }
             }
             if src_key != input.key {
-                self.quota_precheck(&cx, &input.bucket, Some(&input.key), src.size.get())?;
+                self.quota_precheck(&cx, &input.bucket, Some(&input.key), src.size.get())
+                    .await?;
             }
             let replace = input
                 .metadata_directive
@@ -1655,7 +1671,7 @@ impl S3 for AzlinS3 {
         // never counted
         let (used, quota, proof) = match cx.caller.share() {
             Some(share) => (
-                match self.node.share_held(&bucket, share) {
+                match self.node.share_held(&bucket, share).await {
                     Ok(h) => h,
                     Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
                 },
@@ -1667,20 +1683,18 @@ impl S3 for AzlinS3 {
                 let now = crate::util::now();
                 // the bytes held and the retained bytes as the write gate counts them; either
                 // unread signs nothing and answers 503 (K5-1, K1-3)
-                let held = match self.node.held(&bucket) {
-                    Ok(h) => h,
-                    Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
-                };
-                let proof = owner_usage_proof(
-                    &self.node.sm.lock(),
-                    node_id,
-                    &bucket,
-                    held,
-                    &self.node.cfg.seed,
-                    now,
-                );
-                let proof = match proof {
-                    Ok(p) => Some(p),
+                // both from one state of meta.db
+                let (b, snap, seed) = (bucket.clone(), st.clone(), self.node.cfg.seed.clone());
+                let read = self
+                    .node
+                    .sm
+                    .read(move |db| {
+                        let held = super::held_in(db, &snap.snap, &b)?;
+                        Ok((held, owner_usage_proof(db, node_id, &b, held, &seed, now)?))
+                    })
+                    .await;
+                let (held, proof) = match read {
+                    Ok((h, p)) => (h, Some(p)),
                     Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
                 };
                 let quota = st
@@ -1762,7 +1776,10 @@ impl S3 for AzlinS3 {
                 .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
                 .await
             {
-                Ok(_) => self.quota_precheck(&cx, &input.bucket, None, declared),
+                Ok(_) => {
+                    self.quota_precheck(&cx, &input.bucket, None, declared)
+                        .await
+                }
                 Err(e) => Err(e),
             };
             let early = match early {
@@ -1880,7 +1897,8 @@ impl S3 for AzlinS3 {
             // an owner's index commit on a drive that takes no writes: within the drive's line
             let size = complete_size(&up, &parts);
             let index_quota =
-                self.index_quota(&cx, held.as_ref(), &input.bucket, &input.key, size)?;
+                self.index_quota(&cx, held.as_ref(), &input.bucket, &input.key, size)
+                    .await?;
             let quota = index_quota.unwrap_or_else(|| self.quota_of(&input.bucket));
             let complete = RaftRequest::MultipartComplete {
                 bucket: input.bucket.clone(),
@@ -2009,6 +2027,7 @@ impl S3 for AzlinS3 {
             let rows = self
                 .node
                 .uploads_list(&input.bucket, &prefix, max + 1)
+                .await
                 .map_err(|e| self.unread(&cx, e))?;
             let truncated = rows.len() > max;
             let uploads: Vec<MultipartUpload> = rows

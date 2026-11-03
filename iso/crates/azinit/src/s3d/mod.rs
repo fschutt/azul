@@ -384,70 +384,47 @@ impl Node {
             .collect()
     }
 
-    /// The bucket's stored bytes and objects (absent: it never stored anything).
-    pub fn usage(&self, bucket: &str) -> Read<(u64, u64)> {
-        self.sm.lock().usage(bucket)
-    }
-
-    /// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
-    /// unfinished uploads, and what shares that are no longer live store there (S14: a revoked
-    /// or left share's bytes stay in the owner's folder and are the owner's).
-    ///
-    /// An error when meta.db does not read, never 0 (K5-1: a 0 signed a usage proof of 0 bytes
-    /// and let the drive move to a tier its data does not fit). Its callers answer 503.
-    pub fn held(&self, bucket: &str) -> Result<u64, ReadFailed> {
-        let own = self
-            .sm
-            .lock()
-            .held(bucket)
-            .required("the drive's stored bytes")?;
-        Ok(own.saturating_add(self.orphaned_share_bytes(bucket)?))
-    }
-
     /// What an overwrite of `key` in `bucket` by `account` (a share, or none for the owner)
     /// frees: the stored size of the current version when it is charged there, else 0.
-    pub fn charged_size(
+    pub async fn charged_size(
         &self,
         bucket: &str,
         key: &str,
         account: Option<&str>,
     ) -> Result<u64, ReadFailed> {
+        let (bucket, key, account) = (bucket.to_string(), key.to_string(), account.map(String::from));
         self.sm
-            .lock()
-            .charged_size(bucket, key, account)
-            .required("the size an overwrite frees")
-    }
-
-    /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
-    pub fn orphaned_share_bytes(&self, bucket: &str) -> Result<u64, ReadFailed> {
-        orphaned_share_bytes_in(&self.sm.lock(), &self.control.get().snap, bucket)
-    }
-
-    /// What `bucket` retains past its quota (OD28, n25): its deleted and overwritten versions
-    /// count toward the quota only beyond 1x of it; the leader's stamp and the front's early
-    /// check take this much off.
-    pub fn retained_over(&self, bucket: &str) -> Result<u64, ReadFailed> {
-        retained_over_in(&self.sm.lock(), &self.control.get().snap, bucket)
+            .read(move |db| {
+                db.charged_size(&bucket, &key, account.as_deref())
+                    .required("the size an overwrite frees")
+            })
+            .await
     }
 
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
-    pub fn share_held(&self, bucket: &str, share: &str) -> Result<u64, ReadFailed> {
+    pub async fn share_held(&self, bucket: &str, share: &str) -> Result<u64, ReadFailed> {
+        let (bucket, share) = (bucket.to_string(), share.to_string());
         self.sm
-            .lock()
-            .share_held(bucket, share)
-            .required("the share's stored bytes")
+            .read(move |db| {
+                db.share_held(&bucket, &share)
+                    .required("the share's stored bytes")
+            })
+            .await
     }
 
-    pub fn uploads_list(
+    pub async fn uploads_list(
         &self,
         bucket: &str,
         prefix: &str,
         max: usize,
     ) -> Result<Vec<(String, String, i64)>, ReadFailed> {
+        let (bucket, prefix) = (bucket.to_string(), prefix.to_string());
         self.sm
-            .lock()
-            .uploads(bucket, prefix, max)
-            .map_err(|e| ReadFailed(format!("the drive's unfinished uploads: {e}")))
+            .read(move |db| {
+                db.uploads(&bucket, &prefix, max)
+                    .map_err(|e| ReadFailed(format!("the drive's unfinished uploads: {e}")))
+            })
+            .await
     }
 
     /// Deletes above 2,000 per bucket per 10 s (node_config `delete_rate_per_10s`) answer
@@ -527,7 +504,7 @@ impl Node {
                 chunk_id,
                 slot,
                 locator: None,
-            } => Some(self.guard_mark(*chunk_id, *slot)?),
+            } => Some(self.guard_mark(*chunk_id, *slot).await?),
             _ => None,
         };
         // a placed commit counts only with receipts that save every chunk under the newest map
@@ -576,12 +553,12 @@ impl Node {
         }
         // the rest is the leader's own seal over its state machine and control rows (seal_entry)
         let speaks = self.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
-        let sealed = self.seal(req.clone(), from, id, speaks);
+        let sealed = self.seal(req.clone(), from, id, speaks).await;
         let sealed = match sealed {
             Err(SealRefusal::UnknownBucket(_)) => {
                 // a bucket made a moment ago may be newer than this leader's last poll
                 self.control.refresh_now().await;
-                self.seal(req, from, id, speaks)
+                self.seal(req, from, id, speaks).await
             }
             other => other,
         };
@@ -595,7 +572,7 @@ impl Node {
     }
 
     /// [`seal_entry`] over this node's state machine and control rows, at its clock.
-    fn seal(
+    async fn seal(
         &self,
         req: RaftRequest,
         from: u64,
@@ -603,29 +580,28 @@ impl Node {
         group_speaks_6: bool,
     ) -> Result<RaftRequest, SealRefusal> {
         let st = self.control.get();
-        let db = self.sm.lock();
-        let view = LeaderView {
-            db: &db,
-            snap: &st.snap,
-            now: now(),
-            me: self.node_id,
-            group_speaks_6,
-        };
-        seal_entry(&view, req, from, id)
-    }
-
-    /// The time this leader stamps into an entry (K8-8): its clock, but no earlier than the
-    /// latest time the group's applied entries carry, so a leader whose clock is a little behind
-    /// never stamps a write before one already applied (a restore "as of" would then take the
-    /// older version for the newer). A floor that does not read leaves the clock's time, as
-    /// before the floor.
-    pub fn leader_now(&self) -> i64 {
-        leader_now_over(&self.sm.lock(), now())
+        let me = self.node_id;
+        self.sm
+            .read(move |db| {
+                let view = LeaderView {
+                    db,
+                    snap: &st.snap,
+                    now: now(),
+                    me,
+                    group_speaks_6,
+                };
+                seal_entry(&view, req, from, id)
+            })
+            .await
     }
 
     /// At the leader, before a `PieceRelocated { locator: None }`: no other mark of the chunk
     /// in flight, and the chunk keeps at least k other locators. The guard ends the in-flight entry.
-    fn guard_mark(&self, chunk_id: [u8; 16], slot: u32) -> Result<MarkGuard<'_>, ProposeError> {
+    async fn guard_mark(
+        &self,
+        chunk_id: [u8; 16],
+        slot: u32,
+    ) -> Result<MarkGuard<'_>, ProposeError> {
         {
             let mut set = self.marking.lock().unwrap_or_else(|p| p.into_inner());
             if !set.insert(chunk_id) {
@@ -639,7 +615,7 @@ impl Node {
             id: chunk_id,
         };
         // unread: no mark on a doubt, it could leave the chunk below k
-        let chunk = match self.sm.lock().chunk(&chunk_id) {
+        let chunk = match self.sm.read(move |db| db.chunk(&chunk_id)).await {
             Read::Found(c) => Some(c),
             Read::Absent => None,
             Read::Failed(e) => return Err(ProposeError::Fatal(e)),
@@ -791,17 +767,18 @@ impl Node {
         };
         let reply: rpc::MetaReply = self
             .at_leader("/rpc/meta/get", &req, || async {
-                self.local_meta_get(&req)
+                self.local_meta_get(&req).await
             })
             .await?;
         Ok(reply.meta)
     }
 
-    fn local_meta_get(&self, req: &rpc::MetaGet) -> Result<rpc::MetaReply, NodeError> {
+    async fn local_meta_get(&self, req: &rpc::MetaGet) -> Result<rpc::MetaReply, NodeError> {
+        let (bucket, key, deleted) = (req.bucket.clone(), req.key.clone(), req.include_deleted);
         let meta = self
             .sm
-            .lock()
-            .object(&req.bucket, &req.key, req.include_deleted)
+            .read(move |db| db.object(&bucket, &key, deleted))
+            .await
             .map_err(|e| NodeError::Internal(e.to_string()))?;
         let deleted_at = meta.as_ref().and_then(|m| m.deleted_at);
         Ok(rpc::MetaReply { meta, deleted_at })
@@ -824,23 +801,26 @@ impl Node {
         };
         let reply: rpc::ListReply = self
             .at_leader("/rpc/meta/list", &req, || async {
-                self.local_meta_list(&req)
+                self.local_meta_list(&req).await
             })
             .await?;
         Ok(reply.page)
     }
 
-    fn local_meta_list(&self, req: &rpc::MetaList) -> Result<rpc::ListReply, NodeError> {
+    async fn local_meta_list(&self, req: &rpc::MetaList) -> Result<rpc::ListReply, NodeError> {
+        let req = req.clone();
         let page = self
             .sm
-            .lock()
-            .list(
-                &req.bucket,
-                &req.prefix,
-                req.delimiter.as_deref(),
-                req.start_after.as_deref(),
-                req.max_keys,
-            )
+            .read(move |db| {
+                db.list(
+                    &req.bucket,
+                    &req.prefix,
+                    req.delimiter.as_deref(),
+                    req.start_after.as_deref(),
+                    req.max_keys,
+                )
+            })
+            .await
             .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(rpc::ListReply { page })
     }
@@ -856,16 +836,20 @@ impl Node {
         };
         let reply: Option<rpc::UploadMeta> = self
             .at_leader("/rpc/meta/upload", &req, || async {
-                self.local_upload_get(&req)
+                self.local_upload_get(&req).await
             })
             .await?;
         Ok(reply)
     }
 
-    fn local_upload_get(&self, req: &rpc::UploadGet) -> Result<Option<rpc::UploadMeta>, NodeError> {
+    async fn local_upload_get(
+        &self,
+        req: &rpc::UploadGet,
+    ) -> Result<Option<rpc::UploadMeta>, NodeError> {
+        let (bucket, id) = (req.bucket.clone(), req.upload_id.clone());
         self.sm
-            .lock()
-            .upload(&req.bucket, &req.upload_id)
+            .read(move |db| db.upload(&bucket, &id))
+            .await
             .map_err(|e| NodeError::Internal(e.to_string()))
     }
 
@@ -1267,7 +1251,7 @@ impl Node {
             ("POST", "/rpc/meta/get") => {
                 let req: rpc::MetaGet = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
-                    Ok(()) => Some(self.local_meta_get(&req).map_err(internal)?),
+                    Ok(()) => Some(self.local_meta_get(&req).await.map_err(internal)?),
                     Err(_) => None,
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
@@ -1275,7 +1259,7 @@ impl Node {
             ("POST", "/rpc/meta/list") => {
                 let req: rpc::MetaList = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
-                    Ok(()) => Some(self.local_meta_list(&req).map_err(internal)?),
+                    Ok(()) => Some(self.local_meta_list(&req).await.map_err(internal)?),
                     Err(_) => None,
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
@@ -1284,7 +1268,7 @@ impl Node {
                 let req: rpc::UploadGet = rpc::decode(&body).map_err(bad)?;
                 let r: Option<Option<rpc::UploadMeta>> = match self.raft.ensure_linearizable().await
                 {
-                    Ok(()) => Some(self.local_upload_get(&req).map_err(internal)?),
+                    Ok(()) => Some(self.local_upload_get(&req).await.map_err(internal)?),
                     Err(_) => None,
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
@@ -2911,6 +2895,12 @@ async fn tls_loop(node: Arc<Node>) {
 /// bucket's quota like any write (K12-1: no peer can show the leader the operator's order, and
 /// any pinned server could write past every quota with it). A bucket the control state does not
 /// know is refused, never written unchecked.
+///
+/// On a drive that is read-only to its clients the front lets through only its owner's index
+/// commits, each carrying the drive's line (the bytes at the freeze and an allowance) as its
+/// quota: that line stays when it is below the plan's, so concurrent index commits are held to
+/// it in log order (K1-6: the plan's quota replaced it, and each could pass the front's check
+/// alone, overshooting by up to concurrency x the allowance).
 pub fn stamp_quota(
     req: &mut RaftRequest,
     snap: &azlin_proto::control::ControlSnapshot,
@@ -2927,7 +2917,14 @@ pub fn stamp_quota(
         .bucket(bucket)
         .ok_or_else(|| format!("bucket {bucket} is not in this leader's control state"))?;
     let orphaned = azlin_proto::units::ByteSize::new(orphaned);
-    *quota = QuotaCheck::of_quota(Some(row.quota_bytes.saturating_sub(orphaned)));
+    let plan = QuotaCheck::of_quota(Some(row.quota_bytes.saturating_sub(orphaned)));
+    *quota = match (*quota, plan) {
+        (
+            QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(line)),
+            QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(q)),
+        ) if row.read_only => QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(line.min(q))),
+        _ => plan,
+    };
     Ok(())
 }
 
@@ -2994,10 +2991,31 @@ pub enum SealRefusal {
     Failed(String),
 }
 
+impl<T> meta::sm::Unread for Result<T, SealRefusal> {
+    fn unread(why: String) -> Self {
+        Err(SealRefusal::Failed(why))
+    }
+}
+
 /// The time a leader stamps over `db` at clock `now` (K8-8): no earlier than the group's leader
 /// time ([`azlin_proto::raft::leader_stamp`]); a floor that does not read leaves the clock's.
 pub fn leader_now_over(db: &meta::db::MetaDb, now: i64) -> i64 {
     azlin_proto::raft::leader_stamp(now, db.leader_time().unwrap_or(0))
+}
+
+/// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
+/// unfinished uploads, and what shares that are no longer live (revoked, left, unknown) store
+/// there (S14: a revoked or left share's bytes stay in the owner's folder and are the owner's).
+///
+/// An error when meta.db does not read, never 0 (K5-1: a 0 signed a usage proof of 0 bytes and
+/// let the drive move to a tier its data does not fit). Its callers answer 503.
+pub fn held_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> Result<u64, ReadFailed> {
+    let own = db.held(bucket).required("the drive's stored bytes")?;
+    Ok(own.saturating_add(orphaned_share_bytes_in(db, snap, bucket)?))
 }
 
 /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
