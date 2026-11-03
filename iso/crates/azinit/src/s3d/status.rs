@@ -281,7 +281,9 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
             f.blackholed_calls = node.cluster.blackholed.load(Ordering::Relaxed);
             f
         },
-        clock_offset: node.cfg.dev.clock_offset_secs,
+        // the offset the clock runs with, not node.toml's: a scenario that set one through
+        // /admin/fault read 0 back (TESTROUND28 clock-jump)
+        clock_offset: crate::util::clock_offset(),
         master_trust: node.control.trust_status(),
         cluster_map: node.control.map().map(|m| m.status()),
         tls: node.tls_status(),

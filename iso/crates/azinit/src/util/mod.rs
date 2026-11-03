@@ -28,6 +28,11 @@ pub fn set_clock_offset(secs: i64) {
     CLOCK_OFFSET.store(secs, Ordering::Relaxed);
 }
 
+/// The offset [`now`] adds now: node.toml's, or the last one `/admin/fault` set.
+pub fn clock_offset() -> i64 {
+    CLOCK_OFFSET.load(Ordering::Relaxed)
+}
+
 /// Unix seconds, with the dev clock offset applied.
 pub fn now() -> i64 {
     azlin_proto::time::unix_now() + CLOCK_OFFSET.load(Ordering::Relaxed)
