@@ -1495,16 +1495,32 @@ impl ShardStore {
     /// Disk `disk`'s index in short: the rows of its dump ([`Index::dump`]) and the BLAKE3
     /// (hex) of it. An index rebuilt from the needles has the same; it reads the whole index,
     /// so it is asked for on demand (`POST /admin/pg/index`), never by the status.
+    ///
+    /// The dump streams into the hash through a reader connection of its own: nothing holds it
+    /// whole, and the disk's lookups never wait for it (K7-7: one Vec of 4-6 GB for 10M shards,
+    /// built under the lookup mutex).
     pub async fn index_digest(&self, disk: u32) -> io::Result<(u64, String)> {
-        let dump = self.index_dump(disk).await?;
-        let rows = dump
-            .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .count();
-        Ok((
-            u64::try_from(rows).unwrap_or(u64::MAX),
-            azlin_proto::hex(blake3::hash(&dump).as_bytes()),
-        ))
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        if d.status.failed.load(Ordering::Relaxed) {
+            return Err(io::Error::other(format!(
+                "{} (map disk {}) failed: its index is not read",
+                d.label, d.id
+            )));
+        }
+        let (path, cfg) = (d.index_path.clone(), IndexConfig { ..self.cfg.index });
+        tokio::task::spawn_blocking(move || {
+            let ix = Index::open_reader(&path, cfg)?;
+            let mut out = DigestWriter::default();
+            ix.dump_to(&mut out)?;
+            Ok((
+                out.lines,
+                azlin_proto::hex(out.hash.finalize().as_bytes()),
+            ))
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     /// The digests of many placement groups on disk `disk`, in the order asked (at most
@@ -1868,3 +1884,23 @@ mod tests;
 #[cfg(test)]
 #[path = "../../review27/shard.rs"]
 mod review27;
+
+/// What [`ShardStore::index_digest`] writes the dump into: its BLAKE3 and its lines (one row
+/// each, none empty).
+#[derive(Default)]
+struct DigestWriter {
+    hash: blake3::Hasher,
+    lines: u64,
+}
+
+impl io::Write for DigestWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.hash.update(buf);
+        self.lines += buf.iter().filter(|b| **b == b'\n').count() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
