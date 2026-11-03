@@ -151,8 +151,10 @@ pub fn load_order(e: &Export) -> anyhow::Result<Vec<&TableDump>> {
 }
 
 /// Loads an export into a SQLite connection: the tables, their rows (parents first, see
-/// [`load_order`]), then the indexes and the rest of the schema.
+/// [`load_order`]), then the indexes and the rest of the schema. A reference the database held
+/// dangling itself is loaded as it was (this SQLite enforces foreign keys): the drill names it.
 pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()> {
+    conn.execute_batch("pragma foreign_keys = off")?;
     for s in e.schema.iter().filter(|s| s.kind == "table") {
         conn.execute_batch(&s.sql)?;
     }
@@ -177,6 +179,7 @@ pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()
     for s in e.schema.iter().filter(|s| s.kind != "table") {
         conn.execute_batch(&s.sql)?;
     }
+    conn.execute_batch("pragma foreign_keys = on")?;
     Ok(())
 }
 

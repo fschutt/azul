@@ -808,11 +808,15 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     let d = drill(&ex).unwrap();
     assert!(d.ok && d.dangling.is_empty(), "{d:?}");
     assert_eq!((rows_of(&ex, "aparent"), rows_of(&ex, "zchild")), (2, 2));
-    // a reference the database holds itself: kept as it is, and said
-    plain
-        .execute("insert into zchild(id, parent) values(40, 77)", vec![])
-        .await
-        .unwrap();
+    // a reference the database holds itself: kept as it is, and said (the stand-in enforces
+    // foreign keys, as sqld does: off for the one row only)
+    for sql in [
+        "pragma foreign_keys = off",
+        "insert into zchild(id, parent) values(40, 77)",
+        "pragma foreign_keys = on",
+    ] {
+        plain.execute(sql, vec![]).await.unwrap();
+    }
     let ex = azlin_proto::backup::read_export(&plain, "trial", made_at)
         .await
         .unwrap();
