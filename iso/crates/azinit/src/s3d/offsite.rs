@@ -1670,7 +1670,7 @@ pub(crate) async fn unloaded_state<S: Source + ?Sized>(
 /// cannot say. Unlike the lag, which is an age in whole seconds, this says "the copy has every
 /// version" exactly: a version written in the current second waits with a lag of 0.
 pub async fn waiting<S: Source + ?Sized>(src: &S, st: &CopyState) -> Option<bool> {
-    src.versions_after(&st.cursor, 1).await
+    src.versions_after(&st.cursor, 1)
         .await
         .ok()
         .map(|rows| !rows.is_empty())
@@ -2328,7 +2328,7 @@ pub async fn copier_loop(node: Arc<Node>) {
         // the group's founding entry may land after the copier's start: a state of another
         // group (or none) is put aside and the group's own copy opened anew
         // unread (K5-5): no round; the state is kept, the next round reads again
-        let gid = match Source::group_id(&*node) {
+        let gid = match Source::group_id(&*node).await {
             Read::Found(id) => Some(id),
             Read::Absent => None,
             Read::Failed(e) => {
@@ -2440,7 +2440,7 @@ pub async fn copier_loop(node: Arc<Node>) {
 /// one exists fail); a group that has its id already is left alone.
 pub async fn found_group(node: Arc<Node>) {
     for _ in 0..90 {
-        match Source::group_id(&*node) {
+        match Source::group_id(&*node).await {
             Read::Found(_) => return,
             Read::Absent => {}
             // unread (K5-5): no founding entry beside an id that may be there; read again
@@ -2475,6 +2475,7 @@ async fn own_group(node: &Node, root: &DavClient) -> Result<DavClient, String> {
     let groups = copy_groups(root).await?;
     // unread (K5-5): no directory, never the root's numbering for this group's versions
     let id = Source::group_id(node)
+        .await
         .map(Some)
         .absent_is(None)
         .map_err(|e| format!("the metadata group's id does not read: {e}"))?;
@@ -3602,7 +3603,7 @@ pub async fn locate_object(
     // a server of this release copies into its group's directory, never into the root
     let (dir, present, detail) = match copy_groups(&root).await {
         // unread (K5-5): not looked for, never looked for in the root's numbering
-        Ok(groups) => match Source::group_id(node).map(Some).absent_is(None) {
+        Ok(groups) => match Source::group_id(node).await.map(Some).absent_is(None) {
             Ok(id) => {
                 let dir = dir_for(&groups, id.as_deref()).dir;
                 match root
