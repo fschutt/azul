@@ -188,6 +188,11 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
             ),
             || async {
                 let ops = ops.as_ref().map_err(|e| format!("{e:#}"))?;
+                // a rollout of the newer release that never happened leaves every node on the
+                // older one, which a refused rollback would then pass over (CHAOSBLOCK28)
+                all_on(&ctl, &new, n, Duration::ZERO)
+                    .await
+                    .map_err(|e| format!("not every node runs {new} before the rollback: {e}"))?;
                 let after = last_event(&ctl).await?;
                 release::rollback(ops, &old, None, None, false, true)
                     .await
@@ -214,6 +219,9 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
             &format!("rollback to {old} with forged downgrade permissions: every node refuses each and stays on {new}"),
             || async {
                 let ops = ops.as_ref().map_err(|e| format!("{e:#}"))?;
+                all_on(&ctl, &new, n, Duration::ZERO)
+                    .await
+                    .map_err(|e| format!("not every node runs {new} before the rollback: {e}"))?;
                 let key = crate::ctl::relkey::run_key(&dev::state_dir())
                     .map_err(|e| format!("the run's release key: {e:#}"))?;
                 let mut seed = [0u8; 32];

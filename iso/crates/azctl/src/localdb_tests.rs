@@ -295,6 +295,51 @@ async fn the_control_planes_schema_applies_on_the_stand_in() {
     assert!(!info.is_empty(), "the tables are there");
 }
 
+/// CHAOSBLOCK28 release-rollback: `profile register` of a profile an image covers, with the same
+/// hardware, goes through - the second release's publish re-registers its profile, and the
+/// frozen-profile trigger refused any upsert that named the frozen columns, changed or not. A
+/// changed device set is still refused.
+#[tokio::test]
+async fn re_registering_a_covered_profile_unchanged_is_taken_and_changed_hardware_refused() {
+    use crate::ctl::profiles;
+    let db = standin();
+    let c = client(&db, Some(rw()));
+    c.apply_schema(include_str!("../../../schema/control.sql"))
+        .await
+        .unwrap();
+    let mut p = profiles::get("t640-x86-v4-xfs12disk").unwrap();
+    p.draft = false;
+    let row = |existing: Option<(&str, bool)>| profiles::register_row(&p, "t", "c", 1, existing).unwrap();
+    c.execute_many(&[row(None)]).await.unwrap();
+    c.execute(
+        "insert into images(image_slug, version, arch, cpu_baseline, kernel_size, kernel_sha256, manifest, \
+         manifest_sha256, uploaded_at, uploaded_by) values(?, 'v1', 'x86', 'v1', 0, '', '{}', '', 1, 'k')",
+        azlin_proto::args![p.slug.clone()],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "insert into image_profiles(image_id, slug, devices_sha256) values((select id from images), ?, ?)",
+        azlin_proto::args![p.slug.clone(), p.devices_sha256()],
+    )
+    .await
+    .unwrap();
+    let sha = p.devices_sha256();
+    c.execute_many(&[row(Some((&sha, true)))])
+        .await
+        .expect("the same hardware registers again under a covering image");
+    let changed = c
+        .execute(
+            "update hw_profiles set devices = devices || 'x', devices_sha256 = 'other' where slug = ?",
+            azlin_proto::args![p.slug.clone()],
+        )
+        .await;
+    assert!(
+        format!("{changed:?}").contains("changed hardware needs a new slug"),
+        "{changed:?}"
+    );
+}
+
 #[test]
 fn a_pipeline_that_leaves_a_transaction_open_has_it_rolled_back() {
     let db = standin();
