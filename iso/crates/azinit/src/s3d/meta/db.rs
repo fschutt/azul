@@ -1372,29 +1372,27 @@ impl MetaDb {
                 last_modified: r.get(3)?,
             })
         };
-        let fetch = |from: &str, limit: usize| -> Result<Vec<ListEntry>> {
-            let rows = match &end {
-                Some(end) => {
-                    let mut st = self.conn.prepare("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?;
-                    let rows = st.query_map(params![bucket, from, end, limit as i64], entry)?;
-                    rows.collect::<std::result::Result<Vec<_>, _>>()?
-                }
-                None => {
-                    let mut st = self.conn.prepare("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?;
-                    let rows = st.query_map(params![bucket, from, limit as i64], entry)?;
-                    rows.collect::<std::result::Result<Vec<_>, _>>()?
-                }
-            };
-            Ok(rows)
-        };
+        // the rows are stepped one by one and the statement dropped at a common prefix, so a
+        // folder costs one row read, not a page of them (K7-5: a listing of 1000 folders read
+        // about 500k rows)
         let mut last: Option<String> = None;
         'fill: while page.entries.len() + page.common_prefixes.len() < max {
             let room = max - page.entries.len() - page.common_prefixes.len();
-            let rows = fetch(&from, room)?;
-            if rows.is_empty() {
-                return Ok(page);
-            }
-            for row in rows {
+            let at = from.clone();
+            let mut st = match &end {
+                Some(_) => self.conn.prepare_cached("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?,
+                None => self.conn.prepare_cached("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?,
+            };
+            let mut rows = match &end {
+                Some(end) => st.query(params![bucket, at, end, room as i64])?,
+                None => st.query(params![bucket, at, room as i64])?,
+            };
+            let mut any = false;
+            while let Some(r) = rows.next()? {
+                any = true;
+                #[cfg(test)]
+                LIST_ROWS.with(|n| n.set(n.get() + 1));
+                let row = entry(r)?;
                 // the range holds only keys that start with the prefix
                 let rest = row.key.strip_prefix(prefix).unwrap_or_default();
                 let common = delimiter.and_then(|d| {
@@ -1416,6 +1414,9 @@ impl MetaDb {
                 from = key_after(&row.key);
                 last = Some(row.key.clone());
                 page.entries.push(row);
+            }
+            if !any {
+                return Ok(page);
             }
         }
         // a full page: truncated when anything follows
@@ -3109,6 +3110,12 @@ fn owner_used_tx(conn: &Connection, bucket: &str) -> Result<u64> {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+thread_local! {
+    /// The rows [`MetaDb::list`] stepped on this thread (K7-5's test).
+    static LIST_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn put(
     tx: &Transaction<'_>,
     index: u64,
@@ -3411,6 +3418,43 @@ mod tests {
             next,
             "a copier at {last} sees it"
         );
+    }
+
+    /// K7-5: a delimiter listing read a page of rows (up to max-keys) for each common prefix and
+    /// used one: 1000 folders of 500 files read about 500k rows. It steps one row per folder.
+    #[test]
+    fn k7_5_a_folder_listing_reads_one_row_per_folder() {
+        let db = MetaDb::open_memory().unwrap();
+        for f in 0..60 {
+            for k in 0..40 {
+                db.conn
+                    .execute(
+                        "insert into objects(bucket, key, version, size, etag, created_at, chunks) values('b', ?1, 1, 1, 'e', 1, x'')",
+                        params![format!("dir{f:03}/file{k:03}")],
+                    )
+                    .unwrap();
+            }
+        }
+        db.conn
+            .execute(
+                "insert into objects(bucket, key, version, size, etag, created_at, chunks) values('b', 'top', 1, 1, 'e', 1, x'')",
+                [],
+            )
+            .unwrap();
+        LIST_ROWS.with(|n| n.set(0));
+        let page = db.list("b", "", Some("/"), None, 1000).unwrap();
+        let read = LIST_ROWS.with(|n| n.get());
+        assert_eq!(page.common_prefixes.len(), 60);
+        assert_eq!(page.common_prefixes[0], "dir000/");
+        assert_eq!(page.entries.len(), 1, "{:?}", page.entries);
+        assert!(!page.is_truncated);
+        assert!(read >= 61, "nothing counted: {read}");
+        assert!(read <= 61, "{read} rows read for 60 folders and a file");
+        // a page that ends inside the folders says where the next one starts
+        let page = db.list("b", "", Some("/"), None, 10).unwrap();
+        assert_eq!(page.common_prefixes.len(), 10);
+        assert!(page.is_truncated);
+        assert_eq!(page.next_token.as_deref(), Some("dir009/"));
     }
 
     /// K7-1: the off-site copier's work list seeks `objects_version`, not a scan of `objects`
