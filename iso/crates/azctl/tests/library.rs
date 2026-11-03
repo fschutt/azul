@@ -309,6 +309,33 @@ fn k10_a_run_refuses_an_unknown_keychain_name() {
     assert!(f.message.contains("AZLIN_KEYCHAIN"), "{}", f.message);
 }
 
+/// K10 (TESTREVIEW27 library.rs:295): a command line run refuses the unknown key store name as the
+/// typed call does (its own check, in `run`), with usage, and writes no key store of its own.
+#[test]
+fn k10_a_command_line_run_refuses_an_unknown_keychain_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vars = isolated(dir.path());
+    for (k, v) in vars.iter_mut() {
+        if k == "AZLIN_KEYCHAIN" {
+            *v = "macOS".to_string();
+        }
+    }
+    let (code, out, err) = run(&["--json", "--env", "trial", "status"], &vars);
+    assert_ne!(code, 0, "{out} {err}");
+    let doc = document(&out);
+    assert_eq!(doc["error"]["kind"], "usage", "{doc} {err}");
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("AZLIN_KEYCHAIN")),
+        "{doc}"
+    );
+    assert!(
+        !dir.path().join("config").join("keychain.enc").exists(),
+        "a refused run wrote a key store"
+    );
+}
+
 /// K10 (TESTREVIEW27): a run whose environment is named like production but is not `live`, or
 /// another spelling of live, is refused where the run takes its name: a typed call and a command
 /// line alike, before anything connects.
