@@ -241,7 +241,8 @@ fn rf12_e2e_sh_takes_its_check_names_from_its_check_lines() {
     assert!(
         !script
             .lines()
-            .any(|l| l.starts_with("CHECKS=\"") || l.starts_with("APPS_CHECKS=\"")),
+            .filter_map(|l| l.strip_prefix("CHECKS=\"").or(l.strip_prefix("APPS_CHECKS=\"")))
+            .any(|rest| !rest.starts_with("$(")),
         "a hand-kept list of the checks"
     );
     assert!(

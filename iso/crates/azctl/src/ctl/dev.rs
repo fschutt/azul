@@ -3071,7 +3071,7 @@ mod tests {
     fn the_checkout_is_the_working_directory_s_then_the_build_tree_then_the_binary_s() {
         let checkout = |root: &std::path::Path| {
             std::fs::create_dir_all(root.join("iso")).unwrap();
-            std::fs::write(root.join("iso").join("PLAN.md"), "plan").unwrap();
+            std::fs::write(root.join("iso").join("Cargo.toml"), "[workspace]").unwrap();
             root.to_path_buf()
         };
         let t = tempfile::tempdir().unwrap();

@@ -942,7 +942,7 @@ async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
         &db,
         Some(token(
             &key(),
-            &json!({"a": "rw", "exp": now + 3600, "sub": "watcher", "fine_grained_permissions": grants}),
+            &json!({"a": "rw", "exp": now + 90 * 86_400, "sub": "watcher", "fine_grained_permissions": grants}),
         )),
     );
     let out = azlin_proto::watcher::run_once(&w, now, None)
@@ -960,7 +960,11 @@ async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
         )
         .await
         .unwrap();
-    assert_eq!(marked.first().map(|r| r.i64("n")), Some(1));
+    let kinds = admin
+        .query("select kind from pages where delivered = 1", vec![])
+        .await
+        .unwrap();
+    assert_eq!(marked.first().map(|r| r.i64("n")), Some(1), "{:?}", kinds.iter().map(|r| r.opt_str("kind")).collect::<Vec<_>>());
     let own = admin
         .query("select count(*) as n from service_status", vec![])
         .await

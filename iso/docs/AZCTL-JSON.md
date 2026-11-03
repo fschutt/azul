@@ -136,7 +136,7 @@ Every mutating command (plan and run) answers with:
    "nodes":[{"name":"n1","id":1,"slot":0,"state":"up","role":"leader","term":3,"applied_index":120,
      "release":"v0.1.0","desired_release":null,"heartbeat_age_secs":4,"disk_used":41152,
      "disk_total":68719476736,"missing_pieces":0,"repair_bytes_left":0,"repair_rate":0,
-     "repair_eta_secs":null,"failed_disks":[],"live":null}]}],
+     "repair_eta_secs":null,"failed_disks":[],"live":null,"live_error":null}]}],
  "open_pages":[]}
 ```
 

@@ -1123,7 +1123,7 @@ fn adding_a_recipient_opens_every_file_before_it_writes_anything() {
     let f = &src[src.find("pub fn add_recipient(").unwrap()..];
     let f = &f[..f.find("fn walk(").unwrap()];
     let first_open = f.find("decrypt(").expect("opens the files");
-    let first_write = f.find("std::fs::write(").expect("writes");
+    let first_write = f.find("replace(entry").expect("writes");
     assert!(first_open < first_write, "{f}");
 }
 

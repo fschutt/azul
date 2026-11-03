@@ -1197,7 +1197,13 @@ mod tests {
             assert!(want(op, Col::Own).is_some(), "{op:?}");
             for col in REFUSALS {
                 match (col, want(op, col)) {
-                    (Col::Other, None) => assert_eq!(op, Op::ListBuckets),
+                    (Col::Other | Col::OtherKey, None) => assert_eq!(op, Op::ListBuckets),
+                    // A's own read-only credential reads A
+                    (Col::ReadOnly, None) => assert!(
+                        matches!(op, Op::CopyFromElsewhere | Op::PutObjectTagging),
+                        "{op:?}"
+                    ),
+                    (Col::ReadOnly, Some(Want::Status(200 | 206))) => {}
                     (Col::Share, Some(Want::Status(200))) => {
                         assert!(matches!(op, Op::ListBuckets | Op::HeadBucket), "{op:?}")
                     }

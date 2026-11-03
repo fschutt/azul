@@ -5286,7 +5286,7 @@ mod catalogue_tests {
             .find("    match name {\n        \"kill-node\"")
             .expect("the dispatch");
         let body = &src[start..];
-        let end = body.find("        other => {").expect("its end");
+        let end = body.find("\n        other => {").expect("its end");
         let arms: Vec<&str> = body[..end]
             .lines()
             .filter(|l| l.starts_with("        \""))

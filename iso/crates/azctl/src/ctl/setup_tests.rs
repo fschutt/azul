@@ -305,7 +305,7 @@ fn an_armored_age_file_counts_as_encrypted() {
 /// there is one.
 #[test]
 fn making_the_database_at_turso_keeps_the_workers_access_in_the_secrets_store() {
-    let workers = |steps: Vec<String>| steps.iter().any(|s| s.contains("Workers"));
+    let workers = |steps: Vec<String>| steps.iter().any(|s| s.contains("for the token server"));
     assert!(workers(turso_steps(&platform(), "default", "trial", true)));
     assert!(!workers(turso_steps(
         &platform(),

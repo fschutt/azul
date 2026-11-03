@@ -485,7 +485,7 @@ mod tests {
             Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
         > {
             Box::pin(async move {
-                let path = url.trim_start_matches("http://local");
+                let path = url.trim_start_matches("http://local.test");
                 let now = azlin_proto::control::DB_NOW_SQL;
                 let body = String::from_utf8(body)
                     .map_err(|e| e.to_string())?
@@ -506,7 +506,7 @@ mod tests {
     #[tokio::test]
     async fn k8_14_a_busy_node_s_logs_read_in_pages_under_sqld_s_answer_limit() {
         let db = crate::localdb::Standin::open(None, None).unwrap();
-        let c = Client::new(Capped(std::sync::Arc::new(db)), "http://local", None);
+        let c = Client::new(Capped(std::sync::Arc::new(db)), "http://local.test", None);
         c.apply_schema(super::super::control::SCHEMA_SQL)
             .await
             .unwrap();
