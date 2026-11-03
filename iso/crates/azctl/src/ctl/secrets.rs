@@ -476,6 +476,11 @@ pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
     } else {
         String::new()
     };
+    // an environment's first secret makes its folder (CHAOSBLOCK28 cli: `providers add` in dev
+    // failed with "secrets/dev/provider-dedicated.yaml.age: No such file or directory")
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     replace(
         &p,
         &encrypt(&repo, yaml_set(&plain, key, value).as_bytes())?,
@@ -2136,6 +2141,21 @@ mod tests {
             .with_var("AZLIN_KEYCHAIN", "file")
             .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
             .with_var("PATH", empty)
+    }
+
+    /// CHAOSBLOCK28 cli: the first secret of an environment without a folder in the store yet
+    /// (`providers add` in dev) is written, its folder made.
+    #[test]
+    fn the_first_secret_of_an_environment_makes_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_run, _entered) = crate::ctx::begin(run_without_programs(dir.path()));
+        let mut cfg = CtlConfig::default();
+        let made = init(&mut cfg, true).expect("secrets init --local");
+        let env_dir = Path::new(&made.repo).join("fresh");
+        assert!(!env_dir.exists());
+        set(&cfg, "fresh/provider-dedicated.user", "suite").expect("secrets set");
+        assert_eq!(get(&cfg, "fresh/provider-dedicated.user").unwrap(), "suite");
+        assert!(env_dir.join("provider-dedicated.yaml.age").is_file());
     }
 
     #[test]

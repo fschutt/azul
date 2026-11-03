@@ -487,3 +487,29 @@ fn prices_apply_signs_the_planned_draft() {
         }
     });
 }
+
+/// CHAOSBLOCK28 cli: `prices show` names the capacity also before the token server reported it
+/// (no ladder active yet): the line was left out, which reads as nothing to say.
+#[test]
+fn prices_show_names_a_capacity_not_reported_yet() {
+    let doc = ShowDoc {
+        active: None,
+        versions: vec![],
+        changes: vec![],
+        scheduled: vec![],
+        refused: vec![],
+        drafts: vec![],
+        capacity: None,
+        capacity_at: None,
+        margins: vec![],
+        missing_issuer_keys: vec![],
+        year: 2026,
+        open_decisions: vec![],
+    };
+    assert!(show_text(&doc).contains("capacity: not reported yet"), "{}", show_text(&doc));
+    let reported = ShowDoc {
+        capacity: Some(serde_json::json!({"sold_bytes": 1_000_000_000_000u64, "limit_bytes": 2_000_000_000_000u64, "used_permille": 500})),
+        ..doc
+    };
+    assert!(show_text(&reported).contains("capacity: 1.0 TB of 2.0 TB sold"), "{}", show_text(&reported));
+}

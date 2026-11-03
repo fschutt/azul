@@ -2021,8 +2021,8 @@ pub fn show_text(d: &ShowDoc) -> String {
             azlin_proto::time::rfc3339(c.effective_at)
         ));
     }
-    if let Some(c) = &d.capacity {
-        out.push_str(&format!(
+    match &d.capacity {
+        Some(c) => out.push_str(&format!(
             "capacity: {} of {} sold ({} permille){}\n",
             bytes_text(c["sold_bytes"].as_u64().unwrap_or(0)),
             bytes_text(c["limit_bytes"].as_u64().unwrap_or(0)),
@@ -2032,7 +2032,11 @@ pub fn show_text(d: &ShowDoc) -> String {
             } else {
                 ""
             }
-        ));
+        )),
+        // said, not left out: no line read as "nothing to say" (CHAOSBLOCK28 cli prices show)
+        None => out.push_str(
+            "capacity: not reported yet (the token server reports it while a ladder is active)\n",
+        ),
     }
     if !d.missing_issuer_keys.is_empty() {
         out.push_str(&format!(
