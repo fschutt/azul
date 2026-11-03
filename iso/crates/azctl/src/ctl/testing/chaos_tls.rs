@@ -637,12 +637,16 @@ impl PinFront {
             .map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (foreign, rx) = tokio::sync::watch::channel(false);
+        let mut rx = rx;
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
-                let cfg = if *rx.borrow() {
+                // marked seen, so a connection's clone waits for the next switch: with `borrow`
+                // every clone after the first switch saw it as new and closed its connection at
+                // once, so no poll went through once trusted again (CHAOSBLOCK28)
+                let cfg = if *rx.borrow_and_update() {
                     foreign_cfg.clone()
                 } else {
                     trusted.clone()
@@ -854,6 +858,64 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHAOSBLOCK28 tls-pin-mismatch: after a switch to the foreign certificate and back, a
+    /// connection through the front reaches its back end and stays open: every connection after
+    /// the first switch was closed right after its handshake.
+    #[tokio::test]
+    async fn the_pin_front_carries_a_connection_after_a_switch_and_back() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        azinit::util::install_crypto_provider();
+        let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let back = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = echo.accept().await {
+                tokio::spawn(async move {
+                    let mut b = [0u8; 64];
+                    while let Ok(n) = s.read(&mut b).await {
+                        if n == 0 || s.write_all(&b[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let (root, trusted) = front_ca("pin test trusted").unwrap();
+        let (_, foreign) = front_ca("pin test foreign").unwrap();
+        let front = PinFront::start(trusted, foreign, back).await.unwrap();
+        front.set_foreign(true);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        front.set_foreign(false);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut roots = rustls::RootCertStore::empty();
+        use rustls::pki_types::pem::PemObject;
+        for c in rustls::pki_types::CertificateDer::pem_slice_iter(root.as_bytes()) {
+            roots.add(c.unwrap()).unwrap();
+        }
+        let cfg = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", front.port))
+            .await
+            .unwrap();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(cfg))
+            .connect(name, tcp)
+            .await
+            .expect("the trusted certificate again");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tls.write_all(b"ping").await.unwrap();
+        let mut got = [0u8; 4];
+        let read = tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut got)).await;
+        assert!(
+            matches!(read, Ok(Ok(_))) && &got == b"ping",
+            "the front closed the connection: {read:?}"
+        );
+    }
 
     /// K5 (TESTREVIEW27 chaos_tls.rs:94): the renewal check's reads of Turso fail as errors, never
     /// as "0 renewal errors" and "no order": the check passed when the control database could not

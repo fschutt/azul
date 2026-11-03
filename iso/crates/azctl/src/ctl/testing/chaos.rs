@@ -1031,7 +1031,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             };
             let rule = match name {
                 "latency" => json!({"latency_ms": 100, "jitter_ms": 50}),
-                "packet-loss" => json!({"loss_pct": 5}),
+                // "5 % of cluster transfers reset" (the catalogue): the proxy draws per 16 KiB
+                // chunk, so 0.08 % per chunk is about 5 % of 1 MiB shard transfers; 5 % per chunk
+                // reset about 96 % of them (CHAOSBLOCK28, as conn-reset-mid-upload in f9742030)
+                "packet-loss" => json!({"loss_pct": 0.08}),
                 _ => json!({"bandwidth_bps": 8_000_000}),
             };
             // every node's cluster link takes the rule, and the rule must act on the traffic
@@ -1472,17 +1475,25 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     "the watcher opens exactly one page and does not repeat it",
                     || async {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
-                        let mut opened = 0;
+                        // the pages the outage opens: the watcher's first run also opens its
+                        // once-a-day report notice (n19), which is no page about the fault
+                        // (CHAOSBLOCK28: "2 pages" were block-down:b1 and daily-report)
+                        let mut opened = Vec::new();
                         for _ in 0..3 {
                             let w = ops.watch_once(true).await.map_err(|e| e.to_string())?;
-                            opened += w.opened.len();
+                            opened.extend(
+                                w.opened
+                                    .iter()
+                                    .filter(|a| a.class != azlin_proto::alerts::Class::DailyReport)
+                                    .map(|a| a.key()),
+                            );
                             tokio::time::sleep(Duration::from_secs(1)).await;
                         }
                         expect(
-                            opened == 1,
-                            format!("{opened} pages opened over three runs"),
+                            opened.len() == 1 && opened[0].starts_with("block-down"),
+                            format!("{} pages opened over three runs: {opened:?}", opened.len()),
                         )?;
-                        Ok("one page, deduplicated".into())
+                        Ok(format!("one page, deduplicated: {}", opened[0]))
                     },
                 )
                 .await;
@@ -3760,14 +3771,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok::<(u16, serde_json::Value), String>((st, v))
                 }
             };
-            let creds_of = |v: &serde_json::Value| -> Option<azlin_proto::creds::Credentials> {
-                Some(azlin_proto::creds::Credentials {
-                    access_key_id: v["credentials"]["access_key_id"].as_str()?.to_string(),
-                    secret_access_key: v["credentials"]["secret_access_key"].as_str()?.into(),
-                    session_token: v["credentials"]["session_token"].as_str()?.into(),
-                    expires_at: v["credentials"]["expires_at"].as_i64()?,
-                })
-            };
+            let creds_of = drive_creds;
             suite
                 .run("owner signs up, a second device joins, lockdown cuts the second device off, the owner reads on", || async {
                     let (st, d) = post("/v1/drives".into(), json!({"tier": "100GB", "name": "lockdown chaos"}), None).await?;
@@ -4025,30 +4029,22 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
             return;
         }
     };
-    if st != 200 {
-        suite
-            .run("signup", || async { Err(format!("signup {st} {v}")) })
-            .await;
-        return;
-    }
+    // a new drive is 201 Created; its bucket is in its location (the drive wire, CONTRACT)
+    let (bucket, creds) = match (drive_bucket(&v), drive_creds(&v)) {
+        (Some(b), Some(c)) if st == 200 || st == 201 => (b, c),
+        _ => {
+            suite
+                .run("signup", || async { Err(format!("signup {st} {v}")) })
+                .await;
+            return;
+        }
+    };
     let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
     let tok = v["drive_token"].as_str().unwrap_or("").to_string();
-    let bucket = v["drive"]["bucket"].as_str().unwrap_or("").to_string();
-    let creds = azlin_proto::creds::Credentials {
-        access_key_id: v["credentials"]["access_key_id"]
-            .as_str()
-            .unwrap_or("")
-            .into(),
-        secret_access_key: v["credentials"]["secret_access_key"]
-            .as_str()
-            .unwrap_or("")
-            .into(),
-        session_token: v["credentials"]["session_token"]
-            .as_str()
-            .unwrap_or("")
-            .into(),
-        expires_at: v["credentials"]["expires_at"].as_i64().unwrap_or(0),
-    };
+    // the chaos load runs beside the drive's steps until the clock jump, which no client signing
+    // on the real clock outlives; the invariants then read what it wrote (CHAOSBLOCK28: they read
+    // an empty ledger)
+    let load = cx.load("delete-cooloff");
     let c = azlin_proto::s3req::S3Client::new(&cx.target.endpoint, &bucket, &creds);
     let now = cx.target.now;
     let body = b"keep me for 14 days".to_vec();
@@ -4071,10 +4067,13 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
                     .await
                     .map_err(|e| e.to_string())?;
                 expect(r.0 == 204, format!("delete {}", r.0))?;
+                // each node asked for the drive's own bucket (the target's client per node
+                // asked the chaos bucket, where the key never was: a 404 over nothing)
                 for n in &cx.target.nodes {
                     let r = send(
                         &http,
-                        cx.target.for_node(n).head_object(now(), "cooloff.bin"),
+                        azlin_proto::s3req::S3Client::new(n, &bucket, &creds)
+                            .head_object(now(), "cooloff.bin"),
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -4124,6 +4123,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
             },
         )
         .await;
+    let ledger = load.stop().await;
     suite
         .run(
             "no API purges early: only the clock past flag + purge windows does",
@@ -4142,12 +4142,15 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
                     }
                 }
                 let out = out.ok_or("no node accepted the retention tick")?;
-                // the restore must now find nothing to bring back
+                // back on time, where the drive's credentials (12 h) and signatures are good:
+                // what the tick purged stays purged, the restore must find nothing to bring back
+                // (16 days ahead the GET read the expired credentials' 403, never the purge)
+                dh::clear_faults(&cx.dev).await?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 let n = restore(id.clone(), tok.clone(), as_of).await?;
                 let r = send(&http, c.get_object(now(), "cooloff.bin", None, vec![]))
                     .await
                     .map_err(|e| e.to_string())?;
-                dh::clear_faults(&cx.dev).await?;
                 expect(
                     n == 0 && r.0 == 404,
                     format!("restored {n}, get {} after purge; tick {}", r.0, out.trim()),
@@ -4159,7 +4162,13 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
     suite
         .run("the test faults are cleared", || dh::clear_faults(&cx.dev))
         .await;
-    let ledger = Arc::new(super::load::Ledger::default());
+    suite
+        .run("heal: every node healthy again", || async {
+            let ok = invariants::wait_healthy(&cx.dev, Duration::from_secs(120)).await;
+            expect(ok, "a node did not come back".into())?;
+            Ok("all healthy".into())
+        })
+        .await;
     invariants::check_all(
         &cx.target,
         &cx.dev,
@@ -4167,12 +4176,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
         &Expect {
             nodes_down: 0,
             m: cx.dev.m as usize,
-            expect_page: false,
-            expect_serving: true,
-            allow_integrity: false,
-            allowed_errors: vec![],
-            heal_to: 6,
-            writes_wait: false,
+            ..Default::default()
         },
         &cx.res,
         suite,
@@ -4659,6 +4663,10 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
 /// list carries URLs and IPs (layer 3), and every node answers a request addressed by IP (layer 4).
 async fn no_dns(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
+    // the load runs through the balancer while the layers are tried: the invariants read what it
+    // wrote (CHAOSBLOCK28: they read an empty ledger, "the load ran no operation")
+    let load = cx.load("no-dns");
+    tokio::time::sleep(cx.hold(3)).await;
     let unresolvable = "http://b1.azlin-dns-test.invalid:9000";
     let c_bad = cx.target.for_node(unresolvable);
     suite
@@ -4760,23 +4768,16 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
             },
         )
         .await;
-    let ledger = Arc::new(super::load::Ledger::default());
-    invariants::check_all(
-        &cx.target,
-        &cx.dev,
-        &ledger,
-        &Expect {
+    tokio::time::sleep(cx.hold(3)).await;
+    finish(
+        cx,
+        suite,
+        load,
+        Expect {
             nodes_down: 0,
             m: cx.dev.m as usize,
-            expect_page: false,
-            expect_serving: true,
-            allow_integrity: false,
-            allowed_errors: vec![],
-            heal_to: 6,
-            writes_wait: false,
+            ..Default::default()
         },
-        &cx.res,
-        suite,
     )
     .await;
 }
@@ -5340,6 +5341,24 @@ fn follow_bucket(
 mod catalogue_tests {
     use super::*;
 
+    /// CHAOSBLOCK28 lockdown-under-load, delete-cooloff: the token server's credentials carry
+    /// `expires_at` as an RFC 3339 time and a new drive's bucket in its location; the scenarios
+    /// read an integer and `drive.bucket`, so "no owner credentials" / a failed signup.
+    #[test]
+    fn a_signup_answer_as_the_token_server_writes_it_gives_credentials_and_a_bucket() {
+        let at = 1_793_779_000;
+        let v = serde_json::json!({
+            "credentials": {"access_key_id": "AZTA", "secret_access_key": "s", "session_token": "t",
+                "expires_at": azlin_proto::time::rfc3339(at)},
+            "drive": {"id": "d_x", "location": {"bucket": "d-x", "endpoint": "http://e"}},
+        });
+        assert_eq!(drive_creds(&v).map(|c| c.expires_at), Some(at));
+        assert_eq!(drive_bucket(&v).as_deref(), Some("d-x"));
+        let mut bad = v.clone();
+        bad["credentials"]["expires_at"] = serde_json::json!("tomorrow");
+        assert!(drive_creds(&bad).is_none(), "a time that does not parse");
+    }
+
     /// ARCH27 K13: three arms of `run_scenario` were in no catalogue, so nothing ran them, and a
     /// catalogue entry without an arm runs into "unknown scenario". Every entry has an arm and
     /// every arm an entry (the arms read from this file's `match name`).
@@ -5367,4 +5386,25 @@ mod catalogue_tests {
         }
         assert!(arms.len() >= names.len(), "{arms:?}");
     }
+}
+
+/// The S3 credentials of a token-server answer (`credentials`, its `expires_at` an RFC 3339 time
+/// as the wire has it since 6de4f160); none when a field is missing or the time does not parse.
+fn drive_creds(v: &serde_json::Value) -> Option<azlin_proto::creds::Credentials> {
+    let c = &v["credentials"];
+    Some(azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str()?.to_string(),
+        secret_access_key: c["secret_access_key"].as_str()?.into(),
+        session_token: c["session_token"].as_str()?.into(),
+        expires_at: azlin_proto::time::parse_iso(c["expires_at"].as_str()?)?,
+    })
+}
+
+/// A drive answer's bucket: in its location, or (an older answer) on the drive itself.
+fn drive_bucket(v: &serde_json::Value) -> Option<String> {
+    v["drive"]["location"]["bucket"]
+        .as_str()
+        .or_else(|| v["drive"]["bucket"].as_str())
+        .filter(|b| !b.is_empty())
+        .map(String::from)
 }

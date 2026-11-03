@@ -16,9 +16,10 @@ pub struct Rule {
     pub latency_ms: Millis,
     #[serde(default)]
     pub jitter_ms: Millis,
-    /// Per-chunk probability (percent) of resetting the connection.
+    /// Per-chunk probability (percent, fractions taken: 0.1) of resetting the connection; a
+    /// chunk is one read of up to 16 KiB, so a 1 MiB transfer takes about 64 draws.
     #[serde(default)]
-    pub loss_pct: u32,
+    pub loss_pct: f64,
     #[serde(default)]
     pub bandwidth_bps: u64,
 }

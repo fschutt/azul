@@ -1788,7 +1788,7 @@ pub async fn run(dev: &DevView) -> Suite {
         "rollout start of an unpublished release is refused",
         &["rollout", "start", "v-none", "--no-wait"],
         1,
-        "no published release",
+        "no active image at v-none",
     )
     .await;
     check(
@@ -1796,7 +1796,7 @@ pub async fn run(dev: &DevView) -> Suite {
         "rollback to an unpublished release is refused",
         &["rollback", "v-none", "--dry-run"],
         1,
-        "no published release",
+        "no active image at v-none",
     )
     .await;
     check(
@@ -1868,10 +1868,10 @@ pub async fn run(dev: &DevView) -> Suite {
     .await;
     check(
         &mut s,
-        "release keygen prints a public key",
-        &["release", "keygen"],
+        "release key status names the dev key and the compiled-in keys",
+        &["release", "key", "status"],
         0,
-        "",
+        "dev_key",
     )
     .await;
     check(

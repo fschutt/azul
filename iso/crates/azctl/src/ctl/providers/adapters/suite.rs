@@ -208,7 +208,9 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     create: None,
                     location: None,
                     block: "b1".into(),
-                    slot: 9,
+                    // a slot of b1's 2+1 layout (RC11, d242ccec: a slot past it is refused before
+                    // any plan); n3 holds it, which the plan names as a refusal
+                    slot: 2,
                     name: Some("nprov".into()),
                     ip: None,
                     ipv6: None,
@@ -239,6 +241,12 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     .iter()
                     .any(|s| s.contains("rescue system") && s.contains("2345003")),
                 format!("{:?}", plan.steps),
+            )?;
+            expect(
+                plan.details["refuses"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|x| x.as_str().is_some_and(|x| x.contains("slot 2 of b1 is taken")))),
+                format!("the taken slot is a refusal: {}", plan.details["refuses"]),
             )?;
             expect(
                 ctl.node_by_name("nprov").await.is_err(),

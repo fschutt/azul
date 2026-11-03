@@ -131,6 +131,12 @@ fn conn_seed() -> u64 {
     (z ^ (z >> 31)) | 1
 }
 
+/// Whether a chunk whose draw is `draw` resets its connection at `loss_pct` percent, to a
+/// millionth (0.1 % is 1,000 of every million draws).
+fn resets(loss_pct: f64, draw: u64) -> bool {
+    loss_pct > 0.0 && ((draw % 1_000_000) as f64) < loss_pct * 10_000.0
+}
+
 /// The next loss draw of `seed` (xorshift64).
 fn draw(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
@@ -169,7 +175,7 @@ async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin
                 .cloned()
                 .unwrap_or_default();
             draw(&mut seed);
-            if rule.block || (rule.loss_pct > 0 && (seed % 100) < rule.loss_pct as u64) {
+            if rule.block || resets(rule.loss_pct, seed) {
                 state.hit(port);
                 let _ = tx.send(None).await;
                 return;
@@ -311,6 +317,21 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHAOSBLOCK28 packet-loss: a rule's loss takes fractions of a percent, drawn per million.
+    /// "5 % of cluster transfers reset" is about 0.08 % per 16 KiB chunk of a 1 MiB transfer; a
+    /// whole percent was the finest step, and 5 % per chunk reset about 96 % of such transfers.
+    #[test]
+    fn a_loss_of_a_tenth_percent_resets_about_one_chunk_in_a_thousand() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let n = 200_000;
+        let hit = (0..n).filter(|_| resets(0.1, draw(&mut seed))).count();
+        assert!((120..=280).contains(&hit), "{hit} of {n}");
+        assert!(!resets(0.0, 0), "no loss, no reset");
+        assert!((0..1000u64).all(|d| resets(100.0, d)), "100 % resets every chunk");
+        let rule: Rule = serde_json::from_value(serde_json::json!({"loss_pct": 5})).unwrap();
+        assert_eq!(rule.loss_pct, 5.0, "a whole percent still reads");
+    }
 
     /// TESTROUND28 conn-reset-mid-upload: connections draw their losses apart, so a transfer
     /// tried again is reset at another chunk (or not at all), not at the one before.
