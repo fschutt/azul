@@ -311,7 +311,12 @@ fn range_of(
     if currency == base {
         return Some((MIN_PRICE_CENTS, MAX_PRICE_CENTS));
     }
-    let rate = rates.get(currency)?.per_eur_micro;
+    // the rates are per euro: the euro's own is one, never frozen
+    let rate = if currency == "EUR" {
+        MICRO
+    } else {
+        rates.get(currency)?.per_eur_micro
+    };
     let at = |cents: i64| convert_minor(cents, "EUR", MICRO, currency, rate);
     Some((at(MIN_PRICE_CENTS)?, at(MAX_PRICE_CENTS)?))
 }
