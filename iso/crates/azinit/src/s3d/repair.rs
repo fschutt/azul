@@ -601,7 +601,16 @@ pub async fn run(node: Arc<Node>) {
                         Err(e) => log::warn!(target: "azlin::repair", "repair: store: {e}"),
                     }
                 }
-                Err(e) => {
+                // pieces that did not answer (CHAOSBLOCK28 packet-loss: the links dropped every
+                // fetch, five such passes with the peers' pings ready called the chunk lost, and a
+                // lost chunk is never tried again, so it stayed missing on a healed network)
+                Err(datapath::RebuildFailed::Unreached(e)) => {
+                    log::debug!(
+                        "repair: chunk {} not rebuilt now, its pieces did not answer: {e}",
+                        azlin_proto::hex(&id)
+                    );
+                }
+                Err(datapath::RebuildFailed::Failed(e)) => {
                     let n = failures.entry(id).or_insert(0);
                     *n += 1;
                     let tries = *n;

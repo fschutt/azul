@@ -142,15 +142,40 @@ async fn fetch_piece(node: &Node, chunk: &ChunkRef, slot: usize) -> Result<Bytes
     let target = node
         .node_for_slot(slot as u32)
         .ok_or(NodeError::PieceMissing)?;
+    // a piece that did not reach this node (not sent, broken off, no answer in time) is
+    // unavailable, not missing: only the peer's own answer says what it holds
     let data = node
         .cluster
         .get_piece(target, loc)
         .await
-        .map_err(|e| NodeError::Internal(e.to_string()))?;
+        .map_err(piece_fetch_error)?;
     if blake3::hash(&data).as_bytes() != &loc.blake3 {
         return Err(NodeError::PieceCorrupt);
     }
     Ok(data)
+}
+
+/// A piece fetch's failure: the peer's answer is an error of its own, anything else (not sent,
+/// broken off, no answer in time) leaves the piece unavailable, not known missing.
+pub fn piece_fetch_error(e: super::cluster::ClusterError) -> NodeError {
+    match e {
+        super::cluster::ClusterError::Remote(..) => NodeError::Internal(e.to_string()),
+        other => NodeError::Unavailable(other.to_string()),
+    }
+}
+
+/// What a rebuild that got too few pieces failed of, from the fetches that failed: one that did
+/// not reach this node makes it unreached; failures that all answered make it a failure.
+pub fn shortfall(fetch_errors: Vec<NodeError>) -> RebuildFailed {
+    match fetch_errors
+        .into_iter()
+        .find(|e| matches!(e, NodeError::Unavailable(_)))
+    {
+        Some(e) => RebuildFailed::Unreached(e),
+        None => RebuildFailed::Failed(NodeError::Unavailable(
+            "not enough pieces to rebuild".into(),
+        )),
+    }
 }
 
 async fn fetch_slot(
@@ -247,36 +272,61 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
     Ok(Bytes::from(data))
 }
 
+/// Why a rebuild failed, as the repair loop weighs it.
+#[derive(Debug)]
+pub enum RebuildFailed {
+    /// Too few pieces answered: a piece that did not reach this node (a link that drops, a peer
+    /// restarting) says nothing about the chunk, and a later pass tries again.
+    Unreached(NodeError),
+    /// Every piece answered and too few are good, or the chunk cannot be rebuilt by slot: what
+    /// counts toward a chunk lost.
+    Failed(NodeError),
+}
+
+impl std::fmt::Display for RebuildFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RebuildFailed::Unreached(e) => write!(f, "pieces unreachable: {e}"),
+            RebuildFailed::Failed(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 /// Rebuilds the piece for `slot` from the other pieces (for repair).
-pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<Bytes, NodeError> {
+pub async fn rebuild_piece(
+    node: &Node,
+    chunk: &ChunkRef,
+    slot: u32,
+) -> Result<Bytes, RebuildFailed> {
     if super::remote::is_remote(chunk) || chunk.is_placed() {
-        return Err(NodeError::Unavailable(
+        return Err(RebuildFailed::Failed(NodeError::Unavailable(
             "remote and placed chunks are not rebuilt by slot".into(),
-        ));
+        )));
     }
     let layout = node.layout();
-    fits_layout(chunk, layout)?;
+    fits_layout(chunk, layout).map_err(RebuildFailed::Failed)?;
     let want = chunk.piece_for_slot(slot as usize);
     let mut have: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut errors: Vec<NodeError> = Vec::new();
     for s in 0..layout.n() {
         if s == slot as usize || chunk.pieces.get(s).is_none_or(|p| p.is_none()) {
             continue;
         }
         match fetch_piece(node, chunk, s).await {
             Ok(b) => have.push((chunk.piece_for_slot(s), b.to_vec())),
-            Err(e) => log::debug!("repair: piece in slot {s} unavailable: {e}"),
+            Err(e) => {
+                log::debug!("repair: piece in slot {s} unavailable: {e}");
+                errors.push(e);
+            }
         }
         if have.len() >= layout.k {
             break;
         }
     }
-    let piece =
-        ec::rebuild_piece(layout, chunk.len as usize, &have, want).map_err(|e| match e {
-            ec::EcError::NotEnough { .. } => {
-                NodeError::Unavailable("not enough pieces to rebuild".into())
-            }
-            other => NodeError::Internal(other.to_string()),
-        })?;
+    let piece = ec::rebuild_piece(layout, chunk.len as usize, &have, want).map_err(|e| match e {
+        ec::EcError::NotEnough { .. } => shortfall(errors),
+        other => RebuildFailed::Failed(NodeError::Internal(other.to_string())),
+    })?;
     Ok(Bytes::from(piece))
 }
 
@@ -556,6 +606,34 @@ pub async fn abort_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHAOSBLOCK28 packet-loss: a piece fetch that broke off or got no answer leaves the rebuild
+    /// unreached, never a failure toward "chunk lost": five such passes with the peers' pings
+    /// ready called a chunk lost on links that dropped its fetches, and a lost chunk is never tried
+    /// again. A peer's own error answer still counts.
+    #[test]
+    fn a_rebuild_short_of_pieces_that_did_not_answer_is_unreached_not_failed() {
+        use super::super::cluster::ClusterError;
+        for transport in [
+            ClusterError::Unsent("refused".into()),
+            ClusterError::Unreachable("reset".into()),
+            ClusterError::Timeout("rpc".into()),
+        ] {
+            let e = piece_fetch_error(transport);
+            assert!(matches!(e, NodeError::Unavailable(_)), "{e:?}");
+            assert!(
+                matches!(shortfall(vec![NodeError::PieceMissing, e]), RebuildFailed::Unreached(_)),
+                "a piece that did not answer"
+            );
+        }
+        let answered = piece_fetch_error(ClusterError::Remote(500, "io".into()));
+        assert!(matches!(answered, NodeError::Internal(_)), "{answered:?}");
+        assert!(matches!(
+            shortfall(vec![answered, NodeError::PieceCorrupt]),
+            RebuildFailed::Failed(_)
+        ));
+        assert!(matches!(shortfall(vec![]), RebuildFailed::Failed(_)), "too few pieces on record");
+    }
 
     fn chunk(len: u32) -> ChunkRef {
         ChunkRef {
