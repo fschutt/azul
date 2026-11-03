@@ -108,7 +108,7 @@ fn a_lockdown_whose_writes_fail_after_the_revocation_answers_the_same_device_aga
     assert_eq!(family(&db, &f).generation, 1);
     assert!(body["credentials"]["access_key_id"].is_string(), "a whole grant: {body}");
     assert_eq!(db.count("from drive_tokens"), 2, "no second family");
-    let pause = T + crate::drives::LOCKDOWN_DELETE_PAUSE_SECS;
+    let pause = T + crate::drives::LOCKDOWN_DELETE_PAUSE_SECS.to_i64();
     assert_eq!(
         one(&db, "select lockdown_until from buckets where name = 'd-x'"),
         Some(pause.to_string()),
@@ -153,7 +153,7 @@ fn a_lockdown_asked_again_after_its_grant_was_used_is_refused() {
 /// nothing: 401, nothing rotated, no family made.
 #[test]
 fn a_lockdown_asked_again_ten_minutes_later_or_with_another_key_grants_nothing() {
-    let late = T + crate::drives::LOCKDOWN_REPEAT_SECS + 1;
+    let late = T + crate::drives::LOCKDOWN_REPEAT_SECS.to_i64() + 1;
     for (key, at) in [(KEY, late), (OTHER, T + 60)] {
         let (svc, db, f) = locked_down_halfway();
         let r = ask(&svc, lockdown(key), at);

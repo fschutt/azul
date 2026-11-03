@@ -6325,7 +6325,7 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
 
 /// The shards an object of `size` bytes leaves on the disks: six for each started chunk.
 fn shards_of_object(size: usize) -> u64 {
-    (size.div_ceil(azlin_proto::raft::CHUNK_SIZE) * azlin_proto::placement::SHARDS) as u64
+    (size.div_ceil(azlin_proto::raft::CHUNK_SIZE.to_usize()) * azlin_proto::placement::SHARDS) as u64
 }
 
 async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
@@ -6853,7 +6853,7 @@ async fn slowloris(r: &Run<'_>, suite: &mut Suite) {
         }
     }
     // dropped at the header timeout: not at once (a refusal), not never
-    let header = Duration::from_secs(azinit::s3d::HEADER_READ_SECS);
+    let header = Duration::from_secs(azinit::s3d::HEADER_READ_SECS.get());
     let early = dropped.iter().filter(|d| **d + Duration::from_secs(2) < header).count();
     let longest = dropped.iter().max().copied().unwrap_or(Duration::ZERO);
     suite.add(
@@ -8055,7 +8055,7 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    let delay = azlin_proto::placement::liveness::DC_SUBSTITUTE_SECS + 30;
+    let delay = azlin_proto::placement::liveness::DC_SUBSTITUTE_SECS.to_i64() + 30;
     suite
         .run(&format!("the survivors' clocks move {delay} s on"), || async {
             for n in &survivors {

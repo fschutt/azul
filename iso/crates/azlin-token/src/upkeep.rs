@@ -1145,7 +1145,7 @@ mod tests {
         let nodes: Vec<(i64, String)> = (1..=3).map(|i| (i, format!("key{i}"))).collect();
         let newest = vec![(1, now + 2 * day), (2, now + day - 1)];
         assert_eq!(
-            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS.to_i64()),
+            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS),
             vec![2, 3]
         );
         assert!(

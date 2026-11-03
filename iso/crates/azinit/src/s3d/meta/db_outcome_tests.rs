@@ -34,7 +34,7 @@ fn one_object(db: &mut MetaDb, size: u64) -> [u8; 16] {
         bucket: B.into(),
         key: "k".into(),
         meta: ObjectMeta {
-            size,
+            size: azlin_proto::units::ByteSize::new(size),
             etag: "etag".into(),
             created_at: 11,
             chunks: vec![ChunkRef::placed(id, size as u32, [1; 32], 7)],

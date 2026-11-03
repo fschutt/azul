@@ -100,12 +100,12 @@ fn bucket(name: &str, block_id: i64) -> azlin_proto::control::Bucket {
     azlin_proto::control::Bucket {
         name: name.into(),
         block_id,
-        quota_bytes: 1 << 30,
+        quota_bytes: azlin_proto::units::ByteSize::new(1 << 30),
         read_only: false,
         canary: false,
         created_at: 0,
         deleted_at: None,
-        retention_days: 14,
+        retention_days: azlin_proto::units::Days::new(14),
         lockdown_until: None,
         ban_until: None,
         read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
@@ -152,7 +152,7 @@ fn m41_a_blocks_leader_finds_its_own_canary_buckets() {
 fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
     let every = i64::try_from(ROUND_EVERY_SECS).unwrap();
     assert!(
-        3 * every < azlin_proto::alerts::CANARY_STALLED_SECS,
+        3 * every < azlin_proto::alerts::CANARY_STALLED_SECS.to_i64(),
         "two missed rounds do not page"
     );
     let mut r = Round {

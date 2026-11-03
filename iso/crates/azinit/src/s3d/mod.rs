@@ -2687,7 +2687,7 @@ enum S3Port {
 const TLS_HANDSHAKE_SECS: u64 = 10;
 
 /// How long a client may take to send a request's head (slowloris).
-pub(crate) const HEADER_READ_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
+pub const HEADER_READ_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);
 
 /// HTTP/2 pings an idle connection this often and drops it when a ping goes unanswered this long.
 const H2_PING_SECS: u64 = 30;

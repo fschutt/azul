@@ -568,7 +568,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // sampled past it, a page would show (at 10 s none could), and a Turso error is
             // the check's failure, not "no page"
             tokio::time::sleep(Duration::from_secs(31)).await;
-            let pages = invariants::pages_from_turso_with(dev, 30).await;
+            let pages = invariants::pages_from_turso_with(dev, azlin_proto::units::Secs::new(30)).await;
             suite
                 .run("no page for a single failure", || async {
                     let pages = pages?;
