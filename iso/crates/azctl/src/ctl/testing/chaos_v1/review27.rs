@@ -42,8 +42,8 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "r05-fd-shortage",
-        injects: "the node starts with a soft limit of 256 open files (production's soft limit is 1024 against thousands of connections); 400 idle S3 connections hold its descriptors for 40 s, then go",
-        expect: "the node raises its soft limit at start, so it takes a write while 400 idle clients hold connections; no disk is failed for EMFILE; writes resume within a minute of the clients going, without an operator",
+        injects: "the node starts with a soft limit of 256 open files (production's soft limit is 1024 against thousands of connections); 248 idle S3 connections (under the node's 256 per address: all come from 127.0.0.1) hold its descriptors for 40 s, then go",
+        expect: "the node raises its soft limit at start, so it takes a write while 248 idle clients hold connections; no disk is failed for EMFILE; writes resume within a minute of the clients going, without an operator",
         events: &[],
         alert: None,
         needs: INGEST,
@@ -737,8 +737,10 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+    // all from 127.0.0.1: stay under the node's per-address cap, which refuses the excess by design;
+    // with the node's own files (disks, database, listeners) they still pass a soft limit of 256
     let mut idle = Vec::new();
-    for _ in 0..400 {
+    for _ in 0..azinit::s3d::s3::limits::MAX_CONNECTIONS_PER_ADDR - 8 {
         if let Ok(Ok(s)) = tokio::time::timeout(
             Duration::from_secs(2),
             tokio::net::TcpStream::connect(("127.0.0.1", r.node.s3)),
@@ -982,6 +984,20 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
             dav_fault(json!({"status": 503}))
         })
         .await;
+    // other groups' shards on every disk (a fresh node holds none): one of them rots below
+    suite
+        .run("24 objects of other groups", || async {
+            for i in 0..24 {
+                let k = format!("chaos-store/{}/other-{i}", r.sc.name);
+                match r.put(&k, pattern(&k, 64 * 1024)).await {
+                    Ok((200, _)) => {}
+                    Ok((st, _)) => return Err(format!("PUT {k} {st}")),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok("24 x 200".to_string())
+        })
+        .await;
     let key = format!("chaos-store/{}/doomed", r.sc.name);
     suite
         .run(
@@ -1036,7 +1052,18 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
                     drop_last_shard(&r.disk_dir(label))?;
                     cut.push(label.clone());
                 }
-                spare = r.disks.iter().find(|l| !cut.contains(l)).cloned();
+                // a disk that holds a shard of another group: with few objects, not every disk does
+                spare = r
+                    .disks
+                    .iter()
+                    .filter(|l| !cut.contains(l))
+                    .find(|l| {
+                        needles(&r.disk_dir(l)).is_ok_and(|v| {
+                            v.iter()
+                                .any(|(_, _, h)| !h.is_tombstone() && h.len > 0 && h.pg != pg)
+                        })
+                    })
+                    .cloned();
                 restart_after_stop(r).await?;
                 Ok(format!(
                     "chunk {} of group {pg}: cut on {cut:?}",
@@ -1069,7 +1096,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let Some(label) = spare else {
         suite.add(
-            "a disk that keeps its shards",
+            "a disk that keeps a shard of another group",
             Instant::now(),
             Err("none".into()),
         );
