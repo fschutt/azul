@@ -1789,7 +1789,7 @@ fn heartbeat_due(
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
-    let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
+    let interval = Duration::from_secs(super::Intervals::AS_BUILT.heartbeat);
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;
