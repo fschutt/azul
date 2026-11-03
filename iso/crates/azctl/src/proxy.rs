@@ -111,9 +111,32 @@ async fn pipe(state: Arc<State>, port: u16, target: String, client: TcpStream) {
     let (mut cr, mut cw) = client.into_split();
     let (mut ur, mut uw) = upstream.into_split();
     let s1 = state.clone();
-    let a = tokio::spawn(async move { shape(&mut cr, &mut uw, s1, port).await });
-    let b = tokio::spawn(async move { shape(&mut ur, &mut cw, state, port).await });
+    let (up, down) = (conn_seed(), conn_seed());
+    let a = tokio::spawn(async move { shape(&mut cr, &mut uw, s1, port, up).await });
+    let b = tokio::spawn(async move { shape(&mut ur, &mut cw, state, port, down).await });
     let _ = tokio::join!(a, b);
+}
+
+/// The seed of one direction of a connection's loss draws: each its own, so a transfer sent
+/// again is not reset at the same chunk as before. Every connection began at one seed per port,
+/// and a retried 1 MiB PUT met its reset at the same chunk every time (TESTROUND28
+/// conn-reset-mid-upload: 0 of 60 PUTs acknowledged over 480 tries).
+fn conn_seed() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // splitmix64: neighbouring counters give unrelated seeds; never 0, where xorshift stays
+    let mut z = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) | 1
+}
+
+/// The next loss draw of `seed` (xorshift64).
+fn draw(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
 }
 
 async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
@@ -121,54 +144,76 @@ async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin
     w: &mut W,
     state: Arc<State>,
     port: u16,
+    mut seed: u64,
 ) {
-    let mut buf = vec![0u8; 16 * 1024];
-    let mut seed = 0x9E37_79B9u64 ^ port as u64;
-    loop {
-        let n = match r.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        // live rules: a connection shaped once follows the rule as it is now, so a block set
-        // mid-stream resets it and a changed or cleared latency holds from its next bytes on
-        let rule = state
-            .rules
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&port)
-            .cloned()
-            .unwrap_or_default();
-        if rule.block {
-            state.hit(port);
-            break;
-        }
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        if rule.loss_pct > 0 && (seed % 100) < rule.loss_pct as u64 {
-            state.hit(port);
-            break;
-        }
-        if rule.latency_ms.get() > 0 || rule.bandwidth_bps > 0 {
-            state.hit(port);
-        }
-        if rule.latency_ms.get() > 0 {
+    // A chunk's latency runs from when it was read, so the chunks in flight overlap as packets on
+    // a link do. Sleeping before each write capped a connection at 16 KiB per latency (128 KiB/s
+    // at 125 ms), and once the rules acted on the cluster's long-lived connections a shard on its
+    // way held up the Raft appends behind it for longer than a commit waits (TESTROUND28 latency:
+    // no entry committed within 10 s). `None` resets: what is still queued is not delivered.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<Chunk>>(64);
+    let reader = async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            let n = match r.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            // live rules: a connection shaped once follows the rule as it is now, so a block set
+            // mid-stream resets it and a changed or cleared latency holds from its next bytes on
+            let rule = state
+                .rules
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&port)
+                .cloned()
+                .unwrap_or_default();
+            draw(&mut seed);
+            if rule.block || (rule.loss_pct > 0 && (seed % 100) < rule.loss_pct as u64) {
+                state.hit(port);
+                let _ = tx.send(None).await;
+                return;
+            }
+            if rule.latency_ms.get() > 0 || rule.bandwidth_bps > 0 {
+                state.hit(port);
+            }
             let jitter = if rule.jitter_ms.get() > 0 {
                 seed % rule.jitter_ms.get()
             } else {
                 0
             };
-            tokio::time::sleep(Duration::from_millis(rule.latency_ms.get() + jitter)).await;
+            let chunk = Chunk {
+                due: tokio::time::Instant::now()
+                    + Duration::from_millis(rule.latency_ms.get() + jitter),
+                bytes: buf[..n].to_vec(),
+                bandwidth_bps: rule.bandwidth_bps,
+            };
+            if tx.send(Some(chunk)).await.is_err() {
+                return;
+            }
         }
-        if rule.bandwidth_bps > 0 {
-            let secs = n as f64 * 8.0 / rule.bandwidth_bps as f64;
-            tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+    };
+    let writer = async move {
+        while let Some(Some(c)) = rx.recv().await {
+            tokio::time::sleep_until(c.due).await;
+            if c.bandwidth_bps > 0 {
+                let secs = c.bytes.len() as f64 * 8.0 / c.bandwidth_bps as f64;
+                tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+            }
+            if w.write_all(&c.bytes).await.is_err() {
+                break;
+            }
         }
-        if w.write_all(&buf[..n]).await.is_err() {
-            break;
-        }
-    }
-    let _ = w.shutdown().await;
+        let _ = w.shutdown().await;
+    };
+    tokio::join!(reader, writer);
+}
+
+/// One read of a shaped connection on its way: written at `due`, paced to `bandwidth_bps`.
+struct Chunk {
+    due: tokio::time::Instant,
+    bytes: Vec<u8>,
+    bandwidth_bps: u64,
 }
 
 async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
@@ -260,5 +305,19 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                 .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                 .await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TESTROUND28 conn-reset-mid-upload: connections draw their losses apart, so a transfer
+    /// tried again is reset at another chunk (or not at all), not at the one before.
+    #[test]
+    fn each_connection_is_reset_at_its_own_chunk() {
+        let first_loss = |mut seed: u64| (0..1000).find(|_| draw(&mut seed) % 100 < 5);
+        let at: std::collections::BTreeSet<_> = (0..20).map(|_| first_loss(conn_seed())).collect();
+        assert!(at.len() > 5, "20 connections reset at {at:?}");
     }
 }

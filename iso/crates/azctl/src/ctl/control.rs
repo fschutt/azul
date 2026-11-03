@@ -1594,8 +1594,28 @@ impl Ctl {
         perms: Perms,
         member: Option<String>,
     ) -> creds::Credentials {
-        let t = now();
-        let p = creds::new_principal(block_id, t, drive, bucket, perms, None, member);
+        Self::issue_creds_at(
+            azlin_proto::units::UnixSecs::new(now()),
+            master,
+            block_id,
+            bucket,
+            drive,
+            perms,
+            member,
+        )
+    }
+
+    /// [`Ctl::issue_creds`] as if issued at `at`: for a test node whose clock was moved.
+    pub fn issue_creds_at(
+        at: azlin_proto::units::UnixSecs,
+        master: &MasterKey,
+        block_id: u32,
+        bucket: &str,
+        drive: &str,
+        perms: Perms,
+        member: Option<String>,
+    ) -> creds::Credentials {
+        let p = creds::new_principal(block_id, at.get(), drive, bucket, perms, None, member);
         master.issue(p)
     }
 

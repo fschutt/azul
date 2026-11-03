@@ -81,8 +81,14 @@ impl Resources {
     pub fn spawn_sampler(self: &Arc<Self>, dev: DevView) -> tokio::task::JoinHandle<()> {
         let me = self.clone();
         tokio::spawn(async move {
-            let dev = Arc::new(dev);
+            let first = Arc::new(dev);
             loop {
+                // the environment's nodes as they are now: a store scenario of stage 1' grows it
+                // from one server to three after the sampler started, and I9 then found n2 with
+                // no sample (TESTROUND28)
+                let dev = DevView::load()
+                    .map(Arc::new)
+                    .unwrap_or_else(|_| first.clone());
                 // the sample runs ps / lsof on macOS: off the runtime's threads
                 let (m, d) = (me.clone(), dev.clone());
                 let _ = tokio::task::spawn_blocking(move || m.sample(&d)).await;
@@ -429,11 +435,21 @@ pub async fn check_all(
                 // every node answers for every key: a node that does not (an error, a 404, a
                 // 503) disagrees, it is not left out of the comparison (ARCH27 K13: only the
                 // nodes that answered 200 were compared, so one node answering passed)
+                // the nodes as they are now: node-replace's n3r took n3's slot on another port,
+                // and the target still named n3's (TESTROUND28)
+                let nodes: Vec<String> = DevView::load()
+                    .map(|d| {
+                        d.nodes
+                            .iter()
+                            .map(|n| format!("http://127.0.0.1:{}", n.s3))
+                            .collect()
+                    })
+                    .unwrap_or_else(|_| t.nodes.clone());
                 let mut disagreements = Vec::new();
                 let mut compared = 0;
                 for key in &keys {
                     let mut seen: Vec<(String, String, String, String)> = Vec::new();
-                    for n in &t.nodes {
+                    for n in &nodes {
                         let c = t.for_node(n);
                         let answer = match send(&t.http, c.head_object((t.now)(), key)).await {
                             Ok(r) if r.0 == 200 => (
@@ -633,10 +649,25 @@ pub async fn check_all(
 
     suite
         .run("I9 resources stay bounded", || async {
+            // one sample more as the scenario ends, of the nodes there are now (a node that
+            // replaced another, a scenario shorter than two rounds of the sampler: turso-stale
+            // ended with one sample; TESTROUND28)
+            let now = DevView::load().unwrap_or_else(|_| dev.clone());
+            let of_now = now.clone();
+            let last = tokio::task::spawn_blocking(move || {
+                let r = Resources::default();
+                r.sample(&of_now);
+                r.samples
+                    .into_inner()
+                    .map_err(|_| "the last sample's lock was poisoned".to_string())
+            })
+            .await
+            .map_err(|e| format!("the last sample: {e}"))??;
+            res.samples.lock().expect("lock").extend(last);
             let samples = res.samples.lock().expect("lock").clone();
             // every node sampled at least twice: a leak shows between two samples (it passed
             // with no sample at all)
-            for n in &dev.nodes {
+            for n in &now.nodes {
                 let of = samples.iter().filter(|s| s.0 == n.name).count();
                 expect(
                     of >= 2,
@@ -650,7 +681,7 @@ pub async fn check_all(
                 format!("RSS reached {}", azinit::util::human_bytes(max_rss)),
             )?;
             let mut leak = Vec::new();
-            for n in &dev.nodes {
+            for n in &now.nodes {
                 let of: Vec<u64> = samples
                     .iter()
                     .filter(|s| s.0 == n.name)

@@ -550,6 +550,7 @@ pub async fn wait_pgs(dev: &DevView, min: u8, timeout: Duration) -> Result<Strin
         let _ = super::dev_helpers::kick_repair(dev).await;
         let mut worst = Vec::new();
         let mut done = true;
+        let mut surveyed_all = 0u64;
         for n in &dev.nodes {
             let h = match pg_health(n).await {
                 Ok(Some(h)) => h,
@@ -585,12 +586,17 @@ pub async fn wait_pgs(dev: &DevView, min: u8, timeout: Duration) -> Result<Strin
                 _ => st.pgs_at("lost"),
             };
             let surveyed: u64 = h.histogram.pgs.iter().sum();
-            if below > 0 || surveyed == 0 {
+            surveyed_all += surveyed;
+            // a server that holds no group once its epoch settled is a drained one (server-drain
+            // waited on n3's empty survey for ever; TESTROUND28); unsettled, it may not know its
+            // groups yet
+            if below > 0 || (surveyed == 0 && !h.settled) {
                 done = false;
             }
             worst.push(format!("{}: {:?}", n.name, st.pgs));
         }
-        if done {
+        // a survey of no group anywhere proves nothing
+        if done && surveyed_all > 0 {
             return Ok(worst.join("; "));
         }
         if tokio::time::Instant::now() >= deadline {

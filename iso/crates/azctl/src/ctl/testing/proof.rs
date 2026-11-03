@@ -65,7 +65,9 @@ pub fn allowed_unrun(detail: &str) -> Option<&'static str> {
     };
     match detail.split_once("needs ") {
         Some((_, list)) => {
-            let mut whys = list.split(", ").map(why);
+            // each item with its `needs `, which a phrase may carry ("needs Linux": the split
+            // took it off, so a Linux-only skip on macOS failed its run; TESTROUND28 fd-cap)
+            let mut whys = list.split(", ").map(|item| why(&format!("needs {item}")));
             let first = whys.next().flatten()?;
             whys.all(|w| w.is_some()).then_some(first)
         }
@@ -177,6 +179,14 @@ mod tests {
         assert!(allowed_unrun("pending: open REVIEW27 finding: the R07 fix (x, y)").is_some());
         assert!(allowed_unrun("pending: needs a stage 1' environment (3 servers)").is_none());
         assert!(allowed_unrun("pending: needs gc (P6 garbage)").is_none());
+        // the skips of fd-cap, meta-ssd-inodes and memory-pressure on macOS (TESTROUND28)
+        for linux in [
+            "skipped: prlimit needs Linux (the VM drill covers memory caps)",
+            "skipped: an inode limit needs Linux (tmpfs nr_inodes; CI's chaos round runs it)",
+            "skipped: a memory cap on a running process needs Linux cgroups (CI's chaos round runs it)",
+        ] {
+            assert!(allowed_unrun(linux).is_some(), "{linux}");
+        }
         assert!(allowed_unrun("skipped").is_none(), "no reason, no pass");
     }
 }

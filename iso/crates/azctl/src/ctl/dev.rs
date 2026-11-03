@@ -2971,6 +2971,28 @@ pub fn dev_creds_on_block(
     ))
 }
 
+/// Read-write credentials for a dev bucket as issued at `at`: what a client holds then, for a node
+/// whose clock a test moved ahead (credentials issued now expired there).
+pub fn dev_creds_at(
+    dev: &DevJson,
+    bucket: &str,
+    drive: &str,
+    at: azlin_proto::units::UnixSecs,
+) -> anyhow::Result<azlin_proto::creds::Credentials> {
+    dev_secret_env(&state_dir());
+    let ctl = Ctl::with_token(&dev.control_url, None, DEV_ENV);
+    let master = ctl.token_master()?;
+    Ok(Ctl::issue_creds_at(
+        at,
+        &master,
+        dev.block_id as u32,
+        bucket,
+        drive,
+        Perms::Rw,
+        Some("ctl".into()),
+    ))
+}
+
 /// Read-write credentials for a dev bucket under another drive id.
 pub fn dev_creds_for(
     dev: &DevJson,

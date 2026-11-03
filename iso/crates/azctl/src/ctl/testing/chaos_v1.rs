@@ -920,7 +920,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "conn-reset-mid-upload",
-        injects: "client connections are reset in the middle of request bodies (a proxy in front of the S3 port drops 5 % of transfers)",
+        injects: "client connections are reset in the middle of request bodies (a proxy in front of the S3 port resets 1 % of the chunks it forwards, about half of the 1 MiB PUTs)",
         expect: "a reset PUT is never stored in part; its retry stores it whole; nothing acknowledged is lost",
         events: &[],
         alert: None,
@@ -1278,8 +1278,8 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "slow-readers",
-        injects: "16 clients each GET an object of 32 MiB of their own and read it at 32 KiB/s for 30 s while the load runs",
-        expect: "the node holds a few chunks per reader, not whole objects: its RSS grows by less than 320 MiB (whole objects would be 512 MiB); the load is not slowed; the objects read back",
+        injects: "16 clients each GET an object of 32 MiB of their own and read it at 32 KiB/s for 30 s; the load starts after them (alone it adds about 550 MiB)",
+        expect: "the node holds a few chunks per reader, not whole objects: its RSS grows by less than 320 MiB (whole objects would be 512 MiB); the objects read back whole under the load",
         events: &[],
         alert: None,
         needs: INGEST,
@@ -1657,6 +1657,87 @@ pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'stat
     (run, waiting)
 }
 
+/// Sends the request `make` builds until the node stops asking to slow down: a 503 with a
+/// Retry-After is a drive over its share of the node (ENTERPRISE27 M23), and a client waits as
+/// asked, as an S3 SDK does, for a minute at most. Any other answer, a 503 without a Retry-After
+/// too (a full disk, writes waiting for a DC), comes back as it is. TESTROUND28: the load beside
+/// a scenario spends the drive's share, and the scenario's own writes were refused for it.
+async fn send_slowed(
+    http: &reqwest::Client,
+    make: impl Fn() -> azlin_proto::s3req::SignedRequest,
+) -> anyhow::Result<super::Reply> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let r = send(http, make()).await?;
+        let after = super::header(&r.1, "retry-after").and_then(|s| s.parse::<u64>().ok());
+        match after {
+            Some(secs) if r.0 == 503 && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_secs(secs.clamp(1, 10))).await
+            }
+            _ => return Ok(r),
+        }
+    }
+}
+
+/// The drive of the chaos runs' own bucket (its target's credentials).
+const CHAOS_DRIVE: &str = "d_chaos";
+
+/// A client of a bucket as it is `secs` from now, for a node whose clock the scenario moved
+/// ahead: its credentials issued then and its requests signed then. The scenario's own
+/// credentials expired there (they live 12 h) and a signature 15 minutes off is refused
+/// (TESTROUND28: gc-grace read its copy with 403, expired-sessions' PUT was reset).
+struct Ahead {
+    client: azlin_proto::s3req::S3Client,
+    secs: i64,
+}
+
+impl Ahead {
+    fn new(r: &Run<'_>, bucket: &str, drive: &str, secs: i64) -> Result<Ahead, String> {
+        let dev = &r.dev().dev;
+        let at = azlin_proto::units::UnixSecs::new(azinit::util::now() + secs);
+        let creds = dev::dev_creds_at(dev, bucket, drive, at)
+            .map_err(|e| format!("credentials {secs} s ahead: {e:#}"))?;
+        Ok(Ahead {
+            client: azlin_proto::s3req::S3Client::new(&dev.endpoint, bucket, &creds),
+            secs,
+        })
+    }
+
+    fn now(&self) -> i64 {
+        azinit::util::now() + self.secs
+    }
+
+    async fn get(&self, r: &Run<'_>, key: &str) -> Result<(u16, Vec<u8>), String> {
+        let http = &r.cx.target.http;
+        let got = send_slowed(http, || {
+            self.client.get_object(self.now(), key, None, vec![])
+        })
+        .await
+        .map_err(|e| format!("GET {key}: {e:#}"))?;
+        Ok((got.0, got.2))
+    }
+
+    /// The PUT's status and its `x-azlin-error`.
+    async fn put(
+        &self,
+        r: &Run<'_>,
+        key: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Option<String>), String> {
+        let http = &r.cx.target.http;
+        let put = send_slowed(http, || {
+            self.client
+                .put_object(self.now(), key, body.clone(), "", vec![])
+        })
+        .await
+        .map_err(|e| format!("PUT {key}: {e:#}"))?;
+        Ok((
+            put.0,
+            super::header(&put.1, "x-azlin-error").map(String::from),
+        ))
+    }
+}
+
 /// One run of a scenario: the chaos context, the node the faults go to and when it began.
 struct Run<'a> {
     cx: &'a Ctx,
@@ -1686,10 +1767,10 @@ impl Run<'_> {
 
     async fn put(&self, key: &str, body: Vec<u8>) -> Result<(u16, String), String> {
         let t = &self.cx.target;
-        let r = send(
-            &t.http,
-            t.client.put_object((t.now)(), key, body, "", vec![]),
-        )
+        let r = send_slowed(&t.http, || {
+            t.client
+                .put_object((t.now)(), key, body.clone(), "", vec![])
+        })
         .await
         .map_err(|e| format!("PUT {key}: {e:#}"))?;
         let etag = super::header(&r.1, "etag").unwrap_or("").to_string();
@@ -1698,9 +1779,11 @@ impl Run<'_> {
 
     async fn get(&self, key: &str) -> Result<(u16, Vec<u8>), String> {
         let t = &self.cx.target;
-        let r = send(&t.http, t.client.get_object((t.now)(), key, None, vec![]))
-            .await
-            .map_err(|e| format!("GET {key}: {e:#}"))?;
+        let r = send_slowed(&t.http, || {
+            t.client.get_object((t.now)(), key, None, vec![])
+        })
+        .await
+        .map_err(|e| format!("GET {key}: {e:#}"))?;
         Ok((r.0, r.2))
     }
 
@@ -2775,6 +2858,37 @@ async fn wait_copied(r: &Run<'_>, timeout: Duration) -> Result<String, String> {
         if Instant::now() > deadline {
             return Err(format!(
                 "after {} s: waiting {waiting:?}, unreadable {unreadable:?}",
+                timeout.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Takes a metadata snapshot now and waits until the copy has it. A delete makes no new version,
+/// so [`wait_copied`] passes before the copy knows of it: deletes reach the copy with the next
+/// snapshot (hourly), and a restore takes its tombstones from there. TESTROUND28: 13 ms after
+/// five deletes the copy had none of them, and the restore brought all five back.
+async fn snapshot_copied(r: &Run<'_>, timeout: Duration) -> Result<String, String> {
+    let before = r
+        .status()
+        .await?
+        .meta
+        .snapshots
+        .current
+        .and_then(|s| s.index);
+    r.admin("/admin/snapshot", json!({})).await?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let st = r.status().await?;
+        let taken = st.meta.snapshots.current.and_then(|s| s.index);
+        let copied = st.offsite.and_then(|o| o.snapshot_index);
+        if let Some(i) = taken.filter(|i| Some(*i) > before && copied >= Some(*i)) {
+            return Ok(format!("snapshot {i} in the copy"));
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "after {} s: snapshot {taken:?} (before {before:?}), the copy's {copied:?}",
                 timeout.as_secs()
             ));
         }
@@ -5401,7 +5515,9 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
             .count())
     };
     let doomed = seed_step(r, suite, 10, DOOMED).await;
-    let kept = seed_step(r, suite, 10, 512 * 1024).await;
+    // its own keys: under `seed/` it overwrote the doomed ones, and their delete took both
+    // (TESTROUND28)
+    let kept = seed_step_in(r, suite, "kept", 10, 512 * 1024).await;
     let Some([label]) = r.picked::<1>(suite) else {
         return;
     };
@@ -5669,7 +5785,8 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
                         return Err(format!("DELETE {key}: {}", del.0));
                     }
                 }
-                wait_copied(r, Duration::from_secs(300)).await
+                wait_copied(r, Duration::from_secs(300)).await?;
+                snapshot_copied(r, Duration::from_secs(300)).await
             },
         )
         .await;
@@ -6236,7 +6353,13 @@ async fn quota_boundary(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
-    quota_overwrite_and_multipart(r, suite, &c, QUOTA).await;
+    // on a bucket of their own: this one's trash (b.bin) and what the steps below add would pass
+    // 1x the quota, and the trash past it counts (OD28), which their sums leave out
+    // (TESTROUND28: the part was refused for 124 KiB of trash over the quota)
+    match quota_bucket(r, QUOTA).await {
+        Ok(c) => quota_overwrite_and_multipart(r, suite, &c, QUOTA).await,
+        Err(e) => suite.add("a second bucket with a 1 MiB quota", Instant::now(), Err(e)),
+    }
     events(r, suite).await;
 }
 
@@ -6244,7 +6367,7 @@ async fn quota_boundary(r: &Run<'_>, suite: &mut Suite) {
 /// fits (the session holds only what it adds over the version it replaces), and a multipart
 /// upload's part holds its bytes against the quota until the upload ends: a PUT that would pass
 /// the quota while the part is open is refused, and fits once the upload is aborted. The bucket
-/// holds a.bin (600 KiB) and one of x.bin / y.bin (300 KiB) when this starts.
+/// is a fresh one: its trash stays under 1x the quota throughout (OD28 counts what passes it).
 async fn quota_overwrite_and_multipart(
     r: &Run<'_>,
     suite: &mut Suite,
@@ -6257,6 +6380,12 @@ async fn quota_overwrite_and_multipart(
         .run(
             "quota_overwrite_and_multipart: at a full bucket a re-PUT of a key at its size is 200",
             || async {
+                for (key, size) in [("a.bin", 600 * 1024), ("x.bin", 300 * 1024)] {
+                    let put = put_on(r, c, key, size).await?;
+                    if put.0 != 200 {
+                        return Err(format!("{key} of {size} B: {put:?}"));
+                    }
+                }
                 let full = put_on(r, c, "fill.bin", fill).await?;
                 if full.0 != 200 {
                     return Err(format!("filling the last {fill} B: {full:?}"));
@@ -6452,7 +6581,11 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("their reserved bytes are free again", || async {
-            match put_on(r, &c, "big.bin", 1024 * 1024).await? {
+            let later = Ahead::new(r, &c.bucket, "d_quota", 8 * 86_400)?;
+            match later
+                .put(r, "big.bin", pattern("big.bin", 1024 * 1024))
+                .await?
+            {
                 (200, _) => Ok("1 MiB fits".to_string()),
                 other => Err(format!("{other:?}")),
             }
@@ -6546,7 +6679,9 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                let copied = r.get(&copy).await?;
+                let copied = Ahead::new(r, &t.bucket, CHAOS_DRIVE, 7 * 86_400)?
+                    .get(r, &copy)
+                    .await?;
                 if copied.0 != 200 || blake3::hash(&copied.1).as_bytes() != &x_hash {
                     return Err(format!("the copy: {}", copied.0));
                 }
@@ -6563,10 +6698,11 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("z's bytes come back; the copy keeps x's chunks", || async {
+            let later = Ahead::new(r, &t.bucket, CHAOS_DRIVE, 15 * 86_400)?;
             let deadline = Instant::now() + Duration::from_secs(300);
             loop {
                 let now = shards_of(&r.status().await?);
-                let copied = r.get(&copy).await?;
+                let copied = later.get(r, &copy).await?;
                 let whole = copied.0 == 200 && blake3::hash(&copied.1).as_bytes() == &x_hash;
                 if !whole {
                     return Err(format!("the copy: {} (a live shard was deleted)", copied.0));
@@ -7076,10 +7212,12 @@ async fn conn_reset(r: &Run<'_>, suite: &mut Suite) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let http = r.cx.target.http.clone();
     suite
-        .run("the proxy resets 5 % of the transfers", || async {
+        // the proxy draws per chunk forwarded (16 KiB at most): 5 % reset a 1 MiB PUT 96 times
+        // in 100 and left 0 of 60 acknowledged; 1 % resets about half of the tries
+        .run("the proxy resets 1 % of the chunks it forwards", || async {
             let resp = http
                 .post(format!("http://127.0.0.1:{admin}/rule/{listen}"))
-                .json(&json!({"loss_pct": 5}))
+                .json(&json!({"loss_pct": 1}))
                 .send()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -7750,7 +7888,12 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS.to_i64()).unwrap_or(120);
     tokio::time::sleep(Duration::from_secs(young + 5)).await;
     let load = r.cx.load(r.sc.name);
+    // both die while repair is paused, so the engine meets them together: the pass the first
+    // death started on PGs at 5 of 6 (all there were then) ran on through the second, and the
+    // count fell by 10 with PGs at 4 of 6 waiting (TESTROUND28)
+    suite.run("pause repair", || r.pause_repair(true)).await;
     kill_disks(r, suite, 2).await;
+    suite.run("resume repair", || r.pause_repair(false)).await;
     // Repairing a PG at 4 of 6 leaves the count at 5 of 6 the same or higher; only repairing a
     // PG at 5 of 6 lowers it. So while PGs at 4 of 6 wait, that count must not fall, but for the
     // few repairs already running when the last of them was picked up.
@@ -7905,6 +8048,20 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
+/// Waits until repair repaired a shard, at most `limit`: its count of repaired shards then. A
+/// repair that does not move in time gives the count as it is, and the check after says so.
+async fn repair_moving(r: &Run<'_>, limit: Duration) -> Result<u64, String> {
+    let first = r.status().await?.repair.shards_repaired;
+    let deadline = Instant::now() + limit;
+    loop {
+        let now = r.status().await?.repair.shards_repaired;
+        if now > first || Instant::now() > deadline {
+            return Ok(now);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 40, 2 * 1024 * 1024).await;
     let p99 = |objs: &[(String, [u8; 32])]| {
@@ -7926,9 +8083,10 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(5)).await;
     let before = p99(&objs).await;
-    let repaired_before = r.status().await.map(|st| st.repair.shards_repaired);
     kill_disks(r, suite, 1).await;
-    tokio::time::sleep(r.cx.hold(5)).await;
+    // measured once repair moves: 5 s after the failure it had repaired nothing yet (running,
+    // 86 queued) and the 120 GETs were done before its first shard (TESTROUND28)
+    let repaired_before = repair_moving(r, Duration::from_secs(60)).await;
     let during = p99(&objs).await;
     let st = r.status().await;
     suite.add(
@@ -8498,10 +8656,13 @@ async fn server_drain(r: &Run<'_>, suite: &mut Suite) {
     let Some(victim) = r.dev().nodes.last().cloned() else {
         return;
     };
+    let mut epoch = 0;
     suite
         .run(&format!("`azctl server drain {}`", victim.name), || async {
             azctl(&["server", "drain", &victim.id.to_string()]).await?;
-            apply().await.map(|d| super::truncate(&d.to_string(), 200))
+            let d = apply().await?;
+            epoch = d["result"]["epoch"].as_u64().unwrap_or(0);
+            Ok(super::truncate(&d.to_string(), 200))
         })
         .await;
     suite
@@ -8545,6 +8706,14 @@ async fn server_drain(r: &Run<'_>, suite: &mut Suite) {
                 }
             },
         )
+        .await;
+    // its disks leave the map once the drain's epoch settled: with no shard left on them the
+    // epoch still waited for the drain to be recorded, and the remove was refused as unsettled
+    // (TESTROUND28)
+    suite
+        .run(&format!("the drain's epoch {epoch} settles"), || {
+            sv::wait_settled(r.dev(), epoch, Duration::from_secs(900))
+        })
         .await;
     suite
         .run(

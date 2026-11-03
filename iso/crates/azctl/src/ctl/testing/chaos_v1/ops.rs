@@ -1237,7 +1237,7 @@ fn rss_of(pid: u32) -> Result<u64, String> {
 }
 
 /// `slow-readers`: 16 clients each GET an object of 32 MiB of their own and read it at 32 KiB/s
-/// for 30 s while the load runs: the node streams a few chunks ahead of each reader instead of
+/// for 30 s, the load after them: the node streams a few chunks ahead of each reader instead of
 /// holding whole objects (16 x 32 MiB = 512 MiB if it did).
 pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
     let t = r.cx.target.clone();
@@ -1273,8 +1273,9 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
             return;
         }
     };
-    let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(5)).await;
+    // the load starts once the readers are measured: alone it takes the node from about 200 to
+    // 750-800 MiB (I9 of the other scenarios), and the readers were blamed for it (TESTROUND28:
+    // 202 -> 764 MiB)
     let reading = r.cx.hold(30);
     let mut tasks = Vec::new();
     for key in objects.iter().map(|(k, _)| k.clone()) {
@@ -1350,6 +1351,8 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
             ))
         },
     );
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(5)).await;
     suite
         .run("the objects read back whole at full speed", || {
             r.reads_back(&objects)
