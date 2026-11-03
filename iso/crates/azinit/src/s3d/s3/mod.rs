@@ -130,6 +130,12 @@ pub fn owner_usage_proof(
 
 /// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
 /// listeners, the front tests and the fuzz target run the same front.
+/// How far a request's signing time may be from the node's clock, either way (SigV4's 15 minutes).
+/// The front judges it on the node's clock ([`skew_refusal`]); s3s judges it again on the system
+/// clock, which a dev build widens (`s3d::s3_service`), as a dev clock offset moves the node's
+/// clock off the system's.
+pub const MAX_SKEW_SECS: u32 = 900;
+
 pub fn s3_config() -> s3s::config::S3Config {
     let mut c = s3s::config::S3Config::default();
     // No presigned POST: a signed browser form is refused before access, and an anonymous one
@@ -147,7 +153,7 @@ pub fn s3_config() -> s3s::config::S3Config {
     // what s3s's defaults already are, stated so a new s3s cannot loosen them
     c.put_object_max_size = Some(5 << 30);
     c.enable_sig_v2 = false;
-    c.presigned_url_max_skew_time_secs = 900;
+    c.presigned_url_max_skew_time_secs = MAX_SKEW_SECS;
     c.presigned_url_max_expires_secs = 7 * 86_400;
     c.unsigned_amz_header_allowlist = Vec::new();
     // a node serves S3 only: s3s also takes a signature scoped to `sts` by default
@@ -2159,17 +2165,36 @@ impl Front {
                 MapAnswer::Serve => {}
             }
         }
-        let skewed = signed_at(&req).is_some_and(|(at, presigned)| skewed(at, now(), presigned));
-        let mut resp = self.0.call(req).await?;
-        let refused = matches!(resp.status().as_u16(), 401 | 403);
-        if refused && skewed && !resp.headers().contains_key("x-azlin-error") {
-            resp.headers_mut().insert(
-                "x-azlin-error",
-                http::HeaderValue::from_static(AzlinError::ClockSkew.as_str()),
-            );
+        // the skew is judged on the node's own clock, the one its leases, credentials and
+        // retention read: s3s's check reads the system clock, so a node whose clock is off (a dev
+        // offset, chaos clock-skew) took requests it must refuse (CHAOSBLOCK28)
+        if let Some(refused) = skew_refusal(&req, now()) {
+            return Ok(refused);
         }
-        Ok(resp)
+        self.0.call(req).await
     }
+}
+
+/// The answer to a request signed past the allowed skew of `now`: 403 `RequestTimeTooSkewed`,
+/// named `clock_skew` in `x-azlin-error` so a client tells it from expired credentials (a HEAD's
+/// answer has no body to carry the code); none for a request in time or not signed.
+fn skew_refusal<B>(req: &http::Request<B>, now: i64) -> Option<s3s::HttpResponse> {
+    if !signed_at(req).is_some_and(|(at, presigned)| skewed(at, now, presigned)) {
+        return None;
+    }
+    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>RequestTimeTooSkewed</Code><Message>The difference between the request time and the server's time is too large.</Message></Error>";
+    let mut resp = http::Response::new(s3s::Body::from(body.to_string()));
+    *resp.status_mut() = http::StatusCode::FORBIDDEN;
+    let headers = resp.headers_mut();
+    headers.insert(
+        "x-azlin-error",
+        http::HeaderValue::from_static(AzlinError::ClockSkew.as_str()),
+    );
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    Some(resp)
 }
 
 impl hyper::service::Service<http::Request<hyper::body::Incoming>> for Front {
@@ -2208,7 +2233,7 @@ fn signed_at<B>(req: &http::Request<B>) -> Option<(i64, bool)> {
 /// a presigned link only a date in the future, as s3s checks it (an old link is refused for its
 /// expiry or its scope, never for a clock: TESTREVIEW27 front_tests.rs:201).
 fn skewed(at: i64, now: i64, presigned: bool) -> bool {
-    let allowed = u64::from(s3_config().presigned_url_max_skew_time_secs);
+    let allowed = u64::from(MAX_SKEW_SECS);
     if presigned {
         at > now && at.abs_diff(now) > allowed
     } else {

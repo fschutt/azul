@@ -2515,7 +2515,16 @@ impl s3s::route::S3Route for HealthRoute {
 
 fn s3_service(node: &Arc<Node>) -> s3::Front {
     let mut b = s3s::service::S3ServiceBuilder::new(s3::AzlinS3 { node: node.clone() });
-    let config = s3s::config::StaticConfigProvider::new(Arc::new(s3::s3_config()));
+    #[allow(unused_mut)]
+    let mut cfg = s3::s3_config();
+    // a dev clock offset (chaos clock-skew, gc-grace) moves the node's clock off the system's:
+    // the front refuses past MAX_SKEW_SECS on the node's clock, so s3s's second check on the
+    // system clock must not refuse what the node's clock takes (CHAOSBLOCK28)
+    #[cfg(feature = "dev")]
+    {
+        cfg.presigned_url_max_skew_time_secs = 400 * 86_400;
+    }
+    let config = s3s::config::StaticConfigProvider::new(Arc::new(cfg));
     b.set_config(Arc::new(config));
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });

@@ -459,3 +459,26 @@ async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_
         }
     }
 }
+
+/// CHAOSBLOCK28 clock-skew: the skew is judged on the node's clock (`util::now`, with its offset),
+/// not on the system clock s3s reads. A request signed 7 minutes ago is in time for a node on time
+/// and 17 minutes off for a node 10 minutes ahead, which refuses it as RequestTimeTooSkewed; the
+/// node took it, because only s3s judged, on the system clock.
+#[test]
+fn the_skew_is_judged_on_the_nodes_clock_not_the_system_clock() {
+    let real = azlin_proto::time::unix_now();
+    let req = http::Request::builder()
+        .uri("/drive-a/k")
+        .header("x-amz-date", azlin_proto::time::amz_date(real - 420).as_str())
+        .body(())
+        .unwrap();
+    assert!(super::skew_refusal(&req, real).is_none(), "in time on time");
+    let refused = super::skew_refusal(&req, real + 600).expect("a node 10 min ahead refuses it");
+    assert_eq!(refused.status(), 403);
+    assert_eq!(
+        refused.headers().get("x-azlin-error").and_then(|v| v.to_str().ok()),
+        Some("clock_skew")
+    );
+    let unsigned = http::Request::builder().uri("/drive-a/k").body(()).unwrap();
+    assert!(super::skew_refusal(&unsigned, real + 600).is_none(), "not signed: no clock to judge");
+}
