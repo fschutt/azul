@@ -952,9 +952,6 @@ async fn upload(
     let mut extra = o.headers.clone();
     if ByteSize::new(o.size) <= PART {
         let data = read_range(path, 0, o.size)?;
-        if data.is_empty() && !o.content_type.is_empty() {
-            extra.push(("content-type".into(), o.content_type.clone()));
-        }
         let put = b
             .get()?
             .put_object(now(), &o.key, data, &o.content_type, extra);

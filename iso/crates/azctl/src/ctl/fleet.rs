@@ -2452,9 +2452,6 @@ async fn copy_object(
             snippet(&data)
         );
         let (ct, mut extra) = copied_headers(&h);
-        if data.is_empty() && !ct.is_empty() {
-            extra.push(("content-type".into(), ct.clone()));
-        }
         extra.push(mark.clone());
         extra.extend(cond);
         let len = data.len() as u64;

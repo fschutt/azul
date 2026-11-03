@@ -150,7 +150,13 @@ impl S3Client {
             &payload_hash,
         );
         headers.push(("authorization".to_string(), signed.authorization));
-        if !body.is_empty() && !content_type.is_empty() {
+        // an empty object keeps its type too (CHAOSBLOCK28 e2e-archive: an empty PUT was sent
+        // without it, so the object had none to keep); once, when `extra` names none
+        if !content_type.is_empty()
+            && !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        {
             headers.push(("content-type".to_string(), content_type.to_string()));
         }
         let qs = sigv4::canonical_query(&query);
@@ -571,6 +577,37 @@ mod tests {
             crate::hex(&md5_digest(b"The quick brown fox jumps over the lazy dog")),
             "9e107d9d372bb6826bd81d3542a419d6"
         );
+    }
+
+    /// CHAOSBLOCK28 e2e-archive: an empty object's PUT carries its content type, once, also when
+    /// the caller names it among its headers too; a GET names none.
+    #[test]
+    fn an_empty_put_carries_its_content_type_once() {
+        let creds = Credentials {
+            access_key_id: "AZTX".into(),
+            secret_access_key: "sk".into(),
+            session_token: "tok".into(),
+            expires_at: 0,
+        };
+        let c = S3Client::new("http://127.0.0.1:9000", "b", &creds);
+        let types = |r: &SignedRequest| -> Vec<String> {
+            r.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        let empty = c.put_object(1, "e", vec![], "text/plain", vec![]);
+        assert_eq!(types(&empty), ["text/plain"]);
+        let named = c.put_object(
+            1,
+            "e",
+            vec![],
+            "text/plain",
+            vec![("content-type".into(), "text/plain".into())],
+        );
+        assert_eq!(types(&named), ["text/plain"]);
+        assert!(types(&c.get_object(1, "e", None, vec![])).is_empty());
     }
 
     /// ARCH27 RF10: a signed request's derived `Debug` printed the session token (its header)
