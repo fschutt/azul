@@ -22,6 +22,8 @@
 //!
 //! It runs on a thread of the stack's mock host (`azctl mock-host`, `crate::mocks`).
 
+/// The suffix of a PUT's body while it is written, renamed into place whole.
+const STAGING: &str = ".davmock-staging";
 use std::collections::BTreeMap;
 use std::path::{Component as PathPart, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -361,7 +363,8 @@ impl Dav {
         if dropped {
             return Reply::text(done, "");
         }
-        let part = PathBuf::from(format!("{}.part", path.display()));
+        // its own staging name: a client's `<name>.part` upload is a file like any other
+        let part = PathBuf::from(format!("{}{STAGING}", path.display()));
         let written = std::fs::write(&part, body).and_then(|()| std::fs::rename(&part, &path));
         match written {
             Ok(()) => Reply::text(done, ""),
@@ -459,7 +462,7 @@ impl Dav {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| !p.to_string_lossy().ends_with(".part"))
+                .filter(|p| !p.to_string_lossy().ends_with(STAGING))
                 .collect();
             children.sort();
             entries.extend(children);
@@ -558,7 +561,7 @@ impl Dav {
                     .into_iter()
                     .filter(|f| {
                         let name = f.to_string_lossy();
-                        name.ends_with(suffix) && !name.ends_with(".part")
+                        name.ends_with(suffix) && !name.ends_with(STAGING)
                     })
                     .skip(nth)
                     .take(1)
