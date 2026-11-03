@@ -360,10 +360,10 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
             "blind.rs",
             "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ?",
         ),
-        ("blind.rs", "b.quota_bytes = q"),
+        ("blind.rs", "b.quota_bytes = azlin_proto::units::ByteSize::from_i64(q)"),
         // a share the grantee accepted takes its cap from the grantee's own quota, and gives it
         // back when it ends: the grantee's choice, never a deletion (share_tests)
-        ("shares.rs", "b.quota_bytes = left"),
+        ("shares.rs", "b.quota_bytes = azlin_proto::units::ByteSize::from_i64(left)"),
     ];
     let mut found: Vec<(String, String)> = Vec::new();
     for (file, text) in &sources {

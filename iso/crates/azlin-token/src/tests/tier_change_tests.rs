@@ -389,10 +389,17 @@ fn a_bigger_tier_credits_the_remaining_days_at_the_ladders_prices() {
     let mut yearly = ladder.clone();
     if let Some(t) = yearly.tiers.iter_mut().find(|t| t.id == "1TB") {
         t.yearly_only = true;
-        t.prices.get_mut("EUR").expect("a euro price").year_cents = 5999;
+        let eur = t.prices.get_mut("EUR").expect("a euro price");
+        eur.year_cents = 5999;
+        eur.month_cents = 0;
     }
     let change = |l: &azlin_proto::prices::Ladder, now: i64| {
-        let mut script = answers(Vec::new());
+        // the drive as read back after the change; the period asserted is the update's own
+        let mut script = answers(vec![
+            ("period_until", json!(now + 60 * DAY)),
+            ("tier", json!("1TB")),
+            ("quota_bytes", json!(1000 * GB)),
+        ]);
         script.extend(priced_answers(&[(l.clone(), true)]));
         let (svc, _, sent, committed) = scripted_failing(script, vec![]);
         let svc = svc.with_prices(prices_cfg());

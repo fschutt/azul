@@ -789,6 +789,12 @@ fn signup_pool() -> (Service<Sqlite>, Sqlite) {
     db.exec(&format!(
         "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(1, 'p_1', '100GB', 0, '{sealed}', {day})"
     ));
+    // the pick-up row the pool writes with its drive (pool.rs)
+    let ticket_hash = crate::token_hash(&crate::pool::claim_ticket(crate::sqlite_db::TOKEN));
+    let mac = rowsig::row_mac(&master(), &rowsig::claim_msg("d_x", &ticket_hash));
+    db.exec(&format!(
+        "insert into drive_claims(drive, ticket_hash, claims, mac) values('d_x', '{ticket_hash}', 0, '{mac}')"
+    ));
     (svc, db)
 }
 

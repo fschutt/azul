@@ -651,8 +651,10 @@ fn a_dispute_that_arrives_before_its_checkout_completed_keeps_the_checkout_from_
             .any(|s| s.starts_with("update checkouts set status = 'approved'")),
         "a disputed checkout is approved: {all:#?}"
     );
+    // its sale is booked only as a late one, which its reversal takes back (4c1ab864)
     assert!(
-        !all.iter().any(|s| s.contains("'paid'")),
+        !all.iter()
+            .any(|s| s.contains("'paid'") && !s.contains("status = 'reversed'")),
         "a disputed checkout books a sale: {all:#?}"
     );
 }
