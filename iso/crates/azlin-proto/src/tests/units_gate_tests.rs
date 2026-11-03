@@ -34,7 +34,6 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/authority.rs", 4),
     ("azctl/src/ctl/backup.rs", 7),
     ("azctl/src/ctl/bookkeeping.rs", 1),
-    ("azctl/src/ctl/canary.rs", 6),
     ("azctl/src/ctl/cash.rs", 7),
     ("azctl/src/ctl/cert.rs", 5),
     ("azctl/src/ctl/connections.rs", 1),
@@ -53,7 +52,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/image.rs", 9),
     ("azctl/src/ctl/incident.rs", 22),
     ("azctl/src/ctl/locate.rs", 3),
-    ("azctl/src/ctl/map.rs", 7),
+    ("azctl/src/ctl/map.rs", 6),
     ("azctl/src/ctl/mapedit.rs", 6),
     ("azctl/src/ctl/net.rs", 4),
     ("azctl/src/ctl/netops.rs", 2),
@@ -79,7 +78,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/testing/load.rs", 3),
     ("azctl/src/ctl/testing/mod.rs", 1),
     ("azctl/src/ctl/testing/soak.rs", 3),
-    ("azctl/src/ctl/testing/store_view.rs", 5),
+    ("azctl/src/ctl/testing/store_view.rs", 4),
     ("azctl/src/ctl/testing/warp.rs", 1),
     ("azctl/src/ctl/verify.rs", 1),
     ("azctl/src/localstack.rs", 3),
@@ -100,20 +99,19 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/s3d/compaction.rs", 1),
     ("azinit/src/s3d/control.rs", 6),
     ("azinit/src/s3d/disklife.rs", 6),
-    ("azinit/src/s3d/disks.rs", 4),
+    ("azinit/src/s3d/disks.rs", 2),
     ("azinit/src/s3d/ec.rs", 1),
-    ("azinit/src/s3d/gc.rs", 1),
     ("azinit/src/s3d/health.rs", 2),
     ("azinit/src/s3d/leader_jobs.rs", 4),
-    ("azinit/src/s3d/map.rs", 3),
+    ("azinit/src/s3d/map.rs", 2),
     ("azinit/src/s3d/memory/budget.rs", 1),
     ("azinit/src/s3d/memory/cache.rs", 1),
     ("azinit/src/s3d/meta/db.rs", 11),
-    ("azinit/src/s3d/mod.rs", 6),
+    ("azinit/src/s3d/mod.rs", 4),
     ("azinit/src/s3d/netops.rs", 1),
     ("azinit/src/s3d/node_token.rs", 2),
     ("azinit/src/s3d/offsite.rs", 13),
-    ("azinit/src/s3d/offsite_audit.rs", 5),
+    ("azinit/src/s3d/offsite_audit.rs", 2),
     ("azinit/src/s3d/pg/compact.rs", 8),
     ("azinit/src/s3d/pg/heal.rs", 4),
     ("azinit/src/s3d/pg/mod.rs", 8),
@@ -132,16 +130,15 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/s3d/smart.rs", 1),
     ("azinit/src/s3d/state.rs", 1),
     ("azinit/src/s3d/status.rs", 6),
-    ("azinit/src/s3d/store/faults.rs", 10),
+    ("azinit/src/s3d/store/faults.rs", 1),
     ("azinit/src/s3d/store/mod.rs", 4),
     ("azinit/src/s3d/store/shard/index.rs", 2),
-    ("azinit/src/s3d/store/shard/mod.rs", 5),
-    ("azinit/src/s3d/store/shard/reader.rs", 2),
+    ("azinit/src/s3d/store/shard/mod.rs", 2),
     ("azinit/src/s3d/store/writer.rs", 1),
     ("azinit/src/s3d/tls.rs", 6),
     ("azinit/src/s3d/tls_node.rs", 4),
     ("azinit/src/s3d/turso_export.rs", 3),
-    ("azinit/src/util/dns.rs", 6),
+    ("azinit/src/util/dns.rs", 5),
     ("azinit/src/util/logging.rs", 1),
     ("azinit/src/util/logrec.rs", 1),
     ("azinit/src/util/mod.rs", 2),
@@ -217,7 +214,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 
 /// The raw units left, all files together: the sum of [`NOT_CONVERTED`]. It only goes down (the
 /// list "only shrinks", pinned: TESTREVIEW27 found four files added to it in one commit).
-const LEFT: usize = 993;
+const LEFT: usize = 961;
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).
@@ -683,3 +680,4 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
         ]
     );
 }
+

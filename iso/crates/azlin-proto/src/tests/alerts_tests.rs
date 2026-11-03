@@ -1740,6 +1740,8 @@ fn m39_a_block_failing_or_slow_for_its_customers_pages() {
 #[test]
 fn n19_the_daily_report_notice_goes_out_once_a_day_from_seven() {
     let mut f = healthy(2, 1);
+    // hours pass without heartbeats here: only the report's own key is looked at
+    let keys = |f: &Facts| -> Vec<String> { keys(f).into_iter().filter(|k| k == "daily-report").collect() };
     assert_eq!(NOW % DAY, 0, "the tests' clock stands at midnight");
     f.now = NOW + DAILY_REPORT_SECS_OF_DAY - 1;
     assert!(keys(&f).is_empty(), "not before 07:00: {:?}", keys(&f));
