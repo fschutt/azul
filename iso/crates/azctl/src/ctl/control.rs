@@ -1173,6 +1173,15 @@ impl Ctl {
     /// group's voters, and the block store's membership takes no row outside its layout (RC11),
     /// so the slot only keeps the node rows apart (REVIEW27 R03).
     #[allow(clippy::too_many_arguments)]
+    /// The seed [`Ctl::node_add_at`] kept for `node` (ARCH27 K3-5) when it is the one the node's
+    /// row names: its add stopped before its node.toml, and the same add run again finishes it.
+    pub fn kept_seed(&self, node: &Node) -> Option<Seed> {
+        let pending = secret_name(&self.env, &format!("node/{}/seed-pending", node.name));
+        keychain::get(&pending)
+            .and_then(|s| Seed::from_b64(&s).ok())
+            .filter(|seed| seed.public_keys().0 == node.sign_pubkey)
+    }
+
     pub async fn node_add_at(
         &self,
         block: &Block,
@@ -1204,15 +1213,10 @@ impl Ctl {
         // again from the kept seed, never left with a row whose seed exists nowhere
         let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
         let resumed = match self.node_by_name(name).await {
-            Ok(existing) => {
-                let kept = keychain::get(&pending).and_then(|s| Seed::from_b64(&s).ok());
-                match kept {
-                    Some(seed) if seed.public_keys().0 == existing.sign_pubkey => {
-                        Some((seed, existing))
-                    }
-                    _ => anyhow::bail!("a node named {name} exists already"),
-                }
-            }
+            Ok(existing) => match self.kept_seed(&existing) {
+                Some(seed) => Some((seed, existing)),
+                None => anyhow::bail!("a node named {name} exists already"),
+            },
             Err(_) => None,
         };
         let (seed, mut node) = match resumed {

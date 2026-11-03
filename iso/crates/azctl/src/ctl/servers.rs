@@ -446,7 +446,7 @@ pub async fn add(
         "{}'s signed row names profile {}",
         node.name, spec.profile
     ));
-    progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
+    progress.next(format!("azctl server add --name {} ... again finishes it from the kept seed: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();
     toml.offsite = super::offsite::complete_for_node(cfg, env, offsite)?;
@@ -578,6 +578,20 @@ async fn block_for(
     env: &str,
     spec: &AddSpec,
 ) -> anyhow::Result<(Block, BoxKey, u32, bool)> {
+    // an add that stopped after the node's row (before its node.toml) is run again: the row's
+    // block and slot, which `node_add_at` finishes from the kept seed (or refuses, without one).
+    // Before, its first server's block was made again and refused (TESTREVIEW27 rf5_tests.rs:940)
+    if let Ok(node) = ctl.node_by_name(&spec.name).await {
+        let block = ctl
+            .blocks()
+            .await?
+            .into_iter()
+            .find(|b| b.id == node.block_id)
+            .ok_or_else(|| anyhow::anyhow!("block {} of {}", node.block_id, node.name))?;
+        let key = ctl.block_key(&block.name)?;
+        let beyond = !block.has_slot(node.slot);
+        return Ok((block, key, node.slot, beyond));
+    }
     if let Some(name) = &spec.block {
         let block = ctl.block_by_name(name).await?;
         let key = ctl.block_key(name)?;

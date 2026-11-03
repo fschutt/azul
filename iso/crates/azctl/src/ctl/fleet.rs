@@ -1024,6 +1024,26 @@ pub fn slot_holder(
         .map(|n| n.name.clone())
 }
 
+/// What stops a provision registering `name` in `slot` of block `block_id`: the node holding the
+/// slot, and whether a node of that name (`exists`) is in the way. A node this computer is
+/// finishing (`resuming`: its seed kept, [`Ctl::kept_seed`]) is in neither's way in its own slot.
+pub fn registration(
+    nodes: &[Node],
+    block_id: i64,
+    slot: u32,
+    name: &str,
+    exists: bool,
+    resuming: bool,
+    replacing: Option<&str>,
+) -> (Option<String>, bool) {
+    let in_its_slot = nodes
+        .iter()
+        .any(|n| n.name == name && n.block_id == block_id && n.slot == slot);
+    let resuming = resuming && in_its_slot;
+    let holder = slot_holder(nodes, block_id, slot, replacing).filter(|n| !(resuming && n == name));
+    (holder, exists && !resuming)
+}
+
 /// What makes a provision plan's run refuse (`details.refuses`); none when the plan has no list.
 pub fn refusals(plan: &Action) -> Vec<String> {
     plan.details["refuses"]
@@ -1311,13 +1331,20 @@ async fn provision_steps(
     let cert = has_cert(ctl, &block).await;
     let tls_check = tls_preflight(cert, o.plain_http);
     let (ports, tls) = provisioned_tls(o.plain_http);
-    let slot_taken_by = slot_holder(
+    // a provision that stopped after the node's row (its seed kept, before its node.toml) is
+    // run again into the same slot and finished from the kept seed (TESTREVIEW27 rf5_tests.rs:940:
+    // the run again was refused - its name and slot taken - and `node move` needs a node.toml)
+    let existing = ctl.node_by_name(&name).await.ok();
+    let resuming = existing.as_ref().is_some_and(|n| ctl.kept_seed(n).is_some());
+    let (slot_taken_by, name_taken) = registration(
         &ctl.nodes(Some(block.id)).await?,
         block.id,
         o.slot,
+        &name,
+        existing.is_some(),
+        resuming,
         o.replacing.as_deref(),
     );
-    let name_taken = ctl.node_by_name(&name).await.is_ok();
     let ip = match (&o.ip, &o.create) {
         (Some(ip), _) => Some(ip.clone()),
         (None, Some(_)) => None,
