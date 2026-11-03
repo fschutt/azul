@@ -299,10 +299,14 @@ async fn k9_9_a_repair_is_started_and_finished_under_placed_storage() {
     let _ = s.pass(NOW).await;
     events.extend(crate::s3d::status::take_status_events());
     // the queue is the process's: other tests' events may sit beside these, never fewer
-    let at = |k: &str| events.iter().position(|e| e.kind == k);
-    let (started, finished) = (at("repair_started"), at("repair_finished"));
-    assert!(started.is_some() && finished.is_some(), "{events:?}");
-    assert!(started < finished, "{events:?}");
+    // (another test's finish may come before this start: a finish after the start counts)
+    let started = events.iter().position(|e| e.kind == "repair_started");
+    let finished =
+        started.and_then(|i| events[i..].iter().position(|e| e.kind == "repair_finished"));
+    assert!(
+        finished.is_some(),
+        "a repair_finished after a repair_started: {events:?}"
+    );
 }
 
 #[tokio::test]

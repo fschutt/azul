@@ -200,7 +200,7 @@ fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
     );
     assert!(
         sm.iter()
-            .any(|l| l.contains("DurableFile::new(&snap_dir.join(CURRENT))")),
+            .any(|l| l.contains("DurableFile::new(snap_dir.join(CURRENT))")),
         "current.json is replaced durably"
     );
 }

@@ -495,11 +495,6 @@ const ALL_UNCHECKED: &[(&str, &str, &str)] = &[
         "a list of structs, no enum",
     ),
     (
-        "iso/crates/azctl/src/ctl/testing/store_view.rs",
-        "&[&str]",
-        "a list of names",
-    ),
-    (
         "iso/crates/azlin-tax/src/books.rs",
         "[&str;5]",
         "a list of names",
