@@ -730,20 +730,21 @@ fn two_checkouts_under_one_key_at_once_answer_the_first() {
 /// it gave to `d_w`.
 fn shares_of_d_x(db: &Sqlite) {
     use azlin_proto::control::ShareGrant;
-    let grant = |id: &str, owner: &str, grantee: &str, accepted: Option<i64>, revoked: Option<i64>| {
-        ShareGrant {
-            id: id.into(),
-            bucket: owner.replace('_', "-"),
-            prefix: "team/".into(),
-            owner_drive: owner.into(),
-            grantee_drive: grantee.into(),
-            perms: "ro".into(),
-            cap_bytes: azlin_proto::units::ByteSize::new(0),
-            created_at: T - DAY,
-            accepted_at: accepted,
-            revoked_at: revoked,
-        }
-    };
+    let grant =
+        |id: &str, owner: &str, grantee: &str, accepted: Option<i64>, revoked: Option<i64>| {
+            ShareGrant {
+                id: id.into(),
+                bucket: owner.replace('_', "-"),
+                prefix: "team/".into(),
+                owner_drive: owner.into(),
+                grantee_drive: grantee.into(),
+                perms: "ro".into(),
+                cap_bytes: azlin_proto::units::ByteSize::new(0),
+                created_at: T - DAY,
+                accepted_at: accepted,
+                revoked_at: revoked,
+            }
+        };
     for g in [
         grant("s_1", "d_y", "d_x", Some(T - DAY), None),
         grant("s_2", "d_y", "d_x", None, None),
@@ -811,7 +812,10 @@ fn every_cut_of_a_grantee_cuts_the_share_credentials_it_holds() {
     let body = json!({"nonce": nonce, "signature": sig}).to_string();
     let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
     assert_eq!(r.status, 202, "{}", body_of(&r));
-    assert!(share_cuts(&db).is_empty(), "nothing cut while it may be called off");
+    assert!(
+        share_cuts(&db).is_empty(),
+        "nothing cut while it may be called off"
+    );
     ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY)).expect("handed over");
     assert_eq!(share_cuts(&db), holds, "the hand-over");
 }

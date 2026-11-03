@@ -75,7 +75,10 @@ impl Content {
             Content::Whole { seed } => data(size as usize, *seed),
             Content::Parts(parts) => parts.iter().flat_map(|(n, seed)| data(*n, *seed)).collect(),
         };
-        let (s, e) = (start as usize, (end as usize).saturating_add(1).min(whole.len()));
+        let (s, e) = (
+            start as usize,
+            (end as usize).saturating_add(1).min(whole.len()),
+        );
         whole.get(s..e).map(<[u8]>::to_vec).unwrap_or_default()
     }
 }
@@ -561,8 +564,11 @@ async fn worker(
         } else {
             // multipart: 2 parts of 5 MiB + 1 small part
             let key = format!("{prefix}w{w}/mp{n:06}.bin");
-            let made: Vec<(usize, u64)> =
-                vec![(5 * 1024 * 1024, n * 3), (5 * 1024 * 1024, n * 5), (4321, n * 7)];
+            let made: Vec<(usize, u64)> = vec![
+                (5 * 1024 * 1024, n * 3),
+                (5 * 1024 * 1024, n * 5),
+                (4321, n * 7),
+            ];
             let parts: Vec<Vec<u8>> = made.iter().map(|(len, seed)| data(*len, *seed)).collect();
             let whole: Vec<u8> = parts.concat();
             let hash = *blake3::hash(&whole).as_bytes();
@@ -660,7 +666,11 @@ mod op_tests {
         assert_ne!(whole.range(1000, 3, 99), wrong, "same length, other bytes");
         let parts = Content::Parts(vec![(10, 1), (10, 2)]);
         let made: Vec<u8> = data(10, 1).into_iter().chain(data(10, 2)).collect();
-        assert_eq!(parts.range(20, 5, 14), made[5..=14].to_vec(), "across the parts");
+        assert_eq!(
+            parts.range(20, 5, 14),
+            made[5..=14].to_vec(),
+            "across the parts"
+        );
     }
 
     /// A compare-and-swap retried after an attempt that went unanswered (or failed on the

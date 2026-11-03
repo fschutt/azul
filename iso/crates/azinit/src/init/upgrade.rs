@@ -589,11 +589,9 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
     if let Some(floor) = floor {
         use azlin_proto::release::version_key;
         match (version_key(version), version_key(floor)) {
-            (Some(v), Some(fl)) if v < fl => {
-                return Rollback::Stay(format!(
-                    "slot {other} holds {version}, below the signed floor {floor}: it never runs again"
-                ))
-            }
+            (Some(v), Some(fl)) if v < fl => return Rollback::Stay(format!(
+                "slot {other} holds {version}, below the signed floor {floor}: it never runs again"
+            )),
             (Some(_), Some(_)) => {}
             _ => {
                 return Rollback::Stay(format!(

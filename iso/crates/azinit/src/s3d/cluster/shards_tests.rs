@@ -151,7 +151,10 @@ async fn a_put_for_a_position_outside_the_code_is_refused() {
         assert!(held.is_none(), "stored: {:?}", req.key);
     }
     let last = put_req(3, 1, 11, 5, &bytes);
-    assert!(matches!(put(&svc, Some(3), &last, &bytes).await, PutReply::Stored(_)));
+    assert!(matches!(
+        put(&svc, Some(3), &last, &bytes).await,
+        PutReply::Stored(_)
+    ));
 }
 
 /// The TLS handshake proves which node calls; a request that names another node as its sender,

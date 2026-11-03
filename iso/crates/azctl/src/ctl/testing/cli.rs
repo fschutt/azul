@@ -1285,7 +1285,9 @@ async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
         None => s.add(
             show,
             std::time::Instant::now(),
-            Err(format!("the second checkout ({second:?}) has no event in the list")),
+            Err(format!(
+                "the second checkout ({second:?}) has no event in the list"
+            )),
         ),
     }
     // a reversal without a mandate: nothing to stop
@@ -1323,7 +1325,9 @@ async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
                 None => s.add(
                     stop,
                     std::time::Instant::now(),
-                    Err(format!("the refund of {third} is not in `payments list --kind refund`")),
+                    Err(format!(
+                        "the refund of {third} is not in `payments list --kind refund`"
+                    )),
                 ),
             }
         }

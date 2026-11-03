@@ -3634,7 +3634,11 @@ mod tests {
         );
         let cur = db.object("b", "k", false).unwrap().expect("still current");
         assert_eq!(cur.etag, "e2");
-        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (100, 1), "usage unchanged");
+        assert_eq!(
+            db.usage("b").absent_is((0, 0)).unwrap(),
+            (100, 1),
+            "usage unchanged"
+        );
         assert_eq!(
             db.versions("b", "k").unwrap().len(),
             2,

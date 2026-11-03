@@ -622,7 +622,10 @@ fn a_reversal_whose_month_waits_for_its_euros_waits_though_an_earlier_month_is_b
     assert_eq!(back.provider_ref.as_deref(), Some("PM_OCT"));
     assert_eq!(back.gross, -610, "October's euros, not September's");
     assert_eq!(back.quarter, Quarter::new(2026, 4));
-    assert_eq!(back.corrects_period, None, "October is of the return's own quarter");
+    assert_eq!(
+        back.corrects_period, None,
+        "October is of the return's own quarter"
+    );
     assert_eq!(j.sold(), 615, "September stays sold");
 }
 

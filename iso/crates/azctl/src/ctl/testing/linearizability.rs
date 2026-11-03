@@ -257,7 +257,10 @@ mod tests {
             10,
             Outcome::Failed,
         )];
-        assert!(check(&h, None).is_err(), "a refused create on an empty key passed");
+        assert!(
+            check(&h, None).is_err(),
+            "a refused create on an empty key passed"
+        );
         // the same refusal with a create before it is fine
         let ok = vec![
             ev(

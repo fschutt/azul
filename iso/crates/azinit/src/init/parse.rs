@@ -556,8 +556,11 @@ mod tests {
         // asks for a new one at once, its tries at least 10 s apart)
         let (_, none) = dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 255]), 7).expect("an ack");
         assert_eq!(none.lease_secs, 3600);
-        let (_, zero) =
-            dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 4, 0, 0, 0, 0, 255]), 7).expect("an ack");
+        let (_, zero) = dhcp_reply(
+            &reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 4, 0, 0, 0, 0, 255]),
+            7,
+        )
+        .expect("an ack");
         assert_eq!(zero.lease_secs, 0);
         // a cut option 51 keeps the default
         let (_, cut) = dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 2, 0, 1, 255]), 7)

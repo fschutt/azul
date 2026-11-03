@@ -469,26 +469,38 @@ mod tests {
         let mut written = std::collections::BTreeSet::new();
         for f in &files {
             let name = f.to_string_lossy();
-            if name.ends_with("_tests.rs") || name.contains("/tests/") || name.contains("/review27/") {
+            if name.ends_with("_tests.rs")
+                || name.contains("/tests/")
+                || name.contains("/review27/")
+            {
                 continue;
             }
             written.extend(kinds_in(&std::fs::read_to_string(f).unwrap()));
         }
         // a warning of another target is an event of kind `log` (the logger's fallback above)
         let own = include_str!("logging.rs");
-        assert!(own.contains(".unwrap_or(\"log\")"), "the logger's fallback kind moved");
+        assert!(
+            own.contains(".unwrap_or(\"log\")"),
+            "the logger's fallback kind moved"
+        );
         written.insert("log".to_string());
         let unknown: Vec<&String> = written
             .iter()
             .filter(|k| EventKind::parse(k).is_none())
             .collect();
-        assert!(unknown.is_empty(), "kinds the node writes that are no EventKind: {unknown:?}");
+        assert!(
+            unknown.is_empty(),
+            "kinds the node writes that are no EventKind: {unknown:?}"
+        );
         let silent: Vec<&str> = EventKind::ALL
             .iter()
             .filter(|k| k.origin() == Origin::Node && !written.contains(k.as_str()))
             .map(|k| k.as_str())
             .collect();
-        assert!(silent.is_empty(), "EventKinds no node code writes: {silent:?}");
+        assert!(
+            silent.is_empty(),
+            "EventKinds no node code writes: {silent:?}"
+        );
     }
 
     #[test]

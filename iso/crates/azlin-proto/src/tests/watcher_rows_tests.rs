@@ -342,7 +342,12 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
             .find(|n| n.id == 1)
             .cloned()
             .unwrap_or_default();
-        let base = facts_from(&fixture(), NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+        let base = facts_from(
+            &fixture(),
+            NOW,
+            crate::units::Secs::new(120),
+            Some(NOW + 3 * DAY),
+        );
         let n1_before = base
             .nodes
             .iter()

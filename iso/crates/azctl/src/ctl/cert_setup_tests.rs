@@ -108,7 +108,10 @@ fn an_extra_caa_issuer_is_not_ok() {
         "128 issue \"sectigo.com; validationmethods=dns-01\"",
     ] {
         let answers = vec![ours.clone(), extra.to_string()];
-        assert!(!present(issue, &answers), "{extra} beside ours counted as ok");
+        assert!(
+            !present(issue, &answers),
+            "{extra} beside ours counted as ok"
+        );
         assert_eq!(other_issuers(issue, &answers), vec![extra.to_string()]);
     }
     // another tag or nobody: still ours alone
@@ -118,7 +121,10 @@ fn an_extra_caa_issuer_is_not_ok() {
         "0 issue \";\"",
     ] {
         let answers = vec![ours.clone(), harmless.to_string()];
-        assert!(present(issue, &answers), "{harmless} counted as another issuer");
+        assert!(
+            present(issue, &answers),
+            "{harmless} counted as another issuer"
+        );
     }
     // the checklist names it
     let answers = vec![ours.clone(), "0 issue \"digicert.com\"".to_string()];
@@ -140,7 +146,10 @@ fn an_extra_caa_issuer_is_not_ok() {
     };
     let text = setup_text(&doc);
     assert!(text.contains("MISSING"), "{text}");
-    assert!(text.contains("another issuer is allowed too, remove: 0 issue \"digicert.com\""), "{text}");
+    assert!(
+        text.contains("another issuer is allowed too, remove: 0 issue \"digicert.com\""),
+        "{text}"
+    );
 }
 
 #[test]
@@ -205,12 +214,24 @@ fn nothing_switches_the_renewal_on_until_every_record_and_secret_is_there() {
     };
     assert!(all_in_place(&checks(None), &secrets(true)));
     for (name, ok) in [
-        ("a CAA record missing", all_in_place(&checks(Some(RecordKind::Caa)), &secrets(true))),
-        ("a challenge CNAME missing", all_in_place(&checks(Some(RecordKind::Cname)), &secrets(true))),
-        ("a secret missing", all_in_place(&checks(None), &secrets(false))),
+        (
+            "a CAA record missing",
+            all_in_place(&checks(Some(RecordKind::Caa)), &secrets(true)),
+        ),
+        (
+            "a challenge CNAME missing",
+            all_in_place(&checks(Some(RecordKind::Cname)), &secrets(true)),
+        ),
+        (
+            "a secret missing",
+            all_in_place(&checks(None), &secrets(false)),
+        ),
     ] {
         assert!(!ok, "{name}");
-        assert!(!switches_on(true, ok, false, false), "{name} switched it on");
+        assert!(
+            !switches_on(true, ok, false, false),
+            "{name} switched it on"
+        );
     }
     assert!(switches_on(true, true, false, false), "in place and asked");
     assert!(!switches_on(true, true, false, true), "a dry run");

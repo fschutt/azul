@@ -237,8 +237,17 @@ fn inactivity_forgets_devices_never_drives() {
             .strip_prefix("delete from ")
             .or_else(|| q.strip_prefix("update "))
             .and_then(|rest| rest.split_whitespace().next())
-            .unwrap_or_else(|| panic!("a retention statement that neither deletes nor updates: {}", s.sql));
-        assert!(!NEVER.contains(&table), "retention touches {table}: {}", s.sql);
+            .unwrap_or_else(|| {
+                panic!(
+                    "a retention statement that neither deletes nor updates: {}",
+                    s.sql
+                )
+            });
+        assert!(
+            !NEVER.contains(&table),
+            "retention touches {table}: {}",
+            s.sql
+        );
         assert!(
             FORGETTABLE.contains(&table),
             "retention touches {table}, which is not on the list of what may be forgotten: {}",
@@ -260,7 +269,11 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
     fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             if p.is_dir() {
                 if rel != "tests" {
                     walk(&p, root, out);
@@ -278,7 +291,13 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     walk(&root, &root, &mut sources);
-    for must in ["drives.rs", "ban.rs", "idempotent.rs", "limits.rs", "providers/routes.rs"] {
+    for must in [
+        "drives.rs",
+        "ban.rs",
+        "idempotent.rs",
+        "limits.rs",
+        "providers/routes.rs",
+    ] {
         assert!(
             sources.iter().any(|(f, _)| f == must),
             "{must} was not scanned: {:?}",
@@ -412,7 +431,11 @@ fn every_text_of_the_unpaid_timeline_says_the_contract_s_days() {
     );
     // TESTREVIEW27 policy_tests.rs:362: the days are the owner's decision, pinned here (the
     // template of the contract's own words is the contract's, not restated)
-    assert_eq!((grace, read_only, lock), (14, 90, 104), "the owner's unpaid timeline");
+    assert_eq!(
+        (grace, read_only, lock),
+        (14, 90, 104),
+        "the owner's unpaid timeline"
+    );
     let promise = policy::unpaid_promise();
     for part in ["14 days", "90", "day 104"] {
         assert!(promise.contains(part), "{part}: {promise}");

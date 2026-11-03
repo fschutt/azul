@@ -113,7 +113,10 @@ fn civil_seconds(y: i64, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> Option<i6
         && mm <= 59
         && ss <= 60;
     ok.then(|| {
-        days_from_civil(y, m, d) * 86_400 + i64::from(hh) * 3600 + i64::from(mm) * 60 + i64::from(ss)
+        days_from_civil(y, m, d) * 86_400
+            + i64::from(hh) * 3600
+            + i64::from(mm) * 60
+            + i64::from(ss)
     })
 }
 
@@ -295,7 +298,11 @@ mod tests {
             parse_iso("2018-02-15T15:14:52Z")
         );
         assert_eq!(parse_iso("20261006T030000Z"), Some(1_791_255_600));
-        assert_eq!(parse_iso("2026-10-06T03:00:00"), Some(1_791_255_600), "no zone: UTC");
+        assert_eq!(
+            parse_iso("2026-10-06T03:00:00"),
+            Some(1_791_255_600),
+            "no zone: UTC"
+        );
         for bad in [
             "2026-02-31T00:00:00Z",
             "2026-02-29T00:00:00Z",
@@ -307,7 +314,10 @@ mod tests {
         ] {
             assert_eq!(parse_iso(bad), None, "{bad}");
         }
-        assert!(parse_iso("2028-02-29T00:00:00Z").is_some(), "a leap year's day");
+        assert!(
+            parse_iso("2028-02-29T00:00:00Z").is_some(),
+            "a leap year's day"
+        );
         assert!(parse_iso("2000-02-29T00:00:00Z").is_some(), "400 years");
         assert!(parse_iso("1900-02-29T00:00:00Z").is_none(), "100 years");
     }
@@ -335,7 +345,11 @@ mod tests {
         ] {
             assert_eq!(parse_iso(s), Some(t), "{s}");
         }
-        assert_eq!(parse_iso("2024-02-29T00:00:00Z"), Some(1_709_164_800), "a leap day");
+        assert_eq!(
+            parse_iso("2024-02-29T00:00:00Z"),
+            Some(1_709_164_800),
+            "a leap day"
+        );
         for s in [
             "2026-02-31T00:00:00Z",
             "2026-02-29T00:00:00Z",

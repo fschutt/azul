@@ -1364,14 +1364,26 @@ mod seed_tests {
     #[test]
     fn a_seed_whose_applies_error_fails() {
         let mut history = HashMap::new();
-        history.insert("hot/0".to_string(), vec![cas(Outcome::Ok(Some("e".into())))]);
+        history.insert(
+            "hot/0".to_string(),
+            vec![cas(Outcome::Ok(Some("e".into())))],
+        );
         assert!(seed_problems(5, &history, &[]).is_empty());
         let errors = vec!["Error(\"no such column\")".to_string()];
         assert_eq!(seed_problems(5, &history, &errors).len(), 1);
-        assert!(!seed_problems(0, &history, &[]).is_empty(), "nothing acknowledged");
-        assert!(!seed_problems(5, &HashMap::new(), &[]).is_empty(), "no CAS history");
+        assert!(
+            !seed_problems(0, &history, &[]).is_empty(),
+            "nothing acknowledged"
+        );
+        assert!(
+            !seed_problems(5, &HashMap::new(), &[]).is_empty(),
+            "no CAS history"
+        );
         let mut refused = HashMap::new();
-        refused.insert("hot/1".to_string(), vec![cas(Outcome::Failed), cas(Outcome::Unknown)]);
+        refused.insert(
+            "hot/1".to_string(),
+            vec![cas(Outcome::Failed), cas(Outcome::Unknown)],
+        );
         assert!(
             !seed_problems(5, &refused, &[]).is_empty(),
             "a hot key without an applied CAS"

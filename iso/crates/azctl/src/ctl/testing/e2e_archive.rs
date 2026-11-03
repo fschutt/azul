@@ -240,12 +240,17 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
                 .await
                 .map_err(|e| format!("{e:#}"))?;
             let verified = f.archive.as_ref().and_then(|a| a.verified_at);
-            expect(verified.is_some(), format!("no verified_at after the {what} verify"))?;
+            expect(
+                verified.is_some(),
+                format!("no verified_at after the {what} verify"),
+            )?;
             Ok(format!("{what} verify passed"))
         }
     };
-    s.run("archive verify reads the copy back whole", || verify_whole("first"))
-        .await;
+    s.run("archive verify reads the copy back whole", || {
+        verify_whole("first")
+    })
+    .await;
 
     s.run(
         "a failed verify after a good one unverifies the copy, and release-live refuses",
@@ -287,7 +292,11 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
                 .map_err(|e| format!("{e:#}"))?;
             expect(
                 live.len() == want.len(),
-                format!("{} of {} live keys after the refused release-live", live.len(), want.len()),
+                format!(
+                    "{} of {} live keys after the refused release-live",
+                    live.len(),
+                    want.len()
+                ),
             )?;
             Ok("a flipped byte fails the verify; release-live refused, the live copy kept".into())
         },

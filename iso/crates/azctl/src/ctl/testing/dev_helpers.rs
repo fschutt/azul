@@ -195,13 +195,19 @@ pub fn node_pid(n: &DevNode) -> Option<u32> {
 pub fn kill_node(n: &DevNode, hard: bool) -> Result<String, String> {
     let pid = node_pid(n).ok_or_else(|| format!("{}: no pid file: nothing to kill", n.name))?;
     if !dev::pid_alive(pid) {
-        return Err(format!("{}: pid {pid} does not run: nothing to kill", n.name));
+        return Err(format!(
+            "{}: pid {pid} does not run: nothing to kill",
+            n.name
+        ));
     }
     dev::kill_pid(pid, hard);
     let started = std::time::Instant::now();
     while dev::pid_alive(pid) {
         if started.elapsed() > Duration::from_secs(10) {
-            return Err(format!("{}: pid {pid} still runs 10 s after the signal", n.name));
+            return Err(format!(
+                "{}: pid {pid} still runs 10 s after the signal",
+                n.name
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -242,7 +248,8 @@ pub fn stop_sqld() -> Result<String, String> {
 /// and is gone.
 fn stop_proved(what: &str) -> Result<String, String> {
     let dir = dev::state_dir();
-    let pid = dev::read_pid(&dir, what).ok_or_else(|| format!("no {what} pid file: nothing to stop"))?;
+    let pid =
+        dev::read_pid(&dir, what).ok_or_else(|| format!("no {what} pid file: nothing to stop"))?;
     if !dev::pid_alive(pid) {
         return Err(format!("{what} (pid {pid}) does not run: nothing to stop"));
     }
@@ -314,7 +321,9 @@ impl Proxy {
             .send()
             .await
             .map_err(|e| format!("the fault proxy: {e}"))?;
-        r.json().await.map_err(|e| format!("the fault proxy's status: {e}"))
+        r.json()
+            .await
+            .map_err(|e| format!("the fault proxy's status: {e}"))
     }
 
     /// Clears every rule; an error when the proxy did not take it (a rule left set skews every

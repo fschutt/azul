@@ -209,10 +209,7 @@ async fn upload(
 /// ARCH27 PATTERN coldexport.rs:227: the export went on as if the staged bundles were uploaded).
 fn staged_keys(answer: Result<Rows, HranaError>) -> Result<Vec<String>, String> {
     match answer {
-        Ok(rows) => Ok(rows
-            .iter()
-            .map(|r: Row<'_>| r.str("object_key"))
-            .collect()),
+        Ok(rows) => Ok(rows.iter().map(|r: Row<'_>| r.str("object_key")).collect()),
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
         Err(e) => Err(format!("the staged bundles do not read: {e}")),
     }

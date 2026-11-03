@@ -1031,14 +1031,22 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(count("node_logs", 7, "boot-old"), 0, "node 7's old chunks go");
+        assert_eq!(
+            count("node_logs", 7, "boot-old"),
+            0,
+            "node 7's old chunks go"
+        );
         assert_eq!(
             count("node_logs", 8, "boot-old"),
             old.len() as i64,
             "node 8's chunks are node 8's to delete"
         );
         assert_eq!(count("node_logs", 7, "boot-new"), fresh.len() as i64);
-        assert_eq!(count("node_boot", 7, "boot-old"), 0, "node 7's old boot goes");
+        assert_eq!(
+            count("node_boot", 7, "boot-old"),
+            0,
+            "node 7's old boot goes"
+        );
         assert_eq!(count("node_boot", 8, "boot-old"), 1);
         assert_eq!(count("node_boot", 7, "boot-new"), 1);
         assert_eq!(deleted, old.len() + 1);

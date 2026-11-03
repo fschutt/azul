@@ -420,7 +420,11 @@ fn a_drive_retaining_80_mib_against_64_mib_is_held_to_48_mib() {
     };
     apply(&mut db, 3, del);
     assert_eq!(db.retained(B).required("retained").unwrap(), 80 * MIB);
-    assert_eq!(db.held(B).required("held").unwrap(), 0, "nothing stored live");
+    assert_eq!(
+        db.held(B).required("held").unwrap(),
+        0,
+        "nothing stored live"
+    );
     let snap = azlin_proto::control::ControlSnapshot {
         // the row as Turso lists it (serde fills what it leaves out)
         buckets: vec![serde_json::from_value(serde_json::json!({

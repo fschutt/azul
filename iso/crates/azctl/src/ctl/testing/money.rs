@@ -313,7 +313,11 @@ pub async fn run(view: &DevView) -> Suite {
                         .as_array()
                         .cloned()
                         .ok_or("the sandbox's state has no webhook log")?;
-                    if log.iter().skip(before.min(log.len())).any(|d| d["outcome"] != "200") {
+                    if log
+                        .iter()
+                        .skip(before.min(log.len()))
+                        .any(|d| d["outcome"] != "200")
+                    {
                         return Ok::<(), String>(());
                     }
                     if Instant::now() >= deadline {

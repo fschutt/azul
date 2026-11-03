@@ -221,15 +221,23 @@ fn a_backdated_unsigned_row_breaks_the_chain() {
     // changed or removed
     let mut changed = rows.clone();
     changed[1].action = "drives-ban".into();
-    assert!(check_pre_chain(&changed).is_err(), "a row from before changed");
+    assert!(
+        check_pre_chain(&changed).is_err(),
+        "a row from before changed"
+    );
     let removed: Vec<ChainRow> = rows.iter().filter(|r| r.id != 1).cloned().collect();
-    assert!(check_pre_chain(&removed).is_err(), "a row from before removed");
+    assert!(
+        check_pre_chain(&removed).is_err(),
+        "a row from before removed"
+    );
     // a second start slipped in
     let mut twice = rows.clone();
     let mut other = chain_from(&k, &pre_chain_digest(&[]), &["x"]);
     other[0].id = 9;
     twice.extend(other);
-    assert!(check_pre_chain(&twice).unwrap_err().contains("each start a chain"));
+    assert!(check_pre_chain(&twice)
+        .unwrap_err()
+        .contains("each start a chain"));
     // a chain begun before the digest (its first prev empty) has nothing to check
     assert_eq!(check_pre_chain(&chain(&k, &["a"])), Ok(()));
 }
@@ -252,10 +260,16 @@ fn ctl_s_chain_start_commits_to_the_rows_before_it() {
         ctl.rollout_log("ctl", "creds", None).await.unwrap();
         let first = ctl
             .client
-            .query("select prev_hash from rollout_log where hash is not null order by id limit 1", vec![])
+            .query(
+                "select prev_hash from rollout_log where hash is not null order by id limit 1",
+                vec![],
+            )
             .await
             .unwrap();
-        let prev = first.first().map(|r| r.str("prev_hash")).unwrap_or_default();
+        let prev = first
+            .first()
+            .map(|r| r.str("prev_hash"))
+            .unwrap_or_default();
         assert!(prev.starts_with(PRE_CHAIN), "{prev}");
         let day = azlin_proto::units::Days::new(1);
         assert_eq!(audit(&ctl, day, None).await.unwrap().chain, "ok");

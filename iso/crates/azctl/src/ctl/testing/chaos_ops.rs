@@ -446,7 +446,10 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                 let theirs = dh::node_status(&other).await?;
                 expect(
                     i64::try_from(theirs.node_id).ok() == Some(other.id),
-                    format!("{} reports node id {}, not {}", other.name, theirs.node_id, other.id),
+                    format!(
+                        "{} reports node id {}, not {}",
+                        other.name, theirs.node_id, other.id
+                    ),
                 )?;
                 let log = log_since(&victim, from)?;
                 Ok(if alive {

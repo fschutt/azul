@@ -87,13 +87,21 @@ fn a_round_that_verified_nothing_is_not_ok() {
         ..Default::default()
     };
     assert!(!nothing.judge());
-    assert!(nothing.detail().contains("nothing verified"), "{}", nothing.detail());
+    assert!(
+        nothing.detail().contains("nothing verified"),
+        "{}",
+        nothing.detail()
+    );
     let mut unread = Round {
         written: 3,
         ..Default::default()
     };
     assert!(!unread.judge(), "written, never read back");
-    assert!(unread.detail().contains("nothing verified"), "{}", unread.detail());
+    assert!(
+        unread.detail().contains("nothing verified"),
+        "{}",
+        unread.detail()
+    );
 }
 
 fn bucket(name: &str, block_id: i64) -> azlin_proto::control::Bucket {

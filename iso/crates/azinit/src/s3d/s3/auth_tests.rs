@@ -722,13 +722,26 @@ async fn auth_a_removed_node_refuses_a_valid_request_and_serves_it_once_register
     assert_eq!(put.status, 200, "registered, it serves: {put:?}");
     n.control.note_registration(false);
     assert!(n.control.removed());
-    let stored = |seen: &Seen| seen.all().iter().filter(|e| e.starts_with("store ")).count();
+    let stored = |seen: &Seen| {
+        seen.all()
+            .iter()
+            .filter(|e| e.starts_with("store "))
+            .count()
+    };
     let before = stored(&seen);
     let a = send(&front, request(&c, "GET", "/d-x/fenced.txt", b"")).await;
-    assert_eq!((a.status, a.code.as_str()), (503, "ServiceUnavailable"), "{a:?}");
-    assert_eq!(stored(&seen), before, "a fenced node reached its store: {:?}", seen.all());
+    assert_eq!(
+        (a.status, a.code.as_str()),
+        (503, "ServiceUnavailable"),
+        "{a:?}"
+    );
+    assert_eq!(
+        stored(&seen),
+        before,
+        "a fenced node reached its store: {:?}",
+        seen.all()
+    );
     n.control.note_registration(true);
     let back = send(&front, request(&c, "GET", "/d-x/fenced.txt", b"")).await;
     assert_eq!(back.status, 200, "{back:?}");
 }
-

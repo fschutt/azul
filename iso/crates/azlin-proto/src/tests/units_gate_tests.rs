@@ -680,4 +680,3 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
         ]
     );
 }
-

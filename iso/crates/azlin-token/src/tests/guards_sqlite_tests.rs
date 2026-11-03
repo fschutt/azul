@@ -664,14 +664,27 @@ fn a_redeem_retried_after_its_reopen_failed_opens_the_drive() {
     change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Archived));
     let body = period_token(&db).to_string();
     let redeem = || ready(svc.handle(call("POST", "/v1/drives/d_x/redeem", &body), T));
-    let archive = |db: &Sqlite| db.column("select state from drive_archives where drive = 'd_x'")[0].clone();
+    let archive =
+        |db: &Sqlite| db.column("select state from drive_archives where drive = 'd_x'")[0].clone();
     db.fail_once("update buckets set");
     let r = redeem();
-    assert!(r.status >= 500, "the reopen's bucket write failed: {}", body_of(&r));
+    assert!(
+        r.status >= 500,
+        "the reopen's bucket write failed: {}",
+        body_of(&r)
+    );
     db.assert_spent();
-    assert_eq!(period(&db), through, "the month went in with the spent token");
+    assert_eq!(
+        period(&db),
+        through,
+        "the month went in with the spent token"
+    );
     assert_eq!(db.count("from period_tokens"), 1);
-    assert_eq!(drive_status(&db).as_deref(), Some("archived"), "still locked");
+    assert_eq!(
+        drive_status(&db).as_deref(),
+        Some("archived"),
+        "still locked"
+    );
     assert_eq!(bucket_state(&db).0, "1");
     // the app's retry of the same token
     let r = redeem();
@@ -806,7 +819,11 @@ fn a_drive_paid_while_the_tick_ran_stays_writable() {
     assert_eq!(period(&db), paid, "the payment landed meanwhile");
     assert_eq!(drive_status(&db).as_deref(), Some("active"));
     assert_eq!(bucket_state(&db).0, "0", "its bucket stays writable");
-    assert_eq!(db.count("from lockdown_log where drive = 'd_x'"), 0, "nothing logged");
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_x'"),
+        0,
+        "nothing logged"
+    );
     // the control: still unpaid at the step
     let (svc, db) = sqlite_service();
     seed_drive(&db, "active", lapsed, T);
@@ -856,11 +873,15 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         db.count("from drives where id = 'd_x' and deleted_at is null"),
         1
     );
-    let logged = db.column("select detail from lockdown_log where drive = 'd_x' and action = 'archived'");
+    let logged =
+        db.column("select detail from lockdown_log where drive = 'd_x' and action = 'archived'");
     assert_eq!(logged.len(), 1, "logged once: {logged:?}");
     let detail = logged[0].clone().unwrap_or_default();
     assert!(detail.contains("one offline copy"), "{detail}");
-    assert!(!detail.contains("kept until"), "no time is promised: {detail}");
+    assert!(
+        !detail.contains("kept until"),
+        "no time is promised: {detail}"
+    );
     assert_eq!(db.count("from revocations"), 0, "no credential is revoked");
     // a day before the end of its read-only time it is not locked yet
     let (svc, db) = sqlite_service();

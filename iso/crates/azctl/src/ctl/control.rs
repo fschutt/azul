@@ -8,10 +8,10 @@ use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Check, HranaError, JwtClaims, Row, Stmt, Tx, TxError, Value};
-use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::rowsig;
 use azlin_proto::units::{ByteSize, Days};
 

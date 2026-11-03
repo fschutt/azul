@@ -6,8 +6,8 @@
 use azlin_proto::args;
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
-use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::master::MasterKey;
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::rowsig;
 
 use super::*;
@@ -326,7 +326,11 @@ fn rf5_two_bucket_writers_at_once_keep_both_changes() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.bucket.quota_bytes, azlin_proto::units::ByteSize::new(5 << 30), "B's change stands");
+        assert_eq!(
+            row.bucket.quota_bytes,
+            azlin_proto::units::ByteSize::new(5 << 30),
+            "B's change stands"
+        );
         assert_eq!(row.bucket.lockdown_until, Some(99), "A's too");
         assert_eq!(row.version, seen.version + 2);
     });
@@ -973,8 +977,9 @@ fn a_node_add_whose_caller_fails_before_node_toml_is_finished_from_the_kept_seed
             .await
             .expect("finished");
         assert_eq!(node.id, row.id, "the same row");
-        let toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path).unwrap())
-            .unwrap();
+        let toml =
+            azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path).unwrap())
+                .unwrap();
         assert_eq!(
             toml.seed.public_keys().0,
             row.sign_pubkey,
@@ -985,7 +990,10 @@ fn a_node_add_whose_caller_fails_before_node_toml_is_finished_from_the_kept_seed
             "gone once written"
         );
         let again = node_add_written(&ctl, add(None), &path).await;
-        assert!(again.is_err(), "a node named n1 exists; no seed is kept for it now");
+        assert!(
+            again.is_err(),
+            "a node named n1 exists; no seed is kept for it now"
+        );
     });
 }
 
@@ -1056,13 +1064,22 @@ fn a_node_add_whose_keychain_refuses_the_pending_seed_writes_no_row() {
         *store.refuse.lock().unwrap() = Some(pending.clone());
         let refused = node_add_written(&ctl, add(), &path).await;
         assert!(refused.is_err(), "the key store refused the seed");
-        assert_eq!(count(&ctl, "nodes").await, 0, "no row without its kept seed");
+        assert_eq!(
+            count(&ctl, "nodes").await,
+            0,
+            "no row without its kept seed"
+        );
         assert!(!path.exists(), "no node.toml");
         *store.refuse.lock().unwrap() = None;
         let node = node_add_written(&ctl, add(), &path).await.expect("added");
-        let toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path).unwrap())
-            .unwrap();
-        assert_eq!(toml.seed.public_keys().0, node.sign_pubkey, "the row's seed in its node.toml");
+        let toml =
+            azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path).unwrap())
+                .unwrap();
+        assert_eq!(
+            toml.seed.public_keys().0,
+            node.sign_pubkey,
+            "the row's seed in its node.toml"
+        );
         assert_eq!(count(&ctl, "nodes").await, 1);
     });
 }
@@ -1111,7 +1128,11 @@ fn a_dev_node_whose_node_toml_failed_is_registered_again_from_the_kept_seed() {
             &std::fs::read_to_string(ndir.join("node.toml")).unwrap(),
         )
         .unwrap();
-        assert_eq!(toml.seed.public_keys().0, row.sign_pubkey, "the kept seed in its node.toml");
+        assert_eq!(
+            toml.seed.public_keys().0,
+            row.sign_pubkey,
+            "the kept seed in its node.toml"
+        );
         assert!(
             super::super::keychain::get(&pending).is_none(),
             "gone once node.toml holds it"
@@ -1146,13 +1167,25 @@ fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
         let secret = super::super::config::secret_name("trial", "block/b1/box-secret");
         let pending = super::super::config::secret_name("trial", "block/b1/box-secret-pending");
         *store.refuse.lock().unwrap() = Some(secret.clone());
-        let stopped = ctl.block_create("b1", "http://b1.test", 2, 1, "local").await;
+        let stopped = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await;
         assert!(stopped.is_err(), "the keychain refused the box secret");
-        let row = ctl.block_by_name("b1").await.expect("the row went in first");
+        let row = ctl
+            .block_by_name("b1")
+            .await
+            .expect("the row went in first");
         let kept = store.items.lock().unwrap().get(&pending).cloned();
         let kept = BoxKey::from_b64(&kept.expect("the pending secret is kept")).unwrap();
-        assert_eq!(kept.public_b64(), row.box_pubkey, "the row names the kept key");
-        assert!(!block_signed(&ctl, row.id).await, "stopped before its signature");
+        assert_eq!(
+            kept.public_b64(),
+            row.box_pubkey,
+            "the row names the kept key"
+        );
+        assert!(
+            !block_signed(&ctl, row.id).await,
+            "stopped before its signature"
+        );
         // a run again naming other settings: refused, nothing signed
         *store.refuse.lock().unwrap() = None;
         let other = ctl
@@ -1172,7 +1205,10 @@ fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
             "the pending secret promoted"
         );
         assert_eq!(ctl.block_key("b1").unwrap().public_b64(), row.box_pubkey);
-        assert!(block_signed(&ctl, block.id).await, "signed: the nodes take it");
+        assert!(
+            block_signed(&ctl, block.id).await,
+            "signed: the nodes take it"
+        );
     });
 }
 
@@ -1207,7 +1243,8 @@ fn a_failed_push_to_the_token_server_activates_nothing() {
         );
         let before = super::super::secrets::get(&cfg, "trial/token-server.token_master").unwrap();
         // Cloudflare's account id is not in the store: the push to the token server fails
-        let failed = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false).await;
+        let failed =
+            super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false).await;
         let why = failed.err().map(|e| format!("{e:#}")).unwrap_or_default();
         assert!(
             why.contains("the push to the token server failed"),
@@ -1223,6 +1260,10 @@ fn a_failed_push_to_the_token_server_activates_nothing() {
             0,
             "generation 1 active although the token server never got it"
         );
-        assert_eq!(ctl.token_master().unwrap().gen, 0, "the keychain keeps generation 0");
+        assert_eq!(
+            ctl.token_master().unwrap().gen,
+            0,
+            "the keychain keeps generation 0"
+        );
     });
 }

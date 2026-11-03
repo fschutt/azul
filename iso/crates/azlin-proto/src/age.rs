@@ -400,7 +400,10 @@ mod tests {
                 Err(AgeError::WeakRecipient)
             ));
         }
-        assert!(encrypt(&[k], b"the export").is_ok(), "a real recipient seals");
+        assert!(
+            encrypt(&[k], b"the export").is_ok(),
+            "a real recipient seals"
+        );
     }
 
     #[test]

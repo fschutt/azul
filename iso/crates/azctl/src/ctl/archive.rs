@@ -1305,7 +1305,9 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
             )])
             .await;
         if let Err(e) = logged {
-            why.push_str(&format!(" (the drive's log line of it was not written: {e:#})"));
+            why.push_str(&format!(
+                " (the drive's log line of it was not written: {e:#})"
+            ));
         }
         return Err(out::err(out::FAILED, why));
     }

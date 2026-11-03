@@ -760,7 +760,11 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             })
             .map(|b| b.name.clone())
             .collect(),
-        dev_window: node.cfg.dev.delete_purge_secs.map(azlin_proto::units::Secs::to_i64),
+        dev_window: node
+            .cfg
+            .dev
+            .delete_purge_secs
+            .map(azlin_proto::units::Secs::to_i64),
         init_status: super::netops::status(),
         paged: node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await,
         limit: PURGE_PAGE_ROWS,
@@ -1200,10 +1204,7 @@ mod tests {
     #[test]
     fn k5_restore_requests_that_do_not_read_are_no_empty_table() {
         use azlin_proto::hrana::{HranaError, Rows};
-        let missing = HranaError::Stmt(
-            "no such table: restore_requests".into(),
-            "select *".into(),
-        );
+        let missing = HranaError::Stmt("no such table: restore_requests".into(), "select *".into());
         assert!(matches!(queued_restores(Err(missing)), Ok(None)), "setup");
         assert!(matches!(queued_restores(Ok(Rows::default())), Ok(Some(_))));
         let locked = HranaError::Stmt("database is locked".into(), "select *".into());

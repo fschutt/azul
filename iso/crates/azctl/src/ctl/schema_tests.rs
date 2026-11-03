@@ -338,14 +338,20 @@ fn every_migration_step_runs_twice_with_the_same_result() {
             ctl.apply_schema().await.unwrap();
             let schema = "select type, name, sql from sqlite_master order by type, name";
             ctl.client
-                .execute("update schema_meta set version = ?", azlin_proto::args![v - 1])
+                .execute(
+                    "update schema_meta set version = ?",
+                    azlin_proto::args![v - 1],
+                )
                 .await
                 .unwrap();
             assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: v - 1 });
             let once = format!("{:?}", ctl.client.query(schema, vec![]).await.unwrap());
             // the crash before the version was recorded: the step again
             ctl.client
-                .execute("update schema_meta set version = ?", azlin_proto::args![v - 1])
+                .execute(
+                    "update schema_meta set version = ?",
+                    azlin_proto::args![v - 1],
+                )
                 .await
                 .unwrap();
             assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: v - 1 });
@@ -498,9 +504,7 @@ fn rf12_squash_a_database_of_a_later_epoch_is_refused_as_newer() {
     let dir = tempfile::tempdir().unwrap();
     with_db(dir.path(), "trial", |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        for sql in [
-            "update schema_meta set version = 1",
-        ] {
+        for sql in ["update schema_meta set version = 1"] {
             ctl.client.execute(sql, vec![]).await.unwrap();
         }
         ctl.client

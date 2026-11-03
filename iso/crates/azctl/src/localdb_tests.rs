@@ -525,7 +525,12 @@ async fn a_data_disks_disk_full_is_not_a_meta_disk_page() {
     assert!(t.missing.is_empty(), "{:?}", t.missing);
     assert_eq!(t.events.rows.len(), 1, "{:?}", t.events.rows);
     let f = azlin_proto::watcher::facts_from(&t, NOW, azlin_proto::units::Secs::new(120), None);
-    let at = |id: i64| f.nodes.iter().find(|n| n.id == id).map(|n| n.meta_disk_full_at);
+    let at = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.meta_disk_full_at)
+    };
     assert_eq!(at(1), Some(None), "a data disk's disk_full is a warning");
     assert_eq!(at(2), Some(Some(NOW - 3600)));
     let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
@@ -542,7 +547,11 @@ async fn a_data_disks_disk_full_is_not_a_meta_disk_page() {
 async fn a_populated_database_reads_through_the_current_queries() {
     let (_db, c) = control_db(&[1, 2, 3]).await;
     // every node beats (no node or block is down); node 1 reports its token, the others do not
-    for (node, until) in [(1, Value::Integer(NOW + 10 * DAY)), (2, Value::Null), (3, Value::Null)] {
+    for (node, until) in [
+        (1, Value::Integer(NOW + 10 * DAY)),
+        (2, Value::Null),
+        (3, Value::Null),
+    ] {
         c.execute(
             "insert into node_status(node_id, release, reported_at, ready, token_until) values(?, 'v1', ?, 1, ?)",
             vec![Value::Integer(node), Value::Integer(NOW - 30), until],
@@ -575,7 +584,11 @@ async fn a_populated_database_reads_through_the_current_queries() {
     let f = azlin_proto::watcher::facts_from(&t, NOW, azlin_proto::units::Secs::new(120), None);
     let node = |id: i64| f.nodes.iter().find(|n| n.id == id).cloned().unwrap();
     assert_eq!(node(1).token_until, Some(NOW + 10 * DAY), "its own report");
-    assert_eq!(node(2).token_until, Some(NOW + 20 * DAY), "the delivered one");
+    assert_eq!(
+        node(2).token_until,
+        Some(NOW + 20 * DAY),
+        "the delivered one"
+    );
     assert_eq!(node(1).reported_at, Some(NOW - 30));
     assert_eq!(node(1).piece_lost_at, Some(NOW - 600));
     let out = azlin_proto::watcher::run_once(&c, NOW, None).await.unwrap();
@@ -683,7 +696,15 @@ async fn a_second_request_replaces_the_first() {
         req(3, "n3.a,b1.a", NOW + 60).upsert(),
         node_cert_upsert(3, "PEM1", "k1", "n3.a", NOW, NOW + 90 * DAY, NOW),
         node_cert_upsert(4, "PEM4", "k4", "n4.a", NOW, NOW + 90 * DAY, NOW),
-        node_cert_upsert(3, "PEM2", "k2", "n3.a,b1.a", NOW + 60, NOW + 91 * DAY, NOW + 60),
+        node_cert_upsert(
+            3,
+            "PEM2",
+            "k2",
+            "n3.a,b1.a",
+            NOW + 60,
+            NOW + 91 * DAY,
+            NOW + 60,
+        ),
     ];
     c.execute_many(&stmts).await.unwrap();
     let rows = |sql: &str| {
@@ -964,7 +985,12 @@ async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
         .query("select kind from pages where delivered = 1", vec![])
         .await
         .unwrap();
-    assert_eq!(marked.first().map(|r| r.i64("n")), Some(1), "{:?}", kinds.iter().map(|r| r.opt_str("kind")).collect::<Vec<_>>());
+    assert_eq!(
+        marked.first().map(|r| r.i64("n")),
+        Some(1),
+        "{:?}",
+        kinds.iter().map(|r| r.opt_str("kind")).collect::<Vec<_>>()
+    );
     let own = admin
         .query("select count(*) as n from service_status", vec![])
         .await

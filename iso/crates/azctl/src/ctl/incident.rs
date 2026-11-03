@@ -1278,11 +1278,18 @@ mod revoke_tests {
             ctl.client.execute(grants, vec![]).await.unwrap();
             let shares_cut = "from revocations where member like 'share:%'";
             revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
-            assert_eq!(count(&ctl, shares_cut).await, 0, "a member's revocation cuts no share");
+            assert_eq!(
+                count(&ctl, shares_cut).await,
+                0,
+                "a member's revocation cuts no share"
+            );
             let done = revoke(&ctl, "d_x", None, false).await.unwrap();
             let cut = ctl
                 .client
-                .query("select drive, member, sig from revocations where member like 'share:%'", vec![])
+                .query(
+                    "select drive, member, sig from revocations where member like 'share:%'",
+                    vec![],
+                )
                 .await
                 .unwrap();
             let named: Vec<(String, String)> = cut

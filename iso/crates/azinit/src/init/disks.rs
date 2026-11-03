@@ -148,11 +148,7 @@ pub fn mounted_as(target: &str, fstype: Option<&str>) -> Option<bool> {
 }
 
 /// [`mounted_as`] over the read of the mount table (K5: a failed read was "not mounted").
-fn mounted_in(
-    mounts: std::io::Result<String>,
-    target: &str,
-    fstype: Option<&str>,
-) -> Option<bool> {
+fn mounted_in(mounts: std::io::Result<String>, target: &str, fstype: Option<&str>) -> Option<bool> {
     match mounts {
         Ok(m) => Some(parse::mounts_lists(&m, target, fstype)),
         Err(e) => {
@@ -787,8 +783,14 @@ mod tests {
     #[test]
     fn k5_a_mount_table_that_does_not_read_is_unknown_not_unmounted() {
         let table = "/dev/sdb1 /data/azlin-meta xfs rw,noatime 0 0\n".to_string();
-        assert_eq!(mounted_in(Ok(table.clone()), "/data/azlin-meta", None), Some(true));
-        assert_eq!(mounted_in(Ok(table), "/data/azlin-data1", None), Some(false));
+        assert_eq!(
+            mounted_in(Ok(table.clone()), "/data/azlin-meta", None),
+            Some(true)
+        );
+        assert_eq!(
+            mounted_in(Ok(table), "/data/azlin-data1", None),
+            Some(false)
+        );
         let failed = std::io::Error::other("injected: /proc is gone");
         assert_eq!(
             mounted_in(Err(failed), "/data/azlin-meta", None),

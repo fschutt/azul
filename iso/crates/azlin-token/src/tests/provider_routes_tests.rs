@@ -2486,7 +2486,11 @@ fn an_underpaid_session_leaves_its_checkout_pending() {
         "no sale"
     );
     assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
-    assert_eq!(db.count("from drive_pool"), 1, "the pool's drive stays in the pool");
+    assert_eq!(
+        db.count("from drive_pool"),
+        1,
+        "the pool's drive stays in the pool"
+    );
     let why = db.column("select reason from payment_events where kind = 'declined'");
     assert!(
         why.iter().flatten().any(|w| w.contains("charged 599")),
@@ -2630,7 +2634,11 @@ fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_rev
     let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
     assert_eq!(db.count(refunds), 1, "one refund");
     assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
-    assert_eq!(db.count("from drive_pool"), 1, "the pool's drive stays in the pool");
+    assert_eq!(
+        db.count("from drive_pool"),
+        1,
+        "the pool's drive stays in the pool"
+    );
     // the books: the sale and its refund, netting to nothing
     let posted = ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
     assert_eq!(posted, 2);
@@ -2903,7 +2911,12 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     // the answer was lost, and the approval asked whether its own handoff went in (TESTREVIEW27
     // provider_routes_tests.rs:3203: a clean run gives the same rows)
     db.assert_spent();
-    let asked = db.sent.lock().unwrap().iter().any(|s| s.starts_with("select 1 as ours from signup_handoff"));
+    let asked = db
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.starts_with("select 1 as ours from signup_handoff"));
     assert!(asked, "the lost answer was read back");
     assert_eq!(status(&db).as_deref(), Some("approved"));
     assert_eq!(
@@ -3312,7 +3325,11 @@ fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
     }
     let status = db.column("select status from checkouts where id = 'ck_routes'");
     assert_eq!(status[0].as_deref(), Some("approved"));
-    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "one sale");
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "one sale"
+    );
     assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
     assert_eq!(db.count("from drive_pool"), 0);
     assert_eq!(
@@ -3347,7 +3364,11 @@ fn an_event_seen_before_changes_nothing() {
         T0,
     ));
     let body = body_of(&r);
-    assert_eq!((r.status, body["duplicates"].as_i64()), (200, Some(1)), "{body}");
+    assert_eq!(
+        (r.status, body["duplicates"].as_i64()),
+        (200, Some(1)),
+        "{body}"
+    );
     assert_eq!(db.changes(), before, "a seen event wrote");
     let status = db.column("select status from checkouts where id = 'ck_routes'");
     assert_eq!(status[0].as_deref(), Some("pending"));
@@ -3420,10 +3441,16 @@ fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
     use crate::grant_tests::{keyed, KEY};
     let (_, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    db.exec("update checkouts set provider_session = 'cs_a', claim_key = null where id = 'ck_routes'");
+    db.exec(
+        "update checkouts set provider_session = 'cs_a', claim_key = null where id = 'ck_routes'",
+    );
     let seen: Seen = Arc::default();
     let http = Api {
-        answers: vec![("cs_a/expire", 200, json!({"id": "cs_a", "status": "expired"}))],
+        answers: vec![(
+            "cs_a/expire",
+            200,
+            json!({"id": "cs_a", "status": "expired"}),
+        )],
         seen: seen.clone(),
     };
     let cfg = crate::tests::service(false).config();
@@ -3433,8 +3460,16 @@ fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
     let abandon = || keyed(post("/v1/checkout/ck_routes/abandon", "{}"), KEY);
     let r = ready(svc.handle(abandon(), T0));
     let first = body_of(&r);
-    assert_eq!((r.status, first["status"].as_str()), (200, Some("expired")), "{first}");
-    assert_eq!(db.count("from idempotent_answers"), 1, "the answer kept with the expiry");
+    assert_eq!(
+        (r.status, first["status"].as_str()),
+        (200, Some("expired")),
+        "{first}"
+    );
+    assert_eq!(
+        db.count("from idempotent_answers"),
+        1,
+        "the answer kept with the expiry"
+    );
     let asked = seen.lock().unwrap().len();
     let before = db.changes();
     let r = ready(svc.handle(abandon(), T0 + 60));

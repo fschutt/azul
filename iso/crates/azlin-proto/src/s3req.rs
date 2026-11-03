@@ -623,7 +623,11 @@ mod tests {
         .collect();
         let r = c.delete_objects(0, &keys);
         assert_eq!(r.method, "POST");
-        assert!(r.url.ends_with("/d-abc?delete") || r.url.ends_with("/d-abc?delete="), "{}", r.url);
+        assert!(
+            r.url.ends_with("/d-abc?delete") || r.url.ends_with("/d-abc?delete="),
+            "{}",
+            r.url
+        );
         let body = String::from_utf8(r.body.clone()).unwrap();
         let read: Vec<String> = body
             .split("<Key>")
@@ -639,7 +643,12 @@ mod tests {
             .map(|(_, v)| v.clone())
             .expect("content-md5");
         assert_eq!(md5, crate::b64(&md5_digest(&r.body)));
-        let auth = &r.headers.iter().find(|(n, _)| n == "authorization").unwrap().1;
+        let auth = &r
+            .headers
+            .iter()
+            .find(|(n, _)| n == "authorization")
+            .unwrap()
+            .1;
         assert!(auth.contains("content-md5"), "the MD5 is signed: {auth}");
     }
 

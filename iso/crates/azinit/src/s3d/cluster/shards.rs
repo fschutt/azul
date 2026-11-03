@@ -205,7 +205,9 @@ async fn place(
         || usize::from(req.m) != PARITY_SHARDS
         || usize::from(req.key.pos) >= SHARDS
     {
-        return Err(bad("the shard's code or position is not the map's (4+2, positions 0-5)"));
+        return Err(bad(
+            "the shard's code or position is not the map's (4+2, positions 0-5)",
+        ));
     }
     if !svc.store.has_disk(req.disk) || !svc.map.may_hold(req.disk, req.key.pg, req.key.pos) {
         return Ok(PutReply::NotCandidate);

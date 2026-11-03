@@ -439,7 +439,10 @@ impl Coverage {
             ("overwrites", self.overwrites),
             ("If-Match with the current ETag", self.if_match_current),
             ("If-Match with a stale ETag", self.if_match_stale),
-            ("If-None-Match on an existing key", self.if_none_match_existing),
+            (
+                "If-None-Match on an existing key",
+                self.if_none_match_existing,
+            ),
             ("reads of a missing key", self.reads_of_missing),
             ("deletes of a missing key", self.deletes_of_missing),
         ]
@@ -785,13 +788,12 @@ fn compare(op: &Op, ours: &Answer, theirs: &Answer) -> Option<(&'static str, Str
     if ours.status >= 300 {
         // the reference's code against ours, ours missing included (a reference without a body
         // says no code to compare)
-        return (!theirs.code.is_empty() && ours.code != theirs.code)
-            .then(|| {
-                (
-                    "error-code",
-                    format!("code {} vs {}", ours.code, theirs.code),
-                )
-            });
+        return (!theirs.code.is_empty() && ours.code != theirs.code).then(|| {
+            (
+                "error-code",
+                format!("code {} vs {}", ours.code, theirs.code),
+            )
+        });
     }
     match op {
         Op::Get { .. } | Op::Range { .. } => {
@@ -897,9 +899,9 @@ mod generate_tests {
             let (ops, cov) = generate(seed, 400, "p/");
             assert_eq!(ops.len(), 400);
             assert!(cov.missing().is_empty(), "seed {seed}: {cov:?}");
-            let stale = ops.iter().any(|o| {
-                matches!(o, Op::Put { if_match: Some(e), .. } if e == STALE_ETAG)
-            });
+            let stale = ops
+                .iter()
+                .any(|o| matches!(o, Op::Put { if_match: Some(e), .. } if e == STALE_ETAG));
             assert!(stale, "seed {seed}: no If-Match with a stale ETag");
         }
     }
@@ -927,7 +929,10 @@ mod known_tests {
             "truncated",
         ];
         for (name, kind, field, _) in KNOWN {
-            assert!(FIELDS.contains(field), "{name} {kind}: {field} is no field compare names");
+            assert!(
+                FIELDS.contains(field),
+                "{name} {kind}: {field} is no field compare names"
+            );
         }
         // a 500 of ours on a DeleteObjects is never excused
         let ours = Answer {
@@ -939,7 +944,9 @@ mod known_tests {
             status: 200,
             ..Default::default()
         };
-        let op = Op::DeleteMany { keys: vec!["k".into()] };
+        let op = Op::DeleteMany {
+            keys: vec!["k".into()],
+        };
         let d = compare(&op, &ours, &theirs).expect("a difference");
         let excused = KNOWN.iter().any(|(n, k, f, _)| {
             (*n == "s3s-fs" || *n == "*") && (*k == op.kind() || *k == "*") && *f == d.0
@@ -956,7 +963,9 @@ mod known_tests {
             ..Default::default()
         };
         let get = Op::Get { key: "k".into() };
-        assert_eq!(compare(&get, &no_code, &named).map(|d| d.0), Some("error-code"));
+        assert_eq!(
+            compare(&get, &no_code, &named).map(|d| d.0),
+            Some("error-code")
+        );
     }
 }
-

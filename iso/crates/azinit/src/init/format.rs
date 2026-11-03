@@ -316,13 +316,23 @@ mod tests {
         assert!(host.refused().unwrap_or_default().contains("not blank"));
         // a label another disk carries
         assert!(f.request_on(&host, "format-sdb", "azlin-data0"));
-        assert!(host.refused().unwrap_or_default().contains("labelled azlin-data0"));
+        assert!(host
+            .refused()
+            .unwrap_or_default()
+            .contains("labelled azlin-data0"));
         assert!(host.started.borrow().is_empty(), "mkfs ran on a refusal");
         // the first format starts and answers nothing yet
         let answered = host.answers.borrow().len();
         assert!(f.request_on(&host, "format-sdb", "azlin-data1"));
-        assert_eq!(*host.started.borrow(), vec![("sdb".to_string(), "azlin-data1".to_string())]);
-        assert_eq!(host.answers.borrow().len(), answered, "no answer while it runs");
+        assert_eq!(
+            *host.started.borrow(),
+            vec![("sdb".to_string(), "azlin-data1".to_string())]
+        );
+        assert_eq!(
+            host.answers.borrow().len(),
+            answered,
+            "no answer while it runs"
+        );
         // the same disk again
         assert!(f.request_on(&host, "format-sdb", "azlin-data2"));
         assert!(host.refused().unwrap_or_default().contains("runs already"));
@@ -330,14 +340,25 @@ mod tests {
         assert!(f.request_on(&host, "format-sdc", "azlin-data1"));
         let why = host.refused().unwrap_or_default();
         assert!(why.contains("being formatted as azlin-data1"), "{why}");
-        assert_eq!(host.started.borrow().len(), 1, "a second mkfs under one label");
+        assert_eq!(
+            host.started.borrow().len(),
+            1,
+            "a second mkfs under one label"
+        );
         // up to MAX_RUNNING at once
-        for (disk, label) in [("sdc", "azlin-data2"), ("sdd", "azlin-data3"), ("sde", "azlin-data4")] {
+        for (disk, label) in [
+            ("sdc", "azlin-data2"),
+            ("sdd", "azlin-data3"),
+            ("sde", "azlin-data4"),
+        ] {
             assert!(f.request_on(&host, &format!("format-{disk}"), label));
         }
         assert_eq!(host.started.borrow().len(), MAX_RUNNING);
         assert!(f.request_on(&host, "format-sdf", "azlin-data5"));
-        assert!(host.refused().unwrap_or_default().contains("formats run already"));
+        assert!(host
+            .refused()
+            .unwrap_or_default()
+            .contains("formats run already"));
         assert_eq!(host.started.borrow().len(), MAX_RUNNING);
         // one ends (it failed): its label and its slot are free again
         let pid = f.running[0].pid;

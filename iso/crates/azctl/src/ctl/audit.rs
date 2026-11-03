@@ -127,7 +127,10 @@ pub fn pre_chain_digest(rows: &[ChainRow]) -> String {
         .map(|r| serde_json::json!([r.id, r.at, r.actor, r.action, r.detail]))
         .collect();
     let text = serde_json::json!(["azlin-audit-pre-v1", body]).to_string();
-    format!("{PRE_CHAIN}{}", azlin_proto::hex(&azlin_proto::sha256(text.as_bytes())))
+    format!(
+        "{PRE_CHAIN}{}",
+        azlin_proto::hex(&azlin_proto::sha256(text.as_bytes()))
+    )
 }
 
 /// Checks the start of the chain in `rows` (the unsigned rows below its first row and that row,
@@ -136,7 +139,11 @@ pub fn pre_chain_digest(rows: &[ChainRow]) -> String {
 pub fn check_pre_chain(rows: &[ChainRow]) -> Result<(), String> {
     let starts: Vec<&ChainRow> = rows
         .iter()
-        .filter(|r| r.prev_hash.as_deref().is_some_and(|p| p.starts_with(PRE_CHAIN)))
+        .filter(|r| {
+            r.prev_hash
+                .as_deref()
+                .is_some_and(|p| p.starts_with(PRE_CHAIN))
+        })
         .collect();
     let Some(first) = starts.iter().min_by_key(|r| r.id) else {
         return Ok(());

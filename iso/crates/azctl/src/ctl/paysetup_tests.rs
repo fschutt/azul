@@ -169,7 +169,13 @@ impl azlin_proto::hrana::HttpPost for NoDb {
 fn token_server_keys(id: &str, hook: &str) -> azlin_token::providers::Secrets {
     use azlin_token::providers::{Mode, Secrets};
     let (secret, public, methods, login, trans): (&str, Option<&str>, Vec<&str>, _, _) = match id {
-        "stripe" => ("sk_test_paysetup", Some("pk_test_paysetup"), vec![], None, None),
+        "stripe" => (
+            "sk_test_paysetup",
+            Some("pk_test_paysetup"),
+            vec![],
+            None,
+            None,
+        ),
         "gocardless" => ("sandbox_paysetup", None, vec![], None, None),
         "dlocal" => (
             "dlocal-secret",
@@ -268,7 +274,12 @@ async fn the_webhook_test_verdict_matches_the_token_servers_answer() {
         assert_eq!(v, Verdict::Reachable, "{} unsigned: {status}", p.id);
         let (signed, v, status) = send(Some(hook_of(p.id))).await;
         if signed {
-            assert_eq!(v, Verdict::SecretMatches, "{} with its secret: {status}", p.id);
+            assert_eq!(
+                v,
+                Verdict::SecretMatches,
+                "{} with its secret: {status}",
+                p.id
+            );
             let (_, v, status) = send(Some(other_of(p.id))).await;
             assert_eq!(v, Verdict::SecretDiffers, "{} with another: {status}", p.id);
         } else {
@@ -278,6 +289,9 @@ async fn the_webhook_test_verdict_matches_the_token_servers_answer() {
     }
     // the two the test signs are signed
     for id in ["stripe", "gocardless"] {
-        assert!(test_request(&provider(id).unwrap(), Some("x"), now).2, "{id}");
+        assert!(
+            test_request(&provider(id).unwrap(), Some("x"), now).2,
+            "{id}"
+        );
     }
 }

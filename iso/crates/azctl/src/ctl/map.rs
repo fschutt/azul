@@ -703,7 +703,10 @@ pub fn plan_doc(
         (Err(e), _) => (None, Some(e.to_string())),
         (Ok(()), Some(r)) => (
             None,
-            Some(format!("against epoch {}: {r}", published.map(|m| m.epoch).unwrap_or(0))),
+            Some(format!(
+                "against epoch {}: {r}",
+                published.map(|m| m.epoch).unwrap_or(0)
+            )),
         ),
         (Ok(()), None) => match diff::plan(published, new) {
             Ok(p) => (Some(p), None),
@@ -1265,9 +1268,14 @@ pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settl
         .iter()
         .filter_map(|r| r.get("epoch").and_then(|v| v.parse::<u64>().ok()))
         .collect();
-    let unheard = settled
-        .is_empty()
-        .then(|| epochs.iter().copied().max().unwrap_or(published.epoch).max(published.epoch));
+    let unheard = settled.is_empty().then(|| {
+        epochs
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(published.epoch)
+            .max(published.epoch)
+    });
     Ok(Settling {
         epochs: unsettled_epochs(&epochs, &settled),
         unheard,

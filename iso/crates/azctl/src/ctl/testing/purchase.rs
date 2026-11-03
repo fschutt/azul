@@ -398,8 +398,12 @@ impl Stack {
                 let id = id_after("/pay/", &['?', '/', '#'][..])?;
                 let date = azlin_proto::time::rfc3339_millis(azinit::util::now());
                 let login = key("login");
-                let sig =
-                    azlin_token::providers::dlocal::signature(&key("secret_key"), &login, &date, b"");
+                let sig = azlin_token::providers::dlocal::signature(
+                    &key("secret_key"),
+                    &login,
+                    &date,
+                    b"",
+                );
                 let r = self
                     .http
                     .get(format!("{api}/payments/{id}"))
@@ -419,7 +423,11 @@ impl Stack {
                 let r = self.http.post(format!("{api}/ws/query")).json(&body);
                 let (status, v) = self.json(r).await?;
                 let p = &v["payment"];
-                let payment = (p["amount_ext"].clone(), p["currency_ext"].clone(), p["status"] == "CO");
+                let payment = (
+                    p["amount_ext"].clone(),
+                    p["currency_ext"].clone(),
+                    p["status"] == "CO",
+                );
                 (status, v, payment)
             }
             other => return Err(format!("no API here to read what {other} charged")),
@@ -739,7 +747,10 @@ async fn sell_ladder(s: &Stack, name: &str, ladder: &Value) -> Result<(), String
 /// checkout reference `reference` (a development server's journal, `GET /v1/dev/webhooks`).
 async fn deliveries(s: &Stack, reference: &str, kind: &str) -> Result<Vec<String>, String> {
     let (status, v) = s.get("/v1/dev/webhooks").await?;
-    expect(status == 200, format!("the token server's journal: {status} {v}"))?;
+    expect(
+        status == 200,
+        format!("the token server's journal: {status} {v}"),
+    )?;
     v["journal"]
         .as_array()
         .map(|a| {
@@ -1248,15 +1259,24 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             let month = ladder_price(st, TIER, "EUR", "month_cents").await?;
             expect(
                 p.answer["amount_cents"].as_i64() == Some(month),
-                format!("the plan's month is {}, the ladder's {month}", p.answer["amount_cents"]),
+                format!(
+                    "the plan's month is {}, the ladder's {month}",
+                    p.answer["amount_cents"]
+                ),
             )?;
             tick(st).await?;
             let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid")?;
             expect(
                 paid.len() == 1 && paid[0]["amount_cents"].as_i64() == Some(month),
-                format!("{}: the charged month booked as {paid:?}, the ladder's month {month}", p.id),
+                format!(
+                    "{}: the charged month booked as {paid:?}, the ladder's month {month}",
+                    p.id
+                ),
             )?;
-            Ok(format!("plan {}: {} months, the second at {month}", p.id, poll["months_paid"]))
+            Ok(format!(
+                "plan {}: {} months, the second at {month}",
+                p.id, poll["months_paid"]
+            ))
         },
     )
     .await;
@@ -1308,7 +1328,10 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 format!("a returned debit's checkout issued a period token: {status} {refused}"),
             )?;
             *returned.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
-            Ok(format!("checkout {} {}; no period token for it", p.id, poll["status"]))
+            Ok(format!(
+                "checkout {} {}; no period token for it",
+                p.id, poll["status"]
+            ))
         },
     )
     .await;
@@ -1371,13 +1394,19 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 }
                 expect(
                     Instant::now() < deadline,
-                    format!("{}: the payment's success was not delivered twice: {outcomes:?}", p.id),
+                    format!(
+                        "{}: the payment's success was not delivered twice: {outcomes:?}",
+                        p.id
+                    ),
                 )?;
                 tokio::time::sleep(Duration::from_millis(500)).await;
             };
             expect(
                 outcomes == ["applied", "duplicate"],
-                format!("{}: the PaymentIntent's deliveries became {outcomes:?}", p.id),
+                format!(
+                    "{}: the PaymentIntent's deliveries became {outcomes:?}",
+                    p.id
+                ),
             )?;
             tick(st).await?;
             let list = azctl(&["payments", "list", "--all"])?;
@@ -1427,10 +1456,16 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             let reset = st.sandbox("/_dev/reset", json!({})).await;
             paid?;
             reset?;
-            expect(lost >= 2, format!("{}: {lost} webhook(s) lost, not the payment's", p.id))?;
+            expect(
+                lost >= 2,
+                format!("{}: {lost} webhook(s) lost, not the payment's", p.id),
+            )?;
             for kind in ["payment_intent.succeeded", "checkout.session.completed"] {
                 let taken = deliveries(st, &reference, kind).await?;
-                expect(taken.is_empty(), format!("{}: a lost {kind} arrived: {taken:?}", p.id))?;
+                expect(
+                    taken.is_empty(),
+                    format!("{}: a lost {kind} arrived: {taken:?}", p.id),
+                )?;
             }
             let (status, v) = st.post("/v1/dev/reconcile", json!({})).await?;
             expect(status == 200, format!("the reconcile: {status} {v}"))?;

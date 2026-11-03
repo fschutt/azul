@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use azinit::s3d::health::FAKE_FILE;
 use azinit::s3d::store::shard::volume as shard_volume;
 use azlin_proto::admin_doc::{AuditPass, BurnInView, OffsiteStatus, RestoreState};
-use azlin_proto::inventory::BurnInResult;
 use azlin_proto::disklife::burnin::MARKER_FILE;
 use azlin_proto::disklife::health::{DiskHealth, Identity, Protocol};
 use azlin_proto::disklife::monitor::Level;
+use azlin_proto::inventory::BurnInResult;
 use azlin_proto::inventory::SmartSummary;
 use azlin_proto::needle::{shard_needle_size, shard_payload_at, ShardHeader};
 use azlin_proto::pghealth::{ChunkCheck, NodeCheck, ShardState};
@@ -1603,7 +1603,12 @@ async fn life_rows(n: &DevNode) -> Vec<(String, String)> {
 async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
-        let runs = match dh::admin_doc::<azlin_proto::admin_doc::DiskLifeDoc>(n, "/admin/disks/life").await {
+        let runs = match dh::admin_doc::<azlin_proto::admin_doc::DiskLifeDoc>(
+            n,
+            "/admin/disks/life",
+        )
+        .await
+        {
             Ok(v) => v.burnins,
             Err(e) => {
                 if Instant::now() > deadline {
@@ -1910,7 +1915,10 @@ impl Run<'_> {
                 let a: Answer = serde_json::from_value(doc)
                     .map_err(|e| format!("`azctl check`'s document: {e}"))?;
                 if !a.unreachable.is_empty() {
-                    return Err(format!("`azctl check` reached no answer from {:?}", a.unreachable));
+                    return Err(format!(
+                        "`azctl check` reached no answer from {:?}",
+                        a.unreachable
+                    ));
                 }
                 a.nodes
             }
@@ -1922,7 +1930,10 @@ impl Run<'_> {
             }
         };
         if let Some(n) = nodes.iter().find(|n| !n.errors.is_empty()) {
-            return Err(format!("{} could not check everything: {:?}", n.name, n.errors));
+            return Err(format!(
+                "{} could not check everything: {:?}",
+                n.name, n.errors
+            ));
         }
         Ok(nodes)
     }
@@ -2066,7 +2077,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
     let disks = match sv::disk_labels(&node).await {
         Ok(d) if !d.is_empty() => d,
         Ok(_) => {
-            suite.add("the node's data disks", started, Err("it reports none".into()));
+            suite.add(
+                "the node's data disks",
+                started,
+                Err("it reports none".into()),
+            );
             return suite;
         }
         Err(e) => {
@@ -2115,7 +2130,11 @@ async fn disks_body(
     let victims = match r.pick_exact(count) {
         Ok(v) => v,
         Err(e) => {
-            suite.add(&format!("{count} disks for {fault}"), Instant::now(), Err(e));
+            suite.add(
+                &format!("{count} disks for {fault}"),
+                Instant::now(),
+                Err(e),
+            );
             return;
         }
     };
@@ -2278,9 +2297,10 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
         .run(&format!("restart {}", r.node.name), || async { r.start() })
         .await;
     suite
-        .run(&format!("the crash was the one armed at {point}"), || async {
-            crash_logged(&log, logged, point)
-        })
+        .run(
+            &format!("the crash was the one armed at {point}"),
+            || async { crash_logged(&log, logged, point) },
+        )
         .await;
     suite
         .run("the harness's acknowledged writes read back", || async {
@@ -2330,7 +2350,9 @@ async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
                     .map(|(k, b)| (k.clone(), *blake3::hash(b).as_bytes()))
                     .collect();
                 r.reads_back(&back).await?;
-                Ok(format!("{whole} whole, {absent} absent; every retry reads back"))
+                Ok(format!(
+                    "{whole} whole, {absent} absent; every retry reads back"
+                ))
             },
         )
         .await;
@@ -2353,7 +2375,9 @@ fn crash_logged(log: &Path, from: u64, point: &str) -> Result<String, String> {
     if String::from_utf8_lossy(tail).contains(&want) {
         Ok(want)
     } else {
-        Err(format!("the node's log has no {want:?}: it died of something else"))
+        Err(format!(
+            "the node's log has no {want:?}: it died of something else"
+        ))
     }
 }
 
@@ -2468,10 +2492,7 @@ fn rot_shard(disk_dir: &Path, parity: bool) -> Result<String, String> {
 
 /// Rots one byte of the payload of the first data (or parity) shard of a disk: what it did,
 /// and the shard (its volume file, its needle's offset, its header).
-fn rot_one(
-    disk_dir: &Path,
-    parity: bool,
-) -> Result<(String, (PathBuf, u64, ShardHeader)), String> {
+fn rot_one(disk_dir: &Path, parity: bool) -> Result<(String, (PathBuf, u64, ShardHeader)), String> {
     let (path, at, h) = needles(disk_dir)?
         .into_iter()
         .find(|(_, _, h)| !h.is_tombstone() && h.len > 0 && (h.pos >= h.k) == parity)
@@ -2507,7 +2528,12 @@ fn read_at(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
 /// A copy of shard `pos` of `chunk` on one of the node's disks other than the rotted needle
 /// `(path, at)`, whose payload hashes to its header's BLAKE3: the repair wrote it again (the
 /// other five shards read back right whether or not it did).
-fn rewritten_copy(r: &Run<'_>, chunk: [u8; 16], pos: u8, rotted: (&Path, u64)) -> Result<String, String> {
+fn rewritten_copy(
+    r: &Run<'_>,
+    chunk: [u8; 16],
+    pos: u8,
+    rotted: (&Path, u64),
+) -> Result<String, String> {
     let mut seen = 0;
     for label in &r.disks {
         for (path, at, h) in needles(&r.disk_dir(label))? {
@@ -2520,7 +2546,10 @@ fn rewritten_copy(r: &Run<'_>, chunk: [u8; 16], pos: u8, rotted: (&Path, u64)) -
             seen += 1;
             let payload = read_at(&path, at + shard_payload_at(h.len), h.len as usize)?;
             if blake3::hash(&payload).as_bytes() == &h.blake3 {
-                return Ok(format!("{label}: a whole copy at {} @ {at}", path.display()));
+                return Ok(format!(
+                    "{label}: a whole copy at {} @ {at}",
+                    path.display()
+                ));
             }
         }
     }
@@ -2731,7 +2760,10 @@ async fn wait_lag(
         }
         if Instant::now() > deadline {
             let err = st.offsite.and_then(|o| o.last_error);
-            return Err(format!("lag {lag} s after {} s ({err:?})", timeout.as_secs()));
+            return Err(format!(
+                "lag {lag} s after {} s ({err:?})",
+                timeout.as_secs()
+            ));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -2824,7 +2856,6 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         }
     }
 }
-
 
 /// The classes of one chunk check: `wrong_parity` (the parity recomputed from the data differs),
 /// `bad_hash` (a shard's bytes fail its own hash), `missing_shard`, `stale_epoch` (a shard placed
@@ -3040,20 +3071,23 @@ async fn bit_rot(r: &Run<'_>, suite: &mut Suite, parity: bool) {
     // the event may name any shard and the read-back succeeds from the other five: the rotted
     // shard itself is written again (TESTREVIEW27 bit_rot_shard_rewritten)
     suite
-        .run("bit_rot_shard_rewritten: the rotted shard is whole again on the node", || async {
-            let (path, at, h) = rotted.clone().ok_or("nothing was rotted")?;
-            let deadline = Instant::now() + Duration::from_secs(300);
-            loop {
-                match rewritten_copy(r, h.chunk, h.pos, (&path, at)) {
-                    Ok(found) => return Ok(found),
-                    Err(e) if Instant::now() > deadline => return Err(e),
-                    Err(_) => {
-                        let _ = r.repair_now().await;
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+        .run(
+            "bit_rot_shard_rewritten: the rotted shard is whole again on the node",
+            || async {
+                let (path, at, h) = rotted.clone().ok_or("nothing was rotted")?;
+                let deadline = Instant::now() + Duration::from_secs(300);
+                loop {
+                    match rewritten_copy(r, h.chunk, h.pos, (&path, at)) {
+                        Ok(found) => return Ok(found),
+                        Err(e) if Instant::now() > deadline => return Err(e),
+                        Err(_) => {
+                            let _ = r.repair_now().await;
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
                     }
                 }
-            }
-        })
+            },
+        )
         .await;
     suite
         .run("every object reads back after the repair", || {
@@ -3187,7 +3221,10 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
                 return Err(format!("not reported: {missing:?}; found {found:?}"));
             }
             if damaged.len() != 3 {
-                return Err(format!("the damage named {} chunks of 3: {damaged:?}", damaged.len()));
+                return Err(format!(
+                    "the damage named {} chunks of 3: {damaged:?}",
+                    damaged.len()
+                ));
             }
             let unnamed: Vec<&(&str, String)> = damaged
                 .iter()
@@ -3196,7 +3233,9 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
             if unnamed.is_empty() {
                 Ok(format!("{found:?}"))
             } else {
-                Err(format!("the damaged chunks not named in their class: {unnamed:?}; found {found:?}"))
+                Err(format!(
+                    "the damaged chunks not named in their class: {unnamed:?}; found {found:?}"
+                ))
             }
         })
         .await;
@@ -3616,7 +3655,11 @@ async fn table_digests(dev: &DevView) -> Result<Vec<(String, usize, String)>, St
         .await
         .map_err(|e| format!("the control plane's tables: {e}"))?;
     let mut out = Vec::new();
-    for t in e.tables.iter().filter(|t| STABLE.contains(&t.name.as_str())) {
+    for t in e
+        .tables
+        .iter()
+        .filter(|t| STABLE.contains(&t.name.as_str()))
+    {
         let mut rows = t.rows.clone();
         rows.sort_by_key(|r| Value::Array(r.clone()).to_string());
         out.push((
@@ -3636,7 +3679,11 @@ async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
     let before = match table_digests(r.dev()).await {
         Ok(b) => b,
         Err(e) => {
-            suite.add("the control plane's tables before the loss", Instant::now(), Err(e));
+            suite.add(
+                "the control plane's tables before the loss",
+                Instant::now(),
+                Err(e),
+            );
             return;
         }
     };
@@ -3689,23 +3736,26 @@ async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("turso_restore_rows_equal: every table has its very rows again", || async {
-            let after = table_digests(r.dev()).await?;
-            let differ: Vec<String> = before
-                .iter()
-                .filter(|b| !after.contains(b))
-                .map(|(t, n, _)| {
-                    let now = after.iter().find(|a| a.0 == *t).map(|a| a.1);
-                    format!("{t}: {n} rows before, {now:?} after, other contents")
-                })
-                .collect();
-            if differ.is_empty() {
-                let rows: usize = after.iter().map(|a| a.1).sum();
-                Ok(format!("{} tables, {rows} rows, equal", after.len()))
-            } else {
-                Err(differ.join("; "))
-            }
-        })
+        .run(
+            "turso_restore_rows_equal: every table has its very rows again",
+            || async {
+                let after = table_digests(r.dev()).await?;
+                let differ: Vec<String> = before
+                    .iter()
+                    .filter(|b| !after.contains(b))
+                    .map(|(t, n, _)| {
+                        let now = after.iter().find(|a| a.0 == *t).map(|a| a.1);
+                        format!("{t}: {n} rows before, {now:?} after, other contents")
+                    })
+                    .collect();
+                if differ.is_empty() {
+                    let rows: usize = after.iter().map(|a| a.1).sum();
+                    Ok(format!("{} tables, {rows} rows, equal", after.len()))
+                } else {
+                    Err(differ.join("; "))
+                }
+            },
+        )
         .await;
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(10)).await;
@@ -3751,20 +3801,23 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
     // appeared, "dropped" below proved nothing)
     let mut after_crash = 0;
     suite
-        .run("the abandoned upload left its shards on the disks", || async {
-            let deadline = Instant::now() + Duration::from_secs(120);
-            loop {
-                let now = shards(&r.status().await?);
-                if now > used_before {
-                    after_crash = now;
-                    return Ok(format!("shards {used_before} -> {now}"));
+        .run(
+            "the abandoned upload left its shards on the disks",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(120);
+                loop {
+                    let now = shards(&r.status().await?);
+                    if now > used_before {
+                        after_crash = now;
+                        return Ok(format!("shards {used_before} -> {now}"));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("shards {used_before} -> {now}: none left behind"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                if Instant::now() > deadline {
-                    return Err(format!("shards {used_before} -> {now}: none left behind"));
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        })
+            },
+        )
         .await;
     suite
         .run("the uncommitted object does not exist", || async {
@@ -3804,7 +3857,9 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("the live objects read back after the GC", || r.reads_back(&objs))
+        .run("the live objects read back after the GC", || {
+            r.reads_back(&objs)
+        })
         .await;
     // the node's clock back: a clock left 8 days on skews every later scenario
     suite
@@ -4035,7 +4090,9 @@ async fn all_full(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("the disks' faults are cleared", || dh::clear_faults(r.dev()))
+        .run("the disks' faults are cleared", || {
+            dh::clear_faults(r.dev())
+        })
         .await;
     suite
         .run("with space back, writes work again", || async {
@@ -4282,7 +4339,11 @@ async fn weight_storm(r: &Run<'_>, suite: &mut Suite) {
         }
     };
     if ids.is_empty() {
-        suite.add("the disks to weigh", Instant::now(), Err("no disk has a map id".into()));
+        suite.add(
+            "the disks to weigh",
+            Instant::now(),
+            Err("no disk has a map id".into()),
+        );
         finish(r, suite, load, expect_of(0, 6)).await;
         return;
     }
@@ -4874,7 +4935,10 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
                 loop {
                     let at = sv::disk_life(&r.node, &label).await?.map(|d| d.updated_at);
                     if let Some(t) = at.filter(|t| *t >= started) {
-                        return Ok(format!("looked {} s after the gate check began", t - started));
+                        return Ok(format!(
+                            "looked {} s after the gate check began",
+                            t - started
+                        ));
                     }
                     if Instant::now() > deadline {
                         return Err(format!("no look at {label} since {started}: {at:?}"));
@@ -5231,9 +5295,11 @@ async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
         &format!("{label} takes shards of new writes again"),
         Instant::now(),
         match (puts_before, puts_after) {
-            (Ok(a), Ok(b)) if b > a && !after.is_empty() => {
-                Ok(format!("{} shards put on it by {} writes", b - a, after.len()))
-            }
+            (Ok(a), Ok(b)) if b > a && !after.is_empty() => Ok(format!(
+                "{} shards put on it by {} writes",
+                b - a,
+                after.len()
+            )),
             (Ok(a), Ok(b)) => Err(format!(
                 "{label}: puts {a} -> {b} over {} writes: taken back, it takes nothing",
                 after.len()
@@ -5327,7 +5393,9 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
                 if n == 0 {
                     return Err(format!("{label} held no shard of the deleted objects"));
                 }
-                Ok(format!("swapped in, {n} shards of the deleted objects on it"))
+                Ok(format!(
+                    "swapped in, {n} shards of the deleted objects on it"
+                ))
             },
         )
         .await;
@@ -5352,29 +5420,34 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
         .run("the kept objects read back", || r.reads_back(&kept))
         .await;
     suite
-        .run("stale_disk_strays_dropped: the returning disk's shards of the deleted objects go", || async {
-            sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await?;
-            // an empty repair queue passed at once; the shards themselves are counted
-            // (TESTREVIEW27 stale_disk_strays_dropped). The deleted objects' chunks are garbage
-            // once their retention passed: the clock moves past it, retention and GC run
-            dh::set_fault(&r.node, json!({"clock_offset": 15 * 86_400})).await?;
-            r.admin("/admin/retention", json!({})).await?;
-            let deadline = Instant::now() + Duration::from_secs(600);
-            loop {
-                let left = doomed_on(&dir)?;
-                if left == 0 {
-                    dh::set_fault(&r.node, json!({"clock_offset": 0})).await?;
-                    return Ok("none of the deleted objects' shards is left on it".to_string());
+        .run(
+            "stale_disk_strays_dropped: the returning disk's shards of the deleted objects go",
+            || async {
+                sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await?;
+                // an empty repair queue passed at once; the shards themselves are counted
+                // (TESTREVIEW27 stale_disk_strays_dropped). The deleted objects' chunks are garbage
+                // once their retention passed: the clock moves past it, retention and GC run
+                dh::set_fault(&r.node, json!({"clock_offset": 15 * 86_400})).await?;
+                r.admin("/admin/retention", json!({})).await?;
+                let deadline = Instant::now() + Duration::from_secs(600);
+                loop {
+                    let left = doomed_on(&dir)?;
+                    if left == 0 {
+                        dh::set_fault(&r.node, json!({"clock_offset": 0})).await?;
+                        return Ok("none of the deleted objects' shards is left on it".to_string());
+                    }
+                    if Instant::now() > deadline {
+                        dh::set_fault(&r.node, json!({"clock_offset": 0})).await?;
+                        return Err(format!(
+                            "{left} shards of the deleted objects still on {label}"
+                        ));
+                    }
+                    let _ = r.repair_now().await;
+                    let _ = r.admin("/admin/gc-now", json!({})).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-                if Instant::now() > deadline {
-                    dh::set_fault(&r.node, json!({"clock_offset": 0})).await?;
-                    return Err(format!("{left} shards of the deleted objects still on {label}"));
-                }
-                let _ = r.repair_now().await;
-                let _ = r.admin("/admin/gc-now", json!({})).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        })
+            },
+        )
         .await;
     suite
         .run("the node's clock back to now", || async {
@@ -6325,7 +6398,8 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
 
 /// The shards an object of `size` bytes leaves on the disks: six for each started chunk.
 fn shards_of_object(size: usize) -> u64 {
-    (size.div_ceil(azlin_proto::raft::CHUNK_SIZE.to_usize()) * azlin_proto::placement::SHARDS) as u64
+    (size.div_ceil(azlin_proto::raft::CHUNK_SIZE.to_usize()) * azlin_proto::placement::SHARDS)
+        as u64
 }
 
 async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
@@ -6374,32 +6448,37 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
         suite.add(
             "the shards after the deletes",
             Instant::now(),
-            Err(format!("{before} shards on the disks, z alone left {z_shards}")),
+            Err(format!(
+                "{before} shards on the disks, z alone left {z_shards}"
+            )),
         );
         return;
     }
     // inside the window (7 days, the window is 14): retention and GC free nothing, and the copy
     // reads whole (TESTREVIEW27 gc_grace_keeps_within_window)
     suite
-        .run("gc_grace_keeps_within_window: 7 days later retention and GC free nothing", || async {
-            dh::set_fault(&r.node, json!({"clock_offset": 7 * 86_400})).await?;
-            r.admin("/admin/retention", json!({})).await?;
-            r.admin("/admin/gc-now", json!({})).await?;
-            // a GC pass that frees shards does so within seconds: watch for that long
-            let watch = Instant::now();
-            while watch.elapsed() < Duration::from_secs(20) {
-                let now = shards_of(&r.status().await?);
-                if now < before {
-                    return Err(format!("shards {before} -> {now} inside the window"));
+        .run(
+            "gc_grace_keeps_within_window: 7 days later retention and GC free nothing",
+            || async {
+                dh::set_fault(&r.node, json!({"clock_offset": 7 * 86_400})).await?;
+                r.admin("/admin/retention", json!({})).await?;
+                r.admin("/admin/gc-now", json!({})).await?;
+                // a GC pass that frees shards does so within seconds: watch for that long
+                let watch = Instant::now();
+                while watch.elapsed() < Duration::from_secs(20) {
+                    let now = shards_of(&r.status().await?);
+                    if now < before {
+                        return Err(format!("shards {before} -> {now} inside the window"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            let copied = r.get(&copy).await?;
-            if copied.0 != 200 || blake3::hash(&copied.1).as_bytes() != &x_hash {
-                return Err(format!("the copy: {}", copied.0));
-            }
-            Ok(format!("{before} shards kept for 20 s, the copy whole"))
-        })
+                let copied = r.get(&copy).await?;
+                if copied.0 != 200 || blake3::hash(&copied.1).as_bytes() != &x_hash {
+                    return Err(format!("the copy: {}", copied.0));
+                }
+                Ok(format!("{before} shards kept for 20 s, the copy whole"))
+            },
+        )
         .await;
     suite
         .run("retention passes (15 days later) and GC runs", || async {
@@ -6420,7 +6499,9 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
                 }
                 // z's shards all go, not one of them (TESTREVIEW27 gc-grace)
                 if now + z_shards <= before {
-                    return Ok(format!("shards {before} -> {now} (z had {z_shards}), the copy whole"));
+                    return Ok(format!(
+                        "shards {before} -> {now} (z had {z_shards}), the copy whole"
+                    ));
                 }
                 if Instant::now() > deadline {
                     return Err(format!(
@@ -6854,13 +6935,20 @@ async fn slowloris(r: &Run<'_>, suite: &mut Suite) {
     }
     // dropped at the header timeout: not at once (a refusal), not never
     let header = Duration::from_secs(azinit::s3d::HEADER_READ_SECS.get());
-    let early = dropped.iter().filter(|d| **d + Duration::from_secs(2) < header).count();
+    let early = dropped
+        .iter()
+        .filter(|d| **d + Duration::from_secs(2) < header)
+        .count();
     let longest = dropped.iter().max().copied().unwrap_or(Duration::ZERO);
     suite.add(
         "every slow connection is dropped at the header timeout",
         Instant::now(),
         if !failed.is_empty() {
-            Err(format!("{} never connected: {:?}", failed.len(), &failed[..failed.len().min(3)]))
+            Err(format!(
+                "{} never connected: {:?}",
+                failed.len(),
+                &failed[..failed.len().min(3)]
+            ))
         } else if open > 0 {
             Err(format!("{open} of {slow} still open after 120 s"))
         } else if early > 0 {
@@ -6977,9 +7065,15 @@ async fn conn_reset(r: &Run<'_>, suite: &mut Suite) {
             if resets == 0 {
                 Err("the proxy reset no transfer".to_string())
             } else if acked.len() < 50 {
-                Err(format!("{} of 60 PUTs acknowledged, {resets} resets", acked.len()))
+                Err(format!(
+                    "{} of 60 PUTs acknowledged, {resets} resets",
+                    acked.len()
+                ))
             } else {
-                Ok(format!("{resets} resets, {} of 60 acknowledged", acked.len()))
+                Ok(format!(
+                    "{resets} resets, {} of 60 acknowledged",
+                    acked.len()
+                ))
             }
         }),
     );
@@ -7039,17 +7133,21 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
     let part = |i: u32| pattern(&format!("{key}#{i}"), 5 * 1024 * 1024 + i as usize);
     let mut upload: Option<(String, Vec<(u32, String)>)> = None;
     suite
-        .run("an upload begins before the jump (its first part)", || async {
-            let resp = send(&t.http, t.client.create_multipart((t.now)(), &key, ""))
-                .await
-                .map_err(|e| format!("{e:#}"))?;
-            let id = azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&resp.2), "UploadId")
-                .ok_or("no UploadId")?
-                .to_string();
-            let first = part_of(t, &key, &id, 1, part(1)).await?;
-            upload = Some((id.clone(), vec![first]));
-            Ok(id)
-        })
+        .run(
+            "an upload begins before the jump (its first part)",
+            || async {
+                let resp = send(&t.http, t.client.create_multipart((t.now)(), &key, ""))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let id =
+                    azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&resp.2), "UploadId")
+                        .ok_or("no UploadId")?
+                        .to_string();
+                let first = part_of(t, &key, &id, 1, part(1)).await?;
+                upload = Some((id.clone(), vec![first]));
+                Ok(id)
+            },
+        )
         .await;
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(5)).await;
@@ -7064,7 +7162,9 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
         }
     };
     suite
-        .run("the node's clock jumps 10 minutes ahead", || set_offset(600))
+        .run("the node's clock jumps 10 minutes ahead", || {
+            set_offset(600)
+        })
         .await;
     suite
         .run("a part of the upload while the clock is ahead", || async {
@@ -7081,7 +7181,8 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
             let (id, tags) = upload.clone().ok_or("no upload began")?;
             let done = send(
                 &t.http,
-                t.client.complete_multipart((t.now)(), &key, &id, &tags, vec![]),
+                t.client
+                    .complete_multipart((t.now)(), &key, &id, &tags, vec![]),
             )
             .await
             .map_err(|e| format!("complete: {e:#}"))?;
@@ -7177,38 +7278,47 @@ async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
     // the clients gone, S3 serves again (`wait_healthy` asks the admin port only;
     // TESTREVIEW27 fd_cap_s3_serves_after)
     suite
-        .run("fd_cap_s3_serves_after: S3 serves again once the idle clients went", || async {
-            let key = format!("chaos-store/{}/after-the-cap", r.sc.name);
-            let body = pattern(&key, 4096);
-            let deadline = Instant::now() + Duration::from_secs(60);
-            loop {
-                let put = r.put(&key, body.clone()).await;
-                let got = r.get(&key).await;
-                match (&put, &got) {
-                    (Ok((200, _)), Ok((200, b))) if *b == body => {
-                        return Ok("a PUT and its GET answered 200".to_string())
+        .run(
+            "fd_cap_s3_serves_after: S3 serves again once the idle clients went",
+            || async {
+                let key = format!("chaos-store/{}/after-the-cap", r.sc.name);
+                let body = pattern(&key, 4096);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let put = r.put(&key, body.clone()).await;
+                    let got = r.get(&key).await;
+                    match (&put, &got) {
+                        (Ok((200, _)), Ok((200, b))) if *b == body => {
+                            return Ok("a PUT and its GET answered 200".to_string())
+                        }
+                        _ if Instant::now() > deadline => {
+                            return Err(format!(
+                                "after 60 s: PUT {put:?}, GET {:?}",
+                                got.as_ref().map(|g| g.0)
+                            ))
+                        }
+                        _ => tokio::time::sleep(Duration::from_secs(2)).await,
                     }
-                    _ if Instant::now() > deadline => {
-                        return Err(format!("after 60 s: PUT {put:?}, GET {:?}", got.as_ref().map(|g| g.0)))
-                    }
-                    _ => tokio::time::sleep(Duration::from_secs(2)).await,
                 }
-            }
-        })
+            },
+        )
         .await;
     suite
-        .run(&format!("the node's file limit back to {before}"), || async {
-            let st = crate::ctx::async_command("prlimit")
-                .args([format!("--pid={pid}"), format!("--nofile={before}")])
-                .status()
-                .await
-                .map_err(|e| e.to_string())?;
-            if st.success() {
-                Ok(before.clone())
-            } else {
-                Err(format!("prlimit: {st}"))
-            }
-        })
+        .run(
+            &format!("the node's file limit back to {before}"),
+            || async {
+                let st = crate::ctx::async_command("prlimit")
+                    .args([format!("--pid={pid}"), format!("--nofile={before}")])
+                    .status()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if st.success() {
+                    Ok(before.clone())
+                } else {
+                    Err(format!("prlimit: {st}"))
+                }
+            },
+        )
         .await;
     let exp = Expect {
         expect_serving: false,
@@ -7347,7 +7457,11 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
             }
         };
         let Some(epoch) = epoch else {
-            suite.add("the node's map", Instant::now(), Err("it holds no epoch".into()));
+            suite.add(
+                "the node's map",
+                Instant::now(),
+                Err("it holds no epoch".into()),
+            );
             return;
         };
         suite
@@ -7685,7 +7799,9 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
         Instant::now(),
         match (before, after) {
             (Ok(a), Ok(b)) if b > a => Ok(format!("{} I/Os of {victim} slowed", b - a)),
-            (Ok(a), Ok(b)) => Err(format!("{victim}: {a} -> {b} hits: the fault touched nothing")),
+            (Ok(a), Ok(b)) => Err(format!(
+                "{victim}: {a} -> {b} hits: the fault touched nothing"
+            )),
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
     );
@@ -7705,7 +7821,9 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
             Instant::now(),
             match p99_of(ms) {
                 Some(p) if p < SPIKE_MS / 2 => Ok(format!("p99 {p} ms over {n}")),
-                Some(p) => Err(format!("p99 {p} ms over {n}: a request waited on the slow disk")),
+                Some(p) => Err(format!(
+                    "p99 {p} ms over {n}: a request waited on the slow disk"
+                )),
                 None => Err(format!("no {what} measured")),
             },
         );
@@ -7966,7 +8084,9 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
             // window below passes for any event page, resolved or not)
             let health = r.pg_report().await?;
             if let Some(since) = health.at_risk_since {
-                return Err(format!("groups still at risk since {since} after the repair"));
+                return Err(format!(
+                    "groups still at risk since {since} after the repair"
+                ));
             }
             // an event page holds for a day after its last event: once no group is at risk, no
             // event renews it. A pass after the repair, the watcher is asked a day after the
@@ -8006,7 +8126,11 @@ fn by_dc(dev: &DevView) -> Vec<Vec<DevNode>> {
 async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
     let gone = by_dc(r.dev()).pop().filter(|g| !g.is_empty());
     let Some(gone) = gone else {
-        suite.add("the servers of datacenter 3", Instant::now(), Err("none".into()));
+        suite.add(
+            "the servers of datacenter 3",
+            Instant::now(),
+            Err("none".into()),
+        );
         return;
     };
     let load = r.cx.load(r.sc.name);
@@ -8057,12 +8181,15 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let delay = azlin_proto::placement::liveness::DC_SUBSTITUTE_SECS.to_i64() + 30;
     suite
-        .run(&format!("the survivors' clocks move {delay} s on"), || async {
-            for n in &survivors {
-                dh::set_fault(n, json!({"clock_offset": delay})).await?;
-            }
-            Ok(format!("{} servers", survivors.len()))
-        })
+        .run(
+            &format!("the survivors' clocks move {delay} s on"),
+            || async {
+                for n in &survivors {
+                    dh::set_fault(n, json!({"clock_offset": delay})).await?;
+                }
+                Ok(format!("{} servers", survivors.len()))
+            },
+        )
         .await;
     worst_moment(r, suite).await;
     // a size no load object has: its chunk is found by its length on the disks
@@ -8070,21 +8197,24 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
     let key = format!("chaos-store/{}/after-the-delay", r.sc.name);
     let mut acked = false;
     suite
-        .run("dc_down_writes_acked_after_delay: a write is acknowledged", || async {
-            let deadline = Instant::now() + Duration::from_secs(120);
-            loop {
-                match r.put(&key, pattern(&key, SIZE)).await {
-                    Ok((200, _)) => {
-                        acked = true;
-                        return Ok("200".to_string());
+        .run(
+            "dc_down_writes_acked_after_delay: a write is acknowledged",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(120);
+                loop {
+                    match r.put(&key, pattern(&key, SIZE)).await {
+                        Ok((200, _)) => {
+                            acked = true;
+                            return Ok("200".to_string());
+                        }
+                        other if Instant::now() > deadline => {
+                            return Err(format!("no acknowledgement in 120 s: {other:?}"))
+                        }
+                        _ => tokio::time::sleep(Duration::from_secs(2)).await,
                     }
-                    other if Instant::now() > deadline => {
-                        return Err(format!("no acknowledgement in 120 s: {other:?}"))
-                    }
-                    _ => tokio::time::sleep(Duration::from_secs(2)).await,
                 }
-            }
-        })
+            },
+        )
         .await;
     if r.cx.dev.dev.mode == "vms" {
         suite.skip(
@@ -8106,9 +8236,14 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
                     }
                 }
                 if positions.len() == azlin_proto::placement::SHARDS {
-                    Ok(format!("positions {positions:?} on {} servers", survivors.len()))
+                    Ok(format!(
+                        "positions {positions:?} on {} servers",
+                        survivors.len()
+                    ))
                 } else {
-                    Err(format!("positions {positions:?} on the survivors, not all 6"))
+                    Err(format!(
+                        "positions {positions:?} on the survivors, not all 6"
+                    ))
                 }
             })
             .await;
@@ -8393,23 +8528,26 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
     }
     tokio::time::sleep(r.cx.hold(30)).await;
     suite
-        .run("shard_resets_on_every_link: the proxy reset transfers to every server", || async {
-            let st = proxy.status().await?;
-            let mut quiet = Vec::new();
-            let mut total = 0;
-            for (name, port) in &ports {
-                let hits = port.and_then(|p| st.hits.get(&p).copied()).unwrap_or(0);
-                total += hits;
-                if hits == 0 {
-                    quiet.push(name.clone());
+        .run(
+            "shard_resets_on_every_link: the proxy reset transfers to every server",
+            || async {
+                let st = proxy.status().await?;
+                let mut quiet = Vec::new();
+                let mut total = 0;
+                for (name, port) in &ports {
+                    let hits = port.and_then(|p| st.hits.get(&p).copied()).unwrap_or(0);
+                    total += hits;
+                    if hits == 0 {
+                        quiet.push(name.clone());
+                    }
                 }
-            }
-            if quiet.is_empty() {
-                Ok(format!("{total} resets over {} links", ports.len()))
-            } else {
-                Err(format!("no reset on the links to {quiet:?}"))
-            }
-        })
+                if quiet.is_empty() {
+                    Ok(format!("{total} resets over {} links", ports.len()))
+                } else {
+                    Err(format!("no reset on the links to {quiet:?}"))
+                }
+            },
+        )
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }
@@ -8588,7 +8726,10 @@ mod tests {
     /// shard, a backfill done before the upgrade began included.
     #[test]
     fn k13_upgrade_during_backfill_needs_shards_moved_after_the_upgrade_began() {
-        assert!(backfill_spanned(Ok(40), Ok(40)).is_err(), "done before the upgrade");
+        assert!(
+            backfill_spanned(Ok(40), Ok(40)).is_err(),
+            "done before the upgrade"
+        );
         assert!(backfill_spanned(Ok(0), Ok(0)).is_err());
         assert!(backfill_spanned(Ok(3), Ok(40)).is_ok());
         assert!(backfill_spanned(Err("no answer".into()), Ok(40)).is_err());
@@ -8604,7 +8745,11 @@ mod tests {
         assert_eq!(p99_of(Vec::new()), None);
         let mut ms = vec![10; 99];
         ms.push(SPIKE_MS);
-        assert_eq!(p99_of(ms.clone()), Some(10), "one spike in 100 is the 100th");
+        assert_eq!(
+            p99_of(ms.clone()),
+            Some(10),
+            "one spike in 100 is the 100th"
+        );
         ms.push(SPIKE_MS);
         assert_eq!(p99_of(ms), Some(SPIKE_MS), "two in 101 reach the p99");
         assert!(CATALOGUE

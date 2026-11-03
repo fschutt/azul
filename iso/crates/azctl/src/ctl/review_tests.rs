@@ -519,9 +519,7 @@ fn k3_azctl_state_files_are_replaced_whole() {
 /// everyone) instead of `write_private`: one with `.to_toml()` in it, or one of the next four
 /// that writes the variable a `let x = ....to_toml()` bound.
 fn node_toml_plain_writes(src: &str) -> Vec<String> {
-    let code = src
-        .find("#[cfg(test)]\nmod ")
-        .map_or(src, |at| &src[..at]);
+    let code = src.find("#[cfg(test)]\nmod ").map_or(src, |at| &src[..at]);
     let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
     let stmts: Vec<&str> = flat.split(';').collect();
     let mut bound: Vec<(usize, String)> = Vec::new();
@@ -580,7 +578,12 @@ fn no_node_toml_is_written_without_write_private() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl");
     let mut files = Vec::new();
     walk(&root, &mut files);
-    assert!(files.len() > 30, "{} files under {}", files.len(), root.display());
+    assert!(
+        files.len() > 30,
+        "{} files under {}",
+        files.len(),
+        root.display()
+    );
     let mut writers = 0;
     let mut bad = Vec::new();
     for f in &files {
@@ -591,7 +594,10 @@ fn no_node_toml_is_written_without_write_private() {
         }
     }
     assert!(writers >= 6, "the scan saw {writers} node.toml writers");
-    assert!(bad.is_empty(), "node.toml written with the default mode: {bad:#?}");
+    assert!(
+        bad.is_empty(),
+        "node.toml written with the default mode: {bad:#?}"
+    );
     // the scan itself finds both shapes
     assert_eq!(
         node_toml_plain_writes("std::fs::write(&p, toml.to_toml())?;").len(),

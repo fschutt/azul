@@ -237,7 +237,9 @@ fn a_receipt_for_another_bucket_or_with_the_wrong_shard_length_does_not_count() 
     }
     let mut rs = receipts_on_placement(&map, &c, &[0, 1, 2, 3]);
     rs.push(receipt(&map, &c, 4, p.disks[4]));
-    assert!(check(&map).chunk(ingest::bucket_id(BUCKET), &c, &rs).is_ok());
+    assert!(check(&map)
+        .chunk(ingest::bucket_id(BUCKET), &c, &rs)
+        .is_ok());
 }
 
 #[test]

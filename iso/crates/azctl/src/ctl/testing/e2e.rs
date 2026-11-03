@@ -785,7 +785,8 @@ pub async fn multipart_profile(t: &Target) -> Suite {
             let mut cat = Vec::new();
             for e in &etags {
                 cat.extend(
-                    azlin_proto::hex_decode(e).ok_or_else(|| format!("a part's ETag {e} is no MD5"))?,
+                    azlin_proto::hex_decode(e)
+                        .ok_or_else(|| format!("a part's ETag {e} is no MD5"))?,
                 );
             }
             let want = format!("{}-3", md5_hex(&cat));
@@ -1344,8 +1345,8 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             expect(last == "approved", format!("after 15 s: {last}"))?;
             // an approval seen within the first 4 s broke the loop before the check above: it is
             // checked here (TESTREVIEW27 e2e.rs:1218)
-            let after = approved_after
-                .ok_or_else(|| "approved, but no poll saw when".to_string())?;
+            let after =
+                approved_after.ok_or_else(|| "approved, but no poll saw when".to_string())?;
             expect(
                 after >= std::time::Duration::from_secs(4),
                 format!("approved after {} ms, before its 5 s", after.as_millis()),
@@ -1717,17 +1718,14 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         s.skip(what, "skipped: no node of this stack takes test faults");
         return s;
     }
-    s.run(
-        what,
-        || async {
-            let (done, behind) = restore_as_of().await?;
-            expect(
-                behind >= 2,
-                format!("the nodes' clocks stood {behind} s behind this machine's, not 2"),
-            )?;
-            Ok(format!("{done}, the nodes {behind} s behind"))
-        },
-    )
+    s.run(what, || async {
+        let (done, behind) = restore_as_of().await?;
+        expect(
+            behind >= 2,
+            format!("the nodes' clocks stood {behind} s behind this machine's, not 2"),
+        )?;
+        Ok(format!("{done}, the nodes {behind} s behind"))
+    })
     .await;
     // a clock left shifted skews every later check of this stack: its reset is a check too
     s.run("the nodes' clocks are this machine's again", || async {

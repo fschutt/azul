@@ -3562,7 +3562,11 @@ pub async fn locate_object(
         Ok(groups) => match Source::group_id(node).map(Some).absent_is(None) {
             Ok(id) => {
                 let dir = dir_for(&groups, id.as_deref()).dir;
-                match root.at(&dir).get(&path, Some((0, 0)), ByteSize::new(1)).await {
+                match root
+                    .at(&dir)
+                    .get(&path, Some((0, 0)), ByteSize::new(1))
+                    .await
+                {
                     Ok(Some(_)) => (dir, Some(true), String::new()),
                     Ok(None) => (dir, Some(false), String::new()),
                     Err(e) => (dir, None, e.to_string()),

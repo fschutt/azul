@@ -596,7 +596,11 @@ fn an_unreported_smart_count_is_unknown_not_0() {
         r
     };
     let known = ops::disk_row(&row(Some("3")), &[], &[]);
-    assert_eq!((known.pending, known.reallocated), (Some(3), Some(3)), "setup");
+    assert_eq!(
+        (known.pending, known.reallocated),
+        (Some(3), Some(3)),
+        "setup"
+    );
     let unknown = ops::disk_row(&row(None), &[], &[]);
     assert_eq!(
         (unknown.pending, unknown.reallocated),

@@ -1461,7 +1461,10 @@ async fn first_map(
     // serve S3 from, so `up` is done once every one has
     let deadline = std::time::Instant::now() + Duration::from_secs(180);
     for nd in nodes {
-        while !super::testing::dev_helpers::placed(nd).await.unwrap_or(false) {
+        while !super::testing::dev_helpers::placed(nd)
+            .await
+            .unwrap_or(false)
+        {
             anyhow::ensure!(
                 std::time::Instant::now() < deadline,
                 "{}: no placed storage 180 s after the map",
@@ -2311,7 +2314,11 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 
 /// [`spawn_token`] with the methods `(provider, "m1,m2")` switched on for those providers in
 /// place of the stack's own (the contract test switches one off).
-pub fn spawn_token_with(dir: &Path, dev: &DevJson, methods: &[(String, String)]) -> anyhow::Result<()> {
+pub fn spawn_token_with(
+    dir: &Path,
+    dev: &DevJson,
+    methods: &[(String, String)],
+) -> anyhow::Result<()> {
     let year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
     crate::token_native::ensure_keys_file(
         Some(&dir.join(ISSUER_KEYS_FILE)),

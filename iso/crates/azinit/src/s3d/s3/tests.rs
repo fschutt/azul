@@ -1108,12 +1108,48 @@ fn the_front_answers_each_drive_state_and_op_as_pinned() {
     let deletes = ["DeleteObject", "DeleteObjects", "AbortMultipartUpload"];
     // (reason, reads, writes, deletes, the code of a refused write)
     let table = [
-        (ReadOnlyWhy::Unpaid, true, false, true, AzlinError::ReadOnlyUnpaid),
-        (ReadOnlyWhy::Operator, true, false, true, AzlinError::ReadOnlyOperator),
-        (ReadOnlyWhy::Moving, true, false, true, AzlinError::ReadOnlyMoving),
-        (ReadOnlyWhy::LockdownPending, true, false, false, AzlinError::ReadOnlyLockdown),
-        (ReadOnlyWhy::Unknown, true, false, false, AzlinError::ReadOnlyOperator),
-        (ReadOnlyWhy::Archived, false, false, false, AzlinError::DriveArchived),
+        (
+            ReadOnlyWhy::Unpaid,
+            true,
+            false,
+            true,
+            AzlinError::ReadOnlyUnpaid,
+        ),
+        (
+            ReadOnlyWhy::Operator,
+            true,
+            false,
+            true,
+            AzlinError::ReadOnlyOperator,
+        ),
+        (
+            ReadOnlyWhy::Moving,
+            true,
+            false,
+            true,
+            AzlinError::ReadOnlyMoving,
+        ),
+        (
+            ReadOnlyWhy::LockdownPending,
+            true,
+            false,
+            false,
+            AzlinError::ReadOnlyLockdown,
+        ),
+        (
+            ReadOnlyWhy::Unknown,
+            true,
+            false,
+            false,
+            AzlinError::ReadOnlyOperator,
+        ),
+        (
+            ReadOnlyWhy::Archived,
+            false,
+            false,
+            false,
+            AzlinError::DriveArchived,
+        ),
     ];
     for (why, read, write, delete, code) in table {
         for op in reads {
@@ -1143,14 +1179,32 @@ fn the_front_answers_each_drive_state_and_op_as_pinned() {
     // a ban: within its grace reads only, no links; past it nothing; the operator always
     let grace = Some(now + 3_600);
     for op in reads {
-        assert!(auth::ban_refusal(grace, op, false, false, now).is_none(), "banned {op}");
-        assert!(auth::ban_refusal(grace, op, true, false, now).is_some(), "banned link {op}");
-        assert!(auth::ban_refusal(Some(now), op, false, false, now).is_some(), "closed {op}");
-        assert!(auth::ban_refusal(Some(now), op, false, true, now).is_none(), "operator {op}");
+        assert!(
+            auth::ban_refusal(grace, op, false, false, now).is_none(),
+            "banned {op}"
+        );
+        assert!(
+            auth::ban_refusal(grace, op, true, false, now).is_some(),
+            "banned link {op}"
+        );
+        assert!(
+            auth::ban_refusal(Some(now), op, false, false, now).is_some(),
+            "closed {op}"
+        );
+        assert!(
+            auth::ban_refusal(Some(now), op, false, true, now).is_none(),
+            "operator {op}"
+        );
     }
     for op in writes.iter().chain(&deletes) {
-        assert!(auth::ban_refusal(grace, op, false, false, now).is_some(), "banned {op}");
-        assert!(auth::ban_refusal(Some(now), op, false, false, now).is_some(), "closed {op}");
+        assert!(
+            auth::ban_refusal(grace, op, false, false, now).is_some(),
+            "banned {op}"
+        );
+        assert!(
+            auth::ban_refusal(Some(now), op, false, false, now).is_some(),
+            "closed {op}"
+        );
     }
     // a move's freeze: the owner's deletes and reads go on, writes wait
     for op in reads.iter().chain(&deletes) {
@@ -1158,7 +1212,10 @@ fn the_front_answers_each_drive_state_and_op_as_pinned() {
     }
     for op in writes {
         assert!(auth::move_freeze_refuses(op, false, true), "frozen {op}");
-        assert!(!auth::move_freeze_refuses(op, true, true), "the mover's {op}");
+        assert!(
+            !auth::move_freeze_refuses(op, true, true),
+            "the mover's {op}"
+        );
     }
 }
 

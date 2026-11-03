@@ -801,9 +801,18 @@ impl Ledger {
     /// sale before it with something left), a waiting sale newer than the booked one that rule
     /// picks - the reversal's own month may be that one. Before, the booked earlier month was
     /// taken back at its euros in its quarter, and the waiting month stayed sold.
-    fn waits_for(&self, named: Option<&str>, event: Option<i64>, waiting: &[(i64, Option<String>)]) -> bool {
+    fn waits_for(
+        &self,
+        named: Option<&str>,
+        event: Option<i64>,
+        waiting: &[(i64, Option<String>)],
+    ) -> bool {
         if let Some(n) = named {
-            if self.sales.iter().any(|t| t.sale.provider_ref.as_deref() == Some(n)) {
+            if self
+                .sales
+                .iter()
+                .any(|t| t.sale.provider_ref.as_deref() == Some(n))
+            {
                 return false;
             }
             if waiting.iter().any(|(_, r)| r.as_deref() == Some(n)) {

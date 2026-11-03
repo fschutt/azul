@@ -7,8 +7,8 @@
 //! debit" switch tests the read-only path.
 
 use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, Tx, TxError};
-use azlin_proto::units::Days;
 use azlin_proto::outcome::MayHaveApplied;
+use azlin_proto::units::Days;
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 

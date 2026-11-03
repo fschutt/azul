@@ -178,8 +178,13 @@ fn rule_hits(text: &str, rule: &Rule) -> Vec<usize> {
 /// `do update` or `do nothing`.
 fn written_upsert(into: &str) -> Vec<String> {
     [
-        format!("insert {into}(gen) values(?) on conflict(gen) do update set pubkey = excluded.pubkey"),
-        format!("INSERT {} (gen) VALUES (?) ON CONFLICT DO NOTHING", into.to_uppercase()),
+        format!(
+            "insert {into}(gen) values(?) on conflict(gen) do update set pubkey = excluded.pubkey"
+        ),
+        format!(
+            "INSERT {} (gen) VALUES (?) ON CONFLICT DO NOTHING",
+            into.to_uppercase()
+        ),
         format!("insert {into}(gen) values(?) \\\n            on conflict do nothing"),
     ]
     .iter()
@@ -192,10 +197,13 @@ fn written_upsert(into: &str) -> Vec<String> {
 /// statement, so the plain insert and `on conflict` in another statement are its clean cases.
 fn needles() -> Vec<Needle> {
     let clean: Vec<String> = OTHER.iter().map(|o| o.to_string()).collect();
-    let plain = RULES.iter().flat_map(|rule| rule.needles.iter()).map(|needle| {
-        let n = needle.to_string();
-        Needle::spanning(needle, move |code| hits(code, &n), &written(needle), &clean)
-    });
+    let plain = RULES
+        .iter()
+        .flat_map(|rule| rule.needles.iter())
+        .map(|needle| {
+            let n = needle.to_string();
+            Needle::spanning(needle, move |code| hits(code, &n), &written(needle), &clean)
+        });
     let upsert = RULES.iter().flat_map(|rule| rule.upserts.iter()).map(|into| {
         let n = into.to_string();
         let mut apart = clean.clone();
@@ -346,7 +354,11 @@ fn rf5_gate_finds_the_forms_a_paren_needle_missed() {
     ];
     for (what, sql) in planted {
         let src = format!("fn planted() {{\n    let sql = \"{sql}\";\n}}\n");
-        assert_eq!(rule_hits(&src, rule_of(what)), vec![2], "{what}: not found in {src:?}");
+        assert_eq!(
+            rule_hits(&src, rule_of(what)),
+            vec![2],
+            "{what}: not found in {src:?}"
+        );
     }
     let apart = [
         // the generation's own insert (azctl control.rs) and `on conflict` in another statement
@@ -357,7 +369,11 @@ fn rf5_gate_finds_the_forms_a_paren_needle_missed() {
     ];
     for other in apart {
         for rule in RULES {
-            assert!(rule_hits(other, rule).is_empty(), "{} in {other}", rule.what);
+            assert!(
+                rule_hits(other, rule).is_empty(),
+                "{} in {other}",
+                rule.what
+            );
         }
     }
 }

@@ -79,7 +79,10 @@ fn payer_forms() -> Vec<(&'static str, String)> {
         (PAYER_EMAIL, PAYER_EMAIL.to_lowercase()),
         (PAYER_EMAIL, PAYER_EMAIL.replace('@', "%40").to_lowercase()),
         // a JSON writer that escapes the `@` (TESTREVIEW27 contract.rs:107)
-        (PAYER_EMAIL, PAYER_EMAIL.replace('@', "\\u0040").to_lowercase()),
+        (
+            PAYER_EMAIL,
+            PAYER_EMAIL.replace('@', "\\u0040").to_lowercase(),
+        ),
         (PAYER_DOCUMENT, doc.to_string()),
         (PAYER_DOCUMENT, cpf),
     ]

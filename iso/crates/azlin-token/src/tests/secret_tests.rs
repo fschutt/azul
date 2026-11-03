@@ -29,7 +29,11 @@ fn k11_the_cash_key_and_the_platform_token_never_print() {
         shown.contains("acme") && shown.contains("Operator"),
         "{shown}"
     );
-    assert!(cash.code_for("ck_aaaaaaaaaaaaaaaaaaaaaaaaaa", 4990).is_some(), "the key still works");
+    assert!(
+        cash.code_for("ck_aaaaaaaaaaaaaaaaaaaaaaaaaa", 4990)
+            .is_some(),
+        "the key still works"
+    );
     // a broken address is named without its text (serde quotes it)
     let e = crate::cash::CashConfig::from_parts(
         Some("k".into()),

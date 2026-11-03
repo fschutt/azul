@@ -312,7 +312,11 @@ async fn wait_gone(node: &DevNode, limit: Duration) -> Result<(), String> {
     let until = Instant::now() + limit;
     while dev::pid_alive(pid) {
         if Instant::now() > until {
-            return Err(format!("{} still runs {} s after the cut", node.name, limit.as_secs()));
+            return Err(format!(
+                "{} still runs {} s after the cut",
+                node.name,
+                limit.as_secs()
+            ));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -364,12 +368,7 @@ async fn sleep_or_stop(d: Duration, stop: &AtomicBool) -> bool {
 
 /// Undoes one fault: faults cleared, a stopped node restarted, a frozen one thawed, the control
 /// plane started, the proxy cleared.
-async fn heal(
-    dev: &DevView,
-    node: &DevNode,
-    pick: Monkey,
-    proxy: Option<&Proxy>,
-) {
+async fn heal(dev: &DevView, node: &DevNode, pick: Monkey, proxy: Option<&Proxy>) {
     match pick {
         Monkey::KillNode | Monkey::PowerCut => {
             if let Err(e) = dh::restart_node(dev, node) {
@@ -664,9 +663,15 @@ fn judged(r: &SoakReport, faults: bool) -> Vec<(&'static str, Result<String, Str
     out.push((
         "objects were acknowledged and read back",
         if r.acked > 0 && r.reverified > 0 {
-            Ok(format!("{} acknowledged, {} re-reads", r.acked, r.reverified))
+            Ok(format!(
+                "{} acknowledged, {} re-reads",
+                r.acked, r.reverified
+            ))
         } else {
-            Err(format!("{} acknowledged, {} re-reads", r.acked, r.reverified))
+            Err(format!(
+                "{} acknowledged, {} re-reads",
+                r.acked, r.reverified
+            ))
         },
     ));
     out.push((
@@ -815,7 +820,9 @@ mod tests {
             ..full
         };
         let faults = judged(&unproved, true);
-        assert!(faults.iter().any(|(w, v)| w.contains("fired") && v.is_err()));
+        assert!(faults
+            .iter()
+            .any(|(w, v)| w.contains("fired") && v.is_err()));
     }
 
     #[test]

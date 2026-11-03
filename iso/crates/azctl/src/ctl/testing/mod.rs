@@ -106,7 +106,12 @@ impl Suite {
             Outcome::Skipped => "SKIP",
             Outcome::Pending => "PEND",
         };
-        say!("  {tag} {:<52} {:>6} ms  {}", name, ms, truncate(&detail, 90));
+        say!(
+            "  {tag} {:<52} {:>6} ms  {}",
+            name,
+            ms,
+            truncate(&detail, 90)
+        );
         self.checks.push(Check {
             name: name.into(),
             ok: outcome == Outcome::Passed,
@@ -205,7 +210,11 @@ pub fn summary(suites: &[Suite]) -> i32 {
     say!();
     for c in suites.iter().flat_map(|s| &s.checks).filter(|c| !c.ok) {
         if let Some(why) = proof::allowed_unrun(&c.detail).filter(|_| !fails_run(c)) {
-            say!("  not run (allowed: {why}): {}: {}", c.name, truncate(&c.detail, 200));
+            say!(
+                "  not run (allowed: {why}): {}: {}",
+                c.name,
+                truncate(&c.detail, 200)
+            );
         }
     }
     if failed == 0 {
@@ -350,7 +359,11 @@ mod gate_tests {
         }
         let unlisted: Vec<&(String, String)> = found
             .iter()
-            .filter(|(f, l)| !ALLOWED.iter().any(|(af, al, _)| f == af && l.trim() == al.trim()))
+            .filter(|(f, l)| {
+                !ALLOWED
+                    .iter()
+                    .any(|(af, al, _)| f == af && l.trim() == al.trim())
+            })
             .collect();
         assert!(
             unlisted.is_empty(),
@@ -367,7 +380,10 @@ mod gate_tests {
     fn rf1_no_admin_document_is_read_as_a_value() {
         let mut bad = Vec::new();
         for (name, text) in harness_sources() {
-            assert!(!text.contains("fn admin_json"), "{name}: admin_json is back");
+            assert!(
+                !text.contains("fn admin_json"),
+                "{name}: admin_json is back"
+            );
             let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let stmts: Vec<&str> = flat.split(';').collect();
             for (i, s) in stmts.iter().enumerate() {
@@ -385,7 +401,10 @@ mod gate_tests {
                     "admin_doc::<Value>",
                 ] {
                     if window.contains(value) {
-                        bad.push(format!("{name}: {}", s.chars().take(160).collect::<String>()));
+                        bad.push(format!(
+                            "{name}: {}",
+                            s.chars().take(160).collect::<String>()
+                        ));
                     }
                 }
             }

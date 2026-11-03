@@ -444,9 +444,14 @@ pub fn admit(d: &InvDisk, virtual_disks: bool) -> Verdict {
     // K5: a summary that says nothing about the disk's health (a SAS disk that answers only its
     // temperature page) is no evidence of a clean disk: neither an overall status nor a single
     // defect counter, so it is not admitted on a guess
-    let no_counter = [s.reallocated, s.pending, s.uncorrectable, s.offline_uncorrectable]
-        .iter()
-        .all(Option::is_none);
+    let no_counter = [
+        s.reallocated,
+        s.pending,
+        s.uncorrectable,
+        s.offline_uncorrectable,
+    ]
+    .iter()
+    .all(Option::is_none);
     if s.passed.is_none() && no_counter {
         return refuse(format!(
             "{}: SMART reports neither its overall health nor a defect counter: nothing says the disk is sound",

@@ -513,7 +513,8 @@ fn every_fix_the_configuration_check_names_parses() {
     assert!(named.len() >= 3, "{named:?}");
     for c in named {
         let words = c.split_whitespace().map(|w| {
-            if (w.starts_with('<') && w.ends_with('>')) || (w.starts_with('{') && w.ends_with('}')) {
+            if (w.starts_with('<') && w.ends_with('>')) || (w.starts_with('{') && w.ends_with('}'))
+            {
                 "1"
             } else {
                 w

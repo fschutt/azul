@@ -225,10 +225,16 @@ async fn r27_store_serves_open_disks_while_one_is_still_opening() {
     .expect("the store starts with the disk that opened");
     assert!(store.has_disk(2), "disk 2 serves");
     assert!(!store.has_disk(1), "disk 1 is still opening");
-    assert!(store.known(1), "known while it opens: nothing opens it a second time");
+    assert!(
+        store.known(1),
+        "known while it opens: nothing opens it a second time"
+    );
     let c = chunk(41);
     put(&store, 2, c, 0, 2000).await;
-    let (_, bytes) = store.get(Some(2), &skey(c, 0), None).await.expect("read back");
+    let (_, bytes) = store
+        .get(Some(2), &skey(c, 0), None)
+        .await
+        .expect("read back");
     assert_eq!(&bytes[..], &payload(&c, 0, 2000)[..]);
     // the lock goes: disk 1's open ends and it joins
     held.execute_batch("rollback").unwrap();

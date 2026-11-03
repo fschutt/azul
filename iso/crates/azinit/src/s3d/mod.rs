@@ -2431,7 +2431,10 @@ async fn membership_loop(node: Arc<Node>) {
             format!("changing the Raft voters {from:?} -> {to:?}"),
         );
         match node.raft.change_membership(want.clone()).await {
-            Ok(()) => status::status_event(azlin_proto::events::EventKind::Membership, format!("the Raft voters are {to:?}")),
+            Ok(()) => status::status_event(
+                azlin_proto::events::EventKind::Membership,
+                format!("the Raft voters are {to:?}"),
+            ),
             Err(e) => {
                 log::warn!(target: "azlin::membership", "changing the Raft voters {from:?} -> {to:?}: {e}")
             }

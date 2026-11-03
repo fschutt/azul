@@ -1395,9 +1395,14 @@ mod tests {
             }
             let api = Platform::new(MINTED, 200);
             let now = 1_791_590_400;
-            let done =
-                ready(renew_node_tokens(&client, &api, &platform(), Some(&[m.clone()]), now))
-                    .unwrap();
+            let done = ready(renew_node_tokens(
+                &client,
+                &api,
+                &platform(),
+                Some(&[m.clone()]),
+                now,
+            ))
+            .unwrap();
             assert_eq!(api.asked.lock().unwrap().len(), 1, "the token was minted");
             (done, db.count("from node_tokens"))
         };

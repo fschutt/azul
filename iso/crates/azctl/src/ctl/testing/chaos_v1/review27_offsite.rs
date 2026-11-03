@@ -204,12 +204,15 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
     // a slow target: the restore takes about 1.5 s per object, the clients' writes milliseconds;
     // the race key's object 20 s more
     suite
-        .run("the WebDAV target answers in 1.5 s, the race key's object in 20 s", || {
-            dav_fault(json!({
-                "latency_ms": 1500,
-                "slow_get": {"suffix": race_suffix, "ms": 20_000},
-            }))
-        })
+        .run(
+            "the WebDAV target answers in 1.5 s, the race key's object in 20 s",
+            || {
+                dav_fault(json!({
+                    "latency_ms": 1500,
+                    "slow_get": {"suffix": race_suffix, "ms": 20_000},
+                }))
+            },
+        )
         .await;
     suite
         .run("the off-site restore starts", || {
@@ -461,7 +464,11 @@ async fn restore_many_under_a_cap(r: &Run<'_>, suite: &mut Suite) {
     let baseline = match node_rss(r).await {
         Ok(b) => b,
         Err(e) => {
-            suite.add("the node's memory before the restore", Instant::now(), Err(e));
+            suite.add(
+                "the node's memory before the restore",
+                Instant::now(),
+                Err(e),
+            );
             return;
         }
     };

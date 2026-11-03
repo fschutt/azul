@@ -664,7 +664,10 @@ pub async fn run(node: Arc<Node>) {
                 .as_ref()
                 .is_some_and(|(w, at)| w == &why && now() - at < 300);
             if !repeat {
-                super::status::status_event(azlin_proto::events::EventKind::Upgrade, format!("upgrade to {want} waits: {why}"));
+                super::status::status_event(
+                    azlin_proto::events::EventKind::Upgrade,
+                    format!("upgrade to {want} waits: {why}"),
+                );
                 last_wait = Some((why, now()));
             }
             continue;

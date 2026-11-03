@@ -25,7 +25,11 @@ pub const S3TESTS_FILE: &str = "s3tests/functional/test_s3.py";
 fn checkout() -> anyhow::Result<PathBuf> {
     let dir = cache_dir().join(format!("s3-tests-{}", &S3TESTS_PIN[..12]));
     let git = |args: &[&str]| -> anyhow::Result<std::process::Output> {
-        Ok(crate::ctx::command("git").arg("-C").arg(&dir).args(args).output()?)
+        Ok(crate::ctx::command("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()?)
     };
     if !dir.join(S3TESTS_FILE).exists() {
         std::fs::create_dir_all(&dir)?;
@@ -296,11 +300,20 @@ mod tests {
     #[test]
     fn s3tests_run_at_their_pin() {
         assert_eq!(S3TESTS_PIN.len(), 40);
-        assert!(S3TESTS_PIN.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(S3TESTS_PIN
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert!(S3TESTS_FILE.starts_with("s3tests/") && !S3TESTS_FILE.contains("boto3"));
         let src = include_str!("s3tests.rs");
         let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())];
-        assert!(!code.contains("\"--depth\", \"1\", S3TESTS_REPO]"), "a clone of upstream's HEAD");
-        assert_eq!(code.matches("S3TESTS_FILE,").count(), 2, "both pytest runs name the pinned file");
+        assert!(
+            !code.contains("\"--depth\", \"1\", S3TESTS_REPO]"),
+            "a clone of upstream's HEAD"
+        );
+        assert_eq!(
+            code.matches("S3TESTS_FILE,").count(),
+            2,
+            "both pytest runs name the pinned file"
+        );
     }
 }

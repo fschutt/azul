@@ -255,17 +255,26 @@ mod tests {
         let mut flipped = sealed.clone();
         flipped[sealed.len() / 2] ^= 1;
         assert!(matches!(block.unseal(&flipped), Err(KeyError::Unseal)));
-        assert!(matches!(block.unseal(&sealed[..sealed.len() - 1]), Err(KeyError::Unseal)));
+        assert!(matches!(
+            block.unseal(&sealed[..sealed.len() - 1]),
+            Err(KeyError::Unseal)
+        ));
         assert!(matches!(block.unseal(&sealed[..10]), Err(KeyError::Unseal)));
         assert!(matches!(block.unseal(&[]), Err(KeyError::Unseal)));
-        assert!(matches!(block.unseal_b64("not base64!"), Err(KeyError::Encoding)));
+        assert!(matches!(
+            block.unseal_b64("not base64!"),
+            Err(KeyError::Encoding)
+        ));
         assert!(matches!(
             seal_to("not base64!", b"x"),
             Err(KeyError::Encoding)
         ));
         for n in [31usize, 33] {
             let short = b64(&vec![7u8; n]);
-            assert!(matches!(Seed::from_b64(&short), Err(KeyError::Length(m)) if m == n), "{n}");
+            assert!(
+                matches!(Seed::from_b64(&short), Err(KeyError::Length(m)) if m == n),
+                "{n}"
+            );
             assert!(matches!(BoxKey::from_b64(&short), Err(KeyError::Length(m)) if m == n));
             assert!(matches!(seal_to(&short, b"x"), Err(KeyError::Length(m)) if m == n));
             assert!(matches!(
@@ -278,16 +287,28 @@ mod tests {
         let (pk, _) = seed.public_keys();
         let sig = ed::sign_b64(&seed.identity(), b"hello");
         let raw = b64_decode(&sig).unwrap();
-        assert!(matches!(ed::verify_b64(&pk, b"hello", &b64(&raw[..63])), Err(KeyError::Encoding)));
+        assert!(matches!(
+            ed::verify_b64(&pk, b"hello", &b64(&raw[..63])),
+            Err(KeyError::Encoding)
+        ));
         let mut long = raw.clone();
         long.push(0);
-        assert!(matches!(ed::verify_b64(&pk, b"hello", &b64(&long)), Err(KeyError::Encoding)));
-        assert!(matches!(ed::verify_b64(&pk, b"hello", "!!"), Err(KeyError::Encoding)));
+        assert!(matches!(
+            ed::verify_b64(&pk, b"hello", &b64(&long)),
+            Err(KeyError::Encoding)
+        ));
+        assert!(matches!(
+            ed::verify_b64(&pk, b"hello", "!!"),
+            Err(KeyError::Encoding)
+        ));
         let mut bent = raw.clone();
         bent[0] ^= 1;
         assert!(ed::verify_b64(&pk, b"hello", &b64(&bent)).is_err());
         let (other, _) = Seed::generate().public_keys();
-        assert!(matches!(ed::verify_b64(&other, b"hello", &sig), Err(KeyError::Signature)));
+        assert!(matches!(
+            ed::verify_b64(&other, b"hello", &sig),
+            Err(KeyError::Signature)
+        ));
         ed::verify_b64(&pk, b"hello", &sig).unwrap();
     }
 

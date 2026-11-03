@@ -123,10 +123,15 @@ fn a_link_whose_manifest_url_is_another_share_s_is_refused() {
     let link = format!("https://view.azlin.io/#m={}&k={key}", encoded(&url));
     assert_eq!(
         parse_link(&link),
-        Err(ShareError::BadLink("the manifest's URL is another share's".into()))
+        Err(ShareError::BadLink(
+            "the manifest's URL is another share's".into()
+        ))
     );
     // a URL with no key in its path, or that does not decode
-    let bare = format!("https://view.azlin.io/#m={}&k={key}", encoded("https://b1.s3.azlin.io/d-x"));
+    let bare = format!(
+        "https://view.azlin.io/#m={}&k={key}",
+        encoded("https://b1.s3.azlin.io/d-x")
+    );
     assert!(matches!(parse_link(&bare), Err(ShareError::BadLink(_))));
     let broken = format!("https://view.azlin.io/#m=%ZZ&k={key}");
     assert!(matches!(parse_link(&broken), Err(ShareError::BadLink(_))));

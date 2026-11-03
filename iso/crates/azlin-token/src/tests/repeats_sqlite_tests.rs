@@ -27,7 +27,12 @@ const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 
 /// The family `id` as stored.
 fn family(db: &Sqlite, id: &str) -> FamilyRow {
-    let text = |col: &str| one(db, &format!("select {col} from drive_tokens where family = '{id}'"));
+    let text = |col: &str| {
+        one(
+            db,
+            &format!("select {col} from drive_tokens where family = '{id}'"),
+        )
+    };
     let int = |col: &str| text(col).and_then(|v| v.parse::<i64>().ok());
     FamilyRow {
         family: id.to_string(),
@@ -55,7 +60,8 @@ fn rewrite(db: &Sqlite, f: &FamilyRow) {
 
 /// The one family the first try granted (live, not the owner's `f_p`).
 fn granted(db: &Sqlite) -> String {
-    let live = db.column("select family from drive_tokens where family != 'f_p' and revoked_at is null");
+    let live =
+        db.column("select family from drive_tokens where family != 'f_p' and revoked_at is null");
     assert_eq!(live.len(), 1, "one family granted: {live:?}");
     live[0].clone().unwrap_or_default()
 }
@@ -89,11 +95,22 @@ fn locked_down_halfway() -> (Service<Sqlite>, Sqlite, String) {
 fn a_lockdown_whose_writes_fail_after_the_revocation_answers_the_same_device_again() {
     let (svc, db, f) = locked_down_halfway();
     assert!(
-        one(&db, "select revoked_at from drive_tokens where family = 'f_p'").is_some(),
+        one(
+            &db,
+            "select revoked_at from drive_tokens where family = 'f_p'"
+        )
+        .is_some(),
         "the lockdown revoked the asking device's family"
     );
-    assert_eq!(db.count("from idempotent_answers"), 1, "kept with the revocation");
-    assert!(!family(&db, &f).current_used, "its token was never presented");
+    assert_eq!(
+        db.count("from idempotent_answers"),
+        1,
+        "kept with the revocation"
+    );
+    assert!(
+        !family(&db, &f).current_used,
+        "its token was never presented"
+    );
     assert_eq!(
         one(&db, "select lockdown_until from buckets where name = 'd-x'"),
         None,
@@ -106,7 +123,10 @@ fn a_lockdown_whose_writes_fail_after_the_revocation_answers_the_same_device_aga
     assert_eq!(family_in(token), f, "the grant of the first try: {body}");
     assert_eq!(generation_in(token), 1, "rotated once more: {body}");
     assert_eq!(family(&db, &f).generation, 1);
-    assert!(body["credentials"]["access_key_id"].is_string(), "a whole grant: {body}");
+    assert!(
+        body["credentials"]["access_key_id"].is_string(),
+        "a whole grant: {body}"
+    );
     assert_eq!(db.count("from drive_tokens"), 2, "no second family");
     let pause = T + crate::drives::LOCKDOWN_DELETE_PAUSE_SECS.to_i64();
     assert_eq!(
@@ -196,7 +216,11 @@ fn a_kept_answer_is_never_given_to_another_caller_with_the_same_key() {
     }
     let r = ask(&svc, req, T + 60);
     assert_ne!(r.status, 200, "{}", body_of(&r));
-    assert_eq!(family(&db, &f).generation, 0, "the first's grant not rotated for it");
+    assert_eq!(
+        family(&db, &f).generation,
+        0,
+        "the first's grant not rotated for it"
+    );
     let theirs = azlin_proto::hex(&azlin_proto::sha256(b"family:f_p"));
     assert_eq!(
         db.column("select caller_hash from idempotent_answers"),
@@ -236,7 +260,10 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
     let (svc, db) = claimable(0);
     let r = ask(&svc, claim(KEY), T);
     assert_eq!(r.status, 201, "{}", body_of(&r));
-    assert_eq!(generation_in(body_of(&r)["drive_token"].as_str().unwrap_or_default()), 0);
+    assert_eq!(
+        generation_in(body_of(&r)["drive_token"].as_str().unwrap_or_default()),
+        0
+    );
     assert_eq!(
         one(&db, "select claims from drive_claims"),
         Some("1".into()),
@@ -247,7 +274,10 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
         let r = ask(&svc, claim(KEY), T + 5 * n);
         let body = body_of(&r);
         assert_eq!(r.status, 201, "repeat {n}: {body}");
-        assert_eq!(body["member"], "pickup-1", "the first pick-up's member: {body}");
+        assert_eq!(
+            body["member"], "pickup-1",
+            "the first pick-up's member: {body}"
+        );
         assert_eq!(
             body["claims_left"],
             crate::pool::CLAIMS_MAX - 1,
@@ -256,8 +286,16 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
         let token = body["drive_token"].as_str().unwrap_or_default();
         assert_eq!(family_in(token), f, "repeat {n}: {body}");
         assert_eq!(generation_in(token), n, "repeat {n}: {body}");
-        assert_eq!(one(&db, "select claims from drive_claims"), Some("1".into()), "repeat {n}");
-        assert_eq!(db.count("from drive_tokens"), 2, "repeat {n}: no second family");
+        assert_eq!(
+            one(&db, "select claims from drive_claims"),
+            Some("1".into()),
+            "repeat {n}"
+        );
+        assert_eq!(
+            db.count("from drive_tokens"),
+            2,
+            "repeat {n}: no second family"
+        );
     }
 }
 
@@ -267,7 +305,12 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
 fn the_last_pick_up_whose_answer_was_lost_is_answered_although_none_is_left() {
     let (svc, db) = claimable(crate::pool::CLAIMS_MAX - 1);
     let r = ask(&svc, claim(KEY), T);
-    assert_eq!(r.status, 201, "the answer the app never got: {}", body_of(&r));
+    assert_eq!(
+        r.status,
+        201,
+        "the answer the app never got: {}",
+        body_of(&r)
+    );
     assert_eq!(
         one(&db, "select claims from drive_claims"),
         Some(crate::pool::CLAIMS_MAX.to_string()),
@@ -286,15 +329,29 @@ fn the_last_pick_up_whose_answer_was_lost_is_answered_although_none_is_left() {
 #[test]
 fn a_member_whose_answer_was_lost_is_the_same_member_when_asked_again() {
     let (svc, db) = paid_drive();
-    let add = || keyed(call("POST", "/v1/drives/d_x/members", r#"{"member": "laptop"}"#), KEY);
+    let add = || {
+        keyed(
+            call("POST", "/v1/drives/d_x/members", r#"{"member": "laptop"}"#),
+            KEY,
+        )
+    };
     let r = ask(&svc, add(), T);
-    assert_eq!(r.status, 201, "the answer the app never got: {}", body_of(&r));
+    assert_eq!(
+        r.status,
+        201,
+        "the answer the app never got: {}",
+        body_of(&r)
+    );
     let f = granted(&db);
     let r = ask(&svc, add(), T + 5);
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     assert_eq!(body["member"], "laptop", "{body}");
-    assert_eq!(family_in(body["drive_token"].as_str().unwrap_or_default()), f, "{body}");
+    assert_eq!(
+        family_in(body["drive_token"].as_str().unwrap_or_default()),
+        f,
+        "{body}"
+    );
     assert_eq!(db.count("from drive_tokens"), 2, "no second device");
     assert_eq!(db.count("from drive_members where member = 'laptop'"), 1);
 }
@@ -309,7 +366,12 @@ fn a_restore_whose_answer_was_lost_is_queued_once() {
         keyed(call("POST", "/v1/drives/d_x/restore", &body), KEY)
     };
     let r = ask(&svc, restore(), T);
-    assert_eq!(r.status, 202, "the answer the app never got: {}", body_of(&r));
+    assert_eq!(
+        r.status,
+        202,
+        "the answer the app never got: {}",
+        body_of(&r)
+    );
     let id = one(&db, "select id from restore_requests").expect("queued by the first try");
     let r = ask(&svc, restore(), T + 5);
     let body = body_of(&r);
@@ -336,7 +398,8 @@ fn with_keys(keys: &[(&str, &SigningKey)]) -> (Service<Sqlite>, Sqlite) {
 fn add_key(by: &SigningKey, new: &SigningKey, label: &str) -> Request {
     let what = format!("recovery-add:d_x:{}:{NONCE}", public(new));
     let sig = azlin_proto::keys::ed::sign_b64(by, what.as_bytes());
-    let body = json!({"recovery_pubkey": public(new), "label": label, "nonce": NONCE, "signature": sig});
+    let body =
+        json!({"recovery_pubkey": public(new), "label": label, "nonce": NONCE, "signature": sig});
     call("POST", "/v1/drives/d_x/recovery_keys", &body.to_string())
 }
 
@@ -374,12 +437,18 @@ fn the_ten_key_limit_and_the_duplicate_check_are_part_of_the_insert() {
     let (kit, passkey) = (key(1), key(2));
     // the same key, added by another device meanwhile
     let (svc, db) = with_keys(&[("rk_kit", &kit)]);
-    db.interleave("insert into recovery_keys", &recovery_key("rk_other", &passkey, "other"));
+    db.interleave(
+        "insert into recovery_keys",
+        &recovery_key("rk_other", &passkey, "other"),
+    );
     let r = ask(&svc, add_key(&kit, &passkey, "passkey"), T);
     assert_eq!(r.status, 409, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "recovery_key_exists");
     assert_eq!(
-        db.count(&format!("from recovery_keys where pubkey = '{}'", public(&passkey))),
+        db.count(&format!(
+            "from recovery_keys where pubkey = '{}'",
+            public(&passkey)
+        )),
         1,
         "the key once"
     );
@@ -389,7 +458,10 @@ fn the_ten_key_limit_and_the_duplicate_check_are_part_of_the_insert() {
     let refs: Vec<(&str, &SigningKey)> = held.iter().map(|(i, k)| (i.as_str(), k)).collect();
     let (svc, db) = with_keys(&refs);
     assert_eq!(db.count("from recovery_keys"), 9);
-    db.interleave("insert into recovery_keys", &recovery_key("rk_tenth", &key(30), "tenth"));
+    db.interleave(
+        "insert into recovery_keys",
+        &recovery_key("rk_tenth", &key(30), "tenth"),
+    );
     let r = ask(&svc, add_key(&kit, &passkey, "passkey"), T);
     assert_eq!(r.status, 409, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "too_many_recovery_keys");
@@ -401,7 +473,8 @@ fn the_ten_key_limit_and_the_duplicate_check_are_part_of_the_insert() {
     assert_eq!(db.count("from recovery_keys"), 2);
     // and the table itself holds a drive's key once
     assert!(
-        db.try_exec(&recovery_key("rk_dup", &passkey, "dup")).is_err(),
+        db.try_exec(&recovery_key("rk_dup", &passkey, "dup"))
+            .is_err(),
         "the unique index on (drive, pubkey)"
     );
 }
@@ -414,14 +487,24 @@ fn a_second_recovery_lockdown_while_one_is_pending_is_refused_and_keeps_the_cloc
     let (svc, db) = with_keys(&[("rk_kit", &kit), ("rk_passkey", &passkey)]);
     let r = ask(&svc, recovery_lockdown(&kit, "nonce-0123456789abcdef"), T);
     assert_eq!(r.status, 202, "{}", body_of(&r));
-    let clock = one(&db, "select lockdown_pending_until from drives where id = 'd_x'");
+    let clock = one(
+        &db,
+        "select lockdown_pending_until from drives where id = 'd_x'",
+    );
     assert!(clock.is_some(), "pending");
-    let r = ask(&svc, recovery_lockdown(&passkey, "nonce-another-0123456789"), T + 3600);
+    let r = ask(
+        &svc,
+        recovery_lockdown(&passkey, "nonce-another-0123456789"),
+        T + 3600,
+    );
     assert_eq!(r.status, 409, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "lockdown_pending");
     assert!(body_of(&r)["pending_until"].is_string());
     assert_eq!(
-        one(&db, "select lockdown_pending_until from drives where id = 'd_x'"),
+        one(
+            &db,
+            "select lockdown_pending_until from drives where id = 'd_x'"
+        ),
         clock,
         "the clock kept"
     );
@@ -453,10 +536,18 @@ fn a_recovery_key_whose_answer_was_lost_is_added_once() {
     let (svc, db) = with_keys(&[("rk_kit", &kit)]);
     let add = || keyed(add_key(&kit, &passkey, "passkey"), KEY);
     let r = ask(&svc, add(), T);
-    assert_eq!(r.status, 201, "the answer the app never got: {}", body_of(&r));
+    assert_eq!(
+        r.status,
+        201,
+        "the answer the app never got: {}",
+        body_of(&r)
+    );
     let id = one(
         &db,
-        &format!("select id from recovery_keys where pubkey = '{}'", public(&passkey)),
+        &format!(
+            "select id from recovery_keys where pubkey = '{}'",
+            public(&passkey)
+        ),
     )
     .expect("the first try stored the key");
     let r = ask(&svc, add(), T + 5);
@@ -474,8 +565,17 @@ fn a_recovery_key_whose_answer_was_lost_is_added_once() {
 fn a_recovery_lockdown_whose_answer_was_lost_hands_the_same_family_to_a_new_signature() {
     let kit = key(1);
     let (svc, db) = with_keys(&[("rk_kit", &kit)]);
-    let r = ask(&svc, keyed(recovery_lockdown(&kit, "nonce-0123456789abcdef"), KEY), T);
-    assert_eq!(r.status, 202, "the answer the app never got: {}", body_of(&r));
+    let r = ask(
+        &svc,
+        keyed(recovery_lockdown(&kit, "nonce-0123456789abcdef"), KEY),
+        T,
+    );
+    assert_eq!(
+        r.status,
+        202,
+        "the answer the app never got: {}",
+        body_of(&r)
+    );
     let f = granted(&db);
     assert_eq!(family(&db, &f).member, PENDING);
     let again = keyed(recovery_lockdown(&kit, "nonce-another-0123456789"), KEY);
@@ -487,7 +587,11 @@ fn a_recovery_lockdown_whose_answer_was_lost_hands_the_same_family_to_a_new_sign
     assert_eq!(generation_in(token), 1, "{answer}");
     assert!(answer["pending_until"].is_string(), "{answer}");
     assert_eq!(db.count("from drive_tokens"), 2, "no second pending family");
-    assert_eq!(db.count("from recovery_nonces"), 2, "the new nonce counts once");
+    assert_eq!(
+        db.count("from recovery_nonces"),
+        2,
+        "the new nonce counts once"
+    );
 }
 
 // ---- a refresh whose answer was lost -----------------------------------------------------------
@@ -532,7 +636,11 @@ fn refresh_with(token: &str) -> Request {
 }
 
 fn revoked(db: &Sqlite) -> bool {
-    one(db, "select revoked_at from drive_tokens where family = 'f_r'").is_some()
+    one(
+        db,
+        "select revoked_at from drive_tokens where family = 'f_r'",
+    )
+    .is_some()
 }
 
 /// A refresh whose answer was lost is answered again from the token the device still holds,
@@ -545,14 +653,23 @@ fn a_refresh_whose_answer_was_lost_is_answered_again_from_the_same_token() {
     let r = ask(&svc, refresh_with(HELD), T);
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
-    let lost = body["drive_token"].as_str().expect("the next token").to_string();
-    assert!(!family(&db, "f_r").current_used, "nobody presented the new token yet");
+    let lost = body["drive_token"]
+        .as_str()
+        .expect("the next token")
+        .to_string();
+    assert!(
+        !family(&db, "f_r").current_used,
+        "nobody presented the new token yet"
+    );
     // the answer never arrived: the device asks again with the token it still holds
     let r = ask(&svc, refresh_with(HELD), T + 5);
     let body = body_of(&r);
     assert_eq!(r.status, 200, "a lost answer, not a reuse: {body}");
     assert!(!revoked(&db), "the family stays");
-    let next = body["drive_token"].as_str().expect("a new token").to_string();
+    let next = body["drive_token"]
+        .as_str()
+        .expect("a new token")
+        .to_string();
     assert_ne!(next, lost);
     let again = family(&db, "f_r");
     assert_eq!(again.current_hash, crate::token_hash(&next));
@@ -584,10 +701,16 @@ fn once_the_new_token_was_used_the_old_one_is_a_reuse() {
     let (svc, db) = holding("active", T + 30 * 86_400);
     let r = ask(&svc, refresh_with(HELD), T);
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    let next = body_of(&r)["drive_token"].as_str().unwrap_or_default().to_string();
+    let next = body_of(&r)["drive_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let r = ask(&svc, with_token("GET", "/v1/drives/d_x", &next), T + 5);
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert!(family(&db, "f_r").current_used, "its first use marks it used");
+    assert!(
+        family(&db, "f_r").current_used,
+        "its first use marks it used"
+    );
     let r = ask(&svc, refresh_with(HELD), T + 10);
     assert_eq!(r.status, 401, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "token_reuse");
@@ -601,7 +724,12 @@ fn a_grant_with_the_token_of_a_lost_refresh_is_no_reuse() {
     let (svc, db) = holding("active", T + 30 * 86_400);
     let r = ask(&svc, refresh_with(HELD), T);
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    let caller = ready(crate::drives::authenticate(&svc, "d_x", &refresh_with(HELD), T + 5));
+    let caller = ready(crate::drives::authenticate(
+        &svc,
+        "d_x",
+        &refresh_with(HELD),
+        T + 5,
+    ));
     let refused = caller.as_ref().err().map(body_of);
     assert_eq!(
         caller.as_ref().map(|(f, m)| (f.as_str(), m.as_str())).ok(),
@@ -622,7 +750,11 @@ fn a_rotation_whose_answer_the_database_lost_is_retried_with_the_same_token() {
     assert_eq!(r.status, 503, "{body}");
     let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
     assert!(!said.spent_nothing(), "it may have been spent: {said:?}");
-    assert_eq!(family(&db, "f_r").generation, 2, "it was: the rotation went in");
+    assert_eq!(
+        family(&db, "f_r").generation,
+        2,
+        "it was: the rotation went in"
+    );
     let r = ask(&svc, refresh_with(HELD), T + 5);
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(!revoked(&db));
@@ -655,7 +787,11 @@ fn a_rotation_that_finds_the_row_changed_spends_nothing() {
     assert_eq!(r.status, 503, "{body}");
     assert_eq!(body["error"], "try_again", "{body}");
     assert_eq!(body["spent"], json!(false), "{body}");
-    assert_eq!(family(&db, "f_r").current_hash, theirs.current_hash, "the other's row stands");
+    assert_eq!(
+        family(&db, "f_r").current_hash,
+        theirs.current_hash,
+        "the other's row stands"
+    );
     assert!(!revoked(&db));
     let (svc, db) = holding("active", T + 30 * 86_400);
     let r = ask(&svc, refresh_with(HELD), T);
@@ -673,7 +809,10 @@ fn a_failure_before_the_rotation_spends_nothing_and_says_so() {
     assert_eq!(r.status, 503, "{body}");
     assert_eq!(body["spent"], json!(false), "{body}");
     let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
-    assert!(said.spent_nothing(), "the contract reads it as not spent: {said:?}");
+    assert!(
+        said.spent_nothing(),
+        "the contract reads it as not spent: {said:?}"
+    );
     let now = family(&db, "f_r");
     assert_eq!(
         (now.generation, now.current_hash),
@@ -816,25 +955,44 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     assert_eq!(body["drive"]["id"], "d_x", "the pool's drive: {body}");
-    assert_eq!(db.count("from idempotent_answers"), 1, "the answer kept with the spend");
+    assert_eq!(
+        db.count("from idempotent_answers"),
+        1,
+        "the answer kept with the spend"
+    );
     // the answer never arrived: asked again
     let r = ask(&svc, signup_with(&code), T + 60);
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     let token = body["drive_token"].as_str().unwrap_or_default();
-    assert_eq!(family_in(token), "f_p", "the drive of the first try: {body}");
-    assert_eq!(generation_in(token), 1, "its family rotated once more: {body}");
+    assert_eq!(
+        family_in(token),
+        "f_p",
+        "the drive of the first try: {body}"
+    );
+    assert_eq!(
+        generation_in(token),
+        1,
+        "its family rotated once more: {body}"
+    );
     assert_eq!(
         body["claim"]["ticket"],
         json!(crate::pool::claim_ticket(token)),
         "{body}"
     );
     assert_eq!(
-        one(&db, "select ticket_hash from drive_claims where drive = 'd_x'"),
+        one(
+            &db,
+            "select ticket_hash from drive_claims where drive = 'd_x'"
+        ),
         Some(crate::token_hash(&crate::pool::claim_ticket(token))),
         "the new ticket counts"
     );
-    assert_eq!(db.count("from vouchers where redeemed = 1"), 1, "spent once");
+    assert_eq!(
+        db.count("from vouchers where redeemed = 1"),
+        1,
+        "spent once"
+    );
     assert_eq!(db.count("from drive_pool"), 0, "one drive taken");
     assert_eq!(db.count("from drives"), 1, "no second drive");
 }
@@ -858,12 +1016,23 @@ fn k2_16_a_voucher_whose_answer_was_lost_gives_no_drive_back_to_the_pool() {
         1,
         "the voucher's transaction went in"
     );
-    assert_eq!(db.count("from drive_pool"), 0, "the drive stays out of the pool");
+    assert_eq!(
+        db.count("from drive_pool"),
+        0,
+        "the drive stays out of the pool"
+    );
     let r = ask(&svc, signup_with(&code), T + 60);
     let body = body_of(&r);
     assert_eq!(r.status, 201, "the retry: {body}");
-    assert_eq!(body["drive"]["id"], "d_x", "the drive the lost answer named: {body}");
-    assert_eq!(db.count("from vouchers where redeemed = 1"), 1, "spent once");
+    assert_eq!(
+        body["drive"]["id"], "d_x",
+        "the drive the lost answer named: {body}"
+    );
+    assert_eq!(
+        db.count("from vouchers where redeemed = 1"),
+        1,
+        "spent once"
+    );
 }
 
 // ---- a checkout asked again ----------------------------------------------------------------------
@@ -884,7 +1053,8 @@ fn a_checkout_asked_again_with_its_key_is_one_checkout() {
         })
         .to_string()
     };
-    let send = |months: i64, now: i64| ask(&svc, keyed(post("/v1/checkout", &order(months)), KEY), now);
+    let send =
+        |months: i64, now: i64| ask(&svc, keyed(post("/v1/checkout", &order(months)), KEY), now);
     let first = send(12, T0);
     let body = body_of(&first);
     assert_eq!(first.status, 201, "{body}");
@@ -899,7 +1069,11 @@ fn a_checkout_asked_again_with_its_key_is_one_checkout() {
     let other = send(6, T0 + 60);
     let refused = body_of(&other);
     assert_eq!(other.status, 422, "{refused}");
-    assert_eq!(refused["error"], azlin_contract::IDEMPOTENCY_KEY_REUSED, "{refused}");
+    assert_eq!(
+        refused["error"],
+        azlin_contract::IDEMPOTENCY_KEY_REUSED,
+        "{refused}"
+    );
     assert_eq!(db.count("from checkouts"), 1, "none made");
 }
 
@@ -935,7 +1109,11 @@ fn a_token_issue_asked_again_gets_the_same_answer() {
     let r = issue(T);
     assert!(r.status >= 500, "the answer was lost: {}", body_of(&r));
     db.assert_spent();
-    assert_eq!(issued(&db), Some("1".into()), "counted with its kept answer");
+    assert_eq!(
+        issued(&db),
+        Some("1".into()),
+        "counted with its kept answer"
+    );
     let r = issue(T + 5);
     let v = body_of(&r);
     assert_eq!(r.status, 200, "{v}");

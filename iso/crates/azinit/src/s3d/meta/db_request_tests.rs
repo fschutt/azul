@@ -273,12 +273,20 @@ fn k12_1_a_leader_only_entry_applies_only_as_the_logging_leader_s_own() {
         apply(&mut db, 3, &proposed(3, 3, 10, report(2))),
         RaftResponse::Error(_)
     ));
-    assert!(db.drain_advice().required("drain advice").unwrap().is_empty());
+    assert!(db
+        .drain_advice()
+        .required("drain advice")
+        .unwrap()
+        .is_empty());
     assert_eq!(
         apply(&mut db, 4, &proposed(4, 2, 10, report(2))),
         RaftResponse::Ok
     );
-    assert!(db.drain_advice().required("drain advice").unwrap().contains(&7));
+    assert!(db
+        .drain_advice()
+        .required("drain advice")
+        .unwrap()
+        .contains(&7));
 }
 
 /// RF4: a request id answers again for REQUEST_TTL_SECS, then its row goes (a few with each

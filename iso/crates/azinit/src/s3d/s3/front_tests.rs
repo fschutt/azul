@@ -384,7 +384,10 @@ fn an_old_presigned_link_refused_for_another_reason_is_not_named_clock_skew() {
         !super::skewed(now - 3600, now, true),
         "an hour-old presigned link is named clock_skew"
     );
-    assert!(super::skewed(now + 901, now, true), "a link dated in the future is");
+    assert!(
+        super::skewed(now + 901, now, true),
+        "a link dated in the future is"
+    );
     assert!(
         super::skewed(now - 3600, now, false),
         "setup: a request signed in its headers an hour ago is"

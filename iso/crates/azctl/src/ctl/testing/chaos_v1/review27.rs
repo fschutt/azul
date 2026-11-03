@@ -504,7 +504,10 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
         suite.add(
             "r01_the_unmounted_disk_holds_the_group",
             Instant::now(),
-            Err(format!("the group's {} is on none of the data disks", st.meta.primary)),
+            Err(format!(
+                "the group's {} is on none of the data disks",
+                st.meta.primary
+            )),
         );
         return;
     };
@@ -866,11 +869,19 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
     let label = match sv::disk_labels(&second).await.map(|l| l.last().cloned()) {
         Ok(Some(l)) => l,
         Ok(None) => {
-            suite.add(&format!("a disk of {}", second.name), Instant::now(), Err("none".into()));
+            suite.add(
+                &format!("a disk of {}", second.name),
+                Instant::now(),
+                Err("none".into()),
+            );
             return;
         }
         Err(e) => {
-            suite.add(&format!("a disk of {}", second.name), Instant::now(), Err(e));
+            suite.add(
+                &format!("a disk of {}", second.name),
+                Instant::now(),
+                Err(e),
+            );
             return;
         }
     };
@@ -899,7 +910,11 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
             dh::set_fault(&second, json!({"mark_disk_failed": label})).await?;
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                if sv::status(&second).await?.disk(&label).is_some_and(|d| d.failed) {
+                if sv::status(&second)
+                    .await?
+                    .disk(&label)
+                    .is_some_and(|d| d.failed)
+                {
                     return Ok(format!("out, {} shards on it", before.0));
                 }
                 if Instant::now() > deadline {
@@ -925,7 +940,10 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
                     before.0
                 ))
             } else {
-                Err(format!("no shard repaired: {label}'s {} were never missed", before.0))
+                Err(format!(
+                    "no shard repaired: {label}'s {} were never missed",
+                    before.0
+                ))
             }
         })
         .await;
@@ -1372,10 +1390,15 @@ async fn r23(r: &Run<'_>, suite: &mut Suite) {
             loop {
                 let cut = dh::node_status(&first).await?.fault_state.blackholed_calls;
                 if cut > 0 {
-                    return Ok(format!("{} servers cut off; {cut} calls refused", nodes.len()));
+                    return Ok(format!(
+                        "{} servers cut off; {cut} calls refused",
+                        nodes.len()
+                    ));
                 }
                 if Instant::now() > deadline {
-                    return Err("the leader made no cluster call the blackhole refused in 15 s".into());
+                    return Err(
+                        "the leader made no cluster call the blackhole refused in 15 s".into(),
+                    );
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }

@@ -8,9 +8,6 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::alerts::RuleRow;
-/// `audit`'s document as the CLI writes it (the GUI reads it with its own model; its tests read
-/// this one, so a renamed field shows there).
-pub use super::audit::{AuditDoc, AuditEntry};
 pub use super::alerts::{SilenceRow, SilencesDoc};
 /// The go-live screens' calls: boot media, certificates, cloud services, DNS, payments, backups,
 /// the restore drill, vouchers.
@@ -18,6 +15,9 @@ pub use super::api_golive::*;
 /// The cold archive's documents: the review list of unpaid and locked drives, an index row, a
 /// verified export.
 pub use super::archive::{ArchiveRow, ReviewDoc, ReviewRow, VerifiedExport, CONTACT};
+/// `audit`'s document as the CLI writes it (the GUI reads it with its own model; its tests read
+/// this one, so a renamed field shows there).
+pub use super::audit::{AuditDoc, AuditEntry};
 pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };

@@ -231,7 +231,10 @@ pub async fn run(t: &Target) -> Vec<Suite> {
                     done.deleted, done.seen
                 ));
             }
-            Ok(format!("{} chunk objects looked at, none deleted", done.seen))
+            Ok(format!(
+                "{} chunk objects looked at, none deleted",
+                done.seen
+            ))
         },
     )
     .await;

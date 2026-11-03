@@ -496,8 +496,16 @@ fn a_map_key_of_the_databases_generation_with_another_public_half_is_not_the_sam
     let rows = vec![(0, "AAA=".to_string()), (1, "BBB=".to_string())];
     assert_eq!(map_key_same(Some(&pin(1, "BBB=")), &rows), Some(true));
     assert_eq!(map_key_same(Some(&pin(1, "CCC=")), &rows), Some(false));
-    assert_eq!(map_key_same(Some(&pin(0, "AAA=")), &rows), Some(true), "an older generation");
-    assert_eq!(map_key_same(Some(&pin(2, "BBB=")), &rows), None, "no row of it");
+    assert_eq!(
+        map_key_same(Some(&pin(0, "AAA=")), &rows),
+        Some(true),
+        "an older generation"
+    );
+    assert_eq!(
+        map_key_same(Some(&pin(2, "BBB=")), &rows),
+        None,
+        "no row of it"
+    );
     assert_eq!(map_key_same(None, &rows), None);
 }
 

@@ -454,8 +454,8 @@ pub async fn missing_features(dev: &DevView, needs: &[&str]) -> Vec<String> {
         let st = status(n).await.ok();
         let usable = held_map(n).await.ok().flatten().is_some_and(|m| m.usable);
         for f in needs {
-            let has = st.as_ref().is_some_and(|st| st.has(f))
-                || (*f == feature::PLACEMENT && usable);
+            let has =
+                st.as_ref().is_some_and(|st| st.has(f)) || (*f == feature::PLACEMENT && usable);
             if !has && !missing.iter().any(|m: &String| m == f) {
                 missing.push(f.to_string());
             }
@@ -748,7 +748,11 @@ mod tests {
             for k in named.split('|') {
                 let kind = EventKind::parse(k).unwrap_or_else(|| panic!("{k} is no EventKind"));
                 assert_eq!(kind.origin(), Origin::Node, "{k}");
-                assert_ne!(kind, EventKind::Disk, "`disk` matches any of the disk monitor's notes");
+                assert_ne!(
+                    kind,
+                    EventKind::Disk,
+                    "`disk` matches any of the disk monitor's notes"
+                );
             }
         }
     }

@@ -37,7 +37,6 @@ impl State {
     }
 }
 
-
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let mut admin = "127.0.0.1:9095".to_string();
     let mut routes = HashMap::new();
@@ -197,30 +196,55 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                         ("GET", "/status") => {
                             let doc = ProxyStatus {
                                 routes: state.routes.clone(),
-                                rules: state.rules.read().unwrap_or_else(|p| p.into_inner()).clone(),
+                                rules: state
+                                    .rules
+                                    .read()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .clone(),
                                 hits: state.hits.read().unwrap_or_else(|p| p.into_inner()).clone(),
                             };
-                            (StatusCode::OK, serde_json::to_string(&doc).unwrap_or_default())
+                            (
+                                StatusCode::OK,
+                                serde_json::to_string(&doc).unwrap_or_default(),
+                            )
                         }
                         ("POST", "/clear") => {
-                            state.rules.write().unwrap_or_else(|p| p.into_inner()).clear();
-                            state.hits.write().unwrap_or_else(|p| p.into_inner()).clear();
+                            state
+                                .rules
+                                .write()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clear();
+                            state
+                                .hits
+                                .write()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clear();
                             (StatusCode::OK, "ok".into())
                         }
-                        ("POST", p) if p.starts_with("/rule/") => match (p[6..].parse::<u16>(), serde_json::from_slice::<Rule>(&body)) {
-                            // a port without a route would be a rule that acts on nothing
-                            (Ok(port), Ok(_)) if !state.routes.contains_key(&port) => {
-                                (StatusCode::NOT_FOUND, format!("no route on port {port}"))
+                        ("POST", p) if p.starts_with("/rule/") => {
+                            match (p[6..].parse::<u16>(), serde_json::from_slice::<Rule>(&body)) {
+                                // a port without a route would be a rule that acts on nothing
+                                (Ok(port), Ok(_)) if !state.routes.contains_key(&port) => {
+                                    (StatusCode::NOT_FOUND, format!("no route on port {port}"))
+                                }
+                                (Ok(port), Ok(rule)) => {
+                                    state
+                                        .rules
+                                        .write()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .insert(port, rule);
+                                    // the new rule's hits count from now
+                                    state
+                                        .hits
+                                        .write()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .insert(port, 0);
+                                    (StatusCode::OK, "ok".into())
+                                }
+                                (_, Err(e)) => (StatusCode::BAD_REQUEST, format!("bad rule: {e}")),
+                                (Err(e), _) => (StatusCode::BAD_REQUEST, format!("bad port: {e}")),
                             }
-                            (Ok(port), Ok(rule)) => {
-                                state.rules.write().unwrap_or_else(|p| p.into_inner()).insert(port, rule);
-                                // the new rule's hits count from now
-                                state.hits.write().unwrap_or_else(|p| p.into_inner()).insert(port, 0);
-                                (StatusCode::OK, "ok".into())
-                            }
-                            (_, Err(e)) => (StatusCode::BAD_REQUEST, format!("bad rule: {e}")),
-                            (Err(e), _) => (StatusCode::BAD_REQUEST, format!("bad port: {e}")),
-                        },
+                        }
                         _ => (StatusCode::NOT_FOUND, "not found".into()),
                     };
                     let mut r = Response::new(Full::new(Bytes::from(out)));

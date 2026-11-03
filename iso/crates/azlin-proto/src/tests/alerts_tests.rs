@@ -170,18 +170,68 @@ fn class_all_is_exhaustive() {
         }};
     }
     let every = every![
-        BlockDown, BlockSecondFault, NodeDown, UpgradeStuck, UpgradeRolledBack, CrashLoopRollback,
-        BootStuck, TimeSync, Firewall, DnsFallback, DnsStale, CertExpiring, CertExpired,
-        NodeCertExpiring, CertRenewalFailing, DcLoss, RepairStuck, ChunksLost, PgAtRisk,
-        MapRefused, DiskFailed, DiskAttention, DisksServerWide, MetaCorrupt, OffsiteLag,
-        OffsiteMissing, OffsiteGap, ControlStale, TokenServerErrors, TokenServerStalled,
-        NodeTokenEnding, TokenServerTokenEnding, WatcherTokenEnding, SecretsEnding, LogsDropped,
-        CapacityGrowth, TierFill, TierClosed, PaymentReversal, Test, More, DailyReport,
-        CanaryFailed, CanaryStalled, CertUnknown, BackupStale, TlsPin, MetaDiskFull,
-        OperatorCredential, MoveSweepPending, MoveFrozen, DisksMissing, S3Errors, S3Latency,
-        EndpointUnreachable, TokenServerUnreachable,
+        BlockDown,
+        BlockSecondFault,
+        NodeDown,
+        UpgradeStuck,
+        UpgradeRolledBack,
+        CrashLoopRollback,
+        BootStuck,
+        TimeSync,
+        Firewall,
+        DnsFallback,
+        DnsStale,
+        CertExpiring,
+        CertExpired,
+        NodeCertExpiring,
+        CertRenewalFailing,
+        DcLoss,
+        RepairStuck,
+        ChunksLost,
+        PgAtRisk,
+        MapRefused,
+        DiskFailed,
+        DiskAttention,
+        DisksServerWide,
+        MetaCorrupt,
+        OffsiteLag,
+        OffsiteMissing,
+        OffsiteGap,
+        ControlStale,
+        TokenServerErrors,
+        TokenServerStalled,
+        NodeTokenEnding,
+        TokenServerTokenEnding,
+        WatcherTokenEnding,
+        SecretsEnding,
+        LogsDropped,
+        CapacityGrowth,
+        TierFill,
+        TierClosed,
+        PaymentReversal,
+        Test,
+        More,
+        DailyReport,
+        CanaryFailed,
+        CanaryStalled,
+        CertUnknown,
+        BackupStale,
+        TlsPin,
+        MetaDiskFull,
+        OperatorCredential,
+        MoveSweepPending,
+        MoveFrozen,
+        DisksMissing,
+        S3Errors,
+        S3Latency,
+        EndpointUnreachable,
+        TokenServerUnreachable,
     ];
-    assert_eq!(every.len(), Class::ALL.len(), "a variant is missing from Class::ALL");
+    assert_eq!(
+        every.len(),
+        Class::ALL.len(),
+        "a variant is missing from Class::ALL"
+    );
     assert_eq!(&every[..], &Class::ALL[..], "in the enum's order");
     for (i, c) in every.iter().enumerate() {
         assert_eq!(*c as usize, i, "{c:?}");
@@ -1741,7 +1791,12 @@ fn m39_a_block_failing_or_slow_for_its_customers_pages() {
 fn n19_the_daily_report_notice_goes_out_once_a_day_from_seven() {
     let mut f = healthy(2, 1);
     // hours pass without heartbeats here: only the report's own key is looked at
-    let keys = |f: &Facts| -> Vec<String> { keys(f).into_iter().filter(|k| k == "daily-report").collect() };
+    let keys = |f: &Facts| -> Vec<String> {
+        keys(f)
+            .into_iter()
+            .filter(|k| k == "daily-report")
+            .collect()
+    };
     assert_eq!(NOW % DAY, 0, "the tests' clock stands at midnight");
     f.now = NOW + DAILY_REPORT_SECS_OF_DAY - 1;
     assert!(keys(&f).is_empty(), "not before 07:00: {:?}", keys(&f));

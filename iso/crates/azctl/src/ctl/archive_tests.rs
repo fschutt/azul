@@ -815,8 +815,15 @@ fn release_live_without_a_verified_export_sends_no_purge() {
             Ok(a) => panic!("{what}: released: {a:?}"),
             Err(e) => assert_eq!(out::kind_of(&e), out::REFUSED, "{what}: {e:#}"),
         };
-        refused(release_live(&ops, "d_x", true, false).await, "an export not MAC'd by us");
-        assert_eq!(knobs().await, Some(0), "a purge knob without a verified export");
+        refused(
+            release_live(&ops, "d_x", true, false).await,
+            "an export not MAC'd by us",
+        );
+        assert_eq!(
+            knobs().await,
+            Some(0),
+            "a purge knob without a verified export"
+        );
         // MAC'd by us, but the bucket is not locked yet
         let good = exported(Some(LOCKED + 2 * DAY), Some(&master()));
         db.execute(
@@ -825,20 +832,42 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         )
         .await
         .unwrap();
-        db.execute("update buckets set read_only = 0 where name = 'd-x'", vec![])
-            .await
-            .unwrap();
-        refused(release_live(&ops, "d_x", true, false).await, "a bucket not locked");
-        assert_eq!(knobs().await, Some(0), "a purge knob for a bucket not locked");
+        db.execute(
+            "update buckets set read_only = 0 where name = 'd-x'",
+            vec![],
+        )
+        .await
+        .unwrap();
+        refused(
+            release_live(&ops, "d_x", true, false).await,
+            "a bucket not locked",
+        );
+        assert_eq!(
+            knobs().await,
+            Some(0),
+            "a purge knob for a bucket not locked"
+        );
         // a drive that is not locked
-        db.execute("update drives set status = 'active' where id = 'd_x'", vec![])
-            .await
-            .unwrap();
-        db.execute("update buckets set read_only = 1 where name = 'd-x'", vec![])
-            .await
-            .unwrap();
-        refused(release_live(&ops, "d_x", true, false).await, "a drive not locked");
-        assert_eq!(knobs().await, Some(0), "a purge knob for a drive not locked");
+        db.execute(
+            "update drives set status = 'active' where id = 'd_x'",
+            vec![],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "update buckets set read_only = 1 where name = 'd-x'",
+            vec![],
+        )
+        .await
+        .unwrap();
+        refused(
+            release_live(&ops, "d_x", true, false).await,
+            "a drive not locked",
+        );
+        assert_eq!(
+            knobs().await,
+            Some(0),
+            "a purge knob for a drive not locked"
+        );
     });
 }
-

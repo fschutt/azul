@@ -301,7 +301,12 @@ fn k10_grep_gate_no_decision_compares_an_environment_name_outside_the_env_type()
         allows: &[
             Allow::exactly(ENV_RS, "DEV =>", 1, "Env::of maps the name"),
             Allow::exactly(ENV_RS, "LIVE =>", 1, "Env::of maps the name"),
-            Allow::exactly(ENV_RS, "LIVE ==", 1, "Env::parse: a name that says production"),
+            Allow::exactly(
+                ENV_RS,
+                "LIVE ==",
+                1,
+                "Env::parse: a name that says production",
+            ),
             Allow::exactly(ENV_RS, "LIVE !=", 1, "Env::parse: other than live itself"),
         ],
     }

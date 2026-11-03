@@ -126,9 +126,20 @@ impl Sqlite {
     pub(crate) fn assert_spent(&self) {
         let needles = |l: &[(String, String)]| l.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
         let interleaved = needles(&self.interleaved.lock().unwrap());
-        let faults: Vec<String> = self.faults.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
-        let transport: Vec<String> =
-            self.transport.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        let faults: Vec<String> = self
+            .faults
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        let transport: Vec<String> = self
+            .transport
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
         assert!(
             interleaved.is_empty() && faults.is_empty() && transport.is_empty(),
             "never fired - another writer at {interleaved:?}, a fault at {faults:?}, a transport failure at {transport:?}"
@@ -586,6 +597,9 @@ fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     assert_eq!(db.count("from t where v = 10"), 1, "and it was");
     db.drop_request_once("set v = 11");
     let dropped = ready(svc.db.execute("update t set v = 11", vec![]));
-    assert!(dropped.is_err_and(|e| e.may_have_applied()), "maybe applied");
+    assert!(
+        dropped.is_err_and(|e| e.may_have_applied()),
+        "maybe applied"
+    );
     assert_eq!(db.count("from t where v = 11"), 0, "but it was not");
 }

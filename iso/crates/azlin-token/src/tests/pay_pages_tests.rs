@@ -180,8 +180,7 @@ fn the_deployed_workers_point_the_popover_at_the_pay_site() {
         let header = format!("[env.{env}]");
         let at = toml.find(&header).unwrap_or_else(|| panic!("{env}"));
         let own = |l: &str| {
-            l.starts_with(&format!("[env.{env}."))
-                || l.starts_with(&format!("[[env.{env}."))
+            l.starts_with(&format!("[env.{env}.")) || l.starts_with(&format!("[[env.{env}."))
         };
         toml[at + header.len()..]
             .lines()

@@ -374,7 +374,11 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
     let served = match served_own(&n).await {
         Ok(Some(fp)) => fp,
         Ok(None) => {
-            suite.add("the certificate it serves", Instant::now(), Err("none".into()));
+            suite.add(
+                "the certificate it serves",
+                Instant::now(),
+                Err("none".into()),
+            );
             return;
         }
         Err(e) => {
@@ -480,21 +484,26 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| {
-            r.first().map(|r| {
-                (
-                    r.str("csr_pem"),
-                    r.str("key_sha256"),
-                    r.str("names"),
-                    r.i64("created_at"),
-                    r.str("sig"),
-                )
-            })
-            .ok_or_else(|| "no tls_requests row".to_string())
+            r.first()
+                .map(|r| {
+                    (
+                        r.str("csr_pem"),
+                        r.str("key_sha256"),
+                        r.str("names"),
+                        r.i64("created_at"),
+                        r.str("sig"),
+                    )
+                })
+                .ok_or_else(|| "no tls_requests row".to_string())
         });
     let before = match (saved, mock_state(cx).await, cert_rows(&ctl).await) {
         (Ok(saved), Ok(mock), Ok(rows)) => (saved, mock.issued, rows.get(&n.id).cloned()),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-            suite.add("the node's request, the CA's count and the certificate rows", Instant::now(), Err(e));
+            suite.add(
+                "the node's request, the CA's count and the certificate rows",
+                Instant::now(),
+                Err(e),
+            );
             return;
         }
     };
@@ -544,7 +553,10 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
             || async {
                 let issued = mock_state(cx).await?.issued;
                 if issued != issued_before {
-                    return Err(format!("{} certificate(s) issued", issued.saturating_sub(issued_before)));
+                    return Err(format!(
+                        "{} certificate(s) issued",
+                        issued.saturating_sub(issued_before)
+                    ));
                 }
                 let now = cert_rows(&ctl).await?.get(&n.id).cloned();
                 if now.as_ref().map(|c| &c.0) != cert_before.as_ref().map(|c| &c.0) {

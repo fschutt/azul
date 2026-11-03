@@ -2808,10 +2808,8 @@ mod pooled_tests {
         let row = BTreeMap::from([("bucket".to_string(), "d-1".to_string())]);
         let got = pooled_from(Ok(vec![row])).unwrap();
         assert!(got.contains("d-1"), "setup: a read pool");
-        let missing = azlin_proto::hrana::HranaError::Stmt(
-            "no such table: drives".into(),
-            String::new(),
-        );
+        let missing =
+            azlin_proto::hrana::HranaError::Stmt("no such table: drives".into(), String::new());
         assert!(pooled_from(Err(missing.into())).unwrap().is_empty());
         let down = anyhow::anyhow!("connection refused");
         assert!(

@@ -120,7 +120,12 @@ fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
         }],
         needles: probes(),
         allows: &[
-            Allow::exactly(PLATFORM_RS, "under_init()", 1, "Decided asks its probe once"),
+            Allow::exactly(
+                PLATFORM_RS,
+                "under_init()",
+                1,
+                "Decided asks its probe once",
+            ),
             Allow::exactly(PLATFORM_RS, "parent_id()", 1, "probe_under_init"),
             Allow::exactly(PLATFORM_RS, "CONFIG_DIR).is_dir()", 1, "probe_under_init"),
             Allow::exactly(PLATFORM_RS, "process::id() == 1", 1, "this_process_is_init"),

@@ -5122,7 +5122,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&st, |st| {
                         format!(
                             "{name}: release {}, up {} s, ready {}, dev build {}\n",
-                            if st.release.is_empty() { "-" } else { st.release.as_str() },
+                            if st.release.is_empty() {
+                                "-"
+                            } else {
+                                st.release.as_str()
+                            },
                             st.uptime_secs,
                             st.ready,
                             st.dev_build
@@ -5381,16 +5385,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 let d = dev::load_dev()?;
                 let t = dev_target(&d, "d_diff")?;
-                let suite =
-                    testing::differential::run(
-                        &t,
-                        testing::differential::DiffOpts {
-                            ops,
-                            seed,
-                            require_references,
-                        },
-                    )
-                    .await;
+                let suite = testing::differential::run(
+                    &t,
+                    testing::differential::DiffOpts {
+                        ops,
+                        seed,
+                        require_references,
+                    },
+                )
+                .await;
                 let code = testing::summary(&[suite]);
                 let _ = dev::dev_ctl(&d)
                     .rollout_log(

@@ -964,5 +964,4 @@ mod tests {
         assert!(answer.contains("100GB/2026"), "names the key now: {answer}");
         assert!(!counted(&seen), "nothing is counted as issued");
     }
-
 }

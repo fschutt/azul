@@ -178,9 +178,15 @@ fn a_reading_that_failed_is_not_reported_healthy() {
     );
     std::fs::write(health.path().join("azlin-data3.json"), b"{broken").unwrap();
     let read = files.read(data);
-    assert!(read.is_failed(), "setup: the broken file fails (the fault fired)");
+    assert!(
+        read.is_failed(),
+        "setup: the broken file fails (the fault fired)"
+    );
     let s = smart_of(read);
-    assert!(!s.healthy, "K5: a reading that did not read is reported healthy");
+    assert!(
+        !s.healthy,
+        "K5: a reading that did not read is reported healthy"
+    );
     assert_eq!(s.pending, None, "and with no counters");
 }
 

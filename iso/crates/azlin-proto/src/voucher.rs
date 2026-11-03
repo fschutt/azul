@@ -129,7 +129,11 @@ mod tests {
             .filter(|c| *c != '-')
             .collect();
         assert!(az_bare.starts_with("AZ"), "{az_bare}");
-        assert_eq!(normalize(&az_bare), Some(az_n.clone()), "typed without its AZ-");
+        assert_eq!(
+            normalize(&az_bare),
+            Some(az_n.clone()),
+            "typed without its AZ-"
+        );
         assert_eq!(normalize(&az_bare.to_lowercase()), Some(az_n));
     }
 }

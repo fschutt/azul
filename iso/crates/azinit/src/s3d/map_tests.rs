@@ -244,7 +244,13 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
     // every variant is in the list above: thirteen, one each
     let mut names: Vec<String> = every
         .iter()
-        .map(|r| format!("{r:?}").split([' ', '{', '(']).next().unwrap_or("").to_string())
+        .map(|r| {
+            format!("{r:?}")
+                .split([' ', '{', '('])
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
         .collect();
     names.dedup();
     assert_eq!(names.len(), 13, "{names:?}");

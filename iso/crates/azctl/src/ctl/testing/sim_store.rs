@@ -2204,7 +2204,8 @@ pub fn run_seed(seed: u64, o: &StoreSimOpts) -> StoreSeedReport {
     r.trace = sim.trace.finalize().to_hex().to_string();
     // a seed that acknowledged nothing judged nothing (the CLI run had no such check)
     if r.acked == 0 {
-        r.problems.push("nothing was acknowledged: the checks judged nothing".into());
+        r.problems
+            .push("nothing was acknowledged: the checks judged nothing".into());
     }
     r.ok = r.problems.is_empty();
     r

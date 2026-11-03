@@ -82,14 +82,25 @@ fn the_secrets_store_never_commits_a_plaintext_secret() {
     init(dir.path()).unwrap();
     write(dir.path(), ".age-recipients", "age1example\n");
     write(dir.path(), "README.md", "# azlin secrets\n");
-    write(dir.path(), "trial/provider.yaml.age", "age-encryption.org/v1 ...");
-    write(dir.path(), "live/token-server.yaml.age", "age-encryption.org/v1 ...");
+    write(
+        dir.path(),
+        "trial/provider.yaml.age",
+        "age-encryption.org/v1 ...",
+    );
+    write(
+        dir.path(),
+        "live/token-server.yaml.age",
+        "age-encryption.org/v1 ...",
+    );
     for (plain, text) in [
         ("trial/provider.yaml", "api_token: plaintext-secret\n"),
         (".env", "AZLIN_SECRET_TRIAL_TOKEN_MASTER=g0:plaintext\n"),
         ("trial/x.yaml.age.tmp", "token_master: plaintext\n"),
         ("live/token-server.yaml", "token_master: plaintext\n"),
-        ("live/token-server.yaml.age.orig", "token_master: plaintext\n"),
+        (
+            "live/token-server.yaml.age.orig",
+            "token_master: plaintext\n",
+        ),
     ] {
         write(dir.path(), plain, text);
     }

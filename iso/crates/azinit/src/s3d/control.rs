@@ -2190,7 +2190,11 @@ mod tests {
         let box_secret = || BoxKey(f.seed.box_secret());
         let poll = Duration::from_secs(10);
         let fresh = Control::new(1, None, Some(cache.clone()), box_secret(), poll, 86_400)
-            .with_trust(Vec::new(), Some(pins.clone()), master::DEFAULT_OVERLAP_SECS.to_i64());
+            .with_trust(
+                Vec::new(),
+                Some(pins.clone()),
+                master::DEFAULT_OVERLAP_SECS.to_i64(),
+            );
         assert!(
             fresh.unreadable_state().is_empty(),
             "setup: a first start (no files) starts"
