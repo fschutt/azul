@@ -116,7 +116,7 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             .and_then(|m| m.current())
             .ok_or("placed storage without a map")?;
         let alone = !needs_maintenance(&current.map);
-        placed_gate(&node.pg.health(), current.memory.epoch, alone)?;
+        placed_gate(&node.pg.health(), current.memory.epoch, alone, now())?;
         for s in current
             .map
             .servers
@@ -180,8 +180,10 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
 }
 
 /// The part of the v1 gate a node judges from its own placement-group engine (`h`, its last
-/// report) under the map epoch it holds: every group it acts for is whole and settled under that
-/// epoch, nothing waits for repair and no chunk is lost. Going down then leaves each group the
+/// report, judged at `now`) under the map epoch it holds: the report is fresh, every group it
+/// acts for is whole and settled under that epoch
+/// ([`azlin_proto::pghealth::settled_under`], the rule azctl's watch and `map apply` use), nothing
+/// waits for repair and no chunk is lost. Going down then leaves each group the
 /// shards the rule keeps on the other servers. A server that is the whole cluster (`alone`, stage
 /// 0) goes down whole anyway, as its planned maintenance: only its groups' redundancy counts
 /// then, and a backfill (a disk joined, a disk draining) or a balance move goes on after the
@@ -190,10 +192,19 @@ pub fn placed_gate(
     h: &azlin_proto::pghealth::PgHealth,
     map_epoch: u64,
     alone: bool,
+    now: i64,
 ) -> Result<(), String> {
+    use azlin_proto::pghealth::{settled_under, SETTLED_FRESH};
     let Some(at) = h.epoch else {
         return Err("the placement-group engine has not reported yet".into());
     };
+    if now.abs_diff(h.at) > SETTLED_FRESH.get() {
+        return Err(format!(
+            "the placement-group engine's last report is from {}, more than {} s from now",
+            h.at,
+            SETTLED_FRESH.get()
+        ));
+    }
     if at != map_epoch {
         return Err(format!(
             "the placement-group engine last reported under epoch {at}, the node holds {map_epoch}"
@@ -221,7 +232,7 @@ pub fn placed_gate(
     if waiting > 0 {
         return Err(format!("{waiting} group(s) wait for repair"));
     }
-    if !h.settled && !alone {
+    if !alone && !settled_under(Some(h), map_epoch, now, SETTLED_FRESH) {
         return Err("the placement-group engine has not settled under the current map".into());
     }
     Ok(())
@@ -762,25 +773,52 @@ mod tests {
             ..PgHealth::default()
         };
         h.histogram.pgs[6] = 16384;
-        assert_eq!(placed_gate(&h, 2, false), Ok(()));
+        assert_eq!(placed_gate(&h, 2, false, 0), Ok(()));
         assert!(
-            placed_gate(&h, 3, false).is_err(),
+            placed_gate(&h, 3, false, 0).is_err(),
             "a report under an older epoch"
         );
         let mut short = h.clone();
         short.histogram.pgs[6] -= 1;
         short.histogram.pgs[5] = 1;
-        assert!(placed_gate(&short, 2, false).is_err(), "a group at 5 of 6");
-        assert!(placed_gate(&short, 2, true).is_err(), "alone too");
+        assert!(placed_gate(&short, 2, false, 0).is_err(), "a group at 5 of 6");
+        assert!(placed_gate(&short, 2, true, 0).is_err(), "alone too");
         let mut moving = h.clone();
         moving.settled = false;
-        assert!(placed_gate(&moving, 2, false).is_err(), "not settled");
+        assert!(placed_gate(&moving, 2, false, 0).is_err(), "not settled");
         let mut lost = h.clone();
         lost.lost_chunks = 1;
-        assert!(placed_gate(&lost, 2, false).is_err(), "a lost chunk");
+        assert!(placed_gate(&lost, 2, false, 0).is_err(), "a lost chunk");
         let mut none = h.clone();
         none.epoch = None;
-        assert!(placed_gate(&none, 2, false).is_err(), "no report yet");
+        assert!(placed_gate(&none, 2, false, 0).is_err(), "no report yet");
+    }
+
+    /// ARCH27 K1-4 (RF6): the gate read the engine's `settled` alone, so a report that stopped
+    /// coming (an engine stuck for an hour) still opened it; it judges by the rule azctl's watch
+    /// and `map apply` use, freshness included.
+    #[test]
+    fn k1_4_the_v1_gate_takes_no_stale_engine_report_as_settled() {
+        use azlin_proto::pghealth::{PgHealth, SETTLED_FRESH};
+        let at = 4_000_000_000;
+        let mut h = PgHealth {
+            at,
+            epoch: Some(2),
+            settled_epoch: Some(2),
+            acting_pgs: 16384,
+            settled: true,
+            ..PgHealth::default()
+        };
+        h.histogram.pgs[6] = 16384;
+        assert_eq!(placed_gate(&h, 2, false, at + 30), Ok(()));
+        let late = at + SETTLED_FRESH.to_i64() + 1;
+        assert!(placed_gate(&h, 2, false, late).is_err(), "a stale report");
+        assert!(placed_gate(&h, 2, true, late).is_err(), "alone too");
+        h.settled_epoch = Some(1);
+        assert!(
+            placed_gate(&h, 2, false, at + 30).is_err(),
+            "settled only under an older epoch"
+        );
     }
 
     /// A server that is the whole cluster (stage 0) goes down whole for its upgrade whatever it
@@ -799,10 +837,10 @@ mod tests {
         };
         h.histogram.pgs[6] = 16384;
         h.backlog.insert(Priority::Backfill, 26);
-        assert_eq!(placed_gate(&h, 2, true), Ok(()));
-        assert!(placed_gate(&h, 2, false).is_err(), "with other servers");
+        assert_eq!(placed_gate(&h, 2, true, 0), Ok(()));
+        assert!(placed_gate(&h, 2, false, 0).is_err(), "with other servers");
         h.backlog.insert(Priority::Degraded, 1);
-        assert!(placed_gate(&h, 2, true).is_err(), "a group at 5 of 6 waits");
+        assert!(placed_gate(&h, 2, true, 0).is_err(), "a group at 5 of 6 waits");
     }
 
     /// From two servers on the gate puts a server into maintenance for its reboot; a single
