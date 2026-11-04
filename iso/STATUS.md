@@ -61,8 +61,11 @@ corrupt-needle and block big-object-kill.
 | store: repair-priority | open: a trace is in the failure message; decide between an oracle fix (load after the kill) and a node fix |
 | store: dc-down-substitutes (I8: the `s3-errors` alert is still open after the heal) | open, a design call: should an outage page `s3-errors` besides `dc-loss`, or should I8 wait out look-back windows |
 | store: upgrade-in-maintenance, conn-reset-mid-shard, store-big-object-kill, meta-ssd-full, r44-offsite-restore-many-objects (restore RSS 393 MiB against a limit of 256) | open, not analysed |
-| block: corrupt-needle, latency, big-object-kill, tls-pin-mismatch | open, not analysed (CHAOSBLOCK28's fixes for the last are in) |
-| e2e: overflow (`s3s-fs` is not installed: `azctl build fetch --only s3s-fs`), providers, cli | open |
+| block: corrupt-needle, big-object-kill | open, not analysed |
+| block: latency | harness, fixed in `3b33d489`, not rerun: openraft's append timeout is the heartbeat, 150 ms under the `--fast-raft` every chaos environment ran on, and the rule's round trip was 200-298 ms, so no entry committed. The scenario's own environment now runs a release's 500 ms with the full rule; a shared test-timing environment gets 25 ms +- 10 ms, named in the check. Open: that I1-I9 hold on the release timing (a connection opened under the rule needs 2 round trips; appends share one h2 connection with the shard uploads) |
+| block: tls-pin-mismatch | product, fixed in `ddbcaf72`, not rerun: a transport error counted toward the heartbeat's three-strikes drop of an event batch, so the one `tls_pin` event (raised while Turso's certificate is refused) was dropped before Turso was trusted again and the watcher paged `logs-dropped`. A send Turso did not answer (transport, 5xx) now waits; CHAOSBLOCK28's front fix was right |
+| e2e: overflow | environment: `s3s-fs` is not in the tool cache (`azctl build fetch --only s3s-fs`; `state/tr29/run.sh` fetches it now); the suite fails once, naming the command (`b8991296`). The drill itself has not run |
+| e2e: providers, cli | stale expectations, fixed in `5c14def8` and `c5f6ed4b`, not rerun: a plan names a hardware profile (`bdd0534c`), and `node move --dry-run` runs behind the provider the suite adds (`4515b837`) and names its data disks (M59) |
 
 **Next, in order** (all from `iso/` unless stated; keep at least 20 GB free, one build at a time):
 
