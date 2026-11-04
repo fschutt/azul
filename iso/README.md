@@ -62,8 +62,10 @@ cd .. && AZ_LINK_PATH=<azul>/target/release/libazul.a cargo check -p AzCtl --all
 
 The Linux check takes the pinned Zig and cargo-zigbuild from azctl's build cache (`azctl build
 --image-binaries` puts both there). Also:
-`python3 scripts/gen_commands_md.py --check target/debug/azctl` (docs/COMMANDS.md is current), and
-`UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_` regenerates the pins.
+`python3 scripts/gen_commands_md.py --check target/debug/azctl` (docs/COMMANDS.md is current),
+`cargo fmt --check` (never `cargo fmt --all`: it also formats the path dependencies, and rewrites the azul
+checkout beside this one), and `UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_`
+regenerates the pins.
 
 `azctl build` is the one entry point for artifacts: `azctl build fetch` fills the pinned input cache
 (`~/.cache/azlin/build`), `azctl build --all` builds every artifact into `out/` (`--offline` from the cache). On
