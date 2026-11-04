@@ -18,12 +18,20 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         .find(|r| r.name == "s3s-fs")
         .or_else(|| None)
     else {
-        for n in notes {
-            setup.skip(&format!("stand-in: {n}"), &format!("skipped: {n}"));
-        }
+        // one failure that says why, not a skip that fails the run beside a failed check (the
+        // notes also name MinIO, which this suite does not use)
+        let why: Vec<String> = notes
+            .into_iter()
+            .filter(|n| n.starts_with("s3s-fs"))
+            .collect();
+        let why = if why.is_empty() {
+            "azctl build fetch --only s3s-fs".to_string()
+        } else {
+            why.join("; ")
+        };
         setup
             .run("s3s-fs as the object storage's stand-in", || async {
-                Err("not available (azctl build fetch --only s3s-fs)".to_string())
+                Err(format!("not available: {why}"))
             })
             .await;
         return vec![setup];
