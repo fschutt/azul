@@ -1158,3 +1158,50 @@ async fn a_block_stats_row_from_the_future_is_not_in_the_s3_window() {
         Some((1_100, 1, 2))
     );
 }
+
+/// REVIEW28 P2-4: the watcher's bookkeeping batch (the marks, the mute and silence cleanup, its own
+/// `service_status` row) is documented as costing "two rules and a line in AzCtl, not the run", but
+/// a failure other than a missing table propagated with `?`: on a "database is locked" the run
+/// returned an error, the notices it had decided were dropped, the Worker sent nothing and pinged
+/// /fail, and a page that was due went out a run later. The notices are returned with a problem.
+#[tokio::test]
+async fn p2_4_a_failing_bookkeeping_batch_costs_the_marks_not_the_notices() {
+    // node 1 never reported and was registered at 0: it is silent past the hour, node-down is due
+    let (_db, c) = control_db(&[1]).await;
+    // only the watcher's own row fails
+    c.execute(
+        "create trigger no_service_row before insert on service_status begin select raise(abort, 'database is locked'); end",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let out = azlin_proto::watcher::run_once(&c, NOW, None)
+        .await
+        .expect("the run goes on: its notices are decided");
+    assert!(
+        out.notices.iter().any(|n| n.key == "node-down:n1"),
+        "the notice is not lost: {:?}",
+        out.notices
+    );
+    assert!(
+        out.problems.iter().any(|p| p.contains("watcher upkeep")),
+        "{:?}",
+        out.problems
+    );
+    assert!(
+        !out.healthy(out.notices.len()),
+        "the dead-man switch hears /fail for the run"
+    );
+    // a page that cannot be written is no notice: that failure still fails the run
+    let (_db, c) = control_db(&[1]).await;
+    c.execute(
+        "create trigger no_page before insert on pages begin select raise(abort, 'database is locked'); end",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let err = azlin_proto::watcher::run_once(&c, NOW, None)
+        .await
+        .expect_err("a notice rests on its page row");
+    assert!(err.to_string().contains("locked"), "{err}");
+}

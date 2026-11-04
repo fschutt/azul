@@ -725,14 +725,23 @@ fn turso_down_or_locked_fails_the_run_so_the_dead_man_switch_hears_it() {
     let r = crate::hrana::ready(run_once(&down, NOW, None));
     assert!(r.is_err(), "a run that read nothing is a failed run: {r:?}");
     let locked = Client::new(Outage { down: false }, "http://turso.invalid", None);
-    match crate::hrana::ready(run_once(&locked, NOW, None)) {
-        Err(e) => assert!(e.to_string().contains("locked"), "{e}"),
-        Ok(out) => assert!(
-            !out.healthy(0),
-            "the watcher's own row could not be written, so the run is not healthy: {:?}",
-            out.problems
-        ),
-    }
+    // REVIEW28 P2-4: the bookkeeping batch is the first write that fails; it costs the marks and the
+    // watcher's own row (a problem, so the run is not healthy), not the notices the run decided. The
+    // test accepted an error as well, and the run returned one
+    let out = crate::hrana::ready(run_once(&locked, NOW, None))
+        .expect("the run goes on: its notices are decided");
+    assert!(
+        out.problems
+            .iter()
+            .any(|p| p.contains("watcher upkeep") && p.contains("locked")),
+        "{:?}",
+        out.problems
+    );
+    assert!(
+        !out.healthy(0),
+        "the watcher's own row could not be written, so the run is not healthy: {:?}",
+        out.problems
+    );
     // nothing was sent, so nothing is marked sent twice later
     let marked = crate::hrana::ready(mark_sent(&locked, &[], NOW));
     assert!(marked.is_ok(), "nothing to mark is no write");

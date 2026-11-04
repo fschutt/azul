@@ -1048,7 +1048,12 @@ pub async fn run_once_probed<H: HttpPost>(
         ));
     }
     upkeep.push(service_stmt(SERVICE_WATCHER, now, own_token));
-    execute_or_note(db, &upkeep, "watcher upkeep", &mut out.problems).await?;
+    // the notices are decided and the page rows written: a bookkeeping batch that fails costs the marks
+    // and the watcher's own row (a problem of the run: the dead-man switch hears /fail), never this
+    // run's notices (REVIEW28 P2-4: `?` threw them away on a "database is locked")
+    if let Err(e) = execute_or_note(db, &upkeep, "watcher upkeep", &mut out.problems).await {
+        out.problems.push(format!("watcher upkeep: {e}"));
+    }
     out.status = status_json(&facts.health(), now, down_secs);
     Ok(out)
 }
