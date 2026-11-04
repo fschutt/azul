@@ -75,7 +75,7 @@ pub struct BootDisk {
 }
 
 /// Where init mounts the metadata SSD (XFS label `azlin-meta`, R01): node.toml's `[meta] dir`.
-pub const META_MOUNT: &str = "/data/azlin-meta";
+pub const META_MOUNT: &str = azlin_proto::node_toml::META_MOUNT;
 /// The data disk the Raft log is mirrored on when the SSD holds the metadata: data0 by its label,
 /// never the disk that mounts first.
 pub const META_MIRROR: &str = "/data/azlin-data0";
@@ -2305,7 +2305,7 @@ pub fn freeze_secs(env: &str) -> u64 {
     if super::env::Env::of(env).is_dev() {
         2 * super::dev::DEV_POLL_SECS.get() + 2
     } else {
-        2 * azinit::s3d::poll_interval(None).as_secs() + 10
+        azlin_proto::cadence::move_freeze(azlin_proto::cadence::POLL).get()
     }
 }
 
@@ -2759,10 +2759,10 @@ pub fn switch_row(x: &mut azlin_proto::control::Bucket, block_id: i64) {
 /// How long a move waits for every node of both blocks to speak
 /// [`azlin_proto::raft::MOVE_PROTOCOL`] before it gives up, nothing changed.
 const MOVE_PROTOCOL_WAIT_SECS: u64 = 30 * 60;
-/// A heartbeat older than this says nothing about its node's protocol (they come every 30 s);
-/// nor does one stamped further ahead (a clock ahead: it would count as fresh long after its
-/// node went quiet).
-const HEARTBEAT_FRESH_SECS: u64 = 300;
+/// A heartbeat older than this says nothing about its node's protocol
+/// ([`azlin_proto::cadence::HEARTBEAT_FRESH`]); nor does one stamped further ahead (a clock
+/// ahead: it would count as fresh long after its node went quiet).
+const HEARTBEAT_FRESH_SECS: u64 = azlin_proto::cadence::HEARTBEAT_FRESH.get();
 /// The sweep's tries after a switch, this far apart; one not done after them stays pending.
 const SWEEP_TRIES: u32 = 10;
 const SWEEP_RETRY_SECS: u64 = 30;

@@ -498,7 +498,7 @@ pub struct PgHealth {
 /// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
 /// older one says nothing about now. `azctl map apply` counts its servers' heartbeats by the same
 /// bound.
-pub const SETTLED_FRESH: crate::units::Secs = crate::units::Secs::mins(10);
+pub const SETTLED_FRESH: crate::units::Secs = crate::cadence::SETTLED_FRESH;
 
 impl PgHealth {
     /// The newest map epoch this report says its server settled under: `settled_epoch`, or for a

@@ -18,7 +18,7 @@ pub use azlin_proto::s3req::ListResult;
 
 /// The ALPN of "S3 over iroh": every bi-directional stream carries exactly one HTTP/1.1 request and its
 /// response, the same bytes (SigV4 headers included) that go over TLS to the block.
-pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
+pub const IROH_ALPN: &[u8] = azlin_proto::s3req::IROH_ALPN;
 
 pub type Reply = (u16, Vec<(String, String)>, Vec<u8>);
 

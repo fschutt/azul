@@ -518,12 +518,35 @@ pub struct IndexCommit {
 impl IndexCommit {
     /// The quota the commit's write carries: the drive's own, and never past its line.
     pub fn quota(&self, quota: QuotaCheck) -> QuotaCheck {
-        let line = self.frozen_at.saturating_add(INDEX_ALLOWANCE);
-        match quota {
-            QuotaCheck::Enforce(StoredBytes(q)) => QuotaCheck::Enforce(StoredBytes(q.min(line))),
-            exempt => exempt,
-        }
+        index_quota(quota, self.frozen_at)
     }
+}
+
+/// `quota` held to an index commit's line: never past `frozen_at` (what the drive stored at its
+/// freeze) plus [`INDEX_ALLOWANCE`]. The front's [`IndexCommit::quota`] and the leader's stamp
+/// ([`super::super::stamp_quota`]) take it from here, so concurrent commits stop at the line
+/// (ARCH27 K1-6: the stamp put the plan quota back).
+pub fn index_quota(quota: QuotaCheck, frozen_at: u64) -> QuotaCheck {
+    let line = frozen_at.saturating_add(INDEX_ALLOWANCE);
+    match quota {
+        QuotaCheck::Enforce(StoredBytes(q)) => QuotaCheck::Enforce(StoredBytes(q.min(line))),
+        exempt => exempt,
+    }
+}
+
+/// The freeze bytes an index commit to `bucket` is held to ([`index_quota`]): `frozen` (what the
+/// block's leader recorded at the freeze) while the bucket row is read-only for a reason that
+/// takes its owner's index commits; none otherwise, and none before the leader recorded it.
+pub fn index_frozen_at(
+    snap: &azlin_proto::control::ControlSnapshot,
+    frozen: Option<u64>,
+    bucket: &str,
+) -> Option<u64> {
+    let row = snap.bucket(bucket).filter(|b| b.read_only)?;
+    DriveAccess::ReadOnly(row.read_only_reason)
+        .permits(BucketOp::IndexCommit)
+        .then_some(frozen)
+        .flatten()
 }
 
 /// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads and lists,

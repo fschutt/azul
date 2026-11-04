@@ -151,22 +151,20 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             Err(e) => return Err(format!("{} does not answer: {e}", n.name)),
         }
     }
+    // the block's missing pieces by the rule `azctl release` reads the heartbeats with: the
+    // ones repair can rebuild hold it, a lost chunk's do not (ARCH27 K1-5)
     let k = node.layout().k;
-    let rebuildable = node.sm.lock().missing_rebuildable(k, 10_000);
-    match rebuildable {
-        Ok(Some(false)) => {}
-        Ok(Some(true)) => {
-            // the count is for the message only: the gate is already closed
-            let n = match node.sm.lock().missing_count(None) {
-                Read::Found(n) => n.to_string(),
-                Read::Absent | Read::Failed(_) => "an unknown number of".into(),
-            };
-            return Err(format!(
-                "{n} missing piece(s) in the block, rebuildable ones among them"
-            ));
-        }
-        Ok(None) => return Err("more than 10000 missing pieces in the block".into()),
-        Err(e) => return Err(format!("the missing pieces do not read: {e}")),
+    let missing = match node
+        .sm
+        .lock()
+        .missing_rebuildable(None, k, super::status::MISSING_SCAN)
+    {
+        Read::Found(n) => Some(n),
+        Read::Absent | Read::Failed(_) => Some(azlin_proto::control::MISSING_UNKNOWN),
+    };
+    let blockers = azlin_proto::control::rollout_blockers(missing, None);
+    if !blockers.is_empty() {
+        return Err(format!("the block: {}", blockers.join(", ")));
     }
     if node
         .repair

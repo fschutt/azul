@@ -37,6 +37,12 @@ impl ClusterView {
         ClusterView { committed: table }
     }
 
+    /// The group's committed table alone: what it says about the other servers' subjects (a
+    /// compaction's partners).
+    pub fn table(&self) -> &[(Subject, Liveness)] {
+        &self.committed
+    }
+
     /// The one rule a view's liveness is made by: `own` (this server's facts at this moment:
     /// its disks under `map`, and its own maintenance flag while it holds) first, then the
     /// group's table for every subject `own` does not name. So the group's word on this server
@@ -89,16 +95,6 @@ impl LocalOverlay {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&disk);
-    }
-
-    /// The disk's maintenance flag while it lasts.
-    pub fn maintenance_until(&self, disk: DiskId, now: i64) -> Option<i64> {
-        self.maintenance
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&disk)
-            .copied()
-            .filter(|u| *u > now)
     }
 
     /// This server's own facts in `map` at `now`: its disks' liveness, and its maintenance flag

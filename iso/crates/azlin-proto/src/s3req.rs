@@ -7,6 +7,10 @@ use crate::creds::Credentials;
 use crate::sigv4::{self, SigningParams, EMPTY_SHA256};
 use crate::time::amz_date;
 
+/// The ALPN of "S3 over iroh" (one HTTP/1.1 request and its response per bi-directional stream):
+/// the node serves it, azlin-client dials it; one definition for both (ARCH27 K1 PATTERN).
+pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
+
 #[derive(Clone)]
 pub struct SignedRequest {
     pub method: String,

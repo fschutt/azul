@@ -1016,9 +1016,10 @@ impl PgEngine {
                     return;
                 }
                 let partner_down = partners.down(
-                    self.committed
+                    self.cluster
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
+                        .table()
                         .iter(),
                 );
                 if let Some(other) = partner_down {

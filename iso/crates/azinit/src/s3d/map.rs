@@ -1,7 +1,7 @@
 //! The cluster map as a node sees it. Every control poll reads the operator's map keys and the
 //! newest signed maps of the node's cluster from Turso, checks them (a trusted map key, the
 //! epoch, the hash chain: `azlin_proto::placement::sign::accept`), and keeps the newest good one
-//! on the first data disk with its epoch and hash. Deleting rows in Turso therefore cannot roll a
+//! in the state home with its epoch and hash. Deleting rows in Turso therefore cannot roll a
 //! node back, a forged or forked map is refused with an event, and a node without Turso keeps
 //! the map it has. Placement uses it from the store and metadata phases on.
 #![cfg_attr(
@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use super::control::read_json_state;
 use crate::util::http::ControlClient;
 
-/// The map this node took last and its memory, on the first data disk.
+/// The map this node took last and its memory, in the state home.
 pub const MAP_FILE: &str = "cluster-map.json";
 /// The map keys trusted on first use (dev builds without anchors only).
 pub const MAP_PINS_FILE: &str = "map-trust.json";
@@ -88,7 +88,7 @@ pub struct MapState {
     anchors: Vec<Pin>,
     /// Trust on first use is allowed (dev builds only).
     allow_tofu: bool,
-    /// The first data disk, where the files live; None in tests that keep nothing.
+    /// The state home, where the files live; None in tests that keep nothing.
     dir: Option<PathBuf>,
     /// The map in use (or only the memory of it, after a cache that no longer checks out).
     current: RwLock<Option<Arc<Current>>>,
@@ -143,7 +143,7 @@ pub fn anchors(keys: &[String]) -> Vec<Pin> {
 }
 
 impl MapState {
-    /// The state from the files on the first data disk. A cached map whose body no longer
+    /// The state from the files in the state home. A cached map whose body no longer
     /// matches its hash is dropped with an event (the disk changed under us); its memory is
     /// kept, so the node still refuses anything older.
     /// [`MapState::load`] as this build allows it: a dev build may pin the first map key it

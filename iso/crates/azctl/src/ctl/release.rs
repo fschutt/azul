@@ -995,31 +995,31 @@ pub async fn rollout(
         let Some(b) = blocks.iter().find(|b| b.name == step.block) else {
             continue;
         };
-        // the gate (§7.6): every node of the block healthy and no missing pieces; heartbeats
-        // arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
+        // the gate (§7.6): every node of the block ready and nothing repair can still rebuild,
+        // by the rule the node's own gate uses (ARCH27 K1-5: a lost chunk held it for good);
+        // heartbeats arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
         let mut unhealthy: Vec<String> = Vec::new();
         for attempt in 0..24 {
             let statuses = ctl.statuses().await?;
             unhealthy = nodes
                 .iter()
                 .filter(|x| x.block_id == b.id)
-                .filter(|x| {
-                    statuses
+                .filter_map(|x| {
+                    // K5-2: only a reported 0 is "nothing missing"; an unread count (-1) or
+                    // none keeps the gate closed
+                    let blockers = statuses
                         .iter()
                         .find(|s| s.node_id == x.id)
-                        // K5-2: only a reported 0 is "nothing missing"; an unread count
-                        // (-1) or none keeps the gate closed
-                        .map(|s| !s.ready || !s.nothing_missing())
-                        .unwrap_or(true)
+                        .map_or_else(|| vec!["no heartbeat".to_string()], |s| s.rollout_blockers());
+                    (!blockers.is_empty()).then(|| format!("{}: {}", x.name, blockers.join(", ")))
                 })
-                .map(|x| x.name.clone())
                 .collect();
             if unhealthy.is_empty() {
                 break;
             }
             if attempt == 0 {
                 say!(
-                    "{}: gate closed ({} not healthy or still repairing); waiting",
+                    "{}: gate closed ({}); waiting",
                     b.name,
                     unhealthy.join(", ")
                 );
@@ -1118,18 +1118,58 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            status(Some(0)).nothing_missing(),
+            status(Some(0)).rollout_blockers().is_empty(),
             "setup: a whole node passes"
         );
-        assert!(!status(Some(3)).nothing_missing());
+        assert!(!status(Some(3)).rollout_blockers().is_empty());
         assert!(
-            !status(Some(MISSING_UNKNOWN)).nothing_missing(),
+            !status(Some(MISSING_UNKNOWN)).rollout_blockers().is_empty(),
             "K5-2: an unread missing count opens the gate"
         );
         assert!(
-            !status(None).nothing_missing(),
+            !status(None).rollout_blockers().is_empty(),
             "K5-2: a node that reported no count opens the gate"
         );
+        let not_ready = NodeStatus {
+            ready: false,
+            ..status(Some(0))
+        };
+        assert!(!not_ready.rollout_blockers().is_empty(), "not ready");
+    }
+
+    /// ARCH27 K1-10 (RF6): the heartbeat reported the block store's missing pieces plus the
+    /// placement groups short of shards as one `missing_pieces`; now the groups come from the
+    /// node's `pg_health` report, and the release gate reads them as their own fact. A report
+    /// that does not decode holds the gate (K5-2), a node without placed storage has none.
+    #[test]
+    fn k1_10_the_release_gate_counts_short_placement_groups_from_their_own_report() {
+        use azlin_proto::control::{pg_short_groups, NodeStatus, MISSING_UNKNOWN};
+        use azlin_proto::pghealth::PgHealth;
+        let mut h = PgHealth::default();
+        h.histogram.pgs[6] = 100;
+        let whole = serde_json::to_string(&h).unwrap();
+        h.histogram.pgs[5] = 2;
+        let short = serde_json::to_string(&h).unwrap();
+        assert_eq!(pg_short_groups(Some(&whole)), Some(0));
+        assert_eq!(pg_short_groups(Some(&short)), Some(2));
+        assert_eq!(pg_short_groups(Some("{")), Some(MISSING_UNKNOWN));
+        assert_eq!(pg_short_groups(None), None, "block store: no groups");
+        let status = |pg: Option<&str>| NodeStatus {
+            node_id: 1,
+            ready: true,
+            missing_pieces: Some(0),
+            pg_short_groups: pg_short_groups(pg),
+            ..Default::default()
+        };
+        assert!(status(Some(&whole)).rollout_blockers().is_empty());
+        assert!(status(None).rollout_blockers().is_empty());
+        let held = status(Some(&short)).rollout_blockers();
+        assert!(
+            held.iter().any(|b| b.contains("2 placement group")),
+            "K1-10: short groups hold the gate: {held:?}"
+        );
+        assert!(!status(Some("{")).rollout_blockers().is_empty());
+        assert_eq!(status(Some(&short)).repair_left(), 2, "the repair-stuck alert's work");
     }
 
     /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:

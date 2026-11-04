@@ -839,11 +839,18 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
         .nodes
         .iter()
         .map(|n| {
-            let repair = if n.missing_pieces > 0 {
+            // the pieces repair can rebuild, else the placement groups short of shards (their own
+            // count, ARCH27 K1-10)
+            let (key, what, n_of) = if n.missing_pieces > 0 {
+                ("azctl-overview-repair", "pieces", n.missing_pieces)
+            } else {
+                ("azctl-overview-repair-groups", "groups", n.pg_short_groups)
+            };
+            let repair = if n_of > 0 {
                 t_args(
-                    "azctl-overview-repair",
+                    key,
                     &[
-                        ("pieces", Arg::from(n.missing_pieces)),
+                        (what, Arg::from(n_of)),
                         ("left", Arg::from(format::bytes(n.repair_bytes_left))),
                         (
                             "eta",

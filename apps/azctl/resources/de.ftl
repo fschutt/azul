@@ -449,6 +449,7 @@ azctl-overview-col-seen = Gesehen
 azctl-overview-col-disk = Platte
 azctl-overview-col-repair = Reparatur
 azctl-overview-repair = { $pieces } Teile werden neu erzeugt, { $left } offen, etwa { $eta }
+azctl-overview-repair-groups = { $groups } Platzierungsgruppen werden neu aufgebaut, { $left } offen, etwa { $eta }
 azctl-overview-failed-disks = DEFEKT { $disks }
 azctl-overview-live = Live-Zahlen
 azctl-overview-live-tip = Fragt jeden Server des Blocks nach seinen Zählern: Amtszeit der Koordination und angewandte Änderungen (sie steigen auf jedem gesunden Server gemeinsam), Laufzeit, Objekte, gespeicherte und verwaiste Bytes, Anfragen, Fehler, S3-Verbindungen.

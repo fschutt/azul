@@ -69,9 +69,9 @@ use super::Node;
 use crate::util::durable::{Durable, DurableFile, Volatile};
 use crate::util::now;
 
-/// The engine's file on the first data disk: the operator's pause.
+/// The engine's file in the state home: the operator's pause.
 pub const STATE_FILE: &str = "pg-engine.json";
-/// The engine's file on the first data disk with the maps whose holders it still lists (the one
+/// The engine's file in the state home with the maps whose holders it still lists (the one
 /// the last pass used, the unsettled epochs before it), so a restart in the middle of a
 /// placement change still looks for the shards on their old disks.
 pub const MAPS_FILE: &str = "pg-maps.json";
@@ -90,7 +90,8 @@ pub const DEFAULT_PAUSE_SECS: azlin_proto::units::Secs = azlin_proto::units::Sec
 /// A group at risk is paged about at most once in this long.
 const PAGE_AGAIN_SECS: i64 = 86_400;
 /// Bytes of a shard of a full chunk: the backlog's estimate counts missing shards in these.
-const SHARD_BYTES: u64 = 1 << 20;
+const SHARD_BYTES: u64 =
+    azlin_proto::raft::CHUNK_SIZE.get() / azlin_proto::placement::DATA_SHARDS as u64;
 /// Errors one pass's event lists.
 const ERRORS_SHOWN: usize = 5;
 /// Lost chunks one pass names for the off-site repair.
@@ -268,7 +269,7 @@ pub struct PgEngine {
 }
 
 impl PgEngine {
-    /// The engine, with the operator's pause read from `dir` (the first data disk).
+    /// The engine, with the operator's pause read from `dir` (the state home).
     pub fn new(dir: Option<&Path>) -> PgEngine {
         let (engine_file, problem) = Durable::<EngineFile>::load(
             dir.map(|d| DurableFile::new(d.join(STATE_FILE))),

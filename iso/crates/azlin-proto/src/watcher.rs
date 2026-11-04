@@ -121,7 +121,7 @@ pub fn watcher_permissions() -> Value {
 pub const DAILY_SQL: &str = "select max(sent_at) as at from pages where kind = ?";
 
 /// Each block's S3 samples over the window: requests, server errors, the lowest p99 and how many.
-pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(*) as samples from block_stats where at > ? group by block_id";
+pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(p99_ms) as samples from block_stats where at > ? group by block_id";
 
 /// The event kinds a node's facts read (their newest time opens a page): the [`EventKind`]s of
 /// class `Paged`, one list for the query that reads them and the facts that take them
@@ -492,6 +492,7 @@ pub fn facts_from(
                 clock_offset: heard.and_then(|h| h.clock_offset()),
                 ready: st.as_ref().is_some_and(|s| s.ready),
                 missing_pieces: st.as_ref().and_then(|s| s.missing_pieces).unwrap_or(0),
+                pg_short_groups: st.as_ref().and_then(|s| s.pg_short_groups).unwrap_or(0),
                 failed_disks: st
                     .as_ref()
                     .and_then(|s| s.failed_disks.as_deref())
@@ -855,6 +856,7 @@ pub fn status_json(health: &[BlockHealth], now: i64, down_secs: crate::units::Se
                     "ready": n.ready,
                     "heartbeat_age": n.heartbeat_age,
                     "missing_pieces": n.missing_pieces,
+                    "pg_short_groups": n.pg_short_groups,
                     "failed_disks": n.failed_disks,
                     "cert_expired": n.cert_expired,
                 })).collect::<Vec<_>>(),

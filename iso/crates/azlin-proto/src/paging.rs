@@ -17,7 +17,7 @@ pub use crate::alerts::Severity;
 use crate::alerts::{Alert, Class};
 
 /// A heartbeat older than this means the node is down (an opt-in reset waits 15 min, not this).
-pub const HEARTBEAT_DOWN_SECS: crate::units::Secs = crate::units::Secs::new(120);
+pub const HEARTBEAT_DOWN_SECS: crate::units::Secs = crate::cadence::HEARTBEAT_DOWN;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NodeHealth {
@@ -27,6 +27,9 @@ pub struct NodeHealth {
     pub heartbeat_age: Option<i64>,
     pub ready: bool,
     pub missing_pieces: i64,
+    /// Its placement groups short of shards (ARCH27 K1-10: their own fact beside the pieces).
+    #[serde(default)]
+    pub pg_short_groups: i64,
     /// Disks the node reports as failed.
     pub failed_disks: u32,
     /// Disks with SMART pending or reallocated sectors growing.
@@ -114,7 +117,10 @@ pub fn assess_with(block: &BlockHealth, down_secs: crate::units::Secs) -> BlockV
             .iter()
             .filter(|n| !is_down(n) && n.failed_disks > 0)
             .count() as u32;
-    let repairing = block.nodes.iter().any(|n| n.missing_pieces > 0);
+    let repairing = block
+        .nodes
+        .iter()
+        .any(|n| crate::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0);
     let smart_on_peers: u32 = block
         .nodes
         .iter()

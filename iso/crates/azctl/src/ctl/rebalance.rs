@@ -293,12 +293,8 @@ pub fn node_fill_heartbeat(
     }
 }
 
-/// How old (or how far ahead) a server's PG report may be and still say whether it settled
-/// ([`azlin_proto::pghealth::SETTLED_FRESH`]).
-pub const SETTLED_FRESH_SECS: azlin_proto::units::Secs = azlin_proto::pghealth::SETTLED_FRESH;
-
 /// Whether one server has settled under the published map `epoch` at `now` (unix seconds):
-/// [`azlin_proto::pghealth::settled_under`] within [`SETTLED_FRESH_SECS`].
+/// [`azlin_proto::pghealth::settled_under`] within [`azlin_proto::pghealth::SETTLED_FRESH`].
 pub fn settled_under(pg: Option<&PgHealth>, epoch: u64, now: i64) -> bool {
     azlin_proto::pghealth::settled_under(pg, epoch, now, azlin_proto::pghealth::SETTLED_FRESH)
 }

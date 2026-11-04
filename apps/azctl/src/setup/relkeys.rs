@@ -56,8 +56,9 @@ const PAIR_NAME: &str = "release.pair-name";
 /// The paired phone that takes a lost approver's place.
 const REPLACE_WITH: &str = "release.replace-with";
 
-/// How long a phone is asked (the library's request lives this long).
-const ASK_SECS: i64 = 120;
+/// How long a phone is asked: the library's request lives this long (ARCH27 K1 PATTERN: it was
+/// restated here).
+const ASK_SECS: i64 = azctl::api::APPROVAL_TTL_SECS.to_i64();
 
 static ACTIONS: [SetupAction; 2] = [
     SetupAction {

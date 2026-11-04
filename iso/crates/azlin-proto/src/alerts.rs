@@ -1299,8 +1299,12 @@ pub struct NodeFacts {
     pub clock_offset: Option<i64>,
     /// The heartbeat's readiness; a node that reports but is not ready counts as down for the block.
     pub ready: bool,
-    /// Pieces the node should hold and does not; `repair-stuck` watches whether this goes down.
+    /// Pieces the node should hold and does not and repair can rebuild (a lost chunk's are not
+    /// among them, ARCH27 K1-10).
     pub missing_pieces: i64,
+    /// Its placement groups short of shards (`pg_health`); `repair-stuck` watches whether these
+    /// and the pieces go down ([`crate::control::repair_left`]).
+    pub pg_short_groups: i64,
     /// Disks the node reports as failed (`disk-failed`, and a second fault for its block).
     pub failed_disks: u32,
     /// The node runs placed storage (it reports `pg_health`): each chunk's shards are spread
@@ -1495,6 +1499,7 @@ impl Facts {
                         heartbeat_age: n.heartbeat_age(now),
                         ready: n.ready,
                         missing_pieces: n.missing_pieces,
+                        pg_short_groups: n.pg_short_groups,
                         failed_disks: if n.placed_storage { 0 } else { n.failed_disks },
                         smart_warning_disks: n.smart_warning_disks,
                         cert_expired: n.tls_expired_at.is_some_and(|t| {
@@ -1606,18 +1611,19 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
                 }
             }
         }
-        // the missing pieces: repair made progress when they went down; more of them (a new
+        // the repair's work left: it made progress when it went down; more of it (a new
         // failure) is no progress
-        if n.missing_pieces > 0 {
+        let left = crate::control::repair_left(n.missing_pieces, n.pg_short_groups);
+        if left > 0 {
             let key = format!("{REPAIR_MARK}{}", n.id);
             let at = match find(&key) {
-                Some(p) if n.missing_pieces >= p.value => p.at,
+                Some(p) if left >= p.value => p.at,
                 _ => now,
             };
             out.push(Mark {
                 key,
                 tag: String::new(),
-                value: n.missing_pieces,
+                value: left,
                 at,
             });
             n.repair_progress_at = Some(at);
@@ -1803,7 +1809,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         if n.failed_disks > 0 {
             out.push(alert(Class::DiskFailed));
         }
-        if n.missing_pieces > 0 && lasted(n.repair_progress_at, REPAIR_STUCK_SECS.to_i64()) {
+        if crate::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0
+            && lasted(n.repair_progress_at, REPAIR_STUCK_SECS.to_i64())
+        {
             out.push(alert(Class::RepairStuck));
         }
     }

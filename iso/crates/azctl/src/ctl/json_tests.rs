@@ -376,7 +376,7 @@ fn the_status_document_keeps_its_shape() {
                     "role": "string", "term": "int", "applied_index": "int",
                     "release": "string", "desired_release": "null",
                     "heartbeat_age_secs": "int", "disk_used": "int", "disk_total": "int",
-                    "missing_pieces": "int", "repair_bytes_left": "int", "repair_rate": "int",
+                    "missing_pieces": "int", "pg_short_groups": "int", "repair_bytes_left": "int", "repair_rate": "int",
                     "repair_eta_secs": "null", "failed_disks": [], "live": "null",
                     "live_error": "null"
                 }]

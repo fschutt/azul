@@ -286,14 +286,14 @@ pub fn plan_meta_mount(found: &[String]) -> Result<Option<String>, String> {
 /// The metadata SSD's XFS label (REVIEW27 R01): `node provision --meta-disk` formats it, init
 /// mounts it at `/data/azlin-meta` for s3d (node.toml `[meta] dir`: the Raft log, meta.db, its
 /// snapshots and the data disks' indexes). Never a data disk: s3d gets no `--data-dir` for it.
-pub const META_LABEL: &str = "azlin-meta";
+pub const META_LABEL: &str = azlin_proto::node_toml::META_LABEL;
 
 /// Mounts the metadata SSD (label [`META_LABEL`]) at `/data/azlin-meta`, owned by `uid`, when the
 /// server has one and it is not mounted yet: by its label, never by the order the disks appear.
 /// The mount point, or none (no SSD, or it did not mount: s3d then keeps the metadata on the
 /// data disks, mirrored, and says so).
 pub fn mount_meta(uid: u32) -> Option<String> {
-    let target = format!("{DATA_ROOT}/{META_LABEL}");
+    let target = azlin_proto::node_toml::META_MOUNT.to_string();
     if is_mounted(&target) == Some(true) {
         return Some(target);
     }
@@ -595,6 +595,15 @@ mod tests {
     /// one with two devices under the label (TESTREVIEW27: this was a check of the text's order).
     /// Through mount_meta's own decision: the directory is made and the mount tried only for one
     /// device, and a mount that fails or does not finish is no metadata SSD.
+    /// The meta mount is the data root and the label, as init mounts the data disks.
+    #[test]
+    fn the_meta_mount_is_the_data_root_and_its_label() {
+        assert_eq!(
+            azlin_proto::node_toml::META_MOUNT,
+            format!("{DATA_ROOT}/{META_LABEL}")
+        );
+    }
+
     #[test]
     fn no_meta_ssd_creates_no_directory() {
         let root = tempfile::tempdir().unwrap();

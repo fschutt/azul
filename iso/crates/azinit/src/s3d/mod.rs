@@ -427,6 +427,16 @@ impl Node {
         retained_over_in(&self.sm.lock(), &self.control.get().snap, bucket)
     }
 
+    /// What `bucket` counts against its quota (ARCH27 K1-3, RF6): what it holds ([`Node::held`]:
+    /// its own bytes and those of shares that are no longer live) and what it retains past 1x of
+    /// the quota (OD28). The front's write gate counts this; HeadBucket signs its two parts
+    /// ([`s3::owner_usage_proof`]) and the token server adds them by the same rule
+    /// ([`azlin_proto::usage::UsageProof::counted_against`]); the leader's stamp takes the parts
+    /// outside `held` off the quota ([`seal_entry`]).
+    pub fn quota_count(&self, bucket: &str) -> Result<u64, ReadFailed> {
+        Ok(self.held(bucket)?.saturating_add(self.retained_over(bucket)?))
+    }
+
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
     pub fn share_held(&self, bucket: &str, share: &str) -> Result<u64, ReadFailed> {
         self.sm
@@ -604,6 +614,7 @@ impl Node {
         let view = LeaderView {
             db: &db,
             snap: &st.snap,
+            frozen_bytes: &st.frozen_bytes,
             now: now(),
             me: self.node_id,
             group_speaks_6,
@@ -1975,7 +1986,7 @@ pub fn self_url(
 
 /// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s.
 pub fn poll_interval(knob: Option<azlin_proto::units::Secs>) -> Duration {
-    knob.unwrap_or(azlin_proto::units::Secs::new(30))
+    knob.unwrap_or(azlin_proto::cadence::POLL)
         .to_duration()
 }
 
@@ -2587,7 +2598,7 @@ pub(crate) fn relay_ca_config(policy: &crate::util::trust::TrustPolicy) -> iroh:
 
 #[cfg(feature = "iroh")]
 async fn s3_serve_iroh(node: Arc<Node>) {
-    pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
+    pub const IROH_ALPN: &[u8] = azlin_proto::s3req::IROH_ALPN;
     let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
     let builder = match iroh_builder(&node.cfg.iroh) {
         Ok(b) => b,
@@ -2974,6 +2985,8 @@ pub fn share_write_fits(
 pub struct LeaderView<'a> {
     pub db: &'a meta::db::MetaDb,
     pub snap: &'a azlin_proto::control::ControlSnapshot,
+    /// The read-only buckets' bytes at their freeze, as unsealed ([`control::Unsealed`]).
+    pub frozen_bytes: &'a std::collections::HashMap<String, u64>,
     pub now: i64,
     pub me: u64,
     pub group_speaks_6: bool,
@@ -3103,7 +3116,14 @@ pub fn seal_entry(
             .map_err(|e| SealRefusal::Failed(e.to_string()))?,
         None => 0,
     };
+    // an owner's index commit on a read-only drive stops at the drive's line here too (K1-6)
+    let frozen_at = req.quota_mut().and_then(|(bucket, _)| {
+        s3::auth::index_frozen_at(v.snap, v.frozen_bytes.get(bucket).copied(), bucket)
+    });
     stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
+    if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
+        *quota = s3::auth::index_quota(*quota, frozen_at);
+    }
     // RF4: under its request id, with its proposer and the leader's time, once every node
     // of the group reads protocol 6; as it is before that (the release before applies it so)
     Ok(match id {
