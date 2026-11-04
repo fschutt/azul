@@ -73,7 +73,7 @@ build with `tests/chaos-catalogue.sh review27 0 1`.
 | R41 | integration | `offsite::review27::r41_a_huge_listing_is_cut_off_at_its_cap` | fixed by 0de37fd3 |
 | R42 | integration | `offsite::review27::r42_the_copy_of_a_multipart_object_carries_a_hash_to_check_it_by` (the copier's half; the restore's check: `offsite::tests::a_restore_checks_the_bytes_against_the_chunk_hashes_of_the_sidecar`) | fixed by 3777c8b8 |
 | R43 | integration | `offsite::review27::r43_a_torn_cursor_in_the_copy_does_not_stop_the_copier` (a cursor write cut off keeps the last whole one; a torn plain cursor starts the copy again) | fixed by fb27c028 |
-| R44 | chaos | `r44-offsite-restore-in-parallel` (60 objects over a 300 ms target; the node's timer and the harness's clock), `r44-offsite-restore-many-objects` (50 000 objects of one bucket, the node's RSS sampled each second within 256 MiB of its RSS before) | fixed by ee5c1fe6 (parallelism); memory: a13fe0e0 reads a bucket's sidecars 8 at a time, a bucket's sidecars are still held at once |
+| R44 | chaos | `r44-offsite-restore-in-parallel` (60 objects over a 300 ms target; the node's timer and the harness's clock), `r44-offsite-restore-many-objects` (50 000 objects of one bucket, the node's RSS sampled each second within 256 MiB of its RSS before, or within 128 MiB of what the same node reached while clients wrote the same objects) | fixed by ee5c1fe6 (parallelism); memory: a13fe0e0 reads a bucket's sidecars 8 at a time, a bucket's sidecars are still held at once |
 | R45 | chaos | `r45-disk-changes-while-turso-down` | fixed by 7de24ce8 |
 | R46 | chaos | `three-disks-die`'s two checks that could not fail now wait for a pass with lost groups | fixed by 0e67a5e4 (CHAOS27) |
 

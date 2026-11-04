@@ -1022,7 +1022,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     // ---- repair order and budgets ----------------------------------------------------------
     StoreScenario {
         name: "repair-priority",
-        injects: "two disks die under load",
+        injects: "two disks die; the load follows once the repair order is judged",
         expect: "while PGs wait at 4 of 6, no PG at 5 of 6 is repaired (the count at 5 of 6 never falls but for a small slack); then every PG heals (redundancy left decides the order)",
         events: &[k::DISK_FAILED],
         alert: None,
@@ -1194,7 +1194,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         injects: "the metadata SSD fills up under load (a small filesystem of its own: an HFS+ image on macOS, a tmpfs on Linux), a snapshot is asked for, then the space comes back",
         expect: "reads go on and a write is acknowledged or refused with 503 within a minute, never a 500 or a hang; or the node exits so that init starts it again (REVIEW27 R04), never runs on with its Raft stopped; once there is space, writes resume without an operator and a snapshot succeeds; nothing acknowledged is lost",
         events: &["meta_corrupt|disk_full|meta_full"],
-        alert: None,
+        alert: Some("meta-disk-full"),
         needs: INGEST,
         stage: Stage::Zero,
         quick: false,
@@ -8109,7 +8109,13 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     // shards that are certainly lost with them
     let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS.to_i64()).unwrap_or(120);
     tokio::time::sleep(Duration::from_secs(young + 5)).await;
-    let load = r.cx.load(r.sc.name);
+    // no load across the failure and the check below (TESTROUND29 T12). A chunk a writer put
+    // within YOUNG_SECS of a failure, with a shard on a dead disk, is "in flight": the engine
+    // does not repair it before its writer's bound, leaves it out of every exact count and puts
+    // it into the digest estimate of a pass that did not list its group, and its writer's
+    // stragglers can complete it - so the count of PGs at 5 of 6 moves without a repair (it fell
+    // from 41 to 3 with PGs counted at 4 of 6). The order is judged on the seed alone, aged past
+    // the writers' bound; the load starts after.
     // both die while repair is paused, so the engine meets them together: the pass the first
     // death started on PGs at 5 of 6 (all there were then) ran on through the second, and the
     // count fell by 10 with PGs at 4 of 6 waiting (TESTROUND28)
@@ -8133,7 +8139,11 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
                     let st = r.status().await?;
                     let at4 = st.pgs_at("4") + st.pgs_at("lost");
                     let at5 = st.pgs_at("5");
-                    let line = format!("4:{at4} 5:{at5}");
+                    // chunks in flight are in no exact count: a sample with some is the engine's
+                    // estimate at best, and the message says so (read beside the counts, not
+                    // with them)
+                    let flying = sv::pg_health(&r.node).await?.map_or(0, |h| h.in_flight);
+                    let line = format!("4:{at4} 5:{at5} fl:{flying}");
                     if seen.last().is_none_or(|l| !l.ends_with(&format!(" {line}"))) {
                         seen.push(format!("{} s {line}", started.elapsed().as_secs()));
                     }
@@ -8173,6 +8183,10 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+    // the load runs once the order is judged: the invariants below hold the store, two disks dead
+    // and healed around, to what a client sees
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
@@ -9353,5 +9367,30 @@ mod tests {
                 assert!(parsed.is_ok(), "{}: {fault}: {parsed:?}", s.name);
             }
         }
+    }
+
+    /// TESTROUND29 T12 repair-priority: the load wrote chunks across the kill; a chunk a writer
+    /// put within YOUNG_SECS of the failure with a shard on a dead disk is in flight - not
+    /// repaired before its writer's bound, in the pass-start histogram only from the digests - so
+    /// the count of PGs at 5 of 6 fell (41 to 3) with PGs counted at 4 of 6. The order is judged
+    /// on the seed alone; the load starts after.
+    #[test]
+    fn testround29_repair_priority_judges_the_order_before_any_load_writes() {
+        let src = include_str!("chaos_v1.rs");
+        let body = src
+            .split("\nasync fn repair_priority(")
+            .nth(1)
+            .and_then(|s| s.split("\nasync fn ").next())
+            .expect("repair_priority's source");
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("`{needle}` is not in repair_priority"))
+        };
+        assert_eq!(body.matches("r.cx.load(").count(), 1);
+        assert!(at("kill_disks(r, suite, 2)") < at("while PGs wait at 4 of 6"));
+        assert!(
+            at("while PGs wait at 4 of 6") < at("r.cx.load("),
+            "the load starts once the order is judged"
+        );
     }
 }

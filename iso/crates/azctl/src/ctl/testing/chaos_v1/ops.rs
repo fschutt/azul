@@ -15,6 +15,7 @@ use crate::ctl::canary::pattern;
 use crate::ctl::dev;
 use crate::ctl::testing::dev_helpers as dh;
 use crate::ctl::testing::invariants::Expect;
+use crate::ctl::testing::store_view as sv;
 use crate::ctl::testing::{send, Suite};
 
 const MIB: u64 = 1024 * 1024;
@@ -339,6 +340,23 @@ fn full_ssd_writes(answers: &[u16], exited: bool) -> Result<String, String> {
     }
 }
 
+/// What the finish of `meta-ssd-full` holds the run to (`inodes`: `meta-ssd-inodes`). A full
+/// metadata disk refuses every write the node would log - PUTs, deletes, multipart calls: all are
+/// Raft proposals (`propose_to_log`) - so the load's puts and deletes may end in 503 (`put-503`,
+/// `delete-503`, the two classes `Expect::writes_wait` allows too), and the node pages for it:
+/// `meta-disk-full` is critical, opens from the node's error `disk_full` event and stays open 24 h
+/// (docs/ALERTS-2026-10.md), so I8 expects the page instead of none (TESTROUND29: `delete-503:2`
+/// and the open alert failed a node that did what its design says). The inode variant is not
+/// proven on Linux and keeps its old expectation.
+fn ssd_full_expect(inodes: bool) -> Expect {
+    Expect {
+        expect_serving: false,
+        allowed_errors: vec!["503*".into(), "put-503".into(), "delete-503".into()],
+        expect_page: !inodes,
+        ..expect_of(0, 6)
+    }
+}
+
 /// `meta-ssd-full` (`inodes`: `meta-ssd-inodes`): the metadata SSD fills up, or runs out of
 /// inodes, under load; then the space comes back.
 pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
@@ -496,12 +514,17 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
             r.reads_back(&before)
         })
         .await;
-    let exp = Expect {
-        expect_serving: false,
-        allowed_errors: vec!["503*".into(), "put-503".into()],
-        ..expect_of(0, 6)
-    };
-    finish(r, suite, load, exp).await;
+    // the node told Turso once, at its first refusal, that its metadata disk was full (an error
+    // `disk_full`), and the watcher pages for it: `meta-disk-full`, critical, open 24 h. The page
+    // is the design; waiting for it here keeps event latency out of I8's verdict
+    if !inodes {
+        suite
+            .run("the watcher opens meta-disk-full", || {
+                sv::expect_alert(r.dev(), "meta-disk-full", Duration::from_secs(120))
+            })
+            .await;
+    }
+    finish(r, suite, load, ssd_full_expect(inodes)).await;
     suite
         .run(
             "the SSD back on its own directory, the node restarted",
@@ -1542,5 +1565,29 @@ mod tests {
         let (bytes, entries) = tree_size(&dir);
         assert_eq!((bytes, entries), (4, 1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TESTROUND29 meta-ssd-full: a full metadata disk refuses deletes as it refuses PUTs (all are
+    /// Raft proposals) and pages `meta-disk-full` by design (critical, an event alert open 24 h);
+    /// the finish judged `delete-503` and the open alert faults of a node that did right.
+    #[test]
+    fn testround29_a_full_metadata_disk_refuses_every_write_and_pages() {
+        let e = ssd_full_expect(false);
+        for class in ["put-503", "delete-503"] {
+            assert!(
+                e.allowed_errors.iter().any(|a| a == class),
+                "{class} is allowed: {:?}",
+                e.allowed_errors
+            );
+        }
+        assert!(e.expect_page, "the node pages; the finish expects the page");
+        assert!(!e.expect_serving);
+        assert!(
+            !ssd_full_expect(true).expect_page,
+            "the inode variant keeps its expectation"
+        );
+        let page = azlin_proto::alerts::Class::from_id("meta-disk-full").expect("the alert exists");
+        assert!(page.rule().severity == azlin_proto::alerts::Severity::Critical);
+        assert!(page.rule().event, "it opens from the node's own event");
     }
 }
