@@ -1,4 +1,4 @@
-# Azlin storage, server side: what it is, what works, what is open (2026-10-31)
+# Azlin storage, server side: what it is, what works, what is open (2026-10-31, section 0 of 2026-11-04)
 
 This is the one status document of `iso/`, `apps/azctl/` and `local/`: what the system is, what is built and
 proven, what is left in order, and the design decisions it is built on. The storage design itself (the cluster
@@ -6,8 +6,66 @@ map, placement, parity, the ack rule, repair, the disk lifecycle, the on-disk la
 costs) is [monetization5.md](../planning/monetization5.md); the decisions of
 [DECISIONS-2026-10-14](../planning/research/DECISIONS-2026-10-14.md) and later beat anything older. Every open
 item, row by row, is in [notes/LEDGER.md](../notes/LEDGER.md) (ids like ST-09 are its rows; ids like B01 or M33
-are rows of the readiness audit `~/tools/state/ENTERPRISE27.md`). When this file and the code
+are rows of the readiness audit [notes/audits/ENTERPRISE27.md](../notes/audits/ENTERPRISE27.md)). When this file and the code
 disagree, the code wins and this file is the one to fix.
+
+## 0. Right now (2026-11-04)
+
+**There is one branch.** `main` is the only branch of this repository, here and on `origin`, and no worktree is
+open. Everything the parallel lanes of waves 27 and 28 had written is on it, in three groups (`git log
+--first-parent main` shows them):
+
+1. **Gated and chaos-run**, up to `e3b022ab` (TESTROUND29): unit tests, clippy, fmt, AzCtl's tests (392 of 392),
+   the Python suites, the supply-chain gates and the Linux tests were green.
+2. **Merged without a gate**, one merge commit each ("WIP, not built or gated"): **CLUSTER27** (ARCH27 RF6: one
+   `ClusterView`, the `cadence` module, K1-3..K1-10), **BOUND27** (RF9: every meta.db read through reader
+   connections, K7-1..K7-10, keep-k, the delete pause), **TESTFIX28A** (TESTREVIEW27 money, auth, gates; the
+   `s3d::Intervals` table) and **TESTFIX28B** (chaos, node, init, control findings). The lanes ran out of disk
+   before they compiled. Where they met, the conflicts were resolved by hand; each merge commit's message lists
+   them (the ones to suspect when a gate goes red: `Node::quota_count` and `leader_now` are async over the reader,
+   `status.rs` reads its counts through one reader call, the upgrade gate uses CLUSTER27's `rollout_blockers`, the
+   duplicate "finish a stopped node add from the kept seed" of TESTFIX28B was dropped for TESTFIX28A's).
+3. **Written, not run**: TESTROUND29's fixes for the chaos reds T5-T13 (`wip(...)` commits; the findings are in
+   [notes/audits/TESTROUND29.md](../notes/audits/TESTROUND29.md)).
+
+**Checked since the merge:** `cargo check --workspace --all-targets --features azctl/dev,azinit/dev` is clean on
+the host and with `cargo-zigbuild check --target x86_64-unknown-linux-gnu`. **Nothing else has run since**: not
+fmt, clippy, the AzCtl app, a single test, the pins, the chaos or the e2e suites.
+
+**The last full round** (TESTROUND29 on `e3b022ab`, before groups 2 and 3): the review27 group 15 of 16 (r14 is red
+one run in six by design; fixed in group 3), the store catalogue 43 ok, 14 red, 64 skipped by design (a stage
+with one server has no second node to agree with), the block catalogue 55 ok and 4 red, e2e 2 ok and 3 red.
+
+| Red | State |
+|---|---|
+| store: all-candidates-full, no-burn-in-record-never-in, disk-returns, expired-sessions, gc-grace, repair-budget, stale-disk-returns (its first check) | fixed in group 3, not run |
+| store: stale-disk-returns "strays dropped" (4 shards of deleted objects stay on the returned disk) | open: needs a run with debug logs |
+| store: repair-priority | open: a trace is in the failure message; decide between an oracle fix (load after the kill) and a node fix |
+| store: dc-down-substitutes (I8: the `s3-errors` alert is still open after the heal) | open, a design call: should an outage page `s3-errors` besides `dc-loss`, or should I8 wait out look-back windows |
+| store: upgrade-in-maintenance, conn-reset-mid-shard, store-big-object-kill, meta-ssd-full, r44-offsite-restore-many-objects | open, not analysed |
+| block: corrupt-needle, latency, big-object-kill, tls-pin-mismatch | open, not analysed (CHAOSBLOCK28's fixes for the last are in) |
+| e2e: overflow (`s3s-fs` is not installed: `azctl build fetch --only s3s-fs`), providers, cli | open |
+
+**Next, in order** (all from `iso/` unless stated; keep at least 20 GB free, one build at a time):
+
+1. `cargo fmt --check` (never `--all`) and `cargo clippy --workspace --all-targets --features
+   azctl/dev,azinit/dev -- -D warnings`; BOUND27 added `clippy.toml` disallowed methods.
+2. `UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_` (BOUND27's keep-k golden raft
+   line is waiting for the C06 apply digest line), `python3 scripts/gen_commands_md.py`.
+3. `cargo test --workspace --features azctl/dev,azinit/dev`. Expect reds where the lanes met: the RF8 units gate
+   (the lanes added raw units), the K10 `Intervals` gate, BOUND27's `k7_*` tests, the seal, placed and liveness
+   tests (RF9 over RF6), TESTFIX28A/B's new tests.
+4. AzCtl: `cd .. && AZ_LINK_PATH=<azul>/target/release/libazul.a cargo check -p AzCtl --all-targets`, then its tests.
+5. The Linux tests (colima), the release build, then the chaos reruns of the table above and e2e. The last round's
+   scripts are in `~/tools/state/tr29/` (`chain2.sh`, `chaos.sh`, `run.sh`, `detach.py`); chaos wants a
+   quiet machine and hours.
+6. A fresh review (REVIEW28), the AzCtl release and its screenshots (`shots/after.sh` still points at a stale
+   path), this file's section 2 brought up to date.
+
+**Two traps that cost the last wave its disks:** do not build in git worktrees (each built its own `iso/target`, 10 to
+30 GB, and the disk filled: `tools/with_cargo_lock.sh` keys its lock on the shared target but never exports
+`CARGO_TARGET_DIR`), and never run `cargo fmt --all` here (it also formats the path dependencies and rewrites the
+azul checkout beside this one, 1905 files, twice).
 
 ## 1. What it is
 
@@ -75,8 +133,8 @@ round (section 3.1) runs everything again.
   [the production bar](../notes/azul-scripts/audits/server-review-bar.md); each of its findings has a regression
   test ([REVIEW27-TESTS.md](docs/REVIEW27-TESTS.md)), and all are marked fixed.
 - **Chaos:** the store catalogue (`azctl test chaos --store --list`: 105 scenarios, plus 15 REVIEW27
-  regressions) has not been run in full on the final binaries; the last partial run (2026-10-28) ran 29 with 4
-  failing. The block store's catalogue last passed 52 of 53.
+  regressions) and the block store's ran in full on 2026-11-04 (TESTROUND29, `e3b022ab`): the store's 14 reds, the
+  block's 4 and the e2e suites' 3 are in section 0.
 
 ### 2.2 The block store
 
