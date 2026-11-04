@@ -141,15 +141,24 @@ pub struct AckCheck {
     keys: ServerKeys,
     /// The map's epoch: receipts of newer epochs are refused until the checker has that map.
     epoch: u64,
+    /// What writers go around ([`crate::placement::liveness::skip_set`]): the substitutes they
+    /// take for it may loosen the datacenter limit, and so may the receipts.
+    skip: OutSet,
 }
 
 impl AckCheck {
     pub fn new(map: &ClusterMap, out: &OutSet) -> AckCheck {
+        AckCheck::with_skip(map, out, OutSet::default())
+    }
+
+    /// The check of writers that go around `skip` (down, or in maintenance) with substitutes.
+    pub fn with_skip(map: &ClusterMap, out: &OutSet, skip: OutSet) -> AckCheck {
         AckCheck {
             placer: Placer::with_out(map, out),
             rule: map.rule,
             keys: ServerKeys::of(map),
             epoch: map.epoch,
+            skip,
         }
     }
 
@@ -283,7 +292,15 @@ impl AckCheck {
                 dropped,
             });
         }
-        let (dc_limit, _) = self.rule.limits(placement.relax);
+        // the substitutes of what writers go around loosen the limit as far as they needed:
+        // a datacenter of three away for 5 minutes, its shards go 3 + 3 into the other two
+        // (CHAOSSTORE28 dc-down-substitutes: every such write was refused as a spread of 3)
+        let relax = if self.skip.is_empty() {
+            placement.relax
+        } else {
+            self.placer.substituted(pg, &placement, &self.skip).1
+        };
+        let (dc_limit, _) = self.rule.limits(relax);
         if let Some((dc, n)) = per_dc.iter().find(|(_, n)| **n > dc_limit) {
             return Err(AckRefusal::Spread {
                 chunk: name,

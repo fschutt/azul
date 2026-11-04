@@ -1513,16 +1513,30 @@ fn usable_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
     Ok(usable)
 }
 
+/// The data directories a node starts with: `--data-dir`'s, else node.toml's. In process mode
+/// a disk added at runtime is a directory next to them (`disk rescan`), and a restart or an
+/// upgrade's re-exec, which start from that list, keep it (CHAOSSTORE28
+/// upgrade-during-backfill: the re-exec left the new azlin-data12 behind, and its groups were
+/// rebuilt elsewhere).
+fn data_dirs_at_start(cfg: &NodeToml, a: &Args, process_mode: bool) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = if a.data_dirs.is_empty() {
+        cfg.data_dirs.iter().map(PathBuf::from).collect()
+    } else {
+        a.data_dirs.clone()
+    };
+    if process_mode {
+        let more = store::sibling_data_dirs(&dirs);
+        dirs.extend(more);
+    }
+    dirs
+}
+
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // where this node runs, decided once for the whole run (ARCH27 RF7)
     let platform = platform::Platform::init(cfg.dev.virtual_disks);
     log::info!(target: "azlin::platform", "platform: {platform:?}");
-    let dirs: Vec<PathBuf> = if a.data_dirs.is_empty() {
-        cfg.data_dirs.iter().map(PathBuf::from).collect()
-    } else {
-        a.data_dirs.clone()
-    };
+    let dirs = data_dirs_at_start(&cfg, &a, platform.is_process());
     anyhow::ensure!(
         !dirs.is_empty(),
         "no data directories (node.toml data_dirs or --data-dir)"
@@ -3269,6 +3283,44 @@ mod tests {
         let leader = || async move { (tokio::time::Instant::now() >= elected).then_some(2) };
         assert_eq!(wait_for_leader(leader, &mut budget).await, Some(2));
         assert!(budget >= Duration::from_millis(1400), "{budget:?} left");
+    }
+
+    /// CHAOSSTORE28 upgrade-during-backfill: a disk `disk rescan` took in at runtime
+    /// (azlin-data2 next to node.toml's two) is a disk of the next start in process mode, so an
+    /// upgrade's re-exec does not leave it behind; a directory a disk was moved aside to is not
+    /// one, and the image's list stays init's.
+    #[test]
+    fn chaosstore28_a_start_keeps_the_disk_added_at_runtime() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |l: &str| root.path().join(l);
+        for l in [
+            "azlin-data0",
+            "azlin-data1",
+            "azlin-data2",
+            "azlin-data3.unmounted",
+        ] {
+            std::fs::create_dir_all(at(l)).unwrap();
+        }
+        let mut cfg = start_cfg();
+        cfg.data_dirs = vec![
+            at("azlin-data0").display().to_string(),
+            at("azlin-data1").display().to_string(),
+        ];
+        let a = parse_args(&[]).unwrap();
+        assert_eq!(
+            data_dirs_at_start(&cfg, &a, true),
+            vec![at("azlin-data0"), at("azlin-data1"), at("azlin-data2")]
+        );
+        assert_eq!(
+            data_dirs_at_start(&cfg, &a, false),
+            vec![at("azlin-data0"), at("azlin-data1")]
+        );
+        let a =
+            parse_args(&["--data-dir".into(), at("azlin-data1").display().to_string()]).unwrap();
+        assert_eq!(
+            data_dirs_at_start(&cfg, &a, true),
+            vec![at("azlin-data1"), at("azlin-data0"), at("azlin-data2")]
+        );
     }
 
     /// A node.toml for a start in a test: no control plane, no metadata SSD.

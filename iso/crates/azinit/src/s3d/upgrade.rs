@@ -210,16 +210,32 @@ pub fn placed_gate(
         ));
     }
     use azlin_proto::pghealth::Priority;
-    let waiting: u64 = h
+    // a group whose six shards are all at home holds no reboot, whatever copies substitutes
+    // still keep (Home: dropped once it is back): under a steady load the writes that met a
+    // slow server keep a few such groups waiting, and the rollout waited for good
+    // (CHAOSSTORE28 upgrade-in-maintenance: "N group(s) wait for repair" grew 2 -> 1080)
+    let holds = |p: &Priority| match p {
+        Priority::Lost | Priority::Critical | Priority::Degraded => true,
+        Priority::Home => false,
+        Priority::Backfill | Priority::Balance | Priority::Scrub => !alone,
+    };
+    let held: Vec<String> = h
         .backlog
         .iter()
-        .filter(|(p, _)| {
-            !alone || matches!(p, Priority::Lost | Priority::Critical | Priority::Degraded)
-        })
-        .map(|(_, n)| *n)
-        .sum();
-    if waiting > 0 {
-        return Err(format!("{waiting} group(s) wait for repair"));
+        .filter(|(p, n)| holds(p) && **n > 0)
+        .map(|(p, n)| format!("{} {n}", p.as_str()))
+        .collect();
+    if !held.is_empty() {
+        let waiting: u64 = h
+            .backlog
+            .iter()
+            .filter(|(p, _)| holds(p))
+            .map(|(_, n)| *n)
+            .sum();
+        return Err(format!(
+            "{waiting} group(s) wait for repair ({})",
+            held.join(", ")
+        ));
     }
     if !h.settled && !alone {
         return Err("the placement-group engine has not settled under the current map".into());
@@ -806,6 +822,27 @@ mod tests {
         assert!(placed_gate(&h, 2, false).is_err(), "with other servers");
         h.backlog.insert(Priority::Degraded, 1);
         assert!(placed_gate(&h, 2, true).is_err(), "a group at 5 of 6 waits");
+    }
+
+    /// CHAOSSTORE28 upgrade-in-maintenance: groups whose six shards are home and whose
+    /// substitutes still hold copies (Home) held the rollout of the last server for good under
+    /// the load. They hold nobody now; a group mid-move still does, and the wait names its kind.
+    #[test]
+    fn chaosstore28_groups_at_home_hold_no_reboot() {
+        use azlin_proto::pghealth::{PgHealth, Priority};
+        let mut h = PgHealth {
+            epoch: Some(2),
+            acting_pgs: 5380,
+            settled: true,
+            ..PgHealth::default()
+        };
+        h.histogram.pgs[6] = 5380;
+        h.backlog.insert(Priority::Home, 1080);
+        assert_eq!(placed_gate(&h, 2, false), Ok(()));
+        h.backlog.insert(Priority::Backfill, 3);
+        let why = placed_gate(&h, 2, false).unwrap_err();
+        assert!(why.starts_with("3 group(s)") && why.contains("backfill 3"), "{why}");
+        assert!(!why.contains("home"), "{why}");
     }
 
     /// From two servers on the gate puts a server into maintenance for its reboot; a single

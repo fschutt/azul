@@ -4,6 +4,8 @@
 //! "loss_pct": 5, "bandwidth_bps": 1000000}`; `POST /clear`; `GET /status`, with each port's `hits`:
 //! the connections and transfers its rule acted on since it was set, what a scenario proves its
 //! network fault fired by (ARCH27 RF11). A rule with a field it does not know is refused.
+//! `POST /route/<listen port>` with the target (`127.0.0.1:47004`) as its body adds a route at
+//! runtime, for a server the environment adds later.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -20,7 +22,7 @@ pub use crate::proxy_doc::{ProxyStatus, Rule};
 
 struct State {
     rules: RwLock<HashMap<u16, Rule>>,
-    routes: HashMap<u16, String>,
+    routes: RwLock<HashMap<u16, String>>,
     /// Per listen port: connections and transfers the port's rule acted on since it was set.
     hits: RwLock<HashMap<u16, u64>>,
 }
@@ -68,26 +70,47 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     azinit::util::logging::init("[proxy] ", azinit::util::logging::level_from_env(), true);
     let state = Arc::new(State {
         rules: RwLock::new(HashMap::new()),
-        routes: routes.clone(),
+        routes: RwLock::new(HashMap::new()),
         hits: RwLock::new(HashMap::new()),
     });
-    for (port, target) in routes {
-        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-        let state = state.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((client, _)) = listener.accept().await else {
-                    continue;
-                };
-                let state = state.clone();
-                let target = target.clone();
-                tokio::spawn(async move { pipe(state, port, target, client).await });
-            }
-        });
+    for (port, target) in &routes {
+        add_route(&state, *port, target).await?;
     }
-    log::info!("fault proxy on admin {admin}, routes {:?}", state.routes);
+    log::info!("fault proxy on admin {admin}, routes {routes:?}");
     admin_server(state, admin.parse()?).await;
     Ok(0)
+}
+
+/// Listens on `port` and forwards every connection to `target` under the port's rule. A port
+/// routed already is refused.
+async fn add_route(state: &Arc<State>, port: u16, target: &str) -> anyhow::Result<()> {
+    if state
+        .routes
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(&port)
+    {
+        anyhow::bail!("port {port} is routed already");
+    }
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    state
+        .routes
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(port, target.to_string());
+    let state = state.clone();
+    let target = target.to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((client, _)) = listener.accept().await else {
+                continue;
+            };
+            let state = state.clone();
+            let target = target.clone();
+            tokio::spawn(async move { pipe(state, port, target, client).await });
+        }
+    });
+    Ok(())
 }
 
 async fn pipe(state: Arc<State>, port: u16, target: String, client: TcpStream) {
@@ -246,7 +269,11 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                     let (status, out) = match (method.as_str(), path.as_str()) {
                         ("GET", "/status") => {
                             let doc = ProxyStatus {
-                                routes: state.routes.clone(),
+                                routes: state
+                                    .routes
+                                    .read()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .clone(),
                                 rules: state
                                     .rules
                                     .read()
@@ -275,7 +302,13 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                         ("POST", p) if p.starts_with("/rule/") => {
                             match (p[6..].parse::<u16>(), serde_json::from_slice::<Rule>(&body)) {
                                 // a port without a route would be a rule that acts on nothing
-                                (Ok(port), Ok(_)) if !state.routes.contains_key(&port) => {
+                                (Ok(port), Ok(_))
+                                    if !state
+                                        .routes
+                                        .read()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .contains_key(&port) =>
+                                {
                                     (StatusCode::NOT_FOUND, format!("no route on port {port}"))
                                 }
                                 (Ok(port), Ok(rule)) => {
@@ -294,6 +327,20 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                                 }
                                 (_, Err(e)) => (StatusCode::BAD_REQUEST, format!("bad rule: {e}")),
                                 (Err(e), _) => (StatusCode::BAD_REQUEST, format!("bad port: {e}")),
+                            }
+                        }
+                        ("POST", p) if p.starts_with("/route/") => {
+                            let target = String::from_utf8_lossy(&body).trim().to_string();
+                            match p[7..].parse::<u16>() {
+                                Ok(_) if target.parse::<std::net::SocketAddr>().is_err() => (
+                                    StatusCode::BAD_REQUEST,
+                                    format!("bad target {target:?}: host:port"),
+                                ),
+                                Ok(port) => match add_route(&state, port, &target).await {
+                                    Ok(()) => (StatusCode::OK, "ok".into()),
+                                    Err(e) => (StatusCode::CONFLICT, format!("{e:#}")),
+                                },
+                                Err(e) => (StatusCode::BAD_REQUEST, format!("bad port: {e}")),
                             }
                         }
                         _ => (StatusCode::NOT_FOUND, "not found".into()),
@@ -331,6 +378,43 @@ mod tests {
         assert!((0..1000u64).all(|d| resets(100.0, d)), "100 % resets every chunk");
         let rule: Rule = serde_json::from_value(serde_json::json!({"loss_pct": 5})).unwrap();
         assert_eq!(rule.loss_pct, 5.0, "a whole percent still reads");
+    }
+
+    /// CHAOSSTORE28 conn-reset-mid-shard: routes were fixed when the proxy started, so a server
+    /// the environment added later bypassed every network fault. A route added at runtime
+    /// forwards, shows in the status, takes rules, and a port routed already is refused.
+    #[tokio::test]
+    async fn chaosstore28_a_route_added_at_runtime_forwards() {
+        let target = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let to = target.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (mut c, _) = target.accept().await.unwrap();
+            let mut buf = [0u8; 5];
+            c.read_exact(&mut buf).await.unwrap();
+            c.write_all(&buf).await.unwrap();
+        });
+        let free = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listen = free.local_addr().unwrap().port();
+        drop(free);
+        let state = Arc::new(State {
+            rules: RwLock::new(HashMap::new()),
+            routes: RwLock::new(HashMap::new()),
+            hits: RwLock::new(HashMap::new()),
+        });
+        add_route(&state, listen, &to).await.unwrap();
+        assert!(
+            add_route(&state, listen, &to).await.is_err(),
+            "routed twice"
+        );
+        assert_eq!(state.routes.read().unwrap().get(&listen), Some(&to));
+        let mut c = TcpStream::connect(("127.0.0.1", listen)).await.unwrap();
+        c.write_all(b"hello").await.unwrap();
+        let mut back = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(5), c.read_exact(&mut back))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&back, b"hello");
     }
 
     /// TESTROUND28 conn-reset-mid-upload: connections draw their losses apart, so a transfer

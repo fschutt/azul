@@ -308,6 +308,24 @@ pub fn judge_servers(
     out
 }
 
+/// [`MapCache::dc_away_since`] of `overlay` under `map` at `now`.
+fn dc_away_since(map: &ClusterMap, overlay: &[(Subject, Liveness)], now: i64) -> Option<i64> {
+    overlay
+        .iter()
+        .filter_map(|(s, l)| {
+            let rule = liveness::rules_of(map, *s);
+            match (rule, *l) {
+                (Subject::Dc(_), Liveness::Down { since, .. })
+                    if liveness::writes_skip(rule, *l, now) =>
+                {
+                    Some(since)
+                }
+                _ => None,
+            }
+        })
+        .min()
+}
+
 /// The newest verified map with the liveness overlay applied, prepared for placing shards and
 /// checking receipts; rebuilt when the epoch or what is out or skipped changes.
 pub struct MapCache {
@@ -359,6 +377,15 @@ impl MapCache {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Since when a whole datacenter has not answered, for the oldest one writers go around
+    /// ([`liveness::DC_SUBSTITUTE_SECS`] after it went dark): what the node reports so the
+    /// watcher pages `dc-loss` (STORAGE-TESTS dc-down-substitutes). None while every datacenter
+    /// answers or the wait before substitutes runs.
+    pub fn dc_away_since(&self) -> Option<i64> {
+        let cur = self.state.current()?;
+        dc_away_since(&cur.map, &self.overlay(), now())
     }
 
     /// The current map with the overlay at this moment: what is counted out leaves the placement

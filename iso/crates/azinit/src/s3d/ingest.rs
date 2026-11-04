@@ -217,7 +217,7 @@ impl Placed {
         });
         Placed {
             epoch: map.epoch,
-            check: AckCheck::new(&map, out),
+            check: AckCheck::with_skip(&map, out, skip.clone()),
             skip,
             draining,
         }

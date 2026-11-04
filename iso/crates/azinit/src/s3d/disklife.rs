@@ -407,6 +407,33 @@ pub struct Seen {
     pub hot: bool,
 }
 
+/// What admission's verdict on a disk the map does not hold (`in_map` false) says: a refusal
+/// (drive-managed SMR, a failed self-test, a predicted failure) is the operator's, a warning the
+/// watcher pages as disk-attention, once per reason (`said` keeps the last one). CHAOSSTORE28
+/// smr-disk-refused: `server confirm` refused the disk, and the node that holds it said nothing.
+pub fn admission_event(
+    label: &str,
+    tag: &str,
+    in_map: bool,
+    verdict: azlin_proto::inventory::Verdict,
+    said: &mut Option<String>,
+) -> Option<(log::Level, String)> {
+    let refused = match verdict {
+        azlin_proto::inventory::Verdict::Refuse { why } if !in_map => Some(why),
+        _ => None,
+    };
+    if refused == *said {
+        return None;
+    }
+    said.clone_from(&refused);
+    refused.map(|why| {
+        (
+            log::Level::Warn,
+            format!("{label} (disk {tag}): admission refuses it, so it cannot join the map: {why}"),
+        )
+    })
+}
+
 /// The events of a change: what needs the operator (a suspect disk, heat, "safe to remove") is a
 /// warning, a disk that should drain or go out an error, the rest information.
 pub fn transitions(
@@ -604,6 +631,8 @@ struct Watch {
     v1_paused: bool,
     /// The shard store's last refusal of the disk, to say each change once.
     gate: Option<String>,
+    /// Admission's last refusal of the disk while the map does not hold it ([`admission_event`]).
+    refused: Option<String>,
     /// The history was read from the disk.
     loaded: bool,
     /// The store's count of timed-out reads as each look of the last hour saw it.
@@ -1414,6 +1443,18 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 }
             }
             e.gate = gate;
+            let verdict = admit_on_node(
+                &d.inv,
+                raw.health.as_ref(),
+                super::platform::Platform::current().is_vm(),
+            );
+            events.extend(admission_event(
+                &d.label,
+                &d.tag,
+                map.is_some(),
+                verdict,
+                &mut e.refused,
+            ));
             e.seen = Some(seen);
             // the v1 store gets the disk back once its burn-in ended
             if e.v1_paused && !running {

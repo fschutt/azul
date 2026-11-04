@@ -2170,6 +2170,7 @@ fn node_conditions(node: &Node) -> azlin_proto::alerts::NodeConditions {
         firewall_failed_since,
         time_sync_failed_since,
         control_at: (fetched > 0).then(|| fetched.saturating_sub(extra)),
+        dc_away_since: node.maps.dc_away_since(),
     }
 }
 

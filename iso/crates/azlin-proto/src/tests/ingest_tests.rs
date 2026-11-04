@@ -335,6 +335,63 @@ fn with_a_datacenter_out_three_and_three_save_a_chunk() {
     assert_eq!(have, 0b11_1111);
 }
 
+/// CHAOSSTORE28 dc-down-substitutes: a datacenter of three (one server) away past
+/// `DC_SUBSTITUTE_SECS` is never counted out, only gone around by writers (the skip set). Their
+/// substitutes put 3 + 3 into the other two datacenters, and the leader's check refused every
+/// such commit as "3 shards in datacenter 1, at most 2": no write was acknowledged. A writer
+/// that goes around nothing is still held to 2.
+#[test]
+fn chaosstore28_writes_around_a_skipped_datacenter_save_three_and_three() {
+    let map = cluster(3, 1, 6, Rule::THREE_DCS_ONE_SERVER);
+    let gone = map
+        .servers
+        .iter()
+        .find(|s| s.dc == 3)
+        .expect("a server in dc 3")
+        .id;
+    let mut skip = OutSet::default();
+    skip.servers.insert(gone);
+    let ack = AckCheck::with_skip(&map, &OutSet::default(), skip.clone());
+    let c = chunk(11, map.epoch);
+    let pg = pg_of(&c.id);
+    let p = ack.placer().place(pg).expect("placeable");
+    let (subs, relax) = ack.placer().substituted(pg, &p, &skip);
+    assert!(
+        relax > p.relax,
+        "the substitutes needed no loosening: {relax}"
+    );
+    let rs: Vec<Receipt> = subs
+        .iter()
+        .enumerate()
+        .map(|(pos, d)| {
+            receipt(
+                &map,
+                &c,
+                pos as u8,
+                d.expect("a substitute for every position"),
+            )
+        })
+        .collect();
+    assert!(rs
+        .iter()
+        .all(|r| map.disk(r.disk).expect("disk").server != gone));
+    let have = ack
+        .chunk(ingest::bucket_id(BUCKET), &c, &rs)
+        .expect("3 + 3 around the skipped datacenter");
+    assert_eq!(have, 0b11_1111);
+    assert!(
+        matches!(
+            check(&map).chunk(ingest::bucket_id(BUCKET), &c, &rs),
+            Err(AckRefusal::Spread {
+                shards: 3,
+                limit: 2,
+                ..
+            })
+        ),
+        "with nothing gone around, 3 in one datacenter still refused"
+    );
+}
+
 #[test]
 fn a_receipt_from_a_newer_epoch_than_the_checkers_map_is_refused_as_stale() {
     let map = cluster(1, 1, 12, Rule::ONE_SERVER);

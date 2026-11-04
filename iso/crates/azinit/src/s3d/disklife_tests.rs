@@ -770,3 +770,26 @@ fn k5_9_a_broken_health_reading_refuses_the_burn_in_instead_of_skipping_its_chec
         "K5-9: a broken reading was taken as none: {r:?}"
     );
 }
+
+/// CHAOSSTORE28 smr-disk-refused: a new disk that admission refuses (drive-managed SMR) was
+/// refused by `server confirm`, and the node holding it said nothing, so no disk-attention page
+/// came. The node says each refusal once, as a warning; a disk the map holds is the map's
+/// business (its own events), and an admitted one says nothing.
+#[test]
+fn chaosstore28_an_unmapped_disk_admission_refuses_is_said_once() {
+    use azlin_proto::inventory::Verdict;
+    let smr = || Verdict::Refuse {
+        why: "sdc (ST8000DM004) spins and reports TRIM in IDENTIFY: almost always drive-managed SMR"
+            .into(),
+    };
+    let mut said = None;
+    let first = admission_event("azlin-data12", "t12", false, smr(), &mut said);
+    let (level, msg) = first.expect("the refusal is said");
+    assert_eq!(level, log::Level::Warn);
+    assert!(msg.contains("azlin-data12") && msg.contains("SMR"), "{msg}");
+    assert_eq!(admission_event("azlin-data12", "t12", false, smr(), &mut said), None, "said twice");
+    assert_eq!(admission_event("azlin-data12", "t12", true, smr(), &mut said), None);
+    assert_eq!(said, None, "in the map, the refusal is no longer the node's to say");
+    let admitted = Verdict::Admit { weight_milli: 1000 };
+    assert_eq!(admission_event("azlin-data3", "t3", false, admitted, &mut None), None);
+}

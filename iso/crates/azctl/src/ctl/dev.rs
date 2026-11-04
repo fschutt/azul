@@ -1741,11 +1741,15 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
     // started with (`dev up`: 1+0), and the map, not the slots, places a server's shards
     let slot = dev.nodes.iter().map(|n| n.slot + 1).max().unwrap_or(0);
     let idx = next_port_index(&dev);
+    // with the fault proxy, the newcomer's cluster links pass it as the first nodes' do: a
+    // server added without a proxied port was out of every network fault (CHAOSSTORE28
+    // conn-reset-mid-shard at stage 1')
+    let proxy_port = joined_proxy_port(dev.proxy_admin.as_deref(), slot);
     let spec = NodeSpec {
         slot,
         name: format!("n{}", idx + 1),
         idx,
-        proxy_port: None,
+        proxy_port,
         release_override: None,
         disks: dev.disks_per_node,
         vm,
@@ -1753,6 +1757,9 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
         beyond_layout: true,
     };
     let nd = register_node(&ctl, &block, &box_key, spec).await?;
+    if let (Some(admin), Some(p)) = (dev.proxy_admin.as_deref(), nd.proxy_port) {
+        proxy_route(admin, p, nd.cluster).await?;
+    }
     if let (Some(bytes), false) = (dev.disk_bytes, vm) {
         write_disk_total(&nd, bytes)?;
     }
@@ -1768,6 +1775,29 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
     super::config::write_private(&dev_json_path(), &serde_json::to_vec_pretty(&dev)?)?;
     lb_follow(&dev).await;
     Ok(nd)
+}
+
+/// The proxied cluster port of a node that joins at `slot`: the one `dev up` gives the node of
+/// that slot, when the environment has a fault proxy (`proxy_admin`).
+fn joined_proxy_port(proxy_admin: Option<&str>, slot: u32) -> Option<u16> {
+    proxy_admin.map(|_| port(PROXY_BASE_PORT) + slot as u16)
+}
+
+/// Adds the route `listen` -> 127.0.0.1:`cluster` to the running fault proxy at `admin`.
+async fn proxy_route(admin: &str, listen: u16, cluster: u16) -> anyhow::Result<()> {
+    let r = super::http::shared()
+        .post(format!("http://{admin}/route/{listen}"))
+        .timeout(Duration::from_secs(5))
+        .body(format!("127.0.0.1:{cluster}"))
+        .send()
+        .await?;
+    let status = r.status();
+    anyhow::ensure!(
+        status.is_success(),
+        "the fault proxy refused the route {listen}: {status} {}",
+        r.text().await.unwrap_or_default()
+    );
+    Ok(())
 }
 
 /// The next free port index of the environment (after every node it has and had).

@@ -174,6 +174,40 @@ pub enum StoreError {
     },
 }
 
+/// Whether `name` is a data disk's directory: `azlin-data` and its number. A directory a disk
+/// was moved aside to (`azlin-data0.unmounted`) is none.
+pub fn is_data_dir_name(name: &str) -> bool {
+    name.strip_prefix("azlin-data")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The `azlin-data<N>` directories next to `dirs` whose label none of `dirs` has, in name order:
+/// the disks that appeared after `dirs` were named (a hot-added disk in process mode).
+pub fn sibling_data_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let label = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string());
+    let known: std::collections::BTreeSet<String> = dirs.iter().filter_map(|d| label(d)).collect();
+    let roots: std::collections::BTreeSet<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| d.parent().map(Path::to_path_buf))
+        .collect();
+    let mut found = Vec::new();
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        let mut more: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir() && label(p).is_some_and(|l| is_data_dir_name(&l) && !known.contains(&l))
+            })
+            .collect();
+        more.sort();
+        found.extend(more);
+    }
+    found
+}
+
 impl Store {
     /// Opens every data directory as a disk; its label is the directory's file name (`azlin-data0`).
     pub fn open(dirs: &[PathBuf], max_volume_bytes: u64) -> io::Result<Store> {
@@ -216,41 +250,15 @@ impl Store {
         Ok(label)
     }
 
-    /// Looks next to the known disks for `azlin-data*` directories that are not open yet and opens them.
+    /// Looks next to the known disks for `azlin-data<N>` directories that are not open yet and
+    /// opens them.
     pub fn rescan(&self) -> Vec<String> {
-        let roots: Vec<PathBuf> = self
-            .disks()
-            .iter()
-            .filter_map(|d| d.dir.parent().map(Path::to_path_buf))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let known: Vec<String> = self.disks().iter().map(|d| d.label.clone()).collect();
+        let open: Vec<PathBuf> = self.disks().iter().map(|d| d.dir.clone()).collect();
         let mut added = Vec::new();
-        for root in roots {
-            let Ok(rd) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            let mut dirs: Vec<PathBuf> = rd
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_dir()
-                        && p.file_name()
-                            .map(|n| n.to_string_lossy().starts_with("azlin-data"))
-                            .unwrap_or(false)
-                })
-                .collect();
-            dirs.sort();
-            for dir in dirs {
-                let label = dir.file_name().map(|n| n.to_string_lossy().to_string());
-                if label.as_ref().map(|l| known.contains(l)).unwrap_or(true) {
-                    continue;
-                }
-                match self.add_disk(&dir) {
-                    Ok(l) => added.push(l),
-                    Err(e) => log::warn!("rescan: {}: {e}", dir.display()),
-                }
+        for dir in sibling_data_dirs(&open) {
+            match self.add_disk(&dir) {
+                Ok(l) => added.push(l),
+                Err(e) => log::warn!("rescan: {}: {e}", dir.display()),
             }
         }
         added
@@ -661,6 +669,28 @@ pub fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHAOSSTORE28: a rescan took every directory whose name began with `azlin-data`, so a disk
+    /// moved aside (`azlin-data0.unmounted`, r01) came back as a disk of that name. Only
+    /// `azlin-data<N>` is a disk.
+    #[test]
+    fn chaosstore28_a_rescan_opens_new_data_disks_and_nothing_moved_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |l: &str| root.path().join(l);
+        for l in [
+            "azlin-data0",
+            "azlin-data0.unmounted",
+            "azlin-data5",
+            "azlin-datax",
+        ] {
+            std::fs::create_dir_all(at(l)).unwrap();
+        }
+        let store = Store::open(&[at("azlin-data0")], 1 << 20).unwrap();
+        assert_eq!(store.rescan(), vec!["azlin-data5".to_string()]);
+        assert!(store.rescan().is_empty(), "a second rescan opened it again");
+        let labels: Vec<String> = store.disks().iter().map(|d| d.label.clone()).collect();
+        assert_eq!(labels, ["azlin-data0", "azlin-data5"]);
+    }
 
     /// DURABLE27 round 2 (a K4 pattern): the EVACUATING marker had no generation. An evacuation
     /// that ended left it, and the disk put back evacuated again at every open, for good. The marker

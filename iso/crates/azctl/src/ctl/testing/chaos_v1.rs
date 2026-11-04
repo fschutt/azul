@@ -1325,6 +1325,17 @@ const LOCAL_FILES: &[&str] = &[
     "control-db-slow",
 ];
 
+/// The store scenarios whose faults go through the environment's fault proxy between the
+/// servers (`dev up --fault-proxy`): `test chaos --scenario` brings their environment up with it
+/// (CHAOSSTORE28: the catalogue started conn-reset-mid-shard without one, and it failed on the
+/// missing proxy before any fault).
+pub const PROXIED: &[&str] = &["conn-reset-mid-shard"];
+
+/// Whether scenario `name` needs the environment's fault proxy ([`PROXIED`]).
+pub fn needs_proxy(name: &str) -> bool {
+    PROXIED.contains(&name)
+}
+
 pub fn find(name: &str) -> Option<&'static StoreScenario> {
     CATALOGUE
         .iter()
@@ -4228,6 +4239,10 @@ async fn mode_a(r: &Run<'_>, suite: &mut Suite) {
 async fn all_full(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 5, 100 * 1024).await;
     let load = r.cx.load(r.sc.name);
+    // the load writes, deletes and swaps its hot keys before the disks fill and again once
+    // there is room: I1b and I3 judge what it did (CHAOSSTORE28: the disks filled at once, its
+    // first writes waited out the fault, and the run ended with 8 writes, no delete and no CAS)
+    tokio::time::sleep(r.cx.hold(10)).await;
     for label in r.disks.clone() {
         suite
             .run(&format!("{label} is full"), || async {
@@ -4287,6 +4302,7 @@ async fn all_full(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
+    tokio::time::sleep(r.cx.hold(15)).await;
     let exp = Expect {
         expect_serving: false,
         allowed_errors: vec![
@@ -4889,6 +4905,42 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                     }
                 })
                 .await;
+            // the hand-made map of the catalogue line: the dev environment signs past the gate
+            // (`--dev-skip-burnin`), and the node must not honour In for a disk without its
+            // burn-in marker. CHAOSSTORE28: the scenario stopped at azctl's refusal, so the
+            // node's half ("not honoured by the node", its disk-attention) was never reached.
+            suite
+                .run(
+                    "a map that says In anyway is published (signed past the gate)",
+                    || async { apply().await.map(|_| "published".to_string()) },
+                )
+                .await;
+            suite
+                .run(
+                    "the node does not honour it: the disk takes no shard, and says why",
+                    || async {
+                        let deadline = Instant::now() + Duration::from_secs(60);
+                        loop {
+                            let st = r.status().await?;
+                            match st.disk(label) {
+                                Some(d) if d.shards > 0 => {
+                                    return Err(format!("{} shards on it", d.shards))
+                                }
+                                Some(d) if d.burnin.is_some() => {
+                                    return Ok(d.burnin.clone().unwrap_or_default())
+                                }
+                                _ if Instant::now() > deadline => {
+                                    return Err("after 60 s the node names no reason it refuses the disk"
+                                        .to_string())
+                                }
+                                _ => tokio::time::sleep(Duration::from_secs(2)).await,
+                            }
+                        }
+                    },
+                )
+                .await;
+            // a write lands while the map has it In: the writer takes the next candidate
+            seed_step(r, suite, 12, 256 * 1024).await;
             suite
                 .run("it holds no shard", || async {
                     let st = r.status().await?;
@@ -4899,10 +4951,13 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                     }
                 })
                 .await;
-            // the draft goes back to the published map for the scenarios after this one
-            if let Err(e) = azctl(&["map", "draft", "--discard"]).await {
-                say!("  discarding the draft: {e}");
-            }
+            // the map takes it out again, so its groups heal for the checks after this one
+            suite
+                .run("a published map takes it Out", || async {
+                    azctl(&["disk", "state", &disk, "out"]).await?;
+                    apply().await.map(|_| "published".to_string())
+                })
+                .await;
         }
         _ => {
             // burn-in on a disk that holds data: refused while the map has it In, and refused
@@ -7599,8 +7654,15 @@ async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
     };
     // the shards the new disk held as the upgrade began: the backfill must still move some
     // after it, or the upgrade ran beside a finished backfill and proved nothing (ARCH27 K13
-    // upgrade-during-backfill)
-    let at_upgrade = new_disk().await;
+    // upgrade-during-backfill). The node opens the disk once it holds the published epoch, a
+    // few seconds after `map apply` (CHAOSSTORE28: read at once, it had no count yet).
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let at_upgrade = loop {
+        match new_disk().await {
+            Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_secs(1)).await,
+            got => break got,
+        }
+    };
     let upgrade = chaos::run_scenario(r.cx, "rolling-upgrade").await;
     suite.checks.extend(upgrade.checks);
     suite
@@ -8839,6 +8901,21 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHAOSSTORE28: conn-reset-mid-shard ran in an environment without the fault proxy (the
+    /// catalogue passes `--fault-proxy` to block scenarios only), so its fault never fired. The
+    /// scenarios that need it name it, and each is in the catalogue.
+    #[test]
+    fn chaosstore28_the_proxied_scenarios_bring_their_proxy() {
+        assert!(needs_proxy("conn-reset-mid-shard"));
+        assert!(
+            !needs_proxy("conn-reset-mid-upload"),
+            "it runs its own proxy"
+        );
+        for n in PROXIED {
+            assert!(find(n).is_some(), "{n} is not a store scenario");
+        }
+    }
 
     /// The fake health file the scenarios write is what s3d reads in process mode: the counters,
     /// the identity, and the directory as the disk's label.

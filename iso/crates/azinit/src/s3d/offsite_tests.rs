@@ -3631,3 +3631,57 @@ async fn k5_a_listing_answer_without_a_single_href_is_an_error_not_an_empty_dire
         vec!["1.obj".to_string()]
     );
 }
+
+/// CHAOSSTORE28 r44-offsite-restore-many-objects: the restore held a bucket's every sidecar at
+/// once (50 000 small objects: 39 -> 390 MiB). It now picks each key's newest version from the
+/// sidecars' names into a scratch file and reads a page of keys at a time: the names it writes
+/// parse back, the newer generation and then the higher version win, and the pages give every
+/// key exactly once.
+#[tokio::test]
+async fn chaosstore28_a_restore_picks_the_newest_from_the_names_a_page_at_a_time() {
+    let path = object_path("b", "k", 123_456);
+    let name = sidecar_path(&path).rsplit('/').next().unwrap().to_string();
+    let k = u64::from_str_radix(&key_hash("b", "k"), 16).unwrap();
+    assert_eq!(sidecar_name(&name), Some((123_456, k)));
+    assert_eq!(sidecar_name("9.json"), None);
+    assert_eq!(sidecar_name("00000000000000000001-xyz.json"), None);
+    let dir = tempfile::tempdir().unwrap();
+    let index = NewestIndex::create(dir.path().join("newest.db")).unwrap();
+    // key 1: generation 0 at a high version, generation 1 at a low one: the newer generation
+    // wins; key 2: two versions of one generation, offered newest first
+    index
+        .offer(vec![
+            (1, 0, 900, 0, "g0/900".into()),
+            (2, 0, 7, 0, "g0/7".into()),
+            (2, 0, 5, 0, "g0/5".into()),
+        ])
+        .await
+        .unwrap();
+    index
+        .offer(vec![(1, 1, 3, 1, "g1/3".into()), (u64::MAX, 0, 1, 0, "g0/max".into())])
+        .await
+        .unwrap();
+    for k in 10..2_510u64 {
+        index.offer(vec![(k, 0, k, 0, format!("g0/{k}"))]).await.unwrap();
+    }
+    let (mut seen, mut after) = (Vec::new(), None);
+    loop {
+        let page = index.page(after, 1000).await.unwrap();
+        let Some(last) = page.last() else { break };
+        assert!(page.len() <= 1000);
+        after = Some(last.0);
+        seen.extend(page);
+    }
+    assert_eq!(seen.len(), 2 + 1 + 2_500, "every key once");
+    let path_of = |k: u64| {
+        seen.iter()
+            .find(|(h, _, _)| *h == i64::from_ne_bytes(k.to_ne_bytes()))
+            .map(|(_, g, p)| (*g, p.clone()))
+    };
+    assert_eq!(path_of(1), Some((1, "g1/3".to_string())), "the newer generation");
+    assert_eq!(path_of(2), Some((0, "g0/7".to_string())), "the higher version");
+    assert_eq!(path_of(u64::MAX), Some((0, "g0/max".to_string())));
+    let file = dir.path().join("newest.db");
+    drop(index);
+    assert!(!file.exists(), "the scratch file stays behind");
+}

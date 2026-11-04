@@ -313,6 +313,7 @@ fn everything_wrong() -> Facts {
         firewall_failed_since: Some(NOW - HOUR),
         time_sync_failed_since: Some(NOW - 2 * HOUR),
         control_at: Some(NOW - 2 * HOUR),
+        dc_away_since: None,
     };
     n3.failed_disks = 1;
     n3.missing_pieces = 5;
@@ -461,6 +462,33 @@ fn two_dead_disks_of_a_server_with_placed_storage_do_not_page_as_a_block() {
     assert_eq!(keys(&f), strings(&["disk-failed:n1"]));
     f.nodes[0].placed_storage = false;
     assert!(keys(&f).contains(&"block-second-fault:b1".to_string()));
+}
+
+/// CHAOSSTORE28 dc-down-substitutes: a datacenter dark past the 5 minutes, its writes going
+/// around it, opened no `dc-loss` (the rule read the slots' datacenters alone, which do not
+/// change when one goes dark). A reporting node that goes around one opens it, it closes when
+/// the datacenter answers again, and a silent node's last word opens nothing.
+#[test]
+fn chaosstore28_a_datacenter_away_opens_dc_loss_while_a_node_reports_it() {
+    let mut f = healthy(2, 1);
+    assert!(!keys(&f).contains(&"dc-loss:b1".to_string()));
+    f.nodes[0].conditions.dc_away_since = Some(NOW - 400);
+    assert!(
+        keys(&f).contains(&"dc-loss:b1".to_string()),
+        "{:?}",
+        keys(&f)
+    );
+    f.nodes[0].conditions.dc_away_since = None;
+    assert!(
+        !keys(&f).contains(&"dc-loss:b1".to_string()),
+        "it stays after the return"
+    );
+    f.nodes[0].conditions.dc_away_since = Some(NOW - 4000);
+    f.nodes[0].reported_at = Some(NOW - 3600);
+    assert!(
+        !keys(&f).contains(&"dc-loss:b1".to_string()),
+        "a silent node's old conditions opened it"
+    );
 }
 
 #[test]

@@ -540,6 +540,18 @@ impl Placer {
         placement: &Placement,
         dead: &OutSet,
     ) -> [Option<DiskId>; SHARDS] {
+        self.substituted(pg, placement, dead).0
+    }
+
+    /// [`Placer::substitutes`], and the loosening they needed: the most any substitute took, the
+    /// placement's own when none did (one datacenter of three gone, its two shards go to the
+    /// other two at three each).
+    pub fn substituted(
+        &self,
+        pg: u32,
+        placement: &Placement,
+        dead: &OutSet,
+    ) -> ([Option<DiskId>; SHARDS], u8) {
         let is_dead = |id: DiskId| -> bool {
             match self.disk_ix(id) {
                 Some(k) => {
@@ -560,19 +572,22 @@ impl Placer {
             }
         }
         // a position that finds no disk stays None; the others are still filled
+        let mut relax = placement.relax;
         for pos in 0..SHARDS {
             if cur.get(pos).copied().flatten().is_some() {
                 continue;
             }
             let mut one = cur;
-            if self.substitute_one(pg, &mut one, pos, placement.relax, &is_dead) {
+            if let Some(used) = self.substitute_one(pg, &mut one, pos, placement.relax, &is_dead) {
                 cur = one;
+                relax = relax.max(used);
             }
         }
-        cur
+        (cur, relax)
     }
 
-    /// [`Placer::substitute`] for one position; false when no disk is left for it.
+    /// [`Placer::substitute`] for one position: the loosening it took, None when no disk is
+    /// left for it.
     fn substitute_one(
         &self,
         pg: u32,
@@ -580,7 +595,7 @@ impl Placer {
         pos: usize,
         relax0: u8,
         dead: &dyn Fn(DiskId) -> bool,
-    ) -> bool {
+    ) -> Option<u8> {
         let taken: Vec<DiskId> = cur.iter().flatten().copied().collect();
         let (n_srv, n_dc) = self.counts(&taken);
         for relax in relax0..=MAX_RELAX {
@@ -595,11 +610,11 @@ impl Placer {
                 }
                 if let Some(slot) = cur.get_mut(pos) {
                     *slot = Some(k.id);
-                    return true;
+                    return Some(relax);
                 }
             }
         }
-        false
+        None
     }
 
     /// Shards per server and per datacenter index of a set of disks.

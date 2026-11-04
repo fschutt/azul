@@ -264,7 +264,7 @@ async fn retried(
         }
         if i > 0 {
             ledger.retries.fetch_add(1, Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_millis((100 * (1 << i.min(6))).min(3000))).await;
+            tokio::time::sleep(retry_wait(i, last.as_ref())).await;
         }
         match attempt(t, build(), opts.op_timeout).await {
             Attempt::Reply(r) => {
@@ -294,6 +294,21 @@ async fn retried(
         }
     }
     (last, unsure)
+}
+
+/// How long the `i`-th retry waits after `last`: a backoff growing to 3 s, and at least what a
+/// 503's Retry-After asks (a drive over its share of the node, ENTERPRISE27 M23), at most 10 s,
+/// as an S3 SDK waits. CHAOSSTORE28: the load retried a refused request after 200 ms, spent the
+/// drive's share again at once and starved the scenario's own requests (disk-returns: 1339
+/// refusals, its writes 503).
+fn retry_wait(i: usize, last: Option<&super::Reply>) -> Duration {
+    let backoff = Duration::from_millis((100 * (1 << i.min(6))).min(3000));
+    let asked = last
+        .filter(|r| r.0 == 503)
+        .and_then(|r| header(&r.1, "retry-after"))
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|s| Duration::from_secs(s.min(10)));
+    asked.map_or(backoff, |a| a.max(backoff))
 }
 
 /// What a compare-and-swap PUT did, from its last answer (`last`; none when it went unanswered)
@@ -652,7 +667,30 @@ async fn worker(
 #[cfg(test)]
 mod op_tests {
     use super::op_roll;
-    use super::{cas_outcome, data, Content, Outcome};
+    use super::{cas_outcome, data, retry_wait, Content, Outcome};
+    use std::time::Duration;
+
+    /// CHAOSSTORE28 disk-returns: a 503 asking for 1 s was retried after 200 ms, spending the
+    /// drive's share again. A retry waits what Retry-After asks (at most 10 s), and never less
+    /// than its backoff; any other answer keeps the backoff.
+    #[test]
+    fn chaosstore28_a_retry_waits_what_retry_after_asks() {
+        let slow = |secs: &str| {
+            (
+                503u16,
+                vec![("retry-after".to_string(), secs.to_string())],
+                vec![],
+            )
+        };
+        assert_eq!(retry_wait(1, Some(&slow("1"))), Duration::from_secs(1));
+        assert_eq!(retry_wait(1, Some(&slow("60"))), Duration::from_secs(10));
+        assert_eq!(retry_wait(6, Some(&slow("0"))), Duration::from_millis(3000));
+        assert_eq!(
+            retry_wait(1, Some(&(500, vec![], vec![]))),
+            Duration::from_millis(200)
+        );
+        assert_eq!(retry_wait(1, None), Duration::from_millis(200));
+    }
 
     /// ARCH27 K13 (I2): a range read is checked against the bytes the generator made, a whole
     /// object's and a multipart's alike; one of the right length with other bytes is wrong.

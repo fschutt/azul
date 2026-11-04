@@ -3025,6 +3025,8 @@ async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<()
 /// (R44: one GET at a time is a day's restore for a million objects), and the sidecars that
 /// could not be read as `path: why`: each one costs its object, which the restore's report counts
 /// as failed (ARCH27 K5-10: they were logged and passed over, and the report said 0 failed).
+/// The restore itself reads a bucket in pages ([`NewestIndex`]); this is the whole directory.
+#[cfg(test)]
 async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<String>), String> {
     let mut paths = Vec::new();
     for group in dav.list(&format!("objects/{b}/")).await.map_err(dav_err)? {
@@ -3035,13 +3037,24 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<
             }
         }
     }
-    let mut reads = futures::stream::iter(paths.into_iter().map(|path| async move {
+    let (read, unread) = read_sidecars(dav, paths).await?;
+    Ok((read.into_iter().map(|(_, s)| s).collect(), unread))
+}
+
+/// The sidecars at `paths` in `dav`'s copy, each with what came with its path, read
+/// [`RESTORE_PARALLEL`] at once; the ones that could not be read as `path: why`. One no longer
+/// there is passed over.
+async fn read_sidecars<T>(
+    dav: &DavClient,
+    paths: Vec<(T, String)>,
+) -> Result<(Vec<(T, Sidecar)>, Vec<String>), String> {
+    let mut reads = futures::stream::iter(paths.into_iter().map(|(tag, path)| async move {
         let got = dav.get_meta(&path, SIDECAR_MAX).await;
-        (path, got)
+        (tag, path, got)
     }))
     .buffered(RESTORE_PARALLEL);
     let (mut sides, mut unread) = (Vec::new(), Vec::new());
-    while let Some((path, got)) = reads.next().await {
+    while let Some((tag, path, got)) = reads.next().await {
         let raw = match got {
             Ok(Some(raw)) => raw,
             Ok(None) => continue,
@@ -3057,7 +3070,7 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<
             Err(e) => return Err(dav_err(e)),
         };
         match serde_json::from_slice::<Sidecar>(&raw) {
-            Ok(s) => sides.push(s),
+            Ok(s) => sides.push((tag, s)),
             Err(e) => {
                 crate::event!(
                     log::Level::Error,
@@ -3069,6 +3082,152 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<
         }
     }
     Ok((sides, unread))
+}
+
+/// A sidecar's name in the copy, `<version>-<key hash>.json` ([`object_path`]): its version and
+/// its key's hash. None for any other name.
+pub fn sidecar_name(name: &str) -> Option<(u64, u64)> {
+    let (version, hash) = name.strip_suffix(".json")?.split_once('-')?;
+    if hash.len() != 16 {
+        return None;
+    }
+    Some((version.parse().ok()?, u64::from_str_radix(hash, 16).ok()?))
+}
+
+/// Keys a restore reads and writes per page of [`NewestIndex`].
+const RESTORE_PAGE: usize = 1000;
+
+/// Each key's newest version in one bucket directory over the copy's groups, picked from the
+/// sidecars' names alone and kept in a scratch SQLite file on this server's disk: what a restore
+/// holds no longer grows with the bucket (R44, CHAOSSTORE28: the bucket's sidecars held at once
+/// took 50 000 small objects' restore from 39 to 390 MiB). The newer generation wins, then the
+/// higher version within one ([`newest_live_across`]); a key is its hash, as the copy names it.
+struct NewestIndex {
+    db: Arc<Mutex<rusqlite::Connection>>,
+    path: std::path::PathBuf,
+}
+
+/// One key of a [`NewestIndex`] page: its hash, the group it is newest in (an index into the
+/// restore's groups) and the path of its sidecar there.
+type NewestKey = (i64, usize, String);
+
+impl NewestIndex {
+    fn create(path: std::path::PathBuf) -> Result<NewestIndex, String> {
+        let _ = std::fs::remove_file(&path);
+        let db =
+            rusqlite::Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        db.execute_batch(
+            "pragma journal_mode = off; pragma synchronous = off; pragma cache_size = -8192;
+             create table newest (k integer primary key, gen integer not null,
+                                  version integer not null, grp integer not null,
+                                  path text not null);",
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(NewestIndex {
+            db: Arc::new(Mutex::new(db)),
+            path,
+        })
+    }
+
+    /// Offers `(key hash, generation, version, group, sidecar path)`: each key keeps the newest.
+    async fn offer(&self, rows: Vec<(u64, u64, u64, usize, String)>) -> Result<(), String> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut db = db.lock().unwrap_or_else(|p| p.into_inner());
+            let tx = db.transaction().map_err(|e| e.to_string())?;
+            {
+                let mut st = tx
+                    .prepare_cached(
+                        "insert into newest (k, gen, version, grp, path) values (?1, ?2, ?3, ?4, ?5)
+                         on conflict (k) do update set gen = excluded.gen,
+                           version = excluded.version, grp = excluded.grp, path = excluded.path
+                         where (excluded.gen, excluded.version) > (newest.gen, newest.version)",
+                    )
+                    .map_err(|e| e.to_string())?;
+                for (k, generation, version, grp, path) in rows {
+                    let (k, generation, version) = (
+                        i64::from_ne_bytes(k.to_ne_bytes()),
+                        i64::try_from(generation).map_err(|e| e.to_string())?,
+                        i64::try_from(version).map_err(|e| e.to_string())?,
+                    );
+                    let grp = i64::try_from(grp).map_err(|e| e.to_string())?;
+                    st.execute(rusqlite::params![k, generation, version, grp, path])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// The next `n` keys after `after` (from the first when none), in hash order.
+    async fn page(&self, after: Option<i64>, n: usize) -> Result<Vec<NewestKey>, String> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || -> Result<Vec<NewestKey>, String> {
+            let db = db.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = db
+                .prepare_cached(
+                    "select k, grp, path from newest where ?1 is null or k > ?1 order by k limit ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let n = i64::try_from(n).map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map(rusqlite::params![after, n], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (k, grp, path) = row.map_err(|e| e.to_string())?;
+                out.push((k, usize::try_from(grp).map_err(|e| e.to_string())?, path));
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+impl Drop for NewestIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Fills a [`NewestIndex`] for the bucket directory `b` from the names in each group's copy, one
+/// listing of a version range at a time. A name that is no sidecar of the copy costs what it
+/// stood for, as `path: why` in `failed`.
+async fn index_bucket(
+    gs: &[RestoreGroup],
+    b: &str,
+    index: &NewestIndex,
+    failed: &mut Vec<String>,
+) -> Result<(), String> {
+    for (gi, g) in gs.iter().enumerate() {
+        for sub in g
+            .dav
+            .list(&format!("objects/{b}/"))
+            .await
+            .map_err(dav_err)?
+        {
+            let dir = format!("objects/{b}/{sub}/");
+            let mut rows = Vec::new();
+            for name in g.dav.list(&dir).await.map_err(dav_err)? {
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                match sidecar_name(&name) {
+                    Some((version, k)) => {
+                        rows.push((k, g.generation, version, gi, format!("{dir}{name}")))
+                    }
+                    None => failed.push(format!("{dir}{name}: not a sidecar name of the copy")),
+                }
+            }
+            index.offer(rows).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Objects a restore writes at once (R44): the round trips to the provider and the writes here
@@ -3151,52 +3310,77 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     // restore's announcement names to the clients
     let mut newest: BTreeMap<String, i64> = BTreeMap::new();
     for (di, b) in dirs.iter().enumerate() {
-        let mut all = Vec::new();
-        for g in &gs {
-            let (mut sides, unread) = bucket_sidecars(&g.dav, b).await?;
-            failed.extend(unread);
-            apply_tombstones(&g.snapshot, &mut sides).await?;
-            all.extend(sides.into_iter().map(|s| (g.generation, s)));
-        }
-        for (_, s) in &all {
-            let at = newest.entry(s.bucket.clone()).or_insert(s.created_at);
-            *at = (*at).max(s.created_at);
-        }
-        let live = newest_live_across(all);
-        total += live.len() as u64;
+        // each key's newest version from the names alone, on this server's disk; then a page
+        // of keys at a time: their sidecars read, the snapshot's deletions applied, the live
+        // ones written (R44: memory no longer grows with the bucket)
+        let index = NewestIndex::create(local_dir.join(format!("restore-newest-{di}.db")))?;
+        index_bucket(&gs, b, &index, &mut failed).await?;
         // writing from here: shown before the directory's first object, so a reader sees the
         // restore write (R15, R44: a state set only once a directory ended hid the whole phase)
         progress(counts(di as u64, done, total, bytes, kept, failed.len()));
-        let gs_ref = &gs;
-        let mut writes =
-            futures::stream::iter(live.into_iter().map(|(generation, s)| async move {
-                let r = match gs_ref.iter().find(|g| g.generation == generation) {
+        let mut after = None;
+        loop {
+            let page = index.page(after, RESTORE_PAGE).await?;
+            let Some((last, _, _)) = page.last() else {
+                break;
+            };
+            after = Some(*last);
+            let mut live: Vec<(usize, Sidecar)> = Vec::with_capacity(page.len());
+            for (gi, g) in gs.iter().enumerate() {
+                let paths: Vec<(usize, String)> = page
+                    .iter()
+                    .filter(|(_, grp, _)| *grp == gi)
+                    .map(|(_, grp, path)| (*grp, path.clone()))
+                    .collect();
+                if paths.is_empty() {
+                    continue;
+                }
+                let (read, unread) = read_sidecars(&g.dav, paths).await?;
+                failed.extend(unread);
+                let mut sides: Vec<Sidecar> = read.into_iter().map(|(_, s)| s).collect();
+                apply_tombstones(&g.snapshot, &mut sides).await?;
+                for s in &sides {
+                    let at = newest.entry(s.bucket.clone()).or_insert(s.created_at);
+                    *at = (*at).max(s.created_at);
+                }
+                live.extend(
+                    sides
+                        .into_iter()
+                        .filter(|s| s.deleted_at.is_none())
+                        .map(|s| (gi, s)),
+                );
+            }
+            total += live.len() as u64;
+            let gs_ref = &gs;
+            let mut writes = futures::stream::iter(live.into_iter().map(|(gi, s)| async move {
+                let r = match gs_ref.get(gi) {
                     Some(g) => restore_one(target, &g.dav, &s).await,
                     None => Err("its group of the copy is not in the restore".to_string()),
                 };
                 (s, r)
             }))
             .buffer_unordered(RESTORE_PARALLEL);
-        while let Some((s, r)) = writes.next().await {
-            match r {
-                Ok(Restored::Written) => {
-                    done += 1;
-                    bytes = bytes.saturating_add(s.size.get());
+            while let Some((s, r)) = writes.next().await {
+                match r {
+                    Ok(Restored::Written) => {
+                        done += 1;
+                        bytes = bytes.saturating_add(s.size.get());
+                    }
+                    Ok(Restored::Newer) => kept += 1,
+                    Err(e) => {
+                        crate::event!(
+                            log::Level::Error,
+                            "offsite_error",
+                            "restore of {}/{}: {e}",
+                            s.bucket,
+                            s.key
+                        );
+                        failed.push(format!("{}/{}: {e}", s.bucket, s.key));
+                    }
                 }
-                Ok(Restored::Newer) => kept += 1,
-                Err(e) => {
-                    crate::event!(
-                        log::Level::Error,
-                        "offsite_error",
-                        "restore of {}/{}: {e}",
-                        s.bucket,
-                        s.key
-                    );
-                    failed.push(format!("{}/{}: {e}", s.bucket, s.key));
+                if (done + kept + failed.len() as u64).is_multiple_of(100) {
+                    progress(counts(di as u64, done, total, bytes, kept, failed.len()));
                 }
-            }
-            if (done + kept + failed.len() as u64).is_multiple_of(100) {
-                progress(counts(di as u64, done, total, bytes, kept, failed.len()));
             }
         }
         progress(counts(

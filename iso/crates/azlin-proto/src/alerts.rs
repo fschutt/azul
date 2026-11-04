@@ -510,7 +510,7 @@ pub static RULES: [Rule; 56] = [
         title: "block {block} would not survive the loss of one datacenter",
         cleared: "block {block} survives the loss of any one datacenter",
         todo: "See where the block's pieces are (`azctl block placement`) and move a node to another datacenter (`azctl node move`).",
-        when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority",
+        when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority, or a node of the block reports a datacenter away for 5 minutes (its writes go around it)",
         dedup_secs: Secs::hours(7 * 24),
         clear_secs: Secs::ZERO,
         event: false,
@@ -1161,6 +1161,11 @@ pub struct NodeConditions {
     /// When the node last read the control tables from Turso (its copy's age is `now` minus it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_at: Option<i64>,
+    /// Since when a whole datacenter has not answered the node, once its writes go around it
+    /// (`DC_SUBSTITUTE_SECS` after it went dark): its block survives no further datacenter
+    /// loss (`dc-loss`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dc_away_since: Option<i64>,
 }
 
 impl NodeConditions {
@@ -1700,7 +1705,15 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     if missing_now || missing_next {
         out.push(Alert::of_block(Class::SecretsEnding, b.id));
     }
-    if b.survives_dc_loss == Some(false) {
+    // a datacenter that is away already (a node of the block that reports goes around it):
+    // losing one more would leave the block unreadable (STORAGE-TESTS dc-down-substitutes)
+    let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
+    let away = f.nodes.iter().any(|n| {
+        n.block_id == b.id
+            && n.heartbeat_age(now).is_some_and(|a| a <= down_after)
+            && n.conditions.dc_away_since.is_some()
+    });
+    if b.survives_dc_loss == Some(false) || away {
         out.push(Alert::of_block(Class::DcLoss, b.id));
     }
     // a bucket move left unfinished: its sweep pending here, or its freeze holding writes here

@@ -97,6 +97,19 @@ pub fn keeps(target: &str, level: Level, max: LevelFilter) -> bool {
     own || level <= Level::Warn || max >= LevelFilter::Debug
 }
 
+/// Crates whose warnings and errors are each about one client's request (s3s writes a line for
+/// every request it answers with an error): kept in the log, never a `node_events` row. The
+/// request counters say how many failed (`block_stats`, the watcher's error-rate page); as
+/// events, a drive over its share flooded the queue with a row per refusal and pushed out what
+/// the operator needs (CHAOSSTORE28: about 4 000 SlowDown answers became 8 000 `log` errors).
+const PER_REQUEST_CRATES: &[&str] = &["s3s"];
+
+/// Whether a warning or error logged under `target` becomes a `node_events` row.
+pub fn reports_event(target: &str) -> bool {
+    let krate = target.split("::").next().unwrap_or(target);
+    !PER_REQUEST_CRATES.contains(&krate)
+}
+
 impl Log for Logger {
     fn enabled(&self, m: &Metadata) -> bool {
         keeps(m.target(), m.level(), log::max_level())
@@ -126,7 +139,7 @@ impl Log for Logger {
                 }
             }
         }
-        if record.level() <= Level::Warn {
+        if record.level() <= Level::Warn && reports_event(record.target()) {
             // `target` doubles as the event kind when it is one of ours (`azlin::<kind>`).
             let kind = record
                 .target()
@@ -574,6 +587,21 @@ mod tests {
         assert!(keeps("openraft::core", Level::Error, info));
         assert!(keeps("iroh::magicsock", Level::Debug, LevelFilter::Debug));
         assert!(!keeps("azlin::upgrade", Level::Debug, info));
+    }
+
+    /// CHAOSSTORE28: every request s3s answered with an error (a drive over its share: about
+    /// 4 000 SlowDown answers) became a `log` error event, and the flood pushed the operator's
+    /// events out. s3s's lines stay in the log only; ours and other crates' warnings still report.
+    #[test]
+    fn chaosstore28_a_failed_request_is_logged_but_no_event() {
+        tap();
+        log::error!(target: "s3s::ops", "failed to prepare err=SlowDown");
+        log::error!(target: "azlin::disk_attention", "azlin-data9: should drain");
+        log::warn!(target: "openraft::core", "a vote timed out");
+        let kinds: Vec<String> = tapped().into_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["disk_attention", "log"], "{kinds:?}");
+        assert!(!reports_event("s3s::service"));
+        assert!(reports_event("azlin::repair_finished"));
     }
 
     /// init's logship writes the allow file where s3d's event scrubber reads it.

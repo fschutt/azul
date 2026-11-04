@@ -9386,7 +9386,10 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             fast_raft: true,
             disks_per_node: if v1 { 12 } else { 2 },
             extra_node_args: vec![],
-            fault_proxy: o.fault_proxy,
+            fault_proxy: o.fault_proxy
+                || o.scenario
+                    .as_deref()
+                    .is_some_and(testing::chaos_v1::needs_proxy),
             canary_release: None,
             target: None,
             store: None,
