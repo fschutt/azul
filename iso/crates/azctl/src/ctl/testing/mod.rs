@@ -241,6 +241,71 @@ pub async fn send(http: &reqwest::Client, r: SignedRequest) -> anyhow::Result<Re
     azinit::util::http::send_signed_any(http, r).await
 }
 
+/// The slice of a paced upload that leaves at a time.
+const PACE_SLICE: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::mib(1);
+
+/// When each slice of an upload of `len` bytes at `rate` (bytes a second) leaves: its offset in
+/// the body and the time after the upload began. The last slice leaves `len / rate` less one slice
+/// after the start, so the upload lasts at least that, however fast the node takes it.
+pub fn pace_plan(
+    len: azlin_proto::units::ByteSize,
+    rate: azlin_proto::units::ByteSize,
+) -> Vec<(usize, std::time::Duration)> {
+    let per_second = rate.get().max(1) as f64;
+    (0..len.to_usize())
+        .step_by(PACE_SLICE.to_usize())
+        .map(|offset| {
+            let due = std::time::Duration::from_secs_f64(offset as f64 / per_second);
+            (offset, due)
+        })
+        .collect()
+}
+
+/// [`send`] with the body handed to the connection at `rate` ([`pace_plan`]), its length sent
+/// ahead as the signature covers it. A scenario that kills a node "during" a PUT needs the PUT to
+/// still run when the node dies: 150 MiB took under a second against a local stack (TESTROUND29
+/// big-object-kill, block and store).
+pub async fn send_paced(
+    http: &reqwest::Client,
+    r: SignedRequest,
+    rate: azlin_proto::units::ByteSize,
+) -> anyhow::Result<Reply> {
+    use futures::StreamExt;
+    let method = reqwest::Method::from_bytes(r.method.as_bytes())?;
+    let mut req = http.request(method, &r.url);
+    for (k, v) in &r.headers {
+        req = req.header(k, v);
+    }
+    let body = bytes::Bytes::from(r.body);
+    let len = body.len();
+    let plan = pace_plan(azlin_proto::units::ByteSize::of_len(len), rate);
+    let began = tokio::time::Instant::now();
+    let slices = futures::stream::iter(plan).then(move |(offset, due)| {
+        let end = offset.saturating_add(PACE_SLICE.to_usize()).min(len);
+        let slice = body.slice(offset..end);
+        async move {
+            tokio::time::sleep_until(began + due).await;
+            Ok::<bytes::Bytes, std::io::Error>(slice)
+        }
+    });
+    let resp = req
+        .header(reqwest::header::CONTENT_LENGTH, len)
+        .body(reqwest::Body::wrap_stream(slices))
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let answer = azinit::util::http::read_capped(resp, azinit::util::http::SUITE_BODY_MAX)
+        .await
+        .map_err(anyhow::Error::msg)?
+        .to_vec();
+    Ok((status, headers, answer))
+}
+
 pub fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
     h.iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -288,6 +353,87 @@ mod summary_tests {
         let mut one = Suite::new("e2e/one");
         one.add("a check", Instant::now(), Ok("fine".into()));
         assert!(nothing_ran(&[one]).is_empty());
+    }
+
+    /// TESTROUND29 big-object-kill (block and store): a 150 MiB PUT to a local stack ended in
+    /// under a second, before the kill 1 s in. Sent at the scenario's rate it cannot: its last
+    /// slice leaves more than two kill delays after it began.
+    #[test]
+    fn a_paced_150_mib_put_outlasts_the_kill_by_a_wide_margin() {
+        use azlin_proto::units::ByteSize;
+        use std::time::Duration;
+        let plan = pace_plan(ByteSize::mib(150), chaos::BIG_PUT_RATE);
+        assert_eq!(plan.len(), 150, "a slice a MiB");
+        assert_eq!(plan.first(), Some(&(0, Duration::ZERO)));
+        let (offset, last) = plan.last().copied().unwrap();
+        assert_eq!(offset, 149 << 20);
+        assert!(
+            last > 2 * chaos::BIG_KILL_AFTER,
+            "the last slice leaves {last:?} in, the kill {:?}",
+            chaos::BIG_KILL_AFTER
+        );
+        assert!(
+            plan.windows(2).all(|w| w[1].1 > w[0].1),
+            "slices leave in order"
+        );
+        assert_eq!(pace_plan(ByteSize::new(10), chaos::BIG_PUT_RATE).len(), 1);
+        assert!(pace_plan(ByteSize::ZERO, chaos::BIG_PUT_RATE).is_empty());
+    }
+
+    /// `send_paced` hands the body over whole, with its length ahead and no faster than its rate:
+    /// 3 MiB at 2 MiB a second leave at 0, 0.5 and 1 s, and the answer is read.
+    #[tokio::test]
+    async fn send_paced_delivers_the_whole_body_no_faster_than_its_rate() {
+        use azlin_proto::units::ByteSize;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            let (head_end, len) = loop {
+                let n = s.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+                if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&got[..at]).to_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .expect("a content-length");
+                    break (at + 4, len);
+                }
+            };
+            while got.len() < head_end + len {
+                let n = s.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+            s.write_all(answer.as_bytes()).await.unwrap();
+            got[head_end..].to_vec()
+        });
+        let body: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let r = SignedRequest {
+            method: "PUT".into(),
+            url: format!("http://127.0.0.1:{port}/k"),
+            headers: vec![("x-test".into(), "1".into())],
+            body: body.clone(),
+        };
+        let http = crate::ctl::http::client(Duration::from_secs(30)).unwrap();
+        let began = Instant::now();
+        let reply = send_paced(&http, r, ByteSize::mib(2)).await.unwrap();
+        assert!(
+            began.elapsed() >= Duration::from_millis(900),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(reply.0, 200);
+        assert_eq!(reply.2, b"ok");
+        assert_eq!(server.await.unwrap(), body);
     }
 }
 

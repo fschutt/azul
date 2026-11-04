@@ -383,6 +383,29 @@ mod tests {
         assert_eq!(rule.loss_pct, 5.0, "a whole percent still reads");
     }
 
+    /// TESTROUND29 conn-reset-mid-shard: the rule the scenario sets resets about 5 % of the 1 MiB
+    /// shard transfers (64 chunk draws each), as its catalogue entry says. Its first rule, 5 % a
+    /// chunk, reset 96 % of them: every remote shard of most chunks was refused, 8 of 106
+    /// operations failed after their retries and one waited 82 s.
+    #[test]
+    fn the_rule_of_conn_reset_mid_shard_resets_about_five_percent_of_the_shard_transfers() {
+        let share = |loss_pct: f64| {
+            let n = 40_000;
+            let mut seed = conn_seed();
+            let reset = (0..n)
+                .filter(|_| (0..64).any(|_| resets(loss_pct, draw(&mut seed))))
+                .count();
+            reset as f64 / n as f64
+        };
+        let rule = crate::ctl::testing::chaos_v1::SHARD_RESET_LOSS_PCT;
+        let got = share(rule);
+        assert!(
+            (0.04..=0.06).contains(&got),
+            "{got:.3} of the transfers reset at {rule} % a chunk"
+        );
+        assert!(share(5.0) > 0.95, "the rule it had reset {:.3}", share(5.0));
+    }
+
     /// CHAOSSTORE28 conn-reset-mid-shard: routes were fixed when the proxy started, so a server
     /// the environment added later bypassed every network fault. A route added at runtime
     /// forwards, shows in the status, takes rules, and a port routed already is refused.

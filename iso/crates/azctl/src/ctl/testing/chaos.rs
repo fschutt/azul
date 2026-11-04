@@ -11,7 +11,7 @@ use serde_json::json;
 use super::dev_helpers::{self as dh, DevView, Proxy};
 use super::invariants::{self, Expect, Resources};
 use super::load::{LoadGen, LoadOpts};
-use super::{send, Suite, Target};
+use super::{send, send_paced, Suite, Target};
 
 pub struct Ctx {
     pub dev: DevView,
@@ -490,6 +490,13 @@ pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expe
     invariants::check_all(&cx.target, &cx.dev, &ledger, &exp, &cx.res, suite).await;
 }
 
+/// When big-object-kill kills the follower, after its PUT began.
+pub const BIG_KILL_AFTER: Duration = Duration::from_secs(1);
+/// The rate big-object-kill's 150 MiB PUT leaves the client at: it lasts three seconds, however
+/// fast the node writes, so the kill lands inside it. Unpaced, the PUT took under a second on a
+/// fast Mac and ended before the kill (TESTROUND29, block and store).
+pub const BIG_PUT_RATE: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::mib(50);
+
 /// Scenarios that edit a node's files directly; in VM mode the disks are inside the guest.
 pub const LOCAL_DISK_ONLY: &[&str] = &[
     "corrupt-needle",
@@ -845,21 +852,30 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     ..Default::default()
                 };
             }
-            // the object reads back whole, or (a double fault) as integrity: never other bytes
+            // the object reads back whole, or (a double fault) as integrity: never other bytes.
+            // corrupt-needle reads through a node that does not hold the damaged piece: the damage
+            // is a peer's, and the read must still queue its repair (through the balancer the read
+            // met the damage only when it happened to land on the victim, TESTROUND29)
+            let reader = match dev.nodes.iter().find(|n| n.name != victim.name) {
+                Some(n) if name == "corrupt-needle" => {
+                    cx.target.for_node(&format!("http://127.0.0.1:{}", n.s3))
+                }
+                _ => cx.target.client.clone(),
+            };
             suite
                 .run(
                     "the damaged object reads back whole or as integrity, never other bytes",
                     || async {
                         let r = send(
                             &cx.target.http,
-                            cx.target
-                                .client
-                                .get_object((cx.target.now)(), &key, None, vec![]),
+                            reader.get_object((cx.target.now)(), &key, None, vec![]),
                         )
                         .await
                         .map_err(|e| e.to_string())?;
+                        // a request id starts with the name of the node that answered
+                        let by = super::header(&r.1, "x-amz-request-id").unwrap_or("no request id");
                         match r.0 {
-                            200 if r.2 == body => Ok("its bytes".to_string()),
+                            200 if r.2 == body => Ok(format!("its bytes, answered by {by}")),
                             200 => Err("200 with other bytes".to_string()),
                             500 if name == "double-fault"
                                 && super::header(&r.1, "x-azlin-error") == Some("integrity") =>
@@ -3499,33 +3515,46 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
                             .collect();
                         let want = blake3::hash(&body);
+                        // signed (SHA-256 of 150 MiB) before the clock starts, and sent at
+                        // BIG_PUT_RATE: the PUT lasts three seconds however fast the node
+                        // writes, so the kill lands inside it
+                        let put = c.put_object(
+                            (cx.target.now)(),
+                            "chaos/big.bin",
+                            body.clone(),
+                            "application/octet-stream",
+                            vec![],
+                        );
+                        let began = std::time::Instant::now();
                         let killer = {
                             let v = victim.clone();
                             tokio::spawn(async move {
-                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                tokio::time::sleep(BIG_KILL_AFTER).await;
                                 (dh::kill_node(&v, true), std::time::Instant::now())
                             })
                         };
-                        let r = send(
-                            &cx.target.http,
-                            c.put_object(
-                                (cx.target.now)(),
-                                "chaos/big.bin",
-                                body.clone(),
-                                "application/octet-stream",
-                                vec![],
-                            ),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        let sent = send_paced(&cx.target.http, put, BIG_PUT_RATE).await;
                         let put_end = std::time::Instant::now();
                         // the kill happened, and while the PUT was in flight: a PUT that ended
                         // first tested a plain write
                         let (killed, at) = killer.await.map_err(|e| e.to_string())?;
                         killed?;
+                        // a v1 store refuses this PUT once the follower's server is gone, and the
+                        // front reads at most 16 MiB of a refused body (s3/linger.rs): the refusal
+                        // can reach the client as a reset, status 0 here, a refusal all the same
+                        let r = match sent {
+                            Ok(r) => r,
+                            Err(e) if cx.v1 => (0, Vec::new(), e.to_string().into_bytes()),
+                            Err(e) => return Err(e.to_string()),
+                        };
                         expect(
                             at < put_end,
-                            "the PUT ended before the follower was killed".into(),
+                            format!(
+                                "the PUT ended before the follower was killed (answered {} after {:?}; the kill came {:?} in)",
+                                r.0,
+                                put_end - began,
+                                at - began
+                            ),
                         )?;
                         let get = || async {
                             send(
@@ -3535,7 +3564,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             .await
                             .map_err(|e| e.to_string())
                         };
-                        if cx.v1 && r.0 == 503 {
+                        if cx.v1 && (r.0 == 503 || r.0 == 0) {
                             // the v1 design: one of three servers (its datacenter) down, the
                             // write waits (no ack at 4 of 6) and fails cleanly, no half object;
                             // after the server's return the same PUT completes

@@ -1331,6 +1331,13 @@ const LOCAL_FILES: &[&str] = &[
 /// missing proxy before any fault).
 pub const PROXIED: &[&str] = &["conn-reset-mid-shard"];
 
+/// The proxy's loss for conn-reset-mid-shard, in percent per chunk forwarded. The proxy draws once
+/// per read of up to 16 KiB (`proxy_doc::Rule::loss_pct`) and a 1 MiB shard transfer takes about
+/// 64 reads, so 0.08 % a chunk resets about 5 % of the transfers: the catalogue's "5 % of the shard
+/// RPC transfers", as packet-loss and conn-reset-mid-upload have it. 5 % a chunk reset 96 % of
+/// them (TESTROUND29: 8 of 106 operations failed after their retries, one waited 82 s).
+pub const SHARD_RESET_LOSS_PCT: f64 = 0.08;
+
 /// Whether scenario `name` needs the environment's fault proxy ([`PROXIED`]).
 pub fn needs_proxy(name: &str) -> bool {
     PROXIED.contains(&name)
@@ -9053,33 +9060,19 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
         suite
             .run(&format!("5 % of the transfers to {name} reset"), || async {
                 proxy
-                    .rule(port, json!({"loss_pct": 5}))
+                    .rule(port, json!({"loss_pct": SHARD_RESET_LOSS_PCT}))
                     .await
                     .map(|()| "set".to_string())
             })
             .await;
     }
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(30))).await;
+    // at 5 % of the transfers a link can go 30 s without a reset by chance: the proof waits for it
+    let linked: Vec<u16> = ports.iter().filter_map(|(_, p)| *p).collect();
     suite
         .run(
             "shard_resets_on_every_link: the proxy reset transfers to every server",
-            || async {
-                let st = proxy.status().await?;
-                let mut quiet = Vec::new();
-                let mut total = 0;
-                for (name, port) in &ports {
-                    let hits = port.and_then(|p| st.hits.get(&p).copied()).unwrap_or(0);
-                    total += hits;
-                    if hits == 0 {
-                        quiet.push(name.clone());
-                    }
-                }
-                if quiet.is_empty() {
-                    Ok(format!("{total} resets over {} links", ports.len()))
-                } else {
-                    Err(format!("no reset on the links to {quiet:?}"))
-                }
-            },
+            || super::proof::proxy_rules_fired(proxy, &linked, Duration::from_secs(120)),
         )
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
