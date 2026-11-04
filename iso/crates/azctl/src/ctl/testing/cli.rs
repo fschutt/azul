@@ -440,6 +440,9 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
             &b1,
             "--slot",
             "2",
+            // a plan names the image, which is the hardware profile's: never guessed (bdd0534c)
+            "--profile",
+            "kvm-x86-v3-virtio",
             "--dry-run",
         ],
         0,
@@ -2022,6 +2025,11 @@ pub async fn run(dev: &DevView) -> Suite {
         "no disk",
     )
     .await;
+    // the environment has no provider until json_mode adds the one that lists servers (a plan
+    // finds the new server through it: providers are configuration, 4515b837), and a dedicated
+    // server's data disks are named (M59, e49e5ee9), so the plan has what it needs and says only
+    // that the run refuses without the node's own node.toml
+    json_mode(&mut s, dev).await;
     check(
         &mut s,
         "node move --dry-run without the node's toml plans and says the run refuses",
@@ -2032,13 +2040,14 @@ pub async fn run(dev: &DevView) -> Suite {
             "2345003",
             "--boot-disk",
             "/dev/sda",
+            "--data-disk",
+            "/dev/sdb",
             "--dry-run",
         ],
         0,
         "node.toml",
     )
     .await;
-    json_mode(&mut s, dev).await;
     payments_and_authority(&mut s, dev).await;
     webhook_signatures(&mut s, dev).await;
     d37_timing(&mut s, dev).await;
