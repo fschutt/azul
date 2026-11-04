@@ -506,10 +506,20 @@ fn prices_show_names_a_capacity_not_reported_yet() {
         year: 2026,
         open_decisions: vec![],
     };
-    assert!(show_text(&doc).contains("capacity: not reported yet"), "{}", show_text(&doc));
+    assert!(
+        show_text(&doc).contains("capacity: not reported yet"),
+        "{}",
+        show_text(&doc)
+    );
     let reported = ShowDoc {
-        capacity: Some(serde_json::json!({"sold_bytes": 1_000_000_000_000u64, "limit_bytes": 2_000_000_000_000u64, "used_permille": 500})),
+        capacity: Some(
+            serde_json::json!({"sold_bytes": 1_000_000_000_000u64, "limit_bytes": 2_000_000_000_000u64, "used_permille": 500}),
+        ),
         ..doc
     };
-    assert!(show_text(&reported).contains("capacity: 1.0 TB of 2.0 TB sold"), "{}", show_text(&reported));
+    assert!(
+        show_text(&reported).contains("capacity: 1.0 TB of 2.0 TB sold"),
+        "{}",
+        show_text(&reported)
+    );
 }

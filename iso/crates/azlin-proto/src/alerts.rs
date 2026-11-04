@@ -1710,7 +1710,8 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
     let away = f.nodes.iter().any(|n| {
         n.block_id == b.id
-            && n.heartbeat_age(now).is_some_and(|a| a <= down_after)
+            && n.heartbeat_age(crate::units::UnixSecs::new(now))
+                .is_some_and(|a| a <= down_after)
             && n.conditions.dc_away_since.is_some()
     });
     if b.survives_dc_loss == Some(false) || away {

@@ -502,8 +502,9 @@ const REGISTRY_OWNERS: [&str; 13] = [
 const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 2] = [
     (
         "s3d/offsite.rs",
-        2,
-        "scratch: a sealed snapshot uploaded, and a snapshot downloaded for a restore",
+        4,
+        "scratch: a sealed snapshot uploaded, a snapshot downloaded for a restore, and a \
+         restore's NewestIndex SQLite file (before it is made and when it drops)",
     ),
     (
         "s3d/state.rs",

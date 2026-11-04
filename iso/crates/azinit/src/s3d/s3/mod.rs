@@ -128,14 +128,14 @@ pub fn owner_usage_proof(
     Ok(usage_proof(node_id, bucket, held, retained, seed, now))
 }
 
-/// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
-/// listeners, the front tests and the fuzz target run the same front.
 /// How far a request's signing time may be from the node's clock, either way (SigV4's 15 minutes).
 /// The front judges it on the node's clock ([`skew_refusal`]); s3s judges it again on the system
 /// clock, which a dev build widens (`s3d::s3_service`), as a dev clock offset moves the node's
 /// clock off the system's.
-pub const MAX_SKEW_SECS: u32 = 900;
+pub const MAX_SKEW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::mins(15);
 
+/// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
+/// listeners, the front tests and the fuzz target run the same front.
 pub fn s3_config() -> s3s::config::S3Config {
     let mut c = s3s::config::S3Config::default();
     // No presigned POST: a signed browser form is refused before access, and an anonymous one
@@ -153,7 +153,7 @@ pub fn s3_config() -> s3s::config::S3Config {
     // what s3s's defaults already are, stated so a new s3s cannot loosen them
     c.put_object_max_size = Some(5 << 30);
     c.enable_sig_v2 = false;
-    c.presigned_url_max_skew_time_secs = MAX_SKEW_SECS;
+    c.presigned_url_max_skew_time_secs = u32::try_from(MAX_SKEW_SECS.get()).unwrap_or(u32::MAX);
     c.presigned_url_max_expires_secs = 7 * 86_400;
     c.unsigned_amz_header_allowlist = Vec::new();
     // a node serves S3 only: s3s also takes a signature scoped to `sts` by default
@@ -2233,7 +2233,7 @@ fn signed_at<B>(req: &http::Request<B>) -> Option<(i64, bool)> {
 /// a presigned link only a date in the future, as s3s checks it (an old link is refused for its
 /// expiry or its scope, never for a clock: TESTREVIEW27 front_tests.rs:201).
 fn skewed(at: i64, now: i64, presigned: bool) -> bool {
-    let allowed = u64::from(MAX_SKEW_SECS);
+    let allowed = MAX_SKEW_SECS.get();
     if presigned {
         at > now && at.abs_diff(now) > allowed
     } else {

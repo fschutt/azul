@@ -323,10 +323,11 @@ pub async fn rebuild_piece(
             break;
         }
     }
-    let piece = ec::rebuild_piece(layout, chunk.len as usize, &have, want).map_err(|e| match e {
-        ec::EcError::NotEnough { .. } => shortfall(errors),
-        other => RebuildFailed::Failed(NodeError::Internal(other.to_string())),
-    })?;
+    let piece =
+        ec::rebuild_piece(layout, chunk.len as usize, &have, want).map_err(|e| match e {
+            ec::EcError::NotEnough { .. } => shortfall(errors),
+            other => RebuildFailed::Failed(NodeError::Internal(other.to_string())),
+        })?;
     Ok(Bytes::from(piece))
 }
 
@@ -622,7 +623,10 @@ mod tests {
             let e = piece_fetch_error(transport);
             assert!(matches!(e, NodeError::Unavailable(_)), "{e:?}");
             assert!(
-                matches!(shortfall(vec![NodeError::PieceMissing, e]), RebuildFailed::Unreached(_)),
+                matches!(
+                    shortfall(vec![NodeError::PieceMissing, e]),
+                    RebuildFailed::Unreached(_)
+                ),
                 "a piece that did not answer"
             );
         }
@@ -632,7 +636,10 @@ mod tests {
             shortfall(vec![answered, NodeError::PieceCorrupt]),
             RebuildFailed::Failed(_)
         ));
-        assert!(matches!(shortfall(vec![]), RebuildFailed::Failed(_)), "too few pieces on record");
+        assert!(
+            matches!(shortfall(vec![]), RebuildFailed::Failed(_)),
+            "too few pieces on record"
+        );
     }
 
     fn chunk(len: u32) -> ChunkRef {

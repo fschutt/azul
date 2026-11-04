@@ -4242,7 +4242,7 @@ async fn all_full(r: &Run<'_>, suite: &mut Suite) {
     // the load writes, deletes and swaps its hot keys before the disks fill and again once
     // there is room: I1b and I3 judge what it did (CHAOSSTORE28: the disks filled at once, its
     // first writes waited out the fault, and the run ended with 8 writes, no delete and no CAS)
-    tokio::time::sleep(r.cx.hold(10)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     for label in r.disks.clone() {
         suite
             .run(&format!("{label} is full"), || async {
@@ -4302,7 +4302,7 @@ async fn all_full(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    tokio::time::sleep(r.cx.hold(15)).await;
+    tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(15))).await;
     let exp = Expect {
         expect_serving: false,
         allowed_errors: vec![
@@ -4922,19 +4922,21 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                         let deadline = Instant::now() + Duration::from_secs(60);
                         loop {
                             let st = r.status().await?;
-                            match st.disk(label) {
-                                Some(d) if d.shards > 0 => {
-                                    return Err(format!("{} shards on it", d.shards))
+                            if let Some(d) = st.disk(label) {
+                                if d.shards > 0 {
+                                    return Err(format!("{} shards on it", d.shards));
                                 }
-                                Some(d) if d.burnin.is_some() => {
-                                    return Ok(d.burnin.clone().unwrap_or_default())
+                                if let Some(why) = &d.burnin {
+                                    return Ok(why.clone());
                                 }
-                                _ if Instant::now() > deadline => {
-                                    return Err("after 60 s the node names no reason it refuses the disk"
-                                        .to_string())
-                                }
-                                _ => tokio::time::sleep(Duration::from_secs(2)).await,
                             }
+                            if Instant::now() > deadline {
+                                return Err(
+                                    "after 60 s the node names no reason it refuses the disk"
+                                        .to_string(),
+                                );
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
                         }
                     },
                 )

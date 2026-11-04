@@ -4666,7 +4666,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
     // the load runs through the balancer while the layers are tried: the invariants read what it
     // wrote (CHAOSBLOCK28: they read an empty ledger, "the load ran no operation")
     let load = cx.load("no-dns");
-    tokio::time::sleep(cx.hold(3)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
     let unresolvable = "http://b1.azlin-dns-test.invalid:9000";
     let c_bad = cx.target.for_node(unresolvable);
     suite
@@ -4768,7 +4768,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
             },
         )
         .await;
-    tokio::time::sleep(cx.hold(3)).await;
+    tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
     finish(
         cx,
         suite,
@@ -5337,6 +5337,27 @@ fn follow_bucket(
     })
 }
 
+/// The S3 credentials of a token-server answer (`credentials`, its `expires_at` an RFC 3339 time
+/// as the wire has it since 6de4f160); none when a field is missing or the time does not parse.
+fn drive_creds(v: &serde_json::Value) -> Option<azlin_proto::creds::Credentials> {
+    let c = &v["credentials"];
+    Some(azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str()?.to_string(),
+        secret_access_key: c["secret_access_key"].as_str()?.into(),
+        session_token: c["session_token"].as_str()?.into(),
+        expires_at: azlin_proto::time::parse_iso(c["expires_at"].as_str()?)?,
+    })
+}
+
+/// A drive answer's bucket: in its location, or (an older answer) on the drive itself.
+fn drive_bucket(v: &serde_json::Value) -> Option<String> {
+    v["drive"]["location"]["bucket"]
+        .as_str()
+        .or_else(|| v["drive"]["bucket"].as_str())
+        .filter(|b| !b.is_empty())
+        .map(String::from)
+}
+
 #[cfg(test)]
 mod catalogue_tests {
     use super::*;
@@ -5386,25 +5407,4 @@ mod catalogue_tests {
         }
         assert!(arms.len() >= names.len(), "{arms:?}");
     }
-}
-
-/// The S3 credentials of a token-server answer (`credentials`, its `expires_at` an RFC 3339 time
-/// as the wire has it since 6de4f160); none when a field is missing or the time does not parse.
-fn drive_creds(v: &serde_json::Value) -> Option<azlin_proto::creds::Credentials> {
-    let c = &v["credentials"];
-    Some(azlin_proto::creds::Credentials {
-        access_key_id: c["access_key_id"].as_str()?.to_string(),
-        secret_access_key: c["secret_access_key"].as_str()?.into(),
-        session_token: c["session_token"].as_str()?.into(),
-        expires_at: azlin_proto::time::parse_iso(c["expires_at"].as_str()?)?,
-    })
-}
-
-/// A drive answer's bucket: in its location, or (an older answer) on the drive itself.
-fn drive_bucket(v: &serde_json::Value) -> Option<String> {
-    v["drive"]["location"]["bucket"]
-        .as_str()
-        .or_else(|| v["drive"]["bucket"].as_str())
-        .filter(|b| !b.is_empty())
-        .map(String::from)
 }

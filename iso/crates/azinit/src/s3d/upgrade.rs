@@ -841,7 +841,10 @@ mod tests {
         assert_eq!(placed_gate(&h, 2, false), Ok(()));
         h.backlog.insert(Priority::Backfill, 3);
         let why = placed_gate(&h, 2, false).unwrap_err();
-        assert!(why.starts_with("3 group(s)") && why.contains("backfill 3"), "{why}");
+        assert!(
+            why.starts_with("3 group(s)") && why.contains("backfill 3"),
+            "{why}"
+        );
         assert!(!why.contains("home"), "{why}");
     }
 

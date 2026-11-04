@@ -3033,7 +3033,7 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<
         let dir = format!("objects/{b}/{group}/");
         for name in dav.list(&dir).await.map_err(dav_err)? {
             if name.ends_with(".json") {
-                paths.push(format!("{dir}{name}"));
+                paths.push(((), format!("{dir}{name}")));
             }
         }
     }

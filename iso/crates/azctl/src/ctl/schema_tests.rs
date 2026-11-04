@@ -363,6 +363,44 @@ fn every_migration_step_runs_twice_with_the_same_result() {
     }
 }
 
+/// Migration 002 (CHAOSBLOCK28 release-rollback): a version 1 database keeps the old
+/// hw_profiles_frozen, which control.sql's "create trigger if not exists" never replaces; the
+/// step drops it and the additive apply after it creates the one that compares values.
+#[test]
+fn migration_2_replaces_the_frozen_profile_trigger_of_a_version_1_database() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "drop trigger hw_profiles_frozen",
+            "create trigger hw_profiles_frozen before update of arch, cpu_level, devices, devices_sha256, drivers, firmware on hw_profiles when exists (select 1 from image_profiles where slug = old.slug) begin select raise(abort, 'an image covers this profile: changed hardware needs a new slug'); end",
+            "update schema_meta set version = 1",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        let trigger = || async {
+            format!(
+                "{:?}",
+                ctl.client
+                    .query(
+                        "select sql from sqlite_master where name = 'hw_profiles_frozen'",
+                        vec![],
+                    )
+                    .await
+                    .unwrap()
+            )
+        };
+        assert!(!trigger().await.contains("is not old.arch"), "the old one");
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 1 });
+        assert!(
+            trigger().await.contains("new.arch is not old.arch"),
+            "{}",
+            trigger().await
+        );
+        assert_eq!(version(&ctl).await, 2);
+    });
+}
+
 #[test]
 fn a_newer_database_is_refused_before_anything_is_read_or_written() {
     let dir = tempfile::tempdir().unwrap();

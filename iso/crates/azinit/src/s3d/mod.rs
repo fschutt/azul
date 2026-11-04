@@ -3383,8 +3383,11 @@ mod tests {
                 && x.message.contains(state::MARKER)),
             "{ev:?}"
         );
-        // a node with a Raft log whose newcomer mark is torn
-        let d2 = dir.path().join("azlin-data1");
+        // a node with a Raft log whose newcomer mark is torn, in a folder of its own: a process-mode
+        // start takes the azlin-data<N> beside its data dirs too (CHAOSSTORE28), so the first
+        // case's torn marker next to it would refuse the start first
+        let dir2 = tempfile::tempdir().unwrap();
+        let d2 = dir2.path().join("azlin-data1");
         std::fs::create_dir_all(d2.join("meta")).unwrap();
         std::fs::write(d2.join("meta").join("raft.db"), b"a log").unwrap();
         let audit = state::StateHome::at(&d2).file(state::StateFile::Audit);

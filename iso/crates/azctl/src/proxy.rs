@@ -375,7 +375,10 @@ mod tests {
         let hit = (0..n).filter(|_| resets(0.1, draw(&mut seed))).count();
         assert!((120..=280).contains(&hit), "{hit} of {n}");
         assert!(!resets(0.0, 0), "no loss, no reset");
-        assert!((0..1000u64).all(|d| resets(100.0, d)), "100 % resets every chunk");
+        assert!(
+            (0..1000u64).all(|d| resets(100.0, d)),
+            "100 % resets every chunk"
+        );
         let rule: Rule = serde_json::from_value(serde_json::json!({"loss_pct": 5})).unwrap();
         assert_eq!(rule.loss_pct, 5.0, "a whole percent still reads");
     }

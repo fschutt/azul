@@ -309,7 +309,8 @@ async fn re_registering_a_covered_profile_unchanged_is_taken_and_changed_hardwar
         .unwrap();
     let mut p = profiles::get("t640-x86-v4-xfs12disk").unwrap();
     p.draft = false;
-    let row = |existing: Option<(&str, bool)>| profiles::register_row(&p, "t", "c", 1, existing).unwrap();
+    let row =
+        |existing: Option<(&str, bool)>| profiles::register_row(&p, "t", "c", 1, existing).unwrap();
     c.execute_many(&[row(None)]).await.unwrap();
     c.execute(
         "insert into images(image_slug, version, arch, cpu_baseline, kernel_size, kernel_sha256, manifest, \

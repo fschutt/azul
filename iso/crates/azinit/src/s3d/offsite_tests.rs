@@ -3658,11 +3658,17 @@ async fn chaosstore28_a_restore_picks_the_newest_from_the_names_a_page_at_a_time
         .await
         .unwrap();
     index
-        .offer(vec![(1, 1, 3, 1, "g1/3".into()), (u64::MAX, 0, 1, 0, "g0/max".into())])
+        .offer(vec![
+            (1, 1, 3, 1, "g1/3".into()),
+            (u64::MAX, 0, 1, 0, "g0/max".into()),
+        ])
         .await
         .unwrap();
     for k in 10..2_510u64 {
-        index.offer(vec![(k, 0, k, 0, format!("g0/{k}"))]).await.unwrap();
+        index
+            .offer(vec![(k, 0, k, 0, format!("g0/{k}"))])
+            .await
+            .unwrap();
     }
     let (mut seen, mut after) = (Vec::new(), None);
     loop {
@@ -3678,8 +3684,16 @@ async fn chaosstore28_a_restore_picks_the_newest_from_the_names_a_page_at_a_time
             .find(|(h, _, _)| *h == i64::from_ne_bytes(k.to_ne_bytes()))
             .map(|(_, g, p)| (*g, p.clone()))
     };
-    assert_eq!(path_of(1), Some((1, "g1/3".to_string())), "the newer generation");
-    assert_eq!(path_of(2), Some((0, "g0/7".to_string())), "the higher version");
+    assert_eq!(
+        path_of(1),
+        Some((1, "g1/3".to_string())),
+        "the newer generation"
+    );
+    assert_eq!(
+        path_of(2),
+        Some((0, "g0/7".to_string())),
+        "the higher version"
+    );
     assert_eq!(path_of(u64::MAX), Some((0, "g0/max".to_string())));
     let file = dir.path().join("newest.db");
     drop(index);

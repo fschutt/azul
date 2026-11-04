@@ -243,9 +243,12 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 format!("{:?}", plan.steps),
             )?;
             expect(
-                plan.details["refuses"]
-                    .as_array()
-                    .is_some_and(|r| r.iter().any(|x| x.as_str().is_some_and(|x| x.contains("slot 2 of b1 is taken")))),
+                plan.details["refuses"].as_array().is_some_and(|r| {
+                    r.iter().any(|x| {
+                        x.as_str()
+                            .is_some_and(|x| x.contains("slot 2 of b1 is taken"))
+                    })
+                }),
                 format!("the taken slot is a refusal: {}", plan.details["refuses"]),
             )?;
             expect(
