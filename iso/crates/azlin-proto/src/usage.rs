@@ -113,7 +113,10 @@ impl UsageProof {
             None => None,
             Some(r) => Some(r.parse::<u64>().map_err(|_| UsageRefused::Unreadable)?),
         };
-        if at > now + 60 || now - at > USAGE_PROOF_MAX_AGE_SECS.to_i64() {
+        // `at` is the header's number: saturating, so the extremes are stale, not an overflow
+        // (REVIEW28 P2-12: i64::MIN panicked a debug build and wrapped a release one)
+        if at > now.saturating_add(60) || now.saturating_sub(at) > USAGE_PROOF_MAX_AGE_SECS.to_i64()
+        {
             return Err(UsageRefused::Stale);
         }
         let proof = UsageProof {

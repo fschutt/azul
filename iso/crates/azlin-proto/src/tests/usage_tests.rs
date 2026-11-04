@@ -75,6 +75,32 @@ fn a_nodes_statement_of_a_buckets_bytes_is_taken_only_as_it_signed_it() {
     }
 }
 
+/// REVIEW28 P2-12: `now - at` on the header's number overflowed for `i64::MIN` (a panic in a debug or
+/// native build, a wrap in a release one). The extremes are stale, whatever the signature says, and
+/// so is a header read at the extremes of the clock.
+#[test]
+fn p2_12_a_header_at_the_extremes_is_stale_not_an_overflow() {
+    let seed = Seed::generate();
+    let (pubkey, _) = seed.public_keys();
+    let key_of = |id: i64| (id == 3).then(|| pubkey.clone());
+    for at in [i64::MIN, i64::MAX] {
+        let header = format!("3.{at}.2.sig");
+        assert_eq!(
+            UsageProof::verify(&header, "drive-a", NOW, key_of),
+            Err(UsageRefused::Stale),
+            "{at}"
+        );
+    }
+    for now in [i64::MIN, i64::MAX] {
+        let header = format!("3.{NOW}.2.sig");
+        assert_eq!(
+            UsageProof::verify(&header, "drive-a", now, key_of),
+            Err(UsageRefused::Stale),
+            "read at {now}"
+        );
+    }
+}
+
 /// ARCH27 K1-3: a node names the bytes of deleted and overwritten versions it keeps, signed with
 /// the held bytes; a smaller tier counts them past its quota as the write gate does.
 #[test]
