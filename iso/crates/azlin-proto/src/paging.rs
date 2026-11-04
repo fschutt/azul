@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::alerts::Severity;
 use crate::alerts::{Alert, Class};
+use crate::placement::{PARITY_SHARDS, SHARDS};
 
 /// A heartbeat older than this means the node is down (an opt-in reset waits 15 min, not this).
 pub const HEARTBEAT_DOWN_SECS: crate::units::Secs = crate::cadence::HEARTBEAT_DOWN;
@@ -67,6 +68,31 @@ pub struct BlockHealth {
     pub nodes: Vec<NodeHealth>,
 }
 
+/// How many servers a block whose layout has no parity (`m` = 0: stage 0's 1+0, the later servers
+/// of a cluster that join it past its slots, the dev stack's N+0) can lose and still serve every
+/// object. Its chunks are 4+2 over the cluster map, which puts at most `ceil(6 / servers)` shards of
+/// a group on one server, so the 2 parity shards cover `2 / that` servers: none of one or two, one of
+/// three to five, two from six (STATUS.md 4.1). The map's own rule is the owner of this; the
+/// watcher does not read the map, so servers registered and running but not yet in the published
+/// map count in `servers` (the shard-level truth stays with `pg-at-risk`).
+pub fn servers_margin(servers: usize) -> u32 {
+    let per_server = SHARDS.div_ceil(servers.max(1));
+    u32::try_from(PARITY_SHARDS / per_server).unwrap_or(0)
+}
+
+impl BlockHealth {
+    /// How many of its nodes the block can lose and still serve: `m` for a laid-out block (one
+    /// piece of every chunk per slot), [`servers_margin`] when the layout has no parity. The one
+    /// decision the pager, the status page and `azctl status` share (REVIEW28 P2-1).
+    pub fn node_margin(&self) -> u32 {
+        if self.m > 0 {
+            self.m
+        } else {
+            servers_margin(self.nodes.len())
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Page {
     /// Stable identity of the condition, the alert's key (`block-down:b1`).
@@ -100,6 +126,10 @@ pub struct BlockVerdict {
     pub can_serve: bool,
     pub degraded: bool,
     pub page: Option<Page>,
+    /// The block class the verdict pages with, if any: the pager ([`crate::alerts::evaluate`])
+    /// opens exactly this, so `status.json`, `azctl status` and the pager read one decision.
+    #[serde(skip)]
+    pub class: Option<Class>,
 }
 
 pub fn assess(block: &BlockHealth) -> BlockVerdict {
@@ -129,15 +159,17 @@ pub fn assess_with(block: &BlockHealth, down_secs: crate::units::Secs) -> BlockV
         .sum();
     let secondary_problems = (if repairing { smart_on_peers } else { 0 })
         + failed_disks.saturating_sub(failures.min(failed_disks));
-    // more nodes down than the layout spreads its parity over: nothing serves. A 1+0 block's
-    // only node down is that (its disks' own code covers a failed disk, never the node), which
-    // `m.max(1)` below would count as tolerated (TESTREVIEW27 paging.rs:201)
-    let nodes_lost = down.len() as u32 > block.m;
-    let can_serve = !nodes_lost && failures <= block.m.max(1);
+    // more nodes down than the block can lose: nothing serves. A 1+0 block's only node down is
+    // that (its disks' own code covers a failed disk, never the node), which `m.max(1)` in
+    // `block_class` would count as tolerated (TESTREVIEW27 paging.rs:201); a block with servers
+    // past its layout loses as many as the map's rule lets it ([`servers_margin`])
+    let margin = block.node_margin();
+    let nodes_lost = down.len() as u32 > margin;
+    let can_serve = !nodes_lost && failures <= margin.max(1);
     let class = if nodes_lost {
         Some(Class::BlockDown)
     } else {
-        block_class(failures, secondary_problems, block.m)
+        block_class(failures, secondary_problems, margin)
     };
     let page = class.map(|c| Page::of(c, block));
     BlockVerdict {
@@ -147,6 +179,7 @@ pub fn assess_with(block: &BlockHealth, down_secs: crate::units::Secs) -> BlockV
         can_serve,
         degraded: failures > 0,
         page,
+        class,
     }
 }
 
@@ -265,6 +298,56 @@ mod tests {
         let disk = assess(&disk);
         assert!(disk.can_serve, "a failed disk of the running node");
         assert!(disk.page.is_none());
+    }
+
+    /// REVIEW28 P2-1: a block with no parity (`m` = 0) loses as many servers as the map's rule
+    /// lets it: the shards of a group on one server are `ceil(6 / servers)`, and the 2 parity shards
+    /// cover that many. A laid-out block keeps its parity.
+    #[test]
+    fn p2_1_a_block_without_parity_loses_as_many_servers_as_the_map_lets_it() {
+        let margins: Vec<u32> = [1usize, 2, 3, 4, 5, 6, 9, 100]
+            .iter()
+            .map(|n| servers_margin(*n))
+            .collect();
+        assert_eq!(margins, vec![0, 0, 1, 1, 1, 2, 2, 2]);
+        assert_eq!(servers_margin(0), 0, "no server at all");
+        assert_eq!(block(1, 0, &[false]).node_margin(), 0);
+        assert_eq!(block(3, 0, &[false, false, false]).node_margin(), 1);
+        assert_eq!(block(2, 1, &[false, false, false]).node_margin(), 1);
+        assert_eq!(block(4, 2, &[false; 6]).node_margin(), 2);
+    }
+
+    /// REVIEW28 P2-1: the status page's verdict and the pager's class are one decision. A 1+0 block
+    /// with three servers serves with one down (4 of 6 shards are left), and `can_serve` said false.
+    #[test]
+    fn p2_1_a_one_plus_zero_block_with_three_servers_serves_with_one_down() {
+        let one = assess(&block(1, 0, &[false, true, false]));
+        assert!(
+            one.can_serve && one.degraded && one.page.is_none(),
+            "{one:?}"
+        );
+        assert_eq!(one.class, None);
+        let two = assess(&block(1, 0, &[true, true, false]));
+        assert!(!two.can_serve, "{two:?}");
+        assert_eq!(two.class, Some(Class::BlockDown));
+        assert_eq!(
+            two.page.as_ref().map(|p| p.key.as_str()),
+            Some("block-down:b1")
+        );
+        // six servers lose two and page the second fault, a third is the block down
+        let six = |down: [bool; 6]| assess(&block(1, 0, &down));
+        assert_eq!(six([true, false, false, false, false, false]).class, None);
+        let second = six([true, true, false, false, false, false]);
+        assert!(second.can_serve, "{second:?}");
+        assert_eq!(second.class, Some(Class::BlockSecondFault));
+        assert_eq!(
+            six([true, true, true, false, false, false]).class,
+            Some(Class::BlockDown)
+        );
+        // the page is the class: one decision for the pager, the status page and `azctl status`
+        for v in [one, two, second] {
+            assert_eq!(v.page.is_some(), v.class.is_some(), "{v:?}");
+        }
     }
 
     /// TESTREVIEW27 (paging.rs:176): the heartbeat line. 120 s old is up, 121 s is down, no

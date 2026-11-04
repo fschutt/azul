@@ -337,6 +337,7 @@ fn a_blocks_health_is_the_paging_verdict_in_one_word() {
         can_serve,
         degraded,
         page: None,
+        class: None,
     };
     assert_eq!(ops::block_health(Some(&v(true, false))), "healthy");
     assert_eq!(ops::block_health(Some(&v(true, true))), "degraded");

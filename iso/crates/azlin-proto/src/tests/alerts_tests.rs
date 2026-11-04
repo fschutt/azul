@@ -531,6 +531,116 @@ fn a_node_that_never_reported_is_down_only_an_hour_after_it_was_registered() {
     assert_eq!(keys(&f), strings(&["node-down:n3"]));
 }
 
+/// REVIEW28 P2-1 (a): stage 0 is one server in a 1+0 block. Its heartbeat going stale, or a heartbeat
+/// that says it is not ready (a drain for an upgrade), is a block that cannot serve. The pager read
+/// `block_class(1, 0, 0)`, whose `m.max(1)` counted the only server as one tolerated failure: the
+/// first notice was `node-down` ten minutes later, and none at all for a server that reports but is
+/// not ready. `status.json` said "cannot serve" for the same facts.
+#[test]
+fn p2_1_the_only_server_of_a_one_plus_zero_block_pages_block_down_when_silent_or_not_ready() {
+    let mut f = healthy(1, 0);
+    assert!(keys(&f).is_empty());
+    f.nodes[0].reported_at = Some(NOW - 3 * MIN);
+    assert_eq!(keys(&f), strings(&["block-down:b1"]));
+    assert_eq!(evaluate(&f)[0].severity(), Severity::Critical);
+    f.nodes[0].reported_at = Some(NOW - 11 * MIN);
+    assert_eq!(
+        keys(&f),
+        strings(&["block-down:b1"]),
+        "node-down is covered"
+    );
+    let mut g = healthy(1, 0);
+    g.nodes[0].ready = false;
+    assert_eq!(keys(&g), strings(&["block-down:b1"]));
+    // its address is dark too: still one notice
+    g.blocks[0].unreachable_since = Some(NOW - 10 * MIN);
+    assert_eq!(keys(&g), strings(&["block-down:b1"]));
+}
+
+/// REVIEW28 P2-1 (b): a 1+0 block that further servers joined past its layout (every cluster is one)
+/// loses as many servers as the map's rule lets it: none of one or two, one of three to five, two
+/// from six. The pager and the status page read the same margin.
+#[test]
+fn p2_1_a_one_plus_zero_block_with_cluster_servers_loses_as_many_as_the_code_allows() {
+    let cluster = |n: i64| {
+        let mut f = healthy(1, 0);
+        for id in 2..=n {
+            f.nodes.push(node(id, 1));
+        }
+        f
+    };
+    let mut f = cluster(3);
+    f.nodes[1].reported_at = Some(NOW - 3 * MIN);
+    assert!(keys(&f).is_empty(), "one of three: no page");
+    let v = paging::assess_with(&f.health()[0], f.down_secs);
+    assert!(v.can_serve && v.degraded && v.page.is_none(), "{v:?}");
+    f.nodes[1].reported_at = Some(NOW - 11 * MIN);
+    assert_eq!(keys(&f), strings(&["node-down:n2"]));
+    f.nodes[2].reported_at = Some(NOW - 3 * MIN);
+    assert_eq!(
+        keys(&f),
+        strings(&["block-down:b1"]),
+        "two of three: 4 of 6 shards are lost"
+    );
+    let mut g = cluster(6);
+    g.nodes[0].reported_at = Some(NOW - 3 * MIN);
+    g.nodes[1].reported_at = Some(NOW - 3 * MIN);
+    assert_eq!(keys(&g), strings(&["block-second-fault:b1"]));
+    g.nodes[2].reported_at = Some(NOW - 3 * MIN);
+    assert_eq!(keys(&g), strings(&["block-down:b1"]));
+    // two servers: each holds three shards of a group, one lost is the block
+    let mut two = cluster(2);
+    two.nodes[1].reported_at = Some(NOW - 3 * MIN);
+    assert_eq!(keys(&two), strings(&["block-down:b1"]));
+}
+
+/// REVIEW28 P2-14 (required by P2-1): a server registered but not yet reporting counted as a failed
+/// node of its block at once (`node-down` alone waits the hour). With the margin of P2-1 that would
+/// be a false critical page for every `server add`; it is no failure for the hour `node-down` waits.
+#[test]
+fn p2_14_a_server_that_has_not_reported_yet_is_no_failure_of_its_block() {
+    let joining = |id: i64, registered: i64| NodeFacts {
+        reported_at: None,
+        created_at: NOW - registered,
+        ..node(id, 1)
+    };
+    // stage 0, then `server add` twice: neither has booted
+    let mut f = healthy(1, 0);
+    f.nodes.push(joining(2, 10 * MIN));
+    f.nodes.push(joining(3, 10 * MIN));
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+    // and one alone
+    let mut one = healthy(1, 0);
+    one.nodes.push(joining(2, 10 * MIN));
+    assert!(keys(&one).is_empty(), "{:?}", keys(&one));
+    assert_eq!(
+        one.health()[0].nodes.len(),
+        1,
+        "it is no member of the stripe yet"
+    );
+    // past the hour both count: three servers, two down
+    let mut late = healthy(1, 0);
+    late.nodes.push(joining(2, 2 * HOUR));
+    late.nodes.push(joining(3, 2 * HOUR));
+    assert_eq!(keys(&late), strings(&["block-down:b1"]));
+    assert_eq!(late.health()[0].nodes.len(), 3);
+    // the one owner of the hour
+    let now = crate::units::UnixSecs::new(NOW);
+    assert!(joining(2, 10 * MIN).joining(now));
+    assert!(
+        joining(2, NEVER_REPORTED_SECS.to_i64()).joining(now),
+        "the hour itself"
+    );
+    assert!(!joining(2, NEVER_REPORTED_SECS.to_i64() + 1).joining(now));
+    assert!(!node(1, 1).joining(now), "a node that reports");
+    let mut silent = node(1, 1);
+    silent.reported_at = Some(NOW - 3 * HOUR);
+    assert!(
+        !silent.joining(now),
+        "a node that reported once is not joining"
+    );
+}
+
 #[test]
 fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_covers_the_silence() {
     let mut f = healthy(2, 1);

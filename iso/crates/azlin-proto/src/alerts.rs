@@ -315,7 +315,7 @@ pub static RULES: [Rule; 56] = [
         title: "block {block} cannot serve",
         cleared: "block {block} serves again",
         todo: "The Overview page shows which of its nodes are down. Look at each one's last boot (`azctl node logs <node> --boot`) and reset a hung server (`azctl node reset`). The block serves again as soon as enough of its nodes report.",
-        when: "more of the block's nodes are down (no heartbeat for 2 minutes, or not ready) than its parity covers",
+        when: "more of the block's nodes are down (no heartbeat for 2 minutes, or not ready) than it can lose: its parity for a laid-out block; for a block with no parity, as every cluster's is, none of one or two servers, one of three to five, two from six",
         dedup_secs: Secs::mins(30),
         clear_secs: Secs::mins(5),
         event: false,
@@ -1378,6 +1378,14 @@ pub struct NodeFacts {
 }
 
 impl NodeFacts {
+    /// Registered less than [`NEVER_REPORTED_SECS`] ago and no heartbeat yet: still booting for the
+    /// first time. No failure of its block and no member of its stripe; `node-down` waits the same
+    /// hour (REVIEW28 P2-14: one `server add` was a false `block-down` until the server reported).
+    pub fn joining(&self, now: crate::units::UnixSecs) -> bool {
+        self.heartbeat_age(now).is_none()
+            && now.get().saturating_sub(self.created_at) <= NEVER_REPORTED_SECS.to_i64()
+    }
+
     /// Seconds since the heartbeat; none if the node never sent one. On the control database's
     /// clock when the heartbeat carries `received_at` (ARCH27 K8-9: a node 700 s behind paged
     /// node-down while it reported); else the node's stamp against `now`.
@@ -1501,6 +1509,8 @@ impl Facts {
                     .nodes
                     .iter()
                     .filter(|n| n.block_id == b.id)
+                    // a server that has not reported yet is no failure of its block (P2-14)
+                    .filter(|n| !n.joining(crate::units::UnixSecs::new(now)))
                     .map(|n| NodeHealth {
                         node_id: n.id,
                         name: n.name.clone(),
@@ -1656,7 +1666,8 @@ pub fn evaluate(facts: &Facts) -> Vec<Alert> {
     for b in &facts.blocks {
         if let Some(h) = health.iter().find(|h| h.block_id == b.id) {
             let v = paging::assess_with(h, down_secs);
-            if let Some(class) = paging::block_class(v.failures, v.secondary_problems, b.m) {
+            // the verdict's own class: `status.json`, `azctl status` and this pager read one decision
+            if let Some(class) = v.class {
                 if class == Class::BlockDown {
                     blocks_down.push(b.id);
                 }
@@ -1793,7 +1804,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
     let silent = match age {
         Some(a) => a > down_after,
-        None => now.saturating_sub(n.created_at) > NEVER_REPORTED_SECS.to_i64(),
+        None => !n.joining(crate::units::UnixSecs::new(now)),
     };
     if silent && !block_down && !explains_silence {
         out.push(alert(Class::NodeDown));
