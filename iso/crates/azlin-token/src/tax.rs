@@ -688,9 +688,13 @@ const STRANDED_WINDOW: i64 = 1000;
 /// The payment events older than two days that the journal still does not hold and is not waiting
 /// to hold for the euros of a sale in another currency (its reversals with it): the books are
 /// behind, whatever the reason (REVIEW28 T2-4). The tick reports a count above 0 to the watcher.
+/// Among the newest 2000 events only: a range of the primary key, so the question
+/// the tick asks every five minutes reads a bounded number of rows however long the history is
+/// (Turso bills the rows a query reads).
 const UNBOOKED_OLD_SQL: &str = "select count(*) as n from payment_events pe \
     left join payment_fx fx on fx.event_id = pe.id \
-    where pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') and pe.at < ? \
+    where pe.id > (select coalesce(max(id), 0) - 2000 from payment_events) \
+    and pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') and pe.at < ? \
     and not (pe.kind = 'paid' and fx.currency is not null and fx.eur_cents is null) \
     and not (pe.kind != 'paid' and exists (select 1 from payment_events p2 \
         join payment_fx f2 on f2.event_id = p2.id \
