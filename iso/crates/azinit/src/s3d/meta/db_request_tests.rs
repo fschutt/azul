@@ -178,6 +178,76 @@ fn k2_4_a_restore_request_applied_again_by_a_new_leader_changes_nothing() {
     assert_ne!(azlin_proto::raft::request_id_of("restore_requests:r2"), rid);
 }
 
+/// REVIEW28 B3-1, the boundary the leader's age gate (`repair::RESTORE_MAX_AGE`) relies on: the
+/// answer kept under a request id is forgotten once a later entry is applied `REQUEST_TTL_SECS`
+/// after it. A restore page proposed again after that is not recognised: it applies a second
+/// time, rolls the key back to `as_of` and tombstones the drive's newer write. Inside the window
+/// it still gets its first answer (the test above).
+#[test]
+fn k2_4_the_answer_under_a_request_id_is_forgotten_after_the_ttl() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &put("a", "v1", 10));
+    apply(&mut db, 2, &delete("a", 20));
+    let rid = azlin_proto::raft::request_id_of("restore_requests:r1:first");
+    let page = |at: i64| RaftRequest::Proposed {
+        id: rid,
+        from: LEADER,
+        at,
+        inner: Box::new(RaftRequest::RestorePage {
+            bucket: B.into(),
+            prefix: String::new(),
+            as_of: 15,
+            at,
+            after: None,
+            limit: 100,
+        }),
+    };
+    let etag = |db: &MetaDb| db.object(B, "a", false).unwrap().map(|m| m.etag);
+    let first = apply(&mut db, 3, &page(100));
+    assert_eq!(
+        first,
+        RaftResponse::RestoredPage {
+            objects: 1,
+            next: None
+        }
+    );
+    assert_eq!(etag(&db).as_deref(), Some("v1"), "revived");
+    // the drive writes on
+    apply(&mut db, 4, &put("a", "v2", 200));
+    // inside the window a repeat gets the first answer and changes nothing
+    assert_eq!(apply(&mut db, 5, &page(300)), first);
+    assert_eq!(etag(&db).as_deref(), Some("v2"));
+    // past it, any other proposed entry forgets the answer ...
+    let ttl = azlin_proto::raft::REQUEST_TTL_SECS.to_i64();
+    let later = 100 + ttl + 1;
+    apply(
+        &mut db,
+        6,
+        &proposed(9, LEADER, later, put("z", "z", later)),
+    );
+    // ... and the same restore applies again: the newer write is gone from the current state,
+    // and so is every key made since (z did not exist at as_of)
+    let replay = apply(&mut db, 7, &page(later + 1));
+    assert_eq!(
+        replay,
+        RaftResponse::RestoredPage {
+            objects: 2,
+            next: None
+        },
+        "applied a second time: a and z"
+    );
+    assert_eq!(
+        db.object(B, "z", false).unwrap().map(|m| m.etag),
+        None,
+        "B3-1: a key made after as_of is tombstoned by the replay"
+    );
+    assert_eq!(
+        etag(&db).as_deref(),
+        Some("v1"),
+        "B3-1: the replay rolled the key back to as_of"
+    );
+}
+
 /// K2-1: a SessionOpen missed the leader's 10 s wait and was answered 503; the writer aborted
 /// it, the abort met no session (NoSuchSession) and changed nothing, then the open applied and
 /// held its bytes against the drive's quota for the 7 days of a session. An abort under a

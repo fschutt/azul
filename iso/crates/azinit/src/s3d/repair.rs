@@ -737,16 +737,60 @@ pub fn retention_cutoffs(
     )
 }
 
+/// How old the control state may be for a purge (REVIEW28 B3-2): ten polls. A purge acts on what the
+/// control rows say (a cancelled drive, a bucket's retention), and cannot be taken back. A leader
+/// whose polls fail for longer purges nothing: a ban lifted, a payment, a longer retention since
+/// its last good poll must count.
+pub const PURGE_CONTROL_MAX_AGE: azlin_proto::units::Secs = azlin_proto::units::Secs::mins(5);
+
+/// How old the node's control state is, with the `control_age_secs` test fault's; `u64::MAX`
+/// seconds before any read. The same age [`super::control::Control::is_fresh`] judges.
+pub fn control_age(node: &Node) -> azlin_proto::units::Secs {
+    let st = node.control.get();
+    if st.snap.fetched_at <= 0 {
+        return azlin_proto::units::Secs::new(u64::MAX);
+    }
+    let extra = node
+        .control
+        .extra_age
+        .load(std::sync::atomic::Ordering::Relaxed);
+    // a snapshot stamped after this clock (it stepped back) is as fresh as one just read, as
+    // `is_fresh` takes it
+    azlin_proto::units::Secs::from_i64(st.age(now()).saturating_add(extra))
+        .unwrap_or(azlin_proto::units::Secs::ZERO)
+}
+
+/// Why a purge waits for a control state of `age`: none while it is within
+/// [`PURGE_CONTROL_MAX_AGE`].
+pub fn purge_control_refusal(age: azlin_proto::units::Secs) -> Option<String> {
+    (age > PURGE_CONTROL_MAX_AGE).then(|| {
+        if age.get() == u64::MAX {
+            "the control state was never read".to_string()
+        } else {
+            format!(
+                "the control state is {} s old (Turso unreachable from this leader?), and a purge acts on what it says",
+                age.get()
+            )
+        }
+    })
+}
+
 /// One retention tick proposed by the leader: windows from the bucket's retention days (dev builds can
 /// shorten them through `node.toml`). Returns the apply result. It covers every bucket the control
 /// state holds: the cluster's other blocks' too, whichever block the leader stands in (REVIEW27
 /// R03). Once every node reads protocol 6 it goes in pages (K7-2); a leader whose clock sync
 /// fails runs none.
 pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
+    // a purge acts on what the control rows say, and the purge of a cancelled drive cannot be
+    // taken back: read them again first (a ban lifted, a longer retention since the last poll
+    // must count), B3-2. The age is checked after it, never assumed: a forced poll that finds
+    // another running returns without polling.
+    node.control.refresh_now().await;
     let st = node.control.get();
     let t = now();
     let inputs = RetentionInputs {
         t,
+        control_age: control_age(node),
         flag: node
             .cfg
             .dev
@@ -782,11 +826,14 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
 }
 
 /// What a retention tick works from ([`retention_tick`] reads it off the leader): its clock,
-/// the cold flag's delay, each bucket's retention days, the buckets cancelled long enough to
-/// purge, a dev build's window, init's status document (whose clock sync may fail), whether every
-/// node reads the paged entries, and a page's rows.
+/// the age of its control state, the cold flag's delay, each bucket's retention days, the buckets
+/// cancelled long enough to purge, a dev build's window, init's status document (whose clock
+/// sync may fail), whether every node reads the paged entries, and a page's rows.
 pub struct RetentionInputs {
     pub t: i64,
+    /// How old the control state is ([`control_age`]): a purge waits for a fresh one
+    /// ([`PURGE_CONTROL_MAX_AGE`]).
+    pub control_age: azlin_proto::units::Secs,
     pub flag: i64,
     pub buckets: Vec<(String, i64)>,
     pub cancelled: Vec<String>,
@@ -821,6 +868,17 @@ where
             bytes: 0,
         });
     };
+    if let Some(why) = purge_control_refusal(i.control_age) {
+        crate::event!(
+            log::Level::Warn,
+            "retention",
+            "the retention tick is skipped: {why}"
+        );
+        return Ok(RaftResponse::Purged {
+            objects: 0,
+            bytes: 0,
+        });
+    }
     let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
         let mut done = false;
@@ -873,6 +931,14 @@ where
 /// a moved-away copy, an archived drive's live copy): in pages of [`PURGE_PAGE_ROWS`] once every
 /// node reads protocol 6 (K7-2), in one entry before. The versions and bytes purged.
 pub async fn purge_bucket(node: &Node, bucket: &str, at: i64) -> Result<(u64, u64), NodeError> {
+    // the same rule as the tick's (B3-2): the control rows are read again, and a purge waits for a
+    // fresh state
+    node.control.refresh_now().await;
+    if let Some(why) = purge_control_refusal(control_age(node)) {
+        return Err(NodeError::Unavailable(format!(
+            "purging {bucket}: {why}; tried again"
+        )));
+    }
     let paged = node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await;
     purge_bucket_with(
         &mut |req| node.propose(req),
@@ -934,6 +1000,15 @@ where
     )))
 }
 
+/// A restore request older than this is not proposed (REVIEW28 B3-1). The answers kept under its
+/// pages' request ids go after `REQUEST_TTL_SECS`; a page proposed after that applies again and
+/// rolls the prefix back to `as_of`, taking every later write with it. A row put back to `queued`
+/// by anyone who can write the table (any node token), or one whose `done` never reached Turso,
+/// would do that. A day short of the TTL for the clocks of the token server and the leader.
+pub const RESTORE_MAX_AGE: azlin_proto::units::Secs =
+    azlin_proto::raft::REQUEST_TTL_SECS.saturating_sub(azlin_proto::units::Secs::hours(24));
+const _: () = assert!(RESTORE_MAX_AGE.get() < azlin_proto::raft::REQUEST_TTL_SECS.get());
+
 /// The text the request id of a restore request's page comes from (K2-4, K7-2): the request's
 /// id and where the page starts.
 pub fn restore_page_id(request: &str, after: Option<&str>) -> String {
@@ -981,21 +1056,47 @@ fn queued_restores(
     }
 }
 
+/// How many queued restore requests one round reads.
+const RESTORE_WINDOW: u32 = 20;
+
+/// The queued restore requests of the buckets the leader holds (`blocks`: its block and the
+/// cluster's other blocks), oldest first, [`RESTORE_WINDOW`] at a time. A row for a bucket nobody
+/// here holds is skipped by the round and stays queued for good, so twenty of them filled the
+/// window and no real request was read again: a node token may insert any `restore_requests` row,
+/// and a bucket purged or moved away since leaves its requests behind (REVIEW28 B3-1, found while
+/// verifying it).
+pub fn queued_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
+    let marks = vec!["?"; blocks.len()].join(", ");
+    azlin_proto::hrana::Stmt::new(
+        format!(
+            "select r.* from restore_requests r join buckets b on b.name = r.bucket \
+             where r.status = 'queued' and b.block_id in ({marks}) \
+             order by r.requested_at limit {RESTORE_WINDOW}"
+        ),
+        blocks
+            .iter()
+            .map(|b| azlin_proto::hrana::Value::Integer(*b))
+            .collect(),
+    )
+}
+
 pub async fn restore_requests(node: &Node) {
     let Some(client) = node.control.client() else {
         return;
     };
     let st = node.control.get();
     let buckets: Vec<String> = st.snap.buckets.iter().map(|b| b.name.clone()).collect();
-    if buckets.is_empty() {
+    let blocks: Vec<i64> = st
+        .block()
+        .map(|b| b.id)
+        .into_iter()
+        .chain(st.snap.cluster_blocks.iter().map(|c| c.block.id))
+        .collect();
+    if buckets.is_empty() || blocks.is_empty() {
         return;
     }
-    let answer = client
-        .query(
-            "select * from restore_requests where status = 'queued' order by requested_at limit 20",
-            vec![],
-        )
-        .await;
+    let stmt = queued_restores_stmt(&blocks);
+    let answer = client.query(&stmt.sql, stmt.args).await;
     let rows = match queued_restores(answer) {
         Ok(Some(r)) => r,
         Ok(None) => return,
@@ -1072,6 +1173,21 @@ pub async fn restore_rows<P, F, S, G>(
             let error = format!("refused: {why}");
             set_status(sql, azlin_proto::args![error, id.clone()], id.clone()).await;
             log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
+            continue;
+        }
+        // a request applies once only while the node still holds the answers of its pages (K2-4):
+        // a row put back to 'queued', or one whose status never got written, would roll the
+        // prefix back again once they are gone (B3-1). Before the protocol check: a request that
+        // waits for protocol 6 expires too.
+        if t.saturating_sub(at) > RESTORE_MAX_AGE.to_i64() {
+            let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
+            let error = format!(
+                "refused: requested {} days ago, past the {} days a request can be told from its repeat; it may have been applied (look at the drive), ask again if not",
+                t.saturating_sub(at) / 86_400,
+                RESTORE_MAX_AGE.get() / 86_400
+            );
+            set_status(sql, azlin_proto::args![error, id.clone()], id.clone()).await;
+            log::warn!(target: "azlin::restore", "restore {id}: refused (older than {} days)", RESTORE_MAX_AGE.get() / 86_400);
             continue;
         }
         // one restore request applies once, whichever leader proposes it and however often
@@ -1663,6 +1779,7 @@ mod tests {
         };
         let mut inputs = RetentionInputs {
             t,
+            control_age: azlin_proto::units::Secs::ZERO,
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![("b".into(), 30), ("gone".into(), 30)],
             cancelled: vec!["gone".into()],
@@ -1746,5 +1863,305 @@ mod tests {
         assert_eq!(st.bytes_left.load(Ordering::Relaxed), 0);
         assert_eq!(st.rate.load(Ordering::Relaxed), 0);
         assert!(st.busy(4096), "a later repair starts again");
+    }
+
+    /// REVIEW28 B3-1: the answers kept under a restore page's request id go after the request id
+    /// TTL (7 days); a page proposed after that applies again and rolls the prefix back to
+    /// `as_of`, taking every later write with it. A signed request older than the window is
+    /// refused, with its status written, and proposes nothing; this holds for a request that waits
+    /// for protocol 6 too. The row one second inside the window is proposed as before.
+    #[tokio::test]
+    async fn b3_1_a_signed_restore_request_older_than_the_request_id_window_is_refused_not_proposed(
+    ) {
+        use azlin_proto::hrana::{Rows, Value};
+        use azlin_proto::master::{evaluate, GenerationRow, MasterKey, Pin};
+        use std::cell::RefCell;
+        let t = 1_800_000_000i64;
+        let master = MasterKey::new(0, [7; 32]);
+        let trust = evaluate(
+            &[Pin::parse_anchor(&master.anchor()).unwrap()],
+            &[],
+            &[GenerationRow::root(&master, t - 3600)],
+        );
+        let max = RESTORE_MAX_AGE.to_i64();
+        let row = |id: &str, requested_at: i64| {
+            let sig = master.sign_row(&azlin_proto::rowsig::restore_msg(
+                id,
+                "b",
+                "p/",
+                requested_at - 10,
+                requested_at,
+            ));
+            vec![
+                Value::Text(id.into()),
+                Value::Text("b".into()),
+                Value::Text("p/".into()),
+                Value::Integer(requested_at - 10),
+                Value::Integer(requested_at),
+                Value::Text(sig),
+            ]
+        };
+        let rows = Rows {
+            cols: ["id", "bucket", "prefix", "as_of", "requested_at", "sig"]
+                .map(String::from)
+                .to_vec(),
+            rows: vec![
+                row("old", t - max - 1),
+                row("young", t - max + 3600),
+                row("edge", t - max),
+            ],
+            ..Default::default()
+        };
+        let buckets = vec!["b".to_string()];
+        let round = |speaks: bool| RestoreRound {
+            buckets: &buckets,
+            trust: &trust,
+            overlap: 0,
+            speaks,
+            t,
+            page_keys: 10,
+        };
+        let run = |speaks: bool| {
+            let ids = RefCell::new(Vec::new());
+            let statuses = RefCell::new(Vec::new());
+            let rows = &rows;
+            let round = round(speaks);
+            async move {
+                restore_rows(
+                    rows,
+                    &round,
+                    |_page, rid| {
+                        ids.borrow_mut().push(rid);
+                        std::future::ready(Ok(RaftResponse::RestoredPage {
+                            objects: 2,
+                            next: None,
+                        }))
+                    },
+                    |sql, values, id| {
+                        statuses.borrow_mut().push((id, sql, values));
+                        std::future::ready(())
+                    },
+                )
+                .await;
+                (ids.into_inner(), statuses.into_inner())
+            }
+        };
+        let first_page = |id: &str| azlin_proto::raft::request_id_of(&restore_page_id(id, None));
+
+        let (ids, statuses) = run(true).await;
+        assert_eq!(
+            ids,
+            [first_page("young"), first_page("edge")],
+            "only the requests inside the window are proposed"
+        );
+        let old: Vec<_> = statuses.iter().filter(|(id, _, _)| id == "old").collect();
+        assert_eq!(
+            old.len(),
+            1,
+            "one status write for the old request: {statuses:?}"
+        );
+        assert!(old[0].1.contains("'refused'"), "{:?}", old[0]);
+        assert!(
+            old[0].1.contains("status = 'queued'"),
+            "a late refusal never overwrites a done: {:?}",
+            old[0]
+        );
+        let Value::Text(why) = &old[0].2[0] else {
+            panic!("{:?}", old[0]);
+        };
+        assert!(
+            why.contains("days ago") && why.contains("look at the drive"),
+            "{why}"
+        );
+        for id in ["young", "edge"] {
+            let done: Vec<_> = statuses.iter().filter(|(i, _, _)| i == id).collect();
+            assert_eq!(done.len(), 1, "{id}: {statuses:?}");
+            assert_eq!(done[0].2[0], Value::Text("done".into()), "{:?}", done[0]);
+        }
+
+        // a request that waits for protocol 6 expires too: refused, not applied late
+        let (ids, statuses) = run(false).await;
+        assert!(
+            ids.is_empty(),
+            "nothing is proposed while a node lacks protocol 6"
+        );
+        assert_eq!(statuses.len(), 1, "{statuses:?}");
+        assert_eq!(statuses[0].0, "old");
+        assert!(statuses[0].1.contains("'refused'"));
+    }
+
+    /// The constants B3-1 rests on: a request is refused a day before the node forgets its
+    /// answers, so the gate and the forgetting do not meet at the same second.
+    #[test]
+    fn b3_1_the_restore_age_gate_closes_a_day_before_the_answers_are_forgotten() {
+        assert_eq!(
+            RESTORE_MAX_AGE.get() + 86_400,
+            azlin_proto::raft::REQUEST_TTL_SECS.get()
+        );
+    }
+
+    /// REVIEW28 B3-2: `retention_tick` acted on whatever snapshot the last good poll installed;
+    /// a purge of a cancelled drive cannot be taken back, so a tick on a control state older than
+    /// [`PURGE_CONTROL_MAX_AGE`] purges nothing and says so (a ban lifted since the last poll
+    /// must count). Fresh again, the same inputs purge.
+    #[tokio::test]
+    async fn b3_2_a_retention_tick_on_a_control_state_a_day_old_purges_nothing() {
+        use crate::s3d::meta::db::MetaDb;
+        use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
+        use azlin_proto::units::Secs;
+        use std::cell::{Cell, RefCell};
+        let t = 100 * 86_400;
+        let db = RefCell::new(MetaDb::open_memory().unwrap());
+        let index = Cell::new(0u64);
+        let apply = |req: RaftRequest| {
+            index.set(index.get() + 1);
+            let mut db = db.borrow_mut();
+            let tx = db.conn.transaction().unwrap();
+            let r = MetaDb::apply(&tx, index.get(), &req).unwrap();
+            tx.commit().unwrap();
+            r
+        };
+        for k in ["x", "y", "z"] {
+            apply(RaftRequest::Put {
+                bucket: "gone".into(),
+                key: k.into(),
+                meta: ObjectMeta {
+                    size: azlin_proto::units::ByteSize::new(10),
+                    etag: "e".into(),
+                    created_at: 1,
+                    ..Default::default()
+                },
+                if_match: None,
+                if_none_match_any: false,
+                quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+            });
+        }
+        let rows = || -> i64 {
+            db.borrow()
+                .conn
+                .query_row(
+                    "select count(*) from objects where bucket='gone'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let mut inputs = RetentionInputs {
+            t,
+            control_age: Secs::new(86_400),
+            flag: DELETE_FLAG_SECS.to_i64(),
+            buckets: vec![("gone".into(), 30)],
+            cancelled: vec!["gone".into()],
+            dev_window: None,
+            init_status: None,
+            paged: true,
+            limit: 2,
+        };
+        let proposed = Cell::new(0u32);
+        let r = retention_run(&inputs, |req| {
+            proposed.set(proposed.get() + 1);
+            std::future::ready(Ok(apply(req)))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            r,
+            RaftResponse::Purged {
+                objects: 0,
+                bytes: 0
+            }
+        );
+        assert_eq!(proposed.get(), 0, "a stale control state proposed a purge");
+        assert_eq!(rows(), 3, "nothing purged");
+        // fresh: the same inputs purge the cancelled bucket
+        inputs.control_age = Secs::ZERO;
+        retention_run(&inputs, |req| {
+            proposed.set(proposed.get() + 1);
+            std::future::ready(Ok(apply(req)))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            rows(),
+            0,
+            "a fresh control state purges the cancelled bucket"
+        );
+        assert!(proposed.get() > 0);
+    }
+
+    /// The boundary of the freshness a purge needs, and what it says when the state was never read.
+    #[test]
+    fn b3_2_a_purge_waits_for_a_control_state_within_five_minutes() {
+        use azlin_proto::units::Secs;
+        assert_eq!(purge_control_refusal(Secs::ZERO), None);
+        assert_eq!(purge_control_refusal(PURGE_CONTROL_MAX_AGE), None);
+        let late = purge_control_refusal(PURGE_CONTROL_MAX_AGE.saturating_add(Secs::new(1)))
+            .expect("one second past the limit");
+        assert!(late.contains("301 s old"), "{late}");
+        let never = purge_control_refusal(Secs::new(u64::MAX)).expect("never read");
+        assert!(never.contains("never read"), "{never}");
+    }
+
+    /// REVIEW28 B3-1 (found while verifying it): the round reads the 20 oldest queued requests
+    /// and skips the ones whose bucket the cluster does not hold, leaving them queued for good;
+    /// 20 such rows (a node token may insert any `restore_requests` row; a bucket purged or moved
+    /// away leaves its requests behind) filled the window, and no real request was read again.
+    /// The statement selects only requests for buckets of the blocks the leader holds.
+    #[test]
+    fn b3_1_junk_rows_do_not_fill_the_restore_queue_window() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../schema/control.sql"))
+            .unwrap();
+        for (id, name) in [(1, "b1"), (2, "b2"), (9, "b9")] {
+            db.execute(
+                "insert into blocks(id, name, endpoint, box_pubkey, created_at) values (?1, ?2, 'http://x', 'k', 0)",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+        }
+        for (name, block) in [("mine", 1), ("sibling", 2), ("foreign", 9)] {
+            db.execute(
+                "insert into buckets(name, block_id, quota_bytes, created_at) values (?1, ?2, 100, 0)",
+                rusqlite::params![name, block],
+            )
+            .unwrap();
+        }
+        let request = |id: &str, bucket: &str, requested_at: i64, status: &str| {
+            db.execute(
+                "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values (?1, ?2, '', 0, ?3, ?4)",
+                rusqlite::params![id, bucket, requested_at, status],
+            )
+            .unwrap();
+        };
+        // 25 requests for a bucket nobody holds and 5 for another cluster's, all older than the real ones
+        for i in 0..25 {
+            request(&format!("junk{i}"), "nowhere", 0, "queued");
+        }
+        for i in 0..5 {
+            request(&format!("foreign{i}"), "foreign", 1, "queued");
+        }
+        request("done-one", "mine", 2, "done");
+        request("real", "mine", 1000, "queued");
+        request("sibling-real", "sibling", 2000, "queued");
+        let stmt = queued_restores_stmt(&[1, 2]);
+        let params: Vec<rusqlite::types::Value> = stmt
+            .args
+            .iter()
+            .map(|v| match v {
+                azlin_proto::hrana::Value::Integer(i) => rusqlite::types::Value::Integer(*i),
+                other => panic!("an argument of {other:?}"),
+            })
+            .collect();
+        let mut q = db.prepare(&stmt.sql).unwrap();
+        let ids: Vec<String> = q
+            .query_map(rusqlite::params_from_iter(params), |r| r.get("id"))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            ids,
+            ["real", "sibling-real"],
+            "oldest first, held buckets only: {ids:?}"
+        );
     }
 }
