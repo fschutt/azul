@@ -156,10 +156,10 @@ async fn post(what: &str, url: &str, body: &serde_json::Value) -> bool {
 
 /// Where this Worker sends notices.
 struct Channels {
-    /// `DISCORD_WEBHOOK`.
-    discord: Option<String>,
-    /// `ALERT_WEBHOOK`: a plain JSON webhook.
-    webhook: Option<String>,
+    /// `DISCORD_WEBHOOK`: its path is its token.
+    discord: Option<azlin_proto::Secret<String>>,
+    /// `ALERT_WEBHOOK`: a plain JSON webhook (its URL is its credential).
+    webhook: Option<azlin_proto::Secret<String>>,
     /// `ALERT_MAIL_FROM` and `ALERT_MAIL_TO`, sent through the `ALERT_MAIL` binding.
     mail: Option<(String, String)>,
     /// `ALERT_SECOND`: when the webhook and the mail get a notice.
@@ -173,8 +173,8 @@ impl Channels {
             _ => None,
         };
         Channels {
-            discord: secret(env, "DISCORD_WEBHOOK"),
-            webhook: secret(env, "ALERT_WEBHOOK"),
+            discord: secret(env, "DISCORD_WEBHOOK").map(azlin_proto::Secret::new),
+            webhook: secret(env, "ALERT_WEBHOOK").map(azlin_proto::Secret::new),
             mail,
             second: SecondMode::parse(secret(env, "ALERT_SECOND").as_deref()),
         }
@@ -187,7 +187,7 @@ impl Channels {
     /// Sends `n`; whether any channel took it.
     async fn send(&self, env: &Env, n: &Notice) -> bool {
         let discord = match &self.discord {
-            Some(url) => Some(post("discord", url, &alerts::discord_body(n)).await),
+            Some(url) => Some(post("discord", url.expose(), &alerts::discord_body(n)).await),
             None => None,
         };
         let mut took = discord == Some(true);
@@ -195,7 +195,7 @@ impl Channels {
             return took;
         }
         if let Some(url) = &self.webhook {
-            took |= post("the alert webhook", url, &alerts::webhook_body(n)).await;
+            took |= post("the alert webhook", url.expose(), &alerts::webhook_body(n)).await;
         }
         if let Some((from, to)) = &self.mail {
             took |= send_mail(env, from, to, n).await;

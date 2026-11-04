@@ -946,6 +946,15 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
             "it comes up from its control cache and serves reads",
             || async {
                 r.routed(Duration::from_secs(90)).await?;
+                // from its cache, not from Turso: its own fetches fail (a stop that left sqld
+                // answering passed as a cold start; TESTREVIEW27 chaos_v1/ops.rs:891)
+                let st = dh::node_status(&r.node).await?;
+                if st.control_error.is_none() {
+                    return Err(format!(
+                        "{} fetched its control tables with sqld stopped: no cold start",
+                        r.node.name
+                    ));
+                }
                 r.reads_back(&before).await
             },
         )
@@ -990,12 +999,26 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
             &format!("SIGSTOP {} for {} s", r.node.name, frozen.as_secs()),
             || async {
                 dh::signal_node(&r.node, "STOP")?;
-                tokio::time::sleep(frozen).await;
+                // the freeze is proved: a stopped node answers no /health (a STOP that did
+                // nothing passed the scenario; TESTREVIEW27 chaos_v1/ops.rs:951)
+                let answered = crate::ctl::ops::dev_admin_wait(
+                    &r.node,
+                    Duration::from_secs(5),
+                    false,
+                )
+                .await;
+                tokio::time::sleep(frozen.saturating_sub(Duration::from_secs(5))).await;
                 let alive = control_side_alive();
-                // thawed whatever the control side says: a node left frozen fails every later step
+                // thawed whatever was found: a node left frozen fails every later step
                 dh::signal_node(&r.node, "CONT")?;
+                if answered {
+                    return Err(format!(
+                        "{} answered /health while SIGSTOPped: nothing was frozen",
+                        r.node.name
+                    ));
+                }
                 alive?;
-                Ok("thawed".into())
+                Ok("no /health answer while frozen; thawed".into())
             },
         )
         .await;

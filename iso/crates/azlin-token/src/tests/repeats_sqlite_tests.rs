@@ -1124,3 +1124,47 @@ fn a_token_issue_asked_again_gets_the_same_answer() {
     assert_eq!(issued(&db), Some("1".into()), "counted once");
     assert_eq!(db.count("from token_issues"), 1);
 }
+
+/// TESTREVIEW27 lib.rs:1757 (the instalment guard ran only as a script's answer): another
+/// request counts the one month due between this request's read and its count. On Turso's SQL
+/// the count's guard (`tokens_issued + ? <= ?`) refuses the second: it is told to ask again, the
+/// month stays counted once, and no second answer is kept. Without the guard both counted, and a
+/// month was signed before its instalment was due.
+#[test]
+fn two_issues_of_the_one_month_due_at_once_count_it_once() {
+    let (svc, db) = crate::sqlite_db::sqlite_service();
+    svc.cfg.lock().unwrap().year = 2026;
+    let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+    let pem = issuer.public_pem().expect("a pem");
+    svc.state
+        .lock()
+        .unwrap()
+        .issuer_keys
+        .insert("100GB/2026".into(), issuer);
+    let (key, hash) = crate::payments::new_issue_key();
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, approved_at, currency, issue_key_hash) values('ck_1', '100GB', 'card', 12, 2990, 'DE', 190, 'approved', {}, {}, 'EUR', '{hash}')",
+        T - 86_400,
+        T - 86_400
+    ));
+    let (_, blinded) = crate::blind::client_blind(&pem, "100GB", 2026).expect("blinded");
+    let body = json!({"checkout_id": "ck_1", "issue_key": key, "key_id": "100GB/2026",
+                      "blinded": [blinded]})
+    .to_string();
+    // the other request's count lands after this one read 0 issued of the 1 due
+    db.interleave(
+        "update checkouts set tokens_issued",
+        "update checkouts set tokens_issued = tokens_issued + 1 where id = 'ck_1'",
+    );
+    let r = ask(&svc, post("/v1/tokens/issue", &body), T);
+    db.assert_spent();
+    let v = body_of(&r);
+    assert_eq!(v["error"], "try_again", "{} {v}", r.status);
+    assert!(v["blind_signatures"].is_null(), "nothing signed out: {v}");
+    assert_eq!(
+        one(&db, "select tokens_issued from checkouts where id = 'ck_1'"),
+        Some("1".into()),
+        "the month due is counted once"
+    );
+    assert_eq!(db.count("from token_issues"), 0, "no answer kept for it");
+}

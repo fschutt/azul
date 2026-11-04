@@ -40,6 +40,7 @@ fn sale(country: &str, gross: Cents, day: &str) -> Entry {
         months: 12,
         evidence: Evidence::decode(&ev).expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: None,
     };
     let ctx = Context {

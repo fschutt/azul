@@ -1267,3 +1267,136 @@ fn a_failed_push_to_the_token_server_activates_nothing() {
         );
     });
 }
+
+/// TESTREVIEW27 (rf5_tests.rs:940, server add's re-run): `server add` fails after the node's row
+/// - its output folder cannot be made, a file stands in its place - and is run again: the same
+/// row in the same block, the kept seed in the node.toml it writes, the kept seed gone, one
+/// block. Before, the run again made the first server's `stage-` block again and was refused,
+/// and the row's seed was never written anywhere.
+#[test]
+fn a_server_add_that_stopped_after_its_row_is_finished_by_the_same_add_again() {
+    use super::super::servers::{add, AddSpec};
+    with_flaky_db(|ctl, _store| async move {
+        ctl.apply_schema().await.unwrap();
+        let slug = super::super::profiles::slugs()[0].to_string();
+        super::super::profiles::register(&ctl, std::slice::from_ref(&slug), false)
+            .await
+            .unwrap();
+        let cfg = super::super::config::CtlConfig::default();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("n1");
+        std::fs::write(&out, b"a file where the folder goes").unwrap();
+        let spec = || AddSpec {
+            name: "n1".into(),
+            cluster: "eu1".into(),
+            dc: "fsn1".into(),
+            metro: "fsn".into(),
+            profile: slug.clone(),
+            info: azlin_proto::inventory::ServerInfo {
+                public_addrs: vec!["203.0.113.5".into()],
+                ..Default::default()
+            },
+            boot: "rescue".into(),
+            out_dir: out.clone(),
+            no_offsite: true,
+            ..Default::default()
+        };
+        let failed = add(&cfg, &ctl, "trial", spec(), true, false).await;
+        assert!(failed.is_err(), "the output folder is a file");
+        let row = ctl.node_by_name("n1").await.expect("its row went in");
+        let pending = super::super::config::secret_name("trial", "node/n1/seed-pending");
+        let kept = super::super::keychain::get(&pending).expect("the seed is kept");
+        let kept = azlin_proto::keys::Seed::from_b64(&kept).unwrap();
+        assert_eq!(kept.public_keys().0, row.sign_pubkey, "the row's seed");
+        // the run again, the obstacle gone
+        std::fs::remove_file(&out).unwrap();
+        add(&cfg, &ctl, "trial", spec(), true, false)
+            .await
+            .expect("finished by the same add again");
+        let node = ctl.node_by_name("n1").await.unwrap();
+        assert_eq!((node.id, node.block_id), (row.id, row.block_id), "the same row");
+        let toml = azlin_proto::node_toml::NodeToml::parse(
+            &std::fs::read_to_string(out.join("node.toml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            toml.seed.public_keys().0,
+            row.sign_pubkey,
+            "the kept seed in its node.toml"
+        );
+        assert!(
+            super::super::keychain::get(&pending).is_none(),
+            "gone once node.toml holds it"
+        );
+        assert_eq!(count(&ctl, "nodes").await, 1, "one row");
+        assert_eq!(count(&ctl, "blocks").await, 1, "one block");
+    });
+}
+
+/// TESTREVIEW27 (rf5_tests.rs:940, provisioning's re-run): a provision that stopped after the
+/// node's row, its seed kept, is let through by the same provision run again into that slot -
+/// [`Ctl::node_add`] then finishes it from the kept seed. Before, the run again was refused (the
+/// name and the slot taken) and `node move`, the finish it named, needs the node.toml that was
+/// never written. A node whose node.toml was written, another slot, or another node in the slot
+/// still refuse.
+#[test]
+fn a_provision_that_stopped_after_its_row_is_let_through_into_its_own_slot() {
+    use super::super::fleet::registration;
+    use super::super::{node_add_written, NodeAdd};
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, _) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-n1.toml");
+        let add = |site: Option<&'static str>| NodeAdd {
+            block: "b1",
+            slot: 0,
+            name: "n1",
+            cluster_addr: "10.0.0.1:7000",
+            public_url: "http://n1.test",
+            ipv4: None,
+            ipv6: None,
+            token: Some("a token".into()),
+            data_dir: Vec::new(),
+            control_url: None,
+            site,
+            profile: None,
+        };
+        assert!(node_add_written(&ctl, add(Some("no-such-site")), &path)
+            .await
+            .is_err());
+        let row = ctl.node_by_name("n1").await.expect("its row went in");
+        let nodes = ctl.nodes(Some(block.id)).await.unwrap();
+        let kept = ctl.kept_seed(&row).is_some();
+        assert!(kept, "the stopped add kept its seed");
+        assert_eq!(
+            registration(&nodes, block.id, 0, "n1", true, kept, None),
+            (None, false),
+            "the same provision into its own slot goes on"
+        );
+        assert_eq!(
+            registration(&nodes, block.id, 1, "n1", true, kept, None),
+            (None, true),
+            "into another slot it is a second node of that name"
+        );
+        assert_eq!(
+            registration(&nodes, block.id, 0, "n2", false, false, None),
+            (Some("n1".to_string()), false),
+            "another node into its slot"
+        );
+        // finished: the seed is in node.toml, nothing is kept, the name is taken again
+        node_add_written(&ctl, add(None), &path)
+            .await
+            .expect("finished");
+        let row = ctl.node_by_name("n1").await.unwrap();
+        let kept = ctl.kept_seed(&row).is_some();
+        assert!(!kept);
+        assert_eq!(
+            registration(&nodes, block.id, 0, "n1", true, kept, None),
+            (Some("n1".to_string()), true)
+        );
+    });
+}

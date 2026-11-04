@@ -1871,12 +1871,7 @@ fn heartbeat_due(
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
-    let interval = if cfg!(feature = "dev") {
-        azlin_proto::cadence::HEARTBEAT_DEV_BUILD
-    } else {
-        azlin_proto::cadence::HEARTBEAT
-    }
-    .to_duration();
+    let interval = Duration::from_secs(super::Intervals::AS_BUILT.heartbeat);
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;

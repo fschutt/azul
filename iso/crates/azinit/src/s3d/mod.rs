@@ -92,6 +92,61 @@ pub const BUILD: BuildKind = if cfg!(feature = "dev") {
     BuildKind::Release
 };
 
+/// The node's own loop intervals, in seconds, per [`BuildKind`]: a dev build shortens them so the
+/// suites finish, a release image keeps the production ones. One table, so the release values are
+/// tested in every build (an inline `cfg!(feature = "dev")` choice was only ever run in its dev
+/// half; TESTREVIEW27 upgrade.rs:556).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Intervals {
+    /// How long a node drains before it hands over to a new release (node.toml `[dev]` may set it).
+    pub drain: u64,
+    /// Between two looks at the release the control plane wants (node.toml `[dev]` may set it).
+    pub upgrade_poll: u64,
+    /// Before a release whose hand-over failed is tried again.
+    pub handover_backoff: u64,
+    /// Between two heartbeats to the control plane.
+    pub heartbeat: u64,
+    /// Between two slot audit passes, when node_config sets none.
+    pub audit: u64,
+    /// Before a leader's first canary round.
+    pub canary_first: u64,
+    /// Between two looks whether a leader job is due.
+    pub leader_jobs: u64,
+    /// Between two passes of the leader's membership loop.
+    pub membership: u64,
+}
+
+impl Intervals {
+    /// The intervals of a build of `kind`.
+    pub const fn of(kind: BuildKind) -> Self {
+        match kind {
+            BuildKind::Release => Self {
+                drain: 60,
+                upgrade_poll: 60,
+                handover_backoff: 600,
+                heartbeat: azlin_proto::cadence::HEARTBEAT.get(),
+                audit: repair::AUDIT_INTERVAL_SECS.get(),
+                canary_first: canary::ROUND_EVERY.get(),
+                leader_jobs: 300,
+                membership: 60,
+            },
+            BuildKind::Dev => Self {
+                drain: 2,
+                upgrade_poll: 3,
+                handover_backoff: 20,
+                heartbeat: azlin_proto::cadence::HEARTBEAT_DEV_BUILD.get(),
+                audit: 600,
+                canary_first: 60,
+                leader_jobs: 15,
+                membership: 5,
+            },
+        }
+    }
+
+    /// This binary's intervals ([`BUILD`]).
+    pub const AS_BUILT: Self = Self::of(BUILD);
+}
+
 /// Whether this is a [`BuildKind::Dev`] build. Only such a build trusts a token-master generation
 /// on first use; a release image never does.
 pub const fn dev_build() -> bool {
@@ -2453,7 +2508,7 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
 /// The leader keeps the Raft membership equal to the block's `nodes` rows. `node replace` puts the
 /// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure.
 async fn membership_loop(node: Arc<Node>) {
-    let every = Duration::from_secs(if cfg!(feature = "dev") { 5 } else { 60 });
+    let every = Duration::from_secs(Intervals::AS_BUILT.membership);
     let mut waiting: Option<String> = None;
     loop {
         tokio::time::sleep(every).await;
@@ -4260,5 +4315,78 @@ mod tests {
     fn k10_test_hooks_follow_the_build_alone() {
         assert_eq!(s3::auth::test_hooks(), cfg!(feature = "dev"));
         assert_eq!(s3::auth::test_hooks(), dev_build());
+    }
+
+    /// TESTREVIEW27 upgrade.rs:556: the node's loop intervals were inline `cfg!(feature = "dev")`
+    /// choices, so the no-dev job never ran a release value: an image that polled for releases
+    /// every 2 s or retried a failed hand-over every 20 s passed. The release values are pinned
+    /// here in every build, a build takes its own kind's, and no site under s3d picks a number by
+    /// the feature itself any more.
+    #[test]
+    fn k10_a_release_node_keeps_its_production_intervals() {
+        let release = Intervals::of(BuildKind::Release);
+        assert_eq!(
+            release,
+            Intervals {
+                drain: 60,
+                upgrade_poll: 60,
+                handover_backoff: 600,
+                heartbeat: 30,
+                audit: 7 * 86_400,
+                canary_first: 15 * 60,
+                leader_jobs: 300,
+                membership: 60,
+            }
+        );
+        assert_eq!(Intervals::AS_BUILT, Intervals::of(BUILD));
+        if !cfg!(feature = "dev") {
+            assert_eq!(Intervals::AS_BUILT, release);
+        }
+        use azlin_proto::pins::gate::{Gate, Root};
+        Gate {
+            name: "K10: an interval chosen by cfg!(feature = \"dev\") inline; put it in s3d::Intervals",
+            roots: &[Root {
+                dir: "iso/crates/azinit/src",
+                min_files: 100,
+            }],
+            needles: vec![inline_dev_number()],
+            allows: &[],
+        }
+        .run();
+    }
+
+    /// `cfg!(feature = "dev")` whose `{` opens on a number: an inline dev-only value.
+    fn inline_dev_number() -> azlin_proto::pins::gate::Needle {
+        let planted = [
+            "    let s = if cfg!(feature = \"dev\") { 2 } else { 60 };".to_string(),
+            "    let s = Duration::from_secs(if cfg!(feature = \"dev\") {\n        60\n    } else {\n        ROUND\n    });".to_string(),
+        ];
+        let clean = [
+            "    let d = cfg!(feature = \"dev\");".to_string(),
+            "    let s = Intervals::AS_BUILT.drain;".to_string(),
+            "    if cfg!(feature = \"dev\") { run(); }".to_string(),
+        ];
+        azlin_proto::pins::gate::Needle::spanning(
+            "inline dev number",
+            |code| {
+                const PAT: &str = "cfg!(feature = \"dev\")";
+                code.match_indices(PAT)
+                    .filter(|(at, _)| {
+                        let rest = code[at + PAT.len()..].trim_start();
+                        rest.strip_prefix('{')
+                            .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                    })
+                    .map(|(at, _)| code[..*at].matches('\n').count() + 1)
+                    .collect()
+            },
+            &planted,
+            &clean,
+        )
+    }
+
+    /// The needle finds its planted inline numbers and none of its clean lines.
+    #[test]
+    fn k10_the_interval_gate_finds_an_inline_dev_number() {
+        azlin_proto::pins::gate::self_test(&[inline_dev_number()]);
     }
 }

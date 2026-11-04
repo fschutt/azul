@@ -387,11 +387,28 @@ pub async fn run(view: &DevView) -> Suite {
                     .map_err(|e| format!("the pool: {e}"))?;
                 Ok::<i64, String>(rows.first().map_or(-1, |r| r.i64("n")))
             };
+            // the pool's drives out of the pool: made for it ('pool') but in no slot. A refill
+            // adds to both counts, a drive given back to neither; only a drive taken and not
+            // given back adds here (the ready count compared with >= let a refill hide it,
+            // TESTREVIEW27 money.rs:219)
+            let orphans = || async {
+                let rows = c
+                    .query(
+                        "select (select count(*) from drives where status = 'pool' and tier = ?) - (select count(*) from drive_pool where tier = ?) as n",
+                        azlin_proto::args![TIER, TIER],
+                    )
+                    .await
+                    .map_err(|e| format!("the pool's drives: {e}"))?;
+                rows.first()
+                    .map(|r| r.i64("n"))
+                    .ok_or_else(|| "the pool's drives: no row".to_string())
+            };
             let p = st
                 .checkout("fake-stripe", "card", "page", json!({"tier": TIER}))
                 .await?;
             let before = pool().await?;
             expect(before >= 1, format!("no {TIER} drive in the pool to take ({before})"))?;
+            let orphans_before = orphans().await?;
             let trigger = format!(
                 "create trigger moneytest_refuse_handoff before insert on signup_handoff when new.checkout_id = '{}' begin select raise(abort, 'moneytest: this approval''s commit is refused'); end",
                 p.id
@@ -426,6 +443,7 @@ pub async fn run(view: &DevView) -> Suite {
                 }
                 // read while the refusal still stands: no retry can have taken a drive since
                 let back_in_pool = pool().await?;
+                let orphans_after = orphans().await?;
                 let handed = c
                     .query(
                         "select count(*) as n from signup_handoff where checkout_id = ?",
@@ -433,22 +451,26 @@ pub async fn run(view: &DevView) -> Suite {
                     )
                     .await
                     .map_err(|e| format!("{e}"))?;
-                Ok::<(i64, i64), String>((back_in_pool, handed.first().map_or(-1, |r| r.i64("n"))))
+                Ok::<(i64, i64, i64), String>((
+                    back_in_pool,
+                    orphans_after,
+                    handed.first().map_or(-1, |r| r.i64("n")),
+                ))
             }
             .await;
             // the refusal goes whatever happened, so the stack's later steps are not refused
             let dropped = c
                 .execute("drop trigger if exists moneytest_refuse_handoff", vec![])
                 .await;
-            let (back_in_pool, handed) = failed?;
+            let (back_in_pool, orphans_after, handed) = failed?;
             dropped.map_err(|e| format!("the trigger stays: {e}"))?;
             expect(
                 handed == 0,
                 format!("{}: a sealed signup written by the refused commit ({handed})", p.id),
             )?;
             expect(
-                back_in_pool >= before,
-                format!("the taken drive is not back in the pool: {before} before, {back_in_pool} after the refused commit"),
+                orphans_after == orphans_before,
+                format!("the taken drive is not back in the pool: {orphans_before} pool drives in no slot before, {orphans_after} after the refused commit ({before} -> {back_in_pool} ready)"),
             )?;
             let poll = st
                 .poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string())

@@ -236,8 +236,60 @@ fn the_same_inputs_give_the_same_prices_on_every_platform() {
     assert_eq!(log2_q32(1024), 10 << 32);
     // log2(3) = 1.584962500721156: Q32 truncated
     assert_eq!(log2_q32(3), 6_807_362_105);
+    // the whole default table, pinned: a pure function compared with itself on one platform
+    // could not fail (TESTREVIEW27 ladder_tests.rs:225); a platform, a toolchain or a change
+    // that prices one cent differently anywhere on the grid changes this digest
     let (p, c) = defaults();
-    assert_eq!(table(&p, &c, 3000), table(&p, &c, 3000));
+    let rows = table(&p, &c, p.max_gb).expect("table");
+    let text: String = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {} {} {} {}\n",
+                r.size_gb, r.month_cents, r.year_cents, r.floor_month_cents, r.floor_year_cents
+            )
+        })
+        .collect();
+    assert_eq!(
+        crate::sigv4::sha256_hex(text.as_bytes()),
+        DEFAULT_TABLE_SHA256,
+        "the default table ({} rows) prices differently",
+        rows.len()
+    );
+}
+
+/// SHA-256 of the default table's rows (`size month year floor_month floor_year`, one a line).
+const DEFAULT_TABLE_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// TESTREVIEW27 ladder_tests.rs:117: the golden values above come from the mirror, a
+/// transliteration of the same code; checked against the competitors themselves at the standard
+/// tiers only. Here every grid size up to 10 TB is priced at or under the cheapest competitor
+/// plan at least as big, unless its floor is above that plan, and then at the floor's price
+/// point exactly; and every price is the lowest price point at or above its floor or no higher
+/// than the competitor (never above both).
+#[test]
+fn every_grid_size_up_to_ten_tb_matches_or_undercuts_its_competitor_or_sits_at_its_floor() {
+    let (p, c) = defaults();
+    let rows = table(&p, &c, p.max_gb).expect("table");
+    let mut checked = 0;
+    for r in rows.iter().filter(|r| r.size_gb <= 10_000) {
+        for (period, cents, floor) in [
+            (Period::Month, r.month_cents, r.floor_month_cents),
+            (Period::Year, r.year_cents, r.floor_year_cents),
+        ] {
+            let floor_point = point_up(i128::from(floor) * 1_000_000, &p.endings).expect("a point");
+            assert!(cents >= floor_point, "{} GB {period:?}: {cents} under its floor's point {floor_point}", r.size_gb);
+            if let Some((e, _)) = c.envelope(r.size_gb, period, "EUR") {
+                assert!(
+                    cents <= e || cents == floor_point,
+                    "{} GB {period:?}: {cents} over the competitor's {e} and not at its floor's point {floor_point}",
+                    r.size_gb
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 300, "only {checked} grid prices had a competitor to check");
 }
 
 #[test]

@@ -295,17 +295,21 @@ pub fn golive_backup_drill(io: Io, env: Option<&str>) -> Result<DrillReport, Fai
 /// The newest export here restored into the environment's control database (DOCS27 #3): the
 /// plan opens it, proves it loads (as the drill does) and names what it holds and where it goes;
 /// the run writes it. Only into a database that holds no rows: a database that lost its tables
-/// (a new one under the old name, OFFSITE.md "Restore"), never over one in use.
+/// (a new one under the old name, OFFSITE.md "Restore"), never over one in use. The plan names
+/// the file and its SHA-256 (`details.sha256`); a confirm that passes the digest restores that
+/// file only while it still holds those bytes.
 pub fn golive_backup_restore(
     io: Io,
     env: Option<&str>,
     file: Option<&Path>,
+    sha256: Option<&str>,
     dry_run: bool,
 ) -> Result<Action, Failure> {
     // the confirmed run restores the file its plan named, never the newest one again: an export
     // that arrived between the plan and the confirm is not what was confirmed (TESTREVIEW27
-    // golive_tests.rs:56)
+    // golive_tests.rs:56); nor the same name holding other bytes since (prices_tests.rs:457)
     let named = file.map(Path::to_path_buf);
+    let expected = sha256.map(str::to_string);
     call(io, env, move |cfg, env| async move {
         secrets_env(&env);
         let file = match named {
@@ -318,6 +322,16 @@ pub fn golive_backup_restore(
             })?,
         };
         let data = std::fs::read(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+        let digest = azlin_proto::sigv4::sha256_hex(&data);
+        if let Some(want) = expected.as_deref().filter(|w| *w != digest) {
+            return Err(super::out::err(
+                super::out::REFUSED,
+                format!(
+                    "{} changed since its plan (SHA-256 {want}, now {digest}): plan the restore again",
+                    file.display()
+                ),
+            ));
+        }
         let ex = super::backup::decode(&super::secrets::decrypt(&data)?)?;
         let drill = super::backup::drill(&ex)?;
         let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
@@ -344,6 +358,7 @@ pub fn golive_backup_restore(
         // what the confirm names: the run restores this file and no other
         a.details = serde_json::json!({
             "file": file.display().to_string(),
+            "sha256": digest,
             "made_at": ex.made_at,
         });
         anyhow::ensure!(

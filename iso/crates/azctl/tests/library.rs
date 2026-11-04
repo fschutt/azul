@@ -309,6 +309,33 @@ fn k10_a_run_refuses_an_unknown_keychain_name() {
     assert!(f.message.contains("AZLIN_KEYCHAIN"), "{}", f.message);
 }
 
+/// K10 (TESTREVIEW27 library.rs:295): a command line run refuses the unknown key store name as the
+/// typed call does (its own check, in `run`), with usage, and writes no key store of its own.
+#[test]
+fn k10_a_command_line_run_refuses_an_unknown_keychain_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vars = isolated(dir.path());
+    for (k, v) in vars.iter_mut() {
+        if k == "AZLIN_KEYCHAIN" {
+            *v = "macOS".to_string();
+        }
+    }
+    let (code, out, err) = run(&["--json", "--env", "trial", "status"], &vars);
+    assert_ne!(code, 0, "{out} {err}");
+    let doc = document(&out);
+    assert_eq!(doc["error"]["kind"], "usage", "{doc} {err}");
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("AZLIN_KEYCHAIN")),
+        "{doc}"
+    );
+    assert!(
+        !dir.path().join("config").join("keychain.enc").exists(),
+        "a refused run wrote a key store"
+    );
+}
+
 /// K10 (TESTREVIEW27): a run whose environment is named like production but is not `live`, or
 /// another spelling of live, is refused where the run takes its name: a typed call and a command
 /// line alike, before anything connects.
@@ -484,4 +511,33 @@ fn a_run_works_on_a_thread_with_a_small_stack() {
     let (code, out, err) = worker.join().unwrap();
     assert_eq!(code, 0, "{err}");
     assert!(document(&out).is_object(), "{out:?}");
+}
+
+/// TESTREVIEW27 prices_tests.rs:457: a confirmed restore names the export file its plan opened and
+/// that file's SHA-256 (the plan's `details.sha256`); the same name holding other bytes since the
+/// plan is refused before anything is read from it or written anywhere. The bytes the plan saw go
+/// past that check (and on to the export's own reading).
+#[test]
+fn restore_refuses_a_file_changed_since_its_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = || {
+        let mut io = azctl::Io::new(Sink::default(), Sink::default());
+        for (k, v) in isolated(dir.path()) {
+            io = io.with_var(k, v);
+        }
+        io
+    };
+    let file = dir.path().join("turso-trial-2026-10-29.azlb");
+    std::fs::write(&file, b"the export the plan opened").unwrap();
+    let planned = azlin_proto::sigv4::sha256_hex(b"the export the plan opened");
+    std::fs::write(&file, b"another export under the same name").unwrap();
+    let f = azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
+        .expect_err("refused");
+    assert_eq!(f.kind, "refused", "{f:?}");
+    assert!(f.message.contains("changed since its plan"), "{}", f.message);
+    // the bytes the plan saw: past the check, refused by what follows (no export to decrypt)
+    std::fs::write(&file, b"the export the plan opened").unwrap();
+    let f = azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
+        .expect_err("not an export");
+    assert!(!f.message.contains("changed since its plan"), "{f:?}");
 }

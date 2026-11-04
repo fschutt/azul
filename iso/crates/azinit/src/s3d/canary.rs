@@ -384,12 +384,7 @@ fn self_client(node: &Node, bucket: &str) -> Result<(S3Client, reqwest::Client),
 /// buckets into `canary_runs` (ARCH27 M41). A block without one runs none (`canary-stalled` warns
 /// a day after the first server).
 pub async fn canary_loop(node: Arc<Node>) {
-    tokio::time::sleep(Duration::from_secs(if cfg!(feature = "dev") {
-        60
-    } else {
-        ROUND_EVERY.get()
-    }))
-    .await;
+    tokio::time::sleep(Duration::from_secs(super::Intervals::AS_BUILT.canary_first)).await;
     // what each bucket's round before wrote, while this node leads
     let mut previous: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     loop {

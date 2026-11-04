@@ -571,10 +571,11 @@ pub async fn stage(
 pub(crate) async fn drain(node: &Node) {
     node.draining
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let secs = node.cfg.dev.drain_secs.map_or(
-        if cfg!(feature = "dev") { 2 } else { 60 },
-        azlin_proto::units::Secs::get,
-    );
+    let secs = node
+        .cfg
+        .dev
+        .drain_secs
+        .map_or(super::Intervals::AS_BUILT.drain, azlin_proto::units::Secs::get);
     log::info!(target: "azlin::upgrade", "draining for {secs} s before the handover");
     tokio::time::sleep(Duration::from_secs(secs)).await;
     // in-flight requests finish; the balancer stopped sending new ones after its health pass
@@ -631,10 +632,10 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
 
 pub async fn run(node: Arc<Node>) {
     let poll = Duration::from_secs(node.cfg.dev.upgrade_poll_secs.map_or(
-        if cfg!(feature = "dev") { 3 } else { 60 },
+        super::Intervals::AS_BUILT.upgrade_poll,
         azlin_proto::units::Secs::get,
     ));
-    let backoff = if cfg!(feature = "dev") { 20 } else { 600 };
+    let backoff = i64::try_from(super::Intervals::AS_BUILT.handover_backoff).unwrap_or(i64::MAX);
     let mut failed_at: HashMap<String, i64> = HashMap::new();
     let mut last_wait: Option<(String, i64)> = None;
     tokio::time::sleep(poll).await;

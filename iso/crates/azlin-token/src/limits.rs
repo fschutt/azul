@@ -80,6 +80,10 @@ pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
     })
 }
 
+/// The one client every request without an address counts as (the Worker's `cf-connecting-ip`
+/// or the native server's peer missing): limited together, never unlimited.
+pub const NO_ADDRESS: &str = "no-address";
+
 /// The client a limit counts: an IPv4 address as it is (also inside an IPv4-mapped IPv6
 /// address), an IPv6 address by its /64, anything else as given (at most 64 characters).
 #[must_use]

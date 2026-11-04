@@ -28,6 +28,7 @@ fn draft(evidence: &str, gross: Cents, months: i64, day: &str) -> Entry {
         months,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: None,
     };
     let ctx = Context {
@@ -652,6 +653,7 @@ fn zloty_sale(day: &str, zloty: Cents, eur: Cents) -> Entry {
         months: 12,
         evidence: Evidence::decode("PL,PL,PL").expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: Some(azlin_tax::journal::Charged {
             currency: "PLN".into(),
             gross: zloty,
@@ -767,6 +769,7 @@ fn a_sale_declared_at_its_provider_s_rate_says_the_tax_office_must_allow_it() {
         months: 12,
         evidence: Evidence::decode("CO,CO,CO").expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: Some(azlin_tax::journal::Charged {
             currency: "COP".into(),
             gross: 21_370_700,
