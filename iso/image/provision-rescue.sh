@@ -15,7 +15,9 @@
 #                          300 MiB image). The data disks are numbered from 1 then.
 #   KEEP_DATA=1            `node move --keep-data` (§7.14): a filesystem that already carries an
 #                          azlin-data* label is kept (the node's volumes, meta.db and Raft log are on it),
-#                          and so is the metadata SSD's azlin-meta.
+#                          and so is the metadata SSD's azlin-meta. Only a disk that is positively blank is
+#                          formatted; one blkid cannot read, one with a damaged superblock or anybody else's
+#                          data stops the run before anything is written (xfs_repair it, or wipefs -a it).
 #   META_DISK=/dev/X       the server's SSD for the metadata group (`--meta-disk`, REVIEW27 R01): XFS
 #                          azlin-meta, which init mounts at /data/azlin-meta (node.toml [meta] dir).
 #                          Unset: the metadata stays on the data disks.
@@ -27,6 +29,145 @@
 # Destructive by design: `azctl node provision` asks for confirmation before calling this (§7.9).
 set -euo pipefail
 die() { echo "provision-rescue: $*" >&2; exit 1; }
+
+# --- what a disk holds. Nothing is guessed: under KEEP_DATA=1 a disk is formatted only when it is positively blank. A disk blkid cannot read
+# or recognise may be an azlin disk with a damaged superblock (xfs_repair brings it back from its backup superblocks), and a disk with
+# anybody else's data is not ours to format. No command here reads stdin: the script arrives on it.
+
+# 0: the first or last MiB of DEV (WHICH = first|last) reads, and is all zero; 1: it reads and holds data; 2: the read failed.
+all_zero() { # dev which
+  local n
+  if [ "$2" = first ]; then
+    n="$(head -c 1048576 "$1" 2>/dev/null | tr -d '\0' | wc -c)" || return 2
+  else
+    n="$(tail -c 1048576 "$1" 2>/dev/null | tr -d '\0' | wc -c)" || return 2
+  fi
+  [ "$((n + 0))" -eq 0 ] || return 1
+}
+
+# What DEV holds, one line: "label NAME" (an XFS with that label) | "blank" | "other WHY" | "error WHY".
+disk_state() { # dev
+  local dev="$1" rc=0 info="" try type label z
+  for try in 1 2 3; do
+    rc=0
+    info="$(blkid -p -o export "$dev" 2>/dev/null)" || rc=$?
+    case "$rc" in 0|2) break ;; esac
+    sleep "${DISK_STATE_RETRY_SLEEP:-2}"      # a disk still spinning up, a transient read error: look again before refusing
+  done
+  case "$rc" in
+    0)
+      type="$(printf '%s\n' "$info" | sed -n 's/^TYPE=//p' | head -n 1)"
+      label="$(printf '%s\n' "$info" | sed -n 's/^LABEL=//p' | head -n 1)"
+      if [ "$type" = xfs ] && [ -n "$label" ]; then echo "label $label"
+      else echo "other blkid sees type '${type:-none}', label '$label'"; fi ;;
+    2)
+      z=0
+      all_zero "$dev" first || z=$?
+      if [ "$z" = 0 ]; then all_zero "$dev" last || z=$?; fi
+      case "$z" in
+        0) echo blank ;;
+        1) echo "other no signature blkid knows, but the disk is not blank (a damaged file system?)" ;;
+        *) echo "error the disk's first or last MiB did not read" ;;
+      esac ;;
+    *) echo "error blkid exited $rc" ;;
+  esac
+}
+
+part_by_label() { # disk partlabel -> the partition's path, nothing when there is none; fails when lsblk does
+  local out
+  out="$(lsblk -rno PATH,PARTLABEL "$1")" || return 1
+  printf '%s\n' "$out" | awk -v l="$2" '$2==l{print $1; exit}'
+}
+
+# The XFS label of a superblock that starts at 512-byte sector SECTOR of DEV; nothing when there is none.
+xfs_label_at() { # dev sector
+  local hex out="" i b
+  hex="$(dd if="$1" bs=512 skip="$2" count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n')" || return 1
+  [ "${hex:0:8}" = 58465342 ] || return 0                 # "XFSB"
+  hex="${hex:216:24}"                                     # sb_fname: 12 bytes at offset 108
+  for ((i = 0; i < ${#hex}; i += 2)); do
+    b="${hex:i:2}"; [ "$b" = 00 ] && break
+    out="$out$(printf "\\x$b")"
+  done
+  printf '%s' "$out"
+}
+
+# The decisions, all made before the first byte is written (a refusal leaves every disk as it was).
+# BOOT_DATA=1 and KEEP_DATA=1: is there a data partition on the boot disk to keep? Sets KEEP_BOOT_DATA.
+plan_boot_data() {
+  local old st label
+  KEEP_BOOT_DATA=0
+  old="$(part_by_label "$BOOT_REAL" azlin-data0)" || die "lsblk could not list the partitions of $BOOT_DISK: not guessing whether azlin-data0 is on it"
+  if [ -n "$old" ]; then
+    st="$(disk_state "$old")"
+    case "$st" in
+      "label azlin-data"*) KEEP_BOOT_DATA=1; echo "== keeping the data partition $old on the boot disk (${st#label })" ;;
+      blank) ;;                                            # made and never formatted: formatted below
+      *) die "the data partition $old on the boot disk: ${st#* } (not formatting it)" ;;
+    esac
+  else
+    # no partition is listed (a damaged table?): an azlin file system where partition 3 would start is no leftover
+    label="$(xfs_label_at "$BOOT_REAL" "$DATA_START")" || die "the boot disk does not read at its sector $DATA_START"
+    case "$label" in azlin-*) die "the boot disk's table lists no azlin-data0, but an XFS labelled $label starts at sector $DATA_START: a damaged table over a data partition; not writing the image over it" ;; esac
+  fi
+}
+
+# KEEP_DATA=1: BOOT_DISK must not be an azlin data disk (the image goes over the whole disk).
+guard_boot_disk() {
+  local st
+  [ "$KEEP_DATA" = 1 ] || return 0
+  st="$(disk_state "$BOOT_REAL")"
+  case "$st" in "label azlin-"*) die "BOOT_DISK $BOOT_DISK carries the file system ${st#label }: that is a data disk; the image would be written over it" ;; esac
+}
+
+PLAN_DEV=(); PLAN_ACT=(); PLAN_LABEL=()
+# plan_data_disks DEV...: per disk keep|format and its label. KEEP_DATA=0: all formatted, numbered from the first label not in TAKEN (azlin-data0 is the boot
+# partition's when BOOT_DATA=1). KEEP_DATA=1: azlin-dataN is kept with its label, a blank disk is formatted with the lowest label no kept disk carries (B7-4),
+# anything else stops the run.
+plan_data_disks() {
+  local d st name taken=" ${TAKEN:-} " n k
+  PLAN_DEV=(); PLAN_ACT=(); PLAN_LABEL=()
+  for d in "$@"; do
+    if [ "$KEEP_DATA" != 1 ]; then PLAN_DEV+=("$d"); PLAN_ACT+=(format); PLAN_LABEL+=(""); continue; fi
+    st="$(disk_state "$d")"
+    case "$st" in
+      "label azlin-data"*)
+        name="${st#label }"
+        case "$taken" in *" $name "*) die "two disks carry the label $name ($d is the second): init would mount neither; fix the labels first" ;; esac
+        taken="$taken$name "
+        PLAN_DEV+=("$d"); PLAN_ACT+=(keep); PLAN_LABEL+=("$name") ;;
+      "label "*) die "$d carries the label ${st#label }, not an azlin data disk: not formatting it" ;;
+      blank) PLAN_DEV+=("$d"); PLAN_ACT+=(format); PLAN_LABEL+=("") ;;
+      *) die "$d: ${st#* } (KEEP_DATA=1 formats only blank disks; look at it, xfs_repair or wipefs -a it, then run again)" ;;
+    esac
+  done
+  n=0; k=0
+  while [ "$k" -lt "${#PLAN_DEV[@]}" ]; do
+    if [ "${PLAN_ACT[$k]}" = format ]; then
+      while :; do case "$taken" in *" azlin-data$n "*) n=$((n + 1)) ;; *) break ;; esac; done
+      PLAN_LABEL[$k]="azlin-data$n"; taken="$taken""azlin-data$n "; n=$((n + 1))
+    fi
+    k=$((k + 1))
+  done
+}
+
+# META_ACT: none | keep | format.
+plan_meta_disk() {
+  local st
+  META_ACT=none
+  [ -n "${META_DISK:-}" ] || return 0
+  META_ACT=format
+  [ "$KEEP_DATA" = 1 ] || return 0
+  st="$(disk_state "$META_DISK")"
+  case "$st" in
+    "label azlin-meta") META_ACT=keep ;;
+    blank) ;;
+    *) die "META_DISK $META_DISK: ${st#* } (KEEP_DATA=1 formats only a blank SSD or keeps azlin-meta)" ;;
+  esac
+}
+
+# the tests source this file for the functions above and nothing else; run as a file or piped to `bash -s` it goes on
+[ "${BASH_SOURCE[0]:-$0}" = "$0" ] || return 0
 
 IMAGE="$1"; NODE_TOML="$2"; shift 2
 DATA_DISKS=("$@")
@@ -48,6 +189,7 @@ done
 if [ "${#need[@]}" -gt 0 ]; then
   echo "== installing what the rescue system lacks: ${need[*]}"
   apt-get update -qq && apt-get install -y -qq zstd gdisk parted xfsprogs coreutils util-linux >/dev/null
+  for tool in "${need[@]}"; do command -v "$tool" >/dev/null || die "$tool is still missing after the install (no mirror?): nothing was written"; done
 fi
 
 [ -b "$BOOT_DISK" ] || die "BOOT_DISK $BOOT_DISK is not a block device"
@@ -76,18 +218,14 @@ IMG="$IMAGE"
 [ -f "$IMG" ] || die "no disk image at $IMG"
 echo "$IMAGE_SHA256  $IMG" | sha256sum -c - || die "the image's SHA-256 is not the signed manifest's"
 
-# the boot disk's data partition: kept on KEEP_DATA=1 when it is there already
-part_by_label() { # disk partlabel
-  lsblk -rno PATH,PARTLABEL "$1" | awk -v l="$2" '$2==l{print $1}' | head -1
-}
+# every decision is made here, before the first byte is written: a refusal (a disk blkid cannot
+# read, one that holds somebody else's data) leaves every disk as it was
+guard_boot_disk
 KEEP_BOOT_DATA=0
-if [ "$BOOT_DATA" = 1 ] && [ "$KEEP_DATA" = 1 ]; then
-  old="$(part_by_label "$BOOT_REAL" azlin-data0 || true)"
-  if [ -n "$old" ] && [[ "$(blkid -s LABEL -o value "$old" 2>/dev/null || true)" == azlin-data* ]]; then
-    KEEP_BOOT_DATA=1
-    echo "== keeping the data partition $old on the boot disk"
-  fi
-fi
+if [ "$BOOT_DATA" = 1 ] && [ "$KEEP_DATA" = 1 ]; then plan_boot_data; fi
+TAKEN=""; if [ "$BOOT_DATA" = 1 ]; then TAKEN="azlin-data0"; fi
+plan_data_disks ${DATA_DISKS[@]+"${DATA_DISKS[@]}"}
+plan_meta_disk
 
 zstd -dc "$IMG" | dd of="$BOOT_REAL" bs=4M conv=fsync status=progress
 rm -f "$IMG"
@@ -99,7 +237,7 @@ fi
 partprobe "$BOOT_REAL" || true
 sleep 2
 
-ESP="$(part_by_label "$BOOT_REAL" AZLINESP)"
+ESP="$(part_by_label "$BOOT_REAL" AZLINESP)" || die "lsblk could not list the partitions of $BOOT_DISK"
 [ -n "$ESP" ] || die "no AZLINESP partition on $BOOT_DISK"
 mkdir -p /mnt/esp && mount "$ESP" /mnt/esp
 mkdir -p /mnt/esp/azlin && install -m 0600 "$NODE_TOML" /mnt/esp/azlin/node.toml
@@ -111,37 +249,37 @@ if [ -n "$BOOT_ARGS" ]; then
 fi
 umount /mnt/esp
 
-i=0
 if [ "$BOOT_DATA" = 1 ]; then
-  BOOT_PART="$(part_by_label "$BOOT_REAL" azlin-data0)"
+  BOOT_PART="$(part_by_label "$BOOT_REAL" azlin-data0)" || die "lsblk could not list $BOOT_DISK's partitions after sgdisk"
   [ -n "$BOOT_PART" ] || die "no azlin-data0 partition on $BOOT_DISK after sgdisk"
   if [ "$KEEP_BOOT_DATA" = 1 ]; then
-    echo "== keeping $BOOT_PART ($(blkid -s LABEL -o value "$BOOT_PART"))"
+    echo "== keeping $BOOT_PART (azlin-data0)"
   else
-    mkfs.xfs -q -f -L azlin-data0 -m crc=1,finobt=1 "$BOOT_PART"
+    mkfs.xfs -q -f -L azlin-data0 -m crc=1,finobt=1 "$BOOT_PART"      # the boot disk is overwritten by contract
   fi
-  i=1
 fi
-# KEEP_DATA=1 (`azctl node move --keep-data`, §7.14): a disk that already carries an azlin-data* label
-# is kept as it is (the node's volumes, meta.db and Raft log are on it); only unlabelled disks get XFS.
-for d in "${DATA_DISKS[@]}"; do
-  label="$(blkid -s LABEL -o value "$d" 2>/dev/null || true)"
-  if [ "$KEEP_DATA" = "1" ] && [[ "$label" == azlin-data* ]]; then
+# KEEP_DATA=1 (`azctl node move --keep-data`, §7.14): a disk that carries an azlin-data* label is kept as it
+# is (the node's volumes, meta.db and Raft log are on it); only a disk that is positively blank gets XFS,
+# and without -f, so a signature stops mkfs itself. The plan above has already stopped the run for any other.
+k=0
+while [ "$k" -lt "${#PLAN_DEV[@]}" ]; do
+  d="${PLAN_DEV[$k]}"; label="${PLAN_LABEL[$k]}"
+  if [ "${PLAN_ACT[$k]}" = keep ]; then
     echo "== keeping $d ($label)"
+  elif [ "$KEEP_DATA" = 1 ]; then
+    mkfs.xfs -q -L "$label" -m crc=1,finobt=1 "$d"
   else
-    mkfs.xfs -q -f -L "azlin-data$i" -m crc=1,finobt=1 "$d"
+    mkfs.xfs -q -f -L "$label" -m crc=1,finobt=1 "$d"
   fi
-  i=$((i+1))
+  k=$((k + 1))
 done
 # the metadata SSD (R01): its own label, never a data disk's; kept on KEEP_DATA=1 when it is one
-if [ -n "$META_DISK" ]; then
-  label="$(blkid -s LABEL -o value "$META_DISK" 2>/dev/null || true)"
-  if [ "$KEEP_DATA" = "1" ] && [ "$label" = azlin-meta ]; then
-    echo "== keeping $META_DISK ($label)"
-  else
-    mkfs.xfs -q -f -L azlin-meta -m crc=1,finobt=1 "$META_DISK"
-  fi
-fi
+case "$META_ACT" in
+  keep) echo "== keeping $META_DISK (azlin-meta)" ;;
+  format)
+    if [ "$KEEP_DATA" = 1 ]; then mkfs.xfs -q -L azlin-meta -m crc=1,finobt=1 "$META_DISK"
+    else mkfs.xfs -q -f -L azlin-meta -m crc=1,finobt=1 "$META_DISK"; fi ;;
+esac
 sync
 echo "== provisioned; rebooting"
 reboot

@@ -1,0 +1,529 @@
+//! provision-rescue.sh with its tools faked: a `blkid` whose answer each test chooses, an `lsblk`
+//! that lists what the test says, disks that are files. The script is sourced (its guard returns
+//! before it reads an argument), so only its functions run (REVIEW28 B7-3: `blkid ... || true`
+//! turned every error into "no label", and `node move --keep-data` formatted a data disk because
+//! blkid could not read it).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Rescue {
+    dir: tempfile::TempDir,
+}
+
+impl Rescue {
+    fn new() -> Rescue {
+        let r = Rescue {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(r.dir.path().join("bin")).unwrap();
+        std::fs::write(r.dir.path().join("blkid.table"), "").unwrap();
+        // one line per device: "<path> <exit status> <output, \n escaped>"; a device not in the
+        // table is "nothing found" (2)
+        r.tool(
+            "blkid",
+            "dev=\"${*: -1}\"\nwhile read -r d rc out; do\n  if [ \"$d\" = \"$dev\" ]; then [ -n \"${out:-}\" ] && printf '%b\\n' \"$out\"; exit \"$rc\"; fi\ndone < \"$FAKE_BLKID_TABLE\"\nexit 2\n",
+        );
+        r.tool(
+            "lsblk",
+            "printf '%b' \"${FAKE_LSBLK:-}\"\nexit \"${FAKE_LSBLK_RC:-0}\"\n",
+        );
+        // anything that writes: the plan must call none of them
+        for writer in ["mkfs.xfs", "sgdisk", "wipefs", "zstd", "mount"] {
+            r.tool(
+                writer,
+                "echo \"$0 $*\" >> \"$FAKE_WRITES\"\ncat > /dev/null\n",
+            );
+        }
+        r
+    }
+
+    fn tool(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = self.dir.path().join("bin").join(name);
+        std::fs::write(&p, format!("#!/usr/bin/env bash\n{body}")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A 2 MiB "disk" of zeros with `head` at its start and `tail` at its end.
+    fn disk(&self, name: &str, head: &[u8], tail: &[u8]) -> PathBuf {
+        let mut b = vec![0u8; 2 << 20];
+        b[..head.len()].copy_from_slice(head);
+        let n = b.len();
+        b[n - tail.len()..].copy_from_slice(tail);
+        let p = self.dir.path().join(name);
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    /// What the fake blkid answers for `disk`.
+    fn blkid(&self, disk: &Path, exit: i32, out: &str) {
+        use std::io::Write;
+        let t = self.dir.path().join("blkid.table");
+        let mut f = std::fs::OpenOptions::new().append(true).open(t).unwrap();
+        writeln!(f, "{} {exit} {out}", disk.display()).unwrap();
+    }
+
+    /// `disk` carries an XFS with `label`, as blkid sees it.
+    fn xfs(&self, disk: &Path, label: &str) {
+        self.blkid(disk, 0, &format!("TYPE=xfs\\nLABEL={label}"));
+    }
+
+    /// What the writing tools were called with, one line each.
+    fn writes(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("writes.log")).unwrap_or_default()
+    }
+
+    /// `snippet` in a bash that sourced the script: (exit status, stdout, stderr). `lsblk` is what
+    /// the fake lsblk prints and `lsblk_rc` its exit status.
+    fn run_with(&self, lsblk: &str, lsblk_rc: i32, snippet: &str) -> (i32, String, String) {
+        let script = super::build::iso_dir()
+            .unwrap()
+            .join("image")
+            .join("provision-rescue.sh");
+        let path = format!(
+            "{}:{}",
+            self.dir.path().join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "set -euo pipefail; source '{}'; {snippet}",
+                script.display()
+            ))
+            .env("PATH", path)
+            .env("DISK_STATE_RETRY_SLEEP", "0")
+            .env("FAKE_BLKID_TABLE", self.dir.path().join("blkid.table"))
+            .env("FAKE_WRITES", self.dir.path().join("writes.log"))
+            .env("FAKE_LSBLK", lsblk)
+            .env("FAKE_LSBLK_RC", lsblk_rc.to_string())
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into(),
+            String::from_utf8_lossy(&o.stderr).into(),
+        )
+    }
+
+    fn run(&self, lsblk: &str, snippet: &str) -> (i32, String, String) {
+        self.run_with(lsblk, 0, snippet)
+    }
+}
+
+/// The plan as lines "keep|format <disk name> <label>".
+const PRINT: &str = r#"for i in "${!PLAN_DEV[@]}"; do echo "${PLAN_ACT[$i]} $(basename "${PLAN_DEV[$i]}") ${PLAN_LABEL[$i]}"; done"#;
+
+fn plan(r: &Rescue, keep: &str, taken: &str, disks: &[&Path]) -> (i32, String, String) {
+    let list: Vec<String> = disks.iter().map(|d| d.display().to_string()).collect();
+    r.run(
+        "",
+        &format!(
+            "KEEP_DATA={keep} TAKEN='{taken}' plan_data_disks {}; {PRINT}",
+            list.join(" ")
+        ),
+    )
+}
+
+#[test]
+fn keep_data_never_formats_a_disk_blkid_cannot_read() {
+    let r = Rescue::new();
+    let kept = r.disk("kept", b"", b"");
+    r.xfs(&kept, "azlin-data1");
+    let sick = r.disk("sick", b"", b"");
+    r.blkid(&sick, 4, "");
+    let (code, out, err) = plan(&r, "1", "", &[&kept, &sick]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(
+        err.contains("sick") && err.contains("blkid exited 4"),
+        "{err}"
+    );
+    assert!(
+        !out.contains("format"),
+        "nothing is planned for a disk that did not read: {out}"
+    );
+}
+
+#[test]
+fn keep_data_never_formats_a_disk_with_a_damaged_superblock() {
+    let r = Rescue::new();
+    // libblkid identifies nothing (the checksum is wrong) but the bytes are there: xfs_repair's,
+    // not ours
+    let hurt = r.disk("hurt", b"XFSB\x00\x00\x10\x00 garbage", b"");
+    r.blkid(&hurt, 2, "");
+    let (code, out, err) = plan(&r, "1", "", &[&hurt]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(err.contains("not blank"), "{err}");
+    let tail = r.disk("tail", b"", b"left over");
+    r.blkid(&tail, 2, "");
+    assert_ne!(
+        plan(&r, "1", "", &[&tail]).0,
+        0,
+        "data in the last MiB only"
+    );
+}
+
+#[test]
+fn keep_data_numbers_the_blank_disks_from_the_labels_no_kept_disk_carries() {
+    let r = Rescue::new();
+    let (k2, b1, k3, b2) = (
+        r.disk("k2", b"", b""),
+        r.disk("b1", b"", b""),
+        r.disk("k3", b"", b""),
+        r.disk("b2", b"", b""),
+    );
+    r.xfs(&k2, "azlin-data2");
+    r.xfs(&k3, "azlin-data3");
+    let (code, out, err) = plan(&r, "1", "", &[&k2, &b1, &k3, &b2]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "keep k2 azlin-data2",
+            "format b1 azlin-data0",
+            "keep k3 azlin-data3",
+            "format b2 azlin-data1"
+        ]
+    );
+    // the boot disk's partition is azlin-data0
+    let out = plan(&r, "1", "azlin-data0", &[&k2, &b1, &k3, &b2]).1;
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "keep k2 azlin-data2",
+            "format b1 azlin-data1",
+            "keep k3 azlin-data3",
+            "format b2 azlin-data4"
+        ]
+    );
+}
+
+#[test]
+fn without_keep_data_every_disk_is_formatted_from_the_first_label() {
+    // the old behaviour, pinned: a fresh provision formats everything, whatever blkid says
+    let r = Rescue::new();
+    let (a, b, c) = (
+        r.disk("a", b"", b""),
+        r.disk("b", b"", b""),
+        r.disk("c", b"", b""),
+    );
+    r.blkid(&b, 4, "");
+    r.xfs(&c, "azlin-data7");
+    let (code, out, err) = plan(&r, "0", "", &[&a, &b, &c]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "format a azlin-data0",
+            "format b azlin-data1",
+            "format c azlin-data2"
+        ]
+    );
+    // with the boot disk's partition as azlin-data0, the data disks start at 1
+    let out = plan(&r, "0", "azlin-data0", &[&a, &b, &c]).1;
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "format a azlin-data1",
+            "format b azlin-data2",
+            "format c azlin-data3"
+        ]
+    );
+}
+
+#[test]
+fn two_disks_with_one_label_stop_the_run() {
+    let r = Rescue::new();
+    let (a, b) = (r.disk("a", b"", b""), r.disk("b", b"", b""));
+    r.xfs(&a, "azlin-data2");
+    r.xfs(&b, "azlin-data2");
+    let (code, _, err) = plan(&r, "1", "", &[&a, &b]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("two disks carry the label azlin-data2"),
+        "{err}"
+    );
+    // the boot disk's partition holds azlin-data0 already
+    let c = r.disk("c", b"", b"");
+    r.xfs(&c, "azlin-data0");
+    let (code, _, err) = plan(&r, "1", "azlin-data0", &[&c]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("two disks carry the label azlin-data0"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_disk_with_another_label_or_file_system_is_not_formatted() {
+    let r = Rescue::new();
+    let backup = r.disk("backup", b"", b"");
+    r.xfs(&backup, "backup");
+    let (code, _, err) = plan(&r, "1", "", &[&backup]);
+    assert_ne!(code, 0);
+    assert!(err.contains("not an azlin data disk"), "{err}");
+    let meta = r.disk("meta", b"", b"");
+    r.xfs(&meta, "azlin-meta");
+    assert_ne!(
+        plan(&r, "1", "", &[&meta]).0,
+        0,
+        "azlin-meta in a data slot"
+    );
+    let ext4 = r.disk("ext4", b"", b"");
+    r.blkid(&ext4, 0, "TYPE=ext4\\nLABEL=backup");
+    let (code, _, err) = plan(&r, "1", "", &[&ext4]);
+    assert_ne!(code, 0);
+    assert!(err.contains("type 'ext4'"), "{err}");
+}
+
+#[test]
+fn the_boot_disks_data_partition_is_not_formatted_because_blkid_failed() {
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    let part = r.disk("boot3", b"", b"");
+    r.blkid(&part, 4, "");
+    let lsblk = format!(
+        "{b}\\n{b}1 AZLINESP\\n{p} azlin-data0\\n",
+        b = boot.display(),
+        p = part.display()
+    );
+    let (code, _, err) = r.run(
+        &lsblk,
+        &format!(
+            "KEEP_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=1; plan_boot_data",
+            b = boot.display()
+        ),
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("not formatting it"), "{err}");
+}
+
+#[test]
+fn the_boot_disks_data_partition_is_kept_only_when_it_is_seen() {
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    let part = r.disk("boot3", b"", b"");
+    let lsblk = format!(
+        "{b}\\n{b}1 AZLINESP\\n{p} azlin-data0\\n",
+        b = boot.display(),
+        p = part.display()
+    );
+    let plan_boot = |lsblk: &str, rc: i32| {
+        r.run_with(
+            lsblk,
+            rc,
+            &format!(
+                "KEEP_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=4; plan_boot_data; echo keep=$KEEP_BOOT_DATA",
+                b = boot.display()
+            ),
+        )
+    };
+    // seen, and blkid says azlin-data0: kept
+    r.xfs(&part, "azlin-data0");
+    let (code, out, err) = plan_boot(&lsblk, 0);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("keep=1"), "{out}");
+    // an lsblk that fails: not guessed
+    let (code, _, err) = plan_boot(&lsblk, 1);
+    assert_ne!(code, 0);
+    assert!(err.contains("lsblk could not list"), "{err}");
+    // listed but blank: formatted below, not kept
+    let r2 = Rescue::new();
+    let boot2 = r2.disk("boot", b"", b"");
+    let blank = r2.disk("boot3", b"", b"");
+    r2.blkid(&blank, 2, "");
+    let lsblk2 = format!(
+        "{b}\\n{p} azlin-data0\\n",
+        b = boot2.display(),
+        p = blank.display()
+    );
+    let (code, out, err) = r2.run(
+        &lsblk2,
+        &format!(
+            "KEEP_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=4; plan_boot_data; echo keep=$KEEP_BOOT_DATA",
+            b = boot2.display()
+        ),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("keep=0"), "{out}");
+    // no partition 3 is listed, but an azlin XFS starts where it would: a damaged table over a
+    // data partition, the image is not written over it
+    let r3 = Rescue::new();
+    let mut head = vec![0u8; 4 * 512];
+    head.extend_from_slice(b"XFSB");
+    head.resize(4 * 512 + 108, 0);
+    head.extend_from_slice(b"azlin-data0\0");
+    let boot3 = r3.disk("boot", &head, b"");
+    let (code, _, err) = r3.run(
+        &format!("{b}\\n{b}1 AZLINESP\\n", b = boot3.display()),
+        &format!(
+            "KEEP_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=4; plan_boot_data",
+            b = boot3.display()
+        ),
+    );
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("azlin-data0") && err.contains("damaged table"),
+        "{err}"
+    );
+    // no partition and zeros there: proceeds
+    let r4 = Rescue::new();
+    let boot4 = r4.disk("boot", b"", b"");
+    let (code, out, err) = r4.run(
+        &format!("{b}\\n{b}1 AZLINESP\\n", b = boot4.display()),
+        &format!(
+            "KEEP_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=4; plan_boot_data; echo keep=$KEEP_BOOT_DATA",
+            b = boot4.display()
+        ),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("keep=0"), "{out}");
+}
+
+#[test]
+fn the_metadata_ssd_is_kept_or_formatted_only_when_it_is_blank() {
+    let r = Rescue::new();
+    let ssd = r.disk("ssd", b"", b"");
+    let meta = |ssd: &Path, keep: &str| {
+        r.run(
+            "",
+            &format!(
+                "KEEP_DATA={keep} META_DISK={d} plan_meta_disk; echo act=$META_ACT",
+                d = ssd.display()
+            ),
+        )
+    };
+    // blank: formatted
+    r.blkid(&ssd, 2, "");
+    assert!(meta(&ssd, "1").1.contains("act=format"));
+    // azlin-meta: kept on KEEP_DATA=1, formatted otherwise
+    let kept = r.disk("kept", b"", b"");
+    r.xfs(&kept, "azlin-meta");
+    assert!(meta(&kept, "1").1.contains("act=keep"));
+    assert!(meta(&kept, "0").1.contains("act=format"));
+    // anything else stops the run
+    let other = r.disk("other", b"", b"");
+    r.xfs(&other, "azlin-data3");
+    let (code, _, err) = meta(&other, "1");
+    assert_ne!(code, 0);
+    assert!(err.contains("META_DISK"), "{err}");
+    let sick = r.disk("sick", b"", b"");
+    r.blkid(&sick, 4, "");
+    assert_ne!(meta(&sick, "1").0, 0, "blkid failed");
+    // no metadata disk: none
+    let (code, out, _) = r.run(
+        "",
+        "KEEP_DATA=1 META_DISK= plan_meta_disk; echo act=$META_ACT",
+    );
+    assert_eq!(code, 0);
+    assert!(out.contains("act=none"), "{out}");
+}
+
+#[test]
+fn the_boot_disk_must_not_be_an_azlin_data_disk() {
+    let r = Rescue::new();
+    let data = r.disk("data", b"", b"");
+    r.xfs(&data, "azlin-data1");
+    let guard = |disk: &Path, keep: &str| {
+        r.run(
+            "",
+            &format!(
+                "KEEP_DATA={keep} BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+                d = disk.display()
+            ),
+        )
+    };
+    let (code, _, err) = guard(&data, "1");
+    assert_ne!(code, 0);
+    assert!(err.contains("that is a data disk"), "{err}");
+    // a fresh provision overwrites the boot disk by contract
+    assert_eq!(guard(&data, "0").0, 0);
+    // a boot disk with a partition table (what a node's boot disk is) passes
+    let boot = r.disk("boot", b"", b"");
+    r.blkid(&boot, 0, "PTTYPE=gpt");
+    assert_eq!(guard(&boot, "1").0, 0);
+}
+
+#[test]
+fn planning_writes_nothing() {
+    let r = Rescue::new();
+    let (kept, blank, boot, ssd) = (
+        r.disk("kept", b"", b""),
+        r.disk("blank", b"", b""),
+        r.disk("boot", b"", b""),
+        r.disk("ssd", b"", b""),
+    );
+    r.xfs(&kept, "azlin-data1");
+    r.blkid(&blank, 2, "");
+    r.blkid(&ssd, 2, "");
+    let lsblk = format!("{b}\\n{b}1 AZLINESP\\n", b = boot.display());
+    let (code, out, err) = r.run(
+        &lsblk,
+        &format!(
+            "KEEP_DATA=1 BOOT_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=4 META_DISK={s} TAKEN=azlin-data0; \
+             guard_boot_disk; plan_boot_data; plan_data_disks {k} {bl}; plan_meta_disk; {PRINT}; echo meta=$META_ACT",
+            b = boot.display(),
+            s = ssd.display(),
+            k = kept.display(),
+            bl = blank.display(),
+        ),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("keep kept azlin-data1") && out.contains("format blank azlin-data2"),
+        "{out}"
+    );
+    assert!(out.contains("meta=format"), "{out}");
+    assert_eq!(r.writes(), "", "a plan called a tool that writes");
+}
+
+/// The script still parses, and still goes on when it is run as a file or piped to `bash -s`
+/// (how azctl runs it) instead of sourced: only the sourcing returns at the guard.
+#[test]
+fn the_script_runs_on_when_it_is_not_sourced() {
+    let script = super::build::iso_dir()
+        .unwrap()
+        .join("image")
+        .join("provision-rescue.sh");
+    let text = std::fs::read_to_string(&script).unwrap();
+    let parsed = Command::new("bash")
+        .arg("-n")
+        .arg(&script)
+        .status()
+        .unwrap();
+    assert!(parsed.success(), "bash -n");
+    // without its required environment the file stops at BOOT_DISK, which is after the guard
+    for how in ["file", "stdin"] {
+        let mut cmd = Command::new("bash");
+        cmd.env_remove("BOOT_DISK").env_remove("IMAGE_SHA256");
+        let out = if how == "file" {
+            cmd.arg(&script)
+                .arg("img")
+                .arg("node.toml")
+                .output()
+                .unwrap()
+        } else {
+            use std::io::Write;
+            let mut child = cmd
+                .args(["-s", "img", "node.toml"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("BOOT_DISK is required"),
+            "{how}: the script did not go on to its own checks: {err}"
+        );
+    }
+}

@@ -177,7 +177,11 @@ again), `control_error` in `/admin/status` naming `[tls] control_roots`, then `t
 - Check the new chain (`openssl s_client -connect <db>.turso.io:443 -showcerts`) against what Turso
   announced.
 - Fast: give each node the new root in node.toml `[tls] control_roots` (PEM): `node move <node>
-  <its server> --keep-data` after adding it to `~/.config/azlin/nodes/<node>.toml`.
+  <its server> --keep-data` after adding it to `~/.config/azlin/nodes/<node>.toml`. `--keep-data`
+  keeps every disk labelled `azlin-data*` (and `azlin-meta`) and formats only a disk that is
+  positively blank: one it cannot identify (a damaged superblock: `xfs_repair` it), one that holds
+  somebody else's data, or two with one label stop the run before a byte is written, name the disk
+  and say what to do (`wipefs -a` it if it is meant to go).
 - Lasting: add the root to `iso/crates/azinit/roots/`, release, and `azctl image push <slug> <version>
   --node <node>` through the admin port while the nodes cannot read Turso.
 - The encrypted DNS fallback (Quad9, Cloudflare) has its own `tls_pin` events; the plain fallback still

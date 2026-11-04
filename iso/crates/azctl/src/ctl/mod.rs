@@ -124,6 +124,8 @@ pub(crate) mod stub_http;
 #[cfg(test)]
 pub(crate) mod test_io;
 #[cfg(test)]
+mod provision_script_tests;
+#[cfg(test)]
 mod trial_tests;
 #[cfg(test)]
 mod units_tests;
