@@ -156,12 +156,30 @@ async fn fetch_piece(node: &Node, chunk: &ChunkRef, slot: usize) -> Result<Bytes
 }
 
 /// A piece fetch's failure: the peer's answer is an error of its own, anything else (not sent,
-/// broken off, no answer in time) leaves the piece unavailable, not known missing.
+/// broken off, no answer in time) leaves the piece unavailable, not known missing. The peer's
+/// "corrupt" (`/rpc/piece/get`, 422: its copy failed its check) is a damaged piece as one on this
+/// node's own disk is: the read rebuilds from the others and [`read_chunk`] queues the repair.
+/// Read as an internal error, it left the piece damaged for ever whenever the GET was served by
+/// a node other than the one holding it (TESTROUND29 corrupt-needle).
 pub fn piece_fetch_error(e: super::cluster::ClusterError) -> NodeError {
     match e {
+        super::cluster::ClusterError::Remote(422, ref what) if what == "corrupt" => {
+            NodeError::PieceCorrupt
+        }
         super::cluster::ClusterError::Remote(..) => NodeError::Internal(e.to_string()),
         other => NodeError::Unavailable(other.to_string()),
     }
+}
+
+/// The slots of a read's failed fetches whose piece is known damaged or gone, on this node's disk
+/// or a peer's: the read queues each for repair. A fetch that did not answer says nothing of its
+/// piece.
+pub fn slots_to_repair(failed: &[(usize, NodeError)]) -> Vec<u32> {
+    failed
+        .iter()
+        .filter(|(_, e)| matches!(e, NodeError::PieceCorrupt | NodeError::PieceMissing))
+        .filter_map(|(slot, _)| u32::try_from(*slot).ok())
+        .collect()
 }
 
 /// What a rebuild that got too few pieces failed of, from the fetches that failed: one that did
@@ -249,10 +267,8 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
             }
         }
     }
-    for (slot, e) in &failed {
-        if matches!(e, NodeError::PieceCorrupt | NodeError::PieceMissing) {
-            node.queue_repair(chunk, *slot as u32).await;
-        }
+    for slot in slots_to_repair(&failed) {
+        node.queue_repair(chunk, slot).await;
     }
     if have.len() < layout.k {
         if failed
@@ -640,6 +656,38 @@ mod tests {
             matches!(shortfall(vec![]), RebuildFailed::Failed(_)),
             "too few pieces on record"
         );
+    }
+
+    /// TESTROUND29 corrupt-needle: the node that serves a GET is any of the three (the balancer
+    /// picks), and the damaged piece lies on another one. That peer's "corrupt" (422) answer makes
+    /// the read queue the repair of its slot, as a piece damaged on the reader's own disk does; read
+    /// as an internal error it queued nothing, so no `piece_missing` came in 120 s.
+    #[test]
+    fn a_read_queues_the_repair_of_a_piece_a_peer_found_damaged() {
+        use super::super::cluster::ClusterError;
+        // the reader holds slot 1 and gets slot 2 (parity); slot 0 is the peer's, damaged
+        let failed = vec![(
+            0usize,
+            piece_fetch_error(ClusterError::Remote(422, "corrupt".into())),
+        )];
+        assert_eq!(slots_to_repair(&failed), vec![0]);
+        // the peer's other answers and links that did not answer say nothing of the piece
+        for e in [
+            ClusterError::Remote(500, "io".into()),
+            ClusterError::Remote(422, "something else".into()),
+            ClusterError::Unreachable("reset".into()),
+            ClusterError::Timeout("rpc".into()),
+            ClusterError::Unsent("refused".into()),
+        ] {
+            let failed = vec![(0usize, piece_fetch_error(e))];
+            assert!(slots_to_repair(&failed).is_empty(), "{failed:?}");
+        }
+        // a piece damaged or gone on the reader's own disk still queues
+        let own = vec![
+            (1usize, NodeError::PieceCorrupt),
+            (2, NodeError::PieceMissing),
+        ];
+        assert_eq!(slots_to_repair(&own), vec![1, 2]);
     }
 
     fn chunk(len: u32) -> ChunkRef {
