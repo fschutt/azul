@@ -1671,8 +1671,8 @@ pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'stat
 
 /// Sends the request `make` builds until the node stops asking to slow down: a 503 with a
 /// Retry-After is a drive over its share of the node (ENTERPRISE27 M23), and a client waits as
-/// asked, as an S3 SDK does, for a minute at most. Any other answer, a 503 without a Retry-After
-/// too (a full disk, writes waiting for a DC), comes back as it is. TESTROUND28: the load beside
+/// asked, as an S3 SDK does, for a minute at most. Any other answer comes back as it is, a 503
+/// that asks no pause too (a full disk, writes waiting for a DC). TESTROUND28: the load beside
 /// a scenario spends the drive's share, and the scenario's own writes were refused for it.
 async fn send_slowed(
     http: &reqwest::Client,
@@ -1681,14 +1681,24 @@ async fn send_slowed(
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let r = send(http, make()).await?;
-        let after = super::header(&r.1, "retry-after").and_then(|s| s.parse::<u64>().ok());
-        match after {
-            Some(secs) if r.0 == 503 && Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_secs(secs.clamp(1, 10))).await
-            }
+        match pause_asked(&r) {
+            Some(pause) if Instant::now() < deadline => tokio::time::sleep(pause).await,
             _ => return Ok(r),
         }
     }
+}
+
+/// The pause a reply asks for: a 503 whose Retry-After is at least a second (a share refusal says
+/// 1 or more), at most 10 s. `Retry-After: 0` is every other `unavailable` (no disk with room, no
+/// majority: "retry on another node"), which is the scenario's to judge. TESTROUND29: it was
+/// taken as a pause, so all-candidates-full's PUT came back after the 60 s deadline and held the
+/// disks full for over a minute, and a multipart upload of the load beside it hung 68 s (I6).
+fn pause_asked(r: &super::Reply) -> Option<Duration> {
+    let secs = super::header(&r.1, "retry-after")?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    (r.0 == 503 && secs >= 1).then(|| Duration::from_secs(secs.min(10)))
 }
 
 /// The drive of the chaos runs' own bucket (its target's credentials).
@@ -1928,6 +1938,28 @@ impl Run<'_> {
 
     async fn admin(&self, path: &str, body: Value) -> Result<String, String> {
         dh::admin_post(&self.node, path, body).await
+    }
+
+    /// Moves the node's clock `secs` on and waits until its control snapshot is fresh by that
+    /// clock: until the next poll after the jump the snapshot is `secs` old and every write is
+    /// refused (`control cache too old`). TESTROUND29: expired-sessions wrote 3 ms after an
+    /// 8-day jump and met that refusal.
+    async fn clock_ahead(&self, secs: i64) -> Result<String, String> {
+        dh::set_fault(&self.node, json!({"clock_offset": secs})).await?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let st = dh::node_status(&self.node).await?;
+            if st.clock_offset == secs && st.control_fresh {
+                return Ok(format!("{secs:+} s, the control snapshot fresh again"));
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "30 s after a {secs:+} s jump: offset {}, control snapshot fresh {} ({:?})",
+                    st.clock_offset, st.control_fresh, st.control_error
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// Pauses repair for an hour, or resumes it.
@@ -4953,6 +4985,22 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                     }
                 })
                 .await;
+            // the node pages the refusal while the map has the disk In, which is what it pages
+            // about (its disk look follows each new map). TESTROUND29: the map took it Out 6 s
+            // after In, so only a look in those 6 s could page it, and none came
+            suite
+                .run(
+                    "the node pages it while the map has it In (disk_attention)",
+                    || {
+                        sv::expect_events(
+                            r.dev(),
+                            r.since,
+                            &[k::DISK_REFUSED],
+                            Duration::from_secs(90),
+                        )
+                    },
+                )
+                .await;
             // the map takes it out again, so its groups heal for the checks after this one
             suite
                 .run("a published map takes it Out", || async {
@@ -5533,6 +5581,27 @@ async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
             r.reads_back(&meanwhile)
         })
         .await;
+    // the drain advice its failed writes earned goes with them: the disk monitor looks again as
+    // soon as the disk serves (TESTROUND29: the advice stood until the next look, 60 s here and
+    // 10 minutes on a server, and the writes right after the rescan put nothing on it)
+    suite
+        .run(
+            &format!("the disk monitor takes back its drain advice for {label}"),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(90);
+                loop {
+                    let state = r.status().await?.disk(&label).map(|d| d.state.clone());
+                    if state.as_deref() == Some("in") {
+                        return Ok("in".to_string());
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("{label} is {state:?} 90 s after the rescan"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            },
+        )
+        .await;
     // taken back is serving: the disk takes shards of new writes again
     let puts = || async {
         r.status()
@@ -5678,6 +5747,10 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("the kept objects read back", || r.reads_back(&kept))
         .await;
+    // the disk's failure reached Turso: judged before the clock moves 15 days on, where the
+    // node's compaction folds every event of the run into its hourly and daily rows (TESTROUND29:
+    // the check after it found no disk_failed row)
+    events(r, suite).await;
     suite
         .run(
             "stale_disk_strays_dropped: the returning disk's shards of the deleted objects go",
@@ -5715,7 +5788,6 @@ async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
                 .map(|()| "offset 0".to_string())
         })
         .await;
-    events(r, suite).await;
 }
 
 async fn offsite_target(r: &Run<'_>, suite: &mut Suite) {
@@ -6658,7 +6730,7 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("the sessions expire (8 days later) and GC runs", || async {
-            dh::set_fault(&r.node, json!({"clock_offset": 8 * 86_400})).await?;
+            r.clock_ahead(8 * 86_400).await?;
             r.admin("/admin/gc-now", json!({})).await
         })
         .await;
@@ -6690,6 +6762,28 @@ async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
     events(r, suite).await;
 }
 
+/// The BLAKE3 of each chunk of the seeded object `key` of `size` bytes (the needles'
+/// `chunk_blake3`).
+fn chunk_hashes(key: &str, size: usize) -> Vec<[u8; 32]> {
+    pattern(key, ByteSize::of_len(size))
+        .chunks(azlin_proto::raft::CHUNK_SIZE.to_usize())
+        .map(|c| *blake3::hash(c).as_bytes())
+        .collect()
+}
+
+/// The live shards of the chunks in `chunks` (by BLAKE3) on every data disk of the node, read
+/// from the needles themselves.
+fn shards_of_chunks(r: &Run<'_>, chunks: &[[u8; 32]]) -> Result<usize, String> {
+    let mut n = 0;
+    for label in &r.disks {
+        n += live_shards(&r.disk_dir(label))?
+            .iter()
+            .filter(|h| chunks.contains(&h.chunk_blake3))
+            .count();
+    }
+    Ok(n)
+}
+
 /// The shards an object of `size` bytes leaves on the disks: six for each started chunk.
 fn shards_of_object(size: usize) -> u64 {
     (size.div_ceil(azlin_proto::raft::CHUNK_SIZE.to_usize()) * azlin_proto::placement::SHARDS)
@@ -6700,7 +6794,6 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
     const SIZE: usize = 6 * 1024 * 1024;
     let t = &r.cx.target;
     let objs = seed_step(r, suite, 2, SIZE).await;
-    let shards_of = |st: &sv::StoreStatus| st.disks.iter().map(|d| d.shards).sum::<u64>();
     let (Some((x, x_hash)), Some((z, _))) = (objs.first().cloned(), objs.get(1).cloned()) else {
         suite.add(
             "x and z to copy and delete",
@@ -6709,8 +6802,11 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
         );
         return;
     };
-    // z's shards: the least the jump past the window is to free (x's stay with its copy)
-    let z_shards = shards_of_object(SIZE);
+    // x's and z's own shards, found on the disks by their chunks' BLAKE3: whatever else the node
+    // writes or drops meanwhile does not count (TESTROUND29: the disks' total went 24 -> 18 after
+    // the GC dropped z's 12 shards, so something else had written 6 meanwhile)
+    let (x_chunks, z_chunks) = (chunk_hashes(&x, SIZE), chunk_hashes(&z, SIZE));
+    let whole = shards_of_object(SIZE) as usize;
     let copy = format!("{x}.copy");
     suite
         .run(
@@ -6734,19 +6830,29 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
-    let Some(st) = r.status_or(suite, "the shards after the deletes").await else {
-        return;
-    };
-    let before = shards_of(&st);
-    if before < z_shards {
-        suite.add(
-            "the shards after the deletes",
-            Instant::now(),
-            Err(format!(
-                "{before} shards on the disks, z alone left {z_shards}"
-            )),
+    let held = |what: &str| -> Result<(usize, usize), String> {
+        let n = (
+            shards_of_chunks(r, &x_chunks)?,
+            shards_of_chunks(r, &z_chunks)?,
         );
-        return;
+        if n.0 < whole {
+            return Err(format!(
+                "{what}: x's chunks have {} of their {whole} shards (a live shard was deleted)",
+                n.0
+            ));
+        }
+        Ok(n)
+    };
+    match held("after the deletes") {
+        Ok((_, z_n)) if z_n >= whole => {}
+        other => {
+            suite.add(
+                "x's and z's shards on the disks after the deletes",
+                Instant::now(),
+                Err(format!("{other:?}, {whole} each wanted")),
+            );
+            return;
+        }
     }
     // inside the window (7 days, the window is 14): retention and GC free nothing, and the copy
     // reads whole (TESTREVIEW27 gc_grace_keeps_within_window)
@@ -6760,9 +6866,11 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
                 // a GC pass that frees shards does so within seconds: watch for that long
                 let watch = Instant::now();
                 while watch.elapsed() < Duration::from_secs(20) {
-                    let now = shards_of(&r.status().await?);
-                    if now < before {
-                        return Err(format!("shards {before} -> {now} inside the window"));
+                    let (_, z_n) = held("inside the window")?;
+                    if z_n < whole {
+                        return Err(format!(
+                            "z's chunks have {z_n} of {whole} shards inside the window"
+                        ));
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
@@ -6772,7 +6880,9 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
                 if copied.0 != 200 || blake3::hash(&copied.1).as_bytes() != &x_hash {
                     return Err(format!("the copy: {}", copied.0));
                 }
-                Ok(format!("{before} shards kept for 20 s, the copy whole"))
+                Ok(format!(
+                    "x's and z's {whole} shards each kept for 20 s, the copy whole"
+                ))
             },
         )
         .await;
@@ -6788,21 +6898,21 @@ async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
             let later = Ahead::new(r, &t.bucket, CHAOS_DRIVE, 15 * 86_400)?;
             let deadline = Instant::now() + Duration::from_secs(300);
             loop {
-                let now = shards_of(&r.status().await?);
                 let copied = later.get(r, &copy).await?;
-                let whole = copied.0 == 200 && blake3::hash(&copied.1).as_bytes() == &x_hash;
-                if !whole {
+                let read = copied.0 == 200 && blake3::hash(&copied.1).as_bytes() == &x_hash;
+                if !read {
                     return Err(format!("the copy: {} (a live shard was deleted)", copied.0));
                 }
-                // z's shards all go, not one of them (TESTREVIEW27 gc-grace)
-                if now + z_shards <= before {
+                // z's shards all go, not one of them (TESTREVIEW27 gc-grace); x's all stay
+                let (x_n, z_n) = held("past the window")?;
+                if z_n == 0 {
                     return Ok(format!(
-                        "shards {before} -> {now} (z had {z_shards}), the copy whole"
+                        "z's {whole} shards gone, x's {x_n} kept, the copy whole"
                     ));
                 }
                 if Instant::now() > deadline {
                     return Err(format!(
-                        "shards {before} -> {now} after 300 s: z's {z_shards} not freed"
+                        "z's chunks still have {z_n} of their {whole} shards after 300 s"
                     ));
                 }
                 // a busy node takes the next round's request
@@ -8009,10 +8119,17 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
                 let started = Instant::now();
                 let (mut base5, mut min5) = (None, u64::MAX);
                 let (mut t4, mut t5) = (None, None);
+                // each change of the counts, for the failure's message (TESTROUND29: a fall to 3
+                // with no trace of how it came)
+                let mut seen: Vec<String> = Vec::new();
                 while started.elapsed() < Duration::from_secs(900) {
                     let st = r.status().await?;
                     let at4 = st.pgs_at("4") + st.pgs_at("lost");
                     let at5 = st.pgs_at("5");
+                    let line = format!("4:{at4} 5:{at5}");
+                    if seen.last().is_none_or(|l| !l.ends_with(&format!(" {line}"))) {
+                        seen.push(format!("{} s {line}", started.elapsed().as_secs()));
+                    }
                     if base5.is_none() && at4 > 0 {
                         base5 = Some(at5);
                     }
@@ -8034,7 +8151,8 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
                 let slack = (base5 / 50).max(8);
                 if min5.saturating_add(slack) < base5 {
                     return Err(format!(
-                        "PGs at 5 of 6 fell from {base5} to {min5} while PGs at 4 of 6 waited"
+                        "PGs at 5 of 6 fell from {base5} to {min5} while PGs at 4 of 6 waited ({})",
+                        seen.join(", ")
                     ));
                 }
                 match (t4, t5) {
@@ -8183,6 +8301,11 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
             ms.get(ms.len() * 99 / 100).copied().unwrap_or(0)
         }
     };
+    // the drive's share of the node (M23) is off for the run: the 120 GETs of 2 MiB the latency
+    // is measured with ask more than its 128 MiB a second, so the burst carried the measurement
+    // before the failure and the share's refusals (Retry-After 1 s) made the one after it
+    // (TESTROUND29: p99 32 ms -> 1054 ms). The share has checks of its own (isolation M23)
+    let knobs = share_off(r, suite).await;
     // the same load before and during: measured without it first, the load alone took p99 from
     // 11 ms to 271 ms on a laptop and the check blamed the repair
     let load = r.cx.load(r.sc.name);
@@ -8250,6 +8373,68 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
+    share_back(r, suite, knobs).await;
+}
+
+/// The `node_config` knobs of a drive's share of the node (M23).
+const SHARE_KNOBS: [&str; 2] = ["bucket_requests_per_sec", "bucket_bytes_per_sec"];
+
+/// Turns the drive's share of the node off (`0`) and waits until the node holds that: the knobs'
+/// values before, for [`share_back`].
+async fn share_off(r: &Run<'_>, suite: &mut Suite) -> Vec<(&'static str, Option<String>)> {
+    let ctl = r.dev().ctl();
+    let mut before = Vec::new();
+    suite
+        .run(
+            "the drive's share of the node is off for this run",
+            || async {
+                for key in SHARE_KNOBS {
+                    let was = ctl
+                        .rows(
+                            "select value from node_config where key = ?",
+                            azlin_proto::args![key],
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .first()
+                        .and_then(|row| row.get("value").cloned());
+                    ctl.node_config_set(key, "0")
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    before.push((key, was));
+                }
+                // the node polls the control database every 2 s here: a few polls take it
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                Ok("off".to_string())
+            },
+        )
+        .await;
+    before
+}
+
+/// Puts the knobs [`share_off`] changed back as they were (no row where there was none).
+async fn share_back(r: &Run<'_>, suite: &mut Suite, before: Vec<(&'static str, Option<String>)>) {
+    let ctl = r.dev().ctl();
+    suite
+        .run("the drive's share of the node as it was", || async {
+            for (key, was) in before {
+                match was {
+                    Some(v) => ctl.node_config_set(key, &v).await,
+                    None => ctl
+                        .client
+                        .execute(
+                            "delete from node_config where key = ?",
+                            azlin_proto::args![key],
+                        )
+                        .await
+                        .map(drop)
+                        .map_err(anyhow::Error::from),
+                }
+                .map_err(|e| e.to_string())?;
+            }
+            Ok("put back".to_string())
+        })
+        .await;
 }
 
 /// The map id of the disk behind `label`, from the PG engine's report.
@@ -8903,6 +9088,38 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TESTROUND29: a full node's `unavailable` (Retry-After 0) was waited out as a share
+    /// refusal for a minute; only a Retry-After of a second or more is a pause.
+    #[test]
+    fn testround29_only_a_retry_after_of_a_second_or_more_is_a_pause() {
+        let reply = |status: u16, after: Option<&str>| -> super::super::Reply {
+            let h = after
+                .map(|a| vec![("retry-after".to_string(), a.to_string())])
+                .unwrap_or_default();
+            (status, h, Vec::new())
+        };
+        assert_eq!(
+            pause_asked(&reply(503, Some("0"))),
+            None,
+            "unavailable: no pause"
+        );
+        assert_eq!(pause_asked(&reply(503, None)), None);
+        assert_eq!(
+            pause_asked(&reply(503, Some("1"))),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            pause_asked(&reply(503, Some("30"))),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            pause_asked(&reply(429, Some("5"))),
+            None,
+            "only a 503 is a share refusal"
+        );
+        assert_eq!(pause_asked(&reply(200, Some("5"))), None);
+    }
 
     /// CHAOSSTORE28: conn-reset-mid-shard ran in an environment without the fault proxy (the
     /// catalogue passes `--fault-proxy` to block scenarios only), so its fault never fired. The

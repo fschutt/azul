@@ -87,7 +87,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "r14-three-disks-die-with-uncopied",
-        injects: "800 one-chunk objects the copy holds, then 800 written while the copy's target refuses (versions inside the copier's lag); 3 disks die (well over 64 chunks lost, about half of them never copied, so they cannot come back and their versions are set aside)",
+        injects: "800 one-chunk objects the copy holds, then 1600 written while the copy's target refuses (versions inside the copier's lag); 3 disks die (a chunk loses 3 of its 6 shards one time in 11: about 145 never-copied chunks lost for good, so their versions are set aside, and about 73 copied ones that must come back)",
         expect: "every object the copy holds reads back within 10 minutes: lost chunks the copy lacks are not asked of it again and again, ahead of the ones it has",
         events: &[],
         alert: None,
@@ -1245,9 +1245,18 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
 
 // ---- R14 ----------------------------------------------------------------------------------------
 
+/// R14's never-copied objects. A chunk loses 3 of its 6 shards on the three dead disks one time in
+/// 11 (C(9,3) / C(12,6)), and the copied ones come back within a few passes, so the lost count
+/// settles at the never-copied losses: 800 gave about 73 and fell to 64 or fewer one run in 6
+/// (61 in TESTROUND29); 1600 give about 145, at most 64 once in 10^14 runs.
+const R14_UNCOPIED: usize = 1600;
+/// More lost chunks than this must be counted: well over the 16 a pass names for the off-site
+/// repair (`LOST_NAMED`), so the never-copied ones would crowd out the copied ones without the fix.
+const R14_LOST_FLOOR: u64 = 64;
+
 async fn r14(r: &Run<'_>, suite: &mut Suite) {
-    // the copy holds the first half; the second half is written while its target refuses, so it
-    // stays inside the copier's lag (and is set aside once its chunks are lost)
+    // the copy holds the first part; the second is written while its target refuses, so it stays
+    // inside the copier's lag (and is set aside once its chunks are lost)
     let copied = seed_step_in(r, suite, "copied", 800, 1024).await;
     suite
         .run("the copy holds them", || {
@@ -1259,7 +1268,7 @@ async fn r14(r: &Run<'_>, suite: &mut Suite) {
             dav_fault(json!({"status": 503}))
         })
         .await;
-    let _uncopied = seed_step_in(r, suite, "uncopied", 800, 1024).await;
+    let _uncopied = seed_step_in(r, suite, "uncopied", R14_UNCOPIED, 1024).await;
     suite.run("pause repair", || r.pause_repair(true)).await;
     let Some(three) = r.picked::<3>(suite) else {
         return;
@@ -1278,21 +1287,24 @@ async fn r14(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite.run("resume repair", || r.pause_repair(false)).await;
     suite
-        .run("more than 64 chunks are counted lost", || async {
-            let deadline = Instant::now() + Duration::from_secs(240);
-            loop {
-                let _ = r.repair_now().await;
-                if let Ok(h) = r.pg_report().await {
-                    if h.lost_chunks > 64 {
-                        return Ok(format!("{} lost", h.lost_chunks));
+        .run(
+            &format!("more than {R14_LOST_FLOOR} chunks are counted lost"),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(240);
+                loop {
+                    let _ = r.repair_now().await;
+                    if let Ok(h) = r.pg_report().await {
+                        if h.lost_chunks > R14_LOST_FLOOR {
+                            return Ok(format!("{} lost", h.lost_chunks));
+                        }
+                        if Instant::now() > deadline {
+                            return Err(format!("only {} chunks lost after 240 s", h.lost_chunks));
+                        }
                     }
-                    if Instant::now() > deadline {
-                        return Err(format!("only {} chunks lost after 240 s", h.lost_chunks));
-                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        })
+            },
+        )
         .await;
     suite
         .run(
@@ -2002,6 +2014,28 @@ mod tests {
         assert!(
             missing.is_empty(),
             "not in docs/REVIEW27-TESTS.md: {missing:?}"
+        );
+    }
+
+    /// TESTROUND29: R14 counted only 61 lost chunks of 800 never-copied objects (a loss count
+    /// that ends at the floor or below one run in 6); its never-copied losses must clear the floor
+    /// in all but one run in 10^9.
+    #[test]
+    fn r14_never_copied_losses_clear_the_floor_all_but_once_in_a_billion() {
+        // P(a chunk's 6 disks of 12 hold all 3 dead ones) = C(9,3) / C(12,6) = 1/11
+        let p = 84.0 / 924.0;
+        let n = R14_UNCOPIED as u64;
+        let ln_choose = |n: u64, k: u64| -> f64 {
+            (1..=k)
+                .map(|i| ((n - k + i) as f64).ln() - (i as f64).ln())
+                .sum()
+        };
+        let at_most_floor: f64 = (0..=R14_LOST_FLOOR)
+            .map(|k| (ln_choose(n, k) + k as f64 * p.ln() + (n - k) as f64 * (1.0 - p).ln()).exp())
+            .sum();
+        assert!(
+            at_most_floor < 1e-9,
+            "P(lost <= {R14_LOST_FLOOR}) = {at_most_floor:e} with {n}"
         );
     }
 
