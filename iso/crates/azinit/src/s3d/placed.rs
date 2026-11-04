@@ -1615,8 +1615,6 @@ impl super::pg::check::Catalog for MetaCatalog {
     }
 }
 
-/// How often a server looks at liveness: its own disks, and as the leader the other servers.
-const LIVENESS_EVERY: Duration = Duration::from_secs(10);
 /// A server reports again at least this often, so its report also says that it lives.
 const LIVENESS_AGAIN_SECS: i64 = 300;
 
@@ -1624,14 +1622,15 @@ const LIVENESS_AGAIN_SECS: i64 = 300;
 /// reports its own disks as its engine sees them (failed, missing, in maintenance) when that
 /// changes, and every few minutes anyway; the leader adds its judgement of the other servers and
 /// the datacenters from its pings. The overlay the placement uses is the group's table with this
-/// server's own disks as it sees them this moment.
+/// server's own disks as it sees them this moment. It looks every [`Intervals::liveness`]
+/// (`super::Intervals`): 10 s on a release, 2 s on a dev build, whose servers drain for seconds.
 pub async fn liveness_loop(node: Arc<Node>) {
     let mut turns = LivenessTurns::default();
     // the first look at once: the node does not serve before its overlay holds the group's table
     let mut first = true;
     loop {
         if !first {
-            tokio::time::sleep(LIVENESS_EVERY).await;
+            tokio::time::sleep(Duration::from_secs(super::Intervals::AS_BUILT.liveness)).await;
         }
         first = false;
         liveness_turn(&*node, &mut turns, now()).await;

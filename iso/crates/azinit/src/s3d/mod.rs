@@ -116,6 +116,11 @@ pub struct Intervals {
     pub membership: u64,
     /// Between two looks for a renewed certificate, on a node that serves its own.
     pub tls_fetch: u64,
+    /// Between two looks at liveness (`placed::liveness_loop`): a server's report of its disks and
+    /// of its own maintenance flag, and the overlay it rebuilds from the group's table. The other
+    /// servers count a server in maintenance from their first look after its flag was committed, so
+    /// a build that drains a server for seconds looks more often than that.
+    pub liveness: u64,
 }
 
 impl Intervals {
@@ -132,6 +137,7 @@ impl Intervals {
                 leader_jobs: 300,
                 membership: 60,
                 tls_fetch: tls_node::FETCH_SECS.get(),
+                liveness: 10,
             },
             BuildKind::Dev => Self {
                 drain: 2,
@@ -143,6 +149,7 @@ impl Intervals {
                 leader_jobs: 15,
                 membership: 5,
                 tls_fetch: 10,
+                liveness: 2,
             },
         }
     }
@@ -4463,6 +4470,7 @@ mod tests {
                 leader_jobs: 300,
                 membership: 60,
                 tls_fetch: 300,
+                liveness: 10,
             }
         );
         assert_eq!(Intervals::AS_BUILT, Intervals::of(BUILD));

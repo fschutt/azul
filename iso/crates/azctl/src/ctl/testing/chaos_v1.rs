@@ -9482,6 +9482,27 @@ mod tests {
         );
     }
 
+    /// TESTROUND29 upgrade-in-maintenance ("never seen in maintenance: [3] (seen: {1, 2})"): the other
+    /// servers learn a server's maintenance flag on their next liveness look, and the chaos stack
+    /// re-executes a flagged server `DEV_DRAIN_SECS` and the 2 s the drain adds after it raised the
+    /// flag. With a look every 10 s a peer's look fell into that window by chance; a dev build looks
+    /// more often than the window is long, and a release keeps its drain many looks long.
+    #[test]
+    fn testround29_a_peers_liveness_look_falls_inside_a_dev_servers_maintenance_window() {
+        use azinit::s3d::{BuildKind, Intervals};
+        let window = dev::DEV_DRAIN_SECS.get() + 2;
+        let look = Intervals::of(BuildKind::Dev).liveness;
+        assert!(
+            look < window,
+            "a peer looks every {look} s, the flag stands {window} s before the restart"
+        );
+        let release = Intervals::of(BuildKind::Release);
+        assert!(
+            release.liveness * 3 <= release.drain,
+            "production: the drain holds several looks"
+        );
+    }
+
     /// REVIEW28 P2-7 (dc-down-substitutes): the oracle's reading of the newest `block_stats` stamp after
     /// the nodes' clocks moved 330 s on. A stamp of the node's clock is a row from the future (the jump
     /// made one); a row of the database's clock since the jump is fresh; an older row, or none, is a

@@ -18,6 +18,10 @@ pub const DEV_ENV: &str = super::env::DEV;
 /// How often a dev node polls the control database (`[dev] poll_interval_secs`): what the dev
 /// environment's waits on a poll count with (a bucket move's write freeze).
 pub const DEV_POLL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(2);
+/// How long a dev node drains before it hands over to a new release (`[dev] drain_secs`); the drain
+/// adds 2 s to it. A server's maintenance flag stands that long before it re-executes, and the other
+/// servers' liveness look (`Intervals::liveness`) has to fall inside it.
+pub const DEV_DRAIN_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(1);
 // The stack's ports on the default base: their one table is `crate::localcfg`.
 pub use crate::localcfg::{
     on_base, DEFAULT_PORT_BASE, LB_ADMIN_PORT, LB_PORT, PROXY_ADMIN_PORT, PROXY_BASE_PORT,
@@ -1562,7 +1566,7 @@ pub async fn register_node(
                 release_override: spec.release_override.clone(),
                 release_pubkeys: dev_release_pubkeys(),
                 upgrade_poll_secs: Some(azlin_proto::units::Secs::new(2)),
-                drain_secs: Some(azlin_proto::units::Secs::new(1)),
+                drain_secs: Some(DEV_DRAIN_SECS),
                 generation_overlap_secs: azlin_proto::units::Secs::from_i64(
                     dev_generation_overlap(),
                 ),
