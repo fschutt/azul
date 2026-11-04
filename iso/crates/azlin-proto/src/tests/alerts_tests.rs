@@ -712,6 +712,38 @@ fn a_crash_loop_rollback_is_an_event_of_one_day() {
     assert!(keys(&f).is_empty());
 }
 
+/// REVIEW28 P2-3: a crash-loop rollback of the last 24 hours covered `node-down` of its node for the
+/// whole day. A node that rolled back at 10:00 and lost power at 14:00 raised nothing until 10:00 the
+/// next day. The crash loop explains the silence only while init may still be rolling back (15 minutes
+/// after the crash-looped boot) or while that boot is the node's newest.
+#[test]
+fn p2_3_a_crash_loop_of_hours_ago_does_not_cover_a_later_silence() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].crash_rollback_at = Some(NOW - 4 * HOUR);
+    f.nodes[0].reported_at = Some(NOW - 11 * MIN);
+    assert_eq!(
+        keys(&f),
+        strings(&["crash-loop-rollback:n1", "node-down:n1"])
+    );
+    // the crash 5 minutes ago and the node silent for 11: init is rolling back, one notice
+    f.nodes[0].crash_rollback_at = Some(NOW - 5 * MIN);
+    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
+    // the newest boot is still the crash-looped one: covered for as long as it is the newest
+    f.nodes[0].crash_rollback_at = Some(NOW - 4 * HOUR);
+    if let Some(b) = f.nodes[0].boot.as_mut() {
+        b.upgrade = Some(format!("rollback:{}", b.release));
+    }
+    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
+    // no boot row at all: the 15 minutes alone
+    f.nodes[0].boot = None;
+    assert_eq!(
+        keys(&f),
+        strings(&["crash-loop-rollback:n1", "node-down:n1"])
+    );
+    f.nodes[0].crash_rollback_at = Some(NOW - 14 * MIN);
+    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
+}
+
 #[test]
 fn a_boot_that_stops_half_way_is_stuck_after_fifteen_minutes() {
     let mut f = healthy(2, 1);

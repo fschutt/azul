@@ -1769,7 +1769,11 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     let crashed = within(n.crash_rollback_at, EVENT_WINDOW_SECS.to_i64());
     if crashed {
         out.push(alert(Class::CrashLoopRollback));
-        explains_silence = true;
+        // the crash loop explains the node's silence while init may still be rolling back: for
+        // one boot-stuck window after the crash-looped boot, and below for as long as that boot is
+        // the node's newest. A node that came back on the old release and fell silent later has
+        // another cause (REVIEW28 P2-3: an event of the last day covered node-down for the day)
+        explains_silence = within(n.crash_rollback_at, BOOT_STUCK_SECS.to_i64());
     }
     if let Some(b) = &n.boot {
         let upgrade = b.upgrade.as_deref().unwrap_or("");
@@ -1787,6 +1791,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         // init writes `rollback:<its own release>` when that release crash-looped (the boot of
         // the crash loop itself), `rollback:<the new one>` when the old slot came up instead
         let own = upgrade.strip_prefix("rollback:") == Some(b.release.as_str());
+        if crashed && own {
+            explains_silence = true;
+        }
         if upgrade.starts_with("rollback:") && !own && !crashed {
             out.push(alert(Class::UpgradeRolledBack));
         }
