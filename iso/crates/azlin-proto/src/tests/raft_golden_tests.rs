@@ -650,6 +650,8 @@ fn k12_1_every_raft_entry_variant_has_an_authority_row() {
         ("retention_page", "leader"),
         ("restore_page", "operator"),
         ("put_if_absent", "member"),
+        // any reader marks a piece missing; the leader keeps k locators per chunk, whoever asks
+        ("piece_missing", "member"),
     ];
     let mut wrong = Vec::new();
     for (name, req) in examples() {
@@ -705,6 +707,7 @@ fn k8_8_every_stamped_variant_reports_its_time() {
     let own_time = ["retention", "retention_page"];
     let no_time = [
         "piece_relocated",
+        "piece_missing",
         "cold_moved",
         "noop",
         "found_group",

@@ -868,7 +868,8 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
             "delete from aparent where id >= 1000".to_string(),
         ];
         for k in 0..=n + 1 {
-            let id = 1000 + k * 10 + n * 100;
+            // never an id an earlier pass (or the seed, 1000) read: its children must dangle
+            let id = 1000 + (n + 1) * 100 + k * 10;
             sql.push(format!(
                 "insert into aparent(id, note) values({id}, 'churn')"
             ));

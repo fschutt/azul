@@ -135,6 +135,7 @@ event_kinds! {
     Memory = "memory" => EventClass::Info, Origin::Node;
     Meta = "meta" => EventClass::Info, Origin::Node;
     MetaCorrupt = "meta_corrupt" => EventClass::Paged, Origin::Node;
+    MetaReadBudget = "meta_read_budget" => EventClass::Info, Origin::Node;
     MetaRestored = "meta_restored" => EventClass::Info, Origin::Node;
     Offsite = "offsite" => EventClass::Info, Origin::Node;
     OffsiteError = "offsite_error" => EventClass::Info, Origin::Node;

@@ -260,7 +260,7 @@ fn the_same_inputs_give_the_same_prices_on_every_platform() {
 
 /// SHA-256 of the default table's rows (`size month year floor_month floor_year`, one a line).
 const DEFAULT_TABLE_SHA256: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+    "62ef976a5ac3e0092d4808cfb73529fe8ca2913a88d5e75523e1b55914bb3d2a";
 
 /// TESTREVIEW27 ladder_tests.rs:117: the golden values above come from the mirror, a
 /// transliteration of the same code; checked against the competitors themselves at the standard

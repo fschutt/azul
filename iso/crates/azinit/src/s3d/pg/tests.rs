@@ -1652,7 +1652,9 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
     ];
     let view = ClusterView::committed(committed.clone());
     s.engine.set_cluster_view(view.clone());
-    let own = s.engine.own_liveness(&s.map, me, &s.store, NOW);
+    let own = s
+        .engine
+        .own_liveness(&s.map, me, &s.store, azlin_proto::units::UnixSecs::new(NOW));
     assert!(
         !own.iter()
             .any(|(subject, _)| *subject == Subject::Server(me)),
@@ -1674,7 +1676,9 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
     );
 
     s.engine.set_server_maintenance(NOW + 1800);
-    let own = s.engine.own_liveness(&s.map, me, &s.store, NOW);
+    let own = s
+        .engine
+        .own_liveness(&s.map, me, &s.store, azlin_proto::units::UnixSecs::new(NOW));
     let flag = (
         Subject::Server(me),
         Liveness::Maintenance { until: NOW + 1800 },
@@ -1691,6 +1695,6 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
     s.engine.set_server_maintenance(0);
     assert!(!s
         .engine
-        .own_liveness(&s.map, me, &s.store, NOW)
+        .own_liveness(&s.map, me, &s.store, azlin_proto::units::UnixSecs::new(NOW))
         .contains(&flag));
 }

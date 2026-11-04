@@ -116,7 +116,12 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             .and_then(|m| m.current())
             .ok_or("placed storage without a map")?;
         let alone = !needs_maintenance(&current.map);
-        placed_gate(&node.pg.health(), current.memory.epoch, alone, now())?;
+        placed_gate(
+            &node.pg.health(),
+            current.memory.epoch,
+            alone,
+            azlin_proto::units::UnixSecs::new(now()),
+        )?;
         for s in current
             .map
             .servers
@@ -190,13 +195,13 @@ pub fn placed_gate(
     h: &azlin_proto::pghealth::PgHealth,
     map_epoch: u64,
     alone: bool,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
 ) -> Result<(), String> {
     use azlin_proto::pghealth::{settled_under, SETTLED_FRESH};
     let Some(at) = h.epoch else {
         return Err("the placement-group engine has not reported yet".into());
     };
-    if now.abs_diff(h.at) > SETTLED_FRESH.get() {
+    if now.get().abs_diff(h.at) > SETTLED_FRESH.get() {
         return Err(format!(
             "the placement-group engine's last report is from {}, more than {} s from now",
             h.at,
@@ -246,7 +251,7 @@ pub fn placed_gate(
             held.join(", ")
         ));
     }
-    if !alone && !settled_under(Some(h), map_epoch, now, SETTLED_FRESH) {
+    if !alone && !settled_under(Some(h), map_epoch, now.on(), SETTLED_FRESH) {
         return Err("the placement-group engine has not settled under the current map".into());
     }
     Ok(())
@@ -285,7 +290,12 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
     // this server's own facts carry the flag from here on, the report below and the liveness
     // loop's alike
     node.pg.set_server_maintenance(until);
-    let entries = node.pg.own_liveness(&cur.map, me, &svc.store, t);
+    let entries = node.pg.own_liveness(
+        &cur.map,
+        me,
+        &svc.store,
+        azlin_proto::units::UnixSecs::new(t),
+    );
     let req = RaftRequest::Liveness {
         reporter: me,
         at: 0,
@@ -312,7 +322,12 @@ pub(crate) async fn leave_maintenance(node: &Node) {
     ) else {
         return;
     };
-    let entries = node.pg.own_liveness(&cur.map, me, &svc.store, now());
+    let entries = node.pg.own_liveness(
+        &cur.map,
+        me,
+        &svc.store,
+        azlin_proto::units::UnixSecs::new(now()),
+    );
     let req = RaftRequest::Liveness {
         reporter: me,
         at: 0,
@@ -787,28 +802,43 @@ mod tests {
             ..PgHealth::default()
         };
         h.histogram.pgs[6] = 16384;
-        assert_eq!(placed_gate(&h, 2, false, 0), Ok(()));
+        assert_eq!(
+            placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(0)),
+            Ok(())
+        );
         assert!(
-            placed_gate(&h, 3, false, 0).is_err(),
+            placed_gate(&h, 3, false, azlin_proto::units::UnixSecs::new(0)).is_err(),
             "a report under an older epoch"
         );
         let mut short = h.clone();
         short.histogram.pgs[6] -= 1;
         short.histogram.pgs[5] = 1;
         assert!(
-            placed_gate(&short, 2, false, 0).is_err(),
+            placed_gate(&short, 2, false, azlin_proto::units::UnixSecs::new(0)).is_err(),
             "a group at 5 of 6"
         );
-        assert!(placed_gate(&short, 2, true, 0).is_err(), "alone too");
+        assert!(
+            placed_gate(&short, 2, true, azlin_proto::units::UnixSecs::new(0)).is_err(),
+            "alone too"
+        );
         let mut moving = h.clone();
         moving.settled = false;
-        assert!(placed_gate(&moving, 2, false, 0).is_err(), "not settled");
+        assert!(
+            placed_gate(&moving, 2, false, azlin_proto::units::UnixSecs::new(0)).is_err(),
+            "not settled"
+        );
         let mut lost = h.clone();
         lost.lost_chunks = 1;
-        assert!(placed_gate(&lost, 2, false, 0).is_err(), "a lost chunk");
+        assert!(
+            placed_gate(&lost, 2, false, azlin_proto::units::UnixSecs::new(0)).is_err(),
+            "a lost chunk"
+        );
         let mut none = h.clone();
         none.epoch = None;
-        assert!(placed_gate(&none, 2, false, 0).is_err(), "no report yet");
+        assert!(
+            placed_gate(&none, 2, false, azlin_proto::units::UnixSecs::new(0)).is_err(),
+            "no report yet"
+        );
     }
 
     /// ARCH27 K1-4 (RF6): the gate read the engine's `settled` alone, so a report that stopped
@@ -827,13 +857,22 @@ mod tests {
             ..PgHealth::default()
         };
         h.histogram.pgs[6] = 16384;
-        assert_eq!(placed_gate(&h, 2, false, at + 30), Ok(()));
+        assert_eq!(
+            placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(at + 30)),
+            Ok(())
+        );
         let late = at + SETTLED_FRESH.to_i64() + 1;
-        assert!(placed_gate(&h, 2, false, late).is_err(), "a stale report");
-        assert!(placed_gate(&h, 2, true, late).is_err(), "alone too");
+        assert!(
+            placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(late)).is_err(),
+            "a stale report"
+        );
+        assert!(
+            placed_gate(&h, 2, true, azlin_proto::units::UnixSecs::new(late)).is_err(),
+            "alone too"
+        );
         h.settled_epoch = Some(1);
         assert!(
-            placed_gate(&h, 2, false, at + 30).is_err(),
+            placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(at + 30)).is_err(),
             "settled only under an older epoch"
         );
     }
@@ -854,11 +893,17 @@ mod tests {
         };
         h.histogram.pgs[6] = 16384;
         h.backlog.insert(Priority::Backfill, 26);
-        assert_eq!(placed_gate(&h, 2, true, 0), Ok(()));
-        assert!(placed_gate(&h, 2, false, 0).is_err(), "with other servers");
+        assert_eq!(
+            placed_gate(&h, 2, true, azlin_proto::units::UnixSecs::new(0)),
+            Ok(())
+        );
+        assert!(
+            placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(0)).is_err(),
+            "with other servers"
+        );
         h.backlog.insert(Priority::Degraded, 1);
         assert!(
-            placed_gate(&h, 2, true, 0).is_err(),
+            placed_gate(&h, 2, true, azlin_proto::units::UnixSecs::new(0)).is_err(),
             "a group at 5 of 6 waits"
         );
     }
@@ -877,9 +922,12 @@ mod tests {
         };
         h.histogram.pgs[6] = 5380;
         h.backlog.insert(Priority::Home, 1080);
-        assert_eq!(placed_gate(&h, 2, false, 0), Ok(()));
+        assert_eq!(
+            placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(0)),
+            Ok(())
+        );
         h.backlog.insert(Priority::Backfill, 3);
-        let why = placed_gate(&h, 2, false, 0).unwrap_err();
+        let why = placed_gate(&h, 2, false, azlin_proto::units::UnixSecs::new(0)).unwrap_err();
         assert!(
             why.starts_with("3 group(s)") && why.contains("backfill 3"),
             "{why}"

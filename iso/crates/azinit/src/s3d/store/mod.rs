@@ -600,7 +600,7 @@ pub fn disk_totals(
         return false;
     };
     if platform != super::platform::Platform::Process {
-        log::warn!(target: "azlin::disks", "AZLIN_DISK_TOTAL is set but this node runs on {platform:?}: its disks' own sizes count");
+        log::warn!(target: "azlin::disk", "AZLIN_DISK_TOTAL is set but this node runs on {platform:?}: its disks' own sizes count");
         return false;
     }
     for d in dirs {

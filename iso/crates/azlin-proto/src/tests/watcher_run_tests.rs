@@ -135,7 +135,7 @@ fn k7_9_an_answer_past_the_cap_is_refused_and_not_read_further() {
         panic!("pending");
     };
     assert_eq!(r.unwrap().len(), 3000);
-    assert!(declared_over(Some(" 9000000 "), MAX_REPLY_BYTES));
-    assert!(!declared_over(Some("100"), MAX_REPLY_BYTES));
-    assert!(!declared_over(None, MAX_REPLY_BYTES));
+    assert!(declared_over(Some(" 9000000 "), MAX_REPLY_BYTES.to_usize()));
+    assert!(!declared_over(Some("100"), MAX_REPLY_BYTES.to_usize()));
+    assert!(!declared_over(None, MAX_REPLY_BYTES.to_usize()));
 }

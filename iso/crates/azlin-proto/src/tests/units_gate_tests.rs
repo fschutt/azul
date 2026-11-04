@@ -92,7 +92,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/s3d/pg/compact.rs", 8),
     ("azinit/src/s3d/pg/heal.rs", 4),
     ("azinit/src/s3d/pg/mod.rs", 8),
-    ("azinit/src/s3d/pg/overlay.rs", 2),
+    ("azinit/src/s3d/pg/overlay.rs", 1),
     ("azinit/src/s3d/pg/scrub.rs", 7),
     ("azinit/src/s3d/placed.rs", 5),
     ("azinit/src/s3d/repair.rs", 5),
@@ -172,7 +172,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 
 /// The raw units left, all files together: the sum of [`NOT_CONVERTED`]. It only goes down (the
 /// list "only shrinks", pinned: TESTREVIEW27 found four files added to it in one commit).
-const LEFT: usize = 915;
+const LEFT: usize = 914;
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).

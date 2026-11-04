@@ -47,7 +47,7 @@ async fn exchange(req: Request) -> std::result::Result<(u16, Vec<u8>), String> {
             .await
             .map_err(|e| e.to_string())?;
         let status = resp.status_code();
-        let cap = watcher::MAX_REPLY_BYTES;
+        let cap = watcher::MAX_REPLY_BYTES.to_usize();
         let declared = resp.headers().get("content-length").ok().flatten();
         if watcher::declared_over(declared.as_deref(), cap) {
             return Err(format!("an answer longer than {cap} bytes"));

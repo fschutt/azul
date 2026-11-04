@@ -700,7 +700,7 @@ impl PgEngine {
         if let Some(d) = self.compactions.running() {
             return Err(format!("disk {d} is being compacted; one disk at a time"));
         }
-        let own = self.own_liveness(map, me, store, now);
+        let own = self.own_liveness(map, me, store, azlin_proto::units::UnixSecs::new(now));
         let entries = self.liveness_with(&own);
         let out = liveness::out_set(map, entries.iter(), now);
         let placements = Placer::with_out(map, &out)

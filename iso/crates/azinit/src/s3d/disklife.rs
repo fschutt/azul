@@ -1416,7 +1416,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                     read_timeouts: timeouts_within_hour(&e.timeouts, t),
                 },
                 &Limits::default(),
-                t,
+                azlin_proto::units::UnixSecs::new(t),
             );
             let advised_before = e
                 .row

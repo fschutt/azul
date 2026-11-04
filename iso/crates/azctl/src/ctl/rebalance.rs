@@ -296,7 +296,12 @@ pub fn node_fill_heartbeat(
 /// Whether one server has settled under the published map `epoch` at `now` (unix seconds):
 /// [`azlin_proto::pghealth::settled_under`] within [`azlin_proto::pghealth::SETTLED_FRESH`].
 pub fn settled_under(pg: Option<&PgHealth>, epoch: u64, now: i64) -> bool {
-    azlin_proto::pghealth::settled_under(pg, epoch, now, azlin_proto::pghealth::SETTLED_FRESH)
+    azlin_proto::pghealth::settled_under(
+        pg,
+        epoch,
+        azlin_proto::units::UnixSecs::new(now),
+        azlin_proto::pghealth::SETTLED_FRESH,
+    )
 }
 
 /// A node's PG report with its time `at` (the node's clock) moved onto the control database's

@@ -2,6 +2,7 @@
 
 use crate::disklife::monitor::*;
 use crate::inventory::age_weight_milli;
+use crate::units::UnixSecs;
 
 const HOUR: i64 = 3600;
 const T0: i64 = 1_800_000_000;
@@ -29,7 +30,12 @@ fn week(n: usize) -> Vec<Sample> {
 /// The verdict at the newest sample's time (T0 with none).
 fn run(h: &[Sample]) -> Assessment {
     let now = h.last().map_or(T0, |s| s.at);
-    assess(h, &Faults::default(), &Limits::default(), now)
+    assess(
+        h,
+        &Faults::default(),
+        &Limits::default(),
+        UnixSecs::new(now),
+    )
 }
 
 #[test]
@@ -54,13 +60,18 @@ fn a_disk_without_a_reading_for_a_day_is_not_ok() {
         none.reasons
     );
     let h = week(1008);
-    let fresh = assess(&h, &Faults::default(), &Limits::default(), T0 + 23 * HOUR);
+    let fresh = assess(
+        &h,
+        &Faults::default(),
+        &Limits::default(),
+        UnixSecs::new(T0 + 23 * HOUR),
+    );
     assert_eq!(fresh.level, Level::Ok, "{:?}", fresh.reasons);
     let stale = assess(
         &h,
         &Faults::default(),
         &Limits::default(),
-        T0 + 3 * 24 * HOUR,
+        UnixSecs::new(T0 + 3 * 24 * HOUR),
     );
     assert_eq!(stale.level, Level::Suspect, "{:?}", stale.reasons);
     assert!(
@@ -230,7 +241,7 @@ fn reads_much_slower_than_the_siblings_make_a_disk_suspect_then_drain_it() {
 fn failed_writes_a_vanished_disk_and_read_timeouts_take_it_out_at_once() {
     let h = week(10);
     let l = Limits::default();
-    let out = |f: Faults| assess(&h, &f, &l, T0).level;
+    let out = |f: Faults| assess(&h, &f, &l, UnixSecs::new(T0)).level;
     assert_eq!(
         out(Faults {
             write_failed: true,

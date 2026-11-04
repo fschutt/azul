@@ -257,19 +257,20 @@ fn k1_6_a_read_only_drive_keeps_its_index_line() {
 #[test]
 fn a_leader_with_an_old_control_state_does_not_delete_through_a_pause() {
     use super::delete_pause_refusal;
+    use azlin_proto::units::UnixSecs;
     assert!(
-        delete_pause_refusal(false, None, 100).is_some(),
+        delete_pause_refusal(false, None, UnixSecs::new(100)).is_some(),
         "old state, no pause known"
     );
     assert!(
-        delete_pause_refusal(true, Some(200), 100).is_some(),
+        delete_pause_refusal(true, Some(200), UnixSecs::new(100)).is_some(),
         "the pause holds"
     );
     assert!(
-        delete_pause_refusal(true, Some(100), 100).is_none(),
+        delete_pause_refusal(true, Some(100), UnixSecs::new(100)).is_none(),
         "ended"
     );
-    assert!(delete_pause_refusal(true, None, 100).is_none());
+    assert!(delete_pause_refusal(true, None, UnixSecs::new(100)).is_none());
 }
 
 /// ARCH27 PATTERN (s3d/mod.rs delete throttle): the per-bucket count lived in the leader's

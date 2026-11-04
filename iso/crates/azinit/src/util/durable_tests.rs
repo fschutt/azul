@@ -592,6 +592,13 @@ fn registry_consts() -> Vec<String> {
         .filter_map(|l| l.split_once(" => "))
         .filter_map(|(_, r)| r.split(',').next())
         .filter_map(|path| path.trim().rsplit("::").next())
+        // a registry row ends in a constant (`STICKY_FILE`); a match arm that starts with an
+        // uppercase letter (`Carry::Move => {`) yields `{`, which every line with a brace would name
+        .filter(|c| {
+            !c.is_empty()
+                && c.chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        })
         .map(str::to_string)
         .collect()
 }

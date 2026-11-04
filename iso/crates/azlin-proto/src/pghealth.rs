@@ -521,13 +521,13 @@ impl PgHealth {
 pub fn settled_under(
     h: Option<&PgHealth>,
     epoch: u64,
-    now: i64,
+    now: crate::units::UnixSecs,
     fresh: crate::units::Secs,
 ) -> bool {
     let Some(h) = h else {
         return false;
     };
-    now.abs_diff(h.at) <= fresh.get()
+    now.get().abs_diff(h.at) <= fresh.get()
         && h.settled
         && h.settled_through().is_some_and(|e| e >= epoch)
 }

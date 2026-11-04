@@ -1653,8 +1653,8 @@ fn a_server_add_that_stopped_after_its_row_is_finished_by_the_same_add_again() {
         let spec = || AddSpec {
             name: "n1".into(),
             cluster: "eu1".into(),
-            dc: "fsn1".into(),
-            metro: "fsn".into(),
+            dc: "dc1".into(),
+            metro: "dc".into(),
             profile: slug.clone(),
             info: azlin_proto::inventory::ServerInfo {
                 public_addrs: vec!["203.0.113.5".into()],

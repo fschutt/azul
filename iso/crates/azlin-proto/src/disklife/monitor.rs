@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::inventory;
+use crate::units::UnixSecs;
 
 /// A week, in seconds: the window the counters' growth is measured over.
 pub const WEEK: i64 = 7 * 86_400;
@@ -194,7 +195,7 @@ impl Finding {
 pub const SILENT_COUNTER_SECS: crate::units::Secs = crate::units::Secs::hours(24);
 
 /// The verdict over `history` (oldest first) and the faults seen `now`.
-pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) -> Assessment {
+pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits, now: UnixSecs) -> Assessment {
     verdict(
         findings(history, faults, limits, now),
         history.last(),
@@ -206,7 +207,13 @@ pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) ->
 /// seen now. No sample, or a newest one older than [`SILENT_COUNTER_SECS`], is no reading of
 /// the disk: suspect, never "healthy" (TESTREVIEW27 monitor_tests.rs:40: a disk whose looks all
 /// failed was Ok and judged as of its last sample, days ago).
-pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) -> Vec<Finding> {
+pub fn findings(
+    history: &[Sample],
+    faults: &Faults,
+    limits: &Limits,
+    now: UnixSecs,
+) -> Vec<Finding> {
+    let now = now.get();
     let mut found: Vec<Finding> = Vec::new();
     if faults.write_failed {
         found.push(Finding::new(

@@ -1637,7 +1637,10 @@ impl LivenessSide for Node {
 
     fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)> {
         match self.shards.get() {
-            Some(svc) => self.pg.own_liveness(map, me, &svc.store, t),
+            Some(svc) => {
+                self.pg
+                    .own_liveness(map, me, &svc.store, azlin_proto::units::UnixSecs::new(t))
+            }
             None => Vec::new(),
         }
     }

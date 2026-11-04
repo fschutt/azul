@@ -361,9 +361,9 @@ impl PgEngine {
         map: &ClusterMap,
         me: ServerId,
         store: &ShardStore,
-        now: i64,
+        now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
     ) -> Vec<(Subject, Liveness)> {
-        self.overlay.entries(map, me, store, now)
+        self.overlay.entries(map, me, store, now.get())
     }
 
     /// Puts this server into maintenance until `until` (0 ends it): its next report carries the
@@ -743,7 +743,12 @@ impl PgEngine {
     pub async fn pass(&self, members: &Members, map: Arc<ClusterMap>, now: i64) -> PassReport {
         self.stop.store(false, Ordering::Relaxed);
         let me = members.me;
-        let entries: Vec<(Subject, Liveness)> = self.own_liveness(&map, me, &members.store, now);
+        let entries: Vec<(Subject, Liveness)> = self.own_liveness(
+            &map,
+            me,
+            &members.store,
+            azlin_proto::units::UnixSecs::new(now),
+        );
         let overlay = self.liveness_with(&entries);
         let earlier = self.maps_for(map.clone());
         let view = view_of(map, me, overlay, now, earlier, self.drain_advised()).await;
@@ -1006,7 +1011,12 @@ impl PgEngine {
         req: &check::CheckRequest,
         catalog: Option<&dyn check::Catalog>,
     ) -> (Vec<azlin_proto::pghealth::ChunkCheck>, Vec<String>) {
-        let own = self.own_liveness(&map, members.me, &members.store, now);
+        let own = self.own_liveness(
+            &map,
+            members.me,
+            &members.store,
+            azlin_proto::units::UnixSecs::new(now),
+        );
         let entries = self.liveness_with(&own);
         let earlier = self
             .maps
@@ -1031,7 +1041,12 @@ impl PgEngine {
         use azlin_proto::placement::SHARDS;
         use azlin_proto::shard::Held;
 
-        let own = self.own_liveness(&map, members.me, &members.store, now);
+        let own = self.own_liveness(
+            &map,
+            members.me,
+            &members.store,
+            azlin_proto::units::UnixSecs::new(now),
+        );
         let entries = self.liveness_with(&own);
         let earlier = self
             .maps

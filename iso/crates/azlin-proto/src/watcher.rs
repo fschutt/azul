@@ -1119,7 +1119,7 @@ pub async fn scheduled_run<T, P: std::future::Future<Output = ()>>(
 pub const FETCH_SECS: crate::units::Secs = crate::units::Secs::new(20);
 
 /// The longest answer a watcher host reads (K7-9: `bytes()` took whatever came).
-pub const MAX_REPLY_BYTES: usize = 8 << 20;
+pub const MAX_REPLY_BYTES: crate::units::ByteSize = crate::units::ByteSize::mib(8);
 
 /// An answer's body as it comes, piece by piece (a host's fetch stream).
 pub trait BodyPieces {

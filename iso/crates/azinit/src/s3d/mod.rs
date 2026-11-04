@@ -587,7 +587,11 @@ impl Node {
             }
             let st = self.control.get();
             let until = st.bucket(bucket).and_then(|b| b.lockdown_until);
-            if let Some(why) = delete_pause_refusal(self.control.is_fresh(), until, now()) {
+            if let Some(why) = delete_pause_refusal(
+                self.control.is_fresh(),
+                until,
+                azlin_proto::units::UnixSecs::new(now()),
+            ) {
                 return Err(ProposeError::NotProposed(why));
             }
             self.delete_throttle(bucket)
@@ -3183,13 +3187,17 @@ pub enum SealRefusal {
 
 /// Why the leader refuses a delete under a lockdown's pause (`until`), at `now`: a pause that
 /// holds, or a control state too old (`fresh` false) to say whether one does.
-pub fn delete_pause_refusal(fresh: bool, until: Option<i64>, now: i64) -> Option<String> {
+pub fn delete_pause_refusal(
+    fresh: bool,
+    until: Option<i64>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+) -> Option<String> {
     if !fresh {
         return Some(
             "this leader's control state is too old to check the delete pause; tried again".into(),
         );
     }
-    s3::auth::delete_paused(until, now).then(|| "deletes are paused after a lockdown".into())
+    s3::auth::delete_paused(until, now.get()).then(|| "deletes are paused after a lockdown".into())
 }
 
 /// One delete of `bucket` in the leader's window (`w`: the 10 s window `t` and the count per
@@ -3710,7 +3718,10 @@ mod tests {
             }
         };
         for name in &beside {
-            std::fs::write(d1.join(name), content(name)).unwrap();
+            // a registry file may live in a folder of the home (the TLS key is `tls/node-key.pem`)
+            let path = d1.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content(name)).unwrap();
         }
         settle_state_home(&state::StateHome::at(&ssd), &[d1.clone(), d2.clone()]).unwrap();
         for name in &beside {
