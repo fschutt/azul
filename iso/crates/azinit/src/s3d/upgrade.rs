@@ -872,9 +872,9 @@ mod tests {
         };
         h.histogram.pgs[6] = 5380;
         h.backlog.insert(Priority::Home, 1080);
-        assert_eq!(placed_gate(&h, 2, false), Ok(()));
+        assert_eq!(placed_gate(&h, 2, false, 0), Ok(()));
         h.backlog.insert(Priority::Backfill, 3);
-        let why = placed_gate(&h, 2, false).unwrap_err();
+        let why = placed_gate(&h, 2, false, 0).unwrap_err();
         assert!(
             why.starts_with("3 group(s)") && why.contains("backfill 3"),
             "{why}"

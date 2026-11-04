@@ -12,7 +12,7 @@
 //! A needle changes the index the same way whether the writer just appended it or a rebuild scan
 //! found it ([`Index::apply`]), so a rebuilt index is identical to the one it replaces.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

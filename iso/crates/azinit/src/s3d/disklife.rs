@@ -378,7 +378,7 @@ pub fn sample(
     // a reading init took a day or more ago is no reading now: its counters stop counting, so
     // a disk whose SMART reads stopped is a finding (monitor's silent counter), never "as it
     // was" (TESTREVIEW27 monitor_tests.rs:40)
-    let h = health.filter(|h| h.smart.readable && at.saturating_sub(h.at) < monitor::SILENT_COUNTER_SECS);
+    let h = health.filter(|h| h.smart.readable && at.saturating_sub(h.at) < monitor::SILENT_COUNTER_SECS.to_i64());
     let (total, last_raw) = prev
         .map(|p| (p.io_errors, p.io_errors_raw))
         .unwrap_or((0, 0));

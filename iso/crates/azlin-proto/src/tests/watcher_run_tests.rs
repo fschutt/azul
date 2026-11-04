@@ -116,12 +116,14 @@ fn k7_9_an_answer_past_the_cap_is_refused_and_not_read_further() {
         left: usize::MAX,
         read: 0,
     };
-    let mut fut = std::pin::pin!(read_capped(&mut long, 10 * 1024));
-    let Poll::Ready(r) = fut.as_mut().poll(&mut cx) else {
-        panic!("pending");
-    };
-    assert!(r.unwrap_err().contains("longer than"));
-    drop(fut);
+    {
+        // the pinned future holds `long` until the end of its block
+        let mut fut = std::pin::pin!(read_capped(&mut long, 10 * 1024));
+        let Poll::Ready(r) = fut.as_mut().poll(&mut cx) else {
+            panic!("pending");
+        };
+        assert!(r.unwrap_err().contains("longer than"));
+    }
     assert_eq!(long.read, 11, "read on past the cap");
     let mut short = Endless {
         size: 1000,

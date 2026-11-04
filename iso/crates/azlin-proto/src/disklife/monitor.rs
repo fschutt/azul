@@ -236,7 +236,7 @@ pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) 
         ));
         return found;
     };
-    if now.saturating_sub(n.at) >= SILENT_COUNTER_SECS {
+    if now.saturating_sub(n.at) >= SILENT_COUNTER_SECS.to_i64() {
         found.push(Finding::new(
             Level::Suspect,
             Symptom::NoReading,

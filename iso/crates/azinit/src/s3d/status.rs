@@ -231,6 +231,14 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
     // the admin token's life (B01): azctl renews it after a third
     let (token_set_at, token_expires_at) = node.admin.lifetime_of_current();
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    // read out before the struct is built: a guard held in its literal would live across the
+    // awaits of the fields after it, and the handler's future must be Send
+    let control_error = node
+        .control
+        .last_error
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     NodeAdminStatus {
         node_id: node.node_id,
         name: node.name.clone(),
@@ -286,12 +294,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         audit: node.repair.audit.status(),
         control_fetched_at: UnixSecs::new(st.snap.fetched_at),
         control_fresh: node.control.is_fresh(),
-        control_error: node
-            .control
-            .last_error
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone(),
+        control_error,
         requests: node.stats.requests.load(Ordering::Relaxed),
         errors: node.stats.errors.load(Ordering::Relaxed),
         s3_connections: node.stats.open_connections(),

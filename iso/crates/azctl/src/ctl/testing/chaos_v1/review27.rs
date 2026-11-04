@@ -2189,7 +2189,7 @@ mod tests {
     #[test]
     fn r14_never_copied_losses_clear_the_floor_all_but_once_in_a_billion() {
         // P(a chunk's 6 disks of 12 hold all 3 dead ones) = C(9,3) / C(12,6) = 1/11
-        let p = 84.0 / 924.0;
+        let p: f64 = 84.0 / 924.0;
         let n = R14_UNCOPIED as u64;
         let ln_choose = |n: u64, k: u64| -> f64 {
             (1..=k)

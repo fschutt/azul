@@ -3178,13 +3178,13 @@ fn owner_used_tx(conn: &Connection, bucket: &str) -> Result<u64> {
         .saturating_sub(u64::try_from(shared).unwrap_or(0)))
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 thread_local! {
     /// The rows [`MetaDb::list`] stepped on this thread (K7-5's test).
     static LIST_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[allow(clippy::too_many_arguments)]
 fn put(
     tx: &Transaction<'_>,
     index: u64,

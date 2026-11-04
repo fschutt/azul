@@ -139,6 +139,7 @@ fn k11_the_configs_keys_never_print_and_token_json_keeps_them() {
 macro_rules! has_debug {
     ($t:ty) => {{
         struct Probe<T>(std::marker::PhantomData<T>);
+        #[allow(dead_code)]
         trait NoDebug {
             const HAS: bool = false;
         }

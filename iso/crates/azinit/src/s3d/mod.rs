@@ -4477,7 +4477,7 @@ mod tests {
                         rest.strip_prefix('{')
                             .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()))
                     })
-                    .map(|(at, _)| code[..*at].matches('\n').count() + 1)
+                    .map(|(at, _)| code[..at].matches('\n').count() + 1)
                     .collect()
             },
             &planted,

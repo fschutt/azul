@@ -461,7 +461,7 @@ impl Mem {
 }
 
 impl Source for Mem {
-    fn versions_after(
+    async fn versions_after(
         &self,
         after: &VersionCursor,
         limit: usize,
@@ -473,7 +473,7 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
-    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+    async fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
         self.db
             .lock()
             .unwrap()
@@ -481,7 +481,7 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
-    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+    async fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
         self.db
             .lock()
             .unwrap()
@@ -489,15 +489,15 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
-    fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
+    async fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
         self.snapshot.lock().unwrap().clone()
     }
 
-    fn group_id(&self) -> Read<String> {
+    async fn group_id(&self) -> Read<String> {
         self.group.lock().unwrap().clone()
     }
 
-    fn writer(&self, row: &VersionRow) -> Result<Option<String>, String> {
+    async fn writer(&self, row: &VersionRow) -> Result<Option<String>, String> {
         self.db
             .lock()
             .unwrap()
@@ -1552,12 +1552,12 @@ async fn the_lag_counts_versions_written_since_the_last_round() {
     src.put("a", b"one", 100);
     let mut st = CopyState::default();
     step(&src, &c, &mut st, 50, 200).await.unwrap();
-    assert_eq!(live_lag(&src, &st, 250).get(), 0);
+    assert_eq!(live_lag(&src, &st, 250).await.get(), 0);
     src.put("b", b"two", 300);
-    assert_eq!(live_lag(&src, &st, 400).get(), 100, "b waits since 300");
+    assert_eq!(live_lag(&src, &st, 400).await.get(), 100, "b waits since 300");
     dav.lock().unwrap().refuse = Some(503);
     assert!(step(&src, &c, &mut st, 50, 500).await.is_err());
-    assert_eq!(live_lag(&src, &st, 900).get(), 700, "no success since 200");
+    assert_eq!(live_lag(&src, &st, 900).await.get(), 700, "no success since 200");
 }
 
 /// "The copy has every version" is a fact, not an age: a version written in the current second
@@ -1570,12 +1570,12 @@ async fn a_version_written_this_second_waits_though_its_lag_is_0() {
     let c = client(&url);
     let src = Mem::new();
     let mut st = CopyState::default();
-    assert_eq!(waiting(&src, &st), Some(false), "nothing written yet");
+    assert_eq!(waiting(&src, &st).await, Some(false), "nothing written yet");
     src.put("a", b"one", 100);
-    assert_eq!(live_lag(&src, &st, 100).get(), 0, "written this second");
-    assert_eq!(waiting(&src, &st), Some(true));
+    assert_eq!(live_lag(&src, &st, 100).await.get(), 0, "written this second");
+    assert_eq!(waiting(&src, &st).await, Some(true));
     step(&src, &c, &mut st, 50, 100).await.unwrap();
-    assert_eq!(waiting(&src, &st), Some(false), "copied");
+    assert_eq!(waiting(&src, &st).await, Some(false), "copied");
 }
 
 /// A version whose bytes cannot be read (a chunk lost before it was copied, or a disk away) does
@@ -1601,7 +1601,7 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
         .await
         .unwrap()
         .is_some());
-    assert_eq!(live_lag(&src, &st, 300).get(), 0, "nothing waits behind it");
+    assert_eq!(live_lag(&src, &st, 300).await.get(), 0, "nothing waits behind it");
     src.broken.lock().unwrap().clear();
     // tried again once its wait is over (R18), not at every round before
     step(&src, &c, &mut st, 50, 400).await.unwrap();
@@ -3534,14 +3534,14 @@ fn a_damaged_offsite_tried_file_is_an_event_and_keeps_no_empty_list() {
 /// cursor loads, and the failure counted from the round's own start, so after a restart (or at
 /// every round) the failure age was 0 and an empty or caught-up group showed no lag at all. It
 /// counts from the last success this server kept in its saved state now.
-#[test]
-fn k4_a_copy_that_does_not_answer_lags_from_the_last_success_kept_here() {
+#[tokio::test]
+async fn k4_a_copy_that_does_not_answer_lags_from_the_last_success_kept_here() {
     let src = Mem::new();
     let saved = CopyState {
         updated_at: 1_000,
         ..CopyState::default()
     };
-    let st = unloaded_state(&src, "the copy's cursor: 503", Some(&saved), 9_000, 9_500);
+    let st = unloaded_state(&src, "the copy's cursor: 503", Some(&saved), 9_000, 9_500).await;
     assert_eq!(st.failing_since, Some(1_000));
     assert_eq!(st.lag.get(), 8_500, "nothing is pending; the failure is");
     assert_eq!(st.last_error.as_deref(), Some("the copy's cursor: 503"));
@@ -3551,14 +3551,14 @@ fn k4_a_copy_that_does_not_answer_lags_from_the_last_success_kept_here() {
         failing_since: Some(500),
         ..CopyState::default()
     };
-    let st = unloaded_state(&src, "e", Some(&failing), 9_000, 9_500);
+    let st = unloaded_state(&src, "e", Some(&failing), 9_000, 9_500).await;
     assert_eq!(st.lag.get(), 9_000);
     // none saved here: from when this server's copier took its turn
-    let st = unloaded_state(&src, "e", None, 9_000, 9_500);
+    let st = unloaded_state(&src, "e", None, 9_000, 9_500).await;
     assert_eq!(st.lag.get(), 500);
     // pending versions still count from the start of the group
     src.put("a", b"one", 100);
-    let st = unloaded_state(&src, "e", Some(&saved), 9_000, 9_500);
+    let st = unloaded_state(&src, "e", Some(&saved), 9_000, 9_500).await;
     assert_eq!(st.lag.get(), 9_400);
 }
 

@@ -360,7 +360,7 @@ impl Mem {
 }
 
 impl Source for Mem {
-    fn versions_after(
+    async fn versions_after(
         &self,
         after: &VersionCursor,
         limit: usize,
@@ -372,7 +372,7 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
-    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+    async fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
         self.db
             .lock()
             .unwrap()
@@ -380,7 +380,7 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
-    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+    async fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
         self.db
             .lock()
             .unwrap()
@@ -388,7 +388,7 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
-    fn snapshot(&self) -> Option<VerifiedSnapshot> {
+    async fn snapshot(&self) -> Option<VerifiedSnapshot> {
         self.snapshot.lock().unwrap().clone()
     }
 
@@ -562,19 +562,19 @@ impl Renumbered {
 }
 
 impl Source for Renumbered {
-    fn versions_after(
+    async fn versions_after(
         &self,
         after: &VersionCursor,
         limit: usize,
     ) -> Result<Vec<VersionRow>, String> {
-        self.mem.versions_after(after, limit)
+        self.mem.versions_after(after, limit).await
     }
 
-    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
-        self.mem.version(row)
+    async fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+        self.mem.version(row).await
     }
 
-    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+    async fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
         Ok(self
             .log
             .lock()
@@ -586,7 +586,7 @@ impl Source for Renumbered {
             .collect())
     }
 
-    fn snapshot(&self) -> Option<VerifiedSnapshot> {
+    async fn snapshot(&self) -> Option<VerifiedSnapshot> {
         None
     }
 
@@ -1028,7 +1028,7 @@ struct OneVersion {
 }
 
 impl Source for OneVersion {
-    fn versions_after(
+    async fn versions_after(
         &self,
         after: &VersionCursor,
         _limit: usize,
@@ -1040,15 +1040,15 @@ impl Source for OneVersion {
         })
     }
 
-    fn version(&self, _row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+    async fn version(&self, _row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
         Ok(Some(self.meta.clone()))
     }
 
-    fn purges_after(&self, _seq: i64, _limit: usize) -> Result<Vec<PurgeRow>, String> {
+    async fn purges_after(&self, _seq: i64, _limit: usize) -> Result<Vec<PurgeRow>, String> {
         Ok(Vec::new())
     }
 
-    fn snapshot(&self) -> Option<VerifiedSnapshot> {
+    async fn snapshot(&self) -> Option<VerifiedSnapshot> {
         None
     }
 
