@@ -116,7 +116,7 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             .and_then(|m| m.current())
             .ok_or("placed storage without a map")?;
         let alone = !needs_maintenance(&current.map);
-        placed_gate(&node.pg.health(), current.memory.epoch, alone)?;
+        placed_gate(&node.pg.health(), current.memory.epoch, alone, now())?;
         for s in current
             .map
             .servers
@@ -151,22 +151,20 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             Err(e) => return Err(format!("{} does not answer: {e}", n.name)),
         }
     }
+    // the block's missing pieces by the rule `azctl release` reads the heartbeats with: the
+    // ones repair can rebuild hold it, a lost chunk's do not (ARCH27 K1-5)
     let k = node.layout().k;
-    let rebuildable = node.sm.lock().missing_rebuildable(k, 10_000);
-    match rebuildable {
-        Ok(Some(false)) => {}
-        Ok(Some(true)) => {
-            // the count is for the message only: the gate is already closed
-            let n = match node.sm.lock().missing_count(None) {
-                Read::Found(n) => n.to_string(),
-                Read::Absent | Read::Failed(_) => "an unknown number of".into(),
-            };
-            return Err(format!(
-                "{n} missing piece(s) in the block, rebuildable ones among them"
-            ));
-        }
-        Ok(None) => return Err("more than 10000 missing pieces in the block".into()),
-        Err(e) => return Err(format!("the missing pieces do not read: {e}")),
+    let missing = match node
+        .sm
+        .lock()
+        .missing_rebuildable(None, k, super::status::MISSING_SCAN)
+    {
+        Read::Found(n) => Some(n),
+        Read::Absent | Read::Failed(_) => Some(azlin_proto::control::MISSING_UNKNOWN),
+    };
+    let blockers = azlin_proto::control::rollout_blockers(missing, None);
+    if !blockers.is_empty() {
+        return Err(format!("the block: {}", blockers.join(", ")));
     }
     if node
         .repair
@@ -180,8 +178,10 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
 }
 
 /// The part of the v1 gate a node judges from its own placement-group engine (`h`, its last
-/// report) under the map epoch it holds: every group it acts for is whole and settled under that
-/// epoch, nothing waits for repair and no chunk is lost. Going down then leaves each group the
+/// report, judged at `now`) under the map epoch it holds: the report is fresh, every group it
+/// acts for is whole and settled under that epoch
+/// ([`azlin_proto::pghealth::settled_under`], the rule azctl's watch and `map apply` use), nothing
+/// waits for repair and no chunk is lost. Going down then leaves each group the
 /// shards the rule keeps on the other servers. A server that is the whole cluster (`alone`, stage
 /// 0) goes down whole anyway, as its planned maintenance: only its groups' redundancy counts
 /// then, and a backfill (a disk joined, a disk draining) or a balance move goes on after the
@@ -190,10 +190,19 @@ pub fn placed_gate(
     h: &azlin_proto::pghealth::PgHealth,
     map_epoch: u64,
     alone: bool,
+    now: i64,
 ) -> Result<(), String> {
+    use azlin_proto::pghealth::{settled_under, SETTLED_FRESH};
     let Some(at) = h.epoch else {
         return Err("the placement-group engine has not reported yet".into());
     };
+    if now.abs_diff(h.at) > SETTLED_FRESH.get() {
+        return Err(format!(
+            "the placement-group engine's last report is from {}, more than {} s from now",
+            h.at,
+            SETTLED_FRESH.get()
+        ));
+    }
     if at != map_epoch {
         return Err(format!(
             "the placement-group engine last reported under epoch {at}, the node holds {map_epoch}"
@@ -237,7 +246,7 @@ pub fn placed_gate(
             held.join(", ")
         ));
     }
-    if !h.settled && !alone {
+    if !alone && !settled_under(Some(h), map_epoch, now, SETTLED_FRESH) {
         return Err("the placement-group engine has not settled under the current map".into());
     }
     Ok(())
@@ -260,7 +269,6 @@ pub fn needs_maintenance(map: &azlin_proto::placement::ClusterMap) -> bool {
 /// servers then count it in maintenance (writes use substitutes, nothing is rebuilt) until it is
 /// back, whose first report clears the flag, or the flag ends. True when a flag was set.
 pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
-    use azlin_proto::placement::liveness::{Liveness, Subject};
     use azlin_proto::raft::{LiveFact, RaftRequest};
     let (Some(svc), Some(cur)) = (
         node.shards.get(),
@@ -274,10 +282,10 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
     let me = u32::try_from(node.node_id).map_err(|_| "a node id above u32".to_string())?;
     let t = now();
     let until = t + MAINTENANCE_SECS.to_i64();
-    node.maintenance_until
-        .store(until, std::sync::atomic::Ordering::Relaxed);
-    let mut entries = node.pg.overlay.entries(&cur.map, me, &svc.store, t);
-    entries.push((Subject::Server(me), Liveness::Maintenance { until }));
+    // this server's own facts carry the flag from here on, the report below and the liveness
+    // loop's alike
+    node.pg.set_server_maintenance(until);
+    let entries = node.pg.own_liveness(&cur.map, me, &svc.store, t);
     let req = RaftRequest::Liveness {
         reporter: me,
         at: 0,
@@ -286,8 +294,7 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
     match node.propose(req).await {
         Ok(_) => Ok(true),
         Err(e) => {
-            node.maintenance_until
-                .store(0, std::sync::atomic::Ordering::Relaxed);
+            node.pg.set_server_maintenance(0);
             Err(format!("its maintenance flag was not committed: {e}"))
         }
     }
@@ -297,8 +304,7 @@ pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
 /// now, and the group's table drops the flag with it.
 pub(crate) async fn leave_maintenance(node: &Node) {
     use azlin_proto::raft::{LiveFact, RaftRequest};
-    node.maintenance_until
-        .store(0, std::sync::atomic::Ordering::Relaxed);
+    node.pg.set_server_maintenance(0);
     let (Some(svc), Some(cur), Ok(me)) = (
         node.shards.get(),
         node.control.map().and_then(|m| m.current()),
@@ -306,7 +312,7 @@ pub(crate) async fn leave_maintenance(node: &Node) {
     ) else {
         return;
     };
-    let entries = node.pg.overlay.entries(&cur.map, me, &svc.store, now());
+    let entries = node.pg.own_liveness(&cur.map, me, &svc.store, now());
     let req = RaftRequest::Liveness {
         reporter: me,
         at: 0,
@@ -781,25 +787,52 @@ mod tests {
             ..PgHealth::default()
         };
         h.histogram.pgs[6] = 16384;
-        assert_eq!(placed_gate(&h, 2, false), Ok(()));
+        assert_eq!(placed_gate(&h, 2, false, 0), Ok(()));
         assert!(
-            placed_gate(&h, 3, false).is_err(),
+            placed_gate(&h, 3, false, 0).is_err(),
             "a report under an older epoch"
         );
         let mut short = h.clone();
         short.histogram.pgs[6] -= 1;
         short.histogram.pgs[5] = 1;
-        assert!(placed_gate(&short, 2, false).is_err(), "a group at 5 of 6");
-        assert!(placed_gate(&short, 2, true).is_err(), "alone too");
+        assert!(placed_gate(&short, 2, false, 0).is_err(), "a group at 5 of 6");
+        assert!(placed_gate(&short, 2, true, 0).is_err(), "alone too");
         let mut moving = h.clone();
         moving.settled = false;
-        assert!(placed_gate(&moving, 2, false).is_err(), "not settled");
+        assert!(placed_gate(&moving, 2, false, 0).is_err(), "not settled");
         let mut lost = h.clone();
         lost.lost_chunks = 1;
-        assert!(placed_gate(&lost, 2, false).is_err(), "a lost chunk");
+        assert!(placed_gate(&lost, 2, false, 0).is_err(), "a lost chunk");
         let mut none = h.clone();
         none.epoch = None;
-        assert!(placed_gate(&none, 2, false).is_err(), "no report yet");
+        assert!(placed_gate(&none, 2, false, 0).is_err(), "no report yet");
+    }
+
+    /// ARCH27 K1-4 (RF6): the gate read the engine's `settled` alone, so a report that stopped
+    /// coming (an engine stuck for an hour) still opened it; it judges by the rule azctl's watch
+    /// and `map apply` use, freshness included.
+    #[test]
+    fn k1_4_the_v1_gate_takes_no_stale_engine_report_as_settled() {
+        use azlin_proto::pghealth::{PgHealth, SETTLED_FRESH};
+        let at = 4_000_000_000;
+        let mut h = PgHealth {
+            at,
+            epoch: Some(2),
+            settled_epoch: Some(2),
+            acting_pgs: 16384,
+            settled: true,
+            ..PgHealth::default()
+        };
+        h.histogram.pgs[6] = 16384;
+        assert_eq!(placed_gate(&h, 2, false, at + 30), Ok(()));
+        let late = at + SETTLED_FRESH.to_i64() + 1;
+        assert!(placed_gate(&h, 2, false, late).is_err(), "a stale report");
+        assert!(placed_gate(&h, 2, true, late).is_err(), "alone too");
+        h.settled_epoch = Some(1);
+        assert!(
+            placed_gate(&h, 2, false, at + 30).is_err(),
+            "settled only under an older epoch"
+        );
     }
 
     /// A server that is the whole cluster (stage 0) goes down whole for its upgrade whatever it
@@ -818,10 +851,10 @@ mod tests {
         };
         h.histogram.pgs[6] = 16384;
         h.backlog.insert(Priority::Backfill, 26);
-        assert_eq!(placed_gate(&h, 2, true), Ok(()));
-        assert!(placed_gate(&h, 2, false).is_err(), "with other servers");
+        assert_eq!(placed_gate(&h, 2, true, 0), Ok(()));
+        assert!(placed_gate(&h, 2, false, 0).is_err(), "with other servers");
         h.backlog.insert(Priority::Degraded, 1);
-        assert!(placed_gate(&h, 2, true).is_err(), "a group at 5 of 6 waits");
+        assert!(placed_gate(&h, 2, true, 0).is_err(), "a group at 5 of 6 waits");
     }
 
     /// CHAOSSTORE28 upgrade-in-maintenance: groups whose six shards are home and whose

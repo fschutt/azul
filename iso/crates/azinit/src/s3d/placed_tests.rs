@@ -313,10 +313,13 @@ fn a_disk_in_maintenance_takes_no_new_shard_and_stays_in_the_placement() {
     let (_d, cache) = loaded(&m);
     let pg = pg_of(&[3u8; 16]);
     let home = Placer::new(&m).place(pg).unwrap().disks[0];
-    cache.set_overlay(vec![(
-        Subject::Disk(home),
-        Liveness::Maintenance { until: i64::MAX },
-    )]);
+    cache.set_overlay(
+        ClusterView::committed(vec![(
+            Subject::Disk(home),
+            Liveness::Maintenance { until: i64::MAX },
+        )]),
+        &[],
+    );
     assert!(!cache.may_hold(home, pg, 0), "no put while in maintenance");
     let v = cache.view().unwrap();
     assert!(v.skip().disks.contains(&home), "writers go around it");
@@ -334,13 +337,16 @@ fn a_disk_down_with_io_errors_leaves_the_placement_at_once() {
     let (_d, cache) = loaded(&m);
     let pg = pg_of(&[3u8; 16]);
     let home = Placer::new(&m).place(pg).unwrap().disks[0];
-    cache.set_overlay(vec![(
-        Subject::Disk(home),
-        Liveness::Down {
-            since: crate::util::now(),
-            io_errors: true,
-        },
-    )]);
+    cache.set_overlay(
+        ClusterView::committed(vec![(
+            Subject::Disk(home),
+            Liveness::Down {
+                since: crate::util::now(),
+                io_errors: true,
+            },
+        )]),
+        &[],
+    );
     let v = cache.view().unwrap();
     assert_ne!(v.check.placer().place(pg).unwrap().disks[0], home);
 }
@@ -891,9 +897,9 @@ impl LivenessSide for FakeLiveness {
     fn committed(&self) -> Read<Vec<(Subject, Liveness)>> {
         Read::Found(self.committed.clone())
     }
-    fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
+    fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
         self.log.lock().unwrap().push("overlay");
-        *self.overlay.lock().unwrap() = overlay;
+        *self.overlay.lock().unwrap() = view.with_own(own);
     }
     fn overlay_seen(&self) {
         self.log.lock().unwrap().push("seen");
@@ -935,18 +941,18 @@ async fn the_first_overlay_is_in_before_the_report_is_proposed() {
         overlay,
         vec![
             (
+                Subject::Server(1),
+                Liveness::Maintenance { until: T0 + 600 }
+            ),
+            (
                 Subject::Server(2),
                 Liveness::Down {
                     since: T0 - 50,
                     io_errors: false,
                 },
             ),
-            (
-                Subject::Server(1),
-                Liveness::Maintenance { until: T0 + 600 }
-            ),
         ],
-        "the committed table with this server's own facts over it"
+        "this server's own facts, then the committed table for the rest"
     );
     // a report that went through is not proposed again while it stands
     let side = FakeLiveness::new(&m, false);

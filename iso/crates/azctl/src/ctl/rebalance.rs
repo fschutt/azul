@@ -293,22 +293,10 @@ pub fn node_fill_heartbeat(
     }
 }
 
-/// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
-/// older one says nothing about now (`map apply` counts its servers by the same bound).
-pub const SETTLED_FRESH_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
-
-/// Whether one server has settled under the published map `epoch` at `now` (unix seconds): its
-/// PG engine's report `pg` (none: it did not answer, or never reported) is fresh, says every
-/// group it acts for is whole and in place, and names `epoch` or a later one as settled. ARCH27
-/// K1-4: a server that did not answer, had no report, or settled under an older version counted
-/// as settled, and the watch stopped before any server had polled the new version.
+/// Whether one server has settled under the published map `epoch` at `now` (unix seconds):
+/// [`azlin_proto::pghealth::settled_under`] within [`azlin_proto::pghealth::SETTLED_FRESH`].
 pub fn settled_under(pg: Option<&PgHealth>, epoch: u64, now: i64) -> bool {
-    let Some(h) = pg else {
-        return false;
-    };
-    // a report from before `settled_epoch` names the epoch it works under while settled
-    let under = h.settled_epoch.or(if h.settled { h.epoch } else { None });
-    now.abs_diff(h.at) <= SETTLED_FRESH_SECS.get() && h.settled && under.is_some_and(|e| e >= epoch)
+    azlin_proto::pghealth::settled_under(pg, epoch, now, azlin_proto::pghealth::SETTLED_FRESH)
 }
 
 /// A node's PG report with its time `at` (the node's clock) moved onto the control database's

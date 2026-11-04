@@ -3418,6 +3418,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
         let v = LeaderView {
             db,
             snap: &snap,
+            frozen_bytes: &std::collections::HashMap::new(),
             now: 1000,
             me: 1,
             group_speaks_6: true,

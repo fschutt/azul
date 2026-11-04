@@ -32,6 +32,7 @@ pub mod announce;
 #[cfg(feature = "approvals")]
 pub mod approval;
 pub mod backup;
+pub mod cadence;
 pub mod claim;
 pub mod control;
 pub mod creds;

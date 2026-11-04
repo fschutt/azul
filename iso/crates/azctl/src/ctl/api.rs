@@ -719,6 +719,10 @@ pub fn setup_approver_change(
 /// The pending request and the waiting screen's status; a paired phone's record.
 pub use azlin_pair::approve::{DeskStatus, PendingView};
 pub use azlin_pair::DeviceRecord;
+/// The contract version of the documents the library writes (AzCtl reads this one).
+pub use super::out::CONTRACT;
+/// How long a phone is asked for an approval: the library's request lives this long.
+pub const APPROVAL_TTL_SECS: azlin_proto::units::Secs = azlin_pair::APPROVAL_TTL_SECS;
 
 /// The current approver list (walked from the genesis), the phones paired with this computer,
 /// this computer's id and name.

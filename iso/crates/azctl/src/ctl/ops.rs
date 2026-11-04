@@ -759,10 +759,11 @@ impl Ops {
             + rr.first().map(|r| int(r, "n")).unwrap_or(0);
         let repairs_running = statuses
             .iter()
-            .filter(|s| s.missing_pieces.unwrap_or(0) > 0)
+            .filter(|s| s.repair_left() > 0)
             .map(|s| RepairRunning {
                 node: name_of(&nodes, s.node_id),
                 missing_pieces: s.missing_pieces.unwrap_or(0),
+                pg_short_groups: s.pg_short_groups.unwrap_or(0),
                 eta_secs: s.repair_eta.unwrap_or(0),
             })
             .collect();
@@ -982,12 +983,14 @@ impl Ops {
                 .map(|n| {
                     let st = statuses.iter().find(|s| s.node_id == n.id);
                     let missing = st.and_then(|s| s.missing_pieces).unwrap_or(0);
+                    let left = st.map_or(0, NodeStatus::repair_left);
                     RepairNode {
                         name: n.name.clone(),
                         missing_pieces: missing,
+                        pg_short_groups: st.and_then(|s| s.pg_short_groups).unwrap_or(0),
                         bytes_left: st.and_then(|s| s.repair_bytes_left).unwrap_or(0),
                         rate_bytes_per_sec: st.and_then(|s| s.repair_rate).unwrap_or(0),
-                        eta_secs: if missing > 0 {
+                        eta_secs: if left > 0 {
                             st.and_then(|s| s.repair_eta)
                         } else {
                             None
@@ -1483,7 +1486,10 @@ pub struct NodeRow {
     pub heartbeat_age_secs: Option<i64>,
     pub disk_used: i64,
     pub disk_total: i64,
+    /// Pieces repair can rebuild (a lost chunk's are not among them).
     pub missing_pieces: i64,
+    /// Placement groups short of shards (ARCH27 K1-10: their own count).
+    pub pg_short_groups: i64,
     pub repair_bytes_left: i64,
     pub repair_rate: i64,
     pub repair_eta_secs: Option<i64>,
@@ -1535,6 +1541,7 @@ pub fn node_row(
         (false, true) => "up",
     };
     let missing = st.and_then(|s| s.missing_pieces).unwrap_or(0);
+    let left = st.map_or(0, NodeStatus::repair_left);
     NodeRow {
         name: n.name.clone(),
         id: n.id,
@@ -1549,9 +1556,10 @@ pub fn node_row(
         disk_used: st.and_then(|s| s.disk_used).unwrap_or(0),
         disk_total: st.and_then(|s| s.disk_total).unwrap_or(0),
         missing_pieces: missing,
+        pg_short_groups: st.and_then(|s| s.pg_short_groups).unwrap_or(0),
         repair_bytes_left: st.and_then(|s| s.repair_bytes_left).unwrap_or(0),
         repair_rate: st.and_then(|s| s.repair_rate).unwrap_or(0),
-        repair_eta_secs: if missing > 0 {
+        repair_eta_secs: if left > 0 {
             st.and_then(|s| s.repair_eta)
         } else {
             None
@@ -1647,10 +1655,11 @@ pub fn status_text(doc: &StatusDoc) -> String {
                 .unwrap_or_default()
         ));
         for n in &b.nodes {
-            let repair = if n.missing_pieces > 0 {
+            let repair = if azlin_proto::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0 {
                 format!(
-                    "  repairing {} pieces, {} left, {}/s, eta {}",
+                    "  repairing {} pieces, {} group(s), {} left, {}/s, eta {}",
                     n.missing_pieces,
+                    n.pg_short_groups,
                     human_bytes(n.repair_bytes_left.max(0) as u64),
                     human_bytes(n.repair_rate.max(0) as u64),
                     human_secs(n.repair_eta_secs.unwrap_or(0))
@@ -1909,6 +1918,8 @@ pub struct ErrorCount {
 pub struct RepairRunning {
     pub node: String,
     pub missing_pieces: i64,
+    /// Placement groups short of shards (ARCH27 K1-10).
+    pub pg_short_groups: i64,
     pub eta_secs: i64,
 }
 
@@ -2015,9 +2026,10 @@ pub fn report_text(d: &ReportDoc) -> String {
             d.repairs_running
                 .iter()
                 .map(|r| format!(
-                    "{} ({} pieces, eta {})",
+                    "{} ({} pieces, {} group(s), eta {})",
                     r.node,
                     r.missing_pieces,
+                    r.pg_short_groups,
                     human_secs(r.eta_secs)
                 ))
                 .collect::<Vec<_>>()
@@ -2233,7 +2245,10 @@ pub struct RepairDoc {
 #[derive(Debug, Clone, Serialize)]
 pub struct RepairNode {
     pub name: String,
+    /// Pieces repair can rebuild (a lost chunk's are not among them).
     pub missing_pieces: i64,
+    /// Placement groups short of shards (ARCH27 K1-10: their own count).
+    pub pg_short_groups: i64,
     pub bytes_left: i64,
     pub rate_bytes_per_sec: i64,
     pub eta_secs: Option<i64>,
@@ -2244,9 +2259,10 @@ pub fn repair_text(doc: &RepairDoc) -> String {
     let mut out = format!("block {} ({}+{})\n", doc.block, doc.k, doc.m);
     for n in &doc.nodes {
         out.push_str(&format!(
-            "  {:<4} missing {:<8} left {:<10} rate {:<10} eta {:<10} last scrub {}\n",
+            "  {:<4} missing {:<8} short groups {:<6} left {:<10} rate {:<10} eta {:<10} last scrub {}\n",
             n.name,
             n.missing_pieces,
+            n.pg_short_groups,
             human_bytes(n.bytes_left.max(0) as u64),
             format!("{}/s", human_bytes(n.rate_bytes_per_sec.max(0) as u64)),
             n.eta_secs.map(human_secs).unwrap_or_else(|| "-".into()),

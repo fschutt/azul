@@ -699,6 +699,12 @@ pub struct NodeStatus {
     /// against [`DB_NOW_SQL`] alone ([`Heard`]).
     #[serde(default)]
     pub received_at: Option<i64>,
+    /// The placement groups its PG engine counts short of shards (`pg_health`'s histogram below
+    /// 6); none from a node without placed storage, [`MISSING_UNKNOWN`] for a report that does
+    /// not decode. Its own fact beside `missing_pieces` (ARCH27 K1-10: the heartbeat added the two,
+    /// and every reader took the sum for its own unit).
+    #[serde(default)]
+    pub pg_short_groups: Option<i64>,
     /// How long ago the control database took this heartbeat, by its own clock, when the row was
     /// read with [`DB_NOW_SQL`] as `db_now` ([`Heard::age_or_reported`]); none otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -799,6 +805,66 @@ impl NodeStatus {
     pub fn nothing_missing(&self) -> bool {
         self.missing_pieces == Some(0)
     }
+
+    /// What holds a rollout at this node, by its heartbeat ([`rollout_blockers`]); empty: the
+    /// gate is open here.
+    pub fn rollout_blockers(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.ready {
+            out.push("not ready".to_string());
+        }
+        out.extend(rollout_blockers(self.missing_pieces, self.pg_short_groups));
+        out
+    }
+
+    /// What repair still has to do here: the missing pieces it can rebuild and the placement
+    /// groups short of shards, each going down is progress (the repair-stuck alert); an unknown
+    /// count adds nothing (it pages as `meta_corrupt`).
+    pub fn repair_left(&self) -> i64 {
+        repair_left(self.missing_pieces.unwrap_or(0), self.pg_short_groups.unwrap_or(0))
+    }
+}
+
+/// The one rollout rule for the node's own upgrade gate and `azctl release` (ARCH27 K1-5, RF6):
+/// a missing piece repair can still rebuild (`missing`, [`NodeStatus::missing_pieces`]) or a
+/// placement group short of shards (`pg_short`) holds it, and so does a count that is unknown
+/// ([`MISSING_UNKNOWN`]) or, for the pieces, not reported. A block-store chunk that is lost never
+/// holds it: no wait brings it back, and a rollout that stopped at it stopped for good, security
+/// releases too. A placement group's lost chunk waits for the off-site copy, and its group counts
+/// among the short ones until it is back.
+pub fn rollout_blockers(missing: Option<i64>, pg_short: Option<i64>) -> Vec<String> {
+    let mut out = Vec::new();
+    match missing {
+        Some(0) => {}
+        Some(n) if n > 0 => out.push(format!("{n} missing piece(s) repair can rebuild")),
+        Some(_) => out.push("its missing pieces do not read".to_string()),
+        None => out.push("no missing-pieces count reported".to_string()),
+    }
+    match pg_short {
+        None | Some(0) => {}
+        Some(n) if n > 0 => out.push(format!("{n} placement group(s) short of shards")),
+        Some(_) => out.push("its placement-group report does not read".to_string()),
+    }
+    out
+}
+
+/// What repair still has to do ([`NodeStatus::repair_left`]): `missing` rebuildable pieces and
+/// `pg_short` groups, each counted only when known.
+pub fn repair_left(missing: i64, pg_short: i64) -> i64 {
+    missing.max(0).saturating_add(pg_short.max(0))
+}
+
+/// The placement groups short of shards in a heartbeat's `pg_health` JSON
+/// ([`NodeStatus::pg_short_groups`]): none without one, [`MISSING_UNKNOWN`] when it does not
+/// decode.
+pub fn pg_short_groups(pg_health: Option<&str>) -> Option<i64> {
+    let text = pg_health?;
+    Some(
+        match serde_json::from_str::<crate::pghealth::PgHealth>(text) {
+            Ok(h) => i64::try_from(h.histogram.below(6)).unwrap_or(i64::MAX),
+            Err(_) => MISSING_UNKNOWN,
+        },
+    )
 }
 
 /// Everything a node reads from Turso, in one struct, written to `control-cache.json` (§4.6).
@@ -1758,6 +1824,7 @@ pub mod rows {
             reported_at: r.opt_i64("reported_at"),
             failed_disks: r.opt_str("failed_disks"),
             received_at: r.opt_i64("received_at"),
+            pg_short_groups: crate::control::pg_short_groups(r.opt_str("pg_health").as_deref()),
             heard_age: r.opt_i64("db_now").and_then(|db_now| {
                 Heard::new(db_now, r.opt_i64("received_at"), r.opt_i64("reported_at"))
                     .age_or_reported()

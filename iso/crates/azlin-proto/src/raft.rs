@@ -621,6 +621,7 @@ pub fn scoped_request_id(id: [u8; 16], from: u64, inner: &RaftRequest) -> [u8; 1
 /// The protocol a bucket move's switch and sweep need on every node of both blocks: DeleteMoved
 /// and PutIfMoved (OD21). A move waits for it before its freeze.
 pub const MOVE_PROTOCOL: u32 = 5;
+const _: () = assert!(MOVE_PROTOCOL <= PROTOCOL, "a move needs no protocol a node does not speak");
 
 /// The protocol of a node that does not say which one it speaks: every release before the
 /// version gate reads the variants up to [`RaftRequest::Charged`].

@@ -1840,30 +1840,37 @@ impl MetaDb {
         Ok((ids, next))
     }
 
-    /// Whether a missing piece anywhere in the block can be rebuilt (its chunk keeps k other
-    /// locators): the upgrade gate waits for those only. `Some(true)` at the first one,
-    /// `Some(false)` when every missing piece belongs to a lost chunk, `None` when more than `scan`
-    /// rows exist and none of those read was rebuildable (the gate keeps waiting).
-    pub fn missing_rebuildable(&self, k: usize, scan: usize) -> Result<Option<bool>> {
-        let mut st = self.conn.prepare(
-            "select missing.slot, chunks.pieces from missing join chunks on chunks.id = missing.chunk_id limit ?1",
-        )?;
-        let rows = st.query_map(params![(scan as i64).saturating_add(1)], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })?;
-        let mut n = 0usize;
-        for r in rows {
-            let (slot, pieces) = r?;
-            n += 1;
-            if n > scan {
-                return Ok(None);
+    /// The missing pieces repair can still rebuild (ARCH27 K1-5, K1-10): of `slot` (none: of the
+    /// whole block), those whose chunk keeps `k` other locators ([`crate::s3d::repair::rebuildable`]);
+    /// a lost chunk's pieces are not among them. The heartbeat's `missing_pieces` and the upgrade
+    /// gate count by this one rule ([`azlin_proto::control::rollout_blockers`]). At most `scan`
+    /// rows are decoded; the ones past them count as rebuildable, so a long list never reads as
+    /// nothing to wait for.
+    pub fn missing_rebuildable(&self, slot: Option<u32>, k: usize, scan: usize) -> Read<i64> {
+        let total = match self.missing_count(slot) {
+            Read::Found(n) => n,
+            Read::Absent => return Read::Failed("the missing pieces: no count".into()),
+            Read::Failed(e) => return Read::Failed(e),
+        };
+        let count = || -> Result<i64> {
+            let mut st = self.conn.prepare(
+                "select missing.slot, chunks.pieces from missing join chunks on chunks.id = missing.chunk_id where ?1 is null or missing.slot = ?1 limit ?2",
+            )?;
+            let rows = st.query_map(
+                params![slot, i64::try_from(scan).unwrap_or(i64::MAX)],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )?;
+            let mut lost = 0i64;
+            for r in rows {
+                let (slot, pieces) = r?;
+                let pieces: Vec<Option<Locator>> = dec(&pieces)?;
+                if !crate::s3d::repair::rebuildable(&pieces, slot as u32, k) {
+                    lost += 1;
+                }
             }
-            let pieces: Vec<Option<Locator>> = dec(&pieces)?;
-            if crate::s3d::repair::rebuildable(&pieces, slot as u32, k) {
-                return Ok(Some(true));
-            }
-        }
-        Ok(Some(false))
+            Ok(total.saturating_sub(lost).max(0))
+        };
+        Read::total(count())
     }
 
     /// The missing pieces of `slot` (of every slot for none). Failed when meta.db does not read,
@@ -1979,6 +1986,34 @@ impl MetaDb {
             out.push((bucket, u64::try_from(bytes).unwrap_or(0)));
         }
         Ok(out)
+    }
+
+    /// The stored bytes and objects of every bucket with data, at most `max` of them: the
+    /// leader's `block_stats` rows split them by block ([`crate::s3d::status::block_totals`]).
+    pub fn usage_counts_all(&self, max: usize) -> Read<Vec<(String, u64, u64)>> {
+        let read = || -> Result<Vec<(String, u64, u64)>> {
+            let mut st = self.conn.prepare(
+                "select bucket, bytes, objects from bucket_usage order by bucket limit ?1",
+            )?;
+            let rows = st.query_map(params![i64::try_from(max).unwrap_or(i64::MAX)], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                let (bucket, bytes, objects) = r?;
+                out.push((
+                    bucket,
+                    u64::try_from(bytes).unwrap_or(0),
+                    u64::try_from(objects).unwrap_or(0),
+                ));
+            }
+            Ok(out)
+        };
+        Read::total(read())
     }
 
     pub fn totals(&self) -> Read<(u64, u64)> {
@@ -3830,7 +3865,9 @@ mod tests {
             vec![3, 4, 5]
         );
         assert_eq!(end, None, "the end: the next pass starts over");
-        assert_eq!(db.missing_rebuildable(2, 100).unwrap(), Some(true));
+        assert_eq!(db.missing_rebuildable(None, 2, 100), Read::Found(5));
+        assert_eq!(db.missing_rebuildable(Some(2), 2, 100), Read::Found(5));
+        assert_eq!(db.missing_rebuildable(Some(1), 2, 100), Read::Found(0));
         // a block whose missing pieces all belong to chunks that kept one locator (lost)
         let mut lost_db = MetaDb::open_memory().unwrap();
         let mut lost = chunk(9);
@@ -3849,17 +3886,19 @@ mod tests {
         };
         apply(&mut lost_db, 1, put);
         assert_eq!(lost_db.missing_count(None).required("count").unwrap(), 2);
-        let open = lost_db.missing_rebuildable(2, 100).unwrap();
-        assert_eq!(open, Some(false), "nothing the gate could wait for");
-        // more rows than the scan reads and none rebuildable among them: unknown, the gate waits
-        assert_eq!(lost_db.missing_rebuildable(2, 1).unwrap(), None);
         assert_eq!(
-            MetaDb::open_memory()
-                .unwrap()
-                .missing_rebuildable(2, 1)
-                .unwrap(),
-            Some(false)
+            lost_db.missing_rebuildable(None, 2, 100),
+            Read::Found(0),
+            "nothing the gate could wait for"
         );
+        // more rows than the scan reads: the unread ones count, the gate waits
+        assert_eq!(lost_db.missing_rebuildable(None, 2, 1), Read::Found(1));
+        assert_eq!(
+            MetaDb::open_memory().unwrap().missing_rebuildable(None, 2, 1),
+            Read::Found(0)
+        );
+        lost_db.break_table_for_test("missing");
+        assert!(lost_db.missing_rebuildable(None, 2, 100).is_failed());
     }
 
     #[test]

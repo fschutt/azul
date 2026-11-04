@@ -317,7 +317,7 @@ fn settled_needs_every_server_fresh_and_settled_under_the_published_epoch() {
     busy.insert(1, report(NOW - 30, false, Some(7)));
     assert!(!map_settled(&m, &busy, NOW));
     // one whose report is stale, and one stamped far ahead: neither says anything about now
-    let fresh = i64::try_from(SETTLED_FRESH_SECS.get()).unwrap();
+    let fresh = i64::try_from(azlin_proto::pghealth::SETTLED_FRESH.get()).unwrap();
     let mut stale = all(good.clone());
     stale.insert(1, report(NOW - fresh - 1, true, Some(7)));
     assert!(!map_settled(&m, &stale, NOW));

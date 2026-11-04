@@ -700,8 +700,8 @@ impl PgEngine {
         if let Some(d) = self.compactions.running() {
             return Err(format!("disk {d} is being compacted; one disk at a time"));
         }
-        let own = self.overlay.entries(map, me, store, now);
-        let entries = self.overlay_with(map, me, &own);
+        let own = self.own_liveness(map, me, store, now);
+        let entries = self.liveness_with(&own);
         let out = liveness::out_set(map, entries.iter(), now);
         let placements = Placer::with_out(map, &out)
             .all()
@@ -1016,9 +1016,10 @@ impl PgEngine {
                     return;
                 }
                 let partner_down = partners.down(
-                    self.committed
+                    self.cluster
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
+                        .table()
                         .iter(),
                 );
                 if let Some(other) = partner_down {

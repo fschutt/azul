@@ -231,12 +231,13 @@ async fn r25_a_compaction_aborts_when_a_partner_server_goes_down() {
             .unwrap()
             .insert(disk, j.clone());
         // strangers down and the partner up: the job runs on
-        s.engine.set_committed_liveness(vec![
-            (Subject::Server(7), down),
-            (Subject::Disk(5), down),
-            (Subject::Dc(9), down),
-            (subject, Liveness::Up),
-        ]);
+        s.engine
+            .set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![
+                (Subject::Server(7), down),
+                (Subject::Disk(5), down),
+                (Subject::Dc(9), down),
+                (subject, Liveness::Up),
+            ]));
         let watch = s
             .engine
             .clone()
@@ -246,7 +247,10 @@ async fn r25_a_compaction_aborts_when_a_partner_server_goes_down() {
             !j.abort.load(Ordering::Relaxed),
             "{subject:?} up, strangers down: the job runs on"
         );
-        s.engine.set_committed_liveness(vec![(subject, down)]);
+        s.engine
+            .set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
+                subject, down,
+            )]));
         tokio::time::timeout(WATCH * 4, watch)
             .await
             .unwrap_or_else(|_| panic!("{subject:?} down: the watch did not abort the job"))

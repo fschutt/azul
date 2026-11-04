@@ -152,7 +152,7 @@ pub fn s3_config() -> s3s::config::S3Config {
     // a signed aws-chunked chunk is buffered whole until its signature is checked (SDKs send 64 KiB)
     c.aws_chunked_stream_max_chunk_size = 16 << 20;
     // what s3s's defaults already are, stated so a new s3s cannot loosen them
-    c.put_object_max_size = Some(5 << 30);
+    c.put_object_max_size = Some(azlin_proto::raft::MAX_PUT_SIZE.get());
     c.enable_sig_v2 = false;
     c.presigned_url_max_skew_time_secs = u32::try_from(MAX_SKEW_SECS.get()).unwrap_or(u32::MAX);
     c.presigned_url_max_expires_secs = 7 * 86_400;
@@ -374,8 +374,7 @@ impl AzlinS3 {
         // trash and versions past 1x the quota count too (OD28)
         let held = self
             .node
-            .held(bucket)
-            .and_then(|h| Ok(h.saturating_add(self.node.retained_over(bucket)?)))
+            .quota_count(bucket)
             .map_err(|e| self.unread(cx, e))?;
         if self.quota_of(bucket).refuses(held, incoming, freed) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));

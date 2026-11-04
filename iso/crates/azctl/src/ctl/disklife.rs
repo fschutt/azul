@@ -27,9 +27,7 @@ use super::sites::admin_post;
 /// A node writes each row at least every [`ROW_SECS`](azinit::s3d::disklife::ROW_SECS), at
 /// one of its looks, so a healthy row is up to that and a look old; stale is a look past it
 /// (ARCH27 K1-8: at 30 minutes every healthy disk showed stale for half of each hour).
-pub const STALE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(
-    azinit::s3d::disklife::ROW_SECS.get() + 2 * azinit::s3d::disklife::LOOK_SECS.get(),
-);
+pub const STALE_SECS: azlin_proto::units::Secs = azlin_proto::cadence::DISK_ROW_STALE;
 /// At most this many rows are read (64 disks on each of 64 servers).
 const MAX_ROWS: usize = 4096;
 

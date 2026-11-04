@@ -1,4 +1,4 @@
-//! The control plane as a node sees it: poll Turso, cache the snapshot on the first data disk,
+//! The control plane as a node sees it: poll Turso, cache the snapshot in the state home,
 //! unseal the block key and the block secrets in memory, and keep serving from the cache when
 //! Turso is down. Writes are refused once the cache is older than 24 h (configurable), because
 //! revocations and read-only flags must not be ignored for long.
@@ -155,7 +155,7 @@ impl Unsealed {
 pub struct TrustConfig {
     /// node.toml's `master_keys`.
     pub anchors: Vec<Pin>,
-    /// The pinned file on the first data disk (trust on first use); none in tests.
+    /// The pinned file in the state home (trust on first use); none in tests.
     pub pins_path: Option<PathBuf>,
     /// The overlap, seconds.
     pub overlap: i64,
@@ -176,7 +176,7 @@ impl Default for TrustConfig {
     }
 }
 
-/// The pinned file's name, next to `control-cache.json` on the first data disk.
+/// The pinned file's name, next to `control-cache.json` in the state home.
 pub const PINS_FILE: &str = "master-trust.json";
 
 /// What the node remembers of the signed rows between polls, next to `control-cache.json`: the
@@ -286,7 +286,7 @@ pub struct Control {
     pub node_id: i64,
     /// The Turso client. None without a control plane (some tests).
     client: Option<ControlClient>,
-    /// Where the snapshot is cached (`control-cache.json` on the first data disk). None: no cache.
+    /// Where the snapshot is cached (`control-cache.json` in the state home). None: no cache.
     cache_path: Option<PathBuf>,
     /// This node's box key, which unseals the block key.
     box_secret: BoxKey,

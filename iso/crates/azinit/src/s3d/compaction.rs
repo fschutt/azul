@@ -284,92 +284,98 @@ pub async fn compact(
         }
     }
 
-    // 2. block stats: hourly and daily rollups, a page at a time.
-    let mut after = i64::MIN;
-    loop {
-        let rows = client
-            .query(
-                &format!("select at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms from block_stats where block_id = ? and at < ? and at > ? order by at limit {PAGE}"),
-                args![block_id, cutoff, after],
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let stats: Vec<(i64, i64, i64, i64, i64, i64, i64)> = rows
-            .iter()
-            .map(|r: Row<'_>| {
-                (
-                    r.i64("at"),
-                    r.i64("stored_bytes"),
-                    r.i64("objects"),
-                    r.i64("garbage_bytes"),
-                    r.i64("requests"),
-                    r.i64("errors"),
-                    r.i64("p99_ms"),
+    // 2. block stats: hourly and daily rollups, a page at a time, for every block the group's
+    // leader writes them for (its own and the cluster's others, ARCH27 K1-9)
+    let stats_blocks: Vec<i64> = std::iter::once(block_id)
+        .chain(st.snap.cluster_blocks.iter().map(|c| c.block.id))
+        .collect();
+    for block_id in stats_blocks {
+        let mut after = i64::MIN;
+        loop {
+            let rows = client
+                .query(
+                    &format!("select at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms from block_stats where block_id = ? and at < ? and at > ? order by at limit {PAGE}"),
+                    args![block_id, cutoff, after],
                 )
-            })
-            .collect();
-        let Some(page_last) = stats.last().map(|s| s.0) else {
-            break;
-        };
-        let mut stmts = Vec::new();
-        for (period, bucket_secs) in [("hour", 3600i64), ("day", DAY)] {
-            let mut groups: BTreeMap<i64, Vec<&(i64, i64, i64, i64, i64, i64, i64)>> =
-                BTreeMap::new();
-            for s in &stats {
-                groups
-                    .entry(s.0 - s.0.rem_euclid(bucket_secs))
-                    .or_default()
-                    .push(s);
-            }
-            for (at, g) in groups {
-                let n = (g.len() as i64).max(1);
-                let avg = |f: fn(&(i64, i64, i64, i64, i64, i64, i64)) -> i64| {
-                    g.iter().map(|s| f(s)).sum::<i64>() / n
-                };
-                stmts.push(Stmt::new(
-                    "insert into stats_rollups(block_id, period, at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms_max) values(?,?,?,?,?,?,?,?,?) \
-                     on conflict(block_id, period, at) do update set stored_bytes = (stored_bytes + excluded.stored_bytes) / 2, objects = (objects + excluded.objects) / 2, \
-                     garbage_bytes = (garbage_bytes + excluded.garbage_bytes) / 2, requests = requests + excluded.requests, errors = errors + excluded.errors, p99_ms_max = max(p99_ms_max, excluded.p99_ms_max)",
-                    args![
-                        block_id,
-                        period,
-                        at,
-                        avg(|s| s.1),
-                        avg(|s| s.2),
-                        avg(|s| s.3),
-                        g.iter().map(|s| s.4).sum::<i64>(),
-                        g.iter().map(|s| s.5).sum::<i64>(),
-                        g.iter().map(|s| s.6).max().unwrap_or(0)
-                    ],
-                ));
-                if period == "hour" {
-                    out.stats_hourly += 1;
-                } else {
-                    out.stats_daily += 1;
+                .await
+                .map_err(|e| e.to_string())?;
+            let stats: Vec<(i64, i64, i64, i64, i64, i64, i64)> = rows
+                .iter()
+                .map(|r: Row<'_>| {
+                    (
+                        r.i64("at"),
+                        r.i64("stored_bytes"),
+                        r.i64("objects"),
+                        r.i64("garbage_bytes"),
+                        r.i64("requests"),
+                        r.i64("errors"),
+                        r.i64("p99_ms"),
+                    )
+                })
+                .collect();
+            let Some(page_last) = stats.last().map(|s| s.0) else {
+                break;
+            };
+            let mut stmts = Vec::new();
+            for (period, bucket_secs) in [("hour", 3600i64), ("day", DAY)] {
+                let mut groups: BTreeMap<i64, Vec<&(i64, i64, i64, i64, i64, i64, i64)>> =
+                    BTreeMap::new();
+                for s in &stats {
+                    groups
+                        .entry(s.0 - s.0.rem_euclid(bucket_secs))
+                        .or_default()
+                        .push(s);
+                }
+                for (at, g) in groups {
+                    let n = (g.len() as i64).max(1);
+                    let avg = |f: fn(&(i64, i64, i64, i64, i64, i64, i64)) -> i64| {
+                        g.iter().map(|s| f(s)).sum::<i64>() / n
+                    };
+                    stmts.push(Stmt::new(
+                        "insert into stats_rollups(block_id, period, at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms_max) values(?,?,?,?,?,?,?,?,?) \
+                         on conflict(block_id, period, at) do update set stored_bytes = (stored_bytes + excluded.stored_bytes) / 2, objects = (objects + excluded.objects) / 2, \
+                         garbage_bytes = (garbage_bytes + excluded.garbage_bytes) / 2, requests = requests + excluded.requests, errors = errors + excluded.errors, p99_ms_max = max(p99_ms_max, excluded.p99_ms_max)",
+                        args![
+                            block_id,
+                            period,
+                            at,
+                            avg(|s| s.1),
+                            avg(|s| s.2),
+                            avg(|s| s.3),
+                            g.iter().map(|s| s.4).sum::<i64>(),
+                            g.iter().map(|s| s.5).sum::<i64>(),
+                            g.iter().map(|s| s.6).max().unwrap_or(0)
+                        ],
+                    ));
+                    if period == "hour" {
+                        out.stats_hourly += 1;
+                    } else {
+                        out.stats_daily += 1;
+                    }
                 }
             }
+            stmts.push(Stmt::new(
+                "delete from block_stats where block_id = ? and at < ? and at <= ?",
+                args![block_id, cutoff, page_last],
+            ));
+            out.deleted_rows += stats.len() as u64;
+            client
+                .execute_many(&stmts)
+                .await
+                .map_err(|e| e.to_string())?;
+            if (stats.len() as i64) < PAGE {
+                break;
+            }
+            after = page_last;
         }
-        stmts.push(Stmt::new(
-            "delete from block_stats where block_id = ? and at < ? and at <= ?",
-            args![block_id, cutoff, page_last],
-        ));
-        out.deleted_rows += stats.len() as u64;
         client
-            .execute_many(&stmts)
+            .execute_many(&[Stmt::new(
+                "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
+                args![block_id, t - HOURLY_DAYS.to_i64() * DAY],
+            )])
             .await
             .map_err(|e| e.to_string())?;
-        if (stats.len() as i64) < PAGE {
-            break;
-        }
-        after = page_last;
     }
-    client
-        .execute_many(&[Stmt::new(
-            "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
-            args![block_id, t - HOURLY_DAYS.to_i64() * DAY],
-        )])
-        .await
-        .map_err(|e| e.to_string())?;
 
     // 3. disk health: one row per disk and day, a page at a time. A day split over two pages
     // folds into one row, the worst of both.

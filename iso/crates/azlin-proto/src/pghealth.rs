@@ -495,6 +495,38 @@ pub struct PgHealth {
     pub settled_epoch: Option<u64>,
 }
 
+/// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
+/// older one says nothing about now. `azctl map apply` counts its servers' heartbeats by the same
+/// bound.
+pub const SETTLED_FRESH: crate::units::Secs = crate::cadence::SETTLED_FRESH;
+
+impl PgHealth {
+    /// The newest map epoch this report says its server settled under: `settled_epoch`, or for a
+    /// report of a node from before it, the epoch it works under while settled.
+    #[must_use]
+    pub fn settled_through(&self) -> Option<u64> {
+        self.settled_epoch
+            .or(if self.settled { self.epoch } else { None })
+    }
+}
+
+/// Whether one server has settled under map `epoch` at `now` (unix seconds, on the clock of the
+/// report's `at`), by its PG engine's report `h` (none: it did not answer, or never reported): the
+/// report is no older or further ahead than `fresh`, says every group it acts for is whole and in
+/// place, and names `epoch` or a later one as settled. The one rule for the node's upgrade gate,
+/// `azctl map apply` and `map progress`, the rebalance view and AzCtl's watch (ARCH27 K1-4, RF6:
+/// "settled" was decided four ways, and a server that did not answer, had no report, or settled
+/// under an older version counted as settled).
+#[must_use]
+pub fn settled_under(h: Option<&PgHealth>, epoch: u64, now: i64, fresh: crate::units::Secs) -> bool {
+    let Some(h) = h else {
+        return false;
+    };
+    now.abs_diff(h.at) <= fresh.get()
+        && h.settled
+        && h.settled_through().is_some_and(|e| e >= epoch)
+}
+
 /// One node's answer to `azctl check`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NodeCheck {

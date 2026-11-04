@@ -11,8 +11,8 @@ use crate::l10n::{t_args, Arg};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// The contract version AzCtl reads.
-pub const CONTRACT: u32 = 1;
+/// The contract version AzCtl reads: the one the library writes.
+pub const CONTRACT: u32 = azctl::api::CONTRACT;
 
 /// The envelope of every document.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

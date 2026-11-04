@@ -70,6 +70,7 @@ fn seal(
     let v = LeaderView {
         db,
         snap,
+        frozen_bytes: &std::collections::HashMap::new(),
         now,
         me: ME,
         group_speaks_6: true,
@@ -340,6 +341,7 @@ fn rf4_the_leader_s_seal_scopes_a_server_s_request_id() {
     let v = LeaderView {
         db: &db,
         snap: &snap,
+        frozen_bytes: &std::collections::HashMap::new(),
         now: 10,
         me: ME,
         group_speaks_6: false,
@@ -383,4 +385,53 @@ fn a_failed_retained_read_does_not_stamp_the_full_quota() {
             "K5-1: with {table} unread the write was sealed: {sealed:?}"
         );
     }
+}
+
+/// ARCH27 K1-6 (RF6): an owner's index commit on a read-only drive carried the drive's line
+/// (its bytes at the freeze plus `INDEX_ALLOWANCE`) from the front, and the leader's stamp put the
+/// plan quota back: concurrent commits, each of which fit the line alone, went past it together
+/// by up to their number x 64 MiB. The leader holds them to the line itself.
+#[test]
+fn k1_6_the_leader_holds_an_index_commit_to_the_drives_line() {
+    const MIB: u64 = 1 << 20;
+    let put = || RaftRequest::Put {
+        bucket: "owner".into(),
+        key: ".azlin/meta/log/1".into(),
+        meta: ObjectMeta::default(),
+        if_match: None,
+        if_none_match_any: false,
+        quota: ANY,
+    };
+    let stamped = |snap: &ControlSnapshot, frozen: &std::collections::HashMap<String, u64>| {
+        let db = MetaDb::open_memory().unwrap();
+        let v = LeaderView {
+            db: &db,
+            snap,
+            frozen_bytes: frozen,
+            now: 100,
+            me: ME,
+            group_speaks_6: false,
+        };
+        let mut sealed = seal_entry(&v, put(), 2, None).expect("sealed");
+        *sealed.quota_mut().expect("a quota").1
+    };
+    let full = QuotaCheck::Enforce(StoredBytes(QUOTA as u64));
+    let frozen: std::collections::HashMap<String, u64> = [("owner".to_string(), 100 * MIB)].into();
+    let mut read_only = snap();
+    read_only.buckets[0].read_only = true;
+    assert_eq!(
+        stamped(&read_only, &frozen),
+        QuotaCheck::Enforce(StoredBytes(100 * MIB + auth_allowance())),
+        "K1-6: the stamp gave an index commit the plan quota"
+    );
+    assert_eq!(stamped(&snap(), &frozen), full, "a writable drive: its quota");
+    assert_eq!(
+        stamped(&read_only, &std::collections::HashMap::new()),
+        full,
+        "no bytes recorded at the freeze: the front refuses it, the quota stays"
+    );
+}
+
+fn auth_allowance() -> u64 {
+    crate::s3d::s3::auth::INDEX_ALLOWANCE
 }

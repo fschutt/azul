@@ -1186,8 +1186,8 @@ pub fn settle_wait(moves: bool, drained_out: &[DiskId], unsettled: &[u64]) -> Op
 }
 
 /// A node counts for the settled epochs while its heartbeat is this fresh: a server that is
-/// gone (a lost datacenter) must not hold every map change back.
-const SETTLED_FRESH: Secs = Secs::mins(10);
+/// gone (a lost datacenter) must not hold every map change back. The PG reports' own bound.
+const SETTLED_FRESH: Secs = azlin_proto::pghealth::SETTLED_FRESH;
 
 /// `node_status` with the control database's clock beside each row (`db_now`): a heartbeat's
 /// age is read on that clock alone ([`heard_recently`]). `*`, so a database without
@@ -1256,7 +1256,7 @@ pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settl
         .map(|r| {
             r.get("pg_health")
                 .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
-                .and_then(|h| h.settled_epoch)
+                .and_then(|h| h.settled_through())
         })
         .collect();
     let epochs: Vec<u64> = ctl
@@ -1568,6 +1568,13 @@ pub struct NodeEpoch {
     /// The map epoch its last heartbeat named, and when that was.
     pub epoch: Option<u64>,
     pub reported_at: Option<i64>,
+    /// Whether its PG engine has settled under the newest published epoch
+    /// ([`azlin_proto::pghealth::settled_under`], the rule `map apply` and AzCtl's watch use).
+    pub settled: bool,
+    /// The groups its PG engine has waiting for a move or a rebuild, and the bytes still to copy;
+    /// none without a report.
+    pub groups_waiting: Option<u64>,
+    pub bytes_left: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1577,37 +1584,54 @@ pub struct ProgressDoc {
     pub epoch: Option<u64>,
     /// Nodes that hold the newest epoch, of all that report one.
     pub current: usize,
+    /// Nodes whose PG engine has settled under the newest epoch.
+    pub settled: usize,
     /// Every node's epoch.
     pub nodes: Vec<NodeEpoch>,
-    /// Shard moves left: the PG engine reports them (a later phase); none until then.
+    /// The groups waiting for a move or a rebuild over every node that reported (ARCH27 K1-4:
+    /// it was always none, although `map apply`'s refusal sends the operator here).
     pub moves_left: Option<u64>,
+    /// The bytes those moves still copy.
+    pub bytes_left: Option<u64>,
 }
 
 pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ProgressDoc> {
+    use azlin_proto::pghealth::PgHealth;
     let epoch = published(ctl, env, cluster).await?.map(|(r, _)| r.epoch);
     let nodes = ctl.nodes(None).await?;
-    let rs = ctl
-        .rows(
-            "select node_id, map_epoch, reported_at from node_status",
-            vec![],
-        )
-        .await?;
+    // the control database's clock beside each row: a report's age is read on it (K8-5)
+    let rs = ctl.rows(&heartbeats_sql(), vec![]).await?;
     let mut out = Vec::new();
     for n in nodes {
         let r = rs
             .iter()
             .find(|r| r.get("node_id").map(String::as_str) == Some(n.id.to_string().as_str()));
+        let num = |k: &str| r.and_then(|r| r.get(k)).and_then(|v| v.parse::<i64>().ok());
+        let heard = num("db_now")
+            .map(|t| Heard::new(t, num("received_at"), num("reported_at")));
+        let pg = r
+            .and_then(|r| r.get("pg_health"))
+            .and_then(|b| serde_json::from_str::<PgHealth>(b).ok())
+            .map(|h| super::rebalance::on_db_clock(&h, heard));
+        let settled = match (epoch, heard) {
+            (Some(e), Some(h)) => super::rebalance::settled_under(pg.as_ref(), e, h.db_now.get()),
+            _ => false,
+        };
         out.push(NodeEpoch {
             node_id: n.id,
             name: n.name.clone(),
             epoch: r
                 .and_then(|r| r.get("map_epoch"))
                 .and_then(|v| v.parse().ok()),
-            reported_at: r
-                .and_then(|r| r.get("reported_at"))
-                .and_then(|v| v.parse().ok()),
+            reported_at: num("reported_at"),
+            settled,
+            groups_waiting: pg.as_ref().map(|h| h.backlog.values().sum()),
+            bytes_left: pg.as_ref().map(|h| h.bytes_left),
         });
     }
+    let sum = |f: fn(&NodeEpoch) -> Option<u64>| -> Option<u64> {
+        out.iter().filter_map(f).reduce(u64::saturating_add)
+    };
     Ok(ProgressDoc {
         cluster: cluster.to_string(),
         epoch,
@@ -1615,29 +1639,38 @@ pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Pro
             .iter()
             .filter(|n| n.epoch.is_some() && n.epoch == epoch)
             .count(),
+        settled: out.iter().filter(|n| n.settled).count(),
+        moves_left: sum(|n| n.groups_waiting),
+        bytes_left: sum(|n| n.bytes_left),
         nodes: out,
-        moves_left: None,
     })
 }
 
 pub fn progress_text(p: &ProgressDoc) -> String {
     let mut t = match p.epoch {
         Some(e) => format!(
-            "cluster {} epoch {}: {} of {} nodes hold it\n",
+            "cluster {} epoch {}: {} of {} nodes hold it, {} settled under it\n",
             p.cluster,
             e,
             p.current,
-            p.nodes.len()
+            p.nodes.len(),
+            p.settled
         ),
         None => format!("cluster {}: no map published\n", p.cluster),
     };
+    if let (Some(groups), Some(bytes)) = (p.moves_left, p.bytes_left) {
+        t.push_str(&format!(
+            "  {groups} group(s) wait for a move or a rebuild, {bytes} bytes left\n"
+        ));
+    }
     for n in &p.nodes {
         t.push_str(&format!(
-            "  {:<10} {}\n",
+            "  {:<10} {}{}\n",
             n.name,
             n.epoch
                 .map(|e| format!("epoch {e}"))
-                .unwrap_or_else(|| "-".into())
+                .unwrap_or_else(|| "-".into()),
+            if n.settled { ", settled" } else { "" }
         ));
     }
     t

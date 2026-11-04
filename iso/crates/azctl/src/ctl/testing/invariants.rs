@@ -735,6 +735,7 @@ pub async fn pages_from_turso_with(
                     heartbeat_age: st.and_then(|s| s.reported_at).map(|t| now - t),
                     ready: st.map(|s| s.ready).unwrap_or(false),
                     missing_pieces: st.and_then(|s| s.missing_pieces).unwrap_or(0),
+                    pg_short_groups: st.and_then(|s| s.pg_short_groups).unwrap_or(0),
                     failed_disks: st
                         .and_then(|s| s.failed_disks.clone())
                         .map(|f| f.split(',').filter(|x| !x.is_empty()).count() as u32)

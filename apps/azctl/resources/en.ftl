@@ -451,6 +451,7 @@ azctl-overview-col-seen = Seen
 azctl-overview-col-disk = Disk
 azctl-overview-col-repair = Repair
 azctl-overview-repair = Rebuilding { $pieces } pieces, { $left } to go, about { $eta }
+azctl-overview-repair-groups = Rebuilding { $groups } placement groups, { $left } to go, about { $eta }
 azctl-overview-failed-disks = FAILED { $disks }
 azctl-overview-live = Live figures
 azctl-overview-live-tip = Asks every server of the block for its counters: the coordination's term and the changes it applied (they rise together on every healthy server), uptime, objects, stored and garbage bytes, requests, errors, S3 connections.

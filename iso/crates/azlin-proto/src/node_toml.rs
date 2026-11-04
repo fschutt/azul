@@ -1,5 +1,12 @@
 //! `node.toml`: the node's identity and network configuration, provisioned once, never in the image (§4.8).
 
+/// The metadata SSD's XFS label (REVIEW27 R01): `node provision --meta-disk` formats it, init
+/// mounts it at [`META_MOUNT`] (`iso/image/provision-rescue.sh` formats it by this name too).
+pub const META_LABEL: &str = "azlin-meta";
+/// Where init mounts the metadata SSD: node.toml's `[meta] dir` (`/data` and [`META_LABEL`]).
+/// One definition for init and azctl (ARCH27 K1 PATTERN: the path was written three times).
+pub const META_MOUNT: &str = "/data/azlin-meta";
+
 use serde::{Deserialize, Serialize};
 
 use crate::keys::Seed;

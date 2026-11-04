@@ -191,8 +191,8 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
     let (used, total) = node.store.usage();
     // shown as read: an unread count is MISSING_UNKNOWN (-1), an unread total null, never a 0
     let db = node.sm.lock();
-    let (missing, _) = reported_missing(db.missing_count(Some(node.my_slot())), 0);
-    let (missing_all, _) = reported_missing(db.missing_count(None), 0);
+    let (missing, _) = reported_missing(db.missing_count(Some(node.my_slot())));
+    let (missing_all, _) = reported_missing(db.missing_count(None));
     let (bytes, objects) = match db.totals() {
         Read::Found((b, o)) => (Some(b), Some(o)),
         Read::Absent | Read::Failed(_) => (None, None),
@@ -532,7 +532,7 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
 
 /// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
 /// (`azctl rollback --permission`): the node may go to this one
-/// version below its release floor. The permission is kept on its first data disk until the node
+/// version below its release floor. The permission is kept in its state home until the node
 /// runs that version.
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     let v: serde_json::Value =
@@ -1537,6 +1537,41 @@ const QUOTA_REPORT_MAX_BUCKETS: usize = 100_000;
 /// many there are and what they store. The token server watches the fill of the big tiers with
 /// them; no row names a bucket. The cluster's one leader reports its other blocks too, each under
 /// its own id (REVIEW27 R03); the old copy of a moved bucket counts in this block.
+/// The block a bucket's bytes count for in the leader's reports: its own row's block when that
+/// is a block of this cluster, else the leader's (`own`), as [`quota_usage_stmts`] counts them.
+fn report_block(snap: &azlin_proto::control::ControlSnapshot, own: i64, bucket: &str) -> i64 {
+    snap.bucket(bucket)
+        .filter(|b| b.deleted_at.is_none() && snap.in_cluster(b.block_id))
+        .map_or(own, |b| b.block_id)
+}
+
+/// The stored bytes and objects of each block whose buckets this group's meta.db holds (ARCH27
+/// K1-9), from each bucket's `usage` (bucket, bytes, objects): a bucket of another block of the
+/// cluster counts there ([`report_block`]); `own` gets the rest of the group's `totals`, so the
+/// rows add up to them whatever `usage` left out.
+pub(crate) fn block_totals(
+    snap: &azlin_proto::control::ControlSnapshot,
+    own: i64,
+    usage: &[(String, u64, u64)],
+    totals: (u64, u64),
+) -> std::collections::BTreeMap<i64, (u64, u64)> {
+    let mut out = std::collections::BTreeMap::new();
+    let (mut bytes, mut objects) = totals;
+    for (bucket, b, o) in usage {
+        let block = report_block(snap, own, bucket);
+        if block == own {
+            continue;
+        }
+        let e: &mut (u64, u64) = out.entry(block).or_default();
+        e.0 = e.0.saturating_add(*b);
+        e.1 = e.1.saturating_add(*o);
+        bytes = bytes.saturating_sub(*b);
+        objects = objects.saturating_sub(*o);
+    }
+    out.insert(own, (bytes, objects));
+    out
+}
+
 fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
     let control = node.control.get();
     let Some(block_id) = control.block().map(|b| b.id) else {
@@ -1557,11 +1592,7 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         .iter()
         .filter(|b| b.deleted_at.is_none())
     {
-        let block = if control.snap.in_cluster(b.block_id) {
-            b.block_id
-        } else {
-            block_id
-        };
+        let block = report_block(&control.snap, block_id, &b.name);
         let bytes = stored.get(&b.name).copied().unwrap_or(0);
         by_block
             .entry(block)
@@ -1590,17 +1621,21 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         .collect()
 }
 
-/// What the heartbeat and `/admin/status` report as the missing pieces: meta.db's count plus
-/// `pg_short` (the placement groups short of shards), or [`MISSING_UNKNOWN`] and the reason when
-/// the count did not read (K5-2). Never 0 for a count nobody read: a 0 silenced the pieces-missing
-/// and repair-stuck pages and opened the rollout gate.
-pub(crate) fn reported_missing(read: Read<i64>, pg_short: i64) -> (i64, Option<String>) {
+/// What the heartbeat and `/admin/status` report as the missing pieces: meta.db's count, or
+/// [`MISSING_UNKNOWN`] and the reason when the count did not read (K5-2). Never 0 for a count
+/// nobody read: a 0 silenced the pieces-missing and repair-stuck pages and opened the rollout
+/// gate. The placement groups short of shards are their own fact (`pg_health`, ARCH27 K1-10).
+pub(crate) fn reported_missing(read: Read<i64>) -> (i64, Option<String>) {
     match read {
-        Read::Found(n) => (n.saturating_add(pg_short), None),
+        Read::Found(n) => (n, None),
         Read::Absent => (MISSING_UNKNOWN, Some("no count".into())),
         Read::Failed(e) => (MISSING_UNKNOWN, Some(e)),
     }
 }
+
+/// How many missing rows the heartbeat and the upgrade gate decode to tell a lost chunk's
+/// pieces from the ones repair can rebuild ([`super::meta::db::MetaDb::missing_rebuildable`]).
+pub(crate) const MISSING_SCAN: usize = 10_000;
 
 /// What the leader writes to `bucket_frozen` ([`frozen_stmts`]): `(bucket, its stored bytes now)`
 /// for each read-only bucket of `ours` it has not `recorded` yet, and the recorded ones that take
@@ -1790,7 +1825,12 @@ fn heartbeat_due(
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
-    let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
+    let interval = if cfg!(feature = "dev") {
+        azlin_proto::cadence::HEARTBEAT_DEV_BUILD
+    } else {
+        azlin_proto::cadence::HEARTBEAT
+    }
+    .to_duration();
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;
@@ -1837,21 +1877,24 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
-        let missing_read = node.sm.lock().missing_count(Some(slot));
-        // The bytes repair can still rebuild. A lost chunk is reported by its event, not as work
-        // left.
+        // The pieces and the bytes repair can still rebuild. A lost chunk is reported by its
+        // event, not as work left: counted here, it held every rollout for good and kept the
+        // repair-stuck page up (ARCH27 K1-5, K1-10)
+        let missing_read =
+            node.sm
+                .lock()
+                .missing_rebuildable(Some(slot), node.layout().k, MISSING_SCAN);
         let mut bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
         let mut rate = node.repair.rate.load(Ordering::Relaxed) as i64;
-        // with shard disks, the placement-group engine's groups short of shards and its backlog
-        // count too, so the repair-stuck alert and `azctl repair` see them
+        // with shard disks, the placement-group engine's backlog counts too; its groups short
+        // of shards go out in its own report (`pg_health`), which the readers count beside the
+        // pieces ([`azlin_proto::control::NodeStatus::pg_short_groups`])
         let pg = node.shards.get().map(|_| node.pg.health());
-        let mut pg_short = 0i64;
         if let Some(h) = &pg {
-            pg_short = i64::try_from(h.histogram.below(6)).unwrap_or(i64::MAX);
             bytes_left = bytes_left.saturating_add(i64::try_from(h.bytes_left).unwrap_or(i64::MAX));
             rate = rate.saturating_add(i64::try_from(h.rate).unwrap_or(i64::MAX));
         }
-        let (missing, unread) = reported_missing(missing_read, pg_short);
+        let (missing, unread) = reported_missing(missing_read);
         match unread {
             Some(e) if !meta_unread_told => {
                 crate::event!(
@@ -1947,25 +1990,47 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if m.state == openraft::ServerState::Leader && t - last_stats >= 300 {
             last_stats = t;
             let (req, err, p50, p99) = node.stats.take_window();
+            let control = node.control.get();
+            let own = control.block().map(|b| b.id).unwrap_or(0);
             let stats = {
                 let db = node.sm.lock();
                 db.totals()
                     .required("the stored totals")
-                    .and_then(|(b, o)| {
+                    .and_then(|totals| {
+                        let usage = db
+                            .usage_counts_all(QUOTA_REPORT_MAX_BUCKETS)
+                            .required("the buckets' stored bytes")?;
                         let mut g = 0i64;
                         for s in 0..node.layout().n() as u32 {
                             g = g.saturating_add(db.garbage_for_slot(s).required("the garbage")?);
                         }
-                        Ok((b, o, g))
+                        Ok((block_totals(&control.snap, own, &usage, totals), g))
                     })
             };
             match stats {
-                Ok((bytes, objects, garbage)) => {
-                    let block_id = node.control.get().block().map(|b| b.id).unwrap_or(0);
-                    stmts.push(Stmt::new(
-                        "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                        args![block_id, t, bytes as i64, objects as i64, garbage, req as i64, err as i64, p50 as i64, p99 as i64],
-                    ));
+                Ok((blocks, garbage)) => {
+                    // one row per block whose buckets the group holds (K1-9: the whole group's
+                    // totals went under the leader's block, the others showed nothing, and the
+                    // series jumped when leadership moved); the garbage and the S3 window are
+                    // this leader's own, on its own block's row
+                    for (block_id, (bytes, objects)) in blocks {
+                        let own_row = block_id == own;
+                        let mine = |v: i64| own_row.then_some(v);
+                        stmts.push(Stmt::new(
+                            "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                            args![
+                                block_id,
+                                t,
+                                i64::try_from(bytes).unwrap_or(i64::MAX),
+                                i64::try_from(objects).unwrap_or(i64::MAX),
+                                mine(garbage),
+                                mine(req as i64),
+                                mine(err as i64),
+                                mine(p50 as i64),
+                                mine(p99 as i64)
+                            ],
+                        ));
+                    }
                 }
                 // unread: no row this round (a row of 0s would break the growth series and the
                 // capacity ETA); the next heartbeat tries again
@@ -2277,7 +2342,7 @@ pub struct EventQueue {
     last_picks: Vec<usize>,
 }
 
-/// The file on the first data disk where a node that re-executes or stops leaves the events it
+/// The file in the state home where a node that re-executes or stops leaves the events it
 /// has not sent; the next start queues them again (LEDGER ST-18).
 pub const UNSENT_FILE: &str = "events-unsent.json";
 
@@ -2296,7 +2361,7 @@ fn pending() -> std::sync::MutexGuard<'static, EventQueue> {
     PENDING.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Where `node` leaves its unsent events: beside the release floor on its first data disk.
+/// Where `node` leaves its unsent events: beside the release floor in its state home.
 pub fn unsent_path(node: &Node) -> std::path::PathBuf {
     node.home.file(super::state::StateFile::EventsUnsent)
 }
@@ -2571,6 +2636,66 @@ fn failed_labels(block: Vec<String>, shard: impl IntoIterator<Item = (String, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ARCH27 K1-9 (RF6): the leader wrote the whole group's meta.db totals as its own block's
+    /// `block_stats` row; in a cluster of several blocks the others showed no uptime and no growth,
+    /// and the series jumped when leadership moved. Each block of the cluster gets its buckets'
+    /// bytes; the leader's own block the rest, so the rows add up to the totals.
+    #[test]
+    fn k1_9_block_stats_split_the_groups_totals_by_block() {
+        use azlin_proto::control::{Block, Bucket, ClusterBlock, ControlSnapshot};
+        let bucket = |name: &str, block_id: i64| Bucket {
+            name: name.into(),
+            block_id,
+            quota_bytes: azlin_proto::units::ByteSize::new(1 << 30),
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: azlin_proto::units::Days::new(14),
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
+        };
+        let other = |id: i64| ClusterBlock {
+            block: Block {
+                id,
+                name: format!("b{id}"),
+                endpoint: String::new(),
+                box_pubkey: String::new(),
+                k: 2,
+                m: 1,
+                created_at: 0,
+                backend: "local".into(),
+            },
+            key_sealed: None,
+        };
+        let snap = ControlSnapshot {
+            buckets: vec![bucket("a", 1), bucket("b", 2), bucket("c", 9)],
+            cluster_blocks: vec![other(2)],
+            ..Default::default()
+        };
+        let usage = vec![
+            ("a".to_string(), 100, 1),
+            ("b".to_string(), 50, 2),
+            ("c".to_string(), 7, 3),
+            ("gone".to_string(), 3, 4),
+        ];
+        let rows = block_totals(&snap, 1, &usage, (160, 10));
+        assert_eq!(
+            rows.get(&2),
+            Some(&(50, 2)),
+            "K1-9: the cluster's other block got nothing: {rows:?}"
+        );
+        // its own buckets, one of a block outside the cluster and one no row names
+        assert_eq!(rows.get(&1), Some(&(110, 8)));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.values().fold((0, 0), |a, v| (a.0 + v.0, a.1 + v.1)),
+            (160, 10),
+            "the rows add up to the group's totals"
+        );
+    }
 
     /// ARCH27 K11-1 (s3d's half) and RF10: the why of an admin change that did not happen came
     /// from init, toml or serde and went to azctl as it was. The answer goes through the
@@ -3238,9 +3363,9 @@ mod tests {
         use crate::s3d::meta::db::MetaDb;
         let db = MetaDb::open_memory().unwrap();
         assert_eq!(
-            reported_missing(db.missing_count(Some(0)), 2),
-            (2, None),
-            "setup: a count that reads, plus the short groups"
+            reported_missing(db.missing_count(Some(0))),
+            (0, None),
+            "setup: a count that reads"
         );
         db.break_table_for_test("missing");
         let read = db.missing_count(Some(0));
@@ -3248,7 +3373,7 @@ mod tests {
             read.is_failed(),
             "setup: the broken table fails (the fault fired)"
         );
-        let (missing, why) = reported_missing(read, 2);
+        let (missing, why) = reported_missing(read);
         assert_eq!(
             missing, MISSING_UNKNOWN,
             "K5-2: an unread count is reported as {missing}"

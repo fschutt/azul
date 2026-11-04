@@ -14,7 +14,7 @@
 //!
 //! A good answer is kept at least [`MIN_TTL_SECS`] (nothing is asked again before that). When every
 //! tier fails, it is served stale for up to [`SERVE_STALE_SECS`] (RFC 8767). The last good answers
-//! are written to `<first data disk>/dns-cache.json` ([`CACHE_FILE`]) and read back at boot, so a
+//! are written to `<state home>/dns-cache.json` ([`CACHE_FILE`]) and read back at boot, so a
 //! node that restarts during an outage still finds Turso.
 //!
 //! An NXDOMAIN normally drops the stale answer, from the cache and from [`CACHE_FILE`] (RFC 8767).
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use super::trust::TrustPolicy;
 use azlin_proto::units::UnixSecs;
 
-/// The file on the first data disk that keeps the last good answers across restarts.
+/// The file in the state home that keeps the last good answers across restarts.
 pub const CACHE_FILE: &str = "dns-cache.json";
 /// A good answer is used this long without asking again, whatever TTL it came with.
 pub const MIN_TTL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
@@ -645,7 +645,7 @@ fn save(
 impl NodeResolver {
     /// The node's resolver from node.toml: `dns` the primary tier (none: the system's
     /// configuration), `dns_fallback` the fallback tiers ([`fallback_servers`]), the last good
-    /// answers in `cache` (the first data disk's [`CACHE_FILE`]). `min_ttl_secs`: the dev knob.
+    /// answers in `cache` (the state home's [`CACHE_FILE`]). `min_ttl_secs`: the dev knob.
     pub fn for_node(
         dns: &[String],
         fallback: &[String],

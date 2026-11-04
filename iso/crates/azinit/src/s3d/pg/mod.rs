@@ -60,6 +60,7 @@ use tokio::sync::Notify;
 use self::budget::{Budgets, LINK_BYTES_PER_SEC};
 use self::heal::{heal_pg, Ctx, Healed};
 use self::members::Members;
+pub use self::overlay::ClusterView;
 use self::overlay::LocalOverlay;
 use self::plan::{survey, GroupState, View};
 use self::stray::{push_strays, Pushed};
@@ -68,9 +69,9 @@ use super::Node;
 use crate::util::durable::{Durable, DurableFile, Volatile};
 use crate::util::now;
 
-/// The engine's file on the first data disk: the operator's pause.
+/// The engine's file in the state home: the operator's pause.
 pub const STATE_FILE: &str = "pg-engine.json";
-/// The engine's file on the first data disk with the maps whose holders it still lists (the one
+/// The engine's file in the state home with the maps whose holders it still lists (the one
 /// the last pass used, the unsettled epochs before it), so a restart in the middle of a
 /// placement change still looks for the shards on their old disks.
 pub const MAPS_FILE: &str = "pg-maps.json";
@@ -89,7 +90,8 @@ pub const DEFAULT_PAUSE_SECS: azlin_proto::units::Secs = azlin_proto::units::Sec
 /// A group at risk is paged about at most once in this long.
 const PAGE_AGAIN_SECS: i64 = 86_400;
 /// Bytes of a shard of a full chunk: the backlog's estimate counts missing shards in these.
-const SHARD_BYTES: u64 = 1 << 20;
+const SHARD_BYTES: u64 =
+    azlin_proto::raft::CHUNK_SIZE.get() / azlin_proto::placement::DATA_SHARDS as u64;
 /// Errors one pass's event lists.
 const ERRORS_SHOWN: usize = 5;
 /// Lost chunks one pass names for the off-site repair.
@@ -210,8 +212,9 @@ struct Counted {
 }
 
 pub struct PgEngine {
-    /// This server's view of its own disks' liveness; the compaction sets maintenance here.
-    pub overlay: LocalOverlay,
+    /// This server's view of its own disks' liveness and its own maintenance flag; the
+    /// compaction and the upgrade gate set maintenance here. Read through [`PgEngine::own_liveness`].
+    overlay: LocalOverlay,
     /// The disks' and the link's background budgets, shared with the scrubs' blocking scans.
     pub budgets: Arc<Budgets>,
     /// Where each disk's scrubs are.
@@ -261,13 +264,12 @@ pub struct PgEngine {
     /// is an orphan of a failed write, not a loss.
     catalog: Mutex<Option<Arc<dyn check::Catalog>>>,
     /// The metadata group's committed liveness table as last handed in
-    /// ([`PgEngine::set_committed_liveness`]): what it says about the other servers' disks, the
-    /// servers and the datacenters goes into every view.
-    committed: Mutex<Vec<(Subject, Liveness)>>,
+    /// ([`PgEngine::set_cluster_view`]): every view is [`ClusterView::with_own`] of it.
+    cluster: Mutex<ClusterView>,
 }
 
 impl PgEngine {
-    /// The engine, with the operator's pause read from `dir` (the first data disk).
+    /// The engine, with the operator's pause read from `dir` (the state home).
     pub fn new(dir: Option<&Path>) -> PgEngine {
         let (engine_file, problem) = Durable::<EngineFile>::load(
             dir.map(|d| DurableFile::new(d.join(STATE_FILE))),
@@ -324,7 +326,7 @@ impl PgEngine {
             failed_at_start: Mutex::new(failed_at_start),
             unreadable: Volatile(Mutex::new(HashSet::new())),
             unrecoverable: Mutex::new(HashSet::new()),
-            committed: Mutex::new(Vec::new()),
+            cluster: Mutex::new(ClusterView::default()),
             catalog: Mutex::new(None),
         }
     }
@@ -343,40 +345,40 @@ impl PgEngine {
             .clone()
     }
 
-    /// The metadata group's committed liveness table (the node's loop hands it in before each
-    /// pass). A disk failing on another server is out of every view of this server too, so the
-    /// groups this server acts for rebuild its shards elsewhere instead of waiting to list it;
-    /// another server down or in maintenance is gone around. This server's own disks are always
-    /// taken as it sees them at that moment ([`LocalOverlay::entries`]).
-    pub fn set_committed_liveness(&self, entries: Vec<(Subject, Liveness)>) {
-        *self.committed.lock().unwrap_or_else(|p| p.into_inner()) = entries;
+    /// The metadata group's committed liveness table (the liveness loop builds it, the node's
+    /// loop hands it in before each pass). A disk failing on another server is out of every view
+    /// of this server too, so the groups this server acts for rebuild its shards elsewhere
+    /// instead of waiting to list it; another server down or in maintenance is gone around. This
+    /// server's own disks are always taken as it sees them at that moment ([`ClusterView::with_own`]).
+    pub fn set_cluster_view(&self, view: ClusterView) {
+        *self.cluster.lock().unwrap_or_else(|p| p.into_inner()) = view;
     }
 
-    /// The overlay a view is built from: `own` (this server's disks under `map`, as
-    /// [`LocalOverlay::entries`] has them now) and the committed table for every other subject.
-    fn overlay_with(
+    /// This server's own facts under `map` at `now`: its disks as it sees them, and its own
+    /// maintenance flag while it holds. What its liveness report says.
+    pub fn own_liveness(
         &self,
         map: &ClusterMap,
         me: ServerId,
-        own: &[(Subject, Liveness)],
+        store: &ShardStore,
+        now: i64,
     ) -> Vec<(Subject, Liveness)> {
-        let committed = self
-            .committed
+        self.overlay.entries(map, me, store, now)
+    }
+
+    /// Puts this server into maintenance until `until` (0 ends it): its next report carries the
+    /// flag, and the upgrade gate proposes one at once.
+    pub fn set_server_maintenance(&self, until: i64) {
+        self.overlay.set_server_maintenance(until);
+    }
+
+    /// The liveness a view is built from: [`ClusterView::with_own`] of the committed table and
+    /// `own` (this server's facts under the view's map, as [`PgEngine::own_liveness`] has them now).
+    fn liveness_with(&self, own: &[(Subject, Liveness)]) -> Vec<(Subject, Liveness)> {
+        self.cluster
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let mut out = own.to_vec();
-        for (subject, live) in committed {
-            let mine = match subject {
-                Subject::Disk(d) => map.disks.iter().any(|x| x.id == d && x.server == me),
-                Subject::Server(id) => id == me,
-                Subject::Dc(_) => false,
-            };
-            if !mine && !out.iter().any(|(o, _)| *o == subject) {
-                out.push((subject, live));
-            }
-        }
-        out
+            .with_own(own)
     }
 
     /// The disks the disk monitor advises draining now (replaces the last set).
@@ -741,8 +743,8 @@ impl PgEngine {
     pub async fn pass(&self, members: &Members, map: Arc<ClusterMap>, now: i64) -> PassReport {
         self.stop.store(false, Ordering::Relaxed);
         let me = members.me;
-        let entries: Vec<(Subject, Liveness)> = self.overlay.entries(&map, me, &members.store, now);
-        let overlay = self.overlay_with(&map, me, &entries);
+        let entries: Vec<(Subject, Liveness)> = self.own_liveness(&map, me, &members.store, now);
+        let overlay = self.liveness_with(&entries);
         let earlier = self.maps_for(map.clone());
         let view = view_of(map, me, overlay, now, earlier, self.drain_advised()).await;
         let acting = view.acting_pgs();
@@ -1004,8 +1006,8 @@ impl PgEngine {
         req: &check::CheckRequest,
         catalog: Option<&dyn check::Catalog>,
     ) -> (Vec<azlin_proto::pghealth::ChunkCheck>, Vec<String>) {
-        let own = self.overlay.entries(&map, members.me, &members.store, now);
-        let entries = self.overlay_with(&map, members.me, &own);
+        let own = self.own_liveness(&map, members.me, &members.store, now);
+        let entries = self.liveness_with(&own);
         let earlier = self
             .maps
             .lock()
@@ -1029,8 +1031,8 @@ impl PgEngine {
         use azlin_proto::placement::SHARDS;
         use azlin_proto::shard::Held;
 
-        let own = self.overlay.entries(&map, members.me, &members.store, now);
-        let entries = self.overlay_with(&map, members.me, &own);
+        let own = self.own_liveness(&map, members.me, &members.store, now);
+        let entries = self.liveness_with(&own);
         let earlier = self
             .maps
             .lock()
@@ -1293,7 +1295,8 @@ pub async fn run(node: Arc<Node>) {
         node.pg.set_drain_advised(draining.clone());
         node.maps.set_draining(draining);
         // what the other servers' disks, the servers and the datacenters are, as committed
-        node.pg.set_committed_liveness(node.maps.overlay());
+        // (the liveness loop's last read of the group's table)
+        node.pg.set_cluster_view(node.maps.cluster_view());
         let map = node.pg.map_arc(&current.map);
         let members = Members::new(svc.store.clone(), Some(node.cluster.clone()), &map, me);
         let report = node.pg.pass(&members, map, t).await;
