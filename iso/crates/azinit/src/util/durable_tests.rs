@@ -547,10 +547,7 @@ fn no_registry_file_is_removed_without_a_directory_sync() {
             .iter()
             .find(|c| c.rel == format!("iso/crates/azinit/src/{owner}"))
             .unwrap_or_else(|| panic!("{owner}: not among the files the gate reads"));
-        let n = code
-            .lines()
-            .filter(|(_, l)| l.contains("fs::remove_file("))
-            .count();
+        let n = raw_removes(&code.text);
         let allowed = NOT_REGISTRY_REMOVES
             .iter()
             .find(|(f, _, _)| *f == owner)
@@ -563,6 +560,90 @@ fn no_registry_file_is_removed_without_a_directory_sync() {
         raw.is_empty(),
         "removes around DurableFile::remove: {raw:#?}"
     );
+}
+
+/// The raw removes (`std::fs::` or `tokio::fs::remove_file(`) in a file's code ([`gate::code`]:
+/// test items and comments blanked).
+fn raw_removes(code: &str) -> usize {
+    code.lines()
+        .filter(|l| l.contains("fs::remove_file("))
+        .count()
+}
+
+/// TESTREVIEW27 durable_tests.rs:380: the remove count had no planted case. A raw remove in code
+/// counts, std and tokio alike; one in a test module or a comment does not.
+#[test]
+fn the_remove_count_sees_a_raw_remove_and_skips_test_modules() {
+    let src = "fn a() { std::fs::remove_file(p)?; }\n#[cfg(test)]\nmod t {\n    fn b() { std::fs::remove_file(p); }\n}\n// fs::remove_file(p)\nfn c() { tokio::fs::remove_file(p).await?; }\n";
+    assert_eq!(raw_removes(&gate::code(src)), 2);
+}
+
+/// The registry's constants as state.rs's rows name them (`=> super::control::STICKY_FILE,
+/// Move;` is `STICKY_FILE`).
+fn registry_consts() -> Vec<String> {
+    include_str!("../s3d/state.rs")
+        .lines()
+        .filter(|l| l.trim_start().chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        .filter_map(|l| l.split_once(" => "))
+        .filter_map(|(_, r)| r.split(',').next())
+        .filter_map(|path| path.trim().rsplit("::").next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `line` names the constant `c` as a whole word (`FILE` is not `MARKER_FILE`'s end).
+fn names(line: &str, c: &str) -> bool {
+    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    line.match_indices(c).any(|(at, _)| {
+        !line[..at].chars().next_back().is_some_and(word)
+            && !line[at + c.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// A line that removes a registry file by its name: `remove_file(` with `StateFile::` or one of
+/// the registry's constants on it.
+fn registry_remove_needle() -> Needle {
+    let consts = registry_consts();
+    Needle::line(
+        "a registry file removed raw",
+        move |l| {
+            usize::from(
+                l.contains("remove_file(")
+                    && (l.contains("StateFile::") || consts.iter().any(|c| names(l, c))),
+            )
+        },
+        &[
+            "    std::fs::remove_file(home.file(StateFile::EventsUnsent))?;",
+            "    let _ = tokio::fs::remove_file(dir.join(UNSENT_FILE)).await;",
+            "    std::fs::remove_file(dir.join(release_floor::FILE))?;",
+        ],
+        &[
+            "    std::fs::remove_file(scratch)?;",
+            "    std::fs::remove_file(dir.join(MARKER_FILE))?;",
+            "    DurableFile::remove(&home.file(StateFile::EventsUnsent))?;",
+        ],
+    )
+}
+
+/// TESTREVIEW27 durable_tests.rs:380 (lane update: a remove of a registry file from another
+/// module was not scanned): the owners' removes are counted above; in every file azinit compiles,
+/// no line removes a registry file by its name around `DurableFile::remove` (no directory sync:
+/// it comes back after a power cut).
+#[test]
+fn no_module_removes_a_registry_file_by_name() {
+    let consts = registry_consts();
+    assert!(consts.len() >= 19, "the registry's constants: {consts:?}");
+    for c in ["STICKY_FILE", "UNSENT_FILE", "CONTROL_CACHE_FILE", "FILE"] {
+        assert!(consts.iter().any(|k| k == c), "{c}: {consts:?}");
+    }
+    gate::self_test(&[registry_remove_needle()]);
+    Gate {
+        name: "RF3: a registry file removed around DurableFile::remove",
+        roots: RF3_ROOTS,
+        needles: vec![registry_remove_needle()],
+        allows: &[],
+    }
+    .run();
 }
 
 /// The gate finds what it looks for: every needle finds its planted lines (std and tokio) in

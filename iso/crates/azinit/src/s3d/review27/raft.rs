@@ -58,7 +58,7 @@ fn put(key: &str) -> RaftRequest {
 
 /// One proposal, given at most 5 s.
 async fn propose(node: &RaftNode, key: &str) -> Result<RaftResponse, String> {
-    match tokio::time::timeout(Duration::from_secs(5), node.propose(put(key))).await {
+    match tokio::time::timeout(Duration::from_secs(5), node.propose_to_log(put(key))).await {
         Ok(Ok(r)) => Ok(r),
         Ok(Err(ProposeError::NotLeader(l))) => Err(format!("not the leader ({l:?})")),
         Ok(Err(ProposeError::NotProposed(e))) => Err(format!("not proposed: {e}")),

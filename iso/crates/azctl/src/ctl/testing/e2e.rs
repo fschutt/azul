@@ -1072,6 +1072,28 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let b_id = b["drive"]["id"].as_str().unwrap_or("").to_string();
             let b_token = b["drive_token"].as_str().unwrap_or("").to_string();
             expect(!b_id.is_empty() && b_id != a["drive"]["id"].as_str().unwrap_or(""), format!("B: {b}"))?;
+            // B's own long-lived key, which A's token tries to revoke below; it must still
+            // serve after (TESTREVIEW27 e2e.rs:1083: B's "keys" were read from a field
+            // GET /v1/drives/{b} does not have, so null was compared with null)
+            let (st, key) = post(
+                format!("/v1/drives/{b_id}/keys"),
+                json!({"perms": "rw", "expires_days": 1}),
+                Some(b_token.clone()),
+            )
+            .await?;
+            expect(st == 201 || st == 200, format!("B's own key: {st} {key}"))?;
+            let b_akid = key["access_key_id"].as_str().unwrap_or("").to_string();
+            expect(!b_akid.is_empty(), format!("B's key names no id: {key}"))?;
+            let b_key_client = S3Client::new(
+                b["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
+                b["drive"]["location"]["bucket"].as_str().unwrap_or(""),
+                &azlin_proto::creds::Credentials {
+                    access_key_id: b_akid.clone().into(),
+                    secret_access_key: key["secret_access_key"].as_str().unwrap_or("").into(),
+                    session_token: "".into(),
+                    expires_at: 0,
+                },
+            );
             let seen_by_b = || async {
                 let (st, v) = getj(format!("/v1/drives/{b_id}"), Some(b_token.clone())).await?;
                 expect(st == 200, format!("B's own view: {st} {v}"))?;
@@ -1079,12 +1101,18 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 let (st, shares) =
                     getj(format!("/v1/drives/{b_id}/shares"), Some(b_token.clone())).await?;
                 expect(st == 200, format!("B's own shares: {st} {shares}"))?;
+                // its recovery keys through their own route, a list (never a null that equals null)
+                let (st, recovery) =
+                    getj(format!("/v1/drives/{b_id}/recovery_keys"), Some(b_token.clone())).await?;
+                expect(
+                    st == 200 && recovery["keys"].is_array(),
+                    format!("B's own recovery keys: {st} {recovery}"),
+                )?;
                 Ok::<Value, String>(json!({
                     "period_until": v["period_until"],
                     "members": v["members"],
                     "status": v["status"],
-                    "keys": v["keys"],
-                    "recovery": v["recovery_keys"],
+                    "recovery": recovery["keys"],
                     "shares": shares,
                 }))
             };
@@ -1106,6 +1134,8 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 ("POST", format!("/v1/drives/{b_id}/restore"), json!({"prefix": "", "as_of": as_of})),
                 ("POST", format!("/v1/drives/{b_id}/redeem"), json!({"tier": "100GB", "year": 2026, "nonce": "00", "signature": "AA", "randomizer": "AA"})),
                 ("GET", format!("/v1/drives/{b_id}/recovery_keys"), Value::Null),
+                ("POST", format!("/v1/drives/{b_id}/recovery_keys"), json!({"recovery_pubkey": "AAAAC3NzaC1lZDI1NTE5AAAAIEw3Q2pNYW5vdGhlcmtleWZvcnRoZXRlc3Q", "label": "intruder", "nonce": "00"})),
+                ("DELETE", format!("/v1/drives/{b_id}/keys/{b_akid}"), Value::Null),
                 ("POST", format!("/v1/drives/{b_id}/archive/challenge"), json!({})),
             ];
             let mut wrong = Vec::new();
@@ -1129,6 +1159,19 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             expect(wrong.is_empty(), wrong.join("; "))?;
             let after = seen_by_b().await?;
             expect(before == after, format!("B changed: {before} -> {after}"))?;
+            // B's key was not revoked by A's DELETE: it still writes once the nodes polled
+            // (a revocation reaches them within a couple of dev polls)
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            let (st, _, body) = send(
+                &t.http,
+                b_key_client.put_object((t.now)(), "b-key-still-serves", b"b".to_vec(), "text/plain", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(
+                st == 200,
+                format!("B's own key after A's DELETE: {st} {}", String::from_utf8_lossy(&body)),
+            )?;
             // and B's own token still works
             let (st, v) = post(format!("/v1/drives/{b_id}/credentials"), json!({}), Some(b_token.clone())).await?;
             expect(st == 200, format!("B's own credentials: {st} {v}"))?;

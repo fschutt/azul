@@ -164,6 +164,8 @@ pub enum Symptom {
     ScrubBad,
     SlowReads,
     SmartFailed,
+    /// No reading of the disk for a day, or none yet.
+    NoReading,
     /// A note the bound across the server added (held advice, a server-wide cause).
     Server,
 }
@@ -191,13 +193,16 @@ impl Finding {
 /// one failed read is no sign, a day of them is.
 pub const SILENT_COUNTER_SECS: crate::units::Secs = crate::units::Secs::hours(24);
 
-/// The verdict over `history` (oldest first) and the faults seen now.
-pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessment {
-    verdict(findings(history, faults, limits), history.last(), limits)
+/// The verdict over `history` (oldest first) and the faults seen `now`.
+pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) -> Assessment {
+    verdict(findings(history, faults, limits, now), history.last(), limits)
 }
 
-/// What the rules find about one disk: its `history` (oldest first) and the faults seen now.
-pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits) -> Vec<Finding> {
+/// What the rules find about one disk at `now`: its `history` (oldest first) and the faults
+/// seen now. No sample, or a newest one older than [`SILENT_COUNTER_SECS`], is no reading of
+/// the disk: suspect, never "healthy" (TESTREVIEW27 monitor_tests.rs:40: a disk whose looks all
+/// failed was Ok and judged as of its last sample, days ago).
+pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) -> Vec<Finding> {
     let mut found: Vec<Finding> = Vec::new();
     if faults.write_failed {
         found.push(Finding::new(
@@ -224,8 +229,23 @@ pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits) -> Vec<Fin
         ));
     }
     let Some(n) = history.last() else {
+        found.push(Finding::new(
+            Level::Suspect,
+            Symptom::NoReading,
+            "the disk has not been read yet".to_string(),
+        ));
         return found;
     };
+    if now.saturating_sub(n.at) >= SILENT_COUNTER_SECS {
+        found.push(Finding::new(
+            Level::Suspect,
+            Symptom::NoReading,
+            format!(
+                "no reading of the disk for {} h",
+                now.saturating_sub(n.at) / 3600
+            ),
+        ));
+    }
     let since = n.at.saturating_sub(WEEK);
     let week: Vec<&Sample> = history.iter().filter(|s| s.at >= since).collect();
     let counters: [(&str, Symptom, fn(&Sample) -> Option<u64>, u64); 5] = [
@@ -382,6 +402,7 @@ impl Symptom {
             Symptom::ScrubBad => "bad needles found by the scrub",
             Symptom::SlowReads => "reads much slower than the siblings'",
             Symptom::SmartFailed => "a failed SMART verdict",
+            Symptom::NoReading => "no reading of the disk",
             Symptom::Server => "the server's own finding",
         }
     }

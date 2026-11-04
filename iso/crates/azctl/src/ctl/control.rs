@@ -1360,23 +1360,64 @@ impl Ctl {
     ) -> anyhow::Result<()> {
         let quota_bytes = quota.map(quota_column).transpose()?;
         let retention_days = retention;
-        self.bucket_change(name, |b, holds| {
-            if let Some(v) = read_only {
-                // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
-                // period, a lockdown or a lock as they are, and a payment never lifts it
-                holds.set(azlin_proto::control::ReadOnlyWhy::Operator, v);
-            }
-            if let Some(v) = canary {
-                b.canary = v;
-            }
-            if let Some(v) = quota_bytes {
-                b.quota_bytes = v;
-            }
-            if let Some(v) = retention_days {
-                b.retention_days = v;
-            }
-        })
-        .await
+        // The holds column is the writers' bookkeeping and unsigned: a database writer could trim
+        // a lesser hold (`operator,unpaid` -> `operator`), and the operator's lift then signed an
+        // unpaid bucket writable until the token server's next tick held it again (TESTREVIEW27
+        // control.rs:1351). A lift keeps the unpaid hold its drive's status calls for, read in
+        // the same transaction as the write (RF5: a drive paid meanwhile refuses it, run again).
+        let mut with = Tx::new();
+        let mut unpaid = false;
+        if read_only == Some(false) {
+            let status = self
+                .client
+                .query("select status from drives where bucket = ?", args![name])
+                .await?
+                .first()
+                .map(|r| r.str("status"));
+            let (check, why) = match &status {
+                Some(s) => (
+                    Check::Exists(
+                        "select 1 from drives where bucket = ? and status = ?".into(),
+                        args![name, s.clone()],
+                    ),
+                    "the drive's status as read",
+                ),
+                None => (
+                    Check::Absent("select 1 from drives where bucket = ?".into(), args![name]),
+                    "no drive, as read",
+                ),
+            };
+            with.check(check, why);
+            unpaid = status.as_deref() == Some("read_only");
+        }
+        let written = self
+            .bucket_change_with(name, &with, |b, holds| {
+                if let Some(v) = read_only {
+                    // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
+                    // period, a lockdown or a lock as they are, and a payment never lifts it
+                    holds.set(ReadOnlyWhy::Operator, v);
+                }
+                if unpaid {
+                    holds.hold(ReadOnlyWhy::Unpaid);
+                }
+                if let Some(v) = canary {
+                    b.canary = v;
+                }
+                if let Some(v) = quota_bytes {
+                    b.quota_bytes = v;
+                }
+                if let Some(v) = retention_days {
+                    b.retention_days = v;
+                }
+            })
+            .await?;
+        match written {
+            rowsig::BucketWrite::Written { .. } => Ok(()),
+            rowsig::BucketWrite::NoBucket => anyhow::bail!("no bucket named {name}"),
+            rowsig::BucketWrite::Refused(why) => anyhow::bail!(
+                "bucket {name}: {why} changed while it was written; run it again"
+            ),
+        }
     }
 
     pub async fn bucket_delete(&self, name: &str) -> anyhow::Result<()> {

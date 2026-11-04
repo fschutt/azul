@@ -582,15 +582,31 @@ pub fn disk_total(path: &Path) -> Option<u64> {
 
 /// At s3d's start, once: `AZLIN_DISK_TOTAL` (the dev stack's size of a process-mode disk) for
 /// every data directory.
-pub fn disk_totals_from_env(dirs: &[PathBuf]) {
-    let total = std::env::var("AZLIN_DISK_TOTAL")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok());
-    if let Some(t) = total {
-        for d in dirs {
-            set_disk_total(d, Some(t));
-        }
+pub fn disk_totals_from_env(dirs: &[PathBuf], platform: super::platform::Platform) {
+    let given = std::env::var("AZLIN_DISK_TOTAL").ok();
+    disk_totals(dirs, platform, given.as_deref());
+}
+
+/// `given` (`AZLIN_DISK_TOTAL`) as every data directory's size, on a plain process's directories
+/// only: a node on real disks or a VM's measures its filesystems, whatever its environment says
+/// (TESTREVIEW27 store/mod.rs:724: every build on every platform took it, so a release node on
+/// real hardware reported a size someone set). Whether it was taken.
+pub fn disk_totals(
+    dirs: &[PathBuf],
+    platform: super::platform::Platform,
+    given: Option<&str>,
+) -> bool {
+    let Some(t) = given.and_then(|s| s.parse::<u64>().ok()) else {
+        return false;
+    };
+    if platform != super::platform::Platform::Process {
+        log::warn!(target: "azlin::disks", "AZLIN_DISK_TOTAL is set but this node runs on {platform:?}: its disks' own sizes count");
+        return false;
     }
+    for d in dirs {
+        set_disk_total(d, Some(t));
+    }
+    true
 }
 
 /// `(used, total)` bytes of the filesystem a data disk is, as `df` counts them (statvfs), or a
@@ -768,6 +784,23 @@ mod tests {
         );
         set_disk_total(a.path(), None);
         assert_ne!(fs_usage(a.path()).1, 1_000_000);
+    }
+
+    /// TESTREVIEW27 store/mod.rs:724: `AZLIN_DISK_TOTAL` is a process-mode disk's size only. A
+    /// process takes it; a node on real disks or a VM's ignores it and measures its filesystem.
+    #[test]
+    fn a_given_disk_size_counts_on_a_process_node_only() {
+        use super::super::platform::Platform;
+        let d = tempfile::tempdir().unwrap();
+        let dirs = vec![d.path().to_path_buf()];
+        for platform in [Platform::Hardware, Platform::Vm] {
+            assert!(!disk_totals(&dirs, platform, Some("1000000")), "{platform:?}");
+            assert_ne!(fs_usage(d.path()).1, 1_000_000, "{platform:?} took the given size");
+        }
+        assert!(!disk_totals(&dirs, Platform::Process, Some("not a size")));
+        assert!(disk_totals(&dirs, Platform::Process, Some("1000000")));
+        assert_eq!(fs_usage(d.path()).1, 1_000_000);
+        set_disk_total(d.path(), None);
     }
 
     /// A data disk's total is its filesystem's size, not a multiple of the bytes in the directory.

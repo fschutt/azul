@@ -221,36 +221,123 @@ fn needles() -> Vec<Needle> {
     plain.chain(upsert).collect()
 }
 
-/// Where a rule's write may stand: its helpers, each one used, and the chaos harness.
+/// Where a rule's write may stand: its helpers - each counted, so a second writer inside a
+/// helper's file is a bypass too (TESTREVIEW27 rf5_gate_tests.rs:40: a helper was allowed per
+/// whole file) - and the chaos harness.
 const ALLOWS: &[Allow] = &[
-    Allow::needle(
+    Allow::exactly(
         "iso/crates/azlin-proto/src/rowsig.rs",
         "update buckets set",
-        "rowsig's compare-and-set (BucketRow::change) (K1-1)",
+        2,
+        "rowsig's compare-and-set (BucketRow::change) and resign_all's re-signature of a row's \
+         own version (K1-1)",
     ),
-    Allow::needle(
+    Allow::exactly(
         "iso/crates/azlin-token/src/payments.rs",
         "into webhook_events",
+        2,
         "webhook_note in its effect's transaction, webhook_applied (K2-17)",
     ),
-    Allow::needle(
+    Allow::exactly(
         "iso/crates/azlin-token/src/upkeep.rs",
         "into node_tokens(",
+        1,
         "upkeep::sealed_to_node (K2-11)",
     ),
-    Allow::needle(
+    Allow::exactly(
         "iso/crates/azlin-token/src/upkeep.rs",
         "into export_tokens(",
+        1,
         "upkeep::sealed_to_node (K2-11)",
     ),
-    Allow::needle(
+    Allow::exactly(
         "iso/crates/azlin-proto/src/stmts.rs",
         "into block_keys(",
+        1,
         "stmts::block_key_sealed (K2-11)",
     ),
     Allow::file(
         "iso/crates/azctl/src/ctl/testing/",
         "the chaos harness, whose writes forge rows on purpose",
+    ),
+];
+
+/// A write whose table is named at run time (`format!("insert into {table}(..")`, `update {t}
+/// set`): no rule's needle sees which table it writes (TESTREVIEW27 rf5_gate_tests.rs:40,
+/// `prices.rs:1422`), so each one is counted where it stands, with its tables.
+const DYNAMIC: &str = "a write to a table named at run time";
+
+/// The lines of `text` with a [`DYNAMIC`] write, as [`normalized`] reads it: `into {` after
+/// `insert` or `replace`, and `update {..} set`.
+fn dynamic_writes(text: &str) -> Vec<usize> {
+    let (read, lines) = normalized(text);
+    let mut at: Vec<usize> = read
+        .match_indices("into {")
+        .filter(|(i, _)| read[..*i].ends_with("insert ") || read[..*i].ends_with("replace "))
+        .map(|(i, _)| lines[i])
+        .chain(
+            read.match_indices("update {")
+                .filter(|(i, _)| {
+                    let rest = &read[*i + "update {".len()..];
+                    rest.find('}')
+                        .is_some_and(|end| rest[end + 1..].starts_with(" set "))
+                })
+                .map(|(i, _)| lines[i]),
+        )
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    at
+}
+
+fn dynamic_needle() -> Needle {
+    let planted: Vec<String> = [
+        "    let sql = format!(\"insert into {table}(a) values(?)\");",
+        "    let sql = format!(\"INSERT INTO {t} (a) VALUES (?)\");",
+        "    let sql = format!(\"insert or replace into {}(a) values(?)\", t);",
+        "    let sql = format!(\"update {table} set a = 1\");",
+    ]
+    .iter()
+    .map(|l| l.to_string())
+    .collect();
+    let clean: Vec<String> = [
+        "    say!(\"sealed into {table}; valid until {until}\");",
+        "    a.steps.push(format!(\"update {u}\"));",
+        "    let s = format!(\"boot {planned} into {}'s rescue system\", n);",
+        "    let sql = \"insert into prices(id) values(?)\";",
+    ]
+    .iter()
+    .map(|l| l.to_string())
+    .collect();
+    Needle::spanning(DYNAMIC, dynamic_writes, &planted, &clean)
+}
+
+/// Where a [`DYNAMIC`] write stands, each counted, with the tables it writes.
+const DYNAMIC_ALLOWS: &[Allow] = &[
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/servers.rs",
+        DYNAMIC,
+        1,
+        "one of the module's two sealed-secret tables, a constant",
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/backup.rs",
+        DYNAMIC,
+        2,
+        "a restore drill's or an operator's restore: every table of the export, into a database \
+         being rebuilt",
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/control.rs",
+        DYNAMIC,
+        1,
+        "the schema step that gives the nodes and sites tables their profile column (target -> profile)",
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/prices.rs",
+        DYNAMIC,
+        1,
+        "insert_signed: the signed price ladders and cluster maps, refused on an existing version",
     ),
 ];
 
@@ -272,8 +359,12 @@ fn rf5_gate_no_control_database_write_bypasses_its_helper() {
                 min_files: 50,
             },
         ],
-        needles: needles(),
-        allows: ALLOWS,
+        needles: needles().into_iter().chain([dynamic_needle()]).collect(),
+        allows: &ALLOWS
+            .iter()
+            .chain(DYNAMIC_ALLOWS)
+            .copied()
+            .collect::<Vec<_>>(),
     }
     .run();
     // every allowance names a helper of its needle's rule

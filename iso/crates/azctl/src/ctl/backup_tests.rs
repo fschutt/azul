@@ -701,14 +701,17 @@ async fn the_last_export_is_read_below_a_stamp_far_ahead_and_the_stamp_is_named(
     assert!(600 < STAMP_AHEAD_MAX_SECS.to_i64());
 }
 
-/// [`Direct`], running `then` on the stand-in once, right after answering the first request
-/// whose body holds one of `after`: rows written between two of the export's reads.
+/// [`Direct`], running `then(n)` on the stand-in right after answering the `n`th request whose
+/// body holds `after`: rows written between two of the export's reads.
 #[derive(Clone)]
 struct Between {
     db: Direct,
-    after: Vec<&'static str>,
-    then: Vec<&'static str>,
-    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The request after whose answer the statements run: the page query of a table's rows.
+    after: &'static str,
+    /// The statements to run after its `n`th answer (from 0); none: nothing more.
+    then: std::sync::Arc<dyn Fn(usize) -> Vec<String> + Send + Sync>,
+    /// How many answers of `after` went out.
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl azlin_proto::hrana::HttpPost for Between {
@@ -722,10 +725,11 @@ impl azlin_proto::hrana::HttpPost for Between {
     > {
         Box::pin(async move {
             let text = String::from_utf8_lossy(&body).to_string();
-            let hit = self.after.iter().any(|n| text.contains(n));
+            let hit = text.contains(self.after);
             let answer = self.db.post_json(url, bearer, body).await?;
-            if hit && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                for sql in &self.then {
+            if hit {
+                let n = self.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                for sql in (self.then)(n) {
                     let run = serde_json::json!({"baton": null, "requests": [
                         {"type": "execute", "stmt": {"sql": sql}}, {"type": "close"}]});
                     let r = self.db.0.handle(
@@ -764,16 +768,28 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     ] {
         plain.execute(sql, vec![]).await.unwrap();
     }
-    // the first read of either table, then the rows
-    let reads = vec![r#"\"aparent\" where rowid"#, r#"\"zchild\" where rowid"#];
-    let between = |then: Vec<&'static str>| {
+    // the rows of the child table, read first (TESTREVIEW27 backup_tests.rs:768: the hook fired
+    // after zchild's size listing, before its rows, so a deleted child was never read and the
+    // re-read never ran)
+    const CHILD_ROWS: &str = r#"\"zchild\" where rowid > ? and rowid <="#;
+    let between = |then: Box<dyn Fn(usize) -> Vec<String> + Send + Sync>| {
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let http = Between {
             db: Direct(standin.clone()),
-            after: reads.clone(),
-            then,
-            fired: std::sync::Arc::default(),
+            after: CHILD_ROWS,
+            then: std::sync::Arc::from(then),
+            hits: hits.clone(),
         };
-        Client::new(http, "http://db.test", None)
+        (Client::new(http, "http://db.test", None), hits)
+    };
+    let once = |sqls: &'static [&'static str]| -> Box<dyn Fn(usize) -> Vec<String> + Send + Sync> {
+        Box::new(move |n| {
+            if n == 0 {
+                sqls.iter().map(|s| s.to_string()).collect()
+            } else {
+                Vec::new()
+            }
+        })
     };
     let made_at = 1_790_000_000;
     let rows_of = |ex: &Export, table: &str| -> usize {
@@ -782,14 +798,22 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
             .find(|t| t.name == table)
             .map_or(0, |t| t.rows.len())
     };
+    let ids_of = |ex: &Export, table: &str| -> Vec<serde_json::Value> {
+        ex.tables
+            .iter()
+            .find(|t| t.name == table)
+            .map(|t| t.rows.iter().filter_map(|r| r.first().cloned()).collect())
+            .unwrap_or_default()
+    };
     // a parent and its child written between the reads
-    let db = between(vec![
+    let (db, hits) = between(once(&[
         "insert into aparent(id, note) values(3, 'new')",
         "insert into zchild(id, parent) values(30, 3)",
-    ]);
+    ]));
     let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
         .await
         .unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "one pass");
     let d = drill(&ex).unwrap();
     assert!(d.ok && d.dangling.is_empty(), "{d:?}");
     assert_eq!(
@@ -797,17 +821,68 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         (3, 2),
         "the child read first"
     );
-    // a parent and its child deleted between the reads: read again
-    let db = between(vec![
+    // a parent and its child deleted after the child's rows were read: the parent's read lacks
+    // the parent the child names, so the export is read again, and holds neither
+    let (db, hits) = between(once(&[
         "delete from zchild where parent = 1",
         "delete from aparent where id = 1",
-    ]);
+    ]));
     let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
         .await
         .unwrap();
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "read again after the delete"
+    );
     let d = drill(&ex).unwrap();
     assert!(d.ok && d.dangling.is_empty(), "{d:?}");
     assert_eq!((rows_of(&ex, "aparent"), rows_of(&ex, "zchild")), (2, 2));
+    assert!(
+        !ids_of(&ex, "zchild").iter().any(|v| v.to_string().contains("10")),
+        "child 10: {:?}",
+        ids_of(&ex, "zchild")
+    );
+    assert!(
+        !ids_of(&ex, "aparent").iter().any(|v| v.to_string().contains("\"1\"") || *v == serde_json::json!(1)),
+        "parent 1: {:?}",
+        ids_of(&ex, "aparent")
+    );
+    // rows that keep changing with every read: each pass reads children whose parents go before
+    // the parents' read, one more each time - the export is refused, never written half
+    let churn: Box<dyn Fn(usize) -> Vec<String> + Send + Sync> = Box::new(|n| {
+        let mut sql = vec![
+            format!("delete from zchild where id >= 1000"),
+            format!("delete from aparent where id >= 1000"),
+        ];
+        for k in 0..=n + 1 {
+            let id = 1000 + k * 10 + n * 100;
+            sql.push(format!("insert into aparent(id, note) values({id}, 'churn')"));
+            sql.push(format!("insert into zchild(id, parent) values({id}, {id})"));
+        }
+        sql
+    });
+    // the first pass already reads churned children: seed them before it
+    for sql in [
+        "insert into aparent(id, note) values(1000, 'churn')",
+        "insert into zchild(id, parent) values(1000, 1000)",
+    ] {
+        plain.execute(sql, vec![]).await.unwrap();
+    }
+    let (db, hits) = between(churn);
+    let refused = azlin_proto::backup::read_export(&db, "trial", made_at).await;
+    let e = refused.expect_err("an export whose reads keep changing");
+    assert!(format!("{e}").contains("not whole"), "{e}");
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        azlin_proto::backup::EXPORT_TRIES
+    );
+    for sql in [
+        "delete from zchild where id >= 1000",
+        "delete from aparent where id >= 1000",
+    ] {
+        plain.execute(sql, vec![]).await.unwrap();
+    }
     // a reference the database holds itself: kept as it is, and said (the stand-in enforces
     // foreign keys, as sqld does: off for the one row only)
     for sql in [

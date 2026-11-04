@@ -26,8 +26,10 @@ fn week(n: usize) -> Vec<Sample> {
         .collect()
 }
 
+/// The verdict at the newest sample's time (T0 with none).
 fn run(h: &[Sample]) -> Assessment {
-    assess(h, &Faults::default(), &Limits::default())
+    let now = h.last().map_or(T0, |s| s.at);
+    assess(h, &Faults::default(), &Limits::default(), now)
 }
 
 #[test]
@@ -37,7 +39,27 @@ fn a_quiet_week_is_ok_at_the_weight_of_its_age() {
     assert!(a.reasons.is_empty());
     assert_eq!(a.weight_milli, age_weight_milli(20_000));
     assert!(!a.hot);
-    assert_eq!(run(&[]).level, Level::Ok);
+}
+
+/// TESTREVIEW27 monitor_tests.rs:40 (pins-bug): no observation was "healthy" - an empty history
+/// was Ok, and `assess` took no `now`, so a history whose last sample was days old was judged as
+/// if current. No reading is a finding: suspect (a lower weight, the reason shown), never Ok.
+#[test]
+fn a_disk_without_a_reading_for_a_day_is_not_ok() {
+    let none = run(&[]);
+    assert_eq!(none.level, Level::Suspect, "{:?}", none.reasons);
+    assert!(none.reasons.iter().any(|r| r.contains("not been read")), "{:?}", none.reasons);
+    let h = week(1008);
+    let fresh = assess(&h, &Faults::default(), &Limits::default(), T0 + 23 * HOUR);
+    assert_eq!(fresh.level, Level::Ok, "{:?}", fresh.reasons);
+    let stale = assess(&h, &Faults::default(), &Limits::default(), T0 + 3 * 24 * HOUR);
+    assert_eq!(stale.level, Level::Suspect, "{:?}", stale.reasons);
+    assert!(
+        stale.reasons.iter().any(|r| r.contains("no reading of the disk for 72 h")),
+        "{:?}",
+        stale.reasons
+    );
+    assert_eq!(stale.weight_milli, 500);
 }
 
 #[test]
@@ -196,7 +218,7 @@ fn reads_much_slower_than_the_siblings_make_a_disk_suspect_then_drain_it() {
 fn failed_writes_a_vanished_disk_and_read_timeouts_take_it_out_at_once() {
     let h = week(10);
     let l = Limits::default();
-    let out = |f: Faults| assess(&h, &f, &l).level;
+    let out = |f: Faults| assess(&h, &f, &l, T0).level;
     assert_eq!(
         out(Faults {
             write_failed: true,

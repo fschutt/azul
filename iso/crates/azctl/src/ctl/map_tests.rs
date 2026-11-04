@@ -1092,6 +1092,64 @@ fn k10_skip_burnin_outside_dev_is_refused_and_no_disk_comes_in() {
     assert_eq!(first.trim(), "skip_burnin_allowed(env, dev_skip_burnin)?;");
 }
 
+/// TESTREVIEW27 map_tests.rs:1044: the K10 test above checks a helper and a source line;
+/// nothing ran `apply`. Here `map apply --yes --dev-skip-burnin` runs on a trial stand-in with
+/// a server whose disks are in burn-in: it is refused, nothing is published, and the draft's
+/// disks are still in burn-in.
+#[test]
+fn skip_burnin_outside_dev_is_refused_and_no_disk_comes_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let seed = Seed([7; 32]);
+        let mut d = draft_with_server(&seed);
+        let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
+        map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+        let burning = d
+            .map
+            .disks
+            .iter()
+            .filter(|k| k.state == DiskState::BurnIn)
+            .count();
+        assert!(burning > 0, "setup: disks in burn-in");
+        map::save_draft("trial", &d).unwrap();
+        let refused = map::apply(
+            &ctl,
+            "trial",
+            "eu1",
+            map::DEFAULT_LINK_BYTES_PER_SEC,
+            true,
+            false,
+            true,
+            None,
+        )
+        .await;
+        let why = refused
+            .err()
+            .map(|e| format!("{e:#}"))
+            .expect("--dev-skip-burnin outside dev is refused");
+        assert!(why.contains("--dev-skip-burnin"), "{why}");
+        let rows = ctl
+            .client
+            .query("select count(*) as n from cluster_maps", vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.first().map(|r| r.i64("n")), Some(0), "nothing published");
+        let kept = map::load_draft("trial").unwrap().expect("the draft stays");
+        assert_eq!(
+            kept.map
+                .disks
+                .iter()
+                .filter(|k| k.state == DiskState::BurnIn)
+                .count(),
+            burning,
+            "no disk came in"
+        );
+    });
+}
+
 /// A `node_status` row as `Ctl::rows` gives it (a null is an empty text), read with the control
 /// database's clock beside it.
 fn heartbeat(
@@ -1229,12 +1287,20 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             .await
             .unwrap();
         let s = map::settling(&ctl, &published).await.unwrap();
+        // the servers said last that they settled under 5, 3 and 4: epochs 4 and 5 are
+        // published since, and a move waits for them (TESTREVIEW27 map_tests.rs:772: with every
+        // server stale a move waited for nothing, and epochs piled up)
         assert_eq!(
             s,
             map::Settling {
-                epochs: vec![],
+                epochs: vec![4, 5],
                 unheard: Some(5)
             }
+        );
+        assert_eq!(
+            map::settle_wait(true, &[], &s.for_change(&[])),
+            Some(vec![4, 5]),
+            "a move while every server is silent is held"
         );
         let draining: [DiskId; 1] = [1];
         assert_eq!(s.for_change(&draining), vec![5], "the drain-out waits");

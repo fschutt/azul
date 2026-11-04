@@ -9178,7 +9178,7 @@ mod tests {
                 sample(1_000, &smart_with(attr, 0)),
                 sample(1_600, &smart_with(attr, 25)),
             ];
-            let a = assess(&history, &Faults::default(), &Limits::default());
+            let a = assess(&history, &Faults::default(), &Limits::default(), 1_600);
             assert_eq!(a.level, Level::Drain, "SMART {attr}: {:?}", a.reasons);
         }
         // reads at 5 % EIO under load fail far more than the limit; the scrub rots 20 needles
@@ -9206,7 +9206,7 @@ mod tests {
                 },
                 Sample { at: 1_600, ..grown },
             ];
-            let a = assess(&history, &Faults::default(), &limits);
+            let a = assess(&history, &Faults::default(), &limits, 1_600);
             assert_eq!(a.level, Level::Drain, "{name}: {:?}", a.reasons);
         }
     }
@@ -9233,7 +9233,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let a = assess(&history, &Faults::default(), &Limits::default());
+        let a = assess(&history, &Faults::default(), &Limits::default(), 2_200);
         assert_eq!(a.level, Level::Drain, "{:?}", a.reasons);
     }
 

@@ -679,7 +679,7 @@ impl Node {
             }
             SealRefusal::Failed(why) => ProposeError::Fatal(why),
         })?;
-        self.raft.propose(req).await
+        self.raft.propose_to_log(req).await
     }
 
     /// [`seal_entry`] over this node's state machine and control rows, at its clock.
@@ -1229,6 +1229,48 @@ impl Drop for MarkGuard<'_> {
     }
 }
 
+/// The `/rpc/propose` arm, in its order (RF4): the proposal is decoded; one that carries a
+/// request id inside the entry is refused; the authority table is asked (`authorize`); only an
+/// authorized one is proposed (`propose_local`), and only at the leader - elsewhere the answer
+/// names it. A refused one never reaches `propose_local` (TESTREVIEW27 mod.rs:3803: the order
+/// was checked as text only).
+async fn propose_arm<L, LF, P, PF>(
+    body: &[u8],
+    authorize: impl FnOnce(&RaftRequest) -> Result<(), (StatusCode, String)>,
+    leader: L,
+    node_id: u64,
+    propose_local: P,
+) -> Result<Bytes, (StatusCode, String)>
+where
+    L: Fn() -> LF,
+    LF: std::future::Future<Output = Option<u64>>,
+    P: FnOnce(RaftRequest, Option<[u8; 16]>) -> PF,
+    PF: std::future::Future<Output = Result<RaftResponse, ProposeError>>,
+{
+    let (request, id) = rpc::Propose::decode_with_id(body).map_err(bad)?;
+    if matches!(request, RaftRequest::Proposed { .. }) {
+        // the leader alone puts an entry under its request id, with who sent it
+        return Err(bad(
+            "a proposal names its request id beside the entry, never inside it",
+        ));
+    }
+    authorize(&request)?;
+    let reply = if leader().await != Some(node_id) {
+        ProposeReply::NotLeader {
+            leader: leader().await,
+        }
+    } else {
+        match propose_local(request, id).await {
+            Ok(r) => ProposeReply::Applied(r),
+            Err(ProposeError::NotLeader(l)) => ProposeReply::NotLeader { leader: l },
+            Err(ProposeError::NotProposed(e)) => ProposeReply::Unavailable(e),
+            Err(ProposeError::MaybeApplied(e)) => ProposeReply::MaybeApplied(e),
+            Err(ProposeError::Fatal(e)) => ProposeReply::Error(e),
+        }
+    };
+    Ok(Bytes::from(rpc::encode(&reply)))
+}
+
 fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.to_string())
 }
@@ -1337,14 +1379,6 @@ impl Node {
                 Ok(Bytes::from(rpc::encode(&())))
             }
             ("POST", "/rpc/propose") => {
-                let (request, id) = rpc::Propose::decode_with_id(&body).map_err(bad)?;
-                let p = rpc::Propose { request };
-                if matches!(p.request, RaftRequest::Proposed { .. }) {
-                    // the leader alone puts an entry under its request id, with who sent it
-                    return Err(bad(
-                        "a proposal names its request id beside the entry, never inside it",
-                    ));
-                }
                 // RF4 (K12-1, R29): the authority table says who may have the leader log each
                 // entry. The leader's own ticks and the operator's orders never come from a peer
                 // (a forwarded Retention { purge: [(b, i64::MAX)] } would purge every deleted
@@ -1352,30 +1386,25 @@ impl Node {
                 // Restore tombstone a drive's newer writes), a server's report only from that
                 // server, anything else only from a server of this group
                 let members = self.raft.members();
-                cluster::caller::authorize(
-                    &self.refusals,
-                    self.caller_node(peer),
-                    matches!(peer, cluster::Peer::Key(_)),
-                    &p.request,
-                    |n| members.contains(&n),
-                    |slot| self.node_for_slot(slot),
-                )?;
-                let reply = if self.raft.leader().await != Some(self.node_id) {
-                    ProposeReply::NotLeader {
-                        leader: self.raft.leader().await,
-                    }
-                } else {
+                let caller = self.caller_node(peer);
+                propose_arm(
+                    &body,
+                    |request| {
+                        cluster::caller::authorize(
+                            &self.refusals,
+                            caller,
+                            matches!(peer, cluster::Peer::Key(_)),
+                            request,
+                            |n| members.contains(&n),
+                            |slot| self.node_for_slot(slot),
+                        )
+                    },
+                    || self.raft.leader(),
+                    self.node_id,
                     // the proposer is the node the connection proved (RF4)
-                    let from = self.caller_node(peer).unwrap_or(0);
-                    match self.propose_local(p.request, from, id).await {
-                        Ok(r) => ProposeReply::Applied(r),
-                        Err(ProposeError::NotLeader(l)) => ProposeReply::NotLeader { leader: l },
-                        Err(ProposeError::NotProposed(e)) => ProposeReply::Unavailable(e),
-                        Err(ProposeError::MaybeApplied(e)) => ProposeReply::MaybeApplied(e),
-                        Err(ProposeError::Fatal(e)) => ProposeReply::Error(e),
-                    }
-                };
-                Ok(Bytes::from(rpc::encode(&reply)))
+                    |request, id| self.propose_local(request, caller.unwrap_or(0), id),
+                )
+                .await
             }
             ("POST", "/rpc/meta/get") => {
                 let req: rpc::MetaGet = rpc::decode(&body).map_err(bad)?;
@@ -1658,7 +1687,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
     let dirs = owner::owned_dirs(dirs, cfg.node_id)?;
     // process mode's disk size, read once (store::disk_total)
-    store::disk_totals_from_env(&dirs);
+    store::disk_totals_from_env(&dirs, platform);
     // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
     // and the node's own state beside it (the control cache, the trust pins, the release floor,
     // the node's TLS key, ...), never on whichever data disk happened to mount first
@@ -1687,6 +1716,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
     // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
     let control_url = control_url(cfg.control_url.as_deref());
+    if let Some(n) = cfg.dev.read_slots {
+        s3::limits::set_read_slots(n);
+    }
     // the node's resolver: node.toml `dns`, then Quad9 and Cloudflare over
     // DoT/DoH and UDP; the last good answers on the first disk, served for 7 days in an outage
     let dns = crate::util::dns::NodeResolver::for_node(
@@ -3652,19 +3684,14 @@ mod tests {
         for d in [&d1, &d2, &ssd] {
             std::fs::create_dir_all(d).unwrap();
         }
-        // every file control.rs keeps there (`pub const .._FILE`), and the cache itself
-        let control_files: Vec<&str> = include_str!("control.rs")
-            .lines()
-            .filter(|l| l.starts_with("pub const ") && l.contains("_FILE: &str"))
-            .filter_map(|l| l.split('"').nth(1))
-            .collect();
-        assert!(
-            control_files.contains(&control::STICKY_FILE),
-            "{control_files:?}"
-        );
-        let beside: Vec<&str> = std::iter::once(CONTROL_CACHE_FILE)
-            .chain(control_files)
-            .collect();
+        // every file of the registry, which the start carries (TESTREVIEW27 mod.rs:3384: only
+        // control.rs's `pub const .._FILE` lines were read, so a file declared elsewhere was
+        // never asked for; state_tests' k1_2_every_state_file_name_is_in_the_registry_or_lives_
+        // elsewhere holds every file name s3d declares to the registry)
+        let beside: Vec<&str> = state::StateFile::ALL.iter().map(|f| f.name()).collect();
+        for must in [CONTROL_CACHE_FILE, control::STICKY_FILE, status::UNSENT_FILE] {
+            assert!(beside.contains(&must), "{must}: {beside:?}");
+        }
         // the sticky file is decoded and merged at start (4a39174f): a real one, empty
         let content = |name: &str| {
             if name == control::STICKY_FILE {
@@ -3974,10 +4001,18 @@ mod tests {
     fn rf4_needles() -> Vec<azlin_proto::pins::gate::Needle> {
         use azlin_proto::pins::gate::Needle;
         vec![
+            // RaftNode's own method, named so no other is: a call through any receiver - a binding
+            // (`let r = &node.raft; r.propose_to_log(..)`), a chain split over lines, a path call -
+            // is found (TESTREVIEW27 mod.rs:3690: `raft.propose(` missed every one of them)
             Needle::text(
-                "raft.propose(",
-                &["    node.raft.propose(req).await?;"],
-                &["    node.propose(req).await?;"],
+                "propose_to_log(",
+                &[
+                    "    node.raft.propose_to_log(req).await?;",
+                    "    r.propose_to_log(req).await?;",
+                    "        .propose_to_log(req)",
+                    "    RaftNode::propose_to_log(&r, req).await?;",
+                ],
+                &["    node.propose(req).await?;", "    r.propose(req).await?;"],
             ),
             Needle::text(
                 ".propose_local(",
@@ -3997,9 +4032,15 @@ mod tests {
     const RF4_ALLOWS: &[azlin_proto::pins::gate::Allow] = &[
         azlin_proto::pins::gate::Allow::exactly(
             "iso/crates/azinit/src/s3d/mod.rs",
-            "raft.propose(",
+            "propose_to_log(",
             1,
             "propose_local, where the leader seals what it logs",
+        ),
+        azlin_proto::pins::gate::Allow::exactly(
+            "iso/crates/azinit/src/s3d/raft/mod.rs",
+            "propose_to_log(",
+            1,
+            "RaftNode::propose_to_log's own definition",
         ),
         azlin_proto::pins::gate::Allow::exactly(
             "iso/crates/azinit/src/s3d/mod.rs",
@@ -4037,7 +4078,7 @@ mod tests {
     /// (the shared gate: test items and comments left out by the lexer, every file read or the
     /// gate fails), a peer's proposal reaches the leader's log only through the /rpc/propose arm,
     /// which checks the authority table before propose_local; propose_local is called from that
-    /// arm and from propose alone; the log (`raft.propose(`, openraft's `client_write(`) only from
+    /// arm and from propose alone; the log (`propose_to_log(`, openraft's `client_write(`) only from
     /// propose_local and RaftNode::propose, where the leader seals what it logs.
     #[test]
     fn rf4_every_proposal_passes_the_authority_table_and_the_leader_s_checks() {
@@ -4062,6 +4103,66 @@ mod tests {
             rf4_arm_checked(&m.text),
             "mod.rs: /rpc/propose proposes without the authority check first"
         );
+    }
+
+    /// TESTREVIEW27 mod.rs:3803 (the RPC refusal test called `authorize`, never the arm): the
+    /// /rpc/propose arm itself, with the real authority table. A member's leader-only entry is
+    /// refused with 403 and never reaches propose_local; a member's client write is proposed with
+    /// its request id at the leader, and named to the leader elsewhere without being proposed.
+    #[tokio::test]
+    async fn rf4_the_propose_arm_refuses_before_it_proposes() {
+        use std::cell::RefCell;
+        let authorize = |req: &RaftRequest| {
+            cluster::caller::authorize(
+                &cluster::caller::Refusals::default(),
+                Some(2),
+                true,
+                req,
+                |n| (1..=3).contains(&n),
+                |slot| Some(u64::from(slot) + 10),
+            )
+        };
+        let proposed = RefCell::new(Vec::new());
+        let arm = |req: RaftRequest, leader: Option<u64>| {
+            let body = rpc::Propose::encode_with_id(&req, [9; 16]);
+            let proposed = &proposed;
+            async move {
+                propose_arm(
+                    &body,
+                    authorize,
+                    || std::future::ready(leader),
+                    1,
+                    |r, id| {
+                        proposed.borrow_mut().push((r.kind(), id));
+                        std::future::ready(Ok(RaftResponse::Ok))
+                    },
+                )
+                .await
+            }
+        };
+        let leader_only = RaftRequest::GcDone { before: i64::MAX };
+        let e = arm(leader_only, Some(1)).await.expect_err("a peer's GcDone");
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        assert!(proposed.borrow().is_empty(), "refused, yet proposed");
+        // a client's write a member forwards
+        let write = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 0,
+            if_match: None,
+        };
+        let ok = arm(write.clone(), Some(1)).await.expect("proposed");
+        let reply: ProposeReply = rpc::decode(&ok).unwrap();
+        assert!(matches!(reply, ProposeReply::Applied(_)), "{reply:?}");
+        assert_eq!(proposed.borrow().len(), 1);
+        assert_eq!(proposed.borrow()[0].1, Some([9; 16]), "its request id");
+        let elsewhere = arm(write, Some(3)).await.expect("named");
+        let reply: ProposeReply = rpc::decode(&elsewhere).unwrap();
+        assert!(
+            matches!(reply, ProposeReply::NotLeader { leader: Some(3) }),
+            "{reply:?}"
+        );
+        assert_eq!(proposed.borrow().len(), 1, "not proposed off the leader");
     }
 
     /// The gate's self-test: every needle finds its planted line, and not in a test module, a
@@ -4097,9 +4198,9 @@ mod tests {
         // code after a test item is scanned (TESTREVIEW27 report 5: a file was cut at its first
         // #[cfg(test)], and s3/mod.rs declares one at its top)
         for planted in [
-            "#[cfg(test)]\nmod t;\nfn later() { node.raft.propose(x) }",
-            "#[cfg(test)]\nmod t {\n fn x() { if a { b() } }\n}\nfn later() { node.raft.propose(x) }",
-            "#[cfg(test)]\n#[path = \"t.rs\"]\nmod t;\nfn later() { node.raft.propose(x) }",
+            "#[cfg(test)]\nmod t;\nfn later() { node.raft.propose_to_log(x) }",
+            "#[cfg(test)]\nmod t {\n fn x() { if a { b() } }\n}\nfn later() { let r = &node.raft; r.propose_to_log(x) }",
+            "#[cfg(test)]\n#[path = \"t.rs\"]\nmod t;\nfn later() { node.raft.propose_to_log(x) }",
         ] {
             let code = gate::code(planted);
             let found: Vec<usize> = rf4_needles().iter().flat_map(|n| n.find(&code)).collect();

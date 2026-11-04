@@ -375,7 +375,10 @@ pub fn sample(
     read_ms: Option<u32>,
     siblings_read_ms: Option<u32>,
 ) -> Sample {
-    let h = health.filter(|h| h.smart.readable);
+    // a reading init took a day or more ago is no reading now: its counters stop counting, so
+    // a disk whose SMART reads stopped is a finding (monitor's silent counter), never "as it
+    // was" (TESTREVIEW27 monitor_tests.rs:40)
+    let h = health.filter(|h| h.smart.readable && at.saturating_sub(h.at) < monitor::SILENT_COUNTER_SECS);
     let (total, last_raw) = prev
         .map(|p| (p.io_errors, p.io_errors_raw))
         .unwrap_or((0, 0));
@@ -1411,6 +1414,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                     read_timeouts: timeouts_within_hour(&e.timeouts, t),
                 },
                 &Limits::default(),
+                t,
             );
             let advised_before = e
                 .row
