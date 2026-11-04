@@ -1168,3 +1168,316 @@ fn two_issues_of_the_one_month_due_at_once_count_it_once() {
     );
     assert_eq!(db.count("from token_issues"), 0, "no answer kept for it");
 }
+
+// ---- REVIEW28 T1-3: the end of a recovery lockdown's notice is one transaction -----------------
+
+/// A paid drive `d_x` with the recovery key `kit`, locked down with it at `T`: its pending family
+/// is made and its 48 h notice runs.
+fn lockdown_pending() -> (Service<Sqlite>, Sqlite, SigningKey) {
+    let kit = key(1);
+    let (svc, db) = with_keys(&[("rk_kit", &kit)]);
+    let r = ask(&svc, recovery_lockdown(&kit, "nonce-0123456789abcdef"), T);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    (svc, db, kit)
+}
+
+/// The moment the notice of [`lockdown_pending`] is over.
+fn notice_over() -> i64 {
+    T + crate::drives::LOCKDOWN_PENDING_SECS.to_i64() + 1
+}
+
+/// The marker of `d_x`'s pending notice.
+fn marker(db: &Sqlite) -> Option<String> {
+    one(
+        db,
+        "select lockdown_pending_until from drives where id = 'd_x'",
+    )
+}
+
+/// The holds of `d_x`'s bucket.
+fn holds(db: &Sqlite) -> String {
+    one(db, "select read_only_holds from buckets where name = 'd-x'").unwrap_or_default()
+}
+
+/// The delete pause the hand-over starts on `d_x`'s bucket.
+fn pause(db: &Sqlite) -> Option<String> {
+    one(db, "select lockdown_until from buckets where name = 'd-x'")
+}
+
+fn family_revoked(db: &Sqlite, family: &str) -> bool {
+    one(
+        db,
+        &format!("select revoked_at from drive_tokens where family = '{family}'"),
+    )
+    .is_some()
+}
+
+fn logged(db: &Sqlite, action: &str) -> i64 {
+    db.count(&format!(
+        "from lockdown_log where drive = 'd_x' and action = '{action}'"
+    ))
+}
+
+/// `POST /v1/drives/d_x/lockdown/cancel` signed by `k` over `lockdown-cancel:d_x:<nonce>`.
+fn cancel_lockdown(k: &SigningKey, nonce: &str) -> Request {
+    let what = format!("lockdown-cancel:d_x:{nonce}");
+    let sig = azlin_proto::keys::ed::sign_b64(k, what.as_bytes());
+    post(
+        "/v1/drives/d_x/lockdown/cancel",
+        &json!({"nonce": nonce, "signature": sig}).to_string(),
+    )
+}
+
+/// REVIEW28 T1-3: a hand-over is one transaction with the claim on the notice's marker, so a
+/// failure after the first write leaves nothing and the next tick does it. Before, one batch of
+/// independent statements cleared the marker (the only thing a retry selects on) and the bucket's
+/// hold was lifted last: a failing bucket write left the drive read-only for ever, with the marker
+/// gone and nothing to run again.
+#[test]
+fn t1_3_a_hand_over_whose_bucket_write_fails_leaves_nothing_and_the_next_tick_does_it() {
+    let (svc, db, _) = lockdown_pending();
+    let pending = granted(&db);
+    assert!(holds(&db).contains("lockdown_pending"), "{}", holds(&db));
+    let due = notice_over();
+    db.fail_once("update buckets");
+    let failed = ready(crate::drives::finish_pending_lockdowns(&svc, due));
+    assert!(failed.is_err(), "the bucket write failed");
+    db.assert_spent();
+    assert!(marker(&db).is_some(), "the marker stays for the next try");
+    assert_eq!(family(&db, &pending).member, PENDING, "still pending");
+    assert!(
+        !family_revoked(&db, &pending) && !family_revoked(&db, "f_p"),
+        "no family cut"
+    );
+    assert_eq!(logged(&db, "lockdown_completed"), 0);
+    assert!(holds(&db).contains("lockdown_pending"), "still frozen");
+    ready(crate::drives::finish_pending_lockdowns(&svc, due + 300)).expect("the next tick");
+    assert_eq!(marker(&db), None);
+    assert!(!holds(&db).contains("lockdown_pending"), "{}", holds(&db));
+    let pause_ends = due + 300 + crate::drives::LOCKDOWN_DELETE_PAUSE_SECS.to_i64();
+    assert_eq!(pause(&db), Some(pause_ends.to_string()));
+    assert_eq!(family(&db, &pending).member, "owner", "handed over");
+    assert!(family_revoked(&db, "f_p"), "the old devices are cut off");
+    assert_eq!(logged(&db, "lockdown_completed"), 1);
+    // done once more it changes nothing
+    ready(crate::drives::finish_pending_lockdowns(&svc, due + 600)).expect("nothing due");
+    assert_eq!(logged(&db, "lockdown_completed"), 1);
+}
+
+/// REVIEW28 T1-3: the bucket's long-lived keys are revoked in the hand-over's own transaction.
+/// Before, `revoke_keys` was a call after the marker was cleared: a failure there left a thief's
+/// long-lived key alive after the log said `lockdown_completed`, with nothing to redo it.
+#[test]
+fn t1_3_a_hand_over_revokes_the_long_lived_keys_with_it() {
+    let (svc, db, _) = lockdown_pending();
+    db.exec(&format!(
+        "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values('AKLIVE', 'd-x', 'x', 'rw', {}, {})",
+        T - 86_400,
+        T + 300 * 86_400
+    ));
+    let live = "from access_keys where revoked_at is null";
+    let due = notice_over();
+    db.fail_once("update access_keys");
+    assert!(ready(crate::drives::finish_pending_lockdowns(&svc, due)).is_err());
+    db.assert_spent();
+    assert_eq!(db.count(live), 1, "the key lives, and so does the marker");
+    assert!(marker(&db).is_some());
+    ready(crate::drives::finish_pending_lockdowns(&svc, due + 300)).expect("the next tick");
+    assert_eq!(db.count(live), 0, "the hand-over revoked the key");
+    assert_eq!(marker(&db), None);
+    // a key made after the hand-over read the keys: planned again, never left alive
+    let (svc, db, _) = lockdown_pending();
+    db.interleave(
+        "update drives set lockdown_pending_until = null where id",
+        &format!(
+            "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values('AKLATE', 'd-x', 'x', 'rw', {}, {})",
+            T,
+            T + 300 * 86_400
+        ),
+    );
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    db.assert_spent();
+    assert_eq!(db.count(live), 0, "the key made meanwhile is revoked too");
+    assert_eq!(marker(&db), None);
+}
+
+/// REVIEW28 T1-3: a cancel is one transaction as well. Before, its batch cleared the marker first
+/// and the bucket's hold was lifted after it: a failing bucket write left the drive frozen, the
+/// owner's repeat was a 409 `no_pending_lockdown` and the app read that as "cancelled".
+#[test]
+fn t1_3_a_cancel_whose_bucket_write_fails_leaves_nothing_and_can_be_asked_again() {
+    let (svc, db, kit) = lockdown_pending();
+    let pending = granted(&db);
+    db.fail_once("update buckets");
+    let r = ask(
+        &svc,
+        cancel_lockdown(&kit, "nonce-cancel-0123456789"),
+        T + 3600,
+    );
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    db.assert_spent();
+    assert!(marker(&db).is_some(), "the marker stays");
+    assert!(!family_revoked(&db, &pending), "the pending family stays");
+    assert!(holds(&db).contains("lockdown_pending"), "still frozen");
+    assert_eq!(logged(&db, "lockdown_cancelled"), 0);
+    let r = ask(
+        &svc,
+        cancel_lockdown(&kit, "nonce-cancel-another-01"),
+        T + 3660,
+    );
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["cancelled"], true);
+    assert_eq!(marker(&db), None);
+    assert!(
+        family_revoked(&db, &pending),
+        "the pending family is revoked"
+    );
+    assert!(!holds(&db).contains("lockdown_pending"), "{}", holds(&db));
+    assert_eq!(pause(&db), None, "a cancel starts no delete pause");
+    assert_eq!(logged(&db, "lockdown_cancelled"), 1);
+}
+
+/// ARCH27 K2-20 / REVIEW28 T1-3: the cancel and the hand-over are decided by the marker in the
+/// database. A cancel whose hand-over committed between its read and its write is a 409 (the
+/// drive was handed over; the app is not told "cancelled"), does not lift the hand-over's hold nor
+/// its delete pause, and writes no `lockdown_cancelled` line; a hand-over whose cancel committed
+/// between its read and its write does nothing: no family cut, no `lockdown_completed` line, no
+/// delete pause. Exactly one of the two lines is in the log.
+#[test]
+fn k2_20_a_cancel_after_the_hand_over_is_refused_and_a_hand_over_after_the_cancel_does_nothing() {
+    // the hand-over's marker, committed with its line right before the cancel's transaction
+    let (svc, db, kit) = lockdown_pending();
+    let pending = granted(&db);
+    // the bucket's delete pause while the notice runs: the freeze's own, the notice's end
+    let frozen = pause(&db);
+    assert_eq!(
+        frozen,
+        Some((T + crate::drives::LOCKDOWN_PENDING_SECS.to_i64()).to_string())
+    );
+    db.interleave(
+        "lockdown_at = null",
+        &format!(
+            "update drives set lockdown_pending_until = null where id = 'd_x'; insert into lockdown_log(drive, at, action, authorized_by) values('d_x', {}, 'lockdown_completed', 'recovery')",
+            T + 3000
+        ),
+    );
+    let r = ask(
+        &svc,
+        cancel_lockdown(&kit, "nonce-cancel-0123456789"),
+        T + 3600,
+    );
+    db.assert_spent();
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "no_pending_lockdown");
+    assert!(!family_revoked(&db, &pending), "the cancel revoked nothing");
+    assert!(
+        holds(&db).contains("lockdown_pending"),
+        "and lifted nothing"
+    );
+    assert_eq!(pause(&db), frozen, "the cancel did not end the pause");
+    assert_eq!(logged(&db, "lockdown_cancelled"), 0);
+    assert_eq!(logged(&db, "lockdown_completed"), 1);
+    // the cancel's marker and line, committed right before the hand-over's transaction
+    let (svc, db, _) = lockdown_pending();
+    let pending = granted(&db);
+    db.interleave(
+        "update drives set lockdown_pending_until = null where id",
+        &format!(
+            "update drives set lockdown_pending_until = null, lockdown_at = null, lockdown_by = null where id = 'd_x'; update drive_tokens set revoked_at = {at}, revoked_reason = 'lockdown_cancelled' where member = 'recovery-pending'; insert into lockdown_log(drive, at, action, authorized_by) values('d_x', {at}, 'lockdown_cancelled', 'recovery:rk_kit')",
+            at = T + 3000
+        ),
+    );
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("nothing to do");
+    db.assert_spent();
+    assert!(
+        !family_revoked(&db, "f_p"),
+        "the owner's device is not cut off"
+    );
+    assert!(
+        family_revoked(&db, &pending),
+        "the pending family is the cancel's"
+    );
+    assert_eq!(pause(&db), frozen, "no delete pause started");
+    assert_eq!(logged(&db, "lockdown_completed"), 0);
+    assert_eq!(logged(&db, "lockdown_cancelled"), 1);
+}
+
+/// REVIEW28 T1-3: one drive that cannot be handed over does not stop the tick's loop. Before, the
+/// first failure returned with `?` and the drives after it waited for the next tick, which hit
+/// the same drive first again; the marker now stays until a hand-over succeeds, so that would be
+/// every tick.
+#[test]
+fn t1_3_one_drive_that_cannot_be_handed_over_does_not_hold_the_others_back() {
+    use azlin_proto::control::{Bucket, ReadOnlyWhy};
+    let (svc, db, _) = lockdown_pending();
+    // a second drive `d_y` whose notice runs too
+    let bucket = Bucket {
+        name: "d-y".into(),
+        block_id: 1,
+        quota_bytes: azlin_proto::units::ByteSize::gib(1),
+        read_only: false,
+        canary: false,
+        created_at: T - 86_400,
+        deleted_at: None,
+        retention_days: azlin_proto::units::Days::new(14),
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: ReadOnlyWhy::Unpaid,
+    };
+    db.stmt(&rowsig::bucket_insert(&master(), &bucket));
+    let until = T + crate::drives::LOCKDOWN_PENDING_SECS.to_i64();
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at, lockdown_at, lockdown_by, lockdown_pending_until) values('d_y', 'd-y', 1, '100GB', {}, 'active', {}, {}, {T}, 'recovery', {until})",
+        1i64 << 30,
+        T + 30 * 86_400,
+        T - 86_400
+    ));
+    let pending_q = FamilyRow {
+        family: "f_q".into(),
+        drive: "d_y".into(),
+        member: PENDING.into(),
+        current_hash: crate::token_hash("dt_f_q.0.pending"),
+        generation: 0,
+        used_hashes: String::new(),
+        created_at: T,
+        last_used_at: None,
+        revoked_at: None,
+        current_used: false,
+    };
+    db.stmt(&rowsig::family_insert(&master(), &pending_q));
+    let waiting = "from drives where lockdown_pending_until is not null";
+    let marker_of = |id: &str| {
+        one(
+            &db,
+            &format!("select lockdown_pending_until from drives where id = '{id}'"),
+        )
+    };
+    assert_eq!(db.count(waiting), 2);
+    // the first drive's bucket write fails; the other drive is handed over all the same
+    // (the tick reads the due drives in rowid order: `d_x` first, as both markers are equal)
+    db.fail_once("update buckets");
+    let failed = ready(crate::drives::finish_pending_lockdowns(&svc, notice_over()));
+    assert!(failed.is_err(), "the tick reports the failure");
+    db.assert_spent();
+    assert!(
+        marker_of("d_x").is_some(),
+        "the drive that failed keeps its marker, nothing of it written"
+    );
+    assert_eq!(
+        marker_of("d_y"),
+        None,
+        "the other drive was handed over all the same"
+    );
+    assert_eq!(family(&db, "f_q").member, "owner");
+    // the next tick takes the one that failed
+    ready(crate::drives::finish_pending_lockdowns(
+        &svc,
+        notice_over() + 300,
+    ))
+    .expect("next tick");
+    assert_eq!(db.count(waiting), 0);
+    assert_eq!(
+        db.count("from lockdown_log where action = 'lockdown_completed'"),
+        2
+    );
+}
