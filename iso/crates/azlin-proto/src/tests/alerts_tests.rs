@@ -314,6 +314,7 @@ fn everything_wrong() -> Facts {
         time_sync_failed_since: Some(NOW - 2 * HOUR),
         control_at: Some(NOW - 2 * HOUR),
         dc_away_since: None,
+        dc_down_ago: None,
     };
     n3.failed_disks = 1;
     n3.missing_pieces = 5;
@@ -489,6 +490,117 @@ fn chaosstore28_a_datacenter_away_opens_dc_loss_while_a_node_reports_it() {
         !keys(&f).contains(&"dc-loss:b1".to_string()),
         "a silent node's old conditions opened it"
     );
+}
+
+/// TESTROUND29 T14 (dc-down-substitutes): `dc-loss` is the outage's one page. A node that goes around a
+/// datacenter (writes wait 5 minutes, then use substitutes) opened `s3-errors` (critical) besides it,
+/// from the 503s of the wait.
+#[test]
+fn testround29_s3_alerts_leave_a_datacenter_that_is_away_to_dc_loss() {
+    let mut f = healthy(2, 1);
+    f.blocks[0].s3 = Some(S3Window {
+        requests: 1_000,
+        errors: 100,
+        p99_min_ms: 9_000,
+        samples: 3,
+    });
+    assert_eq!(
+        keys(&f),
+        strings(&["s3-errors:b1", "s3-latency:b1"]),
+        "no datacenter away: what the customers meet pages"
+    );
+    f.nodes[0].conditions.dc_away_since = Some(NOW - 400);
+    assert_eq!(
+        keys(&f),
+        strings(&["dc-loss:b1"]),
+        "one page for the outage"
+    );
+}
+
+/// TESTROUND29 T14: the S3 alerts also stand back from the moment a node counts a datacenter down (the
+/// writes wait, `dc-loss` is not open yet), and for the cover after it answered again; the node reports
+/// a span, and the watcher adds the heartbeat's age on the database's clock, so the node's own clock
+/// decides nothing (REVIEW28 P2-7). A node that stopped reporting holds nothing back.
+#[test]
+fn testround29_a_datacenter_counted_down_covers_the_s3_alerts_until_the_cover_ends() {
+    let both = strings(&["s3-errors:b1", "s3-latency:b1"]);
+    let failing = || {
+        let mut f = healthy(2, 1);
+        f.blocks[0].s3 = Some(S3Window {
+            requests: 1_000,
+            errors: 100,
+            p99_min_ms: 9_000,
+            samples: 3,
+        });
+        f
+    };
+    let ago = |s: u64| Some(Secs::new(s));
+    let mut f = failing();
+    f.nodes[0].conditions.dc_down_ago = ago(30);
+    assert!(
+        keys(&f).is_empty(),
+        "counted down, its writes still wait: {:?}",
+        keys(&f)
+    );
+    f.nodes[0].conditions.dc_down_ago = ago(10 * 60);
+    assert!(
+        keys(&f).is_empty(),
+        "answers again, the window still holds its errors"
+    );
+    f.nodes[0].conditions.dc_down_ago = ago(DC_COVER_SECS.get());
+    assert_eq!(
+        keys(&f),
+        both,
+        "the cover is over: failures now are another cause"
+    );
+    // the report's age counts: a span of 1100 s at the report is covered when the report was heard
+    // 5 s ago, and over the 1200 s of the cover when it was heard 110 s ago
+    f.nodes[0].conditions.dc_down_ago = ago(DC_COVER_SECS.get() - 100);
+    f.nodes[0].heard_age = Some(Secs::new(5));
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+    f.nodes[0].heard_age = Some(Secs::new(110));
+    assert_eq!(keys(&f), both, "1100 s and a report heard 110 s ago");
+    // the node's own clock does not matter: a stamp hours old, heard 5 s ago, is covered
+    let mut g = failing();
+    g.nodes[0].conditions.dc_down_ago = ago(30);
+    g.nodes[0].reported_at = Some(NOW - 3 * HOUR);
+    g.nodes[0].heard_age = Some(Secs::new(5));
+    assert!(keys(&g).is_empty(), "{:?}", keys(&g));
+    // a node that stopped reporting holds nothing back
+    let mut h = failing();
+    h.nodes[0].conditions.dc_down_ago = ago(30);
+    h.nodes[0].reported_at = Some(NOW - HOUR);
+    assert!(
+        keys(&h).contains(&"s3-errors:b1".to_string()),
+        "a silent node's last word holds nothing back: {:?}",
+        keys(&h)
+    );
+}
+
+/// REVIEW28 P2-2 step 2 (with the cover): the cover makes `dc-loss` the outage's only customer-visible
+/// page, and it had a dedup of 7 days, so the second datacenter outage within a week opened a page and
+/// sent nothing. The dedup is hours now.
+#[test]
+fn p2_2_a_second_datacenter_outage_within_a_week_is_noticed() {
+    let a = Alert::of_block(Class::DcLoss, 1);
+    let first = PageRow {
+        delivered_at: Some(NOW - 3 * DAY),
+        resolved_at: Some(NOW - 3 * DAY + 2 * HOUR),
+        resolved_sent_at: Some(NOW - 3 * DAY + 2 * HOUR),
+        ..row(1, &a, NOW - 3 * DAY)
+    };
+    let due = due_notices(&[first.clone(), row(2, &a, NOW)], &[], NOW, None);
+    assert_eq!(due.notices.len(), 1, "{:?}", due.notices);
+    // a flap within the hours stays one notice
+    let flap = PageRow {
+        delivered_at: Some(NOW - HOUR),
+        resolved_at: Some(NOW - 30 * MIN),
+        resolved_sent_at: Some(NOW - 30 * MIN),
+        ..row(1, &a, NOW - HOUR)
+    };
+    let due = due_notices(&[flap, row(2, &a, NOW)], &[], NOW, None);
+    assert!(due.notices.is_empty(), "{:?}", due.notices);
+    assert_eq!(Class::DcLoss.rule().dedup_secs, Secs::hours(6));
 }
 
 #[test]

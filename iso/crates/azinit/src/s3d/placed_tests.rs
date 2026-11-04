@@ -972,3 +972,122 @@ async fn the_first_overlay_is_in_before_the_report_is_proposed() {
         "installed again after the report"
     );
 }
+
+/// Stage 1': three servers, each in a datacenter of its own.
+fn three_datacenters() -> ClusterMap {
+    let mut m = map(3);
+    m.rule = Rule::THREE_DCS_ONE_SERVER;
+    for (i, s) in m.servers.iter_mut().enumerate() {
+        s.dc = u32::try_from(i).unwrap() + 1;
+    }
+    for dc in 2..=3 {
+        m.dcs.push(Dc {
+            id: dc,
+            name: format!("dc{dc}"),
+            metro: format!("m{dc}"),
+        });
+    }
+    m
+}
+
+/// TESTROUND29 T14 (dc-down-substitutes): the node counts a datacenter down at once, the page waits for
+/// the writes to go around it (`dc_away_since`, 5 minutes later), and the cover outlasts the outage.
+/// The node reports a span from a monotonic stamp (REVIEW28 P2-7), so a step of its wall clock moves
+/// nothing.
+#[test]
+fn testround29_a_datacenter_is_counted_down_before_its_writes_go_around_it() {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    let m = three_datacenters();
+    let down = |since: i64| Liveness::Down {
+        since,
+        io_errors: false,
+    };
+    assert_eq!(dc_down_since(&m, &[]), None, "every datacenter answers");
+    let overlay = vec![(Subject::Server(3), down(T0)), (Subject::Dc(3), down(T0))];
+    assert_eq!(dc_down_since(&m, &overlay), Some(T0));
+    assert_eq!(
+        dc_away_since(&m, &overlay, T0 + 10),
+        None,
+        "its writes still wait"
+    );
+    assert_eq!(
+        dc_away_since(&m, &overlay, T0 + 400),
+        Some(T0),
+        "past the 5 minutes"
+    );
+    // the lone server of a datacenter is that datacenter, with or without the leader's Dc entry
+    assert_eq!(
+        dc_down_since(&m, &[(Subject::Server(3), down(T0))]),
+        Some(T0)
+    );
+    let planned = [(
+        Subject::Server(3),
+        Liveness::Maintenance { until: T0 + 1800 },
+    )];
+    assert_eq!(
+        dc_down_since(&m, &planned),
+        None,
+        "planned work is no outage"
+    );
+    // a server of a datacenter with others is not the datacenter
+    let crowded = map(3);
+    assert_eq!(
+        dc_down_since(&crowded, &[(Subject::Server(3), down(T0))]),
+        None
+    );
+}
+
+/// The cover is a span the node holds against the customer-facing S3 alerts: none before a datacenter
+/// was ever counted down, the elapsed time while it is held, none once the cover is over.
+#[test]
+fn testround29_the_dc_cover_is_a_span_that_ends() {
+    use std::time::Duration;
+    let cover = azlin_proto::alerts::DC_COVER_SECS;
+    let secs = |s: u64| Some(azlin_proto::units::Secs::new(s));
+    assert_eq!(dc_cover_ago(None), None, "never counted down");
+    assert_eq!(dc_cover_ago(Some(Duration::ZERO)), secs(0), "down now");
+    assert_eq!(
+        dc_cover_ago(Some(Duration::from_secs(cover.get() - 1))),
+        secs(cover.get() - 1),
+        "the window still holds its errors"
+    );
+    assert_eq!(
+        dc_cover_ago(Some(Duration::from_secs(cover.get()))),
+        None,
+        "gone after the cover"
+    );
+}
+
+/// An overlay that shows a datacenter down starts the span; one that does not leaves it running, and
+/// an overlay that never showed one reports none.
+#[test]
+fn testround29_a_node_remembers_the_last_overlay_that_showed_a_datacenter_down() {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    let (_d, cache) = loaded(&three_datacenters());
+    assert_eq!(cache.dc_down_ago(), None);
+    cache.set_overlay(
+        ClusterView::committed(vec![(Subject::Server(2), Liveness::Up)]),
+        &[],
+    );
+    assert_eq!(cache.dc_down_ago(), None, "every datacenter answers");
+    cache.set_overlay(
+        ClusterView::committed(vec![(
+            Subject::Server(3),
+            Liveness::Down {
+                since: T0,
+                io_errors: false,
+            },
+        )]),
+        &[],
+    );
+    let ago = cache.dc_down_ago().expect("counted down");
+    assert!(ago.get() <= 1, "{ago:?}");
+    cache.set_overlay(
+        ClusterView::committed(vec![(Subject::Server(3), Liveness::Up)]),
+        &[],
+    );
+    assert!(
+        cache.dc_down_ago().is_some(),
+        "answers again: the cover goes on"
+    );
+}

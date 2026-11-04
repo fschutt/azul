@@ -1105,3 +1105,56 @@ async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
         "{err}"
     );
 }
+
+/// TESTROUND29 T14 (dc-down-substitutes): a `block_stats` row stamped in the future - its leader's clock
+/// ran ahead - counted in the S3 window until real time had passed it by 15 minutes, and held
+/// `s3-errors` open that long after the fault. A row later than the clock-ahead bound is no sample of
+/// the last 15 minutes AT THE TIME OF THE READ (REVIEW28 P2-7: it enters the window again when real time
+/// reaches it, so the nodes stamp `at` with the database's clock now; this bound guards the rows of a
+/// release before that).
+#[tokio::test]
+async fn a_block_stats_row_from_the_future_is_not_in_the_s3_window() {
+    let (_db, c) = control_db(&[1]).await;
+    for (at, requests, errors) in [(NOW - 300, 1_000, 0), (NOW + 330, 400, 100)] {
+        c.execute(
+            "insert into block_stats(block_id, at, requests, errors, p50_ms, p99_ms) values(1, ?, ?, ?, 5, 20)",
+            vec![
+                Value::Integer(at),
+                Value::Integer(requests),
+                Value::Integer(errors),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let t = azlin_proto::watcher::read_tables(&c, NOW).await.unwrap();
+    assert!(t.missing.is_empty(), "{:?}", t.missing);
+    let f = azlin_proto::watcher::facts_from(&t, NOW, azlin_proto::units::Secs::new(120), None);
+    let s3 = f.blocks.iter().find(|b| b.id == 1).and_then(|b| b.s3);
+    assert_eq!(
+        s3,
+        Some(azlin_proto::alerts::S3Window {
+            requests: 1_000,
+            errors: 0,
+            p99_min_ms: 20,
+            samples: 1
+        }),
+        "only the sample of the last 15 minutes"
+    );
+    // a stamp inside the clock-ahead bound is a clock a little ahead, and counts
+    c.execute(
+        "insert into block_stats(block_id, at, requests, errors, p50_ms, p99_ms) values(1, ?, 100, 1, 5, 20)",
+        vec![Value::Integer(
+            NOW + azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64(),
+        )],
+    )
+    .await
+    .unwrap();
+    let t = azlin_proto::watcher::read_tables(&c, NOW).await.unwrap();
+    let f = azlin_proto::watcher::facts_from(&t, NOW, azlin_proto::units::Secs::new(120), None);
+    let s3 = f.blocks.iter().find(|b| b.id == 1).and_then(|b| b.s3);
+    assert_eq!(
+        s3.map(|w| (w.requests, w.errors, w.samples)),
+        Some((1_100, 1, 2))
+    );
+}

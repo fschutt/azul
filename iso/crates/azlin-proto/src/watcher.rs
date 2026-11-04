@@ -49,8 +49,8 @@ impl Outcome {
     }
 }
 
-/// Resolved pages this recent count for the dedup windows (the longest is a week) and the hourly
-/// notice count.
+/// Resolved pages this recent count for the dedup windows (the longest is a day) and the hourly
+/// notice count; a week is read, with room to spare.
 const PAGES_LOOKBACK_SECS: i64 = 8 * 86_400;
 /// Expired mutes are deleted this long after they ended (AzCtl shows the recent ones).
 const MUTES_KEPT_SECS: i64 = 7 * 86_400;
@@ -121,7 +121,11 @@ pub fn watcher_permissions() -> Value {
 pub const DAILY_SQL: &str = "select max(sent_at) as at from pages where kind = ?";
 
 /// Each block's S3 samples over the window: requests, server errors, the lowest p99 and how many.
-pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(p99_ms) as samples from block_stats where at > ? group by block_id";
+/// A sample stamped later than now plus the clock-ahead bound is no sample of the window: its
+/// leader's clock ran ahead, and its errors would stay in the window past the fault by the skew.
+/// (Nodes stamp `at` with the control database's clock now; this bound guards the rows of a release
+/// before that, and at the time of the read only: REVIEW28 P2-7.)
+pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(p99_ms) as samples from block_stats where at > ? and at <= ? group by block_id";
 
 /// The event kinds a node's facts read (their newest time opens a page): the [`EventKind`]s of
 /// class `Paged`, one list for the query that reads them and the facts that take them
@@ -356,7 +360,16 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     // the bucket moves left unfinished: a sweep pending, a freeze that outlived its move
     t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
     // what the blocks' customers saw (M39): the leaders' 5-minute samples of the window
-    t.s3 = rows_or_none(db, S3_SQL, args![now - alerts::S3_WINDOW_SECS.to_i64()], m).await?;
+    t.s3 = rows_or_none(
+        db,
+        S3_SQL,
+        args![
+            now - alerts::S3_WINDOW_SECS.to_i64(),
+            now + alerts::CLOCK_AHEAD_SECS.to_i64()
+        ],
+        m,
+    )
+    .await?;
     // the watcher's own daily-report notice: once a day (n19)
     let key = alerts::Class::DailyReport.id();
     t.daily = rows_or_none(db, DAILY_SQL, args![key], m).await?;

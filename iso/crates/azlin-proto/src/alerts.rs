@@ -279,6 +279,11 @@ pub const S3_MIN_REQUESTS: i64 = 200;
 pub const S3_P99_MS: crate::units::Millis = crate::units::Millis::new(2_000);
 /// ... and the window held at least this many samples.
 pub const S3_MIN_SAMPLES: i64 = 2;
+/// How long a datacenter's outage covers the customer-facing S3 alerts after it ended: the window
+/// they judge ([`S3_WINDOW_SECS`]) and one sample (the leader writes `block_stats` every 5 minutes),
+/// so a sample written just after the datacenter answered again, which still holds the outage's
+/// errors, is out of the window before the cover ends.
+pub const DC_COVER_SECS: crate::units::Secs = crate::units::Secs::mins(20);
 /// A bucket move's sweep pending this long after its freeze pages its destination block
 /// (`move-sweep-pending`): the move tries it for five minutes itself first.
 pub const MOVE_SWEEP_GRACE_SECS: crate::units::Secs = crate::units::Secs::new(15 * 60);
@@ -511,7 +516,7 @@ pub static RULES: [Rule; 56] = [
         cleared: "block {block} survives the loss of any one datacenter",
         todo: "See where the block's pieces are (`azctl block placement`) and move a node to another datacenter (`azctl node move`).",
         when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority, or a node of the block reports a datacenter away for 5 minutes (its writes go around it)",
-        dedup_secs: Secs::hours(7 * 24),
+        dedup_secs: Secs::hours(6),
         clear_secs: Secs::ZERO,
         event: false,
     },
@@ -991,7 +996,7 @@ pub static RULES: [Rule; 56] = [
         title: "block {block} fails 5% or more of its customers' S3 requests",
         cleared: "block {block} answers its customers' S3 requests again",
         todo: "Uploads and downloads on this block end in server errors (5xx): customers see them now. AzCtl Health shows the block's servers; each failed request is in its node's log under azlin::request_error (its request id, operation and code). Look for a server down or out of disk, a Raft group without its leader, or Turso unreachable first.",
-        when: "over the last 15 minutes the block's leader answered at least 200 S3 requests and 5% or more of them with a server error (block_stats)",
+        when: "over the last 15 minutes the block's leader answered at least 200 S3 requests and 5% or more of them with a server error (block_stats); not while a node of the block counts a datacenter down (in a cluster with one server per datacenter a crashed server is one), nor for 20 minutes after: dc-loss is that outage's page",
         dedup_secs: Secs::hours(1),
         clear_secs: Secs::ZERO,
         event: false,
@@ -1004,7 +1009,7 @@ pub static RULES: [Rule; 56] = [
         title: "block {block} answers its customers' S3 requests slowly",
         cleared: "block {block} answers its customers' S3 requests in time again",
         todo: "One request in a hundred on this block has taken 2 seconds or more for 15 minutes: customers' sync slows down. AzCtl Health shows the block's servers: a slow or failing disk, a repair or rebalance moving much data, a server short of memory, or a network path dropping packets.",
-        when: "every 5-minute sample of the last 15 minutes (at least two) put the block's p99 at 2 seconds or more (block_stats)",
+        when: "every 5-minute sample of the last 15 minutes (at least two) put the block's p99 at 2 seconds or more (block_stats); not while a node of the block counts a datacenter down (in a cluster with one server per datacenter a crashed server is one), nor for 20 minutes after: dc-loss is that outage's page",
         dedup_secs: Secs::hours(6),
         clear_secs: Secs::ZERO,
         event: false,
@@ -1166,6 +1171,14 @@ pub struct NodeConditions {
     /// loss (`dc-loss`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dc_away_since: Option<i64>,
+    /// How long ago this node last counted a whole datacenter down (at most one liveness look while
+    /// one is), kept for [`DC_COVER_SECS`] after it answered again; none when it did not within that.
+    /// From the moment the node counts it down, before its writes go around it. A span of the node's
+    /// own clock, never a stamp: the watcher adds the heartbeat's age (the database's clock) and
+    /// compares nothing of the node's clock with its own (ARCH27 K8). The block's `s3-errors` and
+    /// `s3-latency` leave the outage to `dc-loss` meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dc_down_ago: Option<crate::units::Secs>,
 }
 
 impl NodeConditions {
@@ -1725,15 +1738,33 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     // a datacenter that is away already (a node of the block that reports goes around it):
     // losing one more would leave the block unreadable (STORAGE-TESTS dc-down-substitutes)
     let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
-    let away = f.nodes.iter().any(|n| {
+    let reporting = |n: &NodeFacts| {
         n.block_id == b.id
             && n.heartbeat_age(crate::units::UnixSecs::new(now))
                 .is_some_and(|a| a <= down_after)
-            && n.conditions.dc_away_since.is_some()
-    });
+    };
+    let away = f
+        .nodes
+        .iter()
+        .any(|n| reporting(n) && n.conditions.dc_away_since.is_some());
     if b.survives_dc_loss == Some(false) || away {
         out.push(Alert::of_block(Class::DcLoss, b.id));
     }
+    // a datacenter counted down by a node of the block, or a short while ago: the errors and the
+    // slowness the customers meet meanwhile are that outage (writes wait for the datacenter, then go
+    // around it, reads rebuild from four shards), and `dc-loss` is its one page
+    let outage = f.nodes.iter().any(|n| {
+        reporting(n)
+            && (n.conditions.dc_away_since.is_some()
+                || n.conditions.dc_down_ago.is_some_and(|ago| {
+                    // its span at the report plus the report's age on the database's clock
+                    let report = n
+                        .heartbeat_age(crate::units::UnixSecs::new(now))
+                        .unwrap_or(0)
+                        .max(0);
+                    ago.to_i64().saturating_add(report) < DC_COVER_SECS.to_i64()
+                }))
+    });
     // a bucket move left unfinished: its sweep pending here, or its freeze holding writes here
     let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
     if lasted(b.move_sweep_pending_since, MOVE_SWEEP_GRACE_SECS.to_i64()) {
@@ -1743,10 +1774,10 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
         out.push(Alert::of_block(Class::MoveFrozen, b.id));
     }
     // what the block's customers see (M39): server errors, and every sample slow
-    if b.s3.is_some_and(|w| w.failing()) {
+    if !outage && b.s3.is_some_and(|w| w.failing()) {
         out.push(Alert::of_block(Class::S3Errors, b.id));
     }
-    if b.s3.is_some_and(|w| w.slow()) {
+    if !outage && b.s3.is_some_and(|w| w.slow()) {
         out.push(Alert::of_block(Class::S3Latency, b.id));
     }
     // its address from the internet (M40), after two failed runs in a row

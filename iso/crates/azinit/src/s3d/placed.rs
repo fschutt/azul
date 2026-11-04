@@ -327,6 +327,28 @@ fn dc_away_since(map: &ClusterMap, overlay: &[(Subject, Liveness)], now: i64) ->
         .min()
 }
 
+/// Since when a whole datacenter has not answered, in `overlay` under `map`: the oldest one counted
+/// down, whether its writes still wait or already go around it ([`dc_away_since`] is the latter).
+/// A server that is the only one of its datacenter is that datacenter ([`liveness::rules_of`]).
+/// Planned work (maintenance) is no outage.
+fn dc_down_since(map: &ClusterMap, overlay: &[(Subject, Liveness)]) -> Option<i64> {
+    overlay
+        .iter()
+        .filter_map(|(s, l)| match (liveness::rules_of(map, *s), *l) {
+            (Subject::Dc(_), Liveness::Down { since, .. }) => Some(since),
+            _ => None,
+        })
+        .min()
+}
+
+/// The span since a datacenter was last counted down (`since`, from a monotonic clock), while the
+/// cover holds it against the customer-facing S3 alerts ([`azlin_proto::alerts::DC_COVER_SECS`]);
+/// none when it never was, or once the cover is over.
+fn dc_cover_ago(since: Option<std::time::Duration>) -> Option<azlin_proto::units::Secs> {
+    let ago = azlin_proto::units::Secs::from_duration(since?);
+    (ago < azlin_proto::alerts::DC_COVER_SECS).then_some(ago)
+}
+
 /// The newest verified map with the liveness overlay applied, prepared for placing shards and
 /// checking receipts; rebuilt when the epoch or what is out or skipped changes.
 pub struct MapCache {
@@ -341,6 +363,10 @@ pub struct MapCache {
     view: Mutex<Option<PreparedView>>,
     /// When the last out-of-cycle poll was asked for (unix seconds).
     asked: AtomicI64,
+    /// When an overlay last showed a whole datacenter down, on the monotonic clock: a step of the
+    /// node's wall clock moves neither it nor the span the node reports. Kept in memory only: a
+    /// restart forgets it, and the watcher needs only one node of the block with a recent span.
+    dc_down_seen: Mutex<Option<std::time::Instant>>,
     /// This server's disks its disk monitor advises draining: new shards are placed as if the
     /// map said they were draining (the PG engine moves their old ones away).
     draining: Mutex<BTreeSet<DiskId>>,
@@ -358,6 +384,7 @@ impl MapCache {
             overlay: Mutex::new((ClusterView::default(), Vec::new())),
             view: Mutex::new(None),
             asked: AtomicI64::new(0),
+            dc_down_seen: Mutex::new(None),
             draining: Mutex::new(BTreeSet::new()),
         }
     }
@@ -366,6 +393,12 @@ impl MapCache {
     /// and `own` (this server's facts).
     pub fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
         let merged = view.with_own(own);
+        if let Some(cur) = self.state.current() {
+            if dc_down_since(&cur.map, &merged).is_some() {
+                *self.dc_down_seen.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(std::time::Instant::now());
+            }
+        }
         *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = (view, merged);
     }
 
@@ -399,6 +432,21 @@ impl MapCache {
     pub fn dc_away_since(&self) -> Option<i64> {
         let cur = self.state.current()?;
         dc_away_since(&cur.map, &self.overlay(), now())
+    }
+
+    /// How long ago a whole datacenter was last counted down here: at most one look at liveness
+    /// while one is, and until [`azlin_proto::alerts::DC_COVER_SECS`] after it answered again;
+    /// none before and after. Unlike [`MapCache::dc_away_since`] it does not wait for the writes to
+    /// go around the datacenter. What the node reports so the watcher leaves the customer-facing S3
+    /// alerts to `dc-loss` during the outage (STORAGE-TESTS dc-down-substitutes). A span, never a
+    /// stamp: the watcher judges it on the database's clock (REVIEW28 P2-7).
+    pub fn dc_down_ago(&self) -> Option<azlin_proto::units::Secs> {
+        dc_cover_ago(
+            self.dc_down_seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .map(|t| t.elapsed()),
+        )
     }
 
     /// The current map with the overlay at this moment: what is counted out leaves the placement
