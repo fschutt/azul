@@ -1207,8 +1207,11 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = archive::lock_lapsed(self, now).await {
             fail(format!("expiry: {}", error_code(&e)));
         }
-        // TAX-PLAN §11: the payment events into the journal, at most a tick behind
-        tax::post_logged(&self.db, now).await;
+        // TAX-PLAN §11: the payment events into the journal, at most a tick behind; a run that
+        // fails, or events that stay behind, reach the watcher (REVIEW28 T2-4)
+        for what in tax::tick(&self.db, now).await {
+            fail(what);
+        }
         payments::purge_handoffs(self, now).await;
         blind::purge_issues(self, now).await;
         pool::ensure_pools(self, now).await;

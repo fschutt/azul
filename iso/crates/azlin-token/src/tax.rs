@@ -466,6 +466,15 @@ const WAITING_SQL: &str = "select min(fx.event_id) as n from payment_fx fx \
     where p.kind = 'paid' \
     and not exists (select 1 from tax_journal tj where tj.event_id = fx.event_id)";
 
+/// The oldest reversal the journal has not booked whose checkout has a sale among the journal's
+/// last entries (after seq `?`): the run that booked the sale failed before booking the reversal
+/// recorded ahead of it ([`EARLIER_REVERSALS_SQL`]), and it sits below the cursor (REVIEW28 T2-4).
+const STRANDED_SQL: &str = "select min(pe.id) as n from tax_journal tj \
+    join payment_events pe on pe.checkout_id = tj.checkout_id \
+    where tj.seq > ? and tj.kind != 'reversal' \
+    and pe.kind in ('sepa_return', 'chargeback', 'refund') \
+    and not exists (select 1 from tax_journal x where x.event_id = pe.id)";
+
 /// How many of those wait since before `?`.
 const STUCK_SQL: &str = "select count(*) as n from payment_fx fx \
     join payment_events p on p.id = fx.event_id \
@@ -503,6 +512,19 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     if let Some(first) = waiting.first().and_then(|r| r.opt_i64("n")) {
         after = after.min(first.saturating_sub(1));
     }
+    // a reversal recorded ahead of its sale whose booking failed after the sale went in lies below
+    // the cursor: the run goes back to it (REVIEW28 T2-4). The journal's tail is read here for it.
+    let tail_sql = "select seq, hash from tax_journal order by seq desc limit 1";
+    let tail = db.query(tail_sql, vec![]).await?;
+    let (seq, prev) = tail
+        .first()
+        .map_or((0, GENESIS.to_string()), |r| (r.i64("seq"), r.str("hash")));
+    let stranded = db
+        .query(STRANDED_SQL, args![(seq - STRANDED_WINDOW).max(0)])
+        .await?;
+    if let Some(first) = stranded.first().and_then(|r| r.opt_i64("n")) {
+        after = after.min(first.saturating_sub(1));
+    }
     let stuck = db
         .query(STUCK_SQL, args![now - WAIT_DAYS.secs().to_i64()])
         .await?;
@@ -516,11 +538,6 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     if events.is_empty() {
         return Ok(0);
     }
-    let tail_sql = "select seq, hash from tax_journal order by seq desc limit 1";
-    let tail = db.query(tail_sql, vec![]).await?;
-    let (seq, prev) = tail
-        .first()
-        .map_or((0, GENESIS.to_string()), |r| (r.i64("seq"), r.str("hash")));
     let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
     let registered = registrations(db).await?;
     let mut totals: BTreeMap<i64, YearTotals> = BTreeMap::new();
@@ -665,11 +682,47 @@ async fn append<H: HttpPost>(
     Ok(entry)
 }
 
-/// [`post`] for `tick`: errors are logged.
-pub async fn post_logged<H: HttpPost>(db: &Client<H>, now: i64) {
+/// How many of the journal's last entries a stranded reversal's sale is looked for among.
+const STRANDED_WINDOW: i64 = 1000;
+
+/// The payment events older than two days that the journal still does not hold and is not waiting
+/// to hold for the euros of a sale in another currency (its reversals with it): the books are
+/// behind, whatever the reason (REVIEW28 T2-4). The tick reports a count above 0 to the watcher.
+const UNBOOKED_OLD_SQL: &str = "select count(*) as n from payment_events pe \
+    left join payment_fx fx on fx.event_id = pe.id \
+    where pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') and pe.at < ? \
+    and not (pe.kind = 'paid' and fx.currency is not null and fx.eur_cents is null) \
+    and not (pe.kind != 'paid' and exists (select 1 from payment_events p2 \
+        join payment_fx f2 on f2.event_id = p2.id \
+        where p2.checkout_id = pe.checkout_id and p2.kind = 'paid' and f2.eur_cents is null \
+        and not exists (select 1 from tax_journal t2 where t2.event_id = p2.id))) \
+    and not exists (select 1 from tax_journal tj where tj.event_id = pe.id)";
+
+/// How many payment events are older than two days and not in the journal ([`UNBOOKED_OLD_SQL`]).
+async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, HranaError> {
+    let before = now - 2 * 86_400;
+    let rows = db.query(UNBOOKED_OLD_SQL, args![before]).await?;
+    Ok(rows.first().map_or(0, |r| r.i64("n")))
+}
+
+/// The tick's part of the books: [`post`], and the check that nothing was left behind. What is
+/// wrong, in words for the watcher (no checkout, no SQL: D37), is returned; the detail is logged.
+/// A run that keeps failing stops the books, and the Worker keeps no log: before this the failure
+/// was only logged and nobody heard of it (REVIEW28 T2-4).
+pub async fn tick<H: HttpPost>(db: &Client<H>, now: i64) -> Vec<String> {
+    let mut problems = Vec::new();
     if let Err(e) = post(db, now).await {
         log_err(&format!("tax journal: {e}"));
+        problems.push("the tax journal could not post".to_string());
     }
+    match unbooked_old(db, now).await {
+        Ok(0) => {}
+        Ok(n) => problems.push(format!(
+            "{n} payment event(s) are older than two days and not in the tax journal"
+        )),
+        Err(e) => log_err(&format!("tax journal: unbooked events not counted: {e}")),
+    }
+    problems
 }
 
 /// A paid event as a sale: its checkout's facts and evidence.

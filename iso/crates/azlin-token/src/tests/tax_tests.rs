@@ -1056,3 +1056,75 @@ fn t2_3_a_checkout_row_with_junk_in_business_vat_id_is_journaled_as_the_consumer
     assert_eq!((e.country, e.scheme.as_str()), (c("FR"), "oss"));
     assert_eq!(e.vat_id, None, "free text is not kept in the journal");
 }
+
+/// The state a failed run leaves: a refund recorded before its sale, the sale booked and the
+/// refund's booking failed (a trigger refuses reversals), the failure over. The journal holds
+/// event 2 only; the cursor (`max(event_id)`) is past the refund, event 1.
+fn refund_stranded_below_the_cursor() -> Journal {
+    let j = Journal::new();
+    j.checkout("ck_de", 12, "DE", "DE");
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("re_1"),
+            ..paid(1, "2026-10-20", "refund", "ck_de", 4_990)
+        },
+        paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+    ]);
+    j.db.exec("create trigger boom before insert on tax_journal when new.kind = 'reversal' begin select raise(abort, 'boom'); end");
+    let now = Day::parse("2026-10-21").expect("a day").unix();
+    assert!(
+        ready(post(&j.svc.db, now)).is_err(),
+        "the refund's booking failed"
+    );
+    assert_eq!(j.booked_events(), vec![2], "the sale went in");
+    j.db.exec("drop trigger boom");
+    j
+}
+
+/// REVIEW28 T2-4: a reversal recorded before its sale is booked right after it - unless that
+/// booking fails. Then the sale is in the journal, the cursor is past the reversal, and nothing
+/// ever looked below it again: the books kept a sale whose money went back, silently. The next run
+/// goes back to a reversal whose checkout has a sale in the journal's last entries.
+#[test]
+fn t2_4_a_refund_recorded_before_its_sale_is_booked_by_the_next_run_when_the_first_run_failed_after_the_sale(
+) {
+    let j = refund_stranded_below_the_cursor();
+    assert_eq!(
+        j.post_on("2026-10-22"),
+        1,
+        "the next run books the stranded refund"
+    );
+    assert_eq!(j.booked_events(), vec![2, 1], "the sale, then its refund");
+    assert_eq!(j.sold(), 0, "the sale and its refund net to nothing");
+    assert_eq!(j.post_on("2026-10-23"), 0, "nothing twice");
+}
+
+/// REVIEW28 T2-4: events the journal does not hold two days after they were recorded are counted
+/// (the tick reports them to the watcher): a stranded reversal, whatever the reason. A sale
+/// waiting for its euros is not counted, nor its reversals; neither is anything younger.
+#[test]
+fn t2_4_a_stranded_reversal_is_counted_as_unbooked_once_it_is_two_days_old() {
+    let j = refund_stranded_below_the_cursor();
+    let at = |day: &str| Day::parse(day).expect("a day").unix();
+    let unbooked = |day: &str| ready(unbooked_old(&j.svc.db, at(day))).expect("counted");
+    assert_eq!(unbooked("2026-10-21"), 0, "younger than two days");
+    assert_eq!(unbooked("2026-10-23"), 1, "the refund is still not booked");
+    j.post_on("2026-10-24");
+    assert_eq!(unbooked("2026-10-25"), 0, "booked");
+    // a zloty sale waits for its euros, and its refund with it: neither is counted
+    let waiting = Journal::new();
+    waiting.checkout("ck_pl", 12, "PL", "PL");
+    waiting.record_all(vec![
+        Paid {
+            currency: Some("PLN"),
+            ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
+        },
+        Paid {
+            currency: Some("PLN"),
+            ..paid(2, "2026-10-21", "refund", "ck_pl", 26_199)
+        },
+    ]);
+    assert_eq!(waiting.post_on("2026-10-22"), 0);
+    let n = ready(unbooked_old(&waiting.svc.db, at("2026-11-30"))).expect("counted");
+    assert_eq!(n, 0, "waiting for the euros is not behind");
+}

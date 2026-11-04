@@ -339,6 +339,23 @@ fn a_tick_records_what_failed_where_the_watcher_sees_it_and_names_no_checkout() 
     );
 }
 
+/// REVIEW28 T2-4: a tax journal run that fails reaches the watcher as a problem of the tick (with
+/// no checkout or SQL in it, D37). It was only logged, the Worker keeps no log, and the books
+/// stopped without anyone hearing of it.
+#[test]
+fn t2_4_a_failing_post_reaches_the_watcher() {
+    let (svc, _, sent, _) =
+        crate::tests::scripted_failing(vec![generations()], vec!["from tax_journal"]);
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
+    let events = server_events(&sent);
+    assert!(
+        events
+            .iter()
+            .any(|(k, m)| k == "token_tick" && m == "the tax journal could not post"),
+        "{events:#?}"
+    );
+}
+
 #[test]
 fn a_tick_reports_itself_and_when_its_turso_token_ends_where_the_watcher_looks() {
     let (svc, _, sent) = scripted_sent(vec![generations()]);
