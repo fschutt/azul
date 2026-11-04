@@ -1205,3 +1205,72 @@ async fn p2_4_a_failing_bookkeeping_batch_costs_the_marks_not_the_notices() {
         .expect_err("a notice rests on its page row");
     assert!(err.to_string().contains("locked"), "{err}");
 }
+
+/// REVIEW28 P2-5: the daily report's page was wanted only while no daily-report page of today existed,
+/// and the watcher read "today's page" from the pages' opening. The page made itself unwanted: when
+/// every channel failed at 07:00, the run at 07:05 found the page open, not wanted, and resolved it
+/// unsent, so the day's notice was never retried (ALERTS: "tried again on every run until it does").
+/// It counts from the delivery now: the page stays wanted, open and offered again until a channel took
+/// it, then it resolves without an all-clear.
+#[tokio::test]
+async fn p2_5_an_undelivered_daily_report_is_offered_again_until_a_channel_takes_it() {
+    use azlin_proto::alerts::{Class, DAILY_REPORT_SECS_OF_DAY};
+    let (_db, c) = control_db(&[1]).await;
+    let due_at = NOW - NOW.rem_euclid(DAY) + DAILY_REPORT_SECS_OF_DAY;
+    let daily = |notices: &[azlin_proto::alerts::Notice]| {
+        notices
+            .iter()
+            .filter(|n| n.class == Class::DailyReport && !n.resolved)
+            .count()
+    };
+    // 07:01: the day's report opens, and the channels fail (nothing is marked sent)
+    let first = azlin_proto::watcher::run_once(&c, due_at + 60, None)
+        .await
+        .unwrap();
+    assert_eq!(daily(&first.notices), 1, "{:?}", first.notices);
+    // 07:06: the page is open, undelivered, and still wanted: offered again (before: resolved unsent)
+    let second = azlin_proto::watcher::run_once(&c, due_at + 360, None)
+        .await
+        .unwrap();
+    assert_eq!(daily(&second.notices), 1, "{:?}", second.notices);
+    assert!(
+        second.resolved.iter().all(|k| k != "daily-report"),
+        "{:?}",
+        second.resolved
+    );
+    // the facts: an opened page is not a delivered one
+    let t = azlin_proto::watcher::read_tables(&c, due_at + 400)
+        .await
+        .unwrap();
+    let f = azlin_proto::watcher::facts_from(
+        &t,
+        due_at + 400,
+        azlin_proto::units::Secs::new(120),
+        None,
+    );
+    assert_eq!(f.service.daily_report_at, None);
+    // 07:11: a channel takes it
+    azlin_proto::watcher::mark_sent(&c, &second.notices, due_at + 660)
+        .await
+        .unwrap();
+    let t = azlin_proto::watcher::read_tables(&c, due_at + 700)
+        .await
+        .unwrap();
+    let f = azlin_proto::watcher::facts_from(
+        &t,
+        due_at + 700,
+        azlin_proto::units::Secs::new(120),
+        None,
+    );
+    assert_eq!(f.service.daily_report_at, Some(due_at + 660));
+    // 07:12: delivered, no longer wanted: it resolves, and nothing more is sent today
+    let third = azlin_proto::watcher::run_once(&c, due_at + 720, None)
+        .await
+        .unwrap();
+    assert_eq!(daily(&third.notices), 0, "{:?}", third.notices);
+    assert!(
+        third.resolved.iter().any(|k| k == "daily-report"),
+        "{:?}",
+        third.resolved
+    );
+}

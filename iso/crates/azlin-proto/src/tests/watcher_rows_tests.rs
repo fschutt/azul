@@ -975,7 +975,7 @@ fn n14_the_status_pages_cache_key_ignores_the_query() {
     );
 }
 
-/// n19: the newest daily-report page's opening reaches the facts, read by the page's key.
+/// n19: the newest daily-report page's delivery reaches the facts, read by the page's key.
 #[test]
 fn n19_the_newest_daily_report_page_reaches_the_facts() {
     let mut t = fixture();

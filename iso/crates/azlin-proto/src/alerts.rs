@@ -1475,7 +1475,7 @@ pub struct ServiceFacts {
     /// When azctl last made access to a customer's bucket in live (`creds`, `key create`): the
     /// newest `operator_credential` event of the control plane.
     pub operator_credential_at: Option<i64>,
-    /// When the newest `daily-report` page opened (the watcher's own notice of the day).
+    /// When the newest `daily-report` notice was delivered (the watcher's own notice of the day).
     pub daily_report_at: Option<i64>,
     /// This run's outside-in probe of the token server's address: answered or not; none when
     /// not probed (M40).

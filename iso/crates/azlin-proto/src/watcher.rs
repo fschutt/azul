@@ -117,8 +117,12 @@ pub fn watcher_permissions() -> Value {
     })
 }
 
-/// When the newest page of a key (the daily report's) opened.
-pub const DAILY_SQL: &str = "select max(sent_at) as at from pages where kind = ?";
+/// When the newest page of a key (the daily report's) was delivered. Not when it opened: a page
+/// that opened and was not delivered (every channel failed) stays wanted until it is, so the day's
+/// notice is tried again on every run (REVIEW28 P2-5: the opening made the page unwanted and the next
+/// run resolved it unsent).
+pub const DAILY_SQL: &str =
+    "select max(delivered_at) as at from pages where kind = ? and delivered_at is not null";
 
 /// Each block's S3 samples over the window: requests, server errors, the lowest p99 and how many.
 /// A sample stamped later than now plus the clock-ahead bound is no sample of the window: its
@@ -258,7 +262,7 @@ pub struct Tables {
     /// `block_id, requests, errors, p99_min, samples`: each block's `block_stats` samples over
     /// [`alerts::S3_WINDOW_SECS`] (M39).
     pub s3: Rows,
-    /// `at`: when the newest `daily-report` page opened (n19).
+    /// `at`: when the newest `daily-report` page was delivered (n19).
     pub daily: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
