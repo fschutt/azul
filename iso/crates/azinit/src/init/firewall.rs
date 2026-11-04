@@ -1243,4 +1243,68 @@ mod tests {
         assert_eq!(fw.status().state, FirewallState::Off, "no node.toml");
         let _ = nl::align(1);
     }
+
+    /// REVIEW28 B7-8: the ruleset has never run on a kernel, not even in a VM (the dev stack
+    /// turns the firewall off for every local node). The tests above decode our own bytes with
+    /// our own constants. This one asks a real kernel: in a network namespace of the test's own
+    /// thread (nothing else on the machine is filtered) the whole ruleset batch, the same batch
+    /// again (it replaces the table), a peers update and the removal are all acknowledged. It
+    /// needs root (a network namespace) and a kernel with nf_tables; without them it says so
+    /// and passes. Run it on the Linux PC (`sudo cargo test -p azinit --features dev
+    /// the_ruleset_is_accepted_by_a_real_kernel`).
+    #[test]
+    #[allow(deprecated)]
+    fn the_ruleset_is_accepted_by_a_real_kernel() {
+        if !rustix::process::geteuid().is_root() {
+            eprintln!("the_ruleset_is_accepted_by_a_real_kernel: skipped, it needs root for a network namespace");
+            return;
+        }
+        // rustix marks the safe `unshare` deprecated because FILES is unsafe; NEWNET is not
+        if let Err(e) = rustix::thread::unshare(rustix::thread::UnshareFlags::NEWNET) {
+            eprintln!("the_ruleset_is_accepted_by_a_real_kernel: skipped, no network namespace here ({e})");
+            return;
+        }
+        let p = plan(&node(on()));
+        let mut kernel = Kernel;
+        let (b, acks) = ruleset_batch(&p, 1);
+        if let Err(e) = kernel.send(&b, &acks) {
+            // a kernel without nf_tables is the image's problem (CONFIG_NF_TABLES), not a wrong batch
+            assert!(
+                e.contains("CONFIG_NF_TABLES") || e.contains("not supported"),
+                "the kernel refused the ruleset: {e}"
+            );
+            eprintln!("the_ruleset_is_accepted_by_a_real_kernel: skipped, {e}");
+            return;
+        }
+        // the table is there: with the nft tool at hand it lists the input chain with policy drop
+        if let Ok(out) = std::process::Command::new("nft")
+            .args(["list", "table", "inet", TABLE])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    text.contains(CHAIN) && text.contains("policy drop"),
+                    "the table the kernel holds: {text}"
+                );
+            }
+        }
+        // the batch replaces the table: again, with other sequence numbers
+        let (b, acks) = ruleset_batch(&p, 1000);
+        kernel
+            .send(&b, &acks)
+            .expect("the kernel refused the ruleset the second time");
+        let (b, acks) = peers_batch(&[ip("203.0.113.13"), ip("10.42.0.12")], 2000);
+        kernel
+            .send(&b, &acks)
+            .expect("the kernel refused the peers update");
+        let (b, acks) = peers_batch(&[], 3000);
+        kernel
+            .send(&b, &acks)
+            .expect("the kernel refused to flush the peers");
+        let (b, acks) = remove_batch(4000);
+        kernel
+            .send(&b, &acks)
+            .expect("the kernel refused to remove the table");
+    }
 }
