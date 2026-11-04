@@ -94,6 +94,12 @@ azctl image activate generic-x86-v1 v1.2.0 --approval <file> --confirm v1.2.0   
 azctl rollout start v1.2.0
 ```
 
+CI checks the tag before it builds it (`.github/actions/release-tag`, used by `iso-image.yml` and
+`iso-release.yml`): an ordered version (`v1`, `v1.2`, `v1.2.3`), an ANNOTATED tag (`release prepare` makes one
+with `git tag -a`; a lightweight tag is a label anybody can move) and contained in the default branch. Anything
+else is refused before a line of it is checked out, because the job that follows holds the repository's
+variables and, for the Workers, the deploy token.
+
 `image import-ci --run` and the check that the manifest's commit is its tag's ask GitHub's API themselves (no
 `gh`, no git): the repository is `ci.repo` (`azctl config set ci.repo <owner/name>`), else the GitHub remote
 of the checkout azctl runs in, and the token `ci/github-token` in this computer's key store (read access to

@@ -72,6 +72,8 @@ azul's static link also copies the archive into azul-dll's rlib in AzCtl's targe
 
 `.github/workflows/azctl-standalone.yml` builds the same way on macOS and Linux and uploads the
 executable. It runs only when started by hand (Actions > AzCtl standalone > Run workflow; azul-apps'
-CI stays off otherwise), with the azul commit as its input. Its signing and notarization step
+CI stays off otherwise), with no input: libazul is built from the azul commit `iso/AZUL_CONTRACT`
+names, so the signing app speaks the contract the nodes and the token server were built for (the job
+checks it first: `cargo test -p azlin-proto rf12_pin_azul_contract`). Its signing and notarization step
 stays off until the Apple Developer ID exists (about 2026-11-21); until then the artifact is
 unsigned.
