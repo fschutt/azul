@@ -849,7 +849,7 @@ fn rollout_stopped(
     match cleared {
         None => format!("rollout stopped at {block}/{node}"),
         Some(Ok(())) => format!(
-            "rollout stopped at {block}/{node}: {version} is desired there no more (desired_release cleared)"
+            "rollout stopped at {block}/{node}: it did not reach {version}; its desired_release is cleared, so it is not handed over to {version} again"
         ),
         Some(Err(e)) => format!(
             "rollout stopped at {block}/{node}: desired_release could NOT be cleared, the node still \
@@ -1462,9 +1462,7 @@ mod tests {
         assert_eq!(halted, "rollout stopped at eu1/n1");
         let cleared = rollout_stopped("eu1", "n1", "v2", Some(&Ok(())));
         assert!(
-            cleared.contains("v2")
-                && cleared.contains("desired no more")
-                && cleared.contains("cleared"),
+            cleared.contains("did not reach v2") && cleared.contains("desired_release is cleared"),
             "{cleared}"
         );
         let failed = rollout_stopped(
