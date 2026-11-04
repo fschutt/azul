@@ -114,6 +114,8 @@ pub struct Intervals {
     pub leader_jobs: u64,
     /// Between two passes of the leader's membership loop.
     pub membership: u64,
+    /// Between two looks for a renewed certificate, on a node that serves its own.
+    pub tls_fetch: u64,
 }
 
 impl Intervals {
@@ -129,6 +131,7 @@ impl Intervals {
                 canary_first: canary::ROUND_EVERY.get(),
                 leader_jobs: 300,
                 membership: 60,
+                tls_fetch: tls_node::FETCH_SECS.get(),
             },
             BuildKind::Dev => Self {
                 drain: 2,
@@ -139,6 +142,7 @@ impl Intervals {
                 canary_first: 60,
                 leader_jobs: 15,
                 membership: 5,
+                tls_fetch: 10,
             },
         }
     }
@@ -4437,6 +4441,7 @@ mod tests {
                 canary_first: 15 * 60,
                 leader_jobs: 300,
                 membership: 60,
+                tls_fetch: 300,
             }
         );
         assert_eq!(Intervals::AS_BUILT, Intervals::of(BUILD));

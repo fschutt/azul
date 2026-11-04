@@ -127,13 +127,10 @@ pub fn needs_publish(
 
 /// How often a node that serves its own certificate looks for a renewed one: [`FETCH_SECS`], and
 /// 10 s in a dev build, whose chaos runs wait a minute for a renewal to be served (CHAOSBLOCK28
-/// tls-renewal: the renewed certificate was in Turso, the node looked again 5 minutes later).
+/// tls-renewal: the renewed certificate was in Turso, the node looked again 5 minutes later). The
+/// value is the node's [`super::Intervals`] entry `tls_fetch`.
 pub const fn fetch_every() -> i64 {
-    if cfg!(feature = "dev") {
-        10
-    } else {
-        FETCH_SECS.to_i64()
-    }
+    azlin_proto::units::Secs::new(super::Intervals::AS_BUILT.tls_fetch).to_i64()
 }
 
 /// Whether to look for the certificate now: at the first poll, at every poll while the node has
