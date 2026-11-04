@@ -1054,6 +1054,31 @@ pub fn placement(block: &Block, nodes: &[Node]) -> Placement {
     }
 }
 
+/// What the watcher claims about losing one datacenter, from the block's and its servers' rows:
+/// `Some(false)` when it certainly loses the block, `Some(true)` when it certainly does not, none
+/// when the rows do not say (REVIEW28 P2-2).
+///
+/// A laid-out block (`m` > 0) puts one piece of every chunk in each slot, so the slots'
+/// datacenters decide ([`placement`]). A block with no parity (stage 0's 1+0, which a cluster's
+/// servers join past its slots, or the dev stack's N+0) has no such layout: the cluster map places
+/// 4+2 over ALL the block's servers, with at most 2 shards of a group in a datacenter. Fewer than
+/// three datacenters among them certainly cannot survive one lost (some datacenter holds 3 of a
+/// group's 6 shards, 3 left of the 4 a chunk needs); three or more depends on the map's rule,
+/// which the watcher does not read: no claim.
+pub fn dc_loss_claim(block: &Block, nodes: &[Node]) -> Option<bool> {
+    if block.m > 0 {
+        let p = placement(block, nodes);
+        // a slot without a known datacenter makes no claim either way
+        return (!p.per_datacenter.contains_key("unknown")).then_some(p.survives_datacenter_loss);
+    }
+    let servers: Vec<&Node> = nodes.iter().filter(|n| n.block_id == block.id).collect();
+    let domains: std::collections::BTreeSet<String> =
+        servers.iter().filter_map(|n| failure_domain(n)).collect();
+    let all_known = servers.iter().all(|n| failure_domain(n).is_some());
+    let needed = crate::placement::SHARDS.div_ceil(crate::placement::PARITY_SHARDS);
+    (!servers.is_empty() && all_known && domains.len() < needed).then_some(false)
+}
+
 /// The value of a bucket move's `node_config` knob `bucket_move:<bucket>` (§7.14, RC4): the source
 /// block, the time (the switch, once done), the destination block.
 pub fn bucket_move_value(src: i64, at: i64, dst: i64) -> String {
@@ -1550,6 +1575,55 @@ mod tests {
         let p = placement(&block_kn(2, 1), &placed(&[Some("DC1"), Some("DC2")]));
         assert!(!p.survives_datacenter_loss);
         assert!(!placement(&block_kn(1, 0), &placed(&[Some("DC1")])).survives_datacenter_loss);
+    }
+
+    /// REVIEW28 P2-2: the static datacenter verdict of a block with no parity read only the slots of its
+    /// layout (`k` + 0 = 1 slot for the stage-0 block), so once the first server's datacenter was
+    /// recorded it was `Some(false)` for the cluster's whole life, and a lie from the first cluster of
+    /// three datacenters on. It reads every server of the block now.
+    #[test]
+    fn p2_2_the_dc_claim_of_a_block_without_parity_reads_every_server_not_the_slots() {
+        let claim = |dcs: &[Option<&str>]| dc_loss_claim(&block_kn(1, 0), &placed(dcs));
+        assert_eq!(claim(&[Some("DC1")]), Some(false), "stage 0");
+        assert_eq!(
+            claim(&[Some("A"), Some("A"), Some("A")]),
+            Some(false),
+            "stage 1: one datacenter"
+        );
+        assert_eq!(
+            claim(&[Some("A"), Some("B"), Some("B")]),
+            Some(false),
+            "two datacenters"
+        );
+        assert_eq!(
+            claim(&[Some("A"), Some("B"), Some("C")]),
+            None,
+            "stage 1': the map's rule decides (before: Some(false))"
+        );
+        assert_eq!(
+            claim(&[Some("A"), None, Some("C")]),
+            None,
+            "a datacenter unknown"
+        );
+        assert_eq!(claim(&[None]), None);
+        assert_eq!(claim(&[]), None);
+        // another block's servers are not its servers
+        let mut other = placed(&[Some("A"), Some("B"), Some("C")]);
+        for n in &mut other {
+            n.block_id = 2;
+        }
+        assert_eq!(dc_loss_claim(&block_kn(1, 0), &other), None);
+        // laid-out blocks: as before
+        let laid = placed(&[Some("A"), Some("B"), Some("C")]);
+        assert_eq!(dc_loss_claim(&block_kn(2, 1), &laid), Some(true));
+        assert_eq!(
+            dc_loss_claim(&block_kn(2, 1), &placed(&[Some("A"), Some("A"), Some("B")])),
+            Some(false)
+        );
+        assert_eq!(
+            dc_loss_claim(&block_kn(2, 1), &placed(&[Some("A"), None, Some("C")])),
+            None
+        );
     }
 
     #[test]

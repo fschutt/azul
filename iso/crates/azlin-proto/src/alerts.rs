@@ -515,7 +515,7 @@ pub static RULES: [Rule; 56] = [
         title: "block {block} would not survive the loss of one datacenter",
         cleared: "block {block} survives the loss of any one datacenter",
         todo: "See where the block's pieces are (`azctl block placement`) and move a node to another datacenter (`azctl node move`).",
-        when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority, or a node of the block reports a datacenter away for 5 minutes (its writes go around it)",
+        when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority (for a block with no parity, whose servers join past its slots: its servers are in fewer than three datacenters), or a node of the block reports a datacenter away for 5 minutes (its writes go around it)",
         dedup_secs: Secs::hours(6),
         clear_secs: Secs::ZERO,
         event: false,

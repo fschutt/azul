@@ -1002,3 +1002,54 @@ fn m40_the_token_servers_probe_asks_its_tiers() {
     );
     assert_eq!(Probes::default().token_server, None, "not asked by default");
 }
+
+/// REVIEW28 P2-2: every cluster is a 1+0 block that further servers join past its layout. Its static
+/// datacenter verdict read the one slot of the layout, so `dc-loss` stood open for the cluster's whole
+/// life, and said "would not survive the loss of one datacenter" of three servers in three. The rows
+/// of the servers decide now: stage 0 (one datacenter) still claims it, three datacenters make no claim.
+#[test]
+fn p2_2_cluster_servers_past_a_one_plus_zero_layout_make_no_static_dc_claim() {
+    let cluster = |dcs: &[&str]| {
+        let mut t = fixture();
+        t.blocks = rows(
+            &[
+                "id",
+                "name",
+                "endpoint",
+                "box_pubkey",
+                "k",
+                "m",
+                "created_at",
+            ],
+            vec![args![
+                1i64,
+                "b1",
+                "https://b1.example",
+                "pk",
+                1i64,
+                0i64,
+                NOW - 90 * DAY
+            ]],
+        );
+        t.nodes.rows = dcs
+            .iter()
+            .enumerate()
+            .map(|(i, dc)| node_row(i as i64 + 1, 1, i as i64, Some(dc)))
+            .collect();
+        facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY))
+    };
+    let claim = |f: &alerts::Facts| f.blocks[0].survives_dc_loss;
+    let dc_loss = |f: &alerts::Facts| alerts::evaluate(f).iter().any(|a| a.class == Class::DcLoss);
+    let stage0 = cluster(&["DC-A"]);
+    assert_eq!(claim(&stage0), Some(false), "one server, one datacenter");
+    assert!(dc_loss(&stage0));
+    let stage1 = cluster(&["DC-A", "DC-A", "DC-A"]);
+    assert_eq!(
+        claim(&stage1),
+        Some(false),
+        "three servers in one datacenter"
+    );
+    let stage1_prime = cluster(&["DC-A", "DC-B", "DC-C"]);
+    assert_eq!(claim(&stage1_prime), None, "before: Some(false)");
+    assert!(!dc_loss(&stage1_prime), "no standing page at stage 1'");
+}

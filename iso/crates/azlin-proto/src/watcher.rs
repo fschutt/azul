@@ -567,9 +567,6 @@ pub fn facts_from(
     let block_facts = blocks
         .iter()
         .map(|b| {
-            let p = crate::control::placement(b, &nodes);
-            // a slot without a known datacenter makes no claim either way
-            let known = !p.per_datacenter.contains_key("unknown");
             alerts::BlockFacts {
                 id: b.id,
                 name: b.name.clone(),
@@ -589,7 +586,9 @@ pub fn facts_from(
                     .filter_map(|w| u32::try_from(w).ok())
                     .map(crate::creds::word_epoch)
                     .collect(),
-                survives_dc_loss: known.then_some(p.survives_datacenter_loss),
+                // what the rows certainly say about losing a datacenter (REVIEW28 P2-2): the slots'
+                // datacenters of a laid-out block, every server of a block with no parity
+                survives_dc_loss: crate::control::dc_loss_claim(b, &nodes),
                 move_sweep_pending_since: move_since(b.id, true),
                 move_frozen_since: move_since(b.id, false),
                 s3: t
