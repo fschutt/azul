@@ -355,6 +355,7 @@ mod tests {
             RaftRequest::RetentionPage { .. } => 25,
             RaftRequest::RestorePage { .. } => 26,
             RaftRequest::PutIfAbsent { .. } => 27,
+            RaftRequest::PieceMissing { .. } => 28,
         }
     }
 
@@ -598,6 +599,16 @@ mod tests {
                 },
                 "member",
             ),
+            // any reader marks a piece missing; the leader sets its k (a peer's k = 0 counts
+            // for nothing)
+            (
+                RaftRequest::PieceMissing {
+                    chunk_id: [1; 16],
+                    slot: 0,
+                    k: 0,
+                },
+                "member",
+            ),
         ]
     }
 
@@ -619,7 +630,7 @@ mod tests {
         seen.dedup();
         assert_eq!(
             seen,
-            (0..=27).collect::<Vec<_>>(),
+            (0..=28).collect::<Vec<_>>(),
             "one example of every variant"
         );
         for (req, who) in &all {

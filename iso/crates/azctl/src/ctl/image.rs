@@ -1158,7 +1158,7 @@ pub async fn push(
     }
     let resp = r.send().await?;
     let st = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = azinit::util::http::text_capped(resp, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
     anyhow::ensure!(st.is_success(), "{node} /admin/image: {st} {}", text.trim());
     a.finish(json!({ "node": node, "answer": serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)) }));
     Ok(a)

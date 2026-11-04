@@ -425,6 +425,17 @@ pub enum RaftRequest {
     PutIfAbsent {
         inner: Box<RaftRequest>,
     },
+    /// The piece of `slot` marked missing, as [`RaftRequest::PieceRelocated`] with no locator
+    /// does, only while the chunk keeps at least `k` other locators (the block's layout, which
+    /// the leader fills in), checked in apply; else `PreconditionFailed` and nothing changes.
+    /// The leader's own check reads meta.db before the entry and keeps its marks in flight in
+    /// memory: two marks of one chunk across a leader change both passed it and left the chunk
+    /// below k (ARCH27 PATTERN keep-k). The leader sets `k` whoever proposed it. Protocol 7.
+    PieceMissing {
+        chunk_id: [u8; 16],
+        slot: u32,
+        k: u32,
+    },
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -560,8 +571,12 @@ pub enum Speaker {
 /// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
 /// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`], [`RaftRequest::PurgeBucketPage`],
 /// [`RaftRequest::RetentionPage`], [`RaftRequest::RestorePage`] (RF4), [`RaftRequest::PutIfAbsent`]
-/// (ST-34).
-pub const PROTOCOL: u32 = 6;
+/// (ST-34). 7: [`RaftRequest::PieceMissing`].
+pub const PROTOCOL: u32 = 7;
+
+/// The protocol of [`RaftRequest::PieceMissing`]: a leader logs a missing mark as one once every
+/// node of the group speaks it, and as a `PieceRelocated` before.
+pub const KEEP_K_PROTOCOL: u32 = 7;
 
 /// The protocol of [`RaftRequest::Proposed`]: a leader puts its entries under their request ids
 /// once every node of the group speaks it, and proposes them as they are before.
@@ -715,7 +730,8 @@ impl RaftRequest {
             | RaftRequest::DrainAdvice { .. }
             | RaftRequest::PurgeBucketPage { .. }
             | RaftRequest::RetentionPage { .. }
-            | RaftRequest::RestorePage { .. } => None,
+            | RaftRequest::RestorePage { .. }
+            | RaftRequest::PieceMissing { .. } => None,
         }
     }
 
@@ -787,6 +803,7 @@ impl RaftRequest {
             RaftRequest::RetentionPage { .. } => "RetentionPage",
             RaftRequest::RestorePage { .. } => "RestorePage",
             RaftRequest::PutIfAbsent { .. } => "PutIfAbsent",
+            RaftRequest::PieceMissing { .. } => "PieceMissing",
         }
     }
 
@@ -812,7 +829,9 @@ impl RaftRequest {
                 ..
             }
             | RaftRequest::ColdMoved { slot, .. } => Origin::Reporter(Speaker::Slot(*slot)),
-            RaftRequest::PieceRelocated { locator: None, .. } => Origin::Member,
+            RaftRequest::PieceRelocated { locator: None, .. } | RaftRequest::PieceMissing { .. } => {
+                Origin::Member
+            }
             RaftRequest::Liveness { reporter, .. } | RaftRequest::DrainAdvice { reporter, .. } => {
                 Origin::Reporter(Speaker::Server(*reporter))
             }
@@ -867,6 +886,7 @@ impl RaftRequest {
             | RaftRequest::RetentionPage { .. }
             | RaftRequest::RestorePage { .. } => PAGED_PROTOCOL,
             RaftRequest::PutIfAbsent { inner } => inner.protocol().max(PAGED_PROTOCOL),
+            RaftRequest::PieceMissing { .. } => KEEP_K_PROTOCOL,
         }
     }
 

@@ -1,5 +1,8 @@
 //! `azctl test ...` (§16.2): every suite is a list of named checks with evidence, printed as one screen,
 //! and the exit code is non-zero on any failure. CI and the Mac run the same commands.
+// the harness reads the answers of the nodes and mocks it runs itself, in full: what it checks
+// (ARCH27 RF9: the bound is for the product's reads)
+#![allow(clippy::disallowed_methods)]
 
 pub mod acme_mock;
 pub mod chaos;

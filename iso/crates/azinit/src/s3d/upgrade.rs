@@ -156,8 +156,8 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
     let k = node.layout().k;
     let missing = match node
         .sm
-        .lock()
-        .missing_rebuildable(None, k, super::status::MISSING_SCAN)
+        .read(move |db| db.missing_rebuildable(None, k, super::status::MISSING_SCAN))
+        .await
     {
         Read::Found(n) => Some(n),
         Read::Absent | Read::Failed(_) => Some(azlin_proto::control::MISSING_UNKNOWN),

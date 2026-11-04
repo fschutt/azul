@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine, Snapshot, SnapshotMeta};
 use openraft::{EntryPayload, LogId, StorageError, StorageIOError, StoredMembership};
@@ -54,6 +55,74 @@ pub struct StateMachine {
     /// changes meta.db no more ([`StateMachine::fenced`]).
     fence: Arc<AtomicU64>,
     epoch: u64,
+    /// The connections every read goes through ([`StateMachine::read`]), never the apply's.
+    readers: Arc<Readers>,
+}
+
+/// How long one read of meta.db may run before SQLite stops it ([`StateMachine::read`]). The
+/// reads answer requests and rounds; none may hold a worker for longer (K7).
+pub const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How many reads of meta.db run at once; more wait for a free connection.
+const READERS: usize = 4;
+
+/// The reader connections of one meta.db, opened when first used. An installed snapshot
+/// closes them all while it replaces meta.db, so no reader keeps reading the replaced file.
+struct Readers {
+    slots: Vec<Mutex<Option<MetaDb>>>,
+    next: std::sync::atomic::AtomicUsize,
+}
+
+impl Readers {
+    fn new() -> Readers {
+        Readers {
+            slots: (0..READERS).map(|_| Mutex::new(None)).collect(),
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Every slot locked and emptied; the guards keep any reader from opening meta.db again
+    /// until they drop.
+    fn close_all(&self) -> Vec<std::sync::MutexGuard<'_, Option<MetaDb>>> {
+        self.slots
+            .iter()
+            .map(|s| {
+                let mut g = s.lock().unwrap_or_else(|p| p.into_inner());
+                *g = None;
+                g
+            })
+            .collect()
+    }
+}
+
+/// A read's answer when meta.db could not be read at all (no reader connection opened): the
+/// failure in the read's own error type, never a default (RF2).
+pub trait Unread {
+    fn unread(why: String) -> Self;
+}
+
+impl<T> Unread for Read<T> {
+    fn unread(why: String) -> Self {
+        Read::Failed(why)
+    }
+}
+
+impl<T> Unread for Result<T, MetaError> {
+    fn unread(why: String) -> Self {
+        Err(MetaError::Unread(why))
+    }
+}
+
+impl<T> Unread for Result<T, ReadFailed> {
+    fn unread(why: String) -> Self {
+        Err(ReadFailed(why))
+    }
+}
+
+impl<T> Unread for Result<T, String> {
+    fn unread(why: String) -> Self {
+        Err(why)
+    }
 }
 
 use crate::util::durable::{rename_synced, DurableFile};
@@ -312,6 +381,7 @@ impl StateMachine {
             cache: None,
             fence: Arc::new(AtomicU64::new(0)),
             epoch: 0,
+            readers: Arc::new(Readers::new()),
         })
     }
 
@@ -352,8 +422,78 @@ impl StateMachine {
         self
     }
 
+    /// The apply's own connection, for tests. Everything else reads through
+    /// [`StateMachine::read`]: a read under this mutex held up every apply for its length (K7-1,
+    /// K7-3, K7-8: elections at scale).
+    #[cfg(test)]
     pub fn lock(&self) -> std::sync::MutexGuard<'_, MetaDb> {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `f` over one consistent state of meta.db, on the blocking pool, through a reader
+    /// connection (never the apply's mutex), stopped after [`READ_BUDGET`] (RF9).
+    pub async fn read<T: Unread + Send + 'static>(
+        &self,
+        f: impl FnOnce(&MetaDb) -> T + Send + 'static,
+    ) -> T {
+        self.read_within(READ_BUDGET, f).await
+    }
+
+    /// [`StateMachine::read`] with its own budget (a scan an operator asked for).
+    pub async fn read_within<T: Unread + Send + 'static>(
+        &self,
+        budget: std::time::Duration,
+        f: impl FnOnce(&MetaDb) -> T + Send + 'static,
+    ) -> T {
+        let me = self.clone();
+        match tokio::task::spawn_blocking(move || me.read_blocking(budget, f)).await {
+            Ok(v) => v,
+            Err(e) => T::unread(format!("the read of meta.db did not finish: {e}")),
+        }
+    }
+
+    /// [`StateMachine::read`] for code on the blocking pool already (never on a runtime worker).
+    pub fn read_blocking<T: Unread>(
+        &self,
+        budget: std::time::Duration,
+        f: impl FnOnce(&MetaDb) -> T,
+    ) -> T {
+        let n = self
+            .readers
+            .next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % self.readers.slots.len().max(1);
+        let Some(slot) = self.readers.slots.get(n) else {
+            return T::unread("no reader connection".into());
+        };
+        let mut conn = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if conn.is_none() {
+            match MetaDb::open_query_only(&self.db_path, budget) {
+                Ok(db) => *conn = Some(db),
+                Err(e) => return T::unread(format!("meta.db did not open to read: {e}")),
+            }
+        }
+        let Some(db) = conn.as_ref() else {
+            return T::unread("no reader connection".into());
+        };
+        match db.read_within(budget, f) {
+            Ok((v, stopped)) => {
+                if stopped {
+                    crate::event!(
+                        log::Level::Warn,
+                        "meta_read_budget",
+                        "a read of meta.db ran past its {} ms and was stopped",
+                        budget.as_millis()
+                    );
+                }
+                v
+            }
+            Err(e) => {
+                // a connection that cannot take the budget is not used again
+                *conn = None;
+                T::unread(format!("the read of meta.db could not be bounded: {e}"))
+            }
+        }
     }
 
     async fn blocking<T: Send + 'static>(
@@ -849,6 +989,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             // Replace the state machine under the lock: close it, drop the old WAL (it must never
             // be replayed onto the new file), then one rename over meta.db, so a crash leaves the
             // old database or the new one, never none. Then reopen.
+            // no reader keeps the replaced file open, or opens it again, until the new meta.db
+            // is in place (the readers are taken before the apply's lock, as nothing takes
+            // them the other way round)
+            let _readers = me.readers.close_all();
             let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(e) = me.fenced_off() {
                 return Err(e);

@@ -247,7 +247,7 @@ async fn dev_lb(http: &reqwest::Client) -> Lb {
     let answer = http.get(&url).timeout(Duration::from_secs(3)).send().await;
     match answer {
         Ok(r) if r.status().is_success() => {
-            let v: Value = r.json().await.unwrap_or_default();
+            let v: Value = azinit::util::http::json_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
             Lb {
                 source: "dev-lb".into(),
                 connections: v["connections"].as_i64(),

@@ -86,3 +86,54 @@ fn a_ct_check_that_answers_runs_after_the_ping_and_returns_its_result() {
     assert_eq!(run.as_mut().poll(&mut cx), Poll::Ready(Some(Ok(3))));
     assert_eq!(*log.borrow(), vec!["rules", "ping /fail", "ct"]);
 }
+
+/// Pieces of `size` bytes, `left` of them, counting what was read.
+struct Endless {
+    size: usize,
+    left: usize,
+    read: usize,
+}
+
+impl BodyPieces for Endless {
+    async fn next_piece(&mut self) -> Option<Result<Vec<u8>, String>> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        self.read += 1;
+        Some(Ok(vec![b'x'; self.size]))
+    }
+}
+
+/// K7-9: a watcher host read whole answers (`bytes()`), however long: a webhook or crt.sh that
+/// streamed without end held the run and its memory. The body is refused once it passes the cap,
+/// and nothing after that piece is read; an answer within it comes whole.
+#[test]
+fn k7_9_an_answer_past_the_cap_is_refused_and_not_read_further() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut long = Endless {
+        size: 1024,
+        left: usize::MAX,
+        read: 0,
+    };
+    let mut fut = std::pin::pin!(read_capped(&mut long, 10 * 1024));
+    let Poll::Ready(r) = fut.as_mut().poll(&mut cx) else {
+        panic!("pending");
+    };
+    assert!(r.unwrap_err().contains("longer than"));
+    drop(fut);
+    assert_eq!(long.read, 11, "read on past the cap");
+    let mut short = Endless {
+        size: 1000,
+        left: 3,
+        read: 0,
+    };
+    let mut fut = std::pin::pin!(read_capped(&mut short, 10 * 1024));
+    let Poll::Ready(r) = fut.as_mut().poll(&mut cx) else {
+        panic!("pending");
+    };
+    assert_eq!(r.unwrap().len(), 3000);
+    assert!(declared_over(Some(" 9000000 "), MAX_REPLY_BYTES));
+    assert!(!declared_over(Some("100"), MAX_REPLY_BYTES));
+    assert!(!declared_over(None, MAX_REPLY_BYTES));
+}

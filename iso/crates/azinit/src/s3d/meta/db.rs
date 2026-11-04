@@ -159,6 +159,9 @@ pub enum MetaError {
     /// A stored value did not decode.
     #[error("encoding: {0}")]
     Encoding(String),
+    /// No reader connection could read meta.db (it did not open), so nothing was read.
+    #[error("meta.db did not read: {0}")]
+    Unread(String),
 }
 
 type Result<T> = std::result::Result<T, MetaError>;
@@ -428,6 +431,61 @@ impl MetaDb {
         let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         Ok(MetaDb { conn })
+    }
+
+    /// A reader of the state machine's meta.db ([`super::sm::StateMachine::read`]): it never
+    /// writes (`query_only`), and waits for a lock no longer than one read may take.
+    pub fn open_query_only(path: &Path, budget: std::time::Duration) -> Result<MetaDb> {
+        let conn = crate::util::sqlite::open(path)?;
+        conn.busy_timeout(budget)?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(MetaDb { conn })
+    }
+
+    /// A read transaction for a read of several statements, so it sees one state of meta.db;
+    /// none inside a transaction already (an apply's, or a read's through
+    /// [`MetaDb::read_within`]), whose state it sees then.
+    fn read_tx(&self) -> Result<Option<Transaction<'_>>> {
+        if self.conn.is_autocommit() {
+            Ok(Some(self.conn.unchecked_transaction()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// `f` over one consistent state of meta.db, stopped by SQLite once it ran `budget` (its
+    /// statements then fail with "interrupted", which `f` answers as any failed read). The
+    /// second value says whether the budget stopped it (K7, RF9). An error, `f` not run, when
+    /// the budget cannot be set.
+    pub fn read_within<T>(
+        &self,
+        budget: std::time::Duration,
+        f: impl FnOnce(&MetaDb) -> T,
+    ) -> Result<(T, bool)> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let deadline = std::time::Instant::now() + budget;
+        let flag = stopped.clone();
+        self.conn.progress_handler(
+            1_000,
+            Some(move || {
+                let over = std::time::Instant::now() >= deadline;
+                if over {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                over
+            }),
+        )?;
+        // one state for every statement of `f`; a reader's transaction only reads, so it ends
+        // in a rollback
+        let tx = self.conn.unchecked_transaction();
+        let out = f(self);
+        if let Ok(tx) = tx {
+            let _ = tx.rollback();
+        }
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        Ok((out, stopped.load(Ordering::Relaxed)))
     }
 
     pub fn open_memory() -> Result<MetaDb> {
@@ -819,43 +877,9 @@ impl MetaDb {
                 chunk_id,
                 slot,
                 locator,
-            } => {
-                let row: Option<Vec<u8>> = tx
-                    .query_row(
-                        "select pieces from chunks where id=?1",
-                        params![&chunk_id[..]],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(row) = row else {
-                    return Ok(RaftResponse::NotFound);
-                };
-                let mut pieces: Vec<Option<Locator>> = dec(&row)?;
-                let Some(piece) = pieces.get_mut(*slot as usize) else {
-                    return Ok(RaftResponse::Error("bad slot".into()));
-                };
-                if let Some(old) = piece.take() {
-                    if locator.as_ref() != Some(&old) {
-                        add_garbage(tx, *slot, &old)?;
-                    }
-                }
-                *piece = locator.clone();
-                tx.execute(
-                    "update chunks set pieces=?1 where id=?2",
-                    params![enc(&pieces)?, &chunk_id[..]],
-                )?;
-                if locator.is_some() {
-                    tx.execute(
-                        "delete from missing where slot=?1 and chunk_id=?2",
-                        params![slot, &chunk_id[..]],
-                    )?;
-                } else {
-                    tx.execute(
-                        "insert or ignore into missing(slot, chunk_id) values(?1, ?2)",
-                        params![slot, &chunk_id[..]],
-                    )?;
-                }
-                RaftResponse::Ok
+            } => relocate(tx, chunk_id, *slot, locator.as_ref(), None)?,
+            RaftRequest::PieceMissing { chunk_id, slot, k } => {
+                relocate(tx, chunk_id, *slot, None, Some(*k))?
             }
             RaftRequest::BucketPurge { bucket, at } => {
                 let (objects, bytes) = purge_rows(
@@ -1245,17 +1269,18 @@ impl MetaDb {
         key: &str,
         include_deleted: bool,
     ) -> Result<Option<ObjectMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
         let r = if include_deleted {
             let v: Option<u64> = tx
                 .query_row("select version from objects where bucket=?1 and key=?2 order by (deleted_at is null) desc, version desc limit 1", params![bucket, key], |r| r.get::<_, i64>(0).map(|v| v as u64))
                 .optional()?;
             match v {
-                Some(v) => load_version(&tx, bucket, key, v)?,
+                Some(v) => load_version(tx, bucket, key, v)?,
                 None => None,
             }
         } else {
-            current(&tx, bucket, key)?
+            current(tx, bucket, key)?
         };
         Ok(r)
     }
@@ -1263,7 +1288,8 @@ impl MetaDb {
     /// Every version of a key, newest first.
     #[cfg(test)]
     pub fn versions(&self, bucket: &str, key: &str) -> Result<Vec<ObjectMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
         let versions: Vec<u64> = {
             let mut st = tx.prepare(
                 "select version from objects where bucket=?1 and key=?2 order by version desc",
@@ -1275,7 +1301,7 @@ impl MetaDb {
         };
         let mut out = Vec::new();
         for v in versions {
-            if let Some(m) = load_version(&tx, bucket, key, v)? {
+            if let Some(m) = load_version(tx, bucket, key, v)? {
                 out.push(m);
             }
         }
@@ -1312,29 +1338,27 @@ impl MetaDb {
                 last_modified: r.get(3)?,
             })
         };
-        let fetch = |from: &str, limit: usize| -> Result<Vec<ListEntry>> {
-            let rows = match &end {
-                Some(end) => {
-                    let mut st = self.conn.prepare("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?;
-                    let rows = st.query_map(params![bucket, from, end, limit as i64], entry)?;
-                    rows.collect::<std::result::Result<Vec<_>, _>>()?
-                }
-                None => {
-                    let mut st = self.conn.prepare("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?;
-                    let rows = st.query_map(params![bucket, from, limit as i64], entry)?;
-                    rows.collect::<std::result::Result<Vec<_>, _>>()?
-                }
-            };
-            Ok(rows)
-        };
+        // the rows are stepped one by one and the statement dropped at a common prefix, so a
+        // folder costs one row read, not a page of them (K7-5: a listing of 1000 folders read
+        // about 500k rows)
         let mut last: Option<String> = None;
         'fill: while page.entries.len() + page.common_prefixes.len() < max {
             let room = max - page.entries.len() - page.common_prefixes.len();
-            let rows = fetch(&from, room)?;
-            if rows.is_empty() {
-                return Ok(page);
-            }
-            for row in rows {
+            let at = from.clone();
+            let mut st = match &end {
+                Some(_) => self.conn.prepare_cached("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?,
+                None => self.conn.prepare_cached("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?,
+            };
+            let mut rows = match &end {
+                Some(end) => st.query(params![bucket, at, end, room as i64])?,
+                None => st.query(params![bucket, at, room as i64])?,
+            };
+            let mut any = false;
+            while let Some(r) = rows.next()? {
+                any = true;
+                #[cfg(test)]
+                LIST_ROWS.with(|n| n.set(n.get() + 1));
+                let row = entry(r)?;
                 // the range holds only keys that start with the prefix
                 let rest = row.key.strip_prefix(prefix).unwrap_or_default();
                 let common = delimiter.and_then(|d| {
@@ -1356,6 +1380,9 @@ impl MetaDb {
                 from = key_after(&row.key);
                 last = Some(row.key.clone());
                 page.entries.push(row);
+            }
+            if !any {
+                return Ok(page);
             }
         }
         // a full page: truncated when anything follows
@@ -1385,8 +1412,9 @@ impl MetaDb {
     /// machine's mutex was O(parts x chunks) per request while the apply waited. Each part's
     /// `chunks` is empty here; the completion's apply reads them itself.
     pub fn upload(&self, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
-        read_upload(&tx, bucket, upload_id, false)
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
+        read_upload(tx, bucket, upload_id, false)
     }
 
     pub fn uploads(
@@ -1431,13 +1459,37 @@ impl MetaDb {
         reserved_tx(&self.conn, bucket, None, i64::MIN)
     }
 
+    /// The deletes of `bucket` applied at or after `since`: its tombstones from then whose key
+    /// has no live version (an overwrite's tombstone leaves one), the leader's delete count
+    /// after a leader change ([`crate::s3d::Node::delete_throttle`]). The tombstones index
+    /// bounds it to that window's.
+    pub fn deletes_since(&self, bucket: &str, since: i64) -> Result<u64> {
+        let n: i64 = self.conn.query_row(
+            "select count(*) from objects o where o.deleted_at >= ?2 and o.bucket = ?1 and not exists (select 1 from objects c where c.bucket = o.bucket and c.key = o.key and c.deleted_at is null)",
+            params![bucket, since],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// The oldest sessions that ended without a commit, for the garbage collection.
     pub fn orphans(&self, limit: usize) -> Result<Vec<OrphanRow>> {
+        self.orphans_after(None, limit)
+    }
+
+    /// [`MetaDb::orphans`] after the session `after` (its time and id), in the same order: the
+    /// garbage collection reads them a page per pass (K7-4).
+    pub fn orphans_after(
+        &self,
+        after: Option<(i64, [u8; 16])>,
+        limit: usize,
+    ) -> Result<Vec<OrphanRow>> {
+        let (at, session) = after.map_or((i64::MIN, Vec::new()), |(a, s)| (a, s.to_vec()));
         let mut st = self.conn.prepare(
-            "select session, bucket, nonce, chunk_limit, at from orphans order by at, session limit ?1",
+            "select session, bucket, nonce, chunk_limit, at from orphans where (at, session) > (?1, ?2) order by at, session limit ?3",
         )?;
         let rows: Vec<(Vec<u8>, String, Vec<u8>, i64, i64)> = st
-            .query_map(params![limit as i64], |r| {
+            .query_map(params![at, session, limit as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -1597,7 +1649,8 @@ impl MetaDb {
         after: i64,
         limit: usize,
     ) -> Result<(Vec<ChunkUse>, Option<i64>)> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
         let rows: Vec<(i64, String, String, i64, Vec<u8>)> = {
             let mut st = tx.prepare(
                 "select rowid, bucket, key, version, chunks from objects where rowid > ?1 order by rowid limit ?2",
@@ -1615,7 +1668,7 @@ impl MetaDb {
             }
             let mut offset = 0u64;
             for id in &ids {
-                let c = must_chunk(&tx, id)?;
+                let c = must_chunk(tx, id)?;
                 let len = u64::from(c.len);
                 if wanted.contains(id) {
                     out.push(ChunkUse {
@@ -1639,8 +1692,9 @@ impl MetaDb {
 
     /// One version's metadata, tombstoned or not (the off-site copy reads what it copies).
     pub fn version(&self, bucket: &str, key: &str, version: u64) -> Result<Option<ObjectMeta>> {
-        let tx = self.conn.unchecked_transaction()?;
-        load_version(&tx, bucket, key, version)
+        let tx = self.read_tx()?;
+        let tx = tx.as_deref().unwrap_or(&self.conn);
+        load_version(tx, bucket, key, version)
     }
 
     /// The share a version's bytes are charged to (S14), none for the bucket's owner or a
@@ -2782,7 +2836,7 @@ fn etag_matches(cond: &str, etag: &str) -> bool {
     c == "*" || c == etag.trim_matches('"')
 }
 
-fn current(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<Option<ObjectMeta>> {
+fn current(tx: &Connection, bucket: &str, key: &str) -> Result<Option<ObjectMeta>> {
     let v: Option<i64> = tx
         .query_row(
             "select version from objects where bucket=?1 and key=?2 and deleted_at is null",
@@ -2797,7 +2851,7 @@ fn current(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<Option<Objec
 }
 
 fn load_version(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,
@@ -2970,6 +3024,61 @@ fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) ->
 /// The share a version's bytes are charged to (S14), none for the bucket's owner.
 /// Deletes `cur`, the key's current version: its tombstone, the bucket's usage and the share
 /// that wrote it.
+/// [`RaftRequest::PieceRelocated`]: the chunk's locator for `slot` becomes `locator`; none marks
+/// the piece missing. With `keep_k` ([`RaftRequest::PieceMissing`]) a mark that would leave the
+/// chunk fewer than that many other locators is refused (`PreconditionFailed`), nothing changed.
+fn relocate(
+    tx: &Transaction<'_>,
+    chunk_id: &[u8; 16],
+    slot: u32,
+    locator: Option<&Locator>,
+    keep_k: Option<u32>,
+) -> Result<RaftResponse> {
+    let row: Option<Vec<u8>> = tx
+        .query_row(
+            "select pieces from chunks where id=?1",
+            params![&chunk_id[..]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(row) = row else {
+        return Ok(RaftResponse::NotFound);
+    };
+    let mut pieces: Vec<Option<Locator>> = dec(&row)?;
+    if let Some(k) = keep_k {
+        if pieces.get(slot as usize).is_some()
+            && !crate::s3d::repair::mark_keeps_k(&pieces, slot, k as usize)
+        {
+            return Ok(RaftResponse::PreconditionFailed);
+        }
+    }
+    let Some(piece) = pieces.get_mut(slot as usize) else {
+        return Ok(RaftResponse::Error("bad slot".into()));
+    };
+    if let Some(old) = piece.take() {
+        if locator != Some(&old) {
+            add_garbage(tx, slot, &old)?;
+        }
+    }
+    *piece = locator.cloned();
+    tx.execute(
+        "update chunks set pieces=?1 where id=?2",
+        params![enc(&pieces)?, &chunk_id[..]],
+    )?;
+    if locator.is_some() {
+        tx.execute(
+            "delete from missing where slot=?1 and chunk_id=?2",
+            params![slot, &chunk_id[..]],
+        )?;
+    } else {
+        tx.execute(
+            "insert or ignore into missing(slot, chunk_id) values(?1, ?2)",
+            params![slot, &chunk_id[..]],
+        )?;
+    }
+    Ok(RaftResponse::Ok)
+}
+
 fn delete_current(
     tx: &Transaction<'_>,
     bucket: &str,
@@ -3070,6 +3179,12 @@ fn owner_used_tx(conn: &Connection, bucket: &str) -> Result<u64> {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+thread_local! {
+    /// The rows [`MetaDb::list`] stepped on this thread (K7-5's test).
+    static LIST_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn put(
     tx: &Transaction<'_>,
     index: u64,
@@ -3372,6 +3487,43 @@ mod tests {
             next,
             "a copier at {last} sees it"
         );
+    }
+
+    /// K7-5: a delimiter listing read a page of rows (up to max-keys) for each common prefix and
+    /// used one: 1000 folders of 500 files read about 500k rows. It steps one row per folder.
+    #[test]
+    fn k7_5_a_folder_listing_reads_one_row_per_folder() {
+        let db = MetaDb::open_memory().unwrap();
+        for f in 0..60 {
+            for k in 0..40 {
+                db.conn
+                    .execute(
+                        "insert into objects(bucket, key, version, size, etag, created_at, chunks) values('b', ?1, 1, 1, 'e', 1, x'')",
+                        params![format!("dir{f:03}/file{k:03}")],
+                    )
+                    .unwrap();
+            }
+        }
+        db.conn
+            .execute(
+                "insert into objects(bucket, key, version, size, etag, created_at, chunks) values('b', 'top', 1, 1, 'e', 1, x'')",
+                [],
+            )
+            .unwrap();
+        LIST_ROWS.with(|n| n.set(0));
+        let page = db.list("b", "", Some("/"), None, 1000).unwrap();
+        let read = LIST_ROWS.with(|n| n.get());
+        assert_eq!(page.common_prefixes.len(), 60);
+        assert_eq!(page.common_prefixes[0], "dir000/");
+        assert_eq!(page.entries.len(), 1, "{:?}", page.entries);
+        assert!(!page.is_truncated);
+        assert!(read >= 61, "nothing counted: {read}");
+        assert!(read <= 61, "{read} rows read for 60 folders and a file");
+        // a page that ends inside the folders says where the next one starts
+        let page = db.list("b", "", Some("/"), None, 10).unwrap();
+        assert_eq!(page.common_prefixes.len(), 10);
+        assert!(page.is_truncated);
+        assert_eq!(page.next_token.as_deref(), Some("dir009/"));
     }
 
     /// K7-1: the off-site copier's work list seeks `objects_version`, not a scan of `objects`
@@ -3704,6 +3856,97 @@ mod tests {
             RaftResponse::Deleted { existed: false }
         );
         assert_eq!(db.retained("b").required("retained").unwrap(), 300);
+    }
+
+    /// The delete throttle's count after a leader change: a bucket's deletes applied since a
+    /// time, its tombstones then whose key has no live version (an overwrite's has one).
+    #[test]
+    fn deletes_since_counts_the_deletes_not_the_overwrites() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let put = |key: &str| RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: meta("e", 7),
+            if_match: None,
+            if_none_match_any: false,
+            quota: ROOMY,
+        };
+        let delete = |key: &str, at: i64| RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at,
+            if_match: None,
+        };
+        apply(&mut db, 1, put("a"));
+        apply(&mut db, 2, put("x"));
+        apply(&mut db, 3, put("y"));
+        apply(&mut db, 4, delete("a", 50));
+        apply(&mut db, 5, delete("x", 105));
+        apply(&mut db, 6, delete("y", 107));
+        assert_eq!(db.deletes_since("b", 100).unwrap(), 2);
+        assert_eq!(db.deletes_since("c", 0).unwrap(), 0);
+        // an overwrite's tombstone is no delete (the key has a live version)
+        if let RaftRequest::Put { mut meta, .. } = put("x") {
+            meta.created_at = 108;
+            apply(
+                &mut db,
+                7,
+                RaftRequest::Put {
+                    bucket: "b".into(),
+                    key: "y".into(),
+                    meta,
+                    if_match: None,
+                    if_none_match_any: false,
+                    quota: ROOMY,
+                },
+            );
+        }
+        assert_eq!(db.deletes_since("b", 100).unwrap(), 1, "the key put back is live");
+    }
+
+    /// keep-k (ARCH27 PATTERN, s3d/mod.rs guard_mark): the leader checked that a missing mark
+    /// leaves the chunk k locators against meta.db before the entry, its marks in flight in its
+    /// memory; two marks across a leader change both passed and the chunk went below k. A
+    /// `PieceMissing` carries k and apply checks it: the second mark is refused and changes
+    /// nothing, where a `PieceRelocated` without a locator would take the last piece.
+    #[test]
+    fn keep_k_a_missing_mark_that_would_leave_a_chunk_below_k_is_refused_in_apply() {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(
+            &mut db,
+            1,
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "k".into(),
+                meta: meta("e", 7),
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            },
+        );
+        let id = [7u8; 16];
+        let mark = |slot: u32| RaftRequest::PieceMissing {
+            chunk_id: id,
+            slot,
+            k: 1,
+        };
+        // d0, d1 and an empty slot: d0 may go, d1 keeps the chunk at k = 1
+        assert_eq!(apply(&mut db, 2, mark(0)), RaftResponse::Ok);
+        assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 1);
+        assert_eq!(apply(&mut db, 3, mark(1)), RaftResponse::PreconditionFailed);
+        let pieces = db.chunk(&id).required("the chunk row").unwrap().pieces;
+        assert_eq!(pieces[1].as_ref().map(|l| l.disk.as_str()), Some("d1"), "the last piece went");
+        assert_eq!(db.missing_count(Some(1)).required("count").unwrap(), 0);
+        // a slot already empty stays markable (nothing is taken)
+        assert_eq!(apply(&mut db, 4, mark(2)), RaftResponse::Ok);
+        // the old entry has no k: what the leader let through, apply took
+        let old = RaftRequest::PieceRelocated {
+            chunk_id: id,
+            slot: 1,
+            locator: None,
+        };
+        assert_eq!(apply(&mut db, 5, old), RaftResponse::Ok);
+        assert_eq!(db.chunk(&id).required("the chunk row").unwrap().pieces[1], None);
     }
 
     /// TESTREVIEW27 (new, meta/db.rs:719-727): `PieceRelocated { locator: None }` marks a piece

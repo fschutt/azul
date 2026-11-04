@@ -1113,6 +1113,41 @@ pub async fn scheduled_run<T, P: std::future::Future<Output = ()>>(
     before(ct, timer).await
 }
 
+/// How long one exchange of a watcher host may take, its answer's body included: a Turso call,
+/// a webhook, a probe, the ping, one crt.sh query (ARCH27 K7-9: none had a deadline, and a
+/// webhook that hung held every rule after it until the runtime killed the run).
+pub const FETCH_SECS: crate::units::Secs = crate::units::Secs::new(20);
+
+/// The longest answer a watcher host reads (K7-9: `bytes()` took whatever came).
+pub const MAX_REPLY_BYTES: usize = 8 << 20;
+
+/// An answer's body as it comes, piece by piece (a host's fetch stream).
+pub trait BodyPieces {
+    fn next_piece(
+        &mut self,
+    ) -> impl std::future::Future<Output = Option<Result<Vec<u8>, String>>>;
+}
+
+/// The body of `pieces`, refused as soon as it passes `cap` bytes (the rest is never read).
+pub async fn read_capped(pieces: &mut impl BodyPieces, cap: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(piece) = pieces.next_piece().await {
+        let piece = piece?;
+        if out.len().saturating_add(piece.len()) > cap {
+            return Err(format!("an answer longer than {cap} bytes"));
+        }
+        out.extend_from_slice(&piece);
+    }
+    Ok(out)
+}
+
+/// Whether a declared `content-length` is over `cap`: refused before the body is read.
+pub fn declared_over(content_length: Option<&str>, cap: usize) -> bool {
+    content_length
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .is_some_and(|n| n > cap as u64)
+}
+
 #[cfg(test)]
 #[path = "tests/watcher_rows_tests.rs"]
 mod rows_tests;

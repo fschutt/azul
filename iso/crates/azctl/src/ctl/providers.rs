@@ -430,7 +430,7 @@ impl Api {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .map(String::from);
-            let v = body_value(&r.bytes().await?);
+            let v = body_value(&azinit::util::http::bytes_capped(r, azinit::util::http::ANSWER_MAX).await?);
             if matches!(st.as_u16(), 401 | 403) {
                 return Err(out::err(out::DENIED, format!("{method} {path}: {st} {v}")));
             }
@@ -567,7 +567,7 @@ impl Api {
                 match req.send().await {
                     Ok(r) => {
                         let status = r.status().as_u16();
-                        let body: Value = r.json().await.unwrap_or(Value::Null);
+                        let body: Value = azinit::util::http::json_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or(Value::Null);
                         Probe {
                             status: Some(status),
                             body,

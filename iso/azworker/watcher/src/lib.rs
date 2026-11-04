@@ -29,9 +29,61 @@ use azlin_proto::alerts::{self, Notice, SecondMode};
 use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::watcher;
 use worker::{
-    console_error, console_log, event, Context, Delay, Env, Fetch, Headers, Method, Request,
-    RequestInit, Response, Result, ScheduleContext, ScheduledEvent, SendEmailBuilder,
+    console_error, console_log, event, AbortController, Context, Delay, Env, Fetch, Headers,
+    Method, Request, RequestInit, Response, ResponseBody, Result, ScheduleContext,
+    ScheduledEvent, SendEmailBuilder,
 };
+
+/// The one transport of every fetch here (ARCH27 K7-9): the exchange, its body included, is
+/// aborted after [`watcher::FETCH_SECS`], and an answer past [`watcher::MAX_REPLY_BYTES`] is
+/// refused (by its declared length before it is read, else once it passes it). A Turso call, a
+/// webhook, a probe, the ping or crt.sh that hangs or streams without end never holds the run.
+async fn exchange(req: Request) -> std::result::Result<(u16, Vec<u8>), String> {
+    let abort = AbortController::default();
+    let signal = abort.signal();
+    let work = async move {
+        let mut resp = Fetch::Request(req)
+            .send_with_signal(&signal)
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = resp.status_code();
+        let cap = watcher::MAX_REPLY_BYTES;
+        let declared = resp.headers().get("content-length").ok().flatten();
+        if watcher::declared_over(declared.as_deref(), cap) {
+            return Err(format!("an answer longer than {cap} bytes"));
+        }
+        let body = match resp.body() {
+            ResponseBody::Empty => Vec::new(),
+            ResponseBody::Body(b) if b.len() > cap => {
+                return Err(format!("an answer longer than {cap} bytes"))
+            }
+            ResponseBody::Body(b) => b.clone(),
+            ResponseBody::Stream(_) => {
+                let stream = resp.stream().map_err(|e| e.to_string())?;
+                watcher::read_capped(&mut Pieces(stream), cap).await?
+            }
+        };
+        Ok((status, body))
+    };
+    let limit = watcher::FETCH_SECS.to_duration();
+    match watcher::before(work, Delay::from(limit)).await {
+        Some(r) => r,
+        None => {
+            abort.abort();
+            Err(format!("no answer within {} s", limit.as_secs()))
+        }
+    }
+}
+
+/// A fetch's body as [`watcher::BodyPieces`].
+struct Pieces(worker::ByteStream);
+
+impl watcher::BodyPieces for Pieces {
+    async fn next_piece(&mut self) -> Option<std::result::Result<Vec<u8>, String>> {
+        use futures_util::StreamExt;
+        self.0.next().await.map(|r| r.map_err(|e| e.to_string()))
+    }
+}
 
 struct WorkerHttp;
 
@@ -57,13 +109,7 @@ impl HttpPost for WorkerHttp {
                 .with_headers(headers)
                 .with_body(Some(js_sys::Uint8Array::from(&body[..]).into()));
             let req = Request::new_with_init(url, &init).map_err(|e| e.to_string())?;
-            let mut resp = Fetch::Request(req)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            let status = resp.status_code();
-            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-            Ok((status, bytes))
+            exchange(req).await
         })
     }
 }
@@ -180,18 +226,12 @@ async fn send_mail(env: &Env, from: &str, to: &str, n: &Notice) -> bool {
     }
 }
 
-/// How long one outside-in probe of a block's address may take (M40).
-const PROBE_SECS: u64 = 10;
-
-/// Whether `url` answers a GET with a 2xx within [`PROBE_SECS`].
+/// Whether `url` answers a GET with a 2xx within [`watcher::FETCH_SECS`] (M40).
 async fn answers(url: &str) -> bool {
-    let ask = async {
-        let req = Request::new(url, Method::Get).ok()?;
-        let resp = Fetch::Request(req).send().await.ok()?;
-        Some((200..300).contains(&resp.status_code()))
+    let Ok(req) = Request::new(url, Method::Get) else {
+        return false;
     };
-    let timer = Delay::from(std::time::Duration::from_secs(PROBE_SECS));
-    watcher::before(ask, timer).await.flatten().unwrap_or(false)
+    matches!(exchange(req).await, Ok((status, _)) if (200..300).contains(&status))
 }
 
 /// Each block's address and the token server's, asked from Cloudflare's network (ENTERPRISE27
@@ -279,8 +319,8 @@ async fn ping(env: &Env, ok: bool) {
         format!("{}/fail", url.trim_end_matches('/'))
     };
     let sent = match Request::new(&url, Method::Get) {
-        Ok(req) => Fetch::Request(req).send().await.map(|_| ()),
-        Err(e) => Err(e),
+        Ok(req) => exchange(req).await.map(|_| ()),
+        Err(e) => Err(e.to_string()),
     };
     if sent.is_err() {
         console_error!("watcher: the healthchecks.io ping did not go out");
@@ -318,17 +358,14 @@ async fn ct_check(env: &Env) -> std::result::Result<(), String> {
         let mut init = RequestInit::new();
         init.with_method(Method::Get).with_headers(headers);
         let req = Request::new_with_init(&url, &init).map_err(|e| e.to_string())?;
-        let mut resp = Fetch::Request(req)
-            .send()
+        let (status, body) = exchange(req)
             .await
             .map_err(|e| format!("crt.sh for {d}: {e}"))?;
-        if resp.status_code() != 200 {
-            return Err(format!("crt.sh for {d}: HTTP {}", resp.status_code()));
+        if status != 200 {
+            return Err(format!("crt.sh for {d}: HTTP {status}"));
         }
-        let v: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("crt.sh for {d}: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|e| format!("crt.sh for {d}: {e}"))?;
         // K5: an answer that does not read fails the check; no run is recorded for it
         entries.extend(ct::parse_crtsh(&v).map_err(|e| format!("crt.sh for {d}: {e}"))?);
     }

@@ -412,7 +412,7 @@ async fn reverse(http: &reqwest::Client, ip: &str) -> Result<Vec<String>, String
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    let v: Value = r.json().await.map_err(|e| e.to_string())?;
+    let v: Value = azinit::util::http::json_capped(r, azinit::util::http::ANSWER_MAX).await.map_err(|e| e.to_string())?;
     Ok(doh_answers(&v, 12))
 }
 

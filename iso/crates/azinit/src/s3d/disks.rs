@@ -176,8 +176,11 @@ async fn move_pieces(
     loop {
         let (batch, next) = node
             .sm
-            .lock()
-            .pieces_of_slot(slot, Some(from), cursor, SCAN)
+            .read({
+                let from = from.to_string();
+                move |db| db.pieces_of_slot(slot, Some(&from), cursor, SCAN)
+            })
+            .await
             .map_err(|e| e.to_string())?;
         let mut moves: Vec<([u8; 16], Locator)> = Vec::new();
         for (chunk, loc) in batch {

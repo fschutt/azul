@@ -388,7 +388,7 @@ async fn run_batch(
             continue;
         }
         if let (true, Some(cat)) = (n.short, cx.catalog) {
-            match cat.chunk(&n.chunk) {
+            match cat.chunk(&n.chunk).await {
                 // no commit references it: the leftovers of a write that failed
                 outcome::Read::Absent => {
                     out.orphans = out.orphans.saturating_add(1);

@@ -968,7 +968,7 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
 /// a body is the bytes kept by key until its commit, the commit applies to the meta.db (the
 /// node's leader would apply the same entry), a body in parts is committed as one Put.
 impl RestoreTarget for Mem {
-    fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
+    async fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
         self.db
             .lock()
             .unwrap()
@@ -981,7 +981,7 @@ impl RestoreTarget for Mem {
         !*self.before_protocol_6.lock().unwrap()
     }
 
-    fn charge(&self, _s: &Sidecar) -> Option<String> {
+    async fn charge(&self, _s: &Sidecar) -> Option<String> {
         None
     }
 
@@ -2934,7 +2934,7 @@ async fn a_restored_body_unlike_the_copy_s_etag_or_length_is_given_up() {
             .unwrap_err();
         assert!(e.contains("the copy says"), "{e}");
         assert_eq!(*dst.aborts.lock().unwrap(), 1, "{e}");
-        assert!(!dst.has_version("b", "k").unwrap(), "nothing written: {e}");
+        assert!(!dst.has_version("b", "k").await.unwrap(), "nothing written: {e}");
     }
     let mut multipart = side_of("k", &bytes);
     multipart.etag = "0123456789abcdef0123456789abcdef-3".into();

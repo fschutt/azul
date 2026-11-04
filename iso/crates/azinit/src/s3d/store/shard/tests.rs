@@ -1620,3 +1620,26 @@ async fn a_shard_of_exactly_max_len_is_stored_and_read_back_and_one_byte_more_is
         "nothing of it written: {gone:?}"
     );
 }
+
+/// K7-7: `POST /admin/pg/index` built the whole dump in one Vec (4-6 GB for 10M shards) under
+/// the disk's lookup mutex, so every read of the disk waited for it. The digest streams through
+/// a reader of its own: it answers while a lookup holds the mutex, and it is the dump's.
+#[tokio::test]
+async fn k7_7_the_index_digest_streams_and_never_takes_the_lookup_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    for i in 0..3 {
+        put(&store, 1, chunk(i + 1), 0, 1000).await;
+    }
+    let dump = store.index_dump(1).await.unwrap();
+    let lines = dump.iter().filter(|b| **b == b'\n').count() as u64;
+    assert!(lines >= 3, "{lines}");
+    let held = store.disk(1).unwrap().lookup.clone().lock_owned().await;
+    let (rows, hash) = tokio::time::timeout(Duration::from_secs(10), store.index_digest(1))
+        .await
+        .expect("the digest waited for the lookup mutex")
+        .unwrap();
+    drop(held);
+    assert_eq!(rows, lines);
+    assert_eq!(hash, azlin_proto::hex(blake3::hash(&dump).as_bytes()));
+}

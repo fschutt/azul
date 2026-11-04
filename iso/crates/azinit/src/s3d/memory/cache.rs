@@ -450,7 +450,8 @@ impl ObjectCache {
             | RaftRequest::RestorePage { bucket, prefix, .. } => {
                 self.invalidate_prefix(bucket, prefix)
             }
-            RaftRequest::PieceRelocated { chunk_id, .. } => {
+            RaftRequest::PieceRelocated { chunk_id, .. }
+            | RaftRequest::PieceMissing { chunk_id, .. } => {
                 self.invalidate_chunk(&ChunkKey::unplaced(*chunk_id))
             }
             RaftRequest::ColdMoved { moves, .. } => {

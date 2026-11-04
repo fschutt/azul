@@ -537,6 +537,14 @@ impl Index {
     /// same shards, digests and volumes. A rebuild is checked against it.
     pub fn dump(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
+        self.dump_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// [`Index::dump`] written to `out` as it is read, from one state of the index, so a dump
+    /// of a full disk is never held whole (K7-7: 4-6 GB for 10M shards).
+    pub fn dump_to(&self, out: &mut impl io::Write) -> io::Result<()> {
+        let _one_state = self.conn.unchecked_transaction().map_err(db)?;
         let mut st = self
             .conn
             .prepare(
@@ -593,7 +601,7 @@ impl Index {
                 u8::from(v.sealed)
             )?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Writes a consistent copy of the index to `target`, which must not exist yet: SQLite's

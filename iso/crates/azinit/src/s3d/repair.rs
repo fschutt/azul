@@ -368,9 +368,7 @@ async fn audit_pass(node: &Arc<Node>, slot: u32) -> (u64, u64, u64) {
     let mut cursor: Option<[u8; 16]> = None;
     loop {
         let page = node
-            .sm
-            .lock()
-            .pieces_of_slot(slot, None, cursor, AUDIT_BATCH);
+            .sm.read(move |db| db.pieces_of_slot(slot, None, cursor, AUDIT_BATCH)).await;
         let (batch, next) = match page {
             Ok(p) => p,
             Err(e) => {
@@ -518,7 +516,7 @@ pub async fn run(node: Arc<Node>) {
         let k = node.layout().k;
         // unread: no verdict this round (read as 0, the repair would call itself finished and
         // the heartbeat would say no work is left)
-        let total = match node.sm.lock().missing_bytes(slot) {
+        let total = match node.sm.read(move |db| db.missing_bytes(slot)).await {
             Read::Found(b) => b.max(0) as u64,
             Read::Absent | Read::Failed(_) => {
                 log::warn!(target: "azlin::repair", "repair: the missing pieces' bytes do not read; tried again");
@@ -534,7 +532,7 @@ pub async fn run(node: Arc<Node>) {
             cursor = None;
             continue;
         }
-        let page = node.sm.lock().missing_for_slot(slot, cursor, 64);
+        let page = node.sm.read(move |db| db.missing_for_slot(slot, cursor, 64)).await;
         let (ids, next) = match page {
             Ok(p) => p,
             Err(e) => {
@@ -552,7 +550,7 @@ pub async fn run(node: Arc<Node>) {
             if lost.contains(&id) {
                 continue;
             }
-            let chunk = match node.sm.lock().chunk(&id) {
+            let chunk = match node.sm.read(move |db| db.chunk(&id)).await {
                 Read::Found(c) => c,
                 Read::Absent => continue,
                 // unread: neither rebuilt nor counted lost on a doubt; the next pass reads it again
@@ -645,7 +643,7 @@ pub async fn run(node: Arc<Node>) {
         }
         cursor = next;
         // unread: the bytes left stay as last counted, and no pass ends on a doubt
-        let total = match node.sm.lock().missing_bytes(slot) {
+        let total = match node.sm.read(move |db| db.missing_bytes(slot)).await {
             Read::Found(b) => b.max(0) as u64,
             Read::Absent | Read::Failed(_) => {
                 log::warn!(target: "azlin::repair", "repair: the missing pieces' bytes do not read; tried again");
@@ -1124,7 +1122,7 @@ pub async fn retention_loop(node: Arc<Node>) {
 pub async fn cold_move(node: &Node) {
     let slot = node.my_slot();
     let after = node.repair.cold_cursor.load(Ordering::Relaxed);
-    let page = node.sm.lock().cold_pending(slot, after, 256);
+    let page = node.sm.read(move |db| db.cold_pending(slot, after, 256)).await;
     let pending = match page {
         Ok((p, next)) => {
             node.repair

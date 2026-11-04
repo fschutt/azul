@@ -16,6 +16,7 @@ use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::{Held, PutShard, ShardKey, MAX_LIST};
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use super::heal::{code_of, solve, Code};
@@ -36,9 +37,9 @@ pub const DEFAULT_SAMPLE: u32 = 20;
 /// repaired nor paged).
 pub trait Catalog: Send + Sync {
     /// The chunk's length and BLAKE3 as the object's chunk list has them.
-    fn chunk(&self, chunk: &[u8; 16]) -> outcome::Read<(u32, [u8; 32])>;
+    fn chunk(&self, chunk: &[u8; 16]) -> BoxFuture<'_, outcome::Read<(u32, [u8; 32])>>;
     /// The receipts the commit checked for the chunk.
-    fn receipts(&self, chunk: &[u8; 16]) -> outcome::Read<Vec<Receipt>>;
+    fn receipts(&self, chunk: &[u8; 16]) -> BoxFuture<'_, outcome::Read<Vec<Receipt>>>;
 }
 
 /// `POST /admin/pg/check`'s body.
@@ -315,14 +316,14 @@ pub async fn check_chunk(
             log::warn!(target: "azlin::pg_check", "chunk {}: its {what} in the metadata does not read: {e}", azlin_proto::hex(&chunk));
             Some(false)
         };
-        out.catalog_ok = match cat.chunk(&chunk) {
+        out.catalog_ok = match cat.chunk(&chunk).await {
             outcome::Read::Found((len, hash)) => Some(len == c.chunk_len && hash == c.chunk_blake3),
             outcome::Read::Absent => None,
             outcome::Read::Failed(e) => unread("chunk row", &e),
         };
         // every shard read matches its receipt; a shard not read (a dead disk's) is the
         // repair's, counted as missing by `present`, not a receipt that fails
-        out.receipts_ok = match cat.receipts(&chunk) {
+        out.receipts_ok = match cat.receipts(&chunk).await {
             outcome::Read::Found(rs) => Some(rs.iter().all(|r| {
                 have.iter()
                     .filter(|(p, _)| *p == r.pos)

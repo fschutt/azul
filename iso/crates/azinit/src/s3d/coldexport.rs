@@ -367,13 +367,13 @@ pub struct BundleRow {
 pub trait ColdSource: Sync {
     /// Cold tombstones of `long` deleted after `since`, or after the tombstone `tie` names when it
     /// was deleted at `since`, in delete-time order.
-    fn tombstones(
-        &self,
-        long: &[String],
+    fn tombstones<'a>(
+        &'a self,
+        long: &'a [String],
         since: i64,
-        tie: Option<(&str, &str, u64)>,
+        tie: Option<(&'a str, &'a str, u64)>,
         limit: usize,
-    ) -> Result<Vec<ColdTombstone>, String>;
+    ) -> Fut<'a, Result<Vec<ColdTombstone>, String>>;
     /// The piece in `slot` at `loc`, matching its hash.
     fn piece<'a>(&'a self, slot: u32, loc: &'a Locator) -> Fut<'a, Result<bytes::Bytes, String>>;
     /// Uploads a bundle and its index; `Err` when either is not stored.
@@ -399,18 +399,25 @@ struct Live<'a> {
 }
 
 impl ColdSource for Live<'_> {
-    fn tombstones(
-        &self,
-        long: &[String],
+    fn tombstones<'a>(
+        &'a self,
+        long: &'a [String],
         since: i64,
-        tie: Option<(&str, &str, u64)>,
+        tie: Option<(&'a str, &'a str, u64)>,
         limit: usize,
-    ) -> Result<Vec<ColdTombstone>, String> {
-        self.node
-            .sm
-            .lock()
-            .cold_tombstones_after(long, since, tie, limit)
-            .map_err(|e| e.to_string())
+    ) -> Fut<'a, Result<Vec<ColdTombstone>, String>> {
+        let long = long.to_vec();
+        let tie = tie.map(|(b, k, v)| (b.to_string(), k.to_string(), v));
+        Box::pin(async move {
+            self.node
+                .sm
+                .read(move |db| {
+                    let tie = tie.as_ref().map(|(b, k, v)| (b.as_str(), k.as_str(), *v));
+                    db.cold_tombstones_after(&long, since, tie, limit)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+        })
     }
 
     fn piece<'a>(&'a self, slot: u32, loc: &'a Locator) -> Fut<'a, Result<bytes::Bytes, String>> {
@@ -558,13 +565,16 @@ pub async fn run<S: ColdSource>(src: &S, pass: &Pass<'_>, out: &mut Outcome) -> 
     let mut after: Option<(i64, String, String, u64)> = None;
     for _round in 0..ROUNDS_PER_PASS {
         let page = match &after {
-            None => src.tombstones(pass.long, since, None, TOMBSTONES_PER_ROUND),
-            Some((d, b, key, v)) => src.tombstones(
-                pass.long,
-                *d,
-                Some((b.as_str(), key.as_str(), *v)),
-                TOMBSTONES_PER_ROUND,
-            ),
+            None => src.tombstones(pass.long, since, None, TOMBSTONES_PER_ROUND).await,
+            Some((d, b, key, v)) => {
+                src.tombstones(
+                    pass.long,
+                    *d,
+                    Some((b.as_str(), key.as_str(), *v)),
+                    TOMBSTONES_PER_ROUND,
+                )
+                .await
+            }
         };
         let tombstones: Vec<ColdTombstone> = page?;
         let full_page = tombstones.len() >= TOMBSTONES_PER_ROUND;
@@ -796,18 +806,20 @@ mod tests {
     }
 
     impl ColdSource for Stand {
-        fn tombstones(
-            &self,
-            long: &[String],
+        fn tombstones<'a>(
+            &'a self,
+            long: &'a [String],
             since: i64,
-            tie: Option<(&str, &str, u64)>,
+            tie: Option<(&'a str, &'a str, u64)>,
             limit: usize,
-        ) -> Result<Vec<ColdTombstone>, String> {
-            self.db
+        ) -> Fut<'a, Result<Vec<ColdTombstone>, String>> {
+            let r = self
+                .db
                 .lock()
                 .unwrap()
                 .cold_tombstones_after(long, since, tie, limit)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            Box::pin(std::future::ready(r))
         }
 
         fn piece<'a>(

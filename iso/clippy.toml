@@ -1,0 +1,9 @@
+# ARCH27 RF9 (K7): no read, queue or client without a bound. An exception carries an
+# #[allow(clippy::disallowed_methods)] and says why.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "no timeouts: build the client through azinit::util::http (K7)" },
+    { path = "reqwest::Response::bytes", reason = "reads any length: azinit::util::http::bytes_capped (K7)" },
+    { path = "reqwest::Response::text", reason = "reads any length: azinit::util::http::text_capped (K7)" },
+    { path = "reqwest::Response::json", reason = "reads any length: azinit::util::http::json_capped (K7)" },
+    { path = "tokio::sync::mpsc::unbounded_channel", reason = "an unbounded queue: mpsc::channel with a bound (K7)" },
+]

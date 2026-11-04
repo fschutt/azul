@@ -225,3 +225,55 @@ fn the_stamp_takes_retained_bytes_and_orphaned_shares_off_the_quota() {
         assert_eq!(stamped(&mut req), restore, "{req:?}");
     }
 }
+
+/// K1-6: an index commit on a read-only drive carries the drive's line (its bytes at the freeze
+/// and an allowance) as its quota; the leader replaced it with the plan's, so concurrent commits,
+/// each fitting the line alone, applied past it. The line stays when it is the lower; a drive
+/// that takes writes is stamped with the plan's quota whatever the front put there.
+#[test]
+fn k1_6_a_read_only_drive_keeps_its_index_line() {
+    let mut frozen = bucket("d-ro", 1000);
+    frozen.read_only = true;
+    let st = snap(vec![frozen, bucket("d-a", 1000)]);
+    let line = QuotaCheck::Enforce(StoredBytes(300));
+    for mut req in writes("d-ro", line) {
+        stamp_quota(&mut req, &st, 0, true).expect("a known bucket");
+        assert_eq!(stamped(&mut req), line, "the line was lifted: {req:?}");
+    }
+    // never above the plan's quota less what it no longer owns
+    for mut req in writes("d-ro", QuotaCheck::Enforce(StoredBytes(5000))) {
+        stamp_quota(&mut req, &st, 900, true).expect("a known bucket");
+        assert_eq!(stamped(&mut req), QuotaCheck::Enforce(StoredBytes(100)));
+    }
+    for mut req in writes("d-a", line) {
+        stamp_quota(&mut req, &st, 0, true).expect("a known bucket");
+        assert_eq!(stamped(&mut req), QuotaCheck::Enforce(StoredBytes(1000)));
+    }
+}
+
+/// ARCH27 PATTERN (s3d/mod.rs delete pause): the leader read the pause from whatever control
+/// state it had; a leader whose poll lagged let deletes through a lockdown. It refuses deletes
+/// while its state is too old to tell, as the front refuses writes.
+#[test]
+fn a_leader_with_an_old_control_state_does_not_delete_through_a_pause() {
+    use super::delete_pause_refusal;
+    assert!(delete_pause_refusal(false, None, 100).is_some(), "old state, no pause known");
+    assert!(delete_pause_refusal(true, Some(200), 100).is_some(), "the pause holds");
+    assert!(delete_pause_refusal(true, Some(100), 100).is_none(), "ended");
+    assert!(delete_pause_refusal(true, None, 100).is_none());
+}
+
+/// ARCH27 PATTERN (s3d/mod.rs delete throttle): the per-bucket count lived in the leader's
+/// memory and started over at every leader change. A bucket's first delete in a window starts
+/// from what meta.db applied in it (`seed`): a new leader refuses at the limit too.
+#[test]
+fn the_delete_throttle_goes_on_from_the_window_s_applied_deletes() {
+    use super::count_delete;
+    let mut w = (0i64, std::collections::HashMap::new());
+    // the last leader applied 9 of 10 in window 5: one more, then refused
+    assert!(count_delete(&mut w, 5, "b", Some(9), 10));
+    assert!(!count_delete(&mut w, 5, "b", None, 10), "a new leader counted from 0");
+    // another bucket and the next window start on their own
+    assert!(count_delete(&mut w, 5, "c", Some(0), 10));
+    assert!(count_delete(&mut w, 6, "b", Some(0), 10));
+}

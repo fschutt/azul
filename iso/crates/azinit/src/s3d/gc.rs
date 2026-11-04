@@ -50,8 +50,16 @@ pub const GC_GRACE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::ne
 const ORPHAN_IDS_MAX: u32 = super::raft::MAX_CHUNKS_PER_ENTRY as u32;
 /// Rows read from `deletes` per page.
 const PAGE: usize = 1000;
-/// Sessions read from `orphans` per pass.
-const ORPHANS_MAX: usize = 10_000;
+/// Sessions read from `orphans` per page.
+const ORPHANS_PAGE: usize = 64;
+/// The chunk ids one pass reads from the queues, give or take one session's (K7-4: a pass read
+/// both queues whole, GBs after a big purge, under the apply's mutex). A pass resumes where the
+/// last one stopped ([`QueueCursor`]).
+pub const PASS_CHUNKS: usize = 65_536;
+/// How soon the next pass runs while a sweep of the queues has pages left.
+const PAGE_EVERY: Duration = Duration::from_secs(5);
+/// The problems of one pass kept as text; the rest are counted (K7-10, as `pg::ERRORS_SHOWN`).
+const ERRORS_SHOWN: usize = 5;
 /// The dropped chunks a server remembers, so a pass does not look again at what it dropped
 /// already; past it the memory starts over (looking again finds nothing to drop).
 const DONE_MAX: usize = 1 << 20;
@@ -153,14 +161,29 @@ impl GcState {
     }
 }
 
-/// What the queues hold, as this server's meta.db has them.
+/// What the queues hold, as this server's meta.db has them: one page of them, from a
+/// [`QueueCursor`] on.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Queues {
     /// Every chunk id to drop: each `deletes` row's, and every id an `orphans` session could
     /// have used (object 0, up to its chunk limit, at most [`ORPHAN_IDS_MAX`]).
     pub chunks: Vec<[u8; 16]>,
-    /// When the oldest row was queued; none when both queues are empty.
+    /// When the oldest row of the page was queued; none when it has no rows.
     pub oldest: Option<i64>,
+    /// Where the next page starts; [`QueueCursor::Start`] once this page ended a sweep.
+    pub next: QueueCursor,
+}
+
+/// Where a read of the queues resumes: `deletes` in (pg, chunk) order, then `orphans` in
+/// (time, session) order, then a new sweep from the start.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum QueueCursor {
+    #[default]
+    Start,
+    /// After this `deletes` row.
+    Deletes(u32, [u8; 16]),
+    /// After this `orphans` session (none: the first).
+    Orphans(Option<(i64, [u8; 16])>),
 }
 
 /// The queues from `db`. A queue row is a claim that nobody references a chunk, and the GC never
@@ -168,34 +191,76 @@ pub struct Queues {
 /// holds names another write's chunks (a peer opened and aborted a session under a nonce it read
 /// from the log), so none of its ids is named; and no id with a `chunks` row is named, whichever
 /// queue says so.
+#[cfg(test)]
 pub fn queued(db: &MetaDb) -> Result<Queues, MetaError> {
+    queued_page(db, QueueCursor::Start, usize::MAX)
+}
+
+/// [`queued`], one page: from `from` on, until about `max` chunk ids (one more session's at
+/// most), so a pass never holds the queues whole (K7-4).
+pub fn queued_page(db: &MetaDb, from: QueueCursor, max: usize) -> Result<Queues, MetaError> {
     let mut q = Queues::default();
     let mut older = |at: i64| {
         q.oldest = Some(q.oldest.map_or(at, |o| o.min(at)));
     };
     let mut chunks = Vec::new();
-    let mut after = None;
-    loop {
-        let page = db.deletes(after, PAGE)?;
-        let full = page.len() >= PAGE;
-        for r in &page {
-            older(r.at);
-            chunks.push(r.chunk);
-        }
-        match page.last() {
-            Some(last) if full => after = Some((last.pg, last.chunk)),
-            _ => break,
+    let mut next = from;
+    let mut after = match from {
+        QueueCursor::Start => None,
+        QueueCursor::Deletes(pg, chunk) => Some((pg, chunk)),
+        QueueCursor::Orphans(_) => None,
+    };
+    if !matches!(from, QueueCursor::Orphans(_)) {
+        next = QueueCursor::Orphans(None);
+        loop {
+            let room = max.saturating_sub(chunks.len()).min(PAGE);
+            if room == 0 {
+                if let Some((pg, chunk)) = after {
+                    next = QueueCursor::Deletes(pg, chunk);
+                }
+                break;
+            }
+            let page = db.deletes(after, room)?;
+            let full = page.len() >= room;
+            for r in &page {
+                older(r.at);
+                chunks.push(r.chunk);
+            }
+            if let Some(last) = page.last() {
+                after = Some((last.pg, last.chunk));
+            }
+            if !full {
+                break;
+            }
         }
     }
     let mut foreign = 0u64;
-    for o in db.orphans(ORPHANS_MAX)? {
-        older(o.at);
-        if !db.orphan_droppable(&o)? {
-            foreign += 1;
-            continue;
+    if let QueueCursor::Orphans(mut at) = next {
+        next = QueueCursor::Start;
+        'pages: loop {
+            let page = db.orphans_after(at, ORPHANS_PAGE)?;
+            let full = page.len() >= ORPHANS_PAGE;
+            for o in page {
+                if chunks.len() >= max {
+                    next = QueueCursor::Orphans(at);
+                    break 'pages;
+                }
+                at = Some((o.at, o.session));
+                older(o.at);
+                if !db.orphan_droppable(&o)? {
+                    foreign += 1;
+                    continue;
+                }
+                chunks.extend(
+                    (0..o.chunk_limit.min(ORPHAN_IDS_MAX)).map(|i| chunk_id(&o.nonce, 0, i)),
+                );
+            }
+            if !full {
+                break;
+            }
         }
-        chunks.extend((0..o.chunk_limit.min(ORPHAN_IDS_MAX)).map(|i| chunk_id(&o.nonce, 0, i)));
     }
+    q.next = next;
     if foreign > 0 {
         crate::event!(
             log::Level::Error,
@@ -222,12 +287,49 @@ fn shard_keys(chunks: &[[u8; 16]]) -> Vec<ShardKey> {
         .collect()
 }
 
+/// What went wrong in a pass: every problem counted, the first [`ERRORS_SHOWN`] kept as text
+/// (K7-10: one String per shard grew with the queue).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Errors {
+    count: u64,
+    shown: Vec<String>,
+}
+
+impl Errors {
+    fn push(&mut self, e: impl FnOnce() -> String) {
+        self.count += 1;
+        if self.shown.len() < ERRORS_SHOWN {
+            self.shown.push(e());
+        }
+    }
+
+    fn extend(&mut self, other: Errors) {
+        self.count += other.count;
+        let room = ERRORS_SHOWN.saturating_sub(self.shown.len());
+        self.shown.extend(other.shown.into_iter().take(room));
+    }
+
+    /// How many problems there were.
+    pub fn len(&self) -> u64 {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The first ones, as text.
+    pub fn first(&self) -> Option<&str> {
+        self.shown.first().map(String::as_str)
+    }
+}
+
 /// Drops the shards of `chunks` from every disk of this server that serves: whatever a disk's
 /// index holds live under their keys is deleted (a tombstone, synced); nothing else is written.
-/// The shards dropped, and what went wrong on the way (one line per disk or shard).
-pub async fn drop_chunks(store: &ShardStore, chunks: &[[u8; 16]]) -> (u64, Vec<String>) {
+/// The shards dropped, and what went wrong on the way.
+pub async fn drop_chunks(store: &ShardStore, chunks: &[[u8; 16]]) -> (u64, Errors) {
     let mut dropped = 0u64;
-    let mut errors = Vec::new();
+    let mut errors = Errors::default();
     for disk in store.serving_ids() {
         let (n, e) = drop_on_disk(store, disk, chunks).await;
         dropped += n;
@@ -237,15 +339,15 @@ pub async fn drop_chunks(store: &ShardStore, chunks: &[[u8; 16]]) -> (u64, Vec<S
 }
 
 /// [`drop_chunks`] on map disk `disk` alone.
-async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u64, Vec<String>) {
+async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u64, Errors) {
     let keys = shard_keys(chunks);
     let mut dropped = 0u64;
-    let mut errors = Vec::new();
+    let mut errors = Errors::default();
     for batch in keys.chunks(MAX_PEEK) {
         let held = match store.peek(disk, batch.to_vec()).await {
             Ok(h) => h,
             Err(e) => {
-                errors.push(format!("disk {disk}: {e}"));
+                errors.push(|| format!("disk {disk}: {e}"));
                 break;
             }
         };
@@ -256,11 +358,13 @@ async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u6
             match store.delete(disk, key).await {
                 Ok(true) => dropped += 1,
                 Ok(false) => {}
-                Err(e) => errors.push(format!(
-                    "disk {disk}, chunk {} shard {}: {e}",
-                    azlin_proto::hex(&key.chunk),
-                    key.pos
-                )),
+                Err(e) => errors.push(|| {
+                    format!(
+                        "disk {disk}, chunk {} shard {}: {e}",
+                        azlin_proto::hex(&key.chunk),
+                        key.pos
+                    )
+                }),
             }
         }
     }
@@ -279,16 +383,14 @@ pub struct Dropped(HashMap<[u8; 16], BTreeSet<u32>>);
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PassWork {
     pub dropped: u64,
-    pub errors: Vec<String>,
+    pub errors: Errors,
     pub chunks: usize,
 }
 
 impl Dropped {
-    /// One pass over the `queued` chunks: each one's shards dropped from every serving disk that
-    /// has not had them dropped yet; what left the queues is forgotten.
+    /// One pass over the `queued` chunks (a page of the queues): each one's shards dropped from
+    /// every serving disk that has not had them dropped yet.
     pub async fn pass(&mut self, store: &ShardStore, queued: &[[u8; 16]]) -> PassWork {
-        let still: HashSet<[u8; 16]> = queued.iter().copied().collect();
-        self.0.retain(|c, _| still.contains(c));
         if self.0.len() > DONE_MAX {
             self.0.clear();
         }
@@ -316,6 +418,36 @@ impl Dropped {
         work.chunks = touched.len();
         work
     }
+
+    /// At the end of a sweep of the queues: what it did not name left them, and is forgotten.
+    pub fn keep_only(&mut self, swept: &HashSet<[u8; 16]>) {
+        self.0.retain(|c, _| swept.contains(c));
+    }
+}
+
+/// One sweep of the queues, page by page: the chunks it named (for [`Dropped::keep_only`]; past
+/// [`DONE_MAX`] none are kept and nothing is forgotten), and its oldest row.
+#[derive(Debug, Default)]
+struct Sweep {
+    named: HashSet<[u8; 16]>,
+    over: bool,
+    oldest: Option<i64>,
+}
+
+impl Sweep {
+    fn add(&mut self, q: &Queues) {
+        if let Some(at) = q.oldest {
+            self.oldest = Some(self.oldest.map_or(at, |o| o.min(at)));
+        }
+        if self.over {
+            return;
+        }
+        self.named.extend(q.chunks.iter().copied());
+        if self.named.len() > DONE_MAX {
+            self.over = true;
+            self.named = HashSet::new();
+        }
+    }
 }
 
 /// The garbage collection on this server: every [`GC_EVERY`] (or at once when woken,
@@ -327,9 +459,18 @@ pub async fn gc_loop(node: Arc<Node>) {
     let mut saved = done.clone();
     let mut saved_at = 0i64;
     let mut ended_at = 0i64;
+    let mut cursor = QueueCursor::Start;
+    let mut sweep = Sweep::default();
+    // the oldest row of the last whole sweep
+    let mut swept_oldest: Option<i64> = None;
     loop {
+        let wait = if cursor == QueueCursor::Start {
+            GC_EVERY
+        } else {
+            PAGE_EVERY
+        };
         tokio::select! {
-            () = tokio::time::sleep(GC_EVERY) => {}
+            () = tokio::time::sleep(wait) => {}
             () = node.gc.wake.notified() => {}
         }
         if node.draining.load(Ordering::Relaxed) {
@@ -338,18 +479,22 @@ pub async fn gc_loop(node: Arc<Node>) {
         let Some(svc) = node.shards.get().cloned() else {
             continue;
         };
-        let sm = node.sm.clone();
-        let q = match tokio::task::spawn_blocking(move || queued(&sm.lock())).await {
-            Ok(Ok(q)) => q,
-            Ok(Err(e)) => {
+        let from = cursor;
+        let q = match node
+            .sm
+            .read(move |db| queued_page(db, from, PASS_CHUNKS))
+            .await
+        {
+            Ok(q) => q,
+            Err(e) => {
                 log::warn!(target: "azlin::gc", "the delete queues do not read: {e}");
                 continue;
             }
-            Err(e) => {
-                log::warn!(target: "azlin::gc", "reading the delete queues: {e}");
-                continue;
-            }
         };
+        if from == QueueCursor::Start {
+            sweep = Sweep::default();
+        }
+        sweep.add(&q);
         let mut pass = Pass {
             at: UnixSecs::new(crate::util::now()),
             queued: q.chunks.len() as u64,
@@ -357,7 +502,7 @@ pub async fn gc_loop(node: Arc<Node>) {
         };
         let work = done.pass(&svc.store, &q.chunks).await;
         pass.dropped = work.dropped;
-        pass.errors = work.errors.len() as u64;
+        pass.errors = work.errors.len();
         if work.dropped > 0 {
             log::info!(
                 target: "azlin::gc",
@@ -372,10 +517,18 @@ pub async fn gc_loop(node: Arc<Node>) {
                 target: "azlin::gc",
                 "dropping the shards of deleted chunks: {} errors, the first: {}",
                 work.errors.len(),
-                work.errors.first().map(String::as_str).unwrap_or_default()
+                work.errors.first().unwrap_or_default()
             );
         }
         node.gc.record(pass);
+        cursor = q.next;
+        if cursor == QueueCursor::Start {
+            if !sweep.over {
+                done.keep_only(&sweep.named);
+            }
+            swept_oldest = sweep.oldest;
+            sweep = Sweep::default();
+        }
         let t_now = crate::util::now();
         if done != saved && t_now.saturating_sub(saved_at) >= DONE_SAVE_SECS {
             match save_done(&done_file, &done) {
@@ -388,7 +541,11 @@ pub async fn gc_loop(node: Arc<Node>) {
         }
         // the leader ends what every running server had a day to drop
         let t = crate::util::now();
-        let due = q.oldest.is_some_and(|o| o < t - GC_GRACE_SECS.to_i64());
+        let oldest = match (sweep.oldest, swept_oldest) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let due = oldest.is_some_and(|o| o < t - GC_GRACE_SECS.to_i64());
         if due && t - ended_at >= 3600 && node.raft.is_leader().await {
             match node
                 .propose(RaftRequest::GcDone {
@@ -584,8 +741,8 @@ mod tests {
         // every disk has had it dropped: the next pass asks none
         let work = done.pass(&s, &[dead]).await;
         assert_eq!(work, PassWork::default());
-        // out of the queues: forgotten
-        done.pass(&s, &[]).await;
+        // out of the queues at the end of a sweep: forgotten
+        done.keep_only(&HashSet::new());
         assert!(done.0.is_empty());
     }
 
@@ -634,6 +791,77 @@ mod tests {
         assert_eq!(q.oldest, Some(60), "the rows before 60 went");
         // the deletes row of 100 and the session of 60 stay
         assert_eq!(q.chunks.len(), 1 + ORPHAN_IDS_MAX as usize);
+    }
+
+    /// K7-4: a pass read both queues whole into memory, under the apply's mutex (GBs after a big
+    /// purge). It reads a page of about `max` ids from a cursor; the pages of one sweep name
+    /// every id the whole read names, each once, and the sweep then starts over.
+    #[test]
+    fn k7_4_the_queues_are_read_a_page_at_a_time() {
+        let db = MetaDb::open_memory().unwrap();
+        for i in 0..7u8 {
+            let c = [i + 1; 16];
+            db.conn
+                .execute(
+                    "insert into deletes(pg, chunk, bucket, at) values(?1, ?2, 'b', ?3)",
+                    rusqlite::params![pg_of(&c), &c[..], 100 + i64::from(i)],
+                )
+                .unwrap();
+        }
+        for n in 0..3u8 {
+            db.conn
+                .execute(
+                    "insert into orphans(session, bucket, nonce, chunk_limit, at) values(?1, 'b', ?2, 2, ?3)",
+                    rusqlite::params![&[n + 1; 16][..], &[n + 1; 32][..], 50 + i64::from(n)],
+                )
+                .unwrap();
+        }
+        let whole = queued(&db).unwrap();
+        assert_eq!(whole.chunks.len(), 7 + 3 * 2);
+        assert_eq!(whole.next, QueueCursor::Start);
+        let mut paged = Vec::new();
+        let mut from = QueueCursor::Start;
+        let mut pages = 0;
+        loop {
+            let q = queued_page(&db, from, 3).unwrap();
+            assert!(q.chunks.len() <= 3 + 2, "a page past its size: {}", q.chunks.len());
+            paged.extend(q.chunks);
+            pages += 1;
+            from = q.next;
+            if from == QueueCursor::Start {
+                break;
+            }
+            assert!(pages < 20, "the sweep never ended");
+        }
+        assert!(pages >= 4, "read whole, not in pages: {pages}");
+        let mut a = whole.chunks.clone();
+        a.sort_unstable();
+        let mut b = paged.clone();
+        b.sort_unstable();
+        assert_eq!(a, b, "the pages named other ids than the whole read");
+        assert_eq!(
+            queued_page(&db, QueueCursor::Start, 3).unwrap().chunks,
+            queued_page(&db, QueueCursor::Start, 3).unwrap().chunks,
+            "a new sweep starts at the beginning again"
+        );
+    }
+
+    /// K7-10: a pass kept one String per shard that did not drop; it counts every problem and
+    /// keeps the first [`ERRORS_SHOWN`] as text.
+    #[test]
+    fn k7_10_a_pass_keeps_a_few_errors_and_counts_the_rest() {
+        let mut e = Errors::default();
+        for i in 0..10_000 {
+            e.push(|| format!("shard {i}"));
+        }
+        let mut more = Errors::default();
+        for i in 0..3 {
+            more.push(|| format!("disk {i}"));
+        }
+        e.extend(more);
+        assert_eq!(e.len(), 10_003);
+        assert_eq!(e.shown.len(), ERRORS_SHOWN);
+        assert_eq!(e.first(), Some("shard 0"));
     }
 
     fn apply(db: &mut MetaDb, index: u64, req: RaftRequest) -> RaftResponse {

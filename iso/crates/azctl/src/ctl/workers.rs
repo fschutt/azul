@@ -885,7 +885,7 @@ async fn upload(
         .send()
         .await?;
     let st = r.status();
-    let v = super::providers::body_value(&r.bytes().await?);
+    let v = super::providers::body_value(&azinit::util::http::bytes_capped(r, azinit::util::http::ANSWER_MAX).await?);
     if matches!(st.as_u16(), 401 | 403) {
         return Err(out::err(
             out::DENIED,

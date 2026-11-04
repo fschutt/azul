@@ -311,7 +311,7 @@ pub async fn other_inputs(rep: &mut Report) {
         .ok()
         .and_then(|r| r.error_for_status().ok());
     let rust_latest = match rust {
-        Some(r) => r.text().await.ok().and_then(|t| {
+        Some(r) => azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.ok().and_then(|t| {
             t.split("[pkg.rust]")
                 .nth(1)
                 .and_then(|s| s.split("version = \"").nth(1))
@@ -334,7 +334,7 @@ pub async fn other_inputs(rep: &mut Report) {
         .ok()
         .and_then(|r| r.error_for_status().ok());
     let zig_latest = match zig {
-        Some(r) => r.json::<Value>().await.ok().and_then(|v| {
+        Some(r) => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX).await.ok().and_then(|v| {
             let mut keys: Vec<String> = v
                 .as_object()?
                 .keys()
@@ -367,7 +367,7 @@ pub async fn other_inputs(rep: &mut Report) {
         .ok()
         .and_then(|r| r.error_for_status().ok());
     let debian_latest = match debian {
-        Some(r) => r.json::<Value>().await.ok().and_then(|v| {
+        Some(r) => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX).await.ok().and_then(|v| {
             let mut tags: Vec<String> = v["results"]
                 .as_array()?
                 .iter()

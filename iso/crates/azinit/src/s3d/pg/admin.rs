@@ -281,7 +281,8 @@ pub async fn handle(
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
-            let meta = match node.sm.lock().object(&b.bucket, &b.key, true) {
+            let (bucket, key) = (b.bucket.clone(), b.key.clone());
+            let meta = match node.sm.read(move |db| db.object(&bucket, &key, true)).await {
                 Ok(Some(m)) => m,
                 Ok(None) => return refuse(StatusCode::NOT_FOUND, "no such object"),
                 Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

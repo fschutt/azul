@@ -142,7 +142,10 @@ fn finish(b: reqwest::ClientBuilder) -> reqwest::Client {
         Ok(c) => c,
         Err(e) => {
             log::error!(target: "azlin::http", "the HTTP client does not build: {e}; using reqwest's default");
-            reqwest::Client::new()
+            // the one place: the builder with timeouts failed, and the caller never panics
+            #[allow(clippy::disallowed_methods)]
+            let default = reqwest::Client::new();
+            default
         }
     }
 }
@@ -224,6 +227,44 @@ pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<byte
         buf.extend_from_slice(&chunk);
     }
     Ok(buf.freeze())
+}
+
+/// The largest answer of an API azctl or a node asks (a provider, GitHub, a node's admin
+/// documents) read through [`text_capped`], [`json_capped`] or [`bytes_capped`] (ARCH27 RF9: a
+/// `Response::{bytes,text,json}` read whatever came; `clippy.toml` refuses them).
+pub const ANSWER_MAX: usize = 64 * 1024 * 1024;
+
+/// Why a capped read of an answer failed: the connection, a body past its cap, or a body that
+/// does not decode.
+#[derive(Debug)]
+pub struct ReadError(pub String);
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// [`read_capped`] with a [`ReadError`], for callers that `?` it into their own errors.
+pub async fn bytes_capped(resp: reqwest::Response, cap: usize) -> Result<bytes::Bytes, ReadError> {
+    read_capped(resp, cap).await.map_err(ReadError)
+}
+
+/// The answer as text (invalid UTF-8 replaced, as `Response::text` does), at most `cap` bytes.
+pub async fn text_capped(resp: reqwest::Response, cap: usize) -> Result<String, ReadError> {
+    let b = bytes_capped(resp, cap).await?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The answer as JSON, at most `cap` bytes.
+pub async fn json_capped<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    cap: usize,
+) -> Result<T, ReadError> {
+    let b = bytes_capped(resp, cap).await?;
+    serde_json::from_slice(&b).map_err(|e| ReadError(format!("the answer does not decode: {e}")))
 }
 
 /// The Hrana client for the control database in Turso.
@@ -339,5 +380,32 @@ mod tests {
             Some("2001:db8::1")
         );
         assert_eq!(host_of("https:///x"), None);
+    }
+
+    /// ARCH27 RF9: `Response::{bytes,text,json}` read any length. The capped readers refuse an
+    /// answer past their cap and give one within it whole; clippy.toml refuses the uncapped ones,
+    /// the unbounded channel and the client without timeouts.
+    #[tokio::test]
+    async fn rf9_answers_are_read_under_a_cap_and_clippy_refuses_the_uncapped_reads() {
+        let answer = |body: &'static str| reqwest::Response::from(http::Response::new(body));
+        let long = text_capped(answer("0123456789abcdef"), 10).await;
+        assert!(long.unwrap_err().0.contains("over 10"));
+        assert_eq!(text_capped(answer("0123"), 10).await.unwrap(), "0123");
+        let v: serde_json::Value = json_capped(answer(r#"{"a":1}"#), 100).await.unwrap();
+        assert_eq!(v["a"], 1);
+        assert!(json_capped::<serde_json::Value>(answer("{"), 100).await.is_err());
+        let toml = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clippy.toml"),
+        )
+        .unwrap();
+        for path in [
+            "reqwest::Client::new",
+            "reqwest::Response::bytes",
+            "reqwest::Response::text",
+            "reqwest::Response::json",
+            "tokio::sync::mpsc::unbounded_channel",
+        ] {
+            assert!(toml.contains(&format!("path = \"{path}\"")), "{path} is allowed");
+        }
     }
 }

@@ -311,7 +311,7 @@ async fn walk<S: Source + ?Sized>(
     let copied = st.cursor.clone();
     loop {
         let from = st.audit.cursor.clone().unwrap_or_default();
-        let rows = src.versions_after(&from, PAGE)?;
+        let rows = src.versions_after(&from, PAGE).await?;
         if rows.is_empty() {
             return Ok(true);
         }
@@ -348,7 +348,7 @@ async fn check_one<S: Source + ?Sized>(
         return Ok(());
     }
     // purged since it was listed: the copy drops it too
-    let Some(meta) = src.version(row)? else {
+    let Some(meta) = src.version(row).await? else {
         return Ok(());
     };
     let path = object_path(&row.bucket, &row.key, row.version);
