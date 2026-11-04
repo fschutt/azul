@@ -2201,39 +2201,54 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         }
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
-        let batch = pending().batch(budget);
-        if batch.is_empty() {
-            continue;
+        let went_out = send_events(client, &PENDING, node.node_id as i64, budget).await;
+        events_this_minute.1 = events_this_minute.1.saturating_add(went_out as u32);
+    }
+}
+
+/// One beat's send of the queued events to the control database: the next `budget` of them
+/// ([`EventQueue::batch`]), how many went out. A send that fails leaves the batch in `queue` for
+/// the next beat, unless the database answered by refusing it ([`EventQueue::send_failed`]): an
+/// event the outage itself raises (`tls_pin`, a certificate the node refuses) still goes out when
+/// the database is trusted and back.
+async fn send_events<H: azlin_proto::hrana::HttpPost>(
+    client: &azlin_proto::hrana::Client<H>,
+    queue: &Mutex<EventQueue>,
+    node_id: i64,
+    budget: usize,
+) -> usize {
+    let locked = || queue.lock().unwrap_or_else(|p| p.into_inner());
+    let batch = locked().batch(budget);
+    if batch.is_empty() {
+        return 0;
+    }
+    let rows: Vec<Stmt> = batch
+        .iter()
+        .map(|q| {
+            // sent again after a lost answer or a failed statement: each row once (K2-7)
+            azlin_proto::stmts::node_event_once(
+                node_id,
+                azlin_proto::units::UnixSecs::new(q.at),
+                &q.level,
+                &q.kind,
+                &q.message,
+                q.count,
+            )
+        })
+        .collect();
+    match client.execute_many(&rows).await {
+        Ok(_) => {
+            let mut queue = locked();
+            let n = queue.last_batch();
+            queue.sent(n);
+            batch.len()
         }
-        let rows: Vec<Stmt> = batch
-            .iter()
-            .map(|q| {
-                // sent again after a lost answer or a failed statement: each row once (K2-7)
-                azlin_proto::stmts::node_event_once(
-                    node.node_id as i64,
-                    azlin_proto::units::UnixSecs::new(q.at),
-                    &q.level,
-                    &q.kind,
-                    &q.message,
-                    q.count,
-                )
-            })
-            .collect();
-        match client.execute_many(&rows).await {
-            Ok(_) => {
-                {
-                    let mut queue = pending();
-                    let n = queue.last_batch();
-                    queue.sent(n);
-                }
-                events_this_minute.1 = events_this_minute.1.saturating_add(batch.len() as u32);
+        Err(e) => {
+            let dropped = locked().send_failed(&e);
+            if dropped {
+                log::warn!(target: "azlin::heartbeat", "a batch of events was refused three times and dropped (counted): {e}");
             }
-            Err(e) => {
-                let dropped = pending().failed();
-                if dropped {
-                    log::warn!(target: "azlin::heartbeat", "a batch of events was refused three times and dropped (counted): {e}");
-                }
-            }
+            0
         }
     }
 }
@@ -2356,7 +2371,8 @@ pub fn purge_archived_allowed(
 
 /// How many events wait for Turso at most; past it the oldest go, counted.
 pub const EVENT_QUEUE_MAX: usize = 2000;
-/// Sends of one batch before it is dropped (a row Turso refuses must not stop every later event).
+/// Refused sends of one batch before it is dropped (a row Turso refuses must not stop every later
+/// event). A send Turso never answered is no refusal ([`EventQueue::send_failed`]).
 const EVENT_SEND_TRIES: u32 = 3;
 
 /// One folded event on its way to `node_events`.
@@ -2382,7 +2398,7 @@ pub struct EventQueue {
     items: VecDeque<QueuedEvent>,
     /// Events dropped since the last batch that went out.
     dropped: u64,
-    /// Failed sends of the current batch. After [`EVENT_SEND_TRIES`] the batch is dropped.
+    /// Refused sends of the current batch. After [`EVENT_SEND_TRIES`] the batch is dropped.
     failures: u32,
     /// Where the last batch's events stand in the queue, so `sent` and `failed` know what to
     /// remove.
@@ -2638,7 +2654,8 @@ impl EventQueue {
         self.last_picks.clear();
     }
 
-    /// The last batch did not go out; `true` when it was dropped after [`EVENT_SEND_TRIES`].
+    /// The last batch was refused; `true` when it was dropped after [`EVENT_SEND_TRIES`]. A send
+    /// that failed goes through [`EventQueue::send_failed`], which says whether it counts.
     pub fn failed(&mut self) -> bool {
         self.failures = self.failures.saturating_add(1);
         if self.failures < EVENT_SEND_TRIES {
@@ -2649,6 +2666,22 @@ impl EventQueue {
         self.dropped = self.dropped.saturating_add(n as u64);
         self.failures = 0;
         true
+    }
+
+    /// The last batch did not go out, for the reason `e`; `true` when it was dropped. Only an
+    /// answer that refuses the rows counts toward the drop ([`EventQueue::failed`]). A database
+    /// that was not reached (a transport error: no connection, a certificate the node pins
+    /// refused, a timeout) or that is failing (a 5xx) has refused nothing, and the batch waits for
+    /// the next beat: an event raised because the database is out of reach (`tls_pin`) was
+    /// dropped after three beats, before it could ever arrive (TESTROUND29 tls-pin-mismatch). The
+    /// queue is bounded and what overflows is counted ([`EVENT_QUEUE_MAX`]), so waiting costs the
+    /// memory of that many events and no more.
+    pub fn send_failed(&mut self, e: &azlin_proto::hrana::HranaError) -> bool {
+        use azlin_proto::hrana::HranaError;
+        if matches!(e, HranaError::Transport(_) | HranaError::Http(500..=599, _)) {
+            return false;
+        }
+        self.failed()
     }
 }
 
@@ -3315,6 +3348,207 @@ mod tests {
         assert!(!q.failed() && !q.failed());
         assert!(q.failed(), "the third failure drops the head batch");
         assert!(q.batch(100).iter().any(|e| e.kind == "events_dropped"));
+    }
+
+    /// TESTROUND29 tls-pin-mismatch: a node that refuses Turso's certificate raises one `tls_pin`
+    /// event, and it can only reach Turso once the certificate is trusted again. It was dropped
+    /// with its batch after three failed beats (30 s on a dev build, 90 s on a release) and the
+    /// watcher paged `logs-dropped` instead of `tls-pin`. A database that does not answer has
+    /// refused nothing: the batch waits; only an answer that refuses the rows counts.
+    #[test]
+    fn an_unreachable_turso_refuses_nothing_so_the_batch_waits() {
+        use azlin_proto::hrana::HranaError;
+        let mut q = EventQueue::default();
+        q.push(err(
+            "tls_pin",
+            "the control plane's certificate chains to none of the roots pinned for it",
+        ));
+        let unreachable = HranaError::Transport(
+            "error sending request: invalid peer certificate: UnknownIssuer".into(),
+        );
+        for beat in 0..20 {
+            let batch = q.batch(60);
+            assert!(
+                batch.iter().any(|e| e.kind == "tls_pin"),
+                "beat {beat}: still queued"
+            );
+            assert!(
+                !q.send_failed(&unreachable),
+                "beat {beat}: no answer is no refusal"
+            );
+        }
+        for status in [500, 502, 503, 504, 599] {
+            q.batch(60);
+            assert!(
+                !q.send_failed(&HranaError::Http(status, "unavailable".into())),
+                "{status}: a failing front refused no row either"
+            );
+        }
+        assert_eq!(q.len(), 1, "the event waited through 25 failed beats");
+        // an answer that refuses the rows is what the drop is for
+        let refused =
+            HranaError::Stmt("constraint failed".into(), "insert into node_events".into());
+        q.batch(60);
+        assert!(!q.send_failed(&refused) && !q.send_failed(&refused));
+        assert!(q.send_failed(&refused), "the third refusal drops the batch");
+        assert!(q.is_empty());
+        assert!(
+            q.batch(60).iter().any(|e| e.kind == "events_dropped"),
+            "and says so"
+        );
+        // a request Turso refused (4xx), or an answer that does not read, counts as well
+        for refusal in [
+            HranaError::Http(400, "bad request".into()),
+            HranaError::Http(413, "too large".into()),
+            HranaError::Protocol("missing result".into()),
+        ] {
+            q.push(err("x", "y"));
+            q.batch(60);
+            assert!(
+                !q.send_failed(&refusal) && !q.send_failed(&refusal),
+                "{refusal}"
+            );
+            assert!(q.send_failed(&refusal), "{refusal}: the third drops it");
+        }
+    }
+
+    /// A control database that answers from a script, one answer to a request, and with every
+    /// statement ok once the script is spent; it keeps the bodies of the requests it got.
+    struct Scripted {
+        answers: Mutex<VecDeque<Result<(u16, Vec<u8>), String>>>,
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Scripted {
+        fn new(
+            script: impl IntoIterator<Item = Result<(u16, Vec<u8>), String>>,
+        ) -> (Scripted, Arc<Mutex<Vec<String>>>) {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let db = Scripted {
+                answers: Mutex::new(script.into_iter().collect()),
+                requests: requests.clone(),
+            };
+            (db, requests)
+        }
+    }
+
+    impl azlin_proto::hrana::HttpPost for Scripted {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+        > {
+            let text = String::from_utf8_lossy(&body).into_owned();
+            // every statement of the request is ok, and then its close
+            let statements = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v["requests"].as_array().map(Vec::len))
+                .unwrap_or(1)
+                .saturating_sub(1);
+            self.requests.lock().unwrap().push(text);
+            let scripted = self.answers.lock().unwrap().pop_front();
+            let answer = scripted.unwrap_or_else(|| {
+                let ok = json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}});
+                let mut results = vec![ok; statements];
+                results.push(json!({"type": "ok", "response": {"type": "close"}}));
+                Ok((200, serde_json::to_vec(&json!({ "results": results })).unwrap()))
+            });
+            Box::pin(async move { answer })
+        }
+    }
+
+    /// TESTROUND29 tls-pin-mismatch, through the heartbeat's own send: the node's certificate
+    /// check refuses Turso's front (a transport error) for a dozen beats, the front then fails
+    /// (503) for a few, and the one `tls_pin` event raised in all that is still queued, and goes
+    /// out with the first beat that reaches Turso. The batch was dropped at the third beat.
+    #[tokio::test]
+    async fn the_tls_pin_event_waits_out_a_control_database_that_cannot_be_reached() {
+        let refused_cert = "error sending request for url (https://localhost:54531/v2/pipeline): \
+                            client error (Connect): invalid peer certificate: UnknownIssuer";
+        let script = (0..12)
+            .map(|_| Err(refused_cert.to_string()))
+            .chain((0..4).map(|_| Ok((503, b"service unavailable".to_vec()))));
+        let (db, requests) = Scripted::new(script);
+        let client = azlin_proto::hrana::Client::new(db, "libsql://db.example", None);
+        let queue = Mutex::new(EventQueue::default());
+        queue.lock().unwrap().push(err(
+            "tls_pin",
+            "the control plane's certificate chains to none of the roots pinned for it",
+        ));
+        for beat in 0..16 {
+            assert_eq!(
+                send_events(&client, &queue, 7, 60).await,
+                0,
+                "beat {beat}: nothing reached Turso"
+            );
+            assert_eq!(
+                queue.lock().unwrap().len(),
+                1,
+                "beat {beat}: the event waits for the next one"
+            );
+        }
+        assert_eq!(
+            send_events(&client, &queue, 7, 60).await,
+            1,
+            "Turso is trusted and back: the event goes out"
+        );
+        assert!(queue.lock().unwrap().is_empty());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 17, "one request a beat");
+        let last = requests.last().unwrap();
+        assert!(
+            last.contains("tls_pin") && last.contains("node_events"),
+            "{last}"
+        );
+        assert!(
+            requests.iter().all(|r| !r.contains("events_dropped")),
+            "nothing was dropped on the way"
+        );
+        drop(requests);
+        assert_eq!(
+            send_events(&client, &queue, 7, 60).await,
+            0,
+            "nothing is left to send, and no summary of dropped events"
+        );
+    }
+
+    /// The other side of the same rule: Turso answers and refuses the rows (a statement of the
+    /// batch fails), the batch is dropped on the third beat so that it does not stop every later
+    /// event, and the next beat says how many went.
+    #[tokio::test]
+    async fn a_batch_turso_refuses_is_dropped_on_the_third_beat_and_counted() {
+        let refusal = serde_json::to_vec(&json!({"results": [
+            {"type": "error", "error": {"message": "constraint failed"}},
+            {"type": "ok", "response": {"type": "close"}},
+        ]}))
+        .unwrap();
+        let (db, requests) = Scripted::new((0..3).map(|_| Ok((200, refusal.clone()))));
+        let client = azlin_proto::hrana::Client::new(db, "libsql://db.example", None);
+        let queue = Mutex::new(EventQueue::default());
+        queue
+            .lock()
+            .unwrap()
+            .push(err("log", "a row Turso will not take"));
+        for beat in 0..2 {
+            assert_eq!(send_events(&client, &queue, 7, 60).await, 0);
+            assert_eq!(queue.lock().unwrap().len(), 1, "beat {beat}: tried again");
+        }
+        assert_eq!(send_events(&client, &queue, 7, 60).await, 0);
+        assert!(
+            queue.lock().unwrap().is_empty(),
+            "the third refusal drops the batch"
+        );
+        assert_eq!(
+            send_events(&client, &queue, 7, 60).await,
+            1,
+            "the summary of what was dropped"
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].contains("events_dropped"), "{}", requests[3]);
     }
 
     #[test]
