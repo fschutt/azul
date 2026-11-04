@@ -15,6 +15,7 @@ fn week(n: usize) -> Vec<Sample> {
             reallocated: Some(2),
             pending: Some(0),
             offline_uncorrectable: Some(0),
+            smart_seen: 0,
             io_errors: 0,
             io_errors_raw: 0,
             scrub_bad: 0,
@@ -195,6 +196,70 @@ fn a_counter_that_stops_reporting_after_reporting_is_a_finding() {
         "{:?}",
         a.reasons
     );
+}
+
+/// REVIEW28 P2-6: the finding looked for the counter's last reading inside the week the history holds,
+/// so on day 8 after SMART broke it found none and the disk was Ok again. The history remembers which
+/// counters the disk ever reported (`smart_seen`, carried by `keep`), so a counter that stopped is a
+/// finding for as long as it stays silent; one that never reported is not.
+#[test]
+fn p2_6_a_counter_silent_for_longer_than_the_week_is_still_a_finding() {
+    // ten days of a look every 3 hours, through `keep` as the node keeps its history
+    let history = |pending: &dyn Fn(i64) -> Option<u64>, offline: Option<u64>| {
+        let mut h = Vec::new();
+        for i in 0..80i64 {
+            let at = T0 - (79 - i) * 3 * HOUR;
+            keep(
+                &mut h,
+                Sample {
+                    at,
+                    reallocated: Some(2),
+                    pending: pending(at),
+                    offline_uncorrectable: offline,
+                    ..Sample::default()
+                },
+            );
+        }
+        h
+    };
+    // SMART 197 is read for the first two days and never again
+    let h = history(&|at| (at <= T0 - 8 * 24 * HOUR).then_some(2), Some(0));
+    assert!(
+        h.iter().all(|s| s.pending.is_none()),
+        "no reading of 197 is left in the week the history holds"
+    );
+    assert!(h.first().unwrap().at >= T0 - WEEK - HOUR);
+    let a = run(&h);
+    assert_eq!(a.level, Level::Suspect, "{:?}", a.reasons);
+    assert!(
+        a.reasons
+            .iter()
+            .any(|r| r.contains("197") && r.contains("stopped reporting")),
+        "{:?}",
+        a.reasons
+    );
+    // a counter the disk reports to the end is no finding, and neither is one it never reported
+    // (a SAS drive without 198, a dev disk)
+    let quiet = history(&|_| Some(2), None);
+    assert_eq!(run(&quiet).level, Level::Ok, "{:?}", run(&quiet).reasons);
+    let never = history(&|_| None, None);
+    assert_eq!(run(&never).level, Level::Ok, "{:?}", run(&never).reasons);
+    let mut none = Vec::new();
+    for i in 0..80i64 {
+        keep(
+            &mut none,
+            Sample {
+                at: T0 - (79 - i) * 3 * HOUR,
+                ..Sample::default()
+            },
+        );
+    }
+    assert_eq!(run(&none).level, Level::Ok, "{:?}", run(&none).reasons);
+    assert_eq!(none.last().unwrap().smart_seen, 0);
+    assert_eq!(h.last().unwrap().smart_seen, 1 | 2 | 4);
+    // a history file from before the field reads, with nothing remembered
+    let old: Sample = serde_json::from_str(r#"{"at":1,"pending":2}"#).unwrap();
+    assert_eq!((old.pending, old.smart_seen), (Some(2), 0));
 }
 
 #[test]

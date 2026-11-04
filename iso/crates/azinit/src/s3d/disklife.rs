@@ -393,6 +393,8 @@ pub fn sample(
         reallocated: h.and_then(|h| h.smart.reallocated),
         pending: h.and_then(|h| h.smart.pending),
         offline_uncorrectable: h.and_then(|h| h.smart.offline_uncorrectable),
+        // which counters the disk ever reported: `monitor::keep` carries it from the history
+        smart_seen: 0,
         io_errors,
         io_errors_raw,
         scrub_bad,

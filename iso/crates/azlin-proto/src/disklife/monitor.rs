@@ -31,6 +31,12 @@ pub struct Sample {
     pub pending: Option<u64>,
     #[serde(default)]
     pub offline_uncorrectable: Option<u64>,
+    /// Which of those three counters the disk has ever reported (bit 1: SMART 5, bit 2: 197, bit 4:
+    /// 198), carried from sample to sample by [`keep`], so that a counter that stops reporting is
+    /// still a finding after the week the history holds (REVIEW28 P2-6). A mask per counter: a SAS
+    /// drive may never report 198.
+    #[serde(default)]
+    pub smart_seen: u8,
     /// Failed reads of the disk since it was first seen (the store's count: what reached the
     /// node as an I/O error): a running total across restarts ([`advance`]).
     #[serde(default)]
@@ -259,39 +265,44 @@ pub fn findings(
     }
     let since = n.at.saturating_sub(WEEK);
     let week: Vec<&Sample> = history.iter().filter(|s| s.at >= since).collect();
-    let counters: [(&str, Symptom, fn(&Sample) -> Option<u64>, u64); 5] = [
+    let counters: [(&str, Symptom, fn(&Sample) -> Option<u64>, u64, u8); 5] = [
         (
             "SMART 5 (reallocated sectors)",
             Symptom::Reallocated,
             |s| s.reallocated,
             limits.reallocated_week,
+            SEEN_REALLOCATED,
         ),
         (
             "SMART 197 (pending sectors)",
             Symptom::Pending,
             |s| s.pending,
             limits.pending_week,
+            SEEN_PENDING,
         ),
         (
             "SMART 198 (offline uncorrectable sectors)",
             Symptom::OfflineUncorrectable,
             |s| s.offline_uncorrectable,
             limits.offline_uncorrectable_week,
+            SEEN_OFFLINE_UNCORRECTABLE,
         ),
         (
             "I/O errors",
             Symptom::IoErrors,
             |s| Some(s.io_errors),
             limits.io_errors_week,
+            0,
         ),
         (
             "bad needles found by the scrub",
             Symptom::ScrubBad,
             |s| Some(s.scrub_bad),
             limits.scrub_bad_week,
+            0,
         ),
     ];
-    for (name, symptom, get, limit) in counters {
+    for (name, symptom, get, limit, seen) in counters {
         // K5: a counter the disk reported within the week and has not for a day is no "nothing
         // grew": its SMART reads may be failing, which is a disk to look at
         if let Some(last_known) = week.iter().rev().find(|s| get(s).is_some()) {
@@ -308,6 +319,20 @@ pub fn findings(
                 ));
                 continue;
             }
+        }
+        // REVIEW28 P2-6: a counter the disk reported once and has not for longer than the week this
+        // history holds: the block above cannot see it any more, and the disk would be Ok again
+        if seen != 0
+            && n.smart_seen & seen != 0
+            && get(n).is_none()
+            && week.iter().all(|s| get(s).is_none())
+        {
+            found.push(Finding::new(
+                Level::Suspect,
+                symptom,
+                format!("{name} stopped reporting (it did before)"),
+            ));
+            continue;
         }
         let Some(grew) = growth(&week, get) else {
             continue;
@@ -555,9 +580,27 @@ pub fn advance(total: u64, last_raw: u64, raw: u64) -> u64 {
     total.saturating_add(grew)
 }
 
+/// The bits of [`Sample::smart_seen`].
+const SEEN_REALLOCATED: u8 = 1;
+const SEEN_PENDING: u8 = 2;
+const SEEN_OFFLINE_UNCORRECTABLE: u8 = 4;
+
+/// The bits of [`Sample::smart_seen`] the SMART counters `s` reports set.
+fn smart_mask(s: &Sample) -> u8 {
+    let bit = |has: bool, bit: u8| if has { bit } else { 0 };
+    bit(s.reallocated.is_some(), SEEN_REALLOCATED)
+        | bit(s.pending.is_some(), SEEN_PENDING)
+        | bit(
+            s.offline_uncorrectable.is_some(),
+            SEEN_OFFLINE_UNCORRECTABLE,
+        )
+}
+
 /// Adds `sample` to `history` (oldest first), dropping samples older than a week and an hour
-/// before it, and the oldest past [`MAX_SAMPLES`].
-pub fn keep(history: &mut Vec<Sample>, sample: Sample) {
+/// before it, and the oldest past [`MAX_SAMPLES`]. The sample carries which SMART counters the disk
+/// ever reported, the history's newest sample's and its own ([`Sample::smart_seen`]).
+pub fn keep(history: &mut Vec<Sample>, mut sample: Sample) {
+    sample.smart_seen = history.last().map_or(0, |p| p.smart_seen) | smart_mask(&sample);
     let oldest = sample.at.saturating_sub(WEEK + 3600);
     history.push(sample);
     history.retain(|s| s.at >= oldest);
