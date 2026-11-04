@@ -271,3 +271,41 @@ fn a_wranglers_version_is_the_last_version_in_its_answer() {
     assert_eq!(version_in("zsh: command not found: wrangler\n"), None);
     assert_eq!(version_in(""), None);
 }
+
+/// REVIEW28 P2-10: the Worker's "node is down" threshold is a number typed into wrangler.toml for each
+/// deployed environment, beside the cadence's own (`HEARTBEAT_DOWN`, which cadence.rs says every reader
+/// derives) and the dev stack's. Nothing tied them: a heartbeat that became slower left production at
+/// the old threshold, and every late heartbeat paged `block-down`. The deployed environments name the
+/// cadence's threshold; the local ones may be shorter, never longer. (Compared with the computed
+/// `HEARTBEAT_DOWN`, never a literal 120.)
+#[test]
+fn p2_10_the_watchers_down_thresholds_follow_the_heartbeat_cadence() {
+    let doc: toml::Table = include_str!("../../../../azworker/watcher/wrangler.toml")
+        .parse()
+        .expect("wrangler.toml reads");
+    let want = azlin_proto::cadence::HEARTBEAT_DOWN.get();
+    let down = |vars: Option<&toml::Value>, what: &str| -> u64 {
+        vars.and_then(|v| v.get("DOWN_SECS"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("{what} has no DOWN_SECS"))
+    };
+    let env_vars = |name: &str| {
+        doc.get("env")
+            .and_then(|e| e.get(name))
+            .and_then(|e| e.get("vars"))
+    };
+    assert_eq!(down(doc.get("vars"), "[vars]"), want, "[vars]");
+    for env in ["trial", "live"] {
+        assert_eq!(down(env_vars(env), env), want, "[env.{env}]");
+    }
+    let local = down(env_vars("local"), "env.local");
+    assert!(
+        local <= want,
+        "[env.local] {local} s, the cadence's {want} s"
+    );
+    assert!(
+        u64::from(WATCHER_DOWN_SECS) <= want,
+        "azctl's dev stack {WATCHER_DOWN_SECS} s, the cadence's {want} s"
+    );
+}
