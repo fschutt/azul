@@ -101,6 +101,44 @@ pub fn privilege_problem(c: &ProcCreds, uid: u32, bind_cap: bool) -> Option<Stri
     None
 }
 
+/// What init does with a child it just started ([`vet_started`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Started {
+    /// Dropped as meant: it serves.
+    Serves,
+    /// Gone before its status was read (no status file): the reaper sees its exit.
+    Gone,
+    /// Killed, and why.
+    Killed(String),
+}
+
+/// The check of a child init just started as `pid`: its `/proc/<pid>/status` (`read`) must show
+/// it dropped to `uid` ([`privilege_problem`]). A child that kept a privilege is killed through
+/// `kill` - that pid, the one read. So is one whose status reads but does not parse: credentials
+/// that cannot be checked are not left serving (decided TESTFIX28: it only warned before, and the
+/// child served unchecked). A status that is not there is a child already gone.
+pub fn vet_started(
+    pid: u32,
+    uid: u32,
+    bind_cap: bool,
+    read: impl FnOnce(u32) -> std::io::Result<String>,
+    kill: impl FnOnce(u32, &str),
+) -> Started {
+    let why = match read(pid) {
+        Ok(text) => match proc_creds(&text) {
+            Some(creds) => match privilege_problem(&creds, uid, bind_cap) {
+                Some(why) => format!("started with privileges it must not have ({why})"),
+                None => return Started::Serves,
+            },
+            None => "its /proc status does not read: its credentials cannot be checked".to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Started::Gone,
+        Err(e) => format!("its /proc status: {e}: its credentials cannot be checked"),
+    };
+    kill(pid, &why);
+    Started::Killed(why)
+}
+
 /// A release whose s3d fails this many starts ...
 pub const CRASH_LOOP_STARTS: usize = 5;
 /// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
@@ -252,30 +290,21 @@ impl Supervisor {
             Ok(mut c) => {
                 initlog!("{} started (pid {})", self.name, c.id());
                 // the exec is done when spawn returns: the child's credentials are its own now.
-                // One that kept a privilege it must not have is killed, never left serving
-                // (a child that is gone already has no status to read)
-                let status = std::fs::read_to_string(format!("/proc/{}/status", c.id()));
-                if let Ok(text) = status {
-                    let why = match proc_creds(&text) {
-                        Some(creds) => privilege_problem(&creds, S3D_UID, bind_cap),
-                        None => {
-                            initwarn!(
-                                "{}: its /proc status does not read: credentials unchecked",
-                                self.name
-                            );
-                            None
+                // One that kept a privilege it must not have, or whose credentials do not read,
+                // is killed, never left serving
+                let name = self.name;
+                vet_started(
+                    c.id(),
+                    S3D_UID,
+                    bind_cap,
+                    |pid| std::fs::read_to_string(format!("/proc/{pid}/status")),
+                    |pid, why| {
+                        initwarn!("{name}: {why}: killed");
+                        if let Err(e) = super::sys::kill(pid as i32, Signal::KILL) {
+                            initwarn!("{name}: SIGKILL: {e}");
                         }
-                    };
-                    if let Some(why) = why {
-                        initwarn!(
-                            "{}: started with privileges it must not have ({why}): killed",
-                            self.name
-                        );
-                        if let Err(e) = super::sys::kill(c.id() as i32, Signal::KILL) {
-                            initwarn!("{}: SIGKILL: {e}", self.name);
-                        }
-                    }
-                }
+                    },
+                );
                 if let Some(out) = c.stdout.take() {
                     super::log::forward(self.source, self.name, out);
                 }
@@ -416,6 +445,48 @@ mod tests {
         format!(
             "Name:\tazinit\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t812\nPid:\t812\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\nFDSize:\t64\nGroups:\t{groups}\nCapInh:\t{eff}\nCapPrm:\t{eff}\nCapEff:\t{eff}\nCapBnd:\t000001ffffffffff\nCapAmb:\t{eff}\nNoNewPrivs:\t{nnp}\nSeccomp:\t0\n"
         )
+    }
+
+    /// TESTREVIEW27 supervisor.rs:262 (P3): the supervisor's own branch after a spawn ran in no
+    /// test. The status of the pid it started is read, and a root child is killed - that pid; a
+    /// status that does not parse (or does not read) is killed too, never left serving; a child
+    /// dropped as meant serves; one gone already is left to the reaper.
+    #[test]
+    fn a_child_started_with_a_privilege_is_killed() {
+        use std::cell::RefCell;
+        let run = |answer: std::io::Result<String>| {
+            let asked = RefCell::new(None);
+            let killed = RefCell::new(None);
+            let verdict = vet_started(
+                4242,
+                S3D_UID,
+                true,
+                |pid| {
+                    *asked.borrow_mut() = Some(pid);
+                    answer
+                },
+                |pid, why| *killed.borrow_mut() = Some((pid, why.to_string())),
+            );
+            assert_eq!(asked.into_inner(), Some(4242), "the started pid's status");
+            (verdict, killed.into_inner())
+        };
+        let (v, killed) = run(Ok(status(0, 0, "", "0", "000001ffffffffff")));
+        assert!(matches!(&v, Started::Killed(why) if why.contains("uids")), "{v:?}");
+        assert_eq!(killed.map(|k| k.0), Some(4242), "that pid is killed");
+        let (v, killed) = run(Ok(status(1000, 1000, "", "1", "0000000000000400")));
+        assert_eq!(v, Started::Serves);
+        assert_eq!(killed, None);
+        let (v, killed) = run(Ok("Name:\ts3d\nUid:\tgarbled\n".into()));
+        assert!(matches!(v, Started::Killed(_)), "unparsable: {v:?}");
+        assert_eq!(killed.map(|k| k.0), Some(4242));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let (v, killed) = run(Err(denied));
+        assert!(matches!(v, Started::Killed(_)), "unreadable: {v:?}");
+        assert!(killed.is_some());
+        let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let (v, killed) = run(Err(gone));
+        assert_eq!(v, Started::Gone);
+        assert_eq!(killed, None);
     }
 
     /// TESTREVIEW27 (sys_raw.rs:719): what init checks of every child it starts. s3d dropped as

@@ -209,6 +209,20 @@ fn a_sample_takes_the_counters_and_keeps_the_running_totals_across_reboots() {
     assert_eq!(blind.io_errors, 7);
 }
 
+/// TESTREVIEW27 monitor_tests.rs:40: init's health file stopped being renewed (its SMART reads
+/// fail); a reading a day old or more no longer counts as now, so the counters go silent and the
+/// monitor's silent-counter rule finds it - before, the old counters were sampled as current for
+/// ever and the disk stayed Ok.
+#[test]
+fn a_health_reading_a_day_old_is_no_reading() {
+    let h = health(4, false);
+    let fresh = sample(h.at + 23 * 3600, Some(&h), None, None, 0, None, None);
+    assert_eq!(fresh.pending, Some(4));
+    let stale = sample(h.at + 24 * 3600, Some(&h), None, None, 0, None, None);
+    assert_eq!(stale.pending, None, "a day-old reading was sampled as now");
+    assert_eq!(stale.reallocated, None);
+}
+
 fn seen(lifecycle: Lifecycle, level: Level) -> Seen {
     Seen {
         lifecycle,

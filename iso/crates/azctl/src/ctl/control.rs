@@ -1204,15 +1204,10 @@ impl Ctl {
         // again from the kept seed, never left with a row whose seed exists nowhere
         let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
         let resumed = match self.node_by_name(name).await {
-            Ok(existing) => {
-                let kept = keychain::get(&pending).and_then(|s| Seed::from_b64(&s).ok());
-                match kept {
-                    Some(seed) if seed.public_keys().0 == existing.sign_pubkey => {
-                        Some((seed, existing))
-                    }
-                    _ => anyhow::bail!("a node named {name} exists already"),
-                }
-            }
+            Ok(_) => match self.node_add_stopped(name).await {
+                Some(found) => Some(found),
+                None => anyhow::bail!("a node named {name} exists already"),
+            },
             Err(_) => None,
         };
         let (seed, mut node) = match resumed {
@@ -1297,6 +1292,16 @@ impl Ctl {
         Ok((node, toml))
     }
 
+    /// The row of node `name` that a `node add` (or a provisioning) which stopped after its row
+    /// left behind, with its kept seed: the seed's key is the row's (ARCH27 K3-5). None for a
+    /// node that is done (its seed forgotten) or another one of that name.
+    pub async fn node_add_stopped(&self, name: &str) -> Option<(Seed, Node)> {
+        let existing = self.node_by_name(name).await.ok()?;
+        let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
+        let seed = keychain::get(&pending).and_then(|s| Seed::from_b64(&s).ok())?;
+        (seed.public_keys().0 == existing.sign_pubkey).then_some((seed, existing))
+    }
+
     /// The node.toml of node `name` is written: its kept seed ([`Ctl::node_add`]) goes. Every
     /// caller of `node_add` calls it right after the write, never before (TESTREVIEW27
     /// rf5_tests.rs:718: the seed was dropped inside `node_add`, before its callers' fallible
@@ -1356,23 +1361,64 @@ impl Ctl {
     ) -> anyhow::Result<()> {
         let quota_bytes = quota.map(quota_column).transpose()?;
         let retention_days = retention;
-        self.bucket_change(name, |b, holds| {
-            if let Some(v) = read_only {
-                // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
-                // period, a lockdown or a lock as they are, and a payment never lifts it
-                holds.set(azlin_proto::control::ReadOnlyWhy::Operator, v);
-            }
-            if let Some(v) = canary {
-                b.canary = v;
-            }
-            if let Some(v) = quota_bytes {
-                b.quota_bytes = v;
-            }
-            if let Some(v) = retention_days {
-                b.retention_days = v;
-            }
-        })
-        .await
+        // The holds column is the writers' bookkeeping and unsigned: a database writer could trim
+        // a lesser hold (`operator,unpaid` -> `operator`), and the operator's lift then signed an
+        // unpaid bucket writable until the token server's next tick held it again (TESTREVIEW27
+        // control.rs:1351). A lift keeps the unpaid hold its drive's status calls for, read in
+        // the same transaction as the write (RF5: a drive paid meanwhile refuses it, run again).
+        let mut with = Tx::new();
+        let mut unpaid = false;
+        if read_only == Some(false) {
+            let status = self
+                .client
+                .query("select status from drives where bucket = ?", args![name])
+                .await?
+                .first()
+                .map(|r| r.str("status"));
+            let (check, why) = match &status {
+                Some(s) => (
+                    Check::Exists(
+                        "select 1 from drives where bucket = ? and status = ?".into(),
+                        args![name, s.clone()],
+                    ),
+                    "the drive's status as read",
+                ),
+                None => (
+                    Check::Absent("select 1 from drives where bucket = ?".into(), args![name]),
+                    "no drive, as read",
+                ),
+            };
+            with.check(check, why);
+            unpaid = status.as_deref() == Some("read_only");
+        }
+        let written = self
+            .bucket_change_with(name, &with, |b, holds| {
+                if let Some(v) = read_only {
+                    // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
+                    // period, a lockdown or a lock as they are, and a payment never lifts it
+                    holds.set(ReadOnlyWhy::Operator, v);
+                }
+                if unpaid {
+                    holds.hold(ReadOnlyWhy::Unpaid);
+                }
+                if let Some(v) = canary {
+                    b.canary = v;
+                }
+                if let Some(v) = quota_bytes {
+                    b.quota_bytes = v;
+                }
+                if let Some(v) = retention_days {
+                    b.retention_days = v;
+                }
+            })
+            .await?;
+        match written {
+            rowsig::BucketWrite::Written { .. } => Ok(()),
+            rowsig::BucketWrite::NoBucket => anyhow::bail!("no bucket named {name}"),
+            rowsig::BucketWrite::Refused(why) => anyhow::bail!(
+                "bucket {name}: {why} changed while it was written; run it again"
+            ),
+        }
     }
 
     pub async fn bucket_delete(&self, name: &str) -> anyhow::Result<()> {

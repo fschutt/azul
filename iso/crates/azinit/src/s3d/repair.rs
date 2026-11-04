@@ -996,29 +996,76 @@ pub async fn restore_requests(node: &Node) {
             return;
         }
     };
+    // Until every node reads protocol 6 a restore waits, queued.
+    let speaks = node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
+    let round = RestoreRound {
+        buckets: &buckets,
+        trust: &st.trust,
+        overlap: st.overlap,
+        speaks,
+        t: now(),
+        page_keys: RESTORE_PAGE_KEYS,
+    };
+    restore_rows(
+        &rows,
+        &round,
+        |page, rid| node.propose_with_id(page, rid),
+        |sql, values, id| async move { set_restore_status(client, sql, values, &id).await },
+    )
+    .await;
+}
+
+/// What a round of restore requests needs besides the rows: this block's buckets, the trust
+/// that checks a row's signature, whether every node of the group reads protocol 6, the time.
+pub struct RestoreRound<'a> {
+    pub buckets: &'a [String],
+    pub trust: &'a azlin_proto::master::Trust,
+    pub overlap: i64,
+    pub speaks: bool,
+    pub t: i64,
+    /// Keys per page ([`RESTORE_PAGE_KEYS`]).
+    pub page_keys: u32,
+}
+
+/// The leader's loop over queued restore requests (`restore_requests` reads them and runs this;
+/// TESTREVIEW27 repair.rs:1364: it ran in no test): a row the token server did not sign is
+/// refused with its status written; a request of this block is proposed in pages, each under the
+/// request id of the request and the page's start; its status is written once it ended, never
+/// when a proposal failed (it stays queued and is proposed again under the same ids).
+pub async fn restore_rows<P, F, S, G>(
+    rows: &azlin_proto::hrana::Rows,
+    round: &RestoreRound<'_>,
+    mut propose: P,
+    mut set_status: S,
+) where
+    P: FnMut(RaftRequest, [u8; 16]) -> F,
+    F: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+    S: FnMut(&'static str, Vec<azlin_proto::hrana::Value>, String) -> G,
+    G: std::future::Future<Output = ()>,
+{
+    let t = round.t;
     for r in rows.iter() {
         let bucket = r.str("bucket");
-        if !buckets.contains(&bucket) {
+        if !round.buckets.contains(&bucket) {
             continue;
         }
         let id = r.str("id");
-        let t = now();
         // Only a request the token server signed counts. Otherwise a Turso writer could tombstone
         // any prefix of any bucket of this block.
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
         let msg = azlin_proto::rowsig::restore_msg(&id, &bucket, &prefix, as_of, at);
         let sig = r.opt_str("sig");
-        if let Err(why) = st.trust.check_row(&msg, sig.as_deref(), t, st.overlap) {
+        if let Err(why) = round.trust.check_row(&msg, sig.as_deref(), t, round.overlap) {
             let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
             let error = format!("refused: {why}");
-            set_restore_status(client, sql, azlin_proto::args![error, id.clone()], &id).await;
+            set_status(sql, azlin_proto::args![error, id.clone()], id.clone()).await;
             log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
             continue;
         }
         // one restore request applies once, whichever leader proposes it and however often
         // (its status write failing, a new leader reading it queued): its request id is the
-        // request's own (K2-4). Until every node reads protocol 6 a restore waits, queued.
-        if !node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await {
+        // request's own (K2-4)
+        if !round.speaks {
             log::info!(target: "azlin::restore", "restore {id}: waits until every node of the group runs a release that reads protocol {}", azlin_proto::raft::PROPOSED_PROTOCOL);
             continue;
         }
@@ -1035,10 +1082,10 @@ pub async fn restore_requests(node: &Node) {
                 as_of,
                 at: t,
                 after: after.clone(),
-                limit: RESTORE_PAGE_KEYS,
+                limit: round.page_keys,
             };
             let rid = azlin_proto::raft::request_id_of(&restore_page_id(&id, after.as_deref()));
-            match node.propose_with_id(page, rid).await {
+            match propose(page, rid).await {
                 Ok(RaftResponse::RestoredPage { objects, next }) => {
                     restored += objects;
                     match next {
@@ -1070,7 +1117,7 @@ pub async fn restore_requests(node: &Node) {
         };
         let sql = "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
         let values = azlin_proto::args![status, t, objects, error, id.clone()];
-        set_restore_status(client, sql, values, &id).await;
+        set_status(sql, values, id.clone()).await;
         log::warn!(target: "azlin::restore", "restore {id}: {status} {}", objects.map(|o| format!("{o} objects")).unwrap_or_default());
     }
 }
@@ -1198,6 +1245,162 @@ pub(crate) fn smart_of(read: Read<azlin_proto::disklife::health::DiskHealth>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TESTREVIEW27 repair.rs:1364 (P3): the leader's loop over restore requests ran in no test.
+    /// Over a meta.db: a request whose row the token server did not sign is refused with its
+    /// status and proposes nothing; another block's request is left alone; a signed one restores
+    /// its prefix (and nothing outside it) in pages, each under the id `restore_page_id` derives,
+    /// and its status says done with the count; a request whose proposal fails writes no status
+    /// (it stays queued).
+    #[tokio::test]
+    async fn the_restore_loop_refuses_unsigned_rows_and_restores_a_signed_prefix_in_pages() {
+        use crate::s3d::meta::db::MetaDb;
+        use azlin_proto::hrana::{Rows, Value};
+        use azlin_proto::master::{evaluate, GenerationRow, MasterKey, Pin};
+        use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
+        use std::cell::{Cell, RefCell};
+        let t = 1_800_000_000i64;
+        let master = MasterKey::new(0, [7; 32]);
+        let trust = evaluate(
+            &[Pin::parse_anchor(&master.anchor()).unwrap()],
+            &[],
+            &[GenerationRow::root(&master, t - 3600)],
+        );
+        let db = RefCell::new(MetaDb::open_memory().unwrap());
+        let index = Cell::new(0u64);
+        let apply = |req: RaftRequest| {
+            index.set(index.get() + 1);
+            let mut db = db.borrow_mut();
+            let tx = db.conn.transaction().unwrap();
+            let r = MetaDb::apply(&tx, index.get(), &req).unwrap();
+            tx.commit().unwrap();
+            r
+        };
+        for k in ["p/a", "p/b", "p/c", "q/x"] {
+            apply(RaftRequest::Put {
+                bucket: "b".into(),
+                key: k.into(),
+                meta: ObjectMeta {
+                    size: azlin_proto::units::ByteSize::new(10),
+                    etag: "e".into(),
+                    created_at: 1,
+                    ..Default::default()
+                },
+                if_match: None,
+                if_none_match_any: false,
+                quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+            });
+            apply(RaftRequest::Delete {
+                bucket: "b".into(),
+                key: k.into(),
+                at: t - 10,
+                if_match: None,
+            });
+        }
+        let live = |key: &str| -> i64 {
+            db.borrow()
+                .conn
+                .query_row(
+                    "select count(*) from objects where bucket='b' and key=?1 and deleted_at is null",
+                    [key],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let sig = |id: &str, bucket: &str| {
+            master.sign_row(&azlin_proto::rowsig::restore_msg(id, bucket, "p/", t - 20, t - 5))
+        };
+        let row = |id: &str, bucket: &str, sig: Option<String>| {
+            vec![
+                Value::Text(id.into()),
+                Value::Text(bucket.into()),
+                Value::Text("p/".into()),
+                Value::Integer(t - 20),
+                Value::Integer(t - 5),
+                sig.map(Value::Text).unwrap_or(Value::Null),
+            ]
+        };
+        let rows = Rows {
+            cols: ["id", "bucket", "prefix", "as_of", "requested_at", "sig"]
+                .map(String::from)
+                .to_vec(),
+            rows: vec![
+                row("forged", "b", None),
+                row("tampered", "b", Some(sig("tampered", "other-bucket"))),
+                row("elsewhere", "c", Some(sig("elsewhere", "c"))),
+                row("r1", "b", Some(sig("r1", "b"))),
+            ],
+            ..Default::default()
+        };
+        let buckets = vec!["b".to_string()];
+        let round = RestoreRound {
+            buckets: &buckets,
+            trust: &trust,
+            overlap: 0,
+            speaks: true,
+            t,
+            page_keys: 2,
+        };
+        let ids = RefCell::new(Vec::new());
+        let statuses = RefCell::new(Vec::new());
+        restore_rows(
+            &rows,
+            &round,
+            |req, rid| {
+                ids.borrow_mut().push(rid);
+                std::future::ready(Ok(apply(req)))
+            },
+            |sql, values, id| {
+                statuses.borrow_mut().push((id, sql, values));
+                std::future::ready(())
+            },
+        )
+        .await;
+        let statuses = statuses.into_inner();
+        let refused: Vec<&str> = statuses
+            .iter()
+            .filter(|(_, sql, _)| sql.contains("'refused'"))
+            .map(|(id, _, _)| id.as_str())
+            .collect();
+        assert_eq!(refused, ["forged", "tampered"], "{statuses:?}");
+        assert!(
+            !statuses.iter().any(|(id, _, _)| id == "elsewhere"),
+            "another block's request: {statuses:?}"
+        );
+        let done: Vec<_> = statuses.iter().filter(|(id, _, _)| id == "r1").collect();
+        assert_eq!(done.len(), 1, "{statuses:?}");
+        assert_eq!(done[0].2[0], Value::Text("done".into()), "{:?}", done[0]);
+        assert_eq!(done[0].2[2], Value::Integer(3), "three keys restored: {:?}", done[0]);
+        // two pages, under the ids every leader derives alike
+        let want: Vec<[u8; 16]> = [None, Some("p/b")]
+            .iter()
+            .map(|after| azlin_proto::raft::request_id_of(&restore_page_id("r1", *after)))
+            .collect();
+        assert_eq!(ids.borrow().as_slice(), want.as_slice());
+        for k in ["p/a", "p/b", "p/c"] {
+            assert_eq!(live(k), 1, "{k} restored");
+        }
+        assert_eq!(live("q/x"), 0, "outside the prefix: still deleted");
+
+        // a proposal that fails: no status, the request stays queued for the next round
+        let statuses = RefCell::new(Vec::new());
+        let rows = Rows {
+            cols: rows.cols.clone(),
+            rows: vec![row("r2", "b", Some(sig("r2", "b")))],
+            ..Default::default()
+        };
+        restore_rows(
+            &rows,
+            &round,
+            |_, _| std::future::ready(Err(NodeError::Unavailable("no leader".into()))),
+            |sql, values, id| {
+                statuses.borrow_mut().push((id, sql, values));
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert!(statuses.borrow().is_empty(), "{:?}", statuses.borrow());
+    }
 
     /// K5 (ARCH27 PATTERN repair.rs:731): restore requests that do not read are an error the
     /// node says, never "no table"; only a database without the table has none queued.

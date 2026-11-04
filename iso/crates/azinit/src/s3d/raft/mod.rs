@@ -466,7 +466,7 @@ impl RaftNode {
     /// Proposes at this node (must be the leader) and waits for the apply result. An entry that
     /// needs a newer Raft protocol than every member speaks is refused for now ([`Self::gate`]).
     #[allow(clippy::result_large_err)] // openraft's error types, as they come
-    pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+    pub async fn propose_to_log(&self, req: RaftRequest) -> Result<RaftResponse, ProposeError> {
         if let Some(free) = self
             .sm
             .db_path
@@ -796,7 +796,7 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "no leader");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let r = node.propose(put("k1", 10)).await;
+        let r = node.propose_to_log(put("k1", 10)).await;
         assert!(matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
         // the disk is full: meta.db gets no page more
         {
@@ -809,7 +809,7 @@ mod tests {
                 .execute_batch(&format!("pragma max_page_count = {pages}"))
                 .unwrap();
         }
-        let r = node.propose(put("k2", 256 << 10)).await;
+        let r = node.propose_to_log(put("k2", 256 << 10)).await;
         assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
         // space is freed
         sm.lock()
@@ -818,7 +818,7 @@ mod tests {
             .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
-            match node.propose(put("k3", 10)).await {
+            match node.propose_to_log(put("k3", 10)).await {
                 Ok(RaftResponse::Written { .. }) => break,
                 other => {
                     assert!(

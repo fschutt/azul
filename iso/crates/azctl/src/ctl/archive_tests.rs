@@ -460,21 +460,34 @@ fn the_disk_label_comes_from_where_the_disk_is_mounted() {
 #[test]
 fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verified_export() {
     let source = include_str!("archive.rs");
-    // test items and comments left out by the lexer (the shared source gate's reading)
+    // test items and comments left out by the lexer (the shared source gate's reading); SQL in
+    // any case (TESTREVIEW27 archive_tests.rs:461: `DELETE FROM` in capitals passed)
     let code: String = azlin_proto::pins::gate::code(source);
+    let lower = code.to_lowercase();
     for sign in [
         "bucket_delete",
         "deleted_at = ",
         "delete_objects(",
         "delete_object(",
+        "delete_all(",
         "delete from drives",
         "delete from buckets",
         "delete from drive_archives",
+        "delete from access_keys",
         "remove_file",
         "remove_dir",
-        "BucketPurge",
+        "bucketpurge",
+        "purgebucketpage",
     ] {
-        assert!(!code.contains(sign), "archive.rs: {sign}");
+        assert!(!lower.contains(sign), "archive.rs: {sign}");
+    }
+    // the only `delete from` is the knob's own row
+    for (at, _) in lower.match_indices("delete from ") {
+        assert!(
+            lower[at..].starts_with("delete from node_config where key = ?"),
+            "archive.rs: {}",
+            &code[at..(at + 60).min(code.len())]
+        );
     }
     let purges: Vec<usize> = code
         .match_indices("/admin/purge-archived")
@@ -494,6 +507,16 @@ fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verifie
     let body = &code[release..after];
     let checked = body.find("VerifiedExport::of").expect("a verified export");
     assert!(checked < purges[0] - release, "checked before the purge");
+    // the export is kept and the knob is made of it: one made and dropped (`let _ =`) before the
+    // purge would not give the value the leader checks
+    assert!(
+        body.contains("let moved = VerifiedExport::of("),
+        "release_live keeps its verified export"
+    );
+    let value = body
+        .find("bucket_archive_value(moved.verified_at, &moved.manifest_blake3)")
+        .expect("the knob's value is the verified export's");
+    assert!(value < purges[0] - release, "made before the purge");
 }
 
 /// ARCH27 K2-21, on Turso's SQL: release-live claims the drop of a live copy in the archive row
@@ -869,5 +892,44 @@ fn release_live_without_a_verified_export_sends_no_purge() {
             Some(0),
             "a purge knob for a drive not locked"
         );
+        // TESTREVIEW27 archive_tests.rs:461 (lane update): a live copy dropped already - its
+        // drop claimed and logged - is not dropped again: no knob
+        db.execute(
+            "update drives set status = 'archived' where id = 'd_x'",
+            vec![],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "update drive_archives set released_at = ? where drive = 'd_x'",
+            azlin_proto::args![LOCKED + 3 * DAY],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "insert into lockdown_log(drive, at, action, authorized_by) values('d_x', ?, 'archive_released', 'operator')",
+            azlin_proto::args![LOCKED + 3 * DAY],
+        )
+        .await
+        .unwrap();
+        refused(
+            release_live(&ops, "d_x", true, false).await,
+            "a live copy dropped already",
+        );
+        assert_eq!(
+            knobs().await,
+            Some(0),
+            "a purge knob for a live copy dropped already"
+        );
+        // the positive control: with the drop's log row gone (a run that stopped after its
+        // claim), the same row gets past every refusal and dry-runs the drop
+        db.execute("delete from lockdown_log where drive = 'd_x'", vec![])
+            .await
+            .unwrap();
+        let dry = release_live(&ops, "d_x", true, true)
+            .await
+            .expect("a claimed drop that did not finish is finished");
+        assert!(dry.destructive, "{dry:?}");
+        assert_eq!(knobs().await, Some(0), "a dry run sets no knob");
     });
 }

@@ -1215,7 +1215,8 @@ pub fn heard_recently(r: &BTreeMap<String, String>, fresh: Secs) -> bool {
 /// What the servers' heartbeats say about the published epochs ([`settling`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settling {
-    /// The published epochs above the lowest one the servers heard from settled under.
+    /// The published epochs above the lowest one the servers heard from settled under; when
+    /// none was heard, above the lowest one they said last.
     pub epochs: Vec<u64>,
     /// No server of the map reported within [`SETTLED_FRESH`]: the newest published epoch,
     /// whose settling nobody vouches for.
@@ -1224,9 +1225,9 @@ pub struct Settling {
 
 impl Settling {
     /// The unsettled epochs [`settle_wait`] weighs for a change that takes `drained_out` disks
-    /// out. A move does not wait for servers that are all gone, but a drain nobody reported on
-    /// may not have copied anything away: then the newest epoch counts as unsettled, and the
-    /// draining disk stays in (TESTREVIEW27 map_tests.rs:229).
+    /// out. A move with every server silent weighs the epochs published since they said last;
+    /// a drain nobody reported on may not have copied anything away: then the newest epoch
+    /// counts as unsettled, and the draining disk stays in (TESTREVIEW27 map_tests.rs:229).
     pub fn for_change(&self, drained_out: &[DiskId]) -> Vec<u64> {
         match self.unheard {
             Some(newest) if !drained_out.is_empty() => vec![newest],
@@ -1245,20 +1246,33 @@ pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<
 pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settling> {
     let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
-    let settled: Vec<Option<u64>> = rows
+    let of_map: Vec<&BTreeMap<String, String>> = rows
         .iter()
         .filter(|r| {
             r.get("node_id")
                 .and_then(|v| v.parse::<i64>().ok())
                 .is_some_and(|id| servers.contains(&id))
         })
-        .filter(|r| heard_recently(r, SETTLED_FRESH))
-        .map(|r| {
-            r.get("pg_health")
-                .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
-                .and_then(|h| h.settled_epoch)
-        })
         .collect();
+    let settled_of = |r: &&BTreeMap<String, String>| {
+        r.get("pg_health")
+            .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
+            .and_then(|h| h.settled_epoch)
+    };
+    let settled: Vec<Option<u64>> = of_map
+        .iter()
+        .filter(|r| heard_recently(r, SETTLED_FRESH))
+        .map(settled_of)
+        .collect();
+    // nobody heard: what the servers said last still counts the epochs published since, so
+    // placement changes do not pile up while the whole map is silent (TESTREVIEW27
+    // map_tests.rs:772: a move with every server stale waited for nothing). Stale rows never
+    // count while some server is heard: a lost datacenter holds no change back.
+    let last_said: Vec<Option<u64>> = if settled.is_empty() {
+        of_map.iter().map(settled_of).collect()
+    } else {
+        settled.clone()
+    };
     let epochs: Vec<u64> = ctl
         .rows(
             "select epoch from cluster_maps where cluster = ? order by epoch desc limit 16",
@@ -1277,7 +1291,7 @@ pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settl
             .max(published.epoch)
     });
     Ok(Settling {
-        epochs: unsettled_epochs(&epochs, &settled),
+        epochs: unsettled_epochs(&epochs, &last_said),
         unheard,
     })
 }

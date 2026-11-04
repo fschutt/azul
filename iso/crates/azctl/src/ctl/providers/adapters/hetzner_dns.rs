@@ -286,10 +286,8 @@ impl Cloud<'_> {
     }
 }
 
-/// The action a Cloud API change answers with: one that already says `error` fails the change
-/// (K5: it was taken as done, and a record that never changed looked set). One still `running`
-/// is taken as accepted: polling it needs the actions endpoint, which is UNVERIFIED (see the
-/// module doc) and is checked with the first semi-live server.
+/// The action a Cloud API change answers with: one that says `error` fails the change (K5: it
+/// was taken as done, and a record that never changed looked set).
 fn action_outcome(answer: &Value, what: &str) -> anyhow::Result<()> {
     let action = &answer["action"];
     if action["status"].as_str() == Some("error") {
@@ -298,6 +296,45 @@ fn action_outcome(answer: &Value, what: &str) -> anyhow::Result<()> {
         anyhow::bail!("Hetzner DNS (Cloud API): {what} failed: {code} {message}");
     }
     Ok(())
+}
+
+/// How long a Cloud API change's `running` action is asked for its end.
+const ACTION_WAIT_SECS: u64 = 60;
+
+impl Cloud<'_> {
+    /// The change's action until it ended: `success` is done, `error` fails the change, and one
+    /// still running after [`ACTION_WAIT_SECS`] fails it too (TESTREVIEW27 hetzner_dns.rs:672: a
+    /// `running` action was taken as done and never asked again, so one that ended in `error`
+    /// was invisible). It is asked at `GET /zones/actions/{id}` (UNVERIFIED, see the module doc).
+    async fn action_done(&self, answer: &Value, what: &str) -> anyhow::Result<()> {
+        action_outcome(answer, what)?;
+        let action = &answer["action"];
+        let Some(id) = action["id"].as_u64() else {
+            // no action: the change answered as done
+            return Ok(());
+        };
+        let mut status = action["status"].as_str().unwrap_or("running").to_string();
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(ACTION_WAIT_SECS);
+        loop {
+            if status == "success" {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "Hetzner DNS (Cloud API): {what}: action {id} is still {status} after {ACTION_WAIT_SECS} s"
+            );
+            let v = self
+                .api
+                .call(&self.ep, "GET", &format!("/zones/actions/{id}"), None)
+                .await?;
+            action_outcome(&v, what)?;
+            status = v["action"]["status"].as_str().unwrap_or("").to_string();
+            if status != "success" {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -360,14 +397,14 @@ impl Zone for Cloud<'_> {
                 let path = format!("{}/actions/set_records", self.rrset_path(name, typ));
                 let body = json!({"records": [{"value": value}]});
                 let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-                action_outcome(&r, &format!("setting {name} {typ}"))?;
+                self.action_done(&r, &format!("setting {name} {typ}")).await?;
             }
             None => {
                 let path = format!("/zones/{}/rrsets", self.zone);
                 let body =
                     json!({"name": name, "type": typ, "ttl": ttl, "records": [{"value": value}]});
                 let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-                action_outcome(&r, &format!("creating {name} {typ}"))?;
+                self.action_done(&r, &format!("creating {name} {typ}")).await?;
             }
         }
         Ok(())
@@ -378,7 +415,7 @@ impl Zone for Cloud<'_> {
         let path = format!("{}/actions/add_records", self.rrset_path(name, "TXT"));
         let body = json!({"ttl": ttl, "records": [{"value": cloud_txt(value)}]});
         let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-        action_outcome(&r, &format!("adding a TXT value to {name}"))?;
+        self.action_done(&r, &format!("adding a TXT value to {name}")).await?;
         // the handle names the RRSet and the value: removing it leaves any other value there
         Ok(serde_json::to_string(&[name, value])?)
     }
@@ -389,7 +426,8 @@ impl Zone for Cloud<'_> {
         let path = format!("{}/actions/remove_records", self.rrset_path(&name, "TXT"));
         let body = json!({"records": [{"value": cloud_txt(&value)}]});
         let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-        action_outcome(&r, &format!("removing a TXT value from {name}"))
+        self.action_done(&r, &format!("removing a TXT value from {name}"))
+            .await
     }
 }
 
@@ -708,6 +746,9 @@ mod tests {
             "/zones/fz1/rrsets/n1/A/actions/set_records",
             json!({"action": {"id": 2, "status": "running"}}),
         );
+        for id in [1, 2] {
+            action_ends(dir.path(), id, "success");
+        }
         let (api, p) = api(dir.path(), DnsApi::Cloud);
         let z = zone(&api, &p, "fz1");
         let sets = z.record_sets().await.unwrap();
@@ -769,6 +810,8 @@ mod tests {
             "/zones/fz1/rrsets",
             json!({"rrset": {"id": "n2/A"}, "action": {"id": 6, "status": "running"}}),
         );
+        // TESTREVIEW27 hetzner_dns.rs:672: a running action is asked until it ended
+        action_ends(dir.path(), 6, "success");
         let (api, p) = api(dir.path(), DnsApi::Cloud);
         let z = zone(&api, &p, "fz1");
         let n1 = set("n1", "A", &["203.0.113.10"], &[]);
@@ -783,7 +826,54 @@ mod tests {
         );
         z.set_one("n2", "A", "203.0.113.11", 86400, None)
             .await
-            .expect("a running action is accepted");
+            .expect("a running action that ends in success is done");
+        assert!(
+            api.calls()
+                .iter()
+                .any(|c| c.method == "GET" && c.path == "/zones/actions/6"),
+            "the running action was asked for its end"
+        );
+    }
+
+    /// TESTREVIEW27 hetzner_dns.rs:672 (a_dns_action_that_ends_in_error_fails_the_change, its
+    /// open half): the change answers `running`, and the action ends in `error` afterwards - the
+    /// change fails with the action's error, never "done".
+    #[tokio::test]
+    async fn a_running_dns_action_that_ends_in_error_fails_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            "/zones/fz1/rrsets",
+            json!({"rrset": {"id": "n2/A"}, "action": {"id": 7, "status": "running"}}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "GET",
+            "/zones/actions/7",
+            json!({"action": {"id": 7, "status": "error",
+                   "error": {"code": "invalid_input", "message": "the record is invalid"}}}),
+        );
+        let (api, p) = api(dir.path(), DnsApi::Cloud);
+        let z = zone(&api, &p, "fz1");
+        let e = z
+            .set_one("n2", "A", "203.0.113.11", 86400, None)
+            .await
+            .expect_err("a running action that ended in error was taken as done");
+        assert!(e.to_string().contains("invalid_input"), "{e:#}");
+    }
+
+    /// The answer of `GET /zones/actions/{id}`: the action ended with `status`.
+    fn action_ends(dir: &Path, id: u64, status: &str) {
+        fixture(
+            dir,
+            "hetzner-cloud-dns",
+            "GET",
+            &format!("/zones/actions/{id}"),
+            json!({"action": {"id": id, "status": status, "error": null}}),
+        );
     }
 
     #[tokio::test]
@@ -805,6 +895,9 @@ mod tests {
             remove,
             json!({"action": {"id": 4}}),
         );
+        for id in [3, 4] {
+            action_ends(dir.path(), id, "success");
+        }
         let (api, p) = api(dir.path(), DnsApi::Cloud);
         let z = zone(&api, &p, "fz1");
         let handle = z.add_txt("_acme-challenge", "abc", 60).await.unwrap();

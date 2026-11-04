@@ -1345,8 +1345,48 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run(&format!("{} is frozen (SIGSTOP)", victim.name), || async {
-            dh::signal_node(&victim, "STOP")?;
-            // the leader counts a server down after about 13 s without its heartbeat
+            let sent = dh::signal_node(&victim, "STOP")?;
+            // the freeze took: its admin port no longer answers (TESTREVIEW27 review27.rs:1196)
+            match tokio::time::timeout(Duration::from_secs(3), dh::node_status(&victim)).await {
+                Err(_) | Ok(Err(_)) => Ok(format!("{sent}; its admin port is silent")),
+                Ok(Ok(_)) => Err(format!("{sent}, but it still answers its status")),
+            }
+        })
+        .await;
+    // right after the freeze the leader still counts the server up: each chunk that asks it is
+    // hedged after 500 ms (1d4e996a), so 64 MiB reads back in about 16 chunks x 0.5 s, not after
+    // a timeout per chunk (r19_read_right_after_the_freeze_is_hedged)
+    suite
+        .run(
+            "R19: right after the freeze the object reads back within 15 s (the hedge)",
+            || async {
+                let t = &r.cx.target;
+                let started = Instant::now();
+                let got = tokio::time::timeout(
+                    Duration::from_secs(120),
+                    send(&t.http, c.get_object((t.now)(), &key, None, vec![])),
+                )
+                .await;
+                let secs = started.elapsed().as_secs_f64();
+                match got {
+                    Ok(Ok((200, _, b))) if blake3::hash(&b).as_bytes() == &hash => {
+                        if secs <= 15.0 {
+                            Ok(format!("{secs:.1} s"))
+                        } else {
+                            Err(format!("{secs:.1} s for 64 MiB: the chunks were not hedged"))
+                        }
+                    }
+                    Ok(Ok((200, _, _))) => Err("WRONG BYTES".into()),
+                    Ok(Ok((st, _, b))) => Err(format!("{st} {} after {secs:.1} s", s3_error(&b))),
+                    Ok(Err(e)) => Err(format!("{e:#} after {secs:.1} s")),
+                    Err(_) => Err("no answer in 120 s".into()),
+                }
+            },
+        )
+        .await;
+    suite
+        .run("the leader counts the frozen server down", || async {
+            // about 13 s without its heartbeat
             tokio::time::sleep(Duration::from_secs(25)).await;
             Ok("frozen 25 s".to_string())
         })
@@ -1659,6 +1699,112 @@ async fn r24(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+    r24_read_bound(r, suite, &c, &key, &small).await;
+}
+
+/// R24's node-wide bound (`limits::reads`, d090dc2d) through the S3 front (TESTREVIEW27
+/// limits.rs:501: 32 readers of one key never reached it): the node restarts with a bound of
+/// [`R24_BOUND`] (`[dev] read_slots`), that many readers stall, the next GET waits its 10 s and is
+/// refused as too many downloads; one stalled reader cut off gives its permit back, and a GET is
+/// served again.
+const R24_BOUND: usize = 4;
+
+async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str, small: &str) {
+    let toml_path = Path::new(&r.node.dir).join("node.toml");
+    let original = match std::fs::read_to_string(&toml_path) {
+        Ok(t) => t,
+        Err(e) => {
+            suite.add("the node's node.toml", Instant::now(), Err(format!("{}: {e}", toml_path.display())));
+            return;
+        }
+    };
+    let write = |text: &str| {
+        crate::ctl::config::write_private(&toml_path, text.as_bytes()).map_err(|e| format!("{e:#}"))
+    };
+    suite
+        .run(&format!("the node restarts with a read bound of {R24_BOUND}"), || async {
+            let mut toml = azlin_proto::node_toml::NodeToml::parse(&original).map_err(|e| e.to_string())?;
+            toml.dev.read_slots = Some(R24_BOUND);
+            write(&toml.to_toml())?;
+            restart(r).await
+        })
+        .await;
+    let mut held = Vec::new();
+    suite
+        .run(&format!("{R24_BOUND} clients GET the big object and stop reading"), || async {
+            let t = &r.cx.target;
+            for _ in 0..R24_BOUND {
+                let req = c.get_object((t.now)(), key, None, vec![]);
+                let mut s = raw_request(r.node.s3, &req).await?;
+                let (st, _, _) = read_head(&mut s).await?;
+                if st != 200 {
+                    return Err(format!("GET {st}"));
+                }
+                held.push(s);
+            }
+            Ok(format!("{} stalled", held.len()))
+        })
+        .await;
+    suite
+        .run("R24: a GET past the bound waits its 10 s and is told too many downloads", || async {
+            let t = &r.cx.target;
+            let started = Instant::now();
+            let got = tokio::time::timeout(
+                Duration::from_secs(40),
+                send(&t.http, c.get_object((t.now)(), small, None, vec![])),
+            )
+            .await;
+            let secs = started.elapsed().as_secs_f64();
+            match got {
+                Ok(Ok((503, _, b))) if s3_error(&b).contains("too many downloads") => {
+                    if secs >= 9.0 {
+                        Ok(format!("503 after {secs:.1} s: {}", s3_error(&b)))
+                    } else {
+                        Err(format!("refused after {secs:.1} s, before its wait"))
+                    }
+                }
+                Ok(Ok((st, _, b))) => Err(format!("{st} {} after {secs:.1} s: the bound did not hold", s3_error(&b))),
+                Ok(Err(e)) => Err(format!("{e:#} after {secs:.1} s")),
+                Err(_) => Err("no answer in 40 s".into()),
+            }
+        })
+        .await;
+    suite
+        .run("R24: a stalled reader cut off gives its permit back", || async {
+            let cut = held.pop().ok_or("no stalled reader to cut off")?;
+            drop(cut);
+            let t = &r.cx.target;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let got = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    send(&t.http, c.get_object((t.now)(), small, None, vec![])),
+                )
+                .await;
+                match got {
+                    Ok(Ok((200, _, _))) => return Ok("a GET is served again".to_string()),
+                    other if Instant::now() > deadline => {
+                        return Err(format!(
+                            "30 s after a reader was cut off: {}",
+                            match other {
+                                Ok(Ok((st, _, b))) => format!("{st} {}", s3_error(&b)),
+                                Ok(Err(e)) => format!("{e:#}"),
+                                Err(_) => "no answer".into(),
+                            }
+                        ))
+                    }
+                    _ => tokio::time::sleep(Duration::from_secs(1)).await,
+                }
+            }
+        })
+        .await;
+    drop(held);
+    suite
+        .run("the node's node.toml as it was", || async {
+            write(&original)?;
+            restart(r).await
+        })
+        .await;
 }
 
 // ---- R26 ----------------------------------------------------------------------------------------
@@ -1706,22 +1852,32 @@ async fn r26(r: &Run<'_>, suite: &mut Suite) {
         .run(
             "R26: after the restart no group and no chunk is counted lost",
             || async {
+                // TESTREVIEW27 review27.rs:1522 (r26_a_pass_after_the_restart_counts_nothing_lost):
+                // only a survey the engine made after the restart counts; a report from before it
+                // (or none) proved nothing about the restarted engine
                 let deadline = Instant::now() + Duration::from_secs(120);
                 let mut worst = 0u64;
                 let mut seen = String::new();
+                let mut after_restart = 0u32;
                 while Instant::now() < deadline {
                     let _ = r.repair_now().await;
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let st = r.status().await?;
                     let lost_pgs = st.pgs_at("lost");
-                    let lost_chunks = r.pg_report().await?.lost_chunks;
+                    let report = r.pg_report().await?;
+                    if report.survey_at.is_some_and(|at| at > since) {
+                        after_restart += 1;
+                    }
+                    let lost_chunks = report.lost_chunks;
                     if lost_pgs.max(lost_chunks) > worst {
                         worst = lost_pgs.max(lost_chunks);
                         seen = format!("{lost_pgs} groups and {lost_chunks} chunks lost, PGs {:?}", st.pgs);
                     }
                 }
-                if worst == 0 {
-                    Ok("none lost in 120 s".to_string())
+                if after_restart == 0 {
+                    Err("no survey of the PG engine after the restart within 120 s: nothing was counted".to_string())
+                } else if worst == 0 {
+                    Ok(format!("none lost in 120 s ({after_restart} surveys after the restart)"))
                 } else {
                     Err(format!(
                         "{seen}: the earlier epoch was forgotten with the restart, so the old homes' shards did not count"
@@ -1914,7 +2070,17 @@ async fn r45(r: &Run<'_>, suite: &mut Suite) {
                         .as_ref()
                         .is_some_and(|d| d.lifecycle == Lifecycle::DrainAdvised)
                     {
-                        return Ok(format!("drain advised at SMART 5 = {counter}"));
+                        // TESTREVIEW27 review27.rs:1686 (r45_row_upload_failed_while_down): the
+                        // row's upload had no Turso to reach - a read of Turso fails now, or the
+                        // row could have gone up at once and the failed-upload path never ran
+                        return match turso_lifecycle(r, &tag).await {
+                            Err(e) => Ok(format!(
+                                "drain advised at SMART 5 = {counter}; Turso does not answer ({e})"
+                            )),
+                            Ok(l) => Err(format!(
+                                "Turso answered {l:?} while it was to be down: the upload never failed"
+                            )),
+                        };
                     }
                     if Instant::now() > deadline {
                         return Err(format!(

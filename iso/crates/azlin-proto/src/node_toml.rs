@@ -449,6 +449,10 @@ pub struct Dev {
     /// [`crate::admin_token::MIN_LIFETIME_SECS`].
     #[serde(default)]
     pub admin_token_lifetime_secs: Option<crate::units::Secs>,
+    /// The node's GET bodies streaming at once (default: its write slots, 8 to 256): the R24
+    /// chaos scenario lowers it to fill the bound with a few stalled readers.
+    #[serde(default)]
+    pub read_slots: Option<usize>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: the public pool. A provider's own

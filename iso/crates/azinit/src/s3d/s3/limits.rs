@@ -501,7 +501,22 @@ impl WriteSlots {
 /// held its chunks, and a few dozen of them on a few keys ran a small server out of memory.
 pub fn reads() -> &'static Arc<tokio::sync::Semaphore> {
     static READS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    READS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(write_slots(mem_total()))))
+    READS.get_or_init(|| {
+        let n = READ_SLOTS
+            .get()
+            .copied()
+            .unwrap_or_else(|| write_slots(mem_total()));
+        Arc::new(tokio::sync::Semaphore::new(n.max(1)))
+    })
+}
+
+/// node.toml's `[dev] read_slots`, set once at the start before the first GET.
+static READ_SLOTS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// Sets [`reads`]' bound (a dev node's `[dev] read_slots`): the chaos scenario of stalled
+/// readers fills it with a few (TESTREVIEW27 limits.rs:501). Only before the first GET.
+pub fn set_read_slots(n: usize) {
+    let _ = READ_SLOTS.set(n);
 }
 
 /// One of `reads`' permits, waiting at most `wait` for one ([`reads`] for a GET's body): none

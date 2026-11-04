@@ -1,0 +1,1 @@
+{"action": {"id": 13, "command": "rrset_change", "status": "success", "progress": 100, "started": "2026-10-10T12:00:00+00:00", "finished": "2026-10-10T12:00:01+00:00", "resources": [{"id": 4711, "type": "zone"}], "error": null}}

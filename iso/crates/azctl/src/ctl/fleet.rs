@@ -1011,6 +1011,12 @@ pub async fn provision(
 
 /// Who holds `slot` of block `block_id`, except the node `replacing` names (`node replace`: its
 /// slot is free once it leaves).
+/// Whether a provisioning run finishes `stopped` (the row a stopped run left, [`Ctl::node_add_stopped`]):
+/// only in the block and slot it was provisioned for.
+pub fn resumes_stopped(stopped: Option<&Node>, block_id: i64, slot: u32) -> bool {
+    stopped.is_some_and(|n| n.block_id == block_id && n.slot == slot)
+}
+
 pub fn slot_holder(
     nodes: &[Node],
     block_id: i64,
@@ -1311,13 +1317,20 @@ async fn provision_steps(
     let cert = has_cert(ctl, &block).await;
     let tls_check = tls_preflight(cert, o.plain_http);
     let (ports, tls) = provisioned_tls(o.plain_http);
+    // a provisioning that stopped after its node's row (its seed kept, no node.toml written) is
+    // finished by this run from the kept seed: its row takes neither the name nor the slot
+    // (TESTREVIEW27 rf5_tests.rs:790: the re-run said "exists already", the seed only in the
+    // keychain)
+    let stopped = ctl.node_add_stopped(&name).await.map(|(_, n)| n);
+    let resumes = resumes_stopped(stopped.as_ref(), block.id, o.slot);
     let slot_taken_by = slot_holder(
         &ctl.nodes(Some(block.id)).await?,
         block.id,
         o.slot,
         o.replacing.as_deref(),
-    );
-    let name_taken = ctl.node_by_name(&name).await.is_ok();
+    )
+    .filter(|holder| !(resumes && *holder == name));
+    let name_taken = !resumes && ctl.node_by_name(&name).await.is_ok();
     let ip = match (&o.ip, &o.create) {
         (Some(ip), _) => Some(ip.clone()),
         (None, Some(_)) => None,

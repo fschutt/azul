@@ -571,23 +571,51 @@ fn rf5_a_lease_has_one_holder_until_it_is_released_or_ends() {
         tx.check(first.held(1_550), "held");
         db.commit(&tx).await.unwrap();
         first.release(db).await.unwrap();
-        let after = lease::take(db, "bucket-move:d-x", "run-2", 600, 1_200)
+        let run2 = match lease::take(db, "bucket-move:d-x", "run-2", 600, 1_200)
             .await
-            .unwrap();
-        assert!(matches!(after, Taken::Ours(_)), "{after:?}");
-        // run-2 crashed: its lease ends, and run-3 takes it then, not before
+            .unwrap()
+        {
+            Taken::Ours(l) => l,
+            other => panic!("{other:?}"),
+        };
+        // TESTREVIEW27 rf5_tests.rs:583: the checks below are of run-2's lease, the one that
+        // crashed (run-1's was released before, so its refusal proved nothing about an end)
+        let commits = |check: azlin_proto::hrana::Check| async move {
+            let mut tx = Tx::new();
+            tx.check(check, "held");
+            db.commit(&tx).await
+        };
+        // run-2 crashed: its lease holds to its last second (1 800), then ends
+        assert!(commits(run2.held(1_800)).await.is_ok(), "held at its end");
+        assert!(
+            matches!(commits(run2.held(1_801)).await, Err(TxError::Refused(_))),
+            "an ended lease no one took over yet still refuses its writes"
+        );
+        // run-3 takes it once it ended, not before and not at its last second
         let early = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_700)
             .await
             .unwrap();
         assert!(matches!(early, Taken::Held { .. }), "{early:?}");
+        let at_end = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_800)
+            .await
+            .unwrap();
+        assert_eq!(
+            at_end,
+            Taken::Held {
+                holder: "run-2".into(),
+                until: 1_800
+            }
+        );
         let late = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_801)
             .await
             .unwrap();
         assert!(matches!(late, Taken::Ours(_)), "{late:?}");
-        // the crashed run's writes under its lease are refused now
-        let mut stale = Tx::new();
-        stale.check(first.held(1_850), "held");
-        assert!(matches!(db.commit(&stale).await, Err(TxError::Refused(_))));
+        // the crashed run's writes under its lease are refused now, and its renewal fails
+        assert!(matches!(
+            commits(run2.held(1_801)).await,
+            Err(TxError::Refused(_))
+        ));
+        assert!(!run2.renew(db, 600, 1_802).await.unwrap(), "run-2 renews no more");
     });
 }
 
@@ -677,7 +705,10 @@ fn an_operators_freeze_set_during_a_move_survives_its_switch() {
             .block_create("b2", "http://b2.test", 2, 1, "local")
             .await
             .unwrap();
-        // the move read the row before the operator froze it
+        // the move read the row before the operator froze it: the switch is what the move writes
+        // - fleet's own `switch_row` through `bucket_change_with`, as `bucket_move` calls it -
+        // never the row the move read (TESTREVIEW27 rf5_tests.rs:687: the test wrote its own
+        // closure, and the read before the freeze went unused)
         let before = rowsig::read_bucket(&ctl.client, "d-x")
             .await
             .unwrap()
@@ -688,7 +719,9 @@ fn an_operators_freeze_set_during_a_move_survives_its_switch() {
             .unwrap();
         let to = b2.id;
         let w = ctl
-            .bucket_change_with("d-x", &Tx::new(), |b, _| b.block_id = to)
+            .bucket_change_with("d-x", &Tx::new(), |b, _| {
+                super::super::fleet::switch_row(b, to)
+            })
             .await
             .unwrap();
         assert!(matches!(w, rowsig::BucketWrite::Written { .. }), "{w:?}");
@@ -702,6 +735,79 @@ fn an_operators_freeze_set_during_a_move_survives_its_switch() {
             (true, ReadOnlyWhy::Operator),
             "the freeze survives the switch"
         );
+        // the row as the move read it, switched, would have undone the freeze: what the switch
+        // must never write
+        let mut stale = before.bucket.clone();
+        super::super::fleet::switch_row(&mut stale, to);
+        assert_ne!(
+            (stale.read_only, stale.read_only_reason),
+            (row.bucket.read_only, row.bucket.read_only_reason),
+            "the read before the freeze differs from the row: the test proves the re-read"
+        );
+    });
+}
+
+/// TESTREVIEW27 control.rs:1351 (a_trimmed_lesser_hold_is_not_believed): the holds column is
+/// unsigned bookkeeping. A database writer trims `operator,unpaid` to `operator` - the signed
+/// state still adds up - and the operator's lift then signed an unpaid bucket writable. The lift
+/// keeps the unpaid hold the drive's status calls for: the row stays read-only, for being unpaid.
+/// A paid drive's bucket is lifted (the positive control).
+#[test]
+fn a_trimmed_lesser_hold_is_not_believed() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        exec(
+            &ctl,
+            "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('d_x', 'd-x', 1, '1TB', 1, 1, 'read_only', 1)",
+        )
+        .await;
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        // the token server's unpaid hold beside the operator's freeze
+        let master = master();
+        rowsig::update_bucket(&ctl.client, &master, "d-x", |_, holds| {
+            holds.hold(ReadOnlyWhy::Unpaid)
+        })
+        .await
+        .unwrap();
+        let row = || async {
+            rowsig::read_bucket(&ctl.client, "d-x")
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert!(row().await.holds.has(ReadOnlyWhy::Unpaid), "setup: held unpaid");
+        // a database writer trims the lesser hold
+        exec(
+            &ctl,
+            "update buckets set read_only_holds = 'operator' where name = 'd-x'",
+        )
+        .await;
+        assert!(!row().await.holds.has(ReadOnlyWhy::Unpaid), "setup: trimmed");
+        ctl.bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .unwrap();
+        let after = row().await;
+        assert_eq!(
+            (after.bucket.read_only, after.bucket.read_only_reason),
+            (true, ReadOnlyWhy::Unpaid),
+            "the lift signed an unpaid bucket writable"
+        );
+        // paid: the operator's lift leaves nothing holding it
+        exec(&ctl, "update drives set status = 'active' where id = 'd_x'").await;
+        rowsig::update_bucket(&ctl.client, &master, "d-x", |_, holds| {
+            holds.lift(ReadOnlyWhy::Unpaid)
+        })
+        .await
+        .unwrap();
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        ctl.bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .unwrap();
+        assert!(!row().await.bucket.read_only, "a paid drive's bucket is lifted");
     });
 }
 
@@ -786,6 +892,213 @@ fn finish_never_deletes_on_the_block_the_row_names() {
     });
 }
 
+/// A stand-in S3 endpoint for a block: it records each request (method and path with its
+/// query) and answers a listing with `keys` (emptied by a DeleteObjects), or 500 to every
+/// listing when `lists` is false.
+struct MockS3 {
+    url: String,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockS3 {
+    async fn start(keys: &[&str], lists: bool) -> MockS3 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keys = std::sync::Arc::new(std::sync::Mutex::new(
+            keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
+        ));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let (log, keys) = (log.clone(), keys.clone());
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let head_end = loop {
+                        let Ok(n) = sock.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        let Ok(n) = sock.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let line = head.lines().next().unwrap_or("").to_string();
+                    let mut parts = line.split(' ');
+                    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    log.lock().unwrap().push(format!("{method} {path}"));
+                    let (status, body) = if method == "GET" && path.contains("list-type=2") {
+                        if lists {
+                            let held = keys.lock().unwrap().clone();
+                            let contents: String = held
+                                .iter()
+                                .map(|k| format!("<Contents><Key>{k}</Key><ETag>\"e\"</ETag><Size>1</Size><LastModified>2026-01-01T00:00:00.000Z</LastModified></Contents>"))
+                                .collect();
+                            (200, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><KeyCount>{}</KeyCount><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>", held.len()))
+                        } else {
+                            (500, "<Error><Code>InternalError</Code></Error>".to_string())
+                        }
+                    } else if method == "POST" && path.contains("delete") {
+                        keys.lock().unwrap().clear();
+                        (200, "<DeleteResult></DeleteResult>".to_string())
+                    } else {
+                        (500, "<Error><Code>InternalError</Code></Error>".to_string())
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        MockS3 { url, seen }
+    }
+
+    /// The DeleteObjects calls it took.
+    fn deletes(&self) -> usize {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("POST") && r.contains("delete"))
+            .count()
+    }
+}
+
+/// TESTREVIEW27 fleet.rs:3065 (lane update: the 7-day/--yes rule untested): `bucket move
+/// --finish` keeps the old copy for 7 days after the switch unless `--yes`: three days after it,
+/// without `--yes`, nothing is asked of the old block and the knob stays; eight days after it the
+/// old block's copy is deleted there (and only there) and the knob goes.
+#[test]
+fn finish_keeps_the_old_copy_seven_days_unless_yes() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let row_block = MockS3::start(&[], true).await;
+        let old_block = MockS3::start(&["a", "b"], true).await;
+        let (b1, _) = ctl
+            .block_create("b1", &row_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, _) = ctl
+            .block_create("b2", &old_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let knob = || async {
+            ctl.client
+                .query(
+                    "select value from node_config where key = 'bucket_move:d-x'",
+                    vec![],
+                )
+                .await
+                .unwrap()
+                .len()
+        };
+        // moved from b2 to b1 three days ago
+        let day = 86_400;
+        let switched = |ago: i64| {
+            azlin_proto::control::bucket_move_value(b2.id, azinit::util::now() - ago, b1.id)
+        };
+        ctl.node_config_set("bucket_move:d-x", &switched(3 * day))
+            .await
+            .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
+            .await
+            .expect_err("kept for 7 days");
+        assert!(format!("{e:#}").contains("kept for 7 days"), "{e:#}");
+        assert!(old_block.seen.lock().unwrap().is_empty(), "the old block was asked");
+        assert_eq!(knob().await, 1, "the knob stays");
+        // eight days after the switch: deleted on the old block, nothing asked of the row's
+        ctl.node_config_set("bucket_move:d-x", &switched(8 * day))
+            .await
+            .unwrap();
+        super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
+            .await
+            .expect("the old copy goes after 7 days");
+        assert_eq!(old_block.deletes(), 1, "{:?}", old_block.seen.lock().unwrap());
+        assert!(
+            row_block.seen.lock().unwrap().is_empty(),
+            "the row's block was asked: {:?}",
+            row_block.seen.lock().unwrap()
+        );
+        assert_eq!(knob().await, 0, "the knob goes with the old copy");
+    });
+}
+
+/// TESTREVIEW27 fleet.rs:3065 (lane update: delete_all on the destination only when nothing
+/// switched, untested): a move whose copy fails before the switch deletes the partial copy on the
+/// destination - never anything on the source -, ends its knob, and leaves the bucket's row on
+/// the source.
+#[test]
+fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_copy() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        // the source's listing fails: the first copy pass breaks off
+        let src = MockS3::start(&["a", "b"], false).await;
+        let dst = MockS3::start(&["a"], true).await;
+        let (b1, _) = ctl.block_create("b1", &src.url, 2, 1, "local").await.unwrap();
+        let _ = ctl.block_create("b2", &dst.url, 2, 1, "local").await.unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b2", false, true)
+            .await
+            .expect_err("the copy broke off");
+        assert!(format!("{e:#}").contains("nothing switched"), "{e:#}");
+        assert_eq!(dst.deletes(), 1, "the partial copy: {:?}", dst.seen.lock().unwrap());
+        assert_eq!(src.deletes(), 0, "the source: {:?}", src.seen.lock().unwrap());
+        assert!(
+            !src.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE")),
+            "{:?}",
+            src.seen.lock().unwrap()
+        );
+        let row = rowsig::read_bucket(&ctl.client, "d-x").await.unwrap().unwrap();
+        assert_eq!(row.bucket.block_id, b1.id, "the row stays on the source");
+        let knob = ctl
+            .client
+            .query("select 1 from node_config where key = 'bucket_move:d-x'", vec![])
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "the move's knob ends");
+    });
+}
+
 /// ARCH27 K3-5 (RF5 stash then publish, `node add`): a node's seed is kept before its row names
 /// its public keys. A run that stopped after the row (its seed kept, no node.toml written) is
 /// finished by `node add` run again - the same row, the kept seed in the node.toml it answers -
@@ -840,7 +1153,21 @@ fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
             super::super::keychain::get(&pending).is_some(),
             "kept until the caller wrote node.toml"
         );
+        // provisioning's own gate (TESTREVIEW27 rf5_tests.rs:790: it refused the stopped run's
+        // name before node_add could resume it): the stopped row is resumed in its block and
+        // slot, and takes neither its name nor its slot there
+        let stopped = ctl.node_add_stopped("n1").await.map(|(_, n)| n);
+        assert_eq!(stopped.as_ref().map(|n| n.sign_pubkey.clone()), Some(sign_pub.clone()));
+        assert!(super::super::fleet::resumes_stopped(stopped.as_ref(), block.id, 0));
+        assert!(
+            !super::super::fleet::resumes_stopped(stopped.as_ref(), block.id, 1),
+            "another slot is another node"
+        );
         ctl.node_toml_written("n1");
+        assert!(
+            ctl.node_add_stopped("n1").await.is_none(),
+            "a node whose node.toml was written is done: its name is taken"
+        );
         assert!(
             super::super::keychain::get(&pending).is_none(),
             "the kept seed is gone once node.toml holds it"
