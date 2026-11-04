@@ -35,6 +35,11 @@ pub struct SaleInput {
     pub evidence: Evidence,
     /// A business buyer's VAT ID; `None` for consumers (everyone without one, TAX-PLAN.md §1).
     pub business_vat_id: Option<String>,
+    /// The reference of the VIES check that confirmed `business_vat_id`. Reverse charge needs
+    /// it: an ID nobody confirmed is booked as the consumer's sale it may be, with its VAT
+    /// (TESTREVIEW27 booking_tests.rs:128: any string with an EU prefix was booked at 0 %).
+    #[serde(default)]
+    pub vat_id_confirmed: Option<String>,
     /// What the payer was charged, when that was not euros.
     #[serde(default)]
     pub charged: Option<Charged>,
@@ -70,6 +75,9 @@ pub fn book_sale_with(s: &SaleInput, ctx: &Context, registered: &[(Country, u32)
         .business_vat_id
         .as_deref()
         .and_then(|id| Some((id, vat_id_country(id)?)));
+    // another member state's business is booked by reverse charge only once VIES confirmed its
+    // ID; until then it is the consumer its evidence says (the price is the same)
+    let business = business.filter(|(_, c)| *c == Country::DE || s.vat_id_confirmed.is_some());
     let mut entry = match business {
         Some((_, c)) if c == Country::DE => unsealed(s, c, Scheme::Domestic, de_rate),
         Some((_, c)) => unsealed(s, c, Scheme::ReverseCharge, 0),

@@ -342,6 +342,8 @@ pub async fn provisional<H: HttpPost>(
         months,
         evidence,
         business_vat_id: business_vat_id.map(String::from),
+        // VIES is not asked yet: a business ID is booked by reverse charge only once it is
+        vat_id_confirmed: None,
         charged: None,
     };
     let registered = registrations(db).await.map_err(db_err)?;
@@ -714,6 +716,7 @@ async fn sale_input<H: HttpPost>(
         months: ev.i64("months"),
         evidence,
         business_vat_id: ev.opt_str("business_vat_id"),
+        vat_id_confirmed: None,
         charged,
     })
 }

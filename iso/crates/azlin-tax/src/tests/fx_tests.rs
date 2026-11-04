@@ -41,6 +41,7 @@ fn input(evidence: &str, currency: &str, charged: Cents, eur: Cents, day: &str) 
         months: 12,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: Some(Charged {
             currency: currency.into(),
             gross: charged,

@@ -102,6 +102,28 @@ fn the_checkouts_of_one_address_are_limited_and_another_address_is_not() {
     assert_ne!(r.status, 429);
 }
 
+/// TESTREVIEW27 limits_tests.rs:73: a request that names no address (the Worker without its
+/// `cf-connecting-ip`) was never limited, so a flood without one passed every window. They share
+/// one window now: the strict limit's worth passes, the next is refused, and a client with its
+/// own address is not limited by them.
+#[test]
+fn requests_without_an_address_are_limited_together() {
+    let (svc, _) = scripted(vec![]);
+    let bare = || {
+        let mut r = from("203.0.113.9", "/v1/checkout");
+        r.client_ip = None;
+        r
+    };
+    for _ in 0..Class::Strict.per_window() {
+        let r = ready(svc.handle(bare(), T));
+        assert_ne!(r.status, 429, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = ready(svc.handle(bare(), T));
+    assert_eq!(r.status, 429, "{}", String::from_utf8_lossy(&r.body));
+    let r = ready(svc.handle(from("198.51.100.4", "/v1/checkout"), T));
+    assert_ne!(r.status, 429, "an address of its own");
+}
+
 #[test]
 fn a_client_stepping_through_its_ipv6_64_is_one_client() {
     let (svc, _) = scripted(vec![]);

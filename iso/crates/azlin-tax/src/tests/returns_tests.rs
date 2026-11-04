@@ -28,6 +28,7 @@ fn input(evidence: &str, gross: Cents, day: &str) -> SaleInput {
         months: 12,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: None,
     }
 }
@@ -50,6 +51,7 @@ fn registered() -> Context {
 fn business(vat_id: &str, gross: Cents, day: &str) -> Entry {
     let mut s = input("FR,FR,FR", gross, day);
     s.business_vat_id = Some(vat_id.into());
+    s.vat_id_confirmed = Some("WAPIAAAAZxyz0123".into());
     book_sale(&s, &registered())
 }
 

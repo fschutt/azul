@@ -132,3 +132,37 @@ fn k11_the_configs_keys_never_print_and_token_json_keeps_them() {
     assert_eq!(back.masters(), cfg.masters());
     assert_eq!(back.token_master, cfg.token_master);
 }
+
+/// Whether `$t` implements `Debug`, read where the type is concrete: the probe's inherent const
+/// exists only for a `Debug` type and wins over the trait's when it does (the `impls` crate's
+/// way).
+macro_rules! has_debug {
+    ($t:ty) => {{
+        struct Probe<T>(std::marker::PhantomData<T>);
+        trait NoDebug {
+            const HAS: bool = false;
+        }
+        impl<T> NoDebug for Probe<T> {}
+        impl<T: std::fmt::Debug> Probe<T> {
+            #[allow(dead_code)]
+            const HAS: bool = true;
+        }
+        // read at run time: the answer is the test's, not a constant to fold
+        std::hint::black_box(<Probe<$t>>::HAS)
+    }};
+}
+
+/// TESTREVIEW27 node_toml.rs k11: the secret gate reads named fields only, so a secret newtype
+/// (`RotatedToken(String)`, a drive token that exists only in its answer) relied on a comment.
+/// It has no `Debug` at all: a derived one would print the token. The probe itself is checked
+/// on a type with `Debug` and one without.
+#[test]
+fn k11_a_rotated_drive_token_has_no_debug() {
+    assert!(has_debug!(String), "the probe sees a Debug type");
+    struct Plain;
+    assert!(!has_debug!(Plain), "the probe sees a type without");
+    assert!(
+        !has_debug!(crate::drives::RotatedToken),
+        "a Debug of RotatedToken prints the drive token"
+    );
+}

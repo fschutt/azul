@@ -25,6 +25,7 @@ fn sale(evidence: &str, gross: Cents, day: &str) -> SaleInput {
         months: if gross >= 4990 { 12 } else { 1 },
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: None,
     }
 }
@@ -128,6 +129,7 @@ fn buyers_outside_the_eu_vat_area_pay_no_german_vat() {
 fn a_business_with_an_eu_vat_id_is_booked_by_reverse_charge() {
     let mut s = sale("FR,FR,FR", 4990, "2026-10-10");
     s.business_vat_id = Some("FR12345678901".into());
+    s.vat_id_confirmed = Some("WAPIAAAAZxyz0123".into());
     let fr = book_sale(&s, &oss());
     assert_eq!(what(&fr), "FR reverse_charge 0");
     assert_eq!(fr.vat, 0);
@@ -142,6 +144,30 @@ fn a_business_with_an_eu_vat_id_is_booked_by_reverse_charge() {
     let ch = book_sale(&s, &oss());
     assert_eq!(what(&ch), "FR oss 200");
     assert_eq!(ch.vat_id, None);
+}
+
+/// TESTREVIEW27 booking_tests.rs:128: any string with an EU prefix was booked by reverse charge
+/// at 0 %, and nothing asked VIES. An ID VIES did not confirm is the consumer's sale its evidence
+/// says, with its VAT and without the ID (no ZM line); a German one pays German VAT either way.
+#[test]
+fn a_vat_id_vies_did_not_confirm_is_booked_as_a_consumer() {
+    let mut s = sale("FR,FR,FR", 4990, "2026-10-10");
+    s.business_vat_id = Some("FR12345678901".into());
+    s.vat_id_confirmed = None;
+    let fr = book_sale(&s, &oss());
+    assert_eq!(what(&fr), "FR oss 200", "the consumer its evidence says");
+    assert!(fr.vat > 0, "{fr:?}");
+    assert_eq!(fr.vat_id, None, "no reverse-charge ID on the books");
+    let consumer = book_sale(&sale("FR,FR,FR", 4990, "2026-10-10"), &oss());
+    assert_eq!(
+        (fr.scheme, fr.country, fr.net, fr.vat),
+        (consumer.scheme, consumer.country, consumer.net, consumer.vat),
+        "booked as the same sale without the ID"
+    );
+    s.business_vat_id = Some("DE123456789".into());
+    let de = book_sale(&s, &oss());
+    assert_eq!(what(&de), "DE domestic 190");
+    assert_eq!(de.vat_id.as_deref(), Some("DE123456789"));
 }
 
 #[test]

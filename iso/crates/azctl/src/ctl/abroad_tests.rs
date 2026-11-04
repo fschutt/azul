@@ -26,6 +26,7 @@ fn uk_sale(day: &str) -> Entry {
         months: 1,
         evidence: Evidence::decode("GB,GB,GB").expect("evidence"),
         business_vat_id: None,
+        vat_id_confirmed: None,
         charged: None,
     };
     let ctx = Context {

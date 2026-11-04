@@ -1288,9 +1288,11 @@ impl<H: HttpPost> Service<H> {
     /// Whether a request of `scope` from `ip` is over its limit (M03): this server's memory first,
     /// then the limit across isolates ([`Service::limiter`]). A limiter that fails lets it
     /// through (said once per isolate): the memory still counted it. A development server does
-    /// not limit loopback clients (the local stack's suites).
+    /// not limit loopback clients (the local stack's suites). Requests that name no address
+    /// share one window ([`limits::NO_ADDRESS`]): they were never limited at all (TESTREVIEW27
+    /// limits_tests.rs:73), and a host that lost the address is no reason to lift the limit.
     async fn limited(&self, scope: &str, class: limits::Class, ip: Option<&str>, now: i64) -> bool {
-        let Some(ip) = ip else { return false };
+        let ip = ip.unwrap_or(limits::NO_ADDRESS);
         let dev = self.cfg.lock().unwrap_or_else(|p| p.into_inner()).dev;
         if dev && limits::is_loopback(ip) {
             return false;
