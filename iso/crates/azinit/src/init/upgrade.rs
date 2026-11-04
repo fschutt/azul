@@ -149,9 +149,6 @@ impl Drop for EspHold<'_> {
     }
 }
 
-/// The liveness probe reaches s3d's `/health` through this re-export; the client is in health.rs.
-pub(crate) use super::health::http_status;
-
 /// The ESP of this node (`/boot/esp`): hold it to write it.
 pub static ESP: EspRw = EspRw::new(remount);
 

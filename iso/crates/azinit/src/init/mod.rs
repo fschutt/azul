@@ -549,16 +549,13 @@ pub fn main(args: &[String]) {
     if let Some(n) = node {
         let mut s = supervisor::Supervisor::s3d(NODE_TOML, &data_dirs);
         s.start();
+        // s3d's admin port speaks TLS with the node's identity key: both probes pin it
+        let probe = health::Probe::of(n);
         // A hung s3d is killed; one stuck in the kernel resets the machine.
-        liveness::thread(
-            n.ports.admin,
-            s.started.clone(),
-            tx.clone(),
-            hold_wd.clone(),
-        );
+        liveness::thread(probe, s.started.clone(), tx.clone(), hold_wd.clone());
         s3d = Some(s);
         status::set_phase(status::S3D_STARTED);
-        health::start(n.ports.admin);
+        health::start(probe);
         upgrade::after_boot();
     }
     initlog!(

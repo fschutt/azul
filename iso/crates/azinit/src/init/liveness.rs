@@ -1,6 +1,7 @@
 //! Checks that s3d is alive, not just running. The hardware watchdog only proves that init runs,
 //! and s3d can hang while its process is still there. Every [`PROBE_EVERY_SECS`] init asks s3d's
-//! admin port for `/health`. Any HTTP answer counts as alive, even a 503 "not ready".
+//! admin port for `/health` over its TLS ([`super::health::http_status`]). Any HTTP answer counts
+//! as alive, even a 503 "not ready".
 //!
 //! With no answer for [`HUNG_AFTER_SECS`], init kills s3d and the supervisor starts it again. If
 //! the killed s3d is still there after [`KILL_GRACE_SECS`], it is stuck in the kernel. Then init
@@ -96,7 +97,7 @@ pub fn mono() -> u64 {
 ///
 /// [`Request::KillHung`]: super::power::Request::KillHung
 pub fn thread(
-    admin_port: u16,
+    probe: super::health::Probe,
     started: std::sync::Arc<std::sync::atomic::AtomicU64>,
     tx: std::sync::mpsc::Sender<super::power::Request>,
     hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -110,7 +111,7 @@ pub fn thread(
                 std::thread::sleep(PROBE_EVERY_SECS.to_duration());
                 let s = started.load(Ordering::Relaxed);
                 let running = (s > 0).then(|| s - 1);
-                let answered = super::upgrade::http_status(admin_port).is_some();
+                let answered = super::health::http_status(probe).is_some();
                 match l.step(Secs::new(mono()), running.map(Secs::new), answered) {
                     Verdict::Fine => {
                         if hold.swap(false, Ordering::Relaxed) {

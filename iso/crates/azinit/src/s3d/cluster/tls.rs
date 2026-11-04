@@ -371,6 +371,43 @@ pub fn admin_client_config(key: [u8; 32]) -> Result<rustls::ClientConfig, String
     Ok(cfg)
 }
 
+/// What init asks of the admin port on loopback: the status of `GET /health` over the port's TLS,
+/// whose certificate must carry `node_key` (the node's identity key, as azctl pins it,
+/// [`admin_client_config`]). None when there is no HTTP answer. Blocking std I/O: 3 s to connect, 5 s
+/// per read or write. Any status counts (a 503 "not ready" is a node that is alive); the caller
+/// wants a 200 for "serving". Init's liveness probe and health poller read the admin port through
+/// this: the port has spoken TLS only since b5376546, and the plain-HTTP client init had before got
+/// a TLS alert from it, so init killed a healthy s3d every 2 to 3 minutes (REVIEW28 B7-1).
+pub fn probe_admin_status(addr: std::net::SocketAddr, node_key: [u8; 32]) -> Option<u16> {
+    use std::io::{Read, Write};
+    let cfg = Arc::new(admin_client_config(node_key).ok()?);
+    let conn = rustls::ClientConnection::new(cfg, ServerName::try_from("localhost").ok()?).ok()?;
+    let tcp =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)).ok()?;
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok()?;
+    tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok()?;
+    let mut s = rustls::StreamOwned::new(conn, tcp);
+    s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    // init reads only the status line of the answer
+    let mut buf = [0u8; 64];
+    let mut got = 0;
+    while got < 12 {
+        match s.read(buf.get_mut(got..)?) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
+    let line = String::from_utf8_lossy(buf.get(..got)?).to_string();
+    let mut parts = line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    parts.next()?.parse().ok()
+}
+
 /// [`admin_client_config`]'s verifier: the server's certificate must carry the pinned key.
 #[derive(Debug)]
 struct KeyPin {
@@ -459,6 +496,69 @@ mod tests {
         assert!(dial(pinned, &fake).is_err(), "another key at its address");
         let other = impostor.verifying_key().to_bytes();
         assert!(dial(other, &server).is_err(), "a pin of another node");
+    }
+
+    /// REVIEW28 B7-1, the contract between init and the admin port: init's probe reads s3d's
+    /// `/health` over the port's TLS (the node's identity key pinned). The probe init had before
+    /// sent plain HTTP, got a TLS alert, and read "no answer": init's liveness killed a healthy s3d
+    /// every 2 to 3 minutes, and nothing in the repository could see it. Whoever changes the admin
+    /// transport again fails this test.
+    #[tokio::test]
+    async fn b7_1_the_init_probe_gets_the_status_line_from_the_real_admin_tls_server() {
+        crate::util::install_crypto_provider();
+        let node = Seed::generate().identity();
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(
+            admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(crate::s3d::status::serve_waiting(listener, acceptor, 1));
+        let probe = |key: [u8; 32]| async move {
+            tokio::task::spawn_blocking(move || probe_admin_status(addr, key))
+                .await
+                .unwrap()
+        };
+        // a node that is still starting answers 503: alive, not serving
+        assert_eq!(probe(node.verifying_key().to_bytes()).await, Some(503));
+        // another identity's key is not this node: the pinned verifier refuses its certificate
+        let stranger = Seed::generate().identity();
+        assert_eq!(probe(stranger.verifying_key().to_bytes()).await, None);
+        // what init sent before: plain HTTP gets no HTTP answer from the TLS port
+        let plain = tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut s =
+                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+                    .unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+            let mut buf = [0u8; 64];
+            let n = s.read(&mut buf).unwrap_or(0);
+            String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/")
+        })
+        .await
+        .unwrap();
+        assert!(!plain, "the admin port answered plain HTTP");
+        // a node that fell back to plain HTTP must not read as alive: a listener that answers
+        // "200 OK" in the clear gives the TLS client nothing
+        let clear = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let clear_addr = clear.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut c, _)) = clear.accept() {
+                let mut buf = [0u8; 512];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+            }
+        });
+        let key = node.verifying_key().to_bytes();
+        let answered = tokio::task::spawn_blocking(move || probe_admin_status(clear_addr, key))
+            .await
+            .unwrap();
+        assert_eq!(answered, None, "a plain-HTTP 200 is not a live admin port");
+        server.join().unwrap();
     }
 
     #[test]
