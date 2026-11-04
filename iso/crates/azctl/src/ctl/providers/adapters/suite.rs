@@ -218,7 +218,9 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     ssh_key: None,
                     host_key: None,
                     site: None,
-                    profile: None,
+                    // a plan names the image, which is the hardware profile's (bdd0534c: never
+                    // guessed); a server without a site is given it here
+                    profile: Some("kvm-x86-v3-virtio".into()),
                     boot_disk: Some("/dev/sda".into()),
                     no_boot_disk_data: false,
                     meta_disk: None,
