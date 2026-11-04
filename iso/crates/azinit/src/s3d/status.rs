@@ -3496,18 +3496,19 @@ mod tests {
             "Turso is trusted and back: the event goes out"
         );
         assert!(queue.lock().unwrap().is_empty());
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 17, "one request a beat");
-        let last = requests.last().unwrap();
-        assert!(
-            last.contains("tls_pin") && last.contains("node_events"),
-            "{last}"
-        );
-        assert!(
-            requests.iter().all(|r| !r.contains("events_dropped")),
-            "nothing was dropped on the way"
-        );
-        drop(requests);
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 17, "one request a beat");
+            let last = requests.last().unwrap();
+            assert!(
+                last.contains("tls_pin") && last.contains("node_events"),
+                "{last}"
+            );
+            assert!(
+                requests.iter().all(|r| !r.contains("events_dropped")),
+                "nothing was dropped on the way"
+            );
+        }
         assert_eq!(
             send_events(&client, &queue, 7, 60).await,
             0,
