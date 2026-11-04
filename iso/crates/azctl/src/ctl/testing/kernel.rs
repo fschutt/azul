@@ -76,6 +76,20 @@ pub fn check_config(target: &Target) -> Result<String, String> {
     )
 }
 
+/// The kernel settings init could not make, from the console: init logs `sysctl <key>: <why>` as a
+/// warning for every key the kernel refuses (`init::sysctls`), and a key whose kernel option is
+/// missing (`net.ipv4.tcp_syncookies` without `CONFIG_SYN_COOKIES`) is such a line at every boot
+/// (REVIEW28 B7-13: nothing noticed the image had no SYN cookies).
+pub fn sysctl_warnings(console: &str) -> Vec<String> {
+    console
+        .lines()
+        .filter_map(|l| {
+            let at = l.find("azlin-init: WARN sysctl ")?;
+            Some(l.get(at + "azlin-init: WARN ".len()..)?.trim().to_string())
+        })
+        .collect()
+}
+
 fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String)> {
     let admin_token = azlin_proto::b64url(&azlin_proto::random_vec(24));
     let toml = azlin_proto::node_toml::NodeToml {
@@ -323,6 +337,26 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
             )
             .await;
         suite
+            .run(
+                "init made every kernel setting (no sysctl warning on the console)",
+                || async {
+                    let refused = sysctl_warnings(&console());
+                    expect(
+                        refused.is_empty(),
+                        if refused.is_empty() {
+                            "the kernel took every setting".to_string()
+                        } else {
+                            format!(
+                                "the kernel refused {}: {}",
+                                refused.len(),
+                                refused.join("; ")
+                            )
+                        },
+                    )
+                },
+            )
+            .await;
+        suite
             .run("the power button shuts the VM down cleanly", || async {
                 vm::monitor(&spec.monitor, "system_powerdown").map_err(|e| e.to_string())?;
                 let deadline = Instant::now() + Duration::from_secs(90);
@@ -352,4 +386,30 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         let _ = std::fs::remove_dir_all(&dir);
     }
     suite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sysctl_warnings;
+
+    /// REVIEW28 B7-13: a key the kernel does not have is a warning line on the console; the boot
+    /// test reads them. Other warnings and a sysctl in an info line are not it.
+    #[test]
+    fn the_boot_test_finds_the_settings_the_kernel_refused() {
+        let console = "\
+[    0.9] Run /init as init process\r\n\
+azlin-init: mounted /dev/vda\r\n\
+azlin-init: WARN sysctl net.ipv4.tcp_syncookies: No such file or directory (os error 2)\r\n\
+azlin-init: WARN no azlin-data* filesystem found\r\n\
+azlin-init: sysctl net.core.default_qdisc set\r\n\
+[    1.2] azlin-init: WARN sysctl kernel.poweroff_cmd: Permission denied (os error 13)\r\n";
+        assert_eq!(
+            sysctl_warnings(console),
+            [
+                "sysctl net.ipv4.tcp_syncookies: No such file or directory (os error 2)",
+                "sysctl kernel.poweroff_cmd: Permission denied (os error 13)"
+            ]
+        );
+        assert!(sysctl_warnings("azlin-init: ready: 1 data dir(s)").is_empty());
+    }
 }

@@ -233,7 +233,7 @@ fn early_mounts() -> Vec<String> {
 
 /// The kernel settings init makes at boot. The memory ones scale with the RAM: see
 /// `s3d::memory::kernel::vm_settings`.
-pub const SYSCTLS: [(&str, &str); 15] = [
+pub const SYSCTLS: [(&str, &str); 25] = [
     // fq and BBR, with large socket buffers, for fast transfers over long distances.
     ("net.core.default_qdisc", "fq"),
     ("net.ipv4.tcp_congestion_control", "bbr"),
@@ -259,6 +259,23 @@ pub const SYSCTLS: [(&str, &str); 15] = [
     // Root never follows a symlink or a hard link that s3d planted in its own directories.
     ("fs.protected_symlinks", "1"),
     ("fs.protected_hardlinks", "1"),
+    // The S3 port is open to everyone by design: a flood of half-open connections must not fill
+    // the SYN queue and turn real clients away (kernel/common.config CONFIG_SYN_COOKIES).
+    ("net.ipv4.tcp_syncookies", "1"),
+    // A node is a host, not a router: a redirect or a router advertisement from the wire
+    // (on-path or the same L2 segment) does not re-route it. Addresses and routes come from
+    // node.toml (static, or DHCP for IPv4) only. Loose reverse-path filtering: strict would break
+    // the asymmetric routing over the vSwitch's VLAN. `default` is for the interfaces made later
+    // (the VLAN link); this runs before the network is configured.
+    ("net.ipv4.conf.all.accept_redirects", "0"),
+    ("net.ipv4.conf.default.accept_redirects", "0"),
+    ("net.ipv6.conf.all.accept_redirects", "0"),
+    ("net.ipv6.conf.default.accept_redirects", "0"),
+    ("net.ipv4.conf.all.send_redirects", "0"),
+    ("net.ipv4.conf.all.rp_filter", "2"),
+    ("net.ipv4.conf.default.rp_filter", "2"),
+    ("net.ipv6.conf.all.accept_ra", "0"),
+    ("net.ipv6.conf.default.accept_ra", "0"),
 ];
 
 fn sysctls() {
@@ -782,6 +799,47 @@ mod tests {
         );
         assert!(has("fs.protected_symlinks", "1"));
         assert!(has("fs.protected_hardlinks", "1"));
+    }
+
+    /// REVIEW28 B7-13: the built kernel had no SYN cookies (`# CONFIG_SYN_COOKIES is not set` in
+    /// the 2026-10-17 build), so a few hundred spoofed SYNs a second kept the listen queue of the
+    /// public S3 port full and turned every new client away. The setting is made, and the kernel
+    /// fragment has the option it needs (the key does not exist without it): a key whose option is
+    /// missing logs `sysctl ...: No such file or directory` at every boot, which `azctl test
+    /// kernel` now fails on.
+    #[test]
+    fn b7_13_a_flood_of_syns_does_not_turn_clients_away_and_the_wire_does_not_re_route_the_node() {
+        let value = |k: &str| SYSCTLS.iter().find(|(sk, _)| *sk == k).map(|(_, v)| *v);
+        assert_eq!(value("net.ipv4.tcp_syncookies"), Some("1"));
+        for k in [
+            "net.ipv4.conf.all.accept_redirects",
+            "net.ipv4.conf.default.accept_redirects",
+            "net.ipv6.conf.all.accept_redirects",
+            "net.ipv6.conf.default.accept_redirects",
+            "net.ipv4.conf.all.send_redirects",
+            "net.ipv6.conf.all.accept_ra",
+            "net.ipv6.conf.default.accept_ra",
+        ] {
+            assert_eq!(value(k), Some("0"), "{k}");
+        }
+        // loose, never strict: the vSwitch's VLAN carries asymmetric routes
+        for k in [
+            "net.ipv4.conf.all.rp_filter",
+            "net.ipv4.conf.default.rp_filter",
+        ] {
+            assert_eq!(value(k), Some("2"), "{k}");
+        }
+        let common = include_str!("../../../../kernel/common.config");
+        assert!(
+            common.lines().any(|l| l.trim() == "CONFIG_SYN_COOKIES=y"),
+            "net.ipv4.tcp_syncookies does not exist in a kernel without CONFIG_SYN_COOKIES"
+        );
+        // no key twice
+        let mut keys: Vec<&str> = SYSCTLS.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "a sysctl is set twice");
     }
 
     #[test]
