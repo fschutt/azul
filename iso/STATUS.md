@@ -29,8 +29,13 @@ open. Everything the parallel lanes of waves 27 and 28 had written is on it, in 
    [notes/audits/TESTROUND29.md](../notes/audits/TESTROUND29.md)).
 
 **Checked since the merge:** `cargo check --workspace --all-targets --features azctl/dev,azinit/dev` is clean on
-the host and with `cargo-zigbuild check --target x86_64-unknown-linux-gnu`. **Nothing else has run since**: not
-fmt, clippy, the AzCtl app, a single test, the pins, the chaos or the e2e suites.
+the host and with `cargo-zigbuild check --target x86_64-unknown-linux-gnu`; `cargo fmt --check` is clean (the lanes'
+files were formatted with `cargo fmt`). `cargo clippy --workspace --all-targets --features azctl/dev,azinit/dev -- -D
+warnings` has **42 errors**: 28 are BOUND27's new `clippy.toml` disallowed methods (uncapped reads, unbounded channels,
+clients without a timeout) meeting code written after that lane's conversion (`azctl/src/ctl/inputs.rs` 6, `build.rs` 3,
+`backup_tests.rs`, `rf5_tests.rs`, `localdb_tests.rs`, `offsite_tests.rs`, ...); the rest are 7 `redundant_closure_call`, 3
+doc-list indentations, 2 useless `use`s, 1 item after a test module and 1 useless conversion. **Nothing else has run
+since**: not the AzCtl app, a single test, the pins, the chaos or the e2e suites.
 
 **The last full round** (TESTROUND29 on `e3b022ab`, before groups 2 and 3): the review27 group 15 of 16 (r14 is red
 one run in six by design; fixed in group 3), the store catalogue 43 ok, 14 red, 64 skipped by design (a stage
@@ -48,8 +53,9 @@ with one server has no second node to agree with), the block catalogue 55 ok and
 
 **Next, in order** (all from `iso/` unless stated; keep at least 20 GB free, one build at a time):
 
-1. `cargo fmt --check` (never `--all`) and `cargo clippy --workspace --all-targets --features
-   azctl/dev,azinit/dev -- -D warnings`; BOUND27 added `clippy.toml` disallowed methods.
+1. `cargo clippy --workspace --all-targets --features azctl/dev,azinit/dev -- -D warnings` (the 42 errors above; the
+   disallowed-method ones take `azinit::util::http::{bytes,text,json}_capped` or a bounded channel); `cargo fmt --check` (never
+   `--all`) stays clean.
 2. `UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_` (BOUND27's keep-k golden raft
    line is waiting for the C06 apply digest line), `python3 scripts/gen_commands_md.py`.
 3. `cargo test --workspace --features azctl/dev,azinit/dev`. Expect reds where the lanes met: the RF8 units gate
