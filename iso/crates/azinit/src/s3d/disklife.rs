@@ -1030,24 +1030,73 @@ pub async fn run(node: Arc<Node>) {
         LOOK_SECS.get()
     };
     loop {
+        let looked_at = Placing::of(&node);
+        let advised = node.disklife.drain_advised();
         let n = node.clone();
         let listed = blocking(move || data_disks(&n)).await;
         if let Some(disks) = &listed {
             look(&node, disks).await;
+        }
+        // new drain advice acts at once: the PG engine takes it on its next pass, which waited
+        // up to 30 s (TESTROUND29 repair-budget: a failed disk's groups waited 65 s for the
+        // advice that takes it out of their placement, and nothing was rebuilt meanwhile)
+        if node.disklife.drain_advised() != advised {
+            node.pg.kick.notify_one();
         }
         note_look(&node.startup, listed.is_some());
         if let Some(disks) = &listed {
             upload_records(&node, disks).await;
         }
         // a burn-in that ended sends its record now; a test that changed a disk's readings asks
-        // for the next look now (`/admin/fault` smart_report_now); otherwise the beat holds
+        // for the next look now (`/admin/fault` smart_report_now); so does another map, or a disk
+        // that failed or came back, since this look ([`Placing`]); otherwise the beat holds
         let mut waited = 0;
-        while waited < every && !node.store.faults.take_disk_sample() {
+        while waited < every
+            && !node.store.faults.take_disk_sample()
+            && !Placing::of(&node).changed_since(&looked_at)
+        {
             tokio::select! {
                 _ = node.burnins.ended.notified() => break,
                 _ = tokio::time::sleep(Duration::from_secs(1)) => waited += 1,
             }
         }
+    }
+}
+
+/// What a look's verdicts follow from besides the disks' readings: the map this node holds and the
+/// disks its shard store serves. A change of either ends the beat, so the next look comes at once
+/// (TESTROUND29): a map that lets in a disk this node never burned in is paged
+/// (`disk_attention`) within seconds, not at the next beat (it had such a disk In for 6 s between
+/// two beats, and no look saw it); a disk taken back loses the drain advice its failed writes
+/// earned within seconds (it kept it until the next beat and took no new shard).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placing {
+    epoch: Option<u64>,
+    serving: Vec<u32>,
+}
+
+impl Placing {
+    fn of(node: &Node) -> Placing {
+        let mut serving = node
+            .shards
+            .get()
+            .map(|s| s.store.serving_ids())
+            .unwrap_or_default();
+        serving.sort_unstable();
+        Placing {
+            epoch: node
+                .control
+                .map()
+                .and_then(|m| m.current())
+                .map(|c| c.map.epoch),
+            serving,
+        }
+    }
+
+    /// Whether the node took another map, or a disk failed or came back, since `looked`. A map
+    /// gone (none held now) is no new one.
+    fn changed_since(&self, looked: &Placing) -> bool {
+        (self.epoch.is_some() && self.epoch != looked.epoch) || self.serving != looked.serving
     }
 }
 

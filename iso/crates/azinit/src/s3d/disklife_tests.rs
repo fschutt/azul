@@ -579,6 +579,34 @@ fn a_disk_holding_the_metadata_group_is_burned_in_but_never_offered_for_pulling(
     remove_shard_dir(&data2).unwrap();
 }
 
+/// TESTROUND29: no-burn-in-record-never-in's map had the unburned disk In for 6 s between two
+/// 60 s beats, so no look saw it and the node never paged; disk-returns' disk, taken back, kept
+/// the drain advice of its failed writes until the next beat and took no shard. A new map, and a
+/// disk that fails or comes back, end the beat.
+#[test]
+fn testround29_a_new_map_or_a_disk_back_ends_the_beat() {
+    let p = |epoch: Option<u64>, serving: &[u32]| Placing {
+        epoch,
+        serving: serving.to_vec(),
+    };
+    let looked = p(Some(1), &[1, 2, 3]);
+    assert!(!p(Some(1), &[1, 2, 3]).changed_since(&looked));
+    assert!(p(Some(2), &[1, 2, 3]).changed_since(&looked), "a new map");
+    assert!(p(Some(1), &[1, 3]).changed_since(&looked), "a disk failed");
+    assert!(
+        p(Some(1), &[1, 2, 3, 4]).changed_since(&looked),
+        "a disk back"
+    );
+    assert!(
+        !p(None, &[1, 2, 3]).changed_since(&looked),
+        "no map is no new one"
+    );
+    assert!(
+        p(Some(1), &[]).changed_since(&p(None, &[])),
+        "the first map"
+    );
+}
+
 /// Test review 3/4: a disk look that could not list the disks still counted as the first look, and
 /// the first drain advice then went out empty (K4-8). Driven through the monitor's own step.
 #[test]
