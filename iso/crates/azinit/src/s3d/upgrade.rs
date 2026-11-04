@@ -26,15 +26,19 @@
     )
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::outcome::Read;
 use azlin_proto::release;
+use azlin_proto::units::{NodeClock, Secs, UnixSecs};
+use serde::{Deserialize, Serialize};
 
+use super::release_floor::Floor;
 use super::Node;
+use crate::util::durable::{Durable, DurableFile};
 use crate::util::now;
 
 pub const NEXT_DIR: &str = "/run/azlin/next";
@@ -644,14 +648,137 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     }
 }
 
+/// The state-home file that remembers the releases this node handed over to init (K4).
+pub const HANDOVER_FILE: &str = "handovers.json";
+
+/// How long a release this node handed over to init, and does not run, is not handed over again
+/// while the control row still asks for it. It is init's quiet period between two rollbacks
+/// (`init::upgrade::ROLLBACK_QUIET_SECS` is this constant): init rolls a crash-looping release
+/// back once a day, so a second hand-over of the same release inside that day could not be rolled
+/// back again, and the node would stay on the bad slot with s3d down (REVIEW28 B2-2).
+pub const HANDOVER_QUIET: Secs = Secs::new(24 * 3600);
+
+/// The quiet period of a build: a release image keeps init's day; the dev suites (process mode, no
+/// init) run in seconds.
+pub const fn handover_quiet(dev: bool) -> Secs {
+    if dev {
+        Secs::new(30)
+    } else {
+        HANDOVER_QUIET
+    }
+}
+
+/// The releases handed over to init that the control row still asks for, and when (this node's
+/// clock). The node's only memory of a hand-over that worked and whose release did not come up:
+/// the process is replaced by the hand-over, so a local of [`run`] forgets it, and after init's
+/// rollback the old release would hand the node over to the same bad release again, minutes
+/// after the boot (the row still asks for it), until init's quiet period forbids the rollback.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handovers {
+    #[serde(default)]
+    tried: BTreeMap<String, UnixSecs<NodeClock>>,
+}
+
+impl Handovers {
+    /// The node hands over to `version` at `at`.
+    pub fn record(&mut self, version: &str, at: UnixSecs<NodeClock>) {
+        self.tried.insert(version.to_string(), at);
+    }
+
+    /// The hand-over to `version` did not happen after all (init took it back at once).
+    pub fn forget(&mut self, version: &str) {
+        self.tried.remove(version);
+    }
+
+    /// Keeps what `desired` still asks for; the row asking for another release (or none) ends the
+    /// memory of the others. A release that ran and was rolled back later stays remembered while
+    /// the row asks for it.
+    pub fn keep_only(&mut self, desired: Option<&str>) {
+        self.tried.retain(|v, _| Some(v.as_str()) == desired);
+    }
+
+    /// Why `want` is not handed over again: it was, `quiet` has not passed, and the node does not
+    /// run it. A stamp from the future (a clock that stepped back) keeps it blocked.
+    pub fn blocks(
+        &self,
+        want: &str,
+        running: &str,
+        now: UnixSecs<NodeClock>,
+        quiet: Secs,
+    ) -> Option<String> {
+        if want == running {
+            return None;
+        }
+        let at = *self.tried.get(want)?;
+        match now.since(at) {
+            Some(age) if age >= quiet => None,
+            _ => Some(format!(
+                "handed over to it at {} and the node runs {running}: not tried again for {} s \
+                 unless the row stops asking for it (init rolls a release back once a day)",
+                azlin_proto::time::rfc3339(at.get()),
+                quiet.get()
+            )),
+        }
+    }
+}
+
+/// Writes the hand-over of `want` down before it is made: init may take the machine away at once,
+/// and a release that crash-loops must find the record on the next boot. A record that cannot be
+/// written means no hand-over.
+fn record_handover(
+    memory: &Durable<Handovers>,
+    want: &str,
+    now: UnixSecs<NodeClock>,
+) -> Result<(), String> {
+    let ((), saved) = memory.update(|h| h.record(want, now));
+    saved.map_err(|e| {
+        format!(
+            "the hand-over to {want} could not be recorded ({HANDOVER_FILE}: {e}): not handed over"
+        )
+    })
+}
+
+/// Ends the memory of every release the control row stopped asking for. Only on a fresh control
+/// state that holds this node's row: a cache that lost the row forgets nothing.
+fn sync_handovers(memory: &Durable<Handovers>, desired: Option<&str>, fresh: bool) {
+    if !fresh {
+        return;
+    }
+    let ((), saved) = memory.update(|h| h.keep_only(desired));
+    if let Err(e) = saved {
+        log::warn!(target: "azlin::upgrade", "{HANDOVER_FILE}: {e}");
+    }
+}
+
+/// Whether the loop acts on the row's `want` now. A halt (`rollout_halt`) freezes the way forward;
+/// the way back stays open: a downgrade the operator allowed with a release key's permission
+/// (`azctl rollback --permission`) is followed under a halt. `azctl rollback` and the runbook call
+/// a rollback the way out of a halt, and the alerts send the operator to halt first (REVIEW28 N1:
+/// the halt was checked before the row was read, so the rollback was written and never taken).
+fn follows_row(halted: bool, want: &str, floor: &Floor, now: UnixSecs<NodeClock>) -> bool {
+    !halted || floor.allowed(want, now)
+}
+
 pub async fn run(node: Arc<Node>) {
     let poll = Duration::from_secs(node.cfg.dev.upgrade_poll_secs.map_or(
         super::Intervals::AS_BUILT.upgrade_poll,
         azlin_proto::units::Secs::get,
     ));
     let backoff = i64::try_from(super::Intervals::AS_BUILT.handover_backoff).unwrap_or(i64::MAX);
+    let quiet = handover_quiet(super::dev_build());
     let mut failed_at: HashMap<String, i64> = HashMap::new();
     let mut last_wait: Option<(String, i64)> = None;
+    // the releases handed over to init, across the restarts a hand-over makes (this loop is its
+    // only user): `failed_at` above dies with the process the hand-over replaces
+    let (handovers, problem) = Durable::<Handovers>::load(
+        Some(DurableFile::new(
+            node.home.file(super::state::StateFile::Handovers),
+        )),
+        1 << 20,
+    );
+    if let Some(why) = problem {
+        log::warn!(target: "azlin::upgrade", "{HANDOVER_FILE}: {why}; starting without a memory of hand-overs");
+    }
     tokio::time::sleep(poll).await;
     loop {
         tokio::time::sleep(poll).await;
@@ -659,17 +786,39 @@ pub async fn run(node: Arc<Node>) {
             // Out of the block: nothing to upgrade into.
             continue;
         }
-        let want = {
+        let (halted, desired, fresh) = {
             let st = node.control.get();
-            if st.config("rollout_halt") == Some("1") {
-                continue;
-            }
-            match st.my_node.as_ref().and_then(|n| n.desired_release.clone()) {
-                Some(v) if v != node.release => v,
-                _ => continue,
-            }
+            (
+                st.config("rollout_halt") == Some("1"),
+                st.my_node.as_ref().and_then(|n| n.desired_release.clone()),
+                st.my_node.is_some() && node.control.is_fresh(),
+            )
         };
+        sync_handovers(&handovers, desired.as_deref(), fresh);
+        let want = match desired {
+            Some(v) if v != node.release => v,
+            _ => continue,
+        };
+        let followed = {
+            let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner());
+            follows_row(halted, &want, &floor, UnixSecs::new(now()))
+        };
+        if !followed {
+            continue;
+        }
         if failed_at.get(&want).is_some_and(|t| now() - t < backoff) {
+            continue;
+        }
+        if let Some(why) =
+            handovers.with(|h| h.blocks(&want, &node.release, UnixSecs::new(now()), quiet))
+        {
+            let repeat = last_wait
+                .as_ref()
+                .is_some_and(|(w, at)| w == &why && now() - at < 3600);
+            if !repeat {
+                log::error!(target: "azlin::upgrade", "upgrade to {want} refused: {why}");
+                last_wait = Some((why, now()));
+            }
             continue;
         }
         // Never below the highest release this node ran, unless the operator allowed it, and never
@@ -741,9 +890,24 @@ pub async fn run(node: Arc<Node>) {
                                 ),
                             );
                             drain(&node).await;
-                            let applied = apply(&node, plan).await;
-                            if applied.is_err() && flagged {
-                                leave_maintenance(&node).await;
+                            // written first, handed over second: init may take the machine away
+                            // at once, and the release that comes up (or the one init rolls back
+                            // to) reads this record before it hands over again
+                            let applied =
+                                match record_handover(&handovers, &want, UnixSecs::new(now())) {
+                                    Ok(()) => apply(&node, plan).await,
+                                    Err(e) => Err(e),
+                                };
+                            if applied.is_err() {
+                                // init took it back (`failed`, or 10 minutes): the 600 s backoff
+                                // below is the rule then, not the day of a hand-over that worked
+                                let ((), saved) = handovers.update(|h| h.forget(&want));
+                                if let Err(e) = saved {
+                                    log::warn!(target: "azlin::upgrade", "{HANDOVER_FILE}: {e}");
+                                }
+                                if flagged {
+                                    leave_maintenance(&node).await;
+                                }
                             }
                             applied
                         }
@@ -1035,6 +1199,193 @@ mod tests {
         );
         assert_eq!(f[1].driver, None);
         assert_eq!(pci_functions(&sys.path().join("nothing")), Read::Absent);
+    }
+
+    fn node_time(t: i64) -> UnixSecs<NodeClock> {
+        UnixSecs::new(t)
+    }
+
+    fn handovers_file(dir: &std::path::Path) -> DurableFile {
+        DurableFile::new(dir.join(HANDOVER_FILE))
+    }
+
+    /// REVIEW28 B2-2: a hand-over that worked and whose release did not come up never reached the
+    /// loop's `failed_at` (the process was replaced); after init's rollback the old release
+    /// started again with an empty map, read the same row, and handed the node over to the same
+    /// bad release minutes after the boot, until init's quiet period forbade the second rollback
+    /// and the node stayed on the bad slot with s3d down. The record of a hand-over is kept until
+    /// the row stops asking for the release.
+    #[test]
+    fn a_release_handed_over_and_not_running_is_not_handed_over_again_within_the_quiet_period() {
+        let t = node_time(1_000_000);
+        let mut h = Handovers::default();
+        assert_eq!(
+            h.blocks("vBAD", "vOLD", t, HANDOVER_QUIET),
+            None,
+            "nothing handed over yet"
+        );
+        h.record("vBAD", t);
+        let why = h
+            .blocks("vBAD", "vOLD", t.plus(Secs::new(300)), HANDOVER_QUIET)
+            .expect("handed over five minutes ago and the node runs the old release");
+        assert!(why.contains("vOLD") && why.contains("86400 s"), "{why}");
+        assert_eq!(
+            h.blocks("vBAD", "vBAD", t.plus(Secs::new(300)), HANDOVER_QUIET),
+            None,
+            "the node runs it: nothing to hand over"
+        );
+        assert_eq!(
+            h.blocks("vOTHER", "vOLD", t.plus(Secs::new(300)), HANDOVER_QUIET),
+            None,
+            "another release is not blocked"
+        );
+        let last = Secs::new(HANDOVER_QUIET.get() - 1);
+        assert!(
+            h.blocks("vBAD", "vOLD", t.plus(last), HANDOVER_QUIET)
+                .is_some(),
+            "one second before the end of the quiet period"
+        );
+        assert_eq!(
+            h.blocks("vBAD", "vOLD", t.plus(HANDOVER_QUIET), HANDOVER_QUIET),
+            None,
+            "a node that needs a second try gets it after the quiet period"
+        );
+        assert!(
+            h.blocks("vBAD", "vOLD", t.minus(Secs::new(10)), HANDOVER_QUIET)
+                .is_some(),
+            "a stamp from the future (the clock stepped back) keeps it blocked"
+        );
+        // the row asking for something else, or nothing, ends the memory; asking for it keeps it
+        let mut cleared = h.clone();
+        cleared.keep_only(None);
+        assert_eq!(cleared, Handovers::default());
+        let mut other = h.clone();
+        other.keep_only(Some("vOTHER"));
+        assert_eq!(other, Handovers::default());
+        let mut same = h.clone();
+        same.keep_only(Some("vBAD"));
+        assert_eq!(same, h);
+        // a hand-over init took back at once is forgotten
+        let mut taken_back = h.clone();
+        taken_back.forget("vBAD");
+        assert_eq!(taken_back, Handovers::default());
+    }
+
+    /// The record is the one thing the replaced process leaves for the release that comes next:
+    /// it must be on disk when the hand-over is made, and read back by the next process.
+    #[test]
+    fn the_hand_over_memory_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = node_time(2_000_000);
+        let (first, problem) =
+            Durable::<Handovers>::load(Some(handovers_file(dir.path())), 1 << 20);
+        assert_eq!(problem, None, "no file yet is an empty memory");
+        record_handover(&first, "vBAD", t).unwrap();
+        let before = first.get();
+        drop(first);
+        let (second, problem) =
+            Durable::<Handovers>::load(Some(handovers_file(dir.path())), 1 << 20);
+        assert_eq!(problem, None);
+        assert_eq!(second.get(), before, "the next process finds the record");
+        assert!(second
+            .with(|h| h.blocks("vBAD", "vOLD", t.plus(Secs::new(60)), HANDOVER_QUIET))
+            .is_some());
+    }
+
+    /// A hand-over whose record cannot be written is not made: the release that comes up would
+    /// find no record, and the old one would hand the node over again after init's rollback.
+    #[test]
+    fn a_hand_over_whose_record_cannot_be_written_is_not_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-dir");
+        let (memory, _) = Durable::<Handovers>::load(Some(handovers_file(&missing)), 1 << 20);
+        let why = record_handover(&memory, "vBAD", node_time(3_000_000))
+            .expect_err("the directory is not there");
+        assert!(
+            why.contains("vBAD") && why.contains(HANDOVER_FILE) && why.contains("not handed over"),
+            "{why}"
+        );
+        // and one that can be written is
+        let (memory, _) = Durable::<Handovers>::load(Some(handovers_file(dir.path())), 1 << 20);
+        assert_eq!(
+            record_handover(&memory, "vBAD", node_time(3_000_000)),
+            Ok(())
+        );
+    }
+
+    /// A control cache that lost this node's row (or is not fresh) forgets nothing: a release
+    /// the row asked for stays remembered across a poll that failed.
+    #[test]
+    fn a_stale_control_state_does_not_end_the_memory_of_a_hand_over() {
+        let t = node_time(4_000_000);
+        let (memory, _) = Durable::<Handovers>::load(None, 1 << 20);
+        record_handover(&memory, "vBAD", t).unwrap();
+        sync_handovers(&memory, None, false);
+        assert!(
+            memory.with(|h| h.blocks("vBAD", "vOLD", t, HANDOVER_QUIET).is_some()),
+            "stale: nothing is forgotten"
+        );
+        sync_handovers(&memory, Some("vBAD"), true);
+        assert!(
+            memory.with(|h| h.blocks("vBAD", "vOLD", t, HANDOVER_QUIET).is_some()),
+            "still asked for"
+        );
+        sync_handovers(&memory, None, true);
+        assert_eq!(
+            memory.with(|h| h.blocks("vBAD", "vOLD", t, HANDOVER_QUIET)),
+            None,
+            "the row stopped asking (azctl cleared it): a later rollout of it is tried"
+        );
+    }
+
+    /// One quiet period: s3d's refusal to hand over twice and init's refusal to roll back twice
+    /// are the same day, so the old release cannot start the bad one again before init may roll it
+    /// back once more. A release image keeps the day; the dev suites run in seconds.
+    #[test]
+    fn the_quiet_period_is_init_s_day_on_a_release_image() {
+        assert_eq!(HANDOVER_QUIET, Secs::hours(24));
+        assert_eq!(handover_quiet(false), HANDOVER_QUIET);
+        assert_eq!(handover_quiet(true), Secs::new(30));
+        #[cfg(target_os = "linux")]
+        assert_eq!(crate::init::upgrade::ROLLBACK_QUIET_SECS, HANDOVER_QUIET);
+    }
+
+    /// REVIEW28 N1: the loop checked `rollout_halt` before it read `desired_release`, so while a
+    /// rollout was halted the node followed no row at all, a rollback included. `azctl rollback`
+    /// calls itself "the way out of a halt", the runbook and the alerts say halt first and then
+    /// roll back, and followed literally the rollback was written to Turso and never taken.
+    #[test]
+    fn a_halt_stops_the_way_forward_and_not_a_rollback_the_operator_allowed() {
+        let now = node_time(crate::util::now());
+        let mut floor = Floor::default();
+        assert!(floor.ran("v2"));
+        assert!(
+            !follows_row(true, "v3", &Floor::default(), now),
+            "halted: the way forward waits"
+        );
+        assert!(
+            !follows_row(true, "v1", &floor, now),
+            "halted, a downgrade nobody allowed waits"
+        );
+        floor.allow("v1", "azlin-downgrade-v1 key v1 sig");
+        assert!(
+            follows_row(true, "v1", &floor, now),
+            "halted, a downgrade the operator allowed with a release key's permission is followed"
+        );
+        assert!(
+            !follows_row(true, "v3", &floor, now),
+            "the allowance is for that version only"
+        );
+        let later = now.plus(super::super::release_floor::ALLOW_SECS.saturating_add(Secs::new(1)));
+        assert!(
+            !follows_row(true, "v1", &floor, later),
+            "an allowance past its end holds no more"
+        );
+        assert!(
+            follows_row(false, "v3", &Floor::default(), now),
+            "not halted: every row is followed"
+        );
+        assert!(follows_row(false, "v1", &floor, now));
     }
 
     /// K5 (ARCH27 PATTERN upgrade.rs:340): a PCI function whose class does not read fails the

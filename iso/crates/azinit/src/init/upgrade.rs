@@ -502,8 +502,11 @@ pub enum Rollback {
     SwitchTo(String),
 }
 
-/// A rollback is not repeated within this long (no ping-pong between two bad slots).
-pub const ROLLBACK_QUIET_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
+/// A rollback is not repeated within this long (no ping-pong between two bad slots). s3d does
+/// not hand over to a release it already handed over to for as long (`s3d::upgrade::HANDOVER_QUIET`,
+/// REVIEW28 B2-2): one period, one owner, so the old release cannot start the bad one again
+/// before init may roll it back once more.
+pub const ROLLBACK_QUIET_SECS: azlin_proto::units::Secs = crate::s3d::upgrade::HANDOVER_QUIET;
 
 /// A promoted release is switched away from automatically only this long after its promotion. A
 /// release that ran well that long and then crash-loops (a crash, hang or OOM someone may be

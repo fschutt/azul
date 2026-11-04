@@ -107,6 +107,8 @@ registry! {
     LeaderJobs => super::leader_jobs::FILE, Move;
     /// The row version each freeze record (`bucket_frozen`) is of.
     FrozenGenerations => super::status::FROZEN_FILE, Move;
+    /// The releases handed over to init, while the control row asks for them.
+    Handovers => super::upgrade::HANDOVER_FILE, Move;
 }
 
 /// The node's state home ([`super::state_home`]).
