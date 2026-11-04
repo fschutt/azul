@@ -656,17 +656,24 @@ pub fn assess(input: &CheckInput) -> Assessment {
         ));
     }
 
-    // K5: a histogram from a survey that is old, or never ran, says nothing about now
+    // K5: a histogram from a survey that is old, or never ran, says nothing about now. The survey's
+    // stamp is the node's own, read against the time of the node's report on the node's clock, as
+    // the at-risk and scrub rows read theirs (K8; REVIEW28 P2-13: against this computer's clock a
+    // node 40 minutes behind was never green and one 2 hours ahead never stale)
     let stale: Vec<String> = input
         .nodes
         .iter()
         .filter(|n| {
-            n.health
-                .survey_at
-                .is_none_or(|t| input.now.saturating_sub(t) > SURVEY_STALE_SECS.to_i64())
+            n.health.survey_at.is_none_or(|t| {
+                node_now(input, &n.health).saturating_sub(t) > SURVEY_STALE_SECS.to_i64()
+            })
         })
         .map(|n| match n.health.survey_at {
-            Some(t) => format!("{} ({} ago)", n.name, minutes(input.now.saturating_sub(t))),
+            Some(t) => format!(
+                "{} ({} ago)",
+                n.name,
+                minutes(node_now(input, &n.health).saturating_sub(t))
+            ),
             None => format!("{} (never)", n.name),
         })
         .collect();

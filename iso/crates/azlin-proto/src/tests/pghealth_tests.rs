@@ -595,3 +595,36 @@ fn k8_a_node_s_stamps_are_read_on_its_own_clock_not_the_operator_s() {
         a.rows
     );
 }
+
+/// REVIEW28 P2-13: the "survey" row compared the node's `survey_at` (its own clock) with this
+/// computer's now, in the function whose other stamps are read against the time of the node's report.
+/// A node 40 minutes behind that surveys every few minutes was never green, and one 2 hours ahead whose
+/// survey stopped 90 minutes ago passed as fresh (a negative age).
+#[test]
+fn p2_13_the_survey_stamp_is_read_on_the_nodes_own_clock() {
+    let survey_row = |offset: i64, age: i64| {
+        let mut i = input(NOW);
+        i.nodes[0].health = health(NOW + offset);
+        i.nodes[0].health.survey_at = Some(NOW + offset - age);
+        assess(&i).rows.into_iter().find(|r| r.id == "survey")
+    };
+    assert!(
+        survey_row(-40 * 60, 60).is_none(),
+        "40 minutes behind, surveyed a minute ago"
+    );
+    assert!(
+        survey_row(2 * 3600, 60).is_none(),
+        "2 hours ahead, surveyed a minute ago"
+    );
+    let late = survey_row(2 * 3600, 90 * 60).expect("2 hours ahead, surveyed 90 minutes ago");
+    assert_eq!(late.level, Level::Amber);
+    assert!(late.title.contains("90 min ago"), "{}", late.title);
+    for offset in [-40 * 60, 0, 2 * 3600] {
+        let stale = survey_row(offset, 31 * 60).expect("31 minutes since the survey");
+        assert!(
+            stale.title.contains("31 min ago"),
+            "{offset}: {}",
+            stale.title
+        );
+    }
+}
