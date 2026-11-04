@@ -783,13 +783,45 @@ pub async fn update_share_grant<H: HttpPost>(
     id: &str,
     change: impl Fn(&mut crate::control::ShareGrant),
 ) -> Result<Option<crate::control::ShareGrant>, HranaError> {
+    match update_share_grant_with(db, master, id, &Tx::new(), change).await? {
+        ShareWrite::Written(g) => Ok(Some(g)),
+        ShareWrite::NoShare => Ok(None),
+        // the empty transaction has no check of its own
+        ShareWrite::Refused(why) => Err(HranaError::Protocol(why)),
+    }
+}
+
+/// What [`update_share_grant_with`] did.
+#[derive(Debug)]
+pub enum ShareWrite {
+    /// Written: the grant row as signed.
+    Written(crate::control::ShareGrant),
+    /// No such grant: nothing written.
+    NoShare,
+    /// A check of the transaction did not hold: nothing written. The check's reason.
+    Refused(String),
+}
+
+/// [`update_share_grant`] in one transaction with `with` (RF5): its statements and checks first,
+/// then the row's compare-and-set, so the grant changes only together with them and only while
+/// every check holds - never a write decided on a read from before (check-then-act). A row a
+/// writer changed meanwhile is read and changed again, up to [`CAS_TRIES`] times; a check of
+/// `with` that does not hold is [`ShareWrite::Refused`].
+pub async fn update_share_grant_with<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: &str,
+    with: &Tx,
+    change: impl Fn(&mut crate::control::ShareGrant),
+) -> Result<ShareWrite, HranaError> {
     let sql = "update share_grants set perms = ?, cap_bytes = ?, accepted_at = ?, revoked_at = ?, version = ?, sig = ? where id = ? and version = ?";
+    let mine = format!("share grant {id}: changed by another writer");
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from share_grants where id = ?", args![id])
             .await?;
         let Some(r) = rows.first() else {
-            return Ok(None);
+            return Ok(ShareWrite::NoShare);
         };
         let (mut g, version) = (crate::control::rows::row_share_grant(r), r.i64("version"));
         change(&mut g);
@@ -805,8 +837,13 @@ pub async fn update_share_grant<H: HttpPost>(
             id,
             version
         ];
-        if db.execute(sql, values).await? == 1 {
-            return Ok(Some(g));
+        let mut tx = with.clone();
+        tx.cas(Stmt::new(sql, values), mine.clone());
+        match db.commit(&tx).await {
+            Ok(_) => return Ok(ShareWrite::Written(g)),
+            Err(TxError::Refused(why)) if why == mine => continue,
+            Err(TxError::Refused(why)) => return Ok(ShareWrite::Refused(why)),
+            Err(TxError::Failed(e)) => return Err(e),
         }
     }
     Err(conflict(&format!("share grant {id}")))

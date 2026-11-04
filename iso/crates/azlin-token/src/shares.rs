@@ -20,12 +20,21 @@
 
 use azlin_proto::control::{ShareGrant, SHARE_MEMBER_PREFIX};
 use azlin_proto::creds::{self, Perms};
+use azlin_proto::hrana::{Check, Tx};
+use azlin_proto::rowsig::ShareWrite;
 use azlin_proto::{args, rowsig};
 use serde_json::{json, Value as J};
 
 use crate::drives::{self, Drive};
 use crate::{db_err, ApiResult, Request, Response, Service};
 use azlin_proto::hrana::HttpPost;
+
+/// Why the end of a share is refused: it was ended meanwhile (REVIEW28 T1-5).
+const SHARE_ENDED: &str = "the share was ended meanwhile";
+/// Why an accept is refused: the share was accepted or ended meanwhile.
+const SHARE_TAKEN: &str = "the share was accepted or ended meanwhile";
+/// Why an accept is refused: the share's cap does not fit what is left of the grantee's quota.
+const QUOTA_TOO_SMALL: &str = "the share does not fit what is left of the drive's quota";
 
 /// Shares one drive gives or receives at most.
 pub const SHARES_MAX: i64 = 64;
@@ -283,36 +292,85 @@ pub async fn accept<H: HttpPost>(
         ));
     }
     if g.accepted_at.is_some() {
+        // taken before (a repeat of this request, whose first try may have failed after the
+        // grant's write): the reservation is done again - a pure recompute - so it is whole
+        // (REVIEW28 T1-5)
+        reserve(svc, &grantee).await?;
         return Ok(Response::json(200, json!({ "share": share_json(&g) })));
     }
+    let too_small = || {
+        let why = format!(
+            "the share's {} bytes do not fit what is left of this drive's quota",
+            g.cap_bytes.get()
+        );
+        Response::error(409, "quota_too_small", why)
+    };
     if g.perms == "rw" {
         let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
         let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
         let caps = rows.first().map_or(0, |r| r.i64("caps"));
         if caps.saturating_add(g.cap_bytes.to_i64()) >= grantee.quota_bytes {
-            let why = format!(
-                "the share's {} bytes do not fit what is left of this drive's quota",
-                g.cap_bytes.get()
-            );
-            return Err(Response::error(409, "quota_too_small", why));
+            return Err(too_small());
         }
     }
     let master = svc.current_master().await?;
-    let taken = rowsig::update_share_grant(&svc.db, &master, sid, |x| {
+    // the grant, its log line and the checks they depend on are one transaction: not accepted or
+    // ended meanwhile, and - the read above repeated where it counts - the cap still fits (two
+    // accepts at once both fitted before)
+    let detail = format!("{} {} from {}", g.perms, g.prefix, g.owner_drive);
+    let mut with = Tx::new();
+    with.check(
+        Check::Exists(
+            "select 1 from share_grants where id = ? and accepted_at is null and revoked_at is null"
+                .into(),
+            args![sid],
+        ),
+        SHARE_TAKEN,
+    );
+    if g.perms == "rw" {
+        let fits = "select 1 where (select coalesce(sum(cap_bytes), 0) from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null) + ? < ?";
+        with.check(
+            Check::Exists(
+                fits.into(),
+                args![id, g.cap_bytes.to_i64(), grantee.quota_bytes],
+            ),
+            QUOTA_TOO_SMALL,
+        );
+    }
+    with.push(azlin_proto::stmts::lockdown_log(
+        id,
+        now,
+        "share_accepted",
+        &member,
+        Some(&*detail),
+    ));
+    let accept = |x: &mut ShareGrant| {
         if x.accepted_at.is_none() && x.revoked_at.is_none() {
             x.accepted_at = Some(now);
         }
-    })
-    .await
-    .map_err(db_err)?
-    .ok_or_else(|| Response::error(404, "no_such_share", "unknown share"))?;
+    };
+    let taken = match rowsig::update_share_grant_with(&svc.db, &master, sid, &with, accept)
+        .await
+        .map_err(db_err)?
+    {
+        ShareWrite::Written(taken) => taken,
+        // accepted meanwhile by the other device of this drive, or ended
+        ShareWrite::Refused(why) if why == SHARE_TAKEN => {
+            let now_g = load_grant(svc, sid).await?;
+            if now_g.revoked_at.is_some() {
+                return Err(Response::error(
+                    409,
+                    "share_revoked",
+                    "this share was revoked",
+                ));
+            }
+            now_g
+        }
+        ShareWrite::Refused(why) if why == QUOTA_TOO_SMALL => return Err(too_small()),
+        ShareWrite::Refused(why) => return Err(Response::error(503, "try_again", why)),
+        ShareWrite::NoShare => return Err(Response::error(404, "no_such_share", "unknown share")),
+    };
     reserve(svc, &grantee).await?;
-    let detail = format!(
-        "{} {} from {}",
-        taken.perms, taken.prefix, taken.owner_drive
-    );
-    let log = azlin_proto::stmts::lockdown_log(id, now, "share_accepted", &member, Some(&*detail));
-    svc.db.execute_many(&[log]).await.map_err(db_err)?;
     Ok(Response::json(200, json!({ "share": share_json(&taken) })))
 }
 
@@ -337,40 +395,65 @@ pub async fn end<H: HttpPost>(
     } else {
         return Err(Response::error(404, "no_such_share", "unknown share"));
     };
-    if g.revoked_at.is_some() {
-        return Ok(Response::json(200, json!({ "share": share_json(&g) })));
-    }
-    let master = svc.current_master().await?;
-    let ended = rowsig::update_share_grant(&svc.db, &master, sid, |x| {
-        if x.revoked_at.is_none() {
-            x.revoked_at = Some(now);
+    // Already ended (the other side's end, or a repeat of this request whose first try failed after
+    // the grant's write): the grantee's cap is given back all the same below - a pure recompute -
+    // so the end is whole (REVIEW28 T1-5).
+    let ended = if g.revoked_at.is_some() {
+        g
+    } else {
+        let master = svc.current_master().await?;
+        // the grant's end, the signed revocation of the share's credentials and the two log lines
+        // are one transaction: a failure in any leaves nothing, and a second end at once writes
+        // no second revocation or line
+        let detail = format!("{} {}", g.prefix, g.id);
+        let share_member = format!("{SHARE_MEMBER_PREFIX}{sid}");
+        let mut with = Tx::new();
+        with.check(
+            Check::Exists(
+                "select 1 from share_grants where id = ? and revoked_at is null".into(),
+                args![sid],
+            ),
+            SHARE_ENDED,
+        )
+        .push(drives::revocation(
+            &master,
+            &g.owner_drive,
+            Some(share_member),
+            now,
+        ))
+        .push(azlin_proto::stmts::lockdown_log(
+            &g.owner_drive,
+            now,
+            action,
+            &member,
+            Some(&*detail),
+        ))
+        .push(azlin_proto::stmts::lockdown_log(
+            &g.grantee_drive,
+            now,
+            action,
+            &member,
+            Some(&*detail),
+        ));
+        let end = |x: &mut ShareGrant| {
+            if x.revoked_at.is_none() {
+                x.revoked_at = Some(now);
+            }
+        };
+        match rowsig::update_share_grant_with(&svc.db, &master, sid, &with, end)
+            .await
+            .map_err(db_err)?
+        {
+            ShareWrite::Written(ended) => ended,
+            // ended meanwhile (by the other side, or by this request twice at once): the grant
+            // as it is now
+            ShareWrite::Refused(why) if why == SHARE_ENDED => load_grant(svc, sid).await?,
+            ShareWrite::Refused(why) => return Err(Response::error(503, "try_again", why)),
+            ShareWrite::NoShare => {
+                return Err(Response::error(404, "no_such_share", "unknown share"))
+            }
         }
-    })
-    .await
-    .map_err(db_err)?
-    .ok_or_else(|| Response::error(404, "no_such_share", "unknown share"))?;
-    let detail = format!("{} {}", ended.prefix, ended.id);
-    let share_member = format!("{SHARE_MEMBER_PREFIX}{sid}");
-    svc.db
-        .execute_many(&[
-            drives::revocation(&master, &ended.owner_drive, Some(share_member), now),
-            azlin_proto::stmts::lockdown_log(
-                &ended.owner_drive,
-                now,
-                action,
-                &member,
-                Some(&*detail),
-            ),
-            azlin_proto::stmts::lockdown_log(
-                &ended.grantee_drive,
-                now,
-                action,
-                &member,
-                Some(&*detail),
-            ),
-        ])
-        .await
-        .map_err(db_err)?;
+    };
     if ended.accepted_at.is_some() {
         // the grantee's cap comes back to it, whichever side ended the share
         let grantee = if ended.grantee_drive == id {

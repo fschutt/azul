@@ -1531,3 +1531,207 @@ fn t1_3_one_drive_that_cannot_be_handed_over_does_not_hold_the_others_back() {
         2
     );
 }
+
+// ---- REVIEW28 T1-5: a share's end and accept are whole or redone ---------------------------------
+
+/// The token of drive `d_y`'s device `f_y`: the grantee of the shares below.
+const GRANTEE: &str = "dt_f_y.0.the-grantee-device-token";
+
+/// Paid drives `d_x` (the owner of a folder) and `d_y` (the grantee, a quota of 1 GiB).
+fn two_drives() -> (Service<Sqlite>, Sqlite) {
+    use azlin_proto::control::{Bucket, ReadOnlyWhy};
+    let (svc, db) = paid_drive();
+    let bucket = Bucket {
+        name: "d-y".into(),
+        block_id: 1,
+        quota_bytes: azlin_proto::units::ByteSize::gib(1),
+        read_only: false,
+        canary: false,
+        created_at: T - 86_400,
+        deleted_at: None,
+        retention_days: azlin_proto::units::Days::new(14),
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: ReadOnlyWhy::Unpaid,
+    };
+    db.stmt(&rowsig::bucket_insert(&master(), &bucket));
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_y', 'd-y', 1, '100GB', {}, 'active', {}, {})",
+        1i64 << 30,
+        T + 30 * 86_400,
+        T - 86_400
+    ));
+    let device = FamilyRow {
+        family: "f_y".into(),
+        drive: "d_y".into(),
+        member: "owner".into(),
+        current_hash: crate::token_hash(GRANTEE),
+        generation: 0,
+        used_hashes: String::new(),
+        created_at: T - 86_400,
+        last_used_at: Some(T - 86_400),
+        revoked_at: None,
+        current_used: true,
+    };
+    db.stmt(&rowsig::family_insert(&master(), &device));
+    db.exec(&format!(
+        "insert into drive_members(drive, member, role, added_at) values('d_y', 'owner', 'owner', {})",
+        T - 86_400
+    ));
+    (svc, db)
+}
+
+/// A request of the grantee's device.
+fn as_grantee(method: &str, path: &str) -> Request {
+    Request {
+        headers: vec![("authorization".into(), format!("Bearer {GRANTEE}"))],
+        ..call(method, path, "{}")
+    }
+}
+
+/// `d_x` shares `shared/` with `d_y` read-write with a cap of `cap` bytes: the share's id.
+fn share_to_grantee(svc: &Service<Sqlite>, cap: i64) -> String {
+    let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "rw", "cap_bytes": cap});
+    let r = ask(
+        svc,
+        call("POST", "/v1/drives/d_x/shares", &body.to_string()),
+        T,
+    );
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    body_of(&r)["share"]["id"]
+        .as_str()
+        .expect("the share's id")
+        .to_string()
+}
+
+/// The quota of `d_y`'s bucket, as nodes read it.
+fn grantee_quota(db: &Sqlite) -> Option<String> {
+    one(db, "select quota_bytes from buckets where name = 'd-y'")
+}
+
+/// REVIEW28 T1-5: ending a share is one transaction - the grant's `revoked_at`, the signed
+/// revocation of the share's credentials and the two log lines. Before, the grant was written
+/// first and the rest after it as independent statements: a failure there left a share that said
+/// "revoked" while its grantee's credentials went on for their 12 h, and the owner's repeat was a
+/// 200 that redid nothing.
+#[test]
+fn t1_5_a_share_end_whose_second_step_fails_is_whole_or_redone() {
+    let (svc, db) = two_drives();
+    let sid = share_to_grantee(&svc, 1000);
+    let r = ask(
+        &svc,
+        as_grantee("POST", &format!("/v1/drives/d_y/shares/{sid}/accept")),
+        T + 5,
+    );
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let full = (1i64 << 30).to_string();
+    assert_eq!(
+        grantee_quota(&db),
+        Some((1i64 << 30).saturating_sub(1000).to_string()),
+        "the cap is off the grantee's quota"
+    );
+    let end = || call("DELETE", &format!("/v1/drives/d_x/shares/{sid}"), "{}");
+    let revoked = |db: &Sqlite| {
+        one(
+            db,
+            &format!("select revoked_at from share_grants where id = '{sid}'"),
+        )
+    };
+    let cut = |db: &Sqlite| {
+        db.count(&format!(
+            "from revocations where drive = 'd_x' and member = 'share:{sid}'"
+        ))
+    };
+    let lines = |db: &Sqlite| db.count("from lockdown_log where action = 'share_revoked'");
+    db.fail_once("insert into revocations");
+    let r = ask(&svc, end(), T + 60);
+    assert!(r.status >= 500, "{}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(revoked(&db), None, "nothing of the end was written");
+    assert_eq!((cut(&db), lines(&db)), (0, 0));
+    // the repeat: whole
+    let r = ask(&svc, end(), T + 120);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(revoked(&db), Some((T + 120).to_string()));
+    assert_eq!(cut(&db), 1, "the credentials are cut once");
+    assert_eq!(lines(&db), 2, "one line on each drive");
+    assert_eq!(grantee_quota(&db), Some(full.clone()), "the cap is back");
+    // asked once more: nothing is written twice
+    let r = ask(&svc, end(), T + 180);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!((cut(&db), lines(&db)), (1, 2));
+}
+
+/// REVIEW28 T1-5: an accept whose reservation (the grantee's bucket quota) failed after the
+/// grant's write is finished by its repeat. Before, the repeat found the grant accepted and
+/// answered 200 without reserving: the grantee wrote into the shared folder on the owner's quota
+/// side, with its own cap never taken off.
+#[test]
+fn t1_5_an_accept_whose_reserve_fails_is_reserved_by_its_repeat() {
+    let (svc, db) = two_drives();
+    let sid = share_to_grantee(&svc, 1000);
+    let accept = || as_grantee("POST", &format!("/v1/drives/d_y/shares/{sid}/accept"));
+    db.fail_once("update buckets");
+    let r = ask(&svc, accept(), T + 5);
+    assert!(r.status >= 500, "{}", body_of(&r));
+    db.assert_spent();
+    let accepted = one(
+        &db,
+        &format!("select accepted_at from share_grants where id = '{sid}'"),
+    );
+    assert_eq!(accepted, Some((T + 5).to_string()), "the grant is accepted");
+    assert_eq!(
+        grantee_quota(&db),
+        Some((1i64 << 30).to_string()),
+        "the reservation failed"
+    );
+    let r = ask(&svc, accept(), T + 60);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        grantee_quota(&db),
+        Some(((1i64 << 30) - 1000).to_string()),
+        "the repeat took the cap off the grantee's quota"
+    );
+    assert_eq!(
+        db.count("from lockdown_log where action = 'share_accepted'"),
+        1,
+        "one line"
+    );
+}
+
+/// REVIEW28 T1-5: the quota check of an accept is part of its transaction. Two accepts at once
+/// both fitted before (each read the caps without the other); the one that finds the other's cap
+/// there when it commits is refused as `quota_too_small`.
+#[test]
+fn t1_5_two_accepts_that_do_not_both_fit_take_one() {
+    let (svc, db) = two_drives();
+    // 600 MB each: together more than the grantee's 1 GiB
+    let cap = 600_000_000;
+    let (first, second) = (share_to_grantee(&svc, cap), share_to_grantee(&svc, cap));
+    assert_ne!(first, second);
+    // the other accept commits right before this one's transaction
+    db.interleave(
+        "insert into lockdown_log",
+        &format!("update share_grants set accepted_at = {T} where id = '{second}'"),
+    );
+    let r = ask(
+        &svc,
+        as_grantee("POST", &format!("/v1/drives/d_y/shares/{first}/accept")),
+        T + 5,
+    );
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "quota_too_small");
+    db.assert_spent();
+    let accepted = |sid: &str| {
+        one(
+            &db,
+            &format!("select accepted_at from share_grants where id = '{sid}'"),
+        )
+    };
+    assert_eq!(accepted(&first), None, "the one that did not fit");
+    assert_eq!(accepted(&second), Some(T.to_string()));
+    assert_eq!(
+        db.count("from lockdown_log where action = 'share_accepted'"),
+        0
+    );
+}
