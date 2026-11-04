@@ -20,6 +20,7 @@ fn report(done: u64, total: u64, kept: u64, failed: &[&str]) -> RestoreReport {
         }],
         listing_ms: Millis::new(5),
         writing_ms: Millis::new(70),
+        ..Default::default()
     }
 }
 
@@ -71,6 +72,33 @@ fn a_restore_passes_only_whole() {
     ] {
         assert!(running.passes().is_err(), "{running:?}");
     }
+}
+
+/// REVIEW28 B4-2: a restore that took a group's deletions from nothing it could verify wrote
+/// every object and failed none, and was reported whole. With an unverified group it is not;
+/// the snapshots it passed over are information. A report from a node before the fields reads.
+#[test]
+fn b4_2_a_restore_with_deletions_the_copy_cannot_confirm_is_not_whole() {
+    let mut r = report(5, 5, 0, &[]);
+    assert!(RestoreState::Done(r.clone()).passes().is_ok());
+    r.passed_over = vec!["root: snap-1.db: no .json beside it".into()];
+    assert!(
+        RestoreState::Done(r.clone()).passes().is_ok(),
+        "a snapshot passed over for an older one is information"
+    );
+    r.unverified = vec!["groups/000001-aa/: no snapshot checks".into()];
+    let why = RestoreState::Done(r.clone()).passes().unwrap_err();
+    assert!(
+        why.contains("cannot confirm") && why.contains("groups/000001-aa/"),
+        "{why}"
+    );
+    let back: RestoreReport = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+    assert_eq!(back, r);
+    let mut old = serde_json::to_value(report(1, 1, 0, &[])).unwrap();
+    old.as_object_mut().unwrap().remove("unverified");
+    old.as_object_mut().unwrap().remove("passed_over");
+    let read: RestoreReport = serde_json::from_value(old).unwrap();
+    assert!(read.unverified.is_empty() && read.passed_over.is_empty());
 }
 
 /// Each state reads back as itself; its name is the wire's `state`.

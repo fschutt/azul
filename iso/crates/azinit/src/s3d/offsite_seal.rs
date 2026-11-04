@@ -48,6 +48,18 @@ pub enum SealError {
     Plain(String),
 }
 
+/// Why a sealed file did not open into a file of its own ([`open_file`]): the file is at fault
+/// ([`SealError`]), or this server could not read or write the files.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SealFileError {
+    /// Not sealed under this key, damaged, or refused as plain.
+    #[error("{0}")]
+    Seal(SealError),
+    /// This server's own files: a full disk, a failing one.
+    #[error("{0}")]
+    Io(String),
+}
+
 /// What a server with a key does with a file of the copy that is not sealed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlainFiles {
@@ -217,35 +229,39 @@ pub fn seal_file(
 }
 
 /// Opens the file `src` of `path` into the file `dst` when it is sealed; false (and nothing
-/// written) when it is a plain file `plain` allows ([`PlainFiles`]).
+/// written) when it is a plain file `plain` allows ([`PlainFiles`]). The error says whose fault
+/// it is: the file's (a key it was not sealed under, damage, a plain file refused) or this
+/// server's own files (REVIEW28 B4-2: a restore passes over a damaged snapshot and stops at a
+/// configuration or a disk).
 pub fn open_file(
     key: Option<&[u8; 32]>,
     path: &str,
     src: &std::path::Path,
     dst: &std::path::Path,
     plain: PlainFiles,
-) -> Result<bool, String> {
-    let mut r = std::io::BufReader::new(
-        std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?,
-    );
+) -> Result<bool, SealFileError> {
+    let io = |e: std::io::Error, file: &std::path::Path| {
+        SealFileError::Io(format!("{}: {e}", file.display()))
+    };
+    let mut r = std::io::BufReader::new(std::fs::File::open(src).map_err(|e| io(e, src))?);
     let mut mark = [0u8; 16];
-    let n = r.read(&mut mark).map_err(|e| e.to_string())?;
+    let n = r.read(&mut mark).map_err(|e| io(e, src))?;
     if mark.get(..n) != Some(MAGIC.as_slice()) {
-        plain_ok(key, path, plain).map_err(|e| e.to_string())?;
+        plain_ok(key, path, plain).map_err(SealFileError::Seal)?;
         return Ok(false);
     }
     let key = key.ok_or_else(|| {
-        format!("{path}: sealed, and node.toml's [offsite] has no key to open it")
+        SealFileError::Seal(SealError::NoKey(format!(
+            "{path}: sealed, and node.toml's [offsite] has no key to open it"
+        )))
     })?;
-    let mut r = std::io::BufReader::new(
-        std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?,
-    );
-    let f = std::fs::File::create(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    let mut r = std::io::BufReader::new(std::fs::File::open(src).map_err(|e| io(e, src))?);
+    let f = std::fs::File::create(dst).map_err(|e| io(e, dst))?;
     let mut w = std::io::BufWriter::new(f);
-    open_to(key, path, &mut r, &mut w).map_err(|e| e.to_string())?;
-    let f = w.into_inner().map_err(|e| e.to_string())?;
+    open_to(key, path, &mut r, &mut w).map_err(SealFileError::Seal)?;
+    let f = w.into_inner().map_err(|e| io(e.into_error(), dst))?;
     // on the disk before the caller renames it into the download's place
-    f.sync_all().map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| io(e, dst))?;
     Ok(true)
 }
 
@@ -364,6 +380,54 @@ mod tests {
         assert_eq!(std::fs::read(&back).unwrap(), data);
         // a plain snapshot (from before the key) is left as it is where read_plain says so
         assert!(!open_file(Some(&KEY), path, &src, &back, PlainFiles::Read).unwrap());
+    }
+
+    /// REVIEW28 B4-2: a restore passes over a snapshot that is damaged and stops at one it could
+    /// not open for a reason that is not the file's: the error says whose fault it is.
+    #[test]
+    fn opening_a_file_says_whether_the_file_or_this_server_is_at_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, back) = (dir.path().join("s.db"), dir.path().join("back.db"));
+        let path = "meta/snap-00000000000000000042.db";
+        std::fs::write(&src, b"plain bytes").unwrap();
+        let sealed = dir.path().join("sealed.db");
+        seal_file(&KEY, path, &src, &sealed).unwrap();
+        let refuse = PlainFiles::Refuse;
+        // the configuration: another key, or none
+        assert!(matches!(
+            open_file(Some(&[1u8; 32]), path, &sealed, &back, refuse),
+            Err(SealFileError::Seal(SealError::OtherKey(_)))
+        ));
+        assert!(matches!(
+            open_file(None, path, &sealed, &back, refuse),
+            Err(SealFileError::Seal(SealError::NoKey(_)))
+        ));
+        // the file: cut short, or plain where every file is sealed
+        let cut = dir.path().join("cut.db");
+        std::fs::write(&cut, &std::fs::read(&sealed).unwrap()[..20]).unwrap();
+        assert!(matches!(
+            open_file(Some(&KEY), path, &cut, &back, refuse),
+            Err(SealFileError::Seal(SealError::Damaged(_)))
+        ));
+        assert!(matches!(
+            open_file(Some(&KEY), path, &src, &back, refuse),
+            Err(SealFileError::Seal(SealError::Plain(_)))
+        ));
+        // this server's: the file is not there, or the file to write cannot be made
+        assert!(matches!(
+            open_file(Some(&KEY), path, &dir.path().join("none"), &back, refuse),
+            Err(SealFileError::Io(_))
+        ));
+        assert!(matches!(
+            open_file(
+                Some(&KEY),
+                path,
+                &sealed,
+                &dir.path().join("no-dir/back.db"),
+                refuse
+            ),
+            Err(SealFileError::Io(_))
+        ));
     }
 
     #[test]

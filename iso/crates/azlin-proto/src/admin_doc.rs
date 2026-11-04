@@ -141,6 +141,16 @@ pub struct RestoreReport {
     pub listing_ms: Millis,
     #[serde(default)]
     pub writing_ms: Millis,
+    /// What the restore could not verify, one line each, naming a group of the copy and never a
+    /// key: no snapshot of it checks (every deletion since each object was copied came back, the
+    /// operator accepted that), or the snapshot its deletions come from is far older than the
+    /// copy's last round. A restore with any is not whole (REVIEW28 B4-2: it reported 0 failed).
+    #[serde(default)]
+    pub unverified: Vec<String>,
+    /// The snapshots of the copy the restore passed over as damaged or torn, `group: name: why`
+    /// (information: an older one was taken).
+    #[serde(default)]
+    pub passed_over: Vec<String>,
 }
 
 impl RestoreReport {
@@ -150,6 +160,12 @@ impl RestoreReport {
         // a restore of nothing passed over nothing (TESTREVIEW27 drill_tests.rs:98)
         if self.total == 0 {
             return Err("the copy listed no object to restore".into());
+        }
+        if let Some(first) = self.unverified.first() {
+            return Err(format!(
+                "{} group(s) with deletions the copy cannot confirm (the first: {first})",
+                self.unverified.len()
+            ));
         }
         if self.failed.is_empty() && here == self.total {
             Ok(format!(

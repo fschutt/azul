@@ -2912,14 +2912,96 @@ fn hand_unrecoverable(node: &Node) {
         .set_unrecoverable(node.offsite.unrecoverable().into_iter().collect());
 }
 
+/// What fetching and checking one snapshot came to ([`good_snapshot`]).
+#[derive(Debug, PartialEq, Eq)]
+enum SnapCheck {
+    /// Downloaded to `local`, opened, and its BLAKE3 is the one its `.json` names; `taken_at` is
+    /// the time its `.json` says it was taken.
+    Good { taken_at: Option<UnixSecs> },
+    /// The provider's copy is wrong (no `.json`, torn, damaged): pass over it, an older one may be
+    /// fine.
+    Bad(String),
+}
+
+/// Why a fetch from the copy failed: the target's answer, a body that broke off on the way, or
+/// this server's own disk.
+#[derive(Debug)]
+enum FetchErr {
+    Dav(DavError),
+    Broke(String),
+    Local(String),
+}
+
+impl std::fmt::Display for FetchErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FetchErr::Dav(e) => write!(f, "{e}"),
+            FetchErr::Broke(e) | FetchErr::Local(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl FetchErr {
+    /// Worth asking again: the target did not answer, timed out or broke the body off, or said
+    /// 408, 425, 429 or a 5xx. A refusal, a missing key or a full disk of ours stay what they are.
+    fn transient(&self) -> bool {
+        match self {
+            FetchErr::Dav(DavError::Http(_)) | FetchErr::Broke(_) => true,
+            FetchErr::Dav(DavError::Status { status, .. }) => {
+                matches!(*status, 408 | 425 | 429 | 500..=504)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A fetch from the copy tried up to three times while the target is at fault for now (the first
+/// again after 5 s, the second after 30 s, divided in a test by the client's [`Limits`]). A
+/// restore that passed over a snapshot because the provider said 503 once took the deletions of
+/// an older one, and reported itself whole (REVIEW28 B4-2).
+async fn retry_fetch<T, Fut>(dav: &DavClient, mut f: impl FnMut() -> Fut) -> Result<T, FetchErr>
+where
+    Fut: std::future::Future<Output = Result<T, FetchErr>>,
+{
+    let mut waits = [dav.limits.of(Secs::new(5)), dav.limits.of(Secs::new(30))].into_iter();
+    loop {
+        match f().await {
+            Err(e) if e.transient() => match waits.next() {
+                Some(wait) => {
+                    log::warn!(target: "azlin::offsite", "the copy did not give the file ({e}): asking again in {}", secs_text(wait));
+                    tokio::time::sleep(wait).await;
+                }
+                None => return Err(e),
+            },
+            other => return other,
+        }
+    }
+}
+
+/// What a restore found of one group's snapshots ([`pick_snapshot`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SnapshotPick {
+    /// The index of the newest snapshot that checks, downloaded to `local`.
+    pub index: Option<u64>,
+    /// How many snapshots the copy lists.
+    pub listed: usize,
+    /// The snapshots passed over before it, as `name: why`.
+    pub passed_over: Vec<String>,
+    /// When the chosen snapshot was taken, by its `.json`.
+    pub taken_at: Option<UnixSecs>,
+}
+
 /// The newest snapshot in the copy that checks, downloaded to `local` (opened when sealed): its
 /// `.json` is there and the bytes give the BLAKE3 it names. A snapshot without it, torn (a server
 /// that died mid-upload before the parts) or damaged is passed over for the next older one, each
-/// said. None when no snapshot checks.
-async fn newest_good_snapshot(
+/// said. A snapshot that could not be fetched (the provider's error after its retries, a body that
+/// broke off, a full disk here, a key that is not the file's) is not passed over: it stops the
+/// restore, which an older snapshot would answer with a wrong set of deletions and a report of a
+/// whole restore (REVIEW28 B4-2).
+pub(crate) async fn pick_snapshot(
     dav: &DavClient,
     local: &std::path::Path,
-) -> Result<Option<u64>, String> {
+) -> Result<SnapshotPick, String> {
     let mut snaps: Vec<String> = dav
         .list("meta/")
         .await
@@ -2928,56 +3010,108 @@ async fn newest_good_snapshot(
         .filter(|n| n.starts_with("snap-") && n.ends_with(".db"))
         .collect();
     snaps.sort();
+    let mut pick = SnapshotPick {
+        listed: snaps.len(),
+        ..SnapshotPick::default()
+    };
     while let Some(name) = snaps.pop() {
         let at = format!("meta/{name}");
-        match good_snapshot(dav, &at, local).await {
-            Ok(true) => {
-                let index = name
-                    .trim_start_matches("snap-")
-                    .trim_end_matches(".db")
-                    .parse()
-                    .map_err(|_| format!("{name}: no index"))?;
-                return Ok(Some(index));
+        match good_snapshot(dav, &at, local)
+            .await
+            .map_err(|e| format!("snapshot {at}: {e}"))?
+        {
+            SnapCheck::Good { taken_at } => {
+                pick.index = Some(
+                    name.trim_start_matches("snap-")
+                        .trim_end_matches(".db")
+                        .parse()
+                        .map_err(|_| format!("{name}: no index"))?,
+                );
+                pick.taken_at = taken_at;
+                return Ok(pick);
             }
-            Ok(false) => {}
-            Err(e) => crate::event!(
-                log::Level::Warn,
-                "offsite_error",
-                "the restore passes over snapshot {at}: {e}"
-            ),
+            SnapCheck::Bad(why) => {
+                crate::event!(
+                    log::Level::Warn,
+                    "offsite_error",
+                    "the restore passes over snapshot {at}: {why}"
+                );
+                pick.passed_over.push(format!("{name}: {why}"));
+            }
         }
     }
-    Ok(None)
+    Ok(pick)
 }
 
-/// Whether the snapshot at `at` checks; downloaded (and opened) to `local` when it does.
-async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Result<bool, String> {
-    let Some(info) = dav
-        .get_meta(&sidecar_path(at), SMALL_MAX)
-        .await
-        .map_err(dav_err)?
-    else {
-        return Err("no .json beside it: its upload did not finish".into());
+/// [`pick_snapshot`]'s index.
+#[cfg(test)]
+async fn newest_good_snapshot(
+    dav: &DavClient,
+    local: &std::path::Path,
+) -> Result<Option<u64>, String> {
+    Ok(pick_snapshot(dav, local).await?.index)
+}
+
+/// Whether the snapshot at `at` checks; downloaded (and opened) to `local` when it does. `Bad`
+/// is the provider's copy being wrong; `Err` is everything else: the fetch failed after its
+/// retries, the file could not be written here, the key is not the file's.
+async fn good_snapshot(
+    dav: &DavClient,
+    at: &str,
+    local: &std::path::Path,
+) -> Result<SnapCheck, String> {
+    let side = sidecar_path(at);
+    let info = match retry_fetch(dav, || async {
+        dav.get_meta(&side, SMALL_MAX).await.map_err(FetchErr::Dav)
+    })
+    .await
+    {
+        Ok(Some(info)) => info,
+        Ok(None) => {
+            return Ok(SnapCheck::Bad(
+                "no .json beside it: its upload did not finish".into(),
+            ))
+        }
+        Err(FetchErr::Dav(DavError::Damaged(e))) => {
+            return Ok(SnapCheck::Bad(format!("its .json is damaged: {e}")))
+        }
+        Err(e) => return Err(e.to_string()),
     };
-    let info: serde_json::Value =
-        serde_json::from_slice(&info).map_err(|e| format!("its .json: {e}"))?;
-    let want = info
+    let info: serde_json::Value = match serde_json::from_slice(&info) {
+        Ok(v) => v,
+        Err(e) => return Ok(SnapCheck::Bad(format!("its .json: {e}"))),
+    };
+    let Some(want) = info
         .get("blake3")
         .and_then(|b| b.as_str())
-        .ok_or("its .json names no BLAKE3")?
-        .to_string();
+        .map(str::to_string)
+    else {
+        return Ok(SnapCheck::Bad("its .json names no BLAKE3".into()));
+    };
+    let taken_at = info
+        .get("at")
+        .and_then(serde_json::Value::as_i64)
+        .map(UnixSecs::new);
     // its time limit counts from its size as stored (sealed or not); one from before the size
     // was written gets the largest
     let size = info
         .get("size")
         .and_then(serde_json::Value::as_u64)
         .map_or(ByteSize::tib(1), |n| ByteSize::new(seal::sealed_len(n)));
-    let body = dav
-        .get_stream(at, size)
-        .await
-        .map_err(dav_err)?
-        .ok_or("it vanished")?;
-    write_stream(local, body).await?;
+    // the request and the body are one fetch: a body that breaks off is asked for again
+    let fetched = retry_fetch(dav, || async {
+        match dav.get_stream(at, size).await.map_err(FetchErr::Dav)? {
+            None => Ok(false),
+            Some(body) => download_to(local, body).await.map(|()| true),
+        }
+    })
+    .await;
+    match fetched {
+        Ok(true) => {}
+        Ok(false) => return Ok(SnapCheck::Bad("it vanished".into())),
+        Err(FetchErr::Dav(DavError::Damaged(e))) => return Ok(SnapCheck::Bad(e)),
+        Err(e) => return Err(e.to_string()),
+    }
     // a sealed snapshot (M28) opens into a file of its own, which takes the download's place
     let opened = local.with_extension("open");
     let (key, from, to, path, plain) = (
@@ -2987,21 +3121,30 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
         at.to_string(),
         dav.plain_files(),
     );
-    let hashed = tokio::task::spawn_blocking(move || -> Result<String, String> {
+    let hashed = tokio::task::spawn_blocking(move || -> Result<String, seal::SealFileError> {
         if seal::open_file(key.as_ref(), &path, &from, &to, plain)? {
             crate::util::durable::rename_synced(&to, &from)
-                .map_err(|e| format!("{}: {e}", from.display()))?;
+                .map_err(|e| seal::SealFileError::Io(format!("{}: {e}", from.display())))?;
         }
-        super::meta::sm::file_blake3(&from).map_err(|e| e.to_string())
+        super::meta::sm::file_blake3(&from).map_err(|e| seal::SealFileError::Io(e.to_string()))
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
+    let hashed = match hashed {
+        Ok(h) => h,
+        // damaged, or a plain file where every file is sealed: the provider's copy is wrong
+        Err(seal::SealFileError::Seal(seal::SealError::Damaged(e) | seal::SealError::Plain(e))) => {
+            return Ok(SnapCheck::Bad(e))
+        }
+        // the key is not the file's, or this server cannot read and write its files
+        Err(e) => return Err(e.to_string()),
+    };
     if hashed != want {
-        return Err(format!(
+        return Ok(SnapCheck::Bad(format!(
             "its bytes give BLAKE3 {hashed}, its .json says {want}"
-        ));
+        )));
     }
-    Ok(true)
+    Ok(SnapCheck::Good { taken_at })
 }
 
 /// A group of the copy as a restore reads it: its client, its generation, and its newest
@@ -3051,16 +3194,18 @@ async fn apply_tombstones(
     Ok(())
 }
 
-async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<(), String> {
+/// Writes `body` to the file `path`, synced. A body that breaks off is the target's fault
+/// ([`FetchErr::Broke`]); a file that cannot be made or written is this server's
+/// ([`FetchErr::Local`]).
+async fn download_to(path: &std::path::Path, mut body: BodyStream) -> Result<(), FetchErr> {
     use tokio::io::AsyncWriteExt;
-    let mut f = tokio::fs::File::create(path)
-        .await
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let local = |e: std::io::Error| FetchErr::Local(format!("{}: {e}", path.display()));
+    let mut f = tokio::fs::File::create(path).await.map_err(local)?;
     while let Some(piece) = body.next().await {
-        let piece = piece.map_err(|e| e.to_string())?;
-        f.write_all(&piece).await.map_err(|e| e.to_string())?;
+        let piece = piece.map_err(|e| FetchErr::Broke(e.to_string()))?;
+        f.write_all(&piece).await.map_err(local)?;
     }
-    f.sync_all().await.map_err(|e| e.to_string())
+    f.sync_all().await.map_err(local)
 }
 
 /// The sidecars of the bucket directory `b` in one group's copy, read [`RESTORE_PARALLEL`] at once
@@ -3289,7 +3434,116 @@ pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
     let progress = |v: RestoreState| node.offsite.set_restore(v);
     let from = node.cfg.offsite.restore_from.clone();
     let dir = node.meta_paths.dir.clone();
-    restore_with(&node, &root, from.as_deref(), &dir, &progress).await
+    // the operator's word (a signed node_config row) that a group whose snapshot cannot be
+    // trusted may be restored all the same
+    let options = RestoreOptions {
+        accept_unverified_deletions: node
+            .control
+            .get()
+            .config(ACCEPT_UNVERIFIED_KEY)
+            .is_some_and(|v| v == "true"),
+    };
+    restore_with(&node, &root, from.as_deref(), options, &dir, &progress).await
+}
+
+/// What the operator allows a restore (REVIEW28 B4-2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RestoreOptions {
+    /// Restore a group whose deletions no snapshot of the copy can tell: every deletion since
+    /// each object was copied comes back (and the report says so).
+    pub accept_unverified_deletions: bool,
+}
+
+/// The node_config knob that sets [`RestoreOptions::accept_unverified_deletions`]
+/// (`azctl node-config offsite_accept_unverified_deletions true`, then the restore again).
+pub const ACCEPT_UNVERIFIED_KEY: &str = "offsite_accept_unverified_deletions";
+
+/// How much older than the copy's last round the snapshot a restore takes its deletions from may
+/// be before the report says so: the copier uploads a snapshot every time the server has a new
+/// one, an hour apart or so.
+pub const SNAPSHOT_STALE: Secs = Secs::hours(6);
+
+/// What one group's snapshot means for the restore (REVIEW28 B4-2): an error when the restore
+/// would bring back everything deleted since each object was copied and the operator did not
+/// accept that; a note for the report when the deletions it takes are doubtful; nothing when the
+/// snapshot is the copy's own, recent and whole. `has_objects`: the group holds objects (an empty
+/// young copy is silent).
+fn judge_snapshot(
+    group: &str,
+    pick: &SnapshotPick,
+    copy: Option<&CopyState>,
+    has_objects: bool,
+    accept_unverified: bool,
+) -> Result<Option<String>, String> {
+    if !has_objects {
+        return Ok(None);
+    }
+    match pick.index {
+        None => {
+            // no snapshot was ever taken of a young copy; one the copy says it took is missing
+            let named = copy.and_then(|c| c.snapshot_index);
+            if pick.listed == 0 && named.is_none() {
+                return Ok(None);
+            }
+            let why = if pick.listed == 0 {
+                format!(
+                    "the copy's cursor names snapshot {} and none is listed",
+                    named.unwrap_or_default()
+                )
+            } else if pick.passed_over.is_empty() {
+                format!("{} listed, none checks", pick.listed)
+            } else {
+                pick.passed_over.join("; ")
+            };
+            if accept_unverified {
+                Ok(Some(format!(
+                    "{group}: no snapshot checks ({why}): every deletion since an object was copied comes back"
+                )))
+            } else {
+                Err(format!(
+                    "group {group}: no snapshot of the copy checks ({why}): the restore would bring back everything deleted since each object was copied; to accept that, set node_config {ACCEPT_UNVERIFIED_KEY} to true and run the restore again"
+                ))
+            }
+        }
+        Some(index) => {
+            let late = copy
+                .map(|c| c.updated_at)
+                .zip(pick.taken_at.map(UnixSecs::get))
+                .map(|(round, taken)| round.saturating_sub(taken))
+                .filter(|late| *late > SNAPSHOT_STALE.to_i64());
+            Ok(late.map(|late| {
+                format!(
+                    "{group}: deletions are taken from snapshot {index}, {} h older than the copy's last round",
+                    late / 3600
+                )
+            }))
+        }
+    }
+}
+
+/// The snapshots a restore downloaded, removed when it ends by whatever way (a snapshot is as
+/// large as meta.db, on the metadata SSD).
+#[derive(Default)]
+struct Downloaded(Vec<std::path::PathBuf>);
+
+impl Downloaded {
+    fn add(&mut self, p: &std::path::Path) {
+        self.0.push(p.to_path_buf());
+    }
+}
+
+impl Drop for Downloaded {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            for f in [p.clone(), p.with_extension("open")] {
+                match std::fs::remove_file(&f) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => log::warn!(target: "azlin::offsite", "{}: {e}", f.display()),
+                }
+            }
+        }
+    }
 }
 
 /// [`restore`] into `target` (this server, or a test's), from the copy at `root`, starting at
@@ -3298,6 +3552,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     target: &T,
     root: &DavClient,
     restore_from: Option<&str>,
+    options: RestoreOptions,
     local_dir: &std::path::Path,
     progress: &(dyn Fn(RestoreState) + Send + Sync),
 ) -> Result<RestoreReport, String> {
@@ -3305,24 +3560,38 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     progress(RestoreState::Listing);
     let groups = restore_groups(&copy_groups(root).await?, restore_from)?;
     // each group's newest snapshot that checks, downloaded once, and the bucket directories over
-    // all the groups
+    // all the groups; the downloads are removed whichever way the restore ends
+    let mut downloaded = Downloaded::default();
     let mut gs: Vec<RestoreGroup> = Vec::with_capacity(groups.len());
     let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut unverified: Vec<String> = Vec::new();
+    let mut passed_over: Vec<String> = Vec::new();
     for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
         let local = local_dir.join(format!("restore-snapshot-{i}.db"));
-        let snapshot = newest_good_snapshot(&dav, &local)
-            .await?
-            .map(|index| (index, local));
+        downloaded.add(&local);
+        let group = if g.dir.is_empty() {
+            "root"
+        } else {
+            g.dir.as_str()
+        };
+        let pick = pick_snapshot(&dav, &local)
+            .await
+            .map_err(|e| format!("group {group}: {e}"))?;
         let listed = dav.list("objects/").await.map_err(dav_err)?;
-        if snapshot.is_none() && !listed.is_empty() {
-            crate::event!(
-                log::Level::Warn,
-                "offsite_error",
-                "no snapshot of the copy's {} checks: the restore takes its deletions from the sidecars alone",
-                if g.dir.is_empty() { "root" } else { g.dir.as_str() }
-            );
-        }
+        // what the copy says of its own last round and snapshot: a snapshot the copy names and
+        // does not list, or one far behind its last round, is not a snapshot to trust
+        let copy = load_remote_state(&dav).await?;
+        passed_over.extend(pick.passed_over.iter().map(|w| format!("{group}: {w}")));
+        let note = judge_snapshot(
+            group,
+            &pick,
+            copy.as_ref(),
+            !listed.is_empty(),
+            options.accept_unverified_deletions,
+        )?;
+        unverified.extend(note);
+        let snapshot = pick.index.map(|index| (index, local));
         dirs.extend(listed);
         gs.push(RestoreGroup {
             generation: g.generation,
@@ -3435,13 +3704,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         ));
     }
     let writing_ms = ms_since(writing);
-    for g in &gs {
-        if let Some((_, p)) = &g.snapshot {
-            if let Err(e) = std::fs::remove_file(p) {
-                log::warn!(target: "azlin::offsite", "{}: {e}", p.display());
-            }
-        }
-    }
+    drop(downloaded);
     let buckets: Vec<RestoredBucket> = newest
         .iter()
         .map(|(b, at)| RestoredBucket {
@@ -3450,6 +3713,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         })
         .collect();
     let failed_n = failed.len();
+    let unverified_n = unverified.len();
     let report = RestoreReport {
         done,
         total,
@@ -3459,10 +3723,20 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         buckets,
         listing_ms: Millis::new(listing_ms),
         writing_ms: Millis::new(writing_ms),
+        unverified,
+        passed_over,
     };
     progress(RestoreState::Done(report.clone()));
     // a restore is what a disaster ends with: it reaches node_events either way
-    if failed_n == 0 {
+    if unverified_n > 0 {
+        // names a group, never a key
+        crate::event!(
+            log::Level::Error,
+            "offsite_error",
+            "the off-site restore ended with {unverified_n} group(s) whose deletions are unverified: {}",
+            report.unverified.join("; ")
+        );
+    } else if failed_n == 0 {
         super::status::status_event(
             azlin_proto::events::EventKind::OffsiteRepair,
             format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy; {kept} keys had a version already and kept it"),

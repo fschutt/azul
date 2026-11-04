@@ -40,6 +40,9 @@ struct Dav {
     quota: Option<usize>,
     /// The body of each PROPFIND, in order.
     propfinds: Vec<String>,
+    /// A GET of this path is answered with this status (a target that fails now and then) while
+    /// the count lasts: path -> (status, answers left; `u32::MAX` for good).
+    fail_get: BTreeMap<String, (u16, u32)>,
 }
 
 /// Takes `dir` and everything in it away, as an operator tidying the target would.
@@ -149,6 +152,16 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
                 return reply(StatusCode::METHOD_NOT_ALLOWED, vec![]);
             }
             reply(StatusCode::CREATED, vec![])
+        }
+        "GET" if d.fail_get.get(&path).is_some_and(|(_, left)| *left > 0) => {
+            let Some((status, left)) = d.fail_get.get_mut(&path) else {
+                return reply(StatusCode::INTERNAL_SERVER_ERROR, vec![]);
+            };
+            let status = *status;
+            if *left != u32::MAX {
+                *left -= 1;
+            }
+            reply(StatusCode::from_u16(status).unwrap(), vec![])
         }
         "GET" => match d.files.get(&path) {
             None => reply(StatusCode::NOT_FOUND, vec![]),
@@ -1312,6 +1325,323 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
     for gone in ["d", "p", "x"] {
         assert_eq!(stored(&fresh, gone), None, "{gone}");
     }
+}
+
+// ---- REVIEW28 B4-2: a snapshot that could not be fetched is no snapshot passed over -----------------
+
+/// The copy of two keys `a` and `d` with two snapshots: snapshot 1 (both live) and snapshot 2
+/// (taken after `d` was deleted; the copier does not rewrite a sidecar for a delete, so snapshot
+/// 2 is the only place the delete is in). The indexes of both, the source and the client.
+async fn copy_with_two_snapshots(
+    url: &str,
+    dir: &std::path::Path,
+) -> (Mem, DavClient, (u64, u64), Vec<u8>) {
+    let c = client(url);
+    let src = Mem::new();
+    let (a, d) = (payload("a", 3_000), payload("d", 2_000));
+    src.put("a", &a, 100);
+    src.put("d", &d, 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let snapshot = |name: &str| {
+        let snap = dir.join(name);
+        src.db.lock().unwrap().vacuum_into(&snap).unwrap();
+        let index = *src.index.lock().unwrap();
+        let blake3 = crate::s3d::meta::sm::file_blake3(&snap).unwrap();
+        (
+            VerifiedSnapshot {
+                path: snap,
+                index: Some(index),
+                blake3,
+            },
+            index,
+        )
+    };
+    let (first, i1) = snapshot("snap-a.db");
+    upload_snapshot(&c, &first, 1_000).await.unwrap();
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "d".into(),
+        at: 2_000,
+        if_match: None,
+    });
+    let (second, i2) = snapshot("snap-b.db");
+    assert!(i2 > i1, "the delete is a later log entry");
+    upload_snapshot(&c, &second, 3_000).await.unwrap();
+    (src, c, (i1, i2), a)
+}
+
+/// The provider says 503 for the newest snapshot, for good: the restore passed over it, took the
+/// older snapshot's deletions (the delete of `d` is only in the newer one), brought `d` back and
+/// reported "done, 0 failed". A fetch that failed is not a snapshot that did not check: the
+/// restore stops, and writes nothing.
+#[tokio::test]
+async fn b4_2_a_snapshot_fetch_error_stops_the_restore_instead_of_passing_over_it() {
+    let (url, dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, c, (_, newest), _) = copy_with_two_snapshots(&url, dir.path()).await;
+    let c = c.with_limits_div(1000);
+    dav.lock()
+        .unwrap()
+        .fail_get
+        .insert(format!("/copy/{}", snapshot_path(newest)), (503, u32::MAX));
+    let dst = Mem::new();
+    let e = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .expect_err("the restore went on without the newest snapshot");
+    assert!(e.contains("snap-") && e.contains("503"), "{e}");
+    assert_eq!(stored(&dst, "d"), None, "the deleted key came back");
+    assert_eq!(stored(&dst, "a"), None, "nothing was written");
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("restore-"))
+        .collect();
+    assert!(left.is_empty(), "downloads left on the disk: {left:?}");
+}
+
+/// A 503 that passes: the fetch is asked again, the newest snapshot is used, `d` stays deleted,
+/// and the report is whole.
+#[tokio::test]
+async fn b4_2_a_503_that_passes_is_retried_and_the_newest_snapshot_is_used() {
+    let (url, dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, c, (_, newest), a) = copy_with_two_snapshots(&url, dir.path()).await;
+    let c = c.with_limits_div(1000);
+    dav.lock()
+        .unwrap()
+        .fail_get
+        .insert(format!("/copy/{}", snapshot_path(newest)), (503, 1));
+    let dst = Mem::new();
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stored(&dst, "d"),
+        None,
+        "the delete is in the newest snapshot"
+    );
+    assert_eq!(stored(&dst, "a"), Some(a));
+    assert!(report.passes().is_ok(), "{report:?}");
+    assert!(report.unverified.is_empty() && report.passed_over.is_empty());
+}
+
+/// A snapshot that cannot be written here (no room, a path in the way) is this server's problem,
+/// not a damaged snapshot: the restore stops instead of taking an older one.
+#[tokio::test]
+async fn b4_2_a_snapshot_that_cannot_be_written_here_fails_the_restore() {
+    let (url, _dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, c, _, _) = copy_with_two_snapshots(&url, dir.path()).await;
+    // the file the first group's snapshot goes to is a directory
+    std::fs::create_dir(dir.path().join("restore-snapshot-0.db")).unwrap();
+    let dst = Mem::new();
+    let e = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .expect_err("the restore went on without a snapshot it could not write");
+    assert!(e.contains("restore-snapshot-0.db"), "{e}");
+    assert_eq!(stored(&dst, "d"), None);
+}
+
+/// Snapshots in the copy and none checks (torn at the provider: no `.json`, nor a name that
+/// reads): the restore would bring back everything deleted since each object was copied. It
+/// stops, unless the operator accepts that; accepted, the report says so and does not pass.
+#[tokio::test]
+async fn b4_2_no_snapshot_that_checks_is_unverified() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    {
+        let mut d = dav.lock().unwrap();
+        d.dirs.insert("/copy/meta/".into());
+        d.files
+            .insert(format!("/copy/{}", snapshot_path(7)), vec![1, 2, 3]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dst = Mem::new();
+    let e = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .expect_err("a restore on a copy no snapshot of which checks");
+    assert!(
+        e.contains("no snapshot of the copy checks") && e.contains(ACCEPT_UNVERIFIED_KEY),
+        "{e}"
+    );
+    assert_eq!(stored(&dst, "a"), None);
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions {
+            accept_unverified_deletions: true,
+        },
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.done, 1, "{report:?}");
+    assert_eq!(report.unverified.len(), 1, "{report:?}");
+    assert!(report.unverified[0].contains("no snapshot checks"));
+    assert_eq!(report.passed_over.len(), 1, "{report:?}");
+    let why = report
+        .passes()
+        .expect_err("an unverified restore is not whole");
+    assert!(why.contains("cannot confirm"), "{why}");
+}
+
+/// A snapshot torn at the provider is passed over for the older one, said (the report keeps the
+/// line), and the restore is whole: the torn newest snapshot of a server that died mid-upload is
+/// the normal disaster and must still fall back one hour.
+#[tokio::test]
+async fn b4_2_a_torn_newest_snapshot_is_passed_over_and_the_report_names_it() {
+    let (url, dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, c, (_, newest), a) = copy_with_two_snapshots(&url, dir.path()).await;
+    dav.lock()
+        .unwrap()
+        .files
+        .remove(&format!("/copy/{}", sidecar_path(&snapshot_path(newest))));
+    let dst = Mem::new();
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored(&dst, "a"), Some(a));
+    assert_eq!(report.passed_over.len(), 1, "{report:?}");
+    assert!(report.passed_over[0].contains("no .json"), "{report:?}");
+    assert!(report.unverified.is_empty());
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("restore-"))
+        .collect();
+    assert!(left.is_empty(), "downloads left on the disk: {left:?}");
+}
+
+/// What a snapshot means for the restore, from what the copy says of itself.
+#[test]
+fn b4_2_a_snapshot_far_behind_the_copy_s_last_round_is_a_note_and_a_missing_one_a_refusal() {
+    let pick = |index: Option<u64>, listed: usize, taken_at: Option<i64>| SnapshotPick {
+        index,
+        listed,
+        passed_over: vec![],
+        taken_at: taken_at.map(UnixSecs::new),
+    };
+    let copy = |updated_at: i64, snapshot_index: Option<u64>| CopyState {
+        updated_at,
+        snapshot_index,
+        ..CopyState::default()
+    };
+    let hour = 3_600;
+    // a snapshot of the last hours: nothing to say
+    let fresh = judge_snapshot(
+        "g",
+        &pick(Some(5), 3, Some(1_000)),
+        Some(&copy(1_000 + 2 * hour, Some(5))),
+        true,
+        false,
+    );
+    assert_eq!(fresh, Ok(None));
+    // seven hours behind the copy's last round: a note for the report
+    let late = judge_snapshot(
+        "g",
+        &pick(Some(5), 3, Some(1_000)),
+        Some(&copy(1_000 + 7 * hour, Some(5))),
+        true,
+        false,
+    )
+    .unwrap()
+    .expect("a note");
+    assert!(
+        late.contains("snapshot 5") && late.contains("7 h older"),
+        "{late}"
+    );
+    // no time in its .json (one from an older release): no judgement
+    assert_eq!(
+        judge_snapshot(
+            "g",
+            &pick(Some(5), 1, None),
+            Some(&copy(1_000_000, Some(5))),
+            true,
+            false
+        ),
+        Ok(None)
+    );
+    // none listed and none ever named: a young copy
+    assert_eq!(
+        judge_snapshot(
+            "g",
+            &pick(None, 0, None),
+            Some(&copy(10, None)),
+            true,
+            false
+        ),
+        Ok(None)
+    );
+    // none listed although the cursor names one: refused, or noted when accepted
+    let missing = judge_snapshot(
+        "g",
+        &pick(None, 0, None),
+        Some(&copy(10, Some(9))),
+        true,
+        false,
+    )
+    .expect_err("the copy names a snapshot it does not list");
+    assert!(missing.contains("names snapshot 9"), "{missing}");
+    let accepted = judge_snapshot(
+        "g",
+        &pick(None, 0, None),
+        Some(&copy(10, Some(9))),
+        true,
+        true,
+    )
+    .unwrap()
+    .expect("a note");
+    assert!(accepted.contains("every deletion since an object was copied comes back"));
+    // a group without objects has nothing to restore
+    assert_eq!(
+        judge_snapshot("g", &pick(None, 4, None), None, false, false),
+        Ok(None)
+    );
 }
 
 // ---- the off-site repair of a lost placed chunk --------------------------------------------------
@@ -2842,9 +3172,16 @@ async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
     round(&new, &n.dav, &mut n.state, 400).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let dst = Mem::new();
-    let report = restore_with(&dst, &c, None, dir.path(), &|_| {})
-        .await
-        .unwrap();
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(report.done, 3, "{report:?}");
     assert_eq!(
         stored(&dst, "a"),
@@ -2858,6 +3195,7 @@ async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
         &only,
         &c,
         Some("groups/000001-1f2e3d4c5b6a7980/"),
+        RestoreOptions::default(),
         dir.path(),
         &|_| {},
     )
@@ -2883,9 +3221,16 @@ async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
     let dst = Mem::new();
     *dst.before_commit.lock().unwrap() = Some("k".into());
     let dir = tempfile::tempdir().unwrap();
-    let report = restore_with(&dst, &c, None, dir.path(), &|_| {})
-        .await
-        .unwrap();
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(report.kept, 1, "{report:?}");
     assert_eq!(
         stored(&dst, "k"),

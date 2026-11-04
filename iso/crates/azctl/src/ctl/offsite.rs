@@ -445,10 +445,20 @@ pub fn restore_text(r: &RestoreState) -> String {
             p.dirs,
             p.of_dirs
         ),
-        RestoreState::Done(_) => match r.passes() {
-            Ok(line) => format!("done: {line}"),
-            Err(why) => format!("done, not whole: {why}"),
-        },
+        RestoreState::Done(report) => {
+            let mut out = match r.passes() {
+                Ok(line) => format!("done: {line}"),
+                Err(why) => format!("done, not whole: {why}"),
+            };
+            // what the copy could not confirm, and the snapshots it passed over (never a key)
+            for u in &report.unverified {
+                out.push_str(&format!("\n  unverified: {u}"));
+            }
+            for p in &report.passed_over {
+                out.push_str(&format!("\n  passed over: {p}"));
+            }
+            out
+        }
         RestoreState::Failed { error } => format!("FAILED: {error}"),
     }
 }
