@@ -137,6 +137,57 @@ async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
     assert!(ended.is_ok(), "the half-sent head is still open after 5 s");
 }
 
+/// TESTROUND29: a refusal before the body (here an anonymous PUT; on a node the drive's share of
+/// it, or a control cache too old for writes) was reset under the client, because the connection
+/// closed with the body unread, and the client never read the answer. The front reads the rest
+/// of the body first, so a client that sends all of it reads the 403.
+#[tokio::test]
+async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const LEN: usize = 8 << 20;
+    let (svc, seen) = front(super::s3_config());
+    let front = super::Front(svc, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let conn = crate::s3d::serve_builder(Duration::from_secs(5));
+            let _ = conn.serve_connection_with_upgrades(io, front).await;
+        }
+    });
+    let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let head =
+        format!("PUT /drive-a/k HTTP/1.1\r\nHost: node.test\r\nContent-Length: {LEN}\r\n\r\n");
+    c.write_all(head.as_bytes()).await.expect("head");
+    let sent = tokio::time::timeout(Duration::from_secs(20), c.write_all(&vec![7u8; LEN])).await;
+    assert!(matches!(sent, Ok(Ok(()))), "the body was cut off: {sent:?}");
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match c.read(&mut buf).await {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    answer.extend_from_slice(&buf[..n]);
+                    if answer.windows(4).any(|w| w == b"\r\n\r\n") {
+                        return Ok(());
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    })
+    .await;
+    assert!(matches!(read, Ok(Ok(()))), "no answer read: {read:?}");
+    let text = String::from_utf8_lossy(&answer);
+    assert!(text.starts_with("HTTP/1.1 403"), "{text}");
+    assert!(!seen.stored(), "{:?}", seen.all());
+}
+
 // ---- conformance: how the front treats odd but valid requests ----------------------------------
 
 #[tokio::test]

@@ -20,6 +20,7 @@ pub mod errors;
 #[cfg(test)]
 mod front_tests;
 pub mod limits;
+pub mod linger;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod stub;
 #[cfg(test)]
@@ -2206,7 +2207,18 @@ impl hyper::service::Service<http::Request<hyper::body::Incoming>> for Front {
 
     fn call(&self, req: http::Request<hyper::body::Incoming>) -> Self::Future {
         let front = self.clone();
-        Box::pin(async move { front.call(req.map(s3s::Body::from)).await })
+        Box::pin(async move {
+            // an answer before the body was read goes out after it (`linger`), so a refusal is
+            // read by the client, not reset under it
+            let expect_continue = linger::expects_continue(req.headers());
+            let (parts, body) = req.into_parts();
+            let (body, left) = linger::share(body);
+            let answer = front
+                .call(http::Request::from_parts(parts, s3s::Body::http_body(body)))
+                .await;
+            left.drain(expect_continue).await;
+            answer
+        })
     }
 }
 
