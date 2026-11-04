@@ -2105,7 +2105,10 @@ mod tests {
                     out[i] = self.result(&step["stmt"]);
                     if !self.check_holds(&step["stmt"], changed) {
                         out[i] = Value::Null;
-                        errors[i] = json!({"message": "malformed JSON"});
+                        // the text sqld sends (its statement error, "SQLite error: " and the engine's
+                        // own words), written here and not taken from `hrana`'s GUARD_FAILED: this
+                        // turns red when that stops being a part of what the engine says (P1-3)
+                        errors[i] = json!({"message": "SQLite error: malformed JSON"});
                         refused = true;
                     }
                     continue;
