@@ -155,6 +155,10 @@ restarts, so the next connection takes the last good answer; then the node resta
 through `dns-cache.json`; D36).
 `master-rotation` needs an environment `dev up` by this azctl (the nodes' 30 s `[dev]
 generation_overlap_secs`); it waits out the overlap and checks that the old generation is refused.
+`latency` run alone (`--scenario latency`) brings its environment up on the Raft timing of a release
+(500 ms heartbeat): openraft's append timeout is the heartbeat, and under `--fast-raft` (150 ms) a link of
+100 ms +- 50 ms each way cannot answer an append in time. In an environment on the test timing (a full
+or random run, `--no-up` on a `--fast-raft` one) it injects 25 ms +- 10 ms, and the check names the rule.
 
 Every scenario: starts the load generator (random PUT/GET/HEAD/LIST/DELETE/CAS on `chaos/<name>/`, paced
 to 12 MiB/s and 256 MiB total), applies the fault, undoes it, then `finish` checks I1-I9. The `Expect`

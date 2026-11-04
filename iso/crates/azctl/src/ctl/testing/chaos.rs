@@ -147,7 +147,7 @@ pub const CATALOGUE: &[Scenario] = &[
     },
     Scenario {
         name: "latency",
-        about: "100 ms +- 50 ms on every cluster link",
+        about: "100 ms +- 50 ms on every cluster link, on the Raft timing of a release (25 ms +- 10 ms where the environment runs --fast-raft)",
         needs_proxy: true,
         quick: true,
     },
@@ -497,6 +497,41 @@ pub const LOCAL_DISK_ONLY: &[&str] = &[
     "delete-meta-and-log",
     "bad-config",
 ];
+
+/// Scenarios whose environment runs the Raft timing of a release, not the test timing
+/// (`--fast-raft`): `azctl test chaos --scenario <name>` brings it up that way. openraft's append
+/// timeout is the heartbeat, 150 ms under `--fast-raft` and 500 ms on a release, and a link of
+/// 100 ms +- 50 ms each way (a round trip of 200-300 ms) never answers an append inside 150 ms:
+/// no entry committed and 8 of 8 PUTs answered 503 (TESTROUND29 latency).
+fn production_raft(name: &str) -> bool {
+    name == "latency"
+}
+
+/// Whether the environment `azctl test chaos` brings up for `scenario` runs the test's Raft
+/// timing (`--fast-raft`): every one does, except the environment of a scenario whose fault is
+/// slower than that ([`production_raft`]). A run of the whole catalogue or a random one (no
+/// scenario) shares one environment, on the test timing.
+pub fn fast_raft_for(scenario: Option<&str>) -> bool {
+    !scenario.is_some_and(production_raft)
+}
+
+/// Whether the nodes of `dev` run the test's Raft timing: process mode starts them with
+/// `--fast-raft` when dev.json says so; a VM boots a release's timing whatever dev.json says
+/// (the flag does not reach the guest's s3d).
+fn runs_test_raft_timing(dev: &super::super::dev::DevJson) -> bool {
+    dev.fast_raft && dev.mode != "vms"
+}
+
+/// The latency fault's one-way delay and jitter: the full 100 ms +- 50 ms where the nodes run a
+/// release's Raft timing, 25 ms +- 10 ms where they run the test timing (a round trip of at most
+/// 70 ms inside the 150 ms append timeout, with room for the follower's disk).
+fn latency_rule(test_timing: bool) -> (azlin_proto::units::Millis, azlin_proto::units::Millis) {
+    let (latency, jitter) = if test_timing { (25, 10) } else { (100, 50) };
+    (
+        azlin_proto::units::Millis::new(latency),
+        azlin_proto::units::Millis::new(jitter),
+    )
+}
 
 pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
     let mut suite = Suite::new(&format!("chaos/{name}"));
@@ -1030,7 +1065,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             let rule = match name {
-                "latency" => json!({"latency_ms": 100, "jitter_ms": 50}),
+                "latency" => {
+                    let (latency, jitter) = latency_rule(runs_test_raft_timing(&dev.dev));
+                    json!({"latency_ms": latency.get(), "jitter_ms": jitter.get()})
+                }
                 // "5 % of cluster transfers reset" (the catalogue): the proxy draws per 16 KiB
                 // chunk, so 0.08 % per chunk is about 5 % of 1 MiB shard transfers; 5 % per chunk
                 // reset about 96 % of them (CHAOSBLOCK28, as conn-reset-mid-upload in f9742030)
@@ -1053,7 +1091,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     for p in &ports {
                         proxy.rule(*p, rule.clone()).await?;
                     }
-                    Ok(format!("{} links", ports.len()))
+                    Ok(format!("{} links, rule {rule}", ports.len()))
                 })
                 .await;
             let load = cx.load(name);
@@ -5406,5 +5444,61 @@ mod catalogue_tests {
             assert!(names.contains(a), "the arm {a} is in no catalogue entry");
         }
         assert!(arms.len() >= names.len(), "{arms:?}");
+    }
+
+    /// TESTROUND29 latency: openraft's append timeout is the heartbeat, so on the timing the
+    /// environment runs the fault must leave an append its round trip (twice the slowest one-way
+    /// delay) and 50 ms for the follower's disk. The rule that ran on `--fast-raft` was 200-300 ms
+    /// against 150, and no entry committed: 8 of 8 PUTs answered 503.
+    #[test]
+    fn the_latency_rule_leaves_an_append_its_time_on_both_raft_timings() {
+        for test_timing in [true, false] {
+            let (latency, jitter) = latency_rule(test_timing);
+            let heartbeat = azinit::s3d::raft::RaftNode::config(test_timing).heartbeat_interval;
+            let slowest_round_trip = 2 * (latency.get() + jitter.get());
+            assert!(
+                slowest_round_trip + 50 < heartbeat,
+                "test timing {test_timing}: a round trip of up to {slowest_round_trip} ms \
+                 against an append timeout of {heartbeat} ms"
+            );
+        }
+        let (latency, _) = latency_rule(false);
+        assert!(
+            2 * latency.get() > azinit::s3d::raft::RaftNode::config(true).heartbeat_interval,
+            "the full rule does not fit the test timing: that is why the scenario's own \
+             environment runs a release's"
+        );
+    }
+
+    /// The environment of `latency` run on its own is brought up on a release's Raft timing, the
+    /// others' (and a run of many scenarios, which shares one) on the test timing; a rule is the
+    /// full one only where the nodes run a release's.
+    #[test]
+    fn the_latency_scenario_brings_up_its_own_raft_timing_and_reads_the_one_it_runs_on() {
+        assert!(!fast_raft_for(Some("latency")));
+        for other in CATALOGUE.iter().filter(|s| s.name != "latency") {
+            assert!(fast_raft_for(Some(other.name)), "{}", other.name);
+        }
+        assert!(
+            fast_raft_for(None),
+            "the catalogue and a random run share one"
+        );
+        let process = dev::DevJson {
+            mode: "processes".into(),
+            fast_raft: true,
+            ..Default::default()
+        };
+        let release = dev::DevJson {
+            fast_raft: false,
+            ..process.clone()
+        };
+        // dev.json records --fast-raft, but a VM's s3d never gets the flag
+        let vm = dev::DevJson {
+            mode: "vms".into(),
+            ..process.clone()
+        };
+        assert!(runs_test_raft_timing(&process));
+        assert!(!runs_test_raft_timing(&release));
+        assert!(!runs_test_raft_timing(&vm));
     }
 }

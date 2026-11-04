@@ -9383,7 +9383,9 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             nodes: if v1 { 1 } else { 0 },
             layout: if v1 { "4+2".into() } else { o.layout.clone() },
             no_token: false,
-            fast_raft: true,
+            // the test timing (150 ms heartbeat), except for a scenario whose fault is slower than
+            // that: its own environment runs the Raft timing of a release
+            fast_raft: chaos::fast_raft_for(o.scenario.as_deref()),
             disks_per_node: if v1 { 12 } else { 2 },
             extra_node_args: vec![],
             fault_proxy: o.fault_proxy
