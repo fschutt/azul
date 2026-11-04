@@ -817,38 +817,79 @@ fn rollout_ops(ctl: &Ctl) -> anyhow::Result<super::ops::Ops> {
     super::ops::Ops::new(cfg, ctl.env.clone())
 }
 
+/// How a wait for a node ended. A halt and a time-out both stop the rollout, but only a time-out
+/// takes the release off the node's row ([`clears_the_row`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    /// The node is where the wait wanted it.
+    Reached,
+    /// The time ran out first.
+    TimedOut,
+    /// The operator halted rollouts while the wait ran.
+    Halted,
+}
+
+/// Whether a rollout that stops after `waited` must clear the node's `desired_release`. A time-out
+/// must: the row keeps asking for a release the node did not reach, and when init rolls the node
+/// back, or the node restarts, the old release read the row and handed the node over to the same
+/// bad release again (REVIEW28 B2-2). A halt leaves the row as the operator's halt left it: the
+/// operator decides what the nodes should do next (`azctl rollback`).
+fn clears_the_row(waited: Waited) -> bool {
+    waited == Waited::TimedOut
+}
+
+/// The error a stopped rollout ends with. `cleared` says what became of the node's row when it was
+/// cleared (`None`: it was not).
+fn rollout_stopped(
+    block: &str,
+    node: &str,
+    version: &str,
+    cleared: Option<&anyhow::Result<()>>,
+) -> String {
+    match cleared {
+        None => format!("rollout stopped at {block}/{node}"),
+        Some(Ok(())) => format!(
+            "rollout stopped at {block}/{node}: {version} is desired there no more (desired_release cleared)"
+        ),
+        Some(Err(e)) => format!(
+            "rollout stopped at {block}/{node}: desired_release could NOT be cleared, the node still \
+             asks for {version} ({e:#}); set it to the release the node runs (`azctl rollback`)"
+        ),
+    }
+}
+
 /// Waits until `node` reports `version`, ready or not (a release build without an anchor trusts no
-/// generation until the rollout anchors it, AZLINSEC17 fix 6); `false` on a timeout or a halt.
+/// generation until the rollout anchors it, AZLINSEC17 fix 6); how it ended otherwise.
 async fn wait_for_release(
     ctl: &Ctl,
     node_id: i64,
     name: &str,
     version: &str,
     wait_secs: u64,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Waited> {
     let started = std::time::Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if halted(ctl).await? {
             say!("{name}: rollout halted while waiting");
-            return Ok(false);
+            return Ok(Waited::Halted);
         }
         let st = ctl.statuses().await?;
         let running = |s: &&NodeStatus| s.node_id == node_id;
         let release = st.iter().find(running).and_then(|s| s.release.clone());
         if release.as_deref() == Some(version) {
-            return Ok(true);
+            return Ok(Waited::Reached);
         }
         if started.elapsed() > Duration::from_secs(wait_secs) {
             let shown = release.unwrap_or_else(|| "-".into());
             say!("{name}: not on {version} after {wait_secs} s (reports {shown})");
-            return Ok(false);
+            return Ok(Waited::TimedOut);
         }
     }
 }
 
-/// Waits until `node` reports `version` and ready, then for `soak` healthy seconds (§7.6); `false` on
-/// a timeout or a halt.
+/// Waits until `node` reports `version` and ready, then for `soak` healthy seconds (§7.6); how it
+/// ended otherwise.
 async fn wait_for_node(
     ctl: &Ctl,
     node_id: i64,
@@ -856,14 +897,14 @@ async fn wait_for_node(
     version: &str,
     wait_secs: u64,
     soak_secs: u64,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Waited> {
     let started = std::time::Instant::now();
     let mut healthy_since: Option<std::time::Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(if soak_secs < 30 { 1 } else { 5 })).await;
         if halted(ctl).await? {
             say!("{name}: rollout halted while waiting");
-            return Ok(false);
+            return Ok(Waited::Halted);
         }
         let st = ctl.statuses().await?;
         let mine = st.iter().find(|s| s.node_id == node_id);
@@ -874,7 +915,7 @@ async fn wait_for_node(
             let since = *healthy_since.get_or_insert_with(std::time::Instant::now);
             if since.elapsed() >= Duration::from_secs(soak_secs) {
                 say!("{name}: on {version} and healthy for {soak_secs} s");
-                return Ok(true);
+                return Ok(Waited::Reached);
             }
         } else {
             healthy_since = None;
@@ -885,7 +926,7 @@ async fn wait_for_node(
                 mine.and_then(|s| s.release.clone())
                     .unwrap_or_else(|| "-".into())
             );
-            return Ok(false);
+            return Ok(Waited::TimedOut);
         }
     }
 }
@@ -1065,7 +1106,7 @@ pub async fn rollout(
         // the node runs the release (ready or not: a release build without an anchor trusts
         // nothing yet), then its anchor, then the soak
         let reached = wait_for_release(ctl, step.node_id, &step.node, version, wait_secs).await?;
-        if reached {
+        if reached == Waited::Reached {
             let row = nodes.iter().find(|n| n.id == step.node_id);
             let anchored = match row {
                 Some(n) => super::node_admin::anchor_after_upgrade(&ops, n).await,
@@ -1080,19 +1121,48 @@ pub async fn rollout(
                 }
             }
         }
-        let healthy = reached
-            && wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await?;
-        if !healthy {
+        let waited = if reached == Waited::Reached {
+            wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await?
+        } else {
+            reached
+        };
+        if waited != Waited::Reached {
+            // the row still asks for a release the node did not reach: when init rolls the node
+            // back, the old release would read it and hand the node over to the same release
+            // again (REVIEW28 B2-2). `--no-wait` rollouts cannot clear anything (azctl is gone
+            // by then): the node's own memory of its hand-overs is what stops those.
+            let cleared = if clears_the_row(waited) {
+                Some(
+                    ctl.node_change(step.node_id, |row| row.desired_release = None)
+                        .await,
+                )
+            } else {
+                None
+            };
             ctl.log_done(
                 "ctl",
                 "rollout-stopped",
                 Some(&format!(
-                    "{} {}: did not reach {version}",
-                    b.name, step.node
+                    "{} {}: {}{version}{}",
+                    b.name,
+                    step.node,
+                    if waited == Waited::Halted {
+                        "halted before it reached "
+                    } else {
+                        "did not reach "
+                    },
+                    match &cleared {
+                        None => String::new(),
+                        Some(Ok(())) => "; desired_release cleared".to_string(),
+                        Some(Err(_)) => "; desired_release NOT cleared".to_string(),
+                    }
                 )),
             )
             .await;
-            anyhow::bail!("rollout stopped at {}/{}", b.name, step.node);
+            anyhow::bail!(
+                "{}",
+                rollout_stopped(&b.name, &step.node, version, cleared.as_ref())
+            );
         }
     }
     ctl.log_done("ctl", "rollout-done", Some(version)).await;
@@ -1376,5 +1446,38 @@ mod tests {
         let covered = vec!["qemu-x86-v1-virtio".to_string()];
         assert!(super::uncovered(&[&a], &covered).is_empty());
         assert_eq!(super::uncovered(&[&a, &b, &c], &covered).len(), 2);
+    }
+
+    /// REVIEW28 B2-2: a rollout that stopped at a node that did not reach the release left the
+    /// release on the node's row; init rolled the node back, the old release read the row and
+    /// handed the node over to the same bad release again. A time-out takes the release off the
+    /// row; a halt leaves the row as the operator's halt left it (the operator decides next).
+    #[test]
+    fn a_rollout_that_times_out_clears_the_row_and_one_that_is_halted_does_not() {
+        use super::{clears_the_row, rollout_stopped, Waited};
+        assert!(clears_the_row(Waited::TimedOut));
+        assert!(!clears_the_row(Waited::Halted));
+        assert!(!clears_the_row(Waited::Reached));
+        let halted = rollout_stopped("eu1", "n1", "v2", None);
+        assert_eq!(halted, "rollout stopped at eu1/n1");
+        let cleared = rollout_stopped("eu1", "n1", "v2", Some(&Ok(())));
+        assert!(
+            cleared.contains("v2")
+                && cleared.contains("desired no more")
+                && cleared.contains("cleared"),
+            "{cleared}"
+        );
+        let failed = rollout_stopped(
+            "eu1",
+            "n1",
+            "v2",
+            Some(&Err(anyhow::anyhow!("turso is down"))),
+        );
+        assert!(
+            failed.contains("NOT be cleared")
+                && failed.contains("turso is down")
+                && failed.contains("v2"),
+            "{failed}"
+        );
     }
 }
