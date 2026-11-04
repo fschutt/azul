@@ -67,6 +67,9 @@ use worker::{
     Response, Result, ScheduleContext, ScheduledEvent,
 };
 
+/// How long a provider, ACME or DNS request without a limit of its own may take (REVIEW28 P1-5).
+const DEFAULT_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// `fetch()` as the Hrana transport.
 struct WorkerHttp;
 
@@ -151,8 +154,10 @@ impl AcmeHttp for WorkerFetch {
                 init.with_body(Some(js_sys::Uint8Array::from(&b[..]).into()));
             }
             let r = Request::new_with_init(req.url, &init).map_err(|e| e.to_string())?;
-            // the request's own limit (a payment provider's) aborts the fetch, the body included;
-            // without one the platform's applies
+            // the request's own limit (a payment provider's, or the ACME and DNS APIs'
+            // `FETCH_LIMIT`) aborts the fetch, the body included; a request without one gets
+            // `DEFAULT_FETCH_LIMIT`: the platform sets no limit on a subrequest, and a cron
+            // invocation lives up to 15 minutes (REVIEW28 P1-5)
             let abort = AbortController::default();
             let signal = abort.signal();
             let url = req.url;
@@ -184,9 +189,7 @@ impl AcmeHttp for WorkerFetch {
                     body,
                 })
             };
-            let Some(limit) = req.timeout else {
-                return exchange.await;
-            };
+            let limit = req.timeout.unwrap_or(DEFAULT_FETCH_LIMIT);
             match azlin_token::within(exchange, Delay::from(limit)).await {
                 Some(r) => r,
                 None => {

@@ -12,7 +12,8 @@ use crate::acme::mock::MockCa;
 use crate::acme::order::{Ctx, OrderState, Phase, Timing};
 use crate::acme::{
     caa_value, challenge_name, delegated_name, dns_txt_value, jwk_of_point, jws, key_authorization,
-    relative_name, renewal_due, thumbprint, x509, BoxFut, ChallengeZone, Dns, Es256,
+    relative_name, renewal_due, thumbprint, x509, AcmeHttp, BoxFut, ChallengeZone, Dns, Es256,
+    HttpRequest, Reply, FETCH_LIMIT,
 };
 use crate::hrana::ready;
 use crate::units::UnixSecs;
@@ -376,6 +377,67 @@ fn run(cx: &Ctx<'_>, ticks: usize) -> (OrderState, Vec<Phase>) {
         }
     }
     (serde_json::from_str(&text).unwrap(), phases)
+}
+
+/// An `AcmeHttp` that notes the limit of every request and passes it to the CA.
+struct Timeouts<'a> {
+    ca: &'a MockCa,
+    seen: Mutex<Vec<(String, Option<std::time::Duration>)>>,
+}
+
+impl AcmeHttp for Timeouts<'_> {
+    fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
+        let what = format!("{} {}", req.method, req.url);
+        self.seen.lock().unwrap().push((what, req.timeout));
+        self.ca.send(req)
+    }
+}
+
+/// REVIEW28 P1-5: every request of an ACME order and of the DNS API carries a limit. The Worker's
+/// platform sets none on a subrequest and a cron invocation lives up to 15 minutes: a CA or a DNS
+/// API that took the connection and never answered held the tick, whose lease ends after 10, so
+/// the next tick ran beside it. Before, all six request sites sent `timeout: None`.
+#[test]
+fn p1_5_every_acme_and_dns_request_carries_a_timeout() {
+    let ca = mock();
+    let spy = Timeouts {
+        ca: &ca,
+        seen: Mutex::new(Vec::new()),
+    };
+    let dns = ChallengeZone {
+        http: &spy,
+        api: ca.dns_api(),
+        zone_id: "z1".into(),
+        zone_name: ZONE.into(),
+        token: "zone-token".into(),
+    };
+    let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
+    let cx = Ctx {
+        http: &spy,
+        key: &FakeKey,
+        dns: &dns,
+        csr_der: &csr,
+        timing: timing(),
+    };
+    let (st, _) = run(&cx, 12);
+    assert_eq!(st.phase, Phase::Done, "the order ran through");
+    let seen = spy.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|(r, _)| r.starts_with("HEAD ")),
+        "a nonce was asked for: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|(r, _)| r.contains("/dns_records")),
+        "the DNS API was reached too: {seen:?}"
+    );
+    let unlimited: Vec<_> = seen
+        .iter()
+        .filter(|(_, t)| *t != Some(FETCH_LIMIT))
+        .collect();
+    assert!(
+        unlimited.is_empty(),
+        "requests without the fetch limit: {unlimited:?}"
+    );
 }
 
 #[test]

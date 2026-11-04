@@ -64,9 +64,14 @@ pub struct HttpRequest<'a> {
     /// (`azlin_token::providers`); ACME and the DNS APIs send none.
     pub headers: Vec<(&'static str, String)>,
     /// How long the whole exchange may take, the answer's body included: a payment provider's
-    /// (its own setting); none: the transport's own limit (ACME and the DNS APIs).
+    /// (its own setting), [`FETCH_LIMIT`] for ACME and the DNS APIs; none: the transport's own
+    /// limit, which the Worker's platform does not have (REVIEW28 P1-5).
     pub timeout: Option<std::time::Duration>,
 }
+
+/// How long one ACME or DNS API request may take: a CA or a DNS API that takes the connection and
+/// never answers must not hold the cron's tick, which would outlive its lease (REVIEW28 P1-5).
+pub const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// One HTTP answer.
 #[derive(Debug, Clone, Default)]
@@ -339,7 +344,7 @@ impl Dns for ChallengeZone<'_> {
                     accept: None,
                     bearer: Some(self.token.expose().as_str()),
                     headers: Vec::new(),
-                    timeout: None,
+                    timeout: Some(FETCH_LIMIT),
                 })
                 .await?;
             let v = cloudflare_ok(&r)?;
@@ -363,7 +368,7 @@ impl Dns for ChallengeZone<'_> {
                     accept: None,
                     bearer: Some(self.token.expose().as_str()),
                     headers: Vec::new(),
-                    timeout: None,
+                    timeout: Some(FETCH_LIMIT),
                 })
                 .await?;
             // already gone is what was wanted

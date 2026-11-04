@@ -261,7 +261,7 @@ impl OrderState {
                 accept: None,
                 bearer: None,
                 headers: Vec::new(),
-                timeout: None,
+                timeout: Some(super::FETCH_LIMIT),
             },
         )
         .await?;
@@ -618,7 +618,7 @@ pub async fn account_url(
             accept: None,
             bearer: None,
             headers: Vec::new(),
-            timeout: None,
+            timeout: Some(super::FETCH_LIMIT),
         },
     )
     .await
@@ -668,7 +668,7 @@ impl Session<'_> {
                 accept: None,
                 bearer: None,
                 headers: Vec::new(),
-                timeout: None,
+                timeout: Some(super::FETCH_LIMIT),
             },
         )
         .await?;
@@ -714,7 +714,7 @@ impl Session<'_> {
                     accept,
                     bearer: None,
                     headers: Vec::new(),
-                    timeout: None,
+                    timeout: Some(super::FETCH_LIMIT),
                 })
                 .await
                 .map_err(|e| Fault::Transient(format!("{url}: {e}")))?;
