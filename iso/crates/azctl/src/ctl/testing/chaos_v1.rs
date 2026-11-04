@@ -8723,6 +8723,9 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     let delay = azlin_proto::placement::liveness::DC_SUBSTITUTE_SECS.to_i64() + 30;
+    // the control database's clock when the survivors' clocks move: the rows written after it are the
+    // leader's first samples of the jump
+    let jumped = control_db_now(r.dev()).await;
     suite
         .run(
             &format!("the survivors' clocks move {delay} s on"),
@@ -8731,6 +8734,37 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
                     dh::set_fault(n, json!({"clock_offset": delay})).await?;
                 }
                 Ok(format!("{} servers", survivors.len()))
+            },
+        )
+        .await;
+    // REVIEW28 P2-7: the jump makes the leader write a block_stats row at once (its 5 minutes are over
+    // by its clock). Stamped by the node's clock it was a row 330 s from the future, whose errors held
+    // `s3-errors` open past the heal; the database's clock stamps it now
+    suite
+        .run(
+            "block_stats is stamped by the database's clock: the jump makes no row from the future",
+            || async {
+                let jumped = jumped.clone()?;
+                let deadline = Instant::now() + Duration::from_secs(90);
+                loop {
+                    let now = control_db_now(r.dev()).await?;
+                    match block_stats_stamp(newest_block_stats(r.dev()).await?, now, jumped) {
+                        StampCheck::Fresh(at) => {
+                            return Ok(format!("the newest row is {} s old", now - at))
+                        }
+                        StampCheck::Future(ahead) => {
+                            return Err(format!(
+                                "the newest block_stats row is stamped {ahead} s ahead of the control database's clock"
+                            ))
+                        }
+                        StampCheck::Waiting if Instant::now() > deadline => {
+                            return Err("no block_stats row since the clocks moved (90 s)".into())
+                        }
+                        StampCheck::Waiting => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                }
             },
         )
         .await;
@@ -8818,6 +8852,60 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
     };
     finish(r, suite, load, exp).await;
 }
+
+/// The control database's clock now (`DB_NOW_SQL`).
+async fn control_db_now(dev: &DevView) -> Result<i64, String> {
+    let rows = dev
+        .ctl()
+        .rows(
+            &format!("select {} as now", azlin_proto::control::DB_NOW_SQL),
+            vec![],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    rows.first()
+        .and_then(|r| r.get("now"))
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| "the control database gave no clock".to_string())
+}
+
+/// The newest `block_stats` stamp; none while the table holds no row.
+async fn newest_block_stats(dev: &DevView) -> Result<Option<i64>, String> {
+    let rows = dev
+        .ctl()
+        .rows("select max(at) as newest from block_stats", vec![])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .first()
+        .and_then(|r| r.get("newest"))
+        .and_then(|v| v.parse().ok()))
+}
+
+/// What the newest `block_stats` stamp says once the nodes' clocks moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StampCheck {
+    /// A row written since the jump, and none from the future: stamped `at`.
+    Fresh(i64),
+    /// A row stamped this many seconds ahead of the control database's clock.
+    Future(i64),
+    /// No row since the jump yet.
+    Waiting,
+}
+
+/// The newest `block_stats` stamp `newest`, against the control database's clock `now` and its clock
+/// when the nodes' clocks moved (`jumped`). A stamp more than [`STAMP_AHEAD_OK`] ahead of the
+/// database's clock is a node's own clock (the jump's 330 s); one before the jump is an older row.
+fn block_stats_stamp(newest: Option<i64>, now: i64, jumped: i64) -> StampCheck {
+    match newest {
+        Some(at) if at.saturating_sub(now) > STAMP_AHEAD_OK => StampCheck::Future(at - now),
+        Some(at) if at >= jumped => StampCheck::Fresh(at),
+        _ => StampCheck::Waiting,
+    }
+}
+
+/// How far ahead of the control database's clock a `block_stats` stamp may be: a round trip.
+const STAMP_AHEAD_OK: i64 = 30;
 
 /// What `n` counts each server as (`store_v1.liveness`); an error when it does not answer or
 /// its table names no server (an empty table counted nobody in maintenance).
@@ -9392,5 +9480,33 @@ mod tests {
             at("while PGs wait at 4 of 6") < at("r.cx.load("),
             "the load starts once the order is judged"
         );
+    }
+
+    /// REVIEW28 P2-7 (dc-down-substitutes): the oracle's reading of the newest `block_stats` stamp after
+    /// the nodes' clocks moved 330 s on. A stamp of the node's clock is a row from the future (the jump
+    /// made one); a row of the database's clock since the jump is fresh; an older row, or none, is a
+    /// row still to come.
+    #[test]
+    fn p2_7_the_block_stats_oracle_tells_a_row_from_the_future_from_a_fresh_one() {
+        let now = 1_790_000_000;
+        let jumped = now - 20;
+        assert_eq!(
+            block_stats_stamp(Some(now + 330), now, jumped),
+            StampCheck::Future(330)
+        );
+        assert_eq!(
+            block_stats_stamp(Some(now - 5), now, jumped),
+            StampCheck::Fresh(now - 5)
+        );
+        assert_eq!(
+            block_stats_stamp(Some(now + STAMP_AHEAD_OK), now, jumped),
+            StampCheck::Fresh(now + STAMP_AHEAD_OK),
+            "a round trip ahead is no jump"
+        );
+        assert_eq!(
+            block_stats_stamp(Some(jumped - 1), now, jumped),
+            StampCheck::Waiting
+        );
+        assert_eq!(block_stats_stamp(None, now, jumped), StampCheck::Waiting);
     }
 }

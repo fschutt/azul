@@ -1858,6 +1858,72 @@ fn reported(node: &Node) -> Reported {
     }
 }
 
+/// How often the S3 counters become a `block_stats` row (the leader's) or are dropped (a follower's).
+const STATS_EVERY_SECS: i64 = 300;
+
+/// What a heartbeat does with the node's S3 counters (REVIEW28 P2-8). The block's S3 window is the
+/// leader's: it writes a row every five minutes. A follower's counters are no sample of the block, so
+/// it drops them at the same pace, and the first row of a node that takes the lead covers at most the
+/// last five minutes, not the whole time it followed (the counters reset only when taken, so a follower
+/// of days put days of requests, errors and latencies into one sample).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatsTurn {
+    /// Less than five minutes since this node last wrote or dropped them.
+    Wait,
+    /// The leader writes a `block_stats` row.
+    Report,
+    /// A follower drops its window.
+    Drop,
+}
+
+/// The turn of a heartbeat at `t` for a node that is (not) the leader and last wrote or dropped its
+/// counters at `last_stats`.
+fn stats_turn(leader: bool, t: i64, last_stats: i64) -> StatsTurn {
+    if t - last_stats < STATS_EVERY_SECS {
+        StatsTurn::Wait
+    } else if leader {
+        StatsTurn::Report
+    } else {
+        StatsTurn::Drop
+    }
+}
+
+/// One block's `block_stats` sample: its stored totals, and for the leader's own block its S3 window.
+struct BlockStatsRow {
+    block_id: i64,
+    bytes: i64,
+    objects: i64,
+    garbage: Option<i64>,
+    requests: Option<i64>,
+    errors: Option<i64>,
+    p50_ms: Option<i64>,
+    p99_ms: Option<i64>,
+}
+
+/// The `block_stats` insert of one sample, stamped by the control database's clock like the heartbeat
+/// (`received_stmt`, ARCH27 K8): the watcher judges the sample's age against its own window, and a
+/// leader whose clock ran 330 s ahead stamped a row from the future whose errors held `s3-errors` open
+/// past the fault (REVIEW28 P2-7). The cadence stays on the node's clock; nothing else reads the stamp
+/// against the node's.
+fn block_stats_stmt(row: &BlockStatsRow) -> Stmt {
+    Stmt::new(
+        format!(
+            "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1, {}, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            azlin_proto::control::DB_NOW_SQL
+        ),
+        args![
+            row.block_id,
+            row.bytes,
+            row.objects,
+            row.garbage,
+            row.requests,
+            row.errors,
+            row.p50_ms,
+            row.p99_ms
+        ],
+    )
+}
+
 /// Whether the next heartbeat goes out now: `waited` after the last one, which reported `sent`,
 /// the node now being `now`. Every interval, and at once when what `azctl status` and `map
 /// progress` show of the node changed since the last report.
@@ -2029,7 +2095,12 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 ));
             }
         }
-        if m.state == openraft::ServerState::Leader && t - last_stats >= 300 {
+        let turn = stats_turn(m.state == openraft::ServerState::Leader, t, last_stats);
+        if turn == StatsTurn::Drop {
+            last_stats = t;
+            let _ = node.stats.take_window();
+        }
+        if turn == StatsTurn::Report {
             last_stats = t;
             let (req, err, p50, p99) = node.stats.take_window();
             let control = node.control.get();
@@ -2063,20 +2134,16 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     for (block_id, (bytes, objects)) in blocks {
                         let own_row = block_id == own;
                         let mine = |v: i64| own_row.then_some(v);
-                        stmts.push(Stmt::new(
-                            "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                            args![
-                                block_id,
-                                t,
-                                i64::try_from(bytes).unwrap_or(i64::MAX),
-                                i64::try_from(objects).unwrap_or(i64::MAX),
-                                mine(garbage),
-                                mine(req as i64),
-                                mine(err as i64),
-                                mine(p50 as i64),
-                                mine(p99 as i64)
-                            ],
-                        ));
+                        stmts.push(block_stats_stmt(&BlockStatsRow {
+                            block_id,
+                            bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
+                            objects: i64::try_from(objects).unwrap_or(i64::MAX),
+                            garbage: mine(garbage),
+                            requests: mine(req as i64),
+                            errors: mine(err as i64),
+                            p50_ms: mine(p50 as i64),
+                            p99_ms: mine(p99 as i64),
+                        }));
                     }
                 }
                 // unread: no row this round (a row of 0s would break the growth series and the
@@ -3221,6 +3288,109 @@ mod tests {
         let heard = azlin_proto::control::Heard::new(received + 20, Some(received), Some(reported));
         assert_eq!(heard.age(), Some(azlin_proto::units::Secs::new(20)));
         assert_eq!(heard.clock_offset(), Some(behind - received));
+    }
+
+    /// REVIEW28 P2-7: `block_stats.at` was the leader's own clock. The harness moved the survivors'
+    /// clocks 330 s on, and the leader wrote a row stamped 330 s in the future that held `s3-errors` open
+    /// long after the heal. The row is stamped by the control database's clock, like the heartbeat, and
+    /// the statement takes no time of the node's at all.
+    #[test]
+    fn p2_7_a_block_stats_row_is_stamped_on_the_database_clock() {
+        let s = block_stats_stmt(&BlockStatsRow {
+            block_id: 1,
+            bytes: 4096,
+            objects: 3,
+            garbage: Some(7),
+            requests: Some(1_000),
+            errors: Some(100),
+            p50_ms: Some(5),
+            p99_ms: Some(20),
+        });
+        assert!(
+            s.sql.contains(azlin_proto::control::DB_NOW_SQL),
+            "{}",
+            s.sql
+        );
+        assert_eq!(
+            s.args.len(),
+            8,
+            "no node time among the arguments: {:?}",
+            s.args
+        );
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "create table block_stats (block_id integer not null, at integer not null, stored_bytes integer, \
+             objects integer, garbage_bytes integer, requests integer, errors integer, p50_ms integer, \
+             p99_ms integer, primary key (block_id, at));",
+        )
+        .unwrap();
+        let params: Vec<rusqlite::types::Value> = s
+            .args
+            .iter()
+            .map(|v| match v {
+                azlin_proto::hrana::Value::Integer(i) => rusqlite::types::Value::Integer(*i),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        db.execute(&s.sql, rusqlite::params_from_iter(params))
+            .unwrap();
+        let (at, requests, p99): (i64, i64, i64) = db
+            .query_row(
+                "select at, requests, p99_ms from block_stats where block_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(
+            (at - crate::util::now()).abs() <= 5,
+            "{at}: the database's clock"
+        );
+        assert_eq!((requests, p99), (1_000, 20));
+        // a block whose S3 window is another leader's has no window of its own
+        let other = block_stats_stmt(&BlockStatsRow {
+            block_id: 2,
+            bytes: 1,
+            objects: 1,
+            garbage: None,
+            requests: None,
+            errors: None,
+            p50_ms: None,
+            p99_ms: None,
+        });
+        assert_eq!(other.args.len(), 8);
+    }
+
+    /// REVIEW28 P2-8: only the leader called `take_window`, so a follower's counters grew for its whole
+    /// uptime and the first row after it took the lead held days of requests and errors in one sample
+    /// (a moderate error rate of the new leader diluted by the follower's history, or a bad hour as a
+    /// follower paging for an old fault). A follower drops its window every five minutes; a new leader
+    /// waits for the next five-minute mark, so its first row covers at most five minutes.
+    #[test]
+    fn p2_8_a_follower_drops_its_window_and_a_new_leader_starts_a_fresh_one() {
+        assert_eq!(stats_turn(false, 300, 0), StatsTurn::Drop);
+        assert_eq!(stats_turn(true, 300, 0), StatsTurn::Report);
+        assert_eq!(stats_turn(true, 299, 0), StatsTurn::Wait);
+        assert_eq!(stats_turn(false, 299, 0), StatsTurn::Wait);
+        // dropped at t = 1000, leading at t = 1100: its first row comes at t = 1300, over 300 s at most
+        assert_eq!(stats_turn(true, 1100, 1000), StatsTurn::Wait);
+        assert_eq!(stats_turn(true, 1299, 1000), StatsTurn::Wait);
+        assert_eq!(stats_turn(true, 1300, 1000), StatsTurn::Report);
+        // a leader that stepped down keeps its pace as a follower
+        assert_eq!(stats_turn(false, 1300, 1000), StatsTurn::Drop);
+        // the drop is a `take_window`: what a follower recorded before it is in no later row
+        let stats = Stats::default();
+        for _ in 0..10 {
+            stats.record("put", 5, false);
+        }
+        let dropped = stats.take_window();
+        assert_eq!(dropped.0, 10);
+        stats.record("put", 8, true);
+        stats.record("get", 9, false);
+        stats.record("get", 9, false);
+        let (requests, errors, _, _) = stats.take_window();
+        assert_eq!((requests, errors), (3, 1), "only what came after the drop");
+        // the totals of /admin/status are not touched
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 13);
     }
 
     #[test]
