@@ -1,0 +1,57 @@
+# Every tool the CI installs, once (REVIEW28 T2-14, X-AR4-33; ARCH28 RF32). The workflows carry the
+# versions too - a `cargo install` line, a `toolchain:` input, a download with its SHA-256 - and
+# scripts/workflow_lint.py (WL6) compares every one of them with this file, so a version cannot
+# change in one place only, and a tool nobody listed here cannot be installed.
+#
+# Changing a pin: edit this file AND the workflow lines, run `python3 scripts/workflow_lint.py`
+# (`AZ_REQUIRE=1`), read the diff. A download's SHA-256 is of the file as the vendor publishes it:
+# compare it with the vendor's own sums before you write it down.
+
+[rust]
+# = iso/rust-toolchain.toml's channel (the lint checks that too)
+toolchain = "1.99.1"
+# cargo-fuzz needs a nightly; a dated one, so a night's result says which compiler it was.
+nightly = "nightly-2026-10-28"
+
+# `cargo install <crate> --version <v> --locked`: --locked pins the tool's dependencies, --version
+# the tool. The versions the owner's machine runs the same gates with.
+[cargo]
+cargo-audit = "0.22.2"
+cargo-deny = "0.19.7"
+cargo-vet = "0.10.2"
+cargo-fuzz = "0.13.2"
+# the `worker` crate of the Workers' Cargo.lock (their wrangler.toml [build] says the same)
+worker-build = "0.8.7"
+
+# `npm install --ignore-scripts <package>@<v>`, installed before any secret is in a step's environment
+[npm]
+wrangler = "4.148.0"
+
+# `pip install --require-hashes -r <file>`: the hash-locked file lists these two and what they need
+[pip]
+requirements = ["iso/scripts/ci-requirements.txt"]
+awscli = "1.46.2"
+PyYAML = "6.0.2"
+
+# Files fetched with curl: the name `sha256sum -c` is given must be the one here, and the URL must
+# carry the version.
+[download.rclone]
+version = "v1.75.2"
+sha256 = "349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702" # rclone-v1.75.2-linux-amd64.zip, github.com/rclone/rclone/releases (SHA256SUMS agrees)
+
+[download.sqld]
+version = "libsql-server-v0.24.32"
+sha256 = "71720fc8648c19efef416efebd47145ef59b62e198770533530a858e1336879f" # libsql-server-x86_64-unknown-linux-gnu.tar.xz
+
+# Operating-system packages the jobs take from the runner's (or the Debian image's) own archive:
+# compilers, kernel build dependencies, QEMU, a display for the GUI test. They are not gate tools,
+# and the archive and the runner image move together. A package that is a tool - one whose
+# verdict a gate rests on - is not listed here: it is a pinned download above.
+[apt]
+ok = [
+  "build-essential", "bc", "bison", "flex", "libelf-dev", "libssl-dev", "cpio", "zstd", "xz-utils",
+  "gcc-aarch64-linux-gnu", "nasm", "clang", "lld", "llvm", "xorriso", "mtools", "dosfstools",
+  "xfsprogs", "gdisk", "qemu-system-x86", "qemu-system-arm", "qemu-utils", "ca-certificates",
+  "curl", "git", "python3", "pkg-config",
+  "libgl1-mesa-dev", "libx11-dev", "libxext-dev", "libv4l-dev", "xvfb",
+]
