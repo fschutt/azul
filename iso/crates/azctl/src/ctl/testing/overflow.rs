@@ -10,6 +10,22 @@ use super::super::{dev, fleet};
 use super::differential::references;
 use super::{e2e, send, Suite, Target};
 
+/// What the one failed check says when the stand-in did not start: the s3s-fs notes of
+/// [`references`] (which also name MinIO, a tool this suite does not use), else the command that
+/// installs it.
+fn standin_missing(notes: Vec<String>) -> String {
+    let why: Vec<String> = notes
+        .into_iter()
+        .filter(|n| n.starts_with("s3s-fs"))
+        .collect();
+    let why = if why.is_empty() {
+        "azctl build fetch --only s3s-fs".to_string()
+    } else {
+        why.join("; ")
+    };
+    format!("not available: {why}")
+}
+
 pub async fn run(t: &Target) -> Vec<Suite> {
     let mut setup = Suite::new("overflow/setup");
     let (refs, notes) = references(&t.http, "b2-standin").await;
@@ -18,20 +34,11 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         .find(|r| r.name == "s3s-fs")
         .or_else(|| None)
     else {
-        // one failure that says why, not a skip that fails the run beside a failed check (the
-        // notes also name MinIO, which this suite does not use)
-        let why: Vec<String> = notes
-            .into_iter()
-            .filter(|n| n.starts_with("s3s-fs"))
-            .collect();
-        let why = if why.is_empty() {
-            "azctl build fetch --only s3s-fs".to_string()
-        } else {
-            why.join("; ")
-        };
+        // one failure that says why, not a skip that fails the run beside a failed check
+        let why = standin_missing(notes);
         setup
             .run("s3s-fs as the object storage's stand-in", || async {
-                Err(format!("not available: {why}"))
+                Err(why)
             })
             .await;
         return vec![setup];
@@ -258,4 +265,37 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         .await;
     suites.push(mv);
     suites
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TESTROUND29 overflow: without s3s-fs the suite fails once, and the failure names the
+    /// command that installs it, not MinIO's note beside it.
+    #[test]
+    fn a_missing_stand_in_is_one_message_that_names_the_install_command() {
+        let notes = vec![
+            "s3s-fs not installed (azctl build fetch --only s3s-fs)".to_string(),
+            "minio not installed (azctl build fetch --only minio)".to_string(),
+        ];
+        let said = standin_missing(notes);
+        assert_eq!(
+            said,
+            "not available: s3s-fs not installed (azctl build fetch --only s3s-fs)"
+        );
+        assert!(!said.contains("minio"), "{said}");
+        let both = standin_missing(vec![
+            "s3s-fs did not come up on 9301".to_string(),
+            "s3s-fs: no such file".to_string(),
+        ]);
+        assert!(
+            both.contains("did not come up") && both.contains("no such file"),
+            "{both}"
+        );
+        assert!(
+            standin_missing(Vec::new()).contains("azctl build fetch --only s3s-fs"),
+            "a stand-in that said nothing still names the command"
+        );
+    }
 }
