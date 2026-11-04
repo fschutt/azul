@@ -4242,3 +4242,82 @@ fn p1_2_an_approval_whose_commit_errored_after_it_committed_keeps_its_drive() {
     assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
     assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
 }
+
+// ---- REVIEW28 T2-3: the business field is a VAT ID or nothing ---------------------------------
+
+/// REVIEW28 T2-3: `business_vat_id` is a VAT ID's shape or the checkout is refused (400
+/// `bad_vat_id`, nothing stored), and what is stored is the ID as the books keep it. Anyone could
+/// send any text; one starting "de" was booked as a German business at 19 % whatever the buyer's
+/// country, in a journal that cannot be corrected.
+#[test]
+fn t2_3_a_checkout_with_a_business_vat_id_that_is_no_vat_id_is_refused() {
+    let long = "d".repeat(300);
+    for text in ["demo", "de", "Deutsche Bank, Hauptstr. 1", long.as_str()] {
+        let (svc, sent, _) = server_with(frozen_ladder(), vec![], vec![]);
+        let req = checkout(json!({"vat_country": "FR", "country": "FR", "business_vat_id": text}));
+        let r = ready(svc.handle(req, T0));
+        let body = body_of(&r);
+        assert_eq!(
+            (r.status, body["error"].as_str()),
+            (400, Some("bad_vat_id")),
+            "{text:?}: {body}"
+        );
+        assert!(
+            !sqls(&sent)
+                .iter()
+                .any(|s| s.starts_with("insert into checkouts")),
+            "{text:?}: no checkout is stored"
+        );
+    }
+    // a VAT ID's shape in any spelling is stored as the books keep it
+    for text in ["de123456789", "DE 123 456 789", "DE.123-456-789"] {
+        let (svc, sent, _) = server_with(frozen_ladder(), vec![], vec![]);
+        let req = checkout(json!({"vat_country": "DE", "country": "DE", "business_vat_id": text}));
+        let r = ready(svc.handle(req, T0));
+        assert_eq!(r.status, 201, "{text:?}: {}", body_of(&r));
+        let stored = args_of(&sent, "insert into checkouts");
+        assert!(
+            stored.contains(&"DE123456789".to_string()),
+            "{text:?}: {stored:?}"
+        );
+    }
+    // no ID: absent, null or blank
+    for fields in [
+        json!({}),
+        json!({"business_vat_id": null}),
+        json!({"business_vat_id": "  "}),
+    ] {
+        let (svc, sent, _) = server_with(frozen_ladder(), vec![], vec![]);
+        let r = ready(svc.handle(checkout(fields.clone()), T0));
+        assert_eq!(r.status, 201, "{fields}: {}", body_of(&r));
+        assert!(sqls(&sent)
+            .iter()
+            .any(|s| s.starts_with("insert into checkouts")));
+    }
+}
+
+/// REVIEW28 T2-3: a German ID nobody confirmed no longer makes a business, so it no longer
+/// bypasses the operator's per-country sales block either: a payer in a blocked third country who
+/// writes one in the business field is refused like any other from there. Before, it was booked as
+/// a German domestic sale and the country check never ran.
+#[test]
+fn t2_3_a_third_country_payer_with_a_german_id_is_still_refused_when_the_operator_blocked_the_country(
+) {
+    let blocked = vec![(
+        "from tax_settings where key = ",
+        vec![vec![("value", json!("block"))]],
+    )];
+    let (svc, sent, _) = server_with(frozen_ladder(), blocked, vec![]);
+    let req = checkout(json!({"vat_country": "US", "country": "US",
+                              "business_vat_id": "DE123456789"}));
+    let r = ready(svc.handle(req, T0));
+    let body = body_of(&r);
+    assert_eq!(
+        (r.status, body["error"].as_str()),
+        (403, Some("blocked_country")),
+        "{body}"
+    );
+    assert!(!sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("insert into checkouts")));
+}

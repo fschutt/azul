@@ -307,11 +307,13 @@ const UPDATE_CHECKOUT: &str =
 
 /// `POST /v1/checkout`, before the checkout is stored: the evidence of the request and the
 /// booking it would get (TAX-PLAN.md §3, §5); 403 `blocked_country` for a country we don't sell
-/// to (§8).
+/// to (§8). `business_vat_id` is the checkout's VAT ID as the caller validated and normalized it
+/// ([`booking::normalize_vat_id`], REVIEW28 T2-3): the one reader of that field.
 pub async fn provisional<H: HttpPost>(
     db: &Client<H>,
     req: &Request,
     body: &Json,
+    business_vat_id: Option<&str>,
     tier: &str,
     months: i64,
     gross: i64,
@@ -328,7 +330,6 @@ pub async fn provisional<H: HttpPost>(
     }
     let day = Day::from_unix(now);
     let ctx = context(db, day).await.map_err(db_err)?;
-    let business_vat_id = body.get("business_vat_id").and_then(Json::as_str);
     let input = SaleInput {
         day,
         kind: Kind::Sale,

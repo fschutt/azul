@@ -122,7 +122,9 @@ pub fn valid_tax_number(s: &str) -> bool {
 #[must_use]
 pub fn valid_vat_id(s: &str) -> bool {
     let b = s.as_bytes();
-    (7..=14).contains(&b.len())
+    // 2 letters and 2 to 12 more characters, as `booking::normalize_vat_id` keeps them (Romanian
+    // IDs have as few as 2 digits)
+    (4..=14).contains(&b.len())
         && b.iter().take(2).all(u8::is_ascii_uppercase)
         && b.iter().skip(2).all(u8::is_ascii_alphanumeric)
 }

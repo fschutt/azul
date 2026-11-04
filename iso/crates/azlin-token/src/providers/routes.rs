@@ -229,9 +229,17 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     // the checkout will book for this country (the tax module's own provisional booking)
     if let Some(amount) = prices.first() {
         let declared = json!({"country": country, "vat_country": country});
-        let vat =
-            crate::tax::provisional(&svc.db, req, &declared, &tier, months, amount.minor, now)
-                .await?;
+        let vat = crate::tax::provisional(
+            &svc.db,
+            req,
+            &declared,
+            None,
+            &tier,
+            months,
+            amount.minor,
+            now,
+        )
+        .await?;
         out["price"] = json!({"amount_cents": amount.minor, "currency": amount.currency,
                               "vat_rate_permille": vat.entry.rate_permille, "vat_cents": vat.entry.vat,
                               "vat_included": true});

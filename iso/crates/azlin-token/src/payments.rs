@@ -547,10 +547,22 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .and_then(|c| c.as_str())
         .map(|c| c.to_ascii_uppercase())
         .filter(|c| c.len() == 2);
-    let business_vat = body
-        .get("business_vat_id")
-        .and_then(|c| c.as_str())
-        .map(String::from);
+    // a business's VAT ID: two letters and 2 to 12 letters or digits, kept as the books keep it;
+    // a blank field is no ID, free text is refused (REVIEW28 T2-3: nothing the caller proved,
+    // and the journal that books it cannot be corrected)
+    let business_vat = match body.get("business_vat_id") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => {
+            let text = v.as_str().unwrap_or("");
+            if text.trim().is_empty() {
+                None
+            } else {
+                let why = "a VAT ID is two letters and 2 to 12 letters or digits";
+                let id = azlin_tax::booking::normalize_vat_id(text);
+                Some(id.ok_or_else(|| Response::error(400, "bad_vat_id", why))?)
+            }
+        }
+    };
     // a checkout without a provider (the dev page, cash by post) charges the ladder's own currency
     let currency = match (&choice, &lock) {
         (Some(c), _) => c.currency.clone(),
@@ -567,7 +579,17 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     }
     let amount = priced.amount;
     // TAX-PLAN §3: the evidence and the VAT the order screen shows; a blocked country stops here
-    let vat = crate::tax::provisional(&svc.db, req, &body, &tier_id, months, amount, now).await?;
+    let vat = crate::tax::provisional(
+        &svc.db,
+        req,
+        &body,
+        business_vat.as_deref(),
+        &tier_id,
+        months,
+        amount,
+        now,
+    )
+    .await?;
     let id = azlin_proto::random_id("ck_");
     // the payment side keeps the day only (D37: the provider knows the second)
     let day = azlin_proto::time::day_start(now);

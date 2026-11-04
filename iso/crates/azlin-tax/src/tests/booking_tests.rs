@@ -169,10 +169,78 @@ fn a_vat_id_vies_did_not_confirm_is_booked_as_a_consumer() {
         ),
         "booked as the same sale without the ID"
     );
+    // a German ID too: nothing but VIES makes a business (REVIEW28 T2-3: any text starting "de" was
+    // booked as a German business at German VAT, whoever the buyer was)
     s.business_vat_id = Some("DE123456789".into());
     let de = book_sale(&s, &oss());
-    assert_eq!(what(&de), "DE domestic 190");
-    assert_eq!(de.vat_id.as_deref(), Some("DE123456789"));
+    assert_eq!(what(&de), "FR oss 200", "the consumer its evidence says");
+    assert_eq!(de.vat_id, None);
+}
+
+/// REVIEW28 T2-3: free text in the business field is never a business. Any string starting with
+/// "de" was a German business at 19 %, whatever the buyer's country, and the journal that holds it
+/// cannot be corrected. Now a VAT ID has its shape (two letters, then 2 to 12 letters or digits,
+/// spaces, dots and hyphens out) and counts only once VIES confirmed it.
+#[test]
+fn free_text_in_the_business_field_is_never_a_business() {
+    let consumer = book_sale(&sale("FR,FR,FR", 4990, "2026-10-10"), &oss());
+    assert_eq!(what(&consumer), "FR oss 200");
+    let long = format!("de{}", "x".repeat(298));
+    for text in [
+        "demo",
+        "de",
+        " dE x",
+        "Deutsche Bank, Hauptstr. 1",
+        "DE",
+        "DE1",
+        long.as_str(),
+    ] {
+        let mut s = sale("FR,FR,FR", 4990, "2026-10-10");
+        s.business_vat_id = Some(text.into());
+        let e = book_sale(&s, &oss());
+        assert_eq!(what(&e), "FR oss 200", "{text:?}");
+        assert_eq!(e.vat_id, None, "{text:?}");
+        assert_eq!(
+            cross_border_net(&e),
+            4158,
+            "{text:?}: counts toward the threshold"
+        );
+        // and not with a confirmation either: there is no ID to confirm
+        s.vat_id_confirmed = Some("WAPIAAAAZxyz0123".into());
+        let e = book_sale(&s, &oss());
+        assert_eq!(
+            (what(&e), e.vat_id),
+            ("FR oss 200".to_string(), None),
+            "{text:?}"
+        );
+    }
+}
+
+/// The shape of a VAT ID as the books keep it.
+#[test]
+fn a_vat_id_is_normalized_to_its_shape_or_it_is_none() {
+    for (raw, want) in [
+        ("DE123456789", Some("DE123456789")),
+        ("de 123.456-789", Some("DE123456789")),
+        ("  fr12345678901 ", Some("FR12345678901")),
+        ("IE9700053D", Some("IE9700053D")),
+        ("RO12", Some("RO12")),
+        ("DE12345678901234", None),
+        ("DEMO", None),
+        ("DE1X", None),
+        ("FR1", None),
+        ("1E123456789", None),
+        ("DE12345678!", None),
+        ("dé1234", None),
+        ("", None),
+    ] {
+        assert_eq!(normalize_vat_id(raw).as_deref(), want, "{raw:?}");
+    }
+    assert_eq!(
+        normalize_vat_id(&"DE1".repeat(30)),
+        None,
+        "longer than 64 bytes"
+    );
 }
 
 #[test]

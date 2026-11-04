@@ -74,16 +74,22 @@ pub fn book_sale_with(s: &SaleInput, ctx: &Context, registered: &[(Country, u32)
     let business = s
         .business_vat_id
         .as_deref()
-        .and_then(|id| Some((id, vat_id_country(id)?)));
-    // another member state's business is booked by reverse charge only once VIES confirmed its
-    // ID; until then it is the consumer its evidence says (the price is the same)
-    let business = business.filter(|(_, c)| *c == Country::DE || s.vat_id_confirmed.is_some());
-    let mut entry = match business {
-        Some((_, c)) if c == Country::DE => unsealed(s, c, Scheme::Domestic, de_rate),
-        Some((_, c)) => unsealed(s, c, Scheme::ReverseCharge, 0),
+        .and_then(normalize_vat_id)
+        .and_then(|id| {
+            let country = vat_id_country(&id)?;
+            Some((id, country))
+        })
+        // a business is booked as one only once VIES confirmed its ID, a German one included
+        // (REVIEW28 T2-3: free text starting "de" was booked as a German business at 19 %, in a
+        // journal that cannot be corrected); until then it is the consumer its evidence says
+        // (the price is the same)
+        .filter(|_| s.vat_id_confirmed.is_some());
+    let mut entry = match &business {
+        Some((_, c)) if *c == Country::DE => unsealed(s, *c, Scheme::Domestic, de_rate),
+        Some((_, c)) => unsealed(s, *c, Scheme::ReverseCharge, 0),
         None => consumer(s, ctx, resolution.country, de_rate, registered),
     };
-    entry.vat_id = business.map(|(id, _)| id.trim().to_string());
+    entry.vat_id = business.map(|(id, _)| id);
     entry.rule = resolution.rule;
     entry.conflict = resolution.conflict;
     entry
@@ -243,6 +249,29 @@ pub fn cross_border_net(e: &Entry) -> Cents {
     } else {
         0
     }
+}
+
+/// A VAT ID as the books keep it: whitespace, dots and hyphens out, upper case. `None` unless two
+/// letters follow by 2 to 12 letters or digits (4 to 14 characters in all) with at least two
+/// digits among them (every member state's number has digits, Romania's as few as two; a word like
+/// "demo" is no ID): free text is no VAT ID (REVIEW28 T2-3). Whether the ID exists is VIES's to
+/// say, not this.
+#[must_use]
+pub fn normalize_vat_id(raw: &str) -> Option<String> {
+    if raw.len() > 64 {
+        return None;
+    }
+    let id: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '-'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let b = id.as_bytes();
+    ((4..=14).contains(&b.len())
+        && b[..2].iter().all(u8::is_ascii_uppercase)
+        && b[2..].iter().all(u8::is_ascii_alphanumeric)
+        && b[2..].iter().filter(|c| c.is_ascii_digit()).count() >= 2)
+        .then_some(id)
 }
 
 /// The member state of an EU VAT ID: its two-letter prefix (`EL` is Greece); `None` when the

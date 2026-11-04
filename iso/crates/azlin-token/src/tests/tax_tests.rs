@@ -1039,3 +1039,20 @@ fn k11_3_a_failed_tax_evidence_write_is_logged_without_its_checkout() {
         "a log line names the checkout: {lines:?}"
     );
 }
+
+/// REVIEW28 T2-3: a checkout row with free text in `business_vat_id` (written before the checkout
+/// checked it) is journaled as the consumer it is: the OSS sale its evidence says, with no ID.
+#[test]
+fn t2_3_a_checkout_row_with_junk_in_business_vat_id_is_journaled_as_the_consumer_it_is() {
+    let j = Journal::new();
+    j.checkout("ck_fr", 12, "FR", "FR");
+    j.setting(OSS_SINCE, "2021-07-01");
+    j.db.exec(
+        "update checkouts set business_vat_id = 'Deutsche Bank, Hauptstr. 1' where id = 'ck_fr'",
+    );
+    j.record(paid(1, "2026-10-20", "paid", "ck_fr", 4_990));
+    assert_eq!(j.post_on("2026-10-21"), 1);
+    let e = &j.entries()[0];
+    assert_eq!((e.country, e.scheme.as_str()), (c("FR"), "oss"));
+    assert_eq!(e.vat_id, None, "free text is not kept in the journal");
+}
