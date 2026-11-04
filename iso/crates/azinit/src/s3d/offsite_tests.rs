@@ -1554,10 +1554,18 @@ async fn the_lag_counts_versions_written_since_the_last_round() {
     step(&src, &c, &mut st, 50, 200).await.unwrap();
     assert_eq!(live_lag(&src, &st, 250).await.get(), 0);
     src.put("b", b"two", 300);
-    assert_eq!(live_lag(&src, &st, 400).await.get(), 100, "b waits since 300");
+    assert_eq!(
+        live_lag(&src, &st, 400).await.get(),
+        100,
+        "b waits since 300"
+    );
     dav.lock().unwrap().refuse = Some(503);
     assert!(step(&src, &c, &mut st, 50, 500).await.is_err());
-    assert_eq!(live_lag(&src, &st, 900).await.get(), 700, "no success since 200");
+    assert_eq!(
+        live_lag(&src, &st, 900).await.get(),
+        700,
+        "no success since 200"
+    );
 }
 
 /// "The copy has every version" is a fact, not an age: a version written in the current second
@@ -1572,7 +1580,11 @@ async fn a_version_written_this_second_waits_though_its_lag_is_0() {
     let mut st = CopyState::default();
     assert_eq!(waiting(&src, &st).await, Some(false), "nothing written yet");
     src.put("a", b"one", 100);
-    assert_eq!(live_lag(&src, &st, 100).await.get(), 0, "written this second");
+    assert_eq!(
+        live_lag(&src, &st, 100).await.get(),
+        0,
+        "written this second"
+    );
     assert_eq!(waiting(&src, &st).await, Some(true));
     step(&src, &c, &mut st, 50, 100).await.unwrap();
     assert_eq!(waiting(&src, &st).await, Some(false), "copied");
@@ -1601,7 +1613,11 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
         .await
         .unwrap()
         .is_some());
-    assert_eq!(live_lag(&src, &st, 300).await.get(), 0, "nothing waits behind it");
+    assert_eq!(
+        live_lag(&src, &st, 300).await.get(),
+        0,
+        "nothing waits behind it"
+    );
     src.broken.lock().unwrap().clear();
     // tried again once its wait is over (R18), not at every round before
     step(&src, &c, &mut st, 50, 400).await.unwrap();
@@ -2934,7 +2950,10 @@ async fn a_restored_body_unlike_the_copy_s_etag_or_length_is_given_up() {
             .unwrap_err();
         assert!(e.contains("the copy says"), "{e}");
         assert_eq!(*dst.aborts.lock().unwrap(), 1, "{e}");
-        assert!(!dst.has_version("b", "k").await.unwrap(), "nothing written: {e}");
+        assert!(
+            !dst.has_version("b", "k").await.unwrap(),
+            "nothing written: {e}"
+        );
     }
     let mut multipart = side_of("k", &bytes);
     multipart.etag = "0123456789abcdef0123456789abcdef-3".into();

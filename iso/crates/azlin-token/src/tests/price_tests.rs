@@ -604,7 +604,10 @@ fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
     // that sold it (version 1): 201 days, the voucher spent
     let mut dropped = with_price(decided(2, 0), "100GB", 149, 1490);
     dropped.tiers.retain(|t| t.id != "100GB");
-    assert!(!dropped.tiers.is_empty(), "the active ladder sells other tiers");
+    assert!(
+        !dropped.tiers.is_empty(),
+        "the active ladder sells other tiers"
+    );
     let (status, answer, sql) = redeem_on(&[(monthly_v1, true), (dropped, true)]);
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["days_added"], 201, "{answer}");

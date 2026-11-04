@@ -1335,7 +1335,9 @@ async fn provision_steps(
     // run again into the same slot and finished from the kept seed (TESTREVIEW27 rf5_tests.rs:940:
     // the run again was refused - its name and slot taken - and `node move` needs a node.toml)
     let existing = ctl.node_by_name(&name).await.ok();
-    let resuming = existing.as_ref().is_some_and(|n| ctl.kept_seed(n).is_some());
+    let resuming = existing
+        .as_ref()
+        .is_some_and(|n| ctl.kept_seed(n).is_some());
     let (slot_taken_by, name_taken) = registration(
         &ctl.nodes(Some(block.id)).await?,
         block.id,

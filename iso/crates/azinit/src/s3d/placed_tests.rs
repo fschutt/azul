@@ -895,9 +895,7 @@ impl LivenessSide for FakeLiveness {
         self.own.clone()
     }
     fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>> {
-        let r = (|| -> Read<Vec<(Subject, Liveness)>> {
-        Read::Found(self.committed.clone())
-    })();
+        let r = (|| -> Read<Vec<(Subject, Liveness)>> { Read::Found(self.committed.clone()) })();
         Box::pin(std::future::ready(r))
     }
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {

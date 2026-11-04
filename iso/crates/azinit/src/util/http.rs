@@ -393,7 +393,9 @@ mod tests {
         assert_eq!(text_capped(answer("0123"), 10).await.unwrap(), "0123");
         let v: serde_json::Value = json_capped(answer(r#"{"a":1}"#), 100).await.unwrap();
         assert_eq!(v["a"], 1);
-        assert!(json_capped::<serde_json::Value>(answer("{"), 100).await.is_err());
+        assert!(json_capped::<serde_json::Value>(answer("{"), 100)
+            .await
+            .is_err());
         let toml = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clippy.toml"),
         )
@@ -405,7 +407,10 @@ mod tests {
             "reqwest::Response::json",
             "tokio::sync::mpsc::unbounded_channel",
         ] {
-            assert!(toml.contains(&format!("path = \"{path}\"")), "{path} is allowed");
+            assert!(
+                toml.contains(&format!("path = \"{path}\"")),
+                "{path} is allowed"
+            );
         }
     }
 }

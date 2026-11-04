@@ -1123,9 +1123,7 @@ pub const MAX_REPLY_BYTES: usize = 8 << 20;
 
 /// An answer's body as it comes, piece by piece (a host's fetch stream).
 pub trait BodyPieces {
-    fn next_piece(
-        &mut self,
-    ) -> impl std::future::Future<Output = Option<Result<Vec<u8>, String>>>;
+    fn next_piece(&mut self) -> impl std::future::Future<Output = Option<Result<Vec<u8>, String>>>;
 }
 
 /// The body of `pieces`, refused as soon as it passes `cap` bytes (the rest is never read).

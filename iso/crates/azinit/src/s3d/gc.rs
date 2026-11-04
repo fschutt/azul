@@ -824,7 +824,11 @@ mod tests {
         let mut pages = 0;
         loop {
             let q = queued_page(&db, from, 3).unwrap();
-            assert!(q.chunks.len() <= 3 + 2, "a page past its size: {}", q.chunks.len());
+            assert!(
+                q.chunks.len() <= 3 + 2,
+                "a page past its size: {}",
+                q.chunks.len()
+            );
             paged.extend(q.chunks);
             pages += 1;
             from = q.next;

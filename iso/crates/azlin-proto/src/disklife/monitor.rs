@@ -195,7 +195,11 @@ pub const SILENT_COUNTER_SECS: crate::units::Secs = crate::units::Secs::hours(24
 
 /// The verdict over `history` (oldest first) and the faults seen `now`.
 pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits, now: i64) -> Assessment {
-    verdict(findings(history, faults, limits, now), history.last(), limits)
+    verdict(
+        findings(history, faults, limits, now),
+        history.last(),
+        limits,
+    )
 }
 
 /// What the rules find about one disk at `now`: its `history` (oldest first) and the faults

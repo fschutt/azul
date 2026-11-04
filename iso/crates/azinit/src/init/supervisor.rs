@@ -471,7 +471,10 @@ mod tests {
             (verdict, killed.into_inner())
         };
         let (v, killed) = run(Ok(status(0, 0, "", "0", "000001ffffffffff")));
-        assert!(matches!(&v, Started::Killed(why) if why.contains("uids")), "{v:?}");
+        assert!(
+            matches!(&v, Started::Killed(why) if why.contains("uids")),
+            "{v:?}"
+        );
         assert_eq!(killed.map(|k| k.0), Some(4242), "that pid is killed");
         let (v, killed) = run(Ok(status(1000, 1000, "", "1", "0000000000000400")));
         assert_eq!(v, Started::Serves);

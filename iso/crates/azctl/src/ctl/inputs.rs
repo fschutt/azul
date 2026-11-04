@@ -311,13 +311,16 @@ pub async fn other_inputs(rep: &mut Report) {
         .ok()
         .and_then(|r| r.error_for_status().ok());
     let rust_latest = match rust {
-        Some(r) => azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.ok().and_then(|t| {
-            t.split("[pkg.rust]")
-                .nth(1)
-                .and_then(|s| s.split("version = \"").nth(1))
-                .and_then(|s| s.split(' ').next())
-                .map(String::from)
-        }),
+        Some(r) => azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
+            .await
+            .ok()
+            .and_then(|t| {
+                t.split("[pkg.rust]")
+                    .nth(1)
+                    .and_then(|s| s.split("version = \"").nth(1))
+                    .and_then(|s| s.split(' ').next())
+                    .map(String::from)
+            }),
         None => None,
     };
     rep.inputs.push(InputState {
@@ -334,21 +337,24 @@ pub async fn other_inputs(rep: &mut Report) {
         .ok()
         .and_then(|r| r.error_for_status().ok());
     let zig_latest = match zig {
-        Some(r) => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX).await.ok().and_then(|v| {
-            let mut keys: Vec<String> = v
-                .as_object()?
-                .keys()
-                .filter(|k| {
-                    k.chars()
-                        .next()
-                        .map(|c| c.is_ascii_digit())
-                        .unwrap_or(false)
-                })
-                .cloned()
-                .collect();
-            keys.sort_by_key(|k| azlin_proto::control::semver_key(k));
-            keys.pop()
-        }),
+        Some(r) => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX)
+            .await
+            .ok()
+            .and_then(|v| {
+                let mut keys: Vec<String> = v
+                    .as_object()?
+                    .keys()
+                    .filter(|k| {
+                        k.chars()
+                            .next()
+                            .map(|c| c.is_ascii_digit())
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                keys.sort_by_key(|k| azlin_proto::control::semver_key(k));
+                keys.pop()
+            }),
         None => None,
     };
     let sqld = gh_latest_tag("tursodatabase/libsql", "libsql-server-v").await;
@@ -367,17 +373,20 @@ pub async fn other_inputs(rep: &mut Report) {
         .ok()
         .and_then(|r| r.error_for_status().ok());
     let debian_latest = match debian {
-        Some(r) => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX).await.ok().and_then(|v| {
-            let mut tags: Vec<String> = v["results"]
-                .as_array()?
-                .iter()
-                .filter_map(|t| t["name"].as_str())
-                .filter(|n| n.ends_with("-slim") && n.len() == "trixie-20260918-slim".len())
-                .map(String::from)
-                .collect();
-            tags.sort();
-            tags.pop()
-        }),
+        Some(r) => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX)
+            .await
+            .ok()
+            .and_then(|v| {
+                let mut tags: Vec<String> = v["results"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|t| t["name"].as_str())
+                    .filter(|n| n.ends_with("-slim") && n.len() == "trixie-20260918-slim".len())
+                    .map(String::from)
+                    .collect();
+                tags.sort();
+                tags.pop()
+            }),
         None => None,
     };
     let utils = "https://mirrors.edge.kernel.org/pub/linux/utils";

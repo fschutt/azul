@@ -1386,7 +1386,9 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
                         if secs <= 15.0 {
                             Ok(format!("{secs:.1} s"))
                         } else {
-                            Err(format!("{secs:.1} s for 64 MiB: the chunks were not hedged"))
+                            Err(format!(
+                                "{secs:.1} s for 64 MiB: the chunks were not hedged"
+                            ))
                         }
                     }
                     Ok(Ok((200, _, _))) => Err("WRONG BYTES".into()),
@@ -1727,7 +1729,11 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
     let original = match std::fs::read_to_string(&toml_path) {
         Ok(t) => t,
         Err(e) => {
-            suite.add("the node's node.toml", Instant::now(), Err(format!("{}: {e}", toml_path.display())));
+            suite.add(
+                "the node's node.toml",
+                Instant::now(),
+                Err(format!("{}: {e}", toml_path.display())),
+            );
             return;
         }
     };
@@ -1735,81 +1741,97 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
         crate::ctl::config::write_private(&toml_path, text.as_bytes()).map_err(|e| format!("{e:#}"))
     };
     suite
-        .run(&format!("the node restarts with a read bound of {R24_BOUND}"), || async {
-            let mut toml = azlin_proto::node_toml::NodeToml::parse(&original).map_err(|e| e.to_string())?;
-            toml.dev.read_slots = Some(R24_BOUND);
-            write(&toml.to_toml())?;
-            restart(r).await
-        })
+        .run(
+            &format!("the node restarts with a read bound of {R24_BOUND}"),
+            || async {
+                let mut toml = azlin_proto::node_toml::NodeToml::parse(&original)
+                    .map_err(|e| e.to_string())?;
+                toml.dev.read_slots = Some(R24_BOUND);
+                write(&toml.to_toml())?;
+                restart(r).await
+            },
+        )
         .await;
     let mut held = Vec::new();
     suite
-        .run(&format!("{R24_BOUND} clients GET the big object and stop reading"), || async {
-            let t = &r.cx.target;
-            for _ in 0..R24_BOUND {
-                let req = c.get_object((t.now)(), key, None, vec![]);
-                let mut s = raw_request(r.node.s3, &req).await?;
-                let (st, _, _) = read_head(&mut s).await?;
-                if st != 200 {
-                    return Err(format!("GET {st}"));
-                }
-                held.push(s);
-            }
-            Ok(format!("{} stalled", held.len()))
-        })
-        .await;
-    suite
-        .run("R24: a GET past the bound waits its 10 s and is told too many downloads", || async {
-            let t = &r.cx.target;
-            let started = Instant::now();
-            let got = tokio::time::timeout(
-                Duration::from_secs(40),
-                send(&t.http, c.get_object((t.now)(), small, None, vec![])),
-            )
-            .await;
-            let secs = started.elapsed().as_secs_f64();
-            match got {
-                Ok(Ok((503, _, b))) if s3_error(&b).contains("too many downloads") => {
-                    if secs >= 9.0 {
-                        Ok(format!("503 after {secs:.1} s: {}", s3_error(&b)))
-                    } else {
-                        Err(format!("refused after {secs:.1} s, before its wait"))
+        .run(
+            &format!("{R24_BOUND} clients GET the big object and stop reading"),
+            || async {
+                let t = &r.cx.target;
+                for _ in 0..R24_BOUND {
+                    let req = c.get_object((t.now)(), key, None, vec![]);
+                    let mut s = raw_request(r.node.s3, &req).await?;
+                    let (st, _, _) = read_head(&mut s).await?;
+                    if st != 200 {
+                        return Err(format!("GET {st}"));
                     }
+                    held.push(s);
                 }
-                Ok(Ok((st, _, b))) => Err(format!("{st} {} after {secs:.1} s: the bound did not hold", s3_error(&b))),
-                Ok(Err(e)) => Err(format!("{e:#} after {secs:.1} s")),
-                Err(_) => Err("no answer in 40 s".into()),
-            }
-        })
+                Ok(format!("{} stalled", held.len()))
+            },
+        )
         .await;
     suite
-        .run("R24: a stalled reader cut off gives its permit back", || async {
-            let cut = held.pop().ok_or("no stalled reader to cut off")?;
-            drop(cut);
-            let t = &r.cx.target;
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
+        .run(
+            "R24: a GET past the bound waits its 10 s and is told too many downloads",
+            || async {
+                let t = &r.cx.target;
+                let started = Instant::now();
                 let got = tokio::time::timeout(
-                    Duration::from_secs(15),
+                    Duration::from_secs(40),
                     send(&t.http, c.get_object((t.now)(), small, None, vec![])),
                 )
                 .await;
+                let secs = started.elapsed().as_secs_f64();
                 match got {
-                    Ok(Ok((200, _, _))) => return Ok("a GET is served again".to_string()),
-                    other if Instant::now() > deadline => {
-                        return Err(format!(
-                            "30 s after a reader was cut off: {}",
-                            match other {
-                                Ok(Ok((st, _, b))) => format!("{st} {}", s3_error(&b)),
-                                Ok(Err(e)) => format!("{e:#}"),
-                                Err(_) => "no answer".into(),
-                            }
-                        ))
+                    Ok(Ok((503, _, b))) if s3_error(&b).contains("too many downloads") => {
+                        if secs >= 9.0 {
+                            Ok(format!("503 after {secs:.1} s: {}", s3_error(&b)))
+                        } else {
+                            Err(format!("refused after {secs:.1} s, before its wait"))
+                        }
                     }
-                    _ => tokio::time::sleep(Duration::from_secs(1)).await,
+                    Ok(Ok((st, _, b))) => Err(format!(
+                        "{st} {} after {secs:.1} s: the bound did not hold",
+                        s3_error(&b)
+                    )),
+                    Ok(Err(e)) => Err(format!("{e:#} after {secs:.1} s")),
+                    Err(_) => Err("no answer in 40 s".into()),
                 }
-            }
-        })
+            },
+        )
+        .await;
+    suite
+        .run(
+            "R24: a stalled reader cut off gives its permit back",
+            || async {
+                let cut = held.pop().ok_or("no stalled reader to cut off")?;
+                drop(cut);
+                let t = &r.cx.target;
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let got = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        send(&t.http, c.get_object((t.now)(), small, None, vec![])),
+                    )
+                    .await;
+                    match got {
+                        Ok(Ok((200, _, _))) => return Ok("a GET is served again".to_string()),
+                        other if Instant::now() > deadline => {
+                            return Err(format!(
+                                "30 s after a reader was cut off: {}",
+                                match other {
+                                    Ok(Ok((st, _, b))) => format!("{st} {}", s3_error(&b)),
+                                    Ok(Err(e)) => format!("{e:#}"),
+                                    Err(_) => "no answer".into(),
+                                }
+                            ))
+                        }
+                        _ => tokio::time::sleep(Duration::from_secs(1)).await,
+                    }
+                }
+            },
+        )
         .await;
     drop(held);
     suite

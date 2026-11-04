@@ -813,7 +813,11 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
         .await
         .unwrap();
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "one pass");
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one pass"
+    );
     let d = drill(&ex).unwrap();
     assert!(d.ok && d.dangling.is_empty(), "{d:?}");
     assert_eq!(
@@ -839,12 +843,16 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     assert!(d.ok && d.dangling.is_empty(), "{d:?}");
     assert_eq!((rows_of(&ex, "aparent"), rows_of(&ex, "zchild")), (2, 2));
     assert!(
-        !ids_of(&ex, "zchild").iter().any(|v| v.to_string().contains("10")),
+        !ids_of(&ex, "zchild")
+            .iter()
+            .any(|v| v.to_string().contains("10")),
         "child 10: {:?}",
         ids_of(&ex, "zchild")
     );
     assert!(
-        !ids_of(&ex, "aparent").iter().any(|v| v.to_string().contains("\"1\"") || *v == serde_json::json!(1)),
+        !ids_of(&ex, "aparent")
+            .iter()
+            .any(|v| v.to_string().contains("\"1\"") || *v == serde_json::json!(1)),
         "parent 1: {:?}",
         ids_of(&ex, "aparent")
     );
@@ -857,7 +865,9 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         ];
         for k in 0..=n + 1 {
             let id = 1000 + k * 10 + n * 100;
-            sql.push(format!("insert into aparent(id, note) values({id}, 'churn')"));
+            sql.push(format!(
+                "insert into aparent(id, note) values({id}, 'churn')"
+            ));
             sql.push(format!("insert into zchild(id, parent) values({id}, {id})"));
         }
         sql

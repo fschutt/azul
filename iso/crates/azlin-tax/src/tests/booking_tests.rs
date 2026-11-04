@@ -161,7 +161,12 @@ fn a_vat_id_vies_did_not_confirm_is_booked_as_a_consumer() {
     let consumer = book_sale(&sale("FR,FR,FR", 4990, "2026-10-10"), &oss());
     assert_eq!(
         (fr.scheme, fr.country, fr.net, fr.vat),
-        (consumer.scheme, consumer.country, consumer.net, consumer.vat),
+        (
+            consumer.scheme,
+            consumer.country,
+            consumer.net,
+            consumer.vat
+        ),
         "booked as the same sale without the ID"
     );
     s.business_vat_id = Some("DE123456789".into());

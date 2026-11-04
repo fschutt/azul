@@ -3901,7 +3901,11 @@ mod tests {
                 },
             );
         }
-        assert_eq!(db.deletes_since("b", 100).unwrap(), 1, "the key put back is live");
+        assert_eq!(
+            db.deletes_since("b", 100).unwrap(),
+            1,
+            "the key put back is live"
+        );
     }
 
     /// keep-k (ARCH27 PATTERN, s3d/mod.rs guard_mark): the leader checked that a missing mark
@@ -3935,7 +3939,11 @@ mod tests {
         assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 1);
         assert_eq!(apply(&mut db, 3, mark(1)), RaftResponse::PreconditionFailed);
         let pieces = db.chunk(&id).required("the chunk row").unwrap().pieces;
-        assert_eq!(pieces[1].as_ref().map(|l| l.disk.as_str()), Some("d1"), "the last piece went");
+        assert_eq!(
+            pieces[1].as_ref().map(|l| l.disk.as_str()),
+            Some("d1"),
+            "the last piece went"
+        );
         assert_eq!(db.missing_count(Some(1)).required("count").unwrap(), 0);
         // a slot already empty stays markable (nothing is taken)
         assert_eq!(apply(&mut db, 4, mark(2)), RaftResponse::Ok);
@@ -3946,7 +3954,10 @@ mod tests {
             locator: None,
         };
         assert_eq!(apply(&mut db, 5, old), RaftResponse::Ok);
-        assert_eq!(db.chunk(&id).required("the chunk row").unwrap().pieces[1], None);
+        assert_eq!(
+            db.chunk(&id).required("the chunk row").unwrap().pieces[1],
+            None
+        );
     }
 
     /// TESTREVIEW27 (new, meta/db.rs:719-727): `PieceRelocated { locator: None }` marks a piece
@@ -4137,7 +4148,9 @@ mod tests {
         // more rows than the scan reads: the unread ones count, the gate waits
         assert_eq!(lost_db.missing_rebuildable(None, 2, 1), Read::Found(1));
         assert_eq!(
-            MetaDb::open_memory().unwrap().missing_rebuildable(None, 2, 1),
+            MetaDb::open_memory()
+                .unwrap()
+                .missing_rebuildable(None, 2, 1),
             Read::Found(0)
         );
         lost_db.break_table_for_test("missing");

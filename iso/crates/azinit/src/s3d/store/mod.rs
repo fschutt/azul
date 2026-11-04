@@ -794,8 +794,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dirs = vec![d.path().to_path_buf()];
         for platform in [Platform::Hardware, Platform::Vm] {
-            assert!(!disk_totals(&dirs, platform, Some("1000000")), "{platform:?}");
-            assert_ne!(fs_usage(d.path()).1, 1_000_000, "{platform:?} took the given size");
+            assert!(
+                !disk_totals(&dirs, platform, Some("1000000")),
+                "{platform:?}"
+            );
+            assert_ne!(
+                fs_usage(d.path()).1,
+                1_000_000,
+                "{platform:?} took the given size"
+            );
         }
         assert!(!disk_totals(&dirs, Platform::Process, Some("not a size")));
         assert!(disk_totals(&dirs, Platform::Process, Some("1000000")));

@@ -1372,14 +1372,9 @@ fn rf10_the_gate_finds_each_word_and_each_plain_type_and_nothing_else() {
     want.push(("Surface::Fields".into(), "client_secret".into()));
     assert_eq!(flagged, want);
     // the fields read, by struct: none of the test module's, the tuple variant's or a literal's
-    assert!(fields.iter().all(|f| [
-        "Planted",
-        "Shown",
-        "Sent",
-        "Hidden",
-        "Surface::Fields"
-    ]
-    .contains(&f.owner.as_str())));
+    assert!(fields.iter().all(
+        |f| ["Planted", "Shown", "Sent", "Hidden", "Surface::Fields"].contains(&f.owner.as_str())
+    ));
     assert!(fields
         .iter()
         .any(|f| f.name == "fine" && f.ty.contains("Secret<")));

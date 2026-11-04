@@ -424,7 +424,11 @@ fn k1_6_the_leader_holds_an_index_commit_to_the_drives_line() {
         QuotaCheck::Enforce(StoredBytes(100 * MIB + auth_allowance())),
         "K1-6: the stamp gave an index commit the plan quota"
     );
-    assert_eq!(stamped(&snap(), &frozen), full, "a writable drive: its quota");
+    assert_eq!(
+        stamped(&snap(), &frozen),
+        full,
+        "a writable drive: its quota"
+    );
     assert_eq!(
         stamped(&read_only, &std::collections::HashMap::new()),
         full,

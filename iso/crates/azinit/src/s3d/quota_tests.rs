@@ -257,9 +257,18 @@ fn k1_6_a_read_only_drive_keeps_its_index_line() {
 #[test]
 fn a_leader_with_an_old_control_state_does_not_delete_through_a_pause() {
     use super::delete_pause_refusal;
-    assert!(delete_pause_refusal(false, None, 100).is_some(), "old state, no pause known");
-    assert!(delete_pause_refusal(true, Some(200), 100).is_some(), "the pause holds");
-    assert!(delete_pause_refusal(true, Some(100), 100).is_none(), "ended");
+    assert!(
+        delete_pause_refusal(false, None, 100).is_some(),
+        "old state, no pause known"
+    );
+    assert!(
+        delete_pause_refusal(true, Some(200), 100).is_some(),
+        "the pause holds"
+    );
+    assert!(
+        delete_pause_refusal(true, Some(100), 100).is_none(),
+        "ended"
+    );
     assert!(delete_pause_refusal(true, None, 100).is_none());
 }
 
@@ -272,7 +281,10 @@ fn the_delete_throttle_goes_on_from_the_window_s_applied_deletes() {
     let mut w = (0i64, std::collections::HashMap::new());
     // the last leader applied 9 of 10 in window 5: one more, then refused
     assert!(count_delete(&mut w, 5, "b", Some(9), 10));
-    assert!(!count_delete(&mut w, 5, "b", None, 10), "a new leader counted from 0");
+    assert!(
+        !count_delete(&mut w, 5, "b", None, 10),
+        "a new leader counted from 0"
+    );
     // another bucket and the next window start on their own
     assert!(count_delete(&mut w, 5, "c", Some(0), 10));
     assert!(count_delete(&mut w, 6, "b", Some(0), 10));

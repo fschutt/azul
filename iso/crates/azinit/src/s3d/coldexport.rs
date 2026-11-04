@@ -565,7 +565,10 @@ pub async fn run<S: ColdSource>(src: &S, pass: &Pass<'_>, out: &mut Outcome) -> 
     let mut after: Option<(i64, String, String, u64)> = None;
     for _round in 0..ROUNDS_PER_PASS {
         let page = match &after {
-            None => src.tombstones(pass.long, since, None, TOMBSTONES_PER_ROUND).await,
+            None => {
+                src.tombstones(pass.long, since, None, TOMBSTONES_PER_ROUND)
+                    .await
+            }
             Some((d, b, key, v)) => {
                 src.tombstones(
                     pass.long,

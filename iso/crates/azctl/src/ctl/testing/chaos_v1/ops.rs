@@ -1001,12 +1001,8 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
                 dh::signal_node(&r.node, "STOP")?;
                 // the freeze is proved: a stopped node answers no /health (a STOP that did
                 // nothing passed the scenario; TESTREVIEW27 chaos_v1/ops.rs:951)
-                let answered = crate::ctl::ops::dev_admin_wait(
-                    &r.node,
-                    Duration::from_secs(5),
-                    false,
-                )
-                .await;
+                let answered =
+                    crate::ctl::ops::dev_admin_wait(&r.node, Duration::from_secs(5), false).await;
                 tokio::time::sleep(frozen.saturating_sub(Duration::from_secs(5))).await;
                 let alive = control_side_alive();
                 // thawed whatever was found: a node left frozen fails every later step

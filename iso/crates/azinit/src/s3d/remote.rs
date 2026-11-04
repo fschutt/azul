@@ -190,11 +190,7 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
                     };
                     // A row that does not read counts as present: never delete on a doubt.
                     let has_row = !matches!(db.chunk(&id), Read::Absent);
-                    if is_orphan(
-                        last_modified,
-                        azlin_proto::units::UnixSecs::new(t),
-                        has_row,
-                    ) {
+                    if is_orphan(last_modified, azlin_proto::units::UnixSecs::new(t), has_row) {
                         orphans.push(key.clone());
                     }
                 }

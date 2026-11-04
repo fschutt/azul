@@ -259,7 +259,8 @@ fn the_same_inputs_give_the_same_prices_on_every_platform() {
 }
 
 /// SHA-256 of the default table's rows (`size month year floor_month floor_year`, one a line).
-const DEFAULT_TABLE_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const DEFAULT_TABLE_SHA256: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// TESTREVIEW27 ladder_tests.rs:117: the golden values above come from the mirror, a
 /// transliteration of the same code; checked against the competitors themselves at the standard
@@ -278,7 +279,11 @@ fn every_grid_size_up_to_ten_tb_matches_or_undercuts_its_competitor_or_sits_at_i
             (Period::Year, r.year_cents, r.floor_year_cents),
         ] {
             let floor_point = point_up(i128::from(floor) * 1_000_000, &p.endings).expect("a point");
-            assert!(cents >= floor_point, "{} GB {period:?}: {cents} under its floor's point {floor_point}", r.size_gb);
+            assert!(
+                cents >= floor_point,
+                "{} GB {period:?}: {cents} under its floor's point {floor_point}",
+                r.size_gb
+            );
             if let Some((e, _)) = c.envelope(r.size_gb, period, "EUR") {
                 assert!(
                     cents <= e || cents == floor_point,
@@ -289,7 +294,10 @@ fn every_grid_size_up_to_ten_tb_matches_or_undercuts_its_competitor_or_sits_at_i
             }
         }
     }
-    assert!(checked >= 300, "only {checked} grid prices had a competitor to check");
+    assert!(
+        checked >= 300,
+        "only {checked} grid prices had a competitor to check"
+    );
 }
 
 #[test]

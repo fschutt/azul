@@ -583,7 +583,12 @@ fn the_remove_count_sees_a_raw_remove_and_skips_test_modules() {
 fn registry_consts() -> Vec<String> {
     include_str!("../s3d/state.rs")
         .lines()
-        .filter(|l| l.trim_start().chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        .filter(|l| {
+            l.trim_start()
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+        })
         .filter_map(|l| l.split_once(" => "))
         .filter_map(|(_, r)| r.split(',').next())
         .filter_map(|path| path.trim().rsplit("::").next())

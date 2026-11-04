@@ -1136,7 +1136,11 @@ fn skip_burnin_outside_dev_is_refused_and_no_disk_comes_in() {
             .query("select count(*) as n from cluster_maps", vec![])
             .await
             .unwrap();
-        assert_eq!(rows.first().map(|r| r.i64("n")), Some(0), "nothing published");
+        assert_eq!(
+            rows.first().map(|r| r.i64("n")),
+            Some(0),
+            "nothing published"
+        );
         let kept = map::load_draft("trial").unwrap().expect("the draft stays");
         assert_eq!(
             kept.map

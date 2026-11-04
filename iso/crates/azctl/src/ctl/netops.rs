@@ -687,7 +687,9 @@ async fn post_vswitch(
         .send()
         .await?;
     let status = r.status();
-    let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
+    let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
+        .await
+        .unwrap_or_default();
     anyhow::ensure!(
         status.is_success(),
         "{status}: {}",

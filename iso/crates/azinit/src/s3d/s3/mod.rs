@@ -1898,9 +1898,9 @@ impl S3 for AzlinS3 {
             }
             // an owner's index commit on a drive that takes no writes: within the drive's line
             let size = complete_size(&up, &parts);
-            let index_quota =
-                self.index_quota(&cx, held.as_ref(), &input.bucket, &input.key, size)
-                    .await?;
+            let index_quota = self
+                .index_quota(&cx, held.as_ref(), &input.bucket, &input.key, size)
+                .await?;
             let quota = index_quota.unwrap_or_else(|| self.quota_of(&input.bucket));
             let complete = RaftRequest::MultipartComplete {
                 bucket: input.bucket.clone(),

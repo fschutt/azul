@@ -48,14 +48,26 @@ fn a_quiet_week_is_ok_at_the_weight_of_its_age() {
 fn a_disk_without_a_reading_for_a_day_is_not_ok() {
     let none = run(&[]);
     assert_eq!(none.level, Level::Suspect, "{:?}", none.reasons);
-    assert!(none.reasons.iter().any(|r| r.contains("not been read")), "{:?}", none.reasons);
+    assert!(
+        none.reasons.iter().any(|r| r.contains("not been read")),
+        "{:?}",
+        none.reasons
+    );
     let h = week(1008);
     let fresh = assess(&h, &Faults::default(), &Limits::default(), T0 + 23 * HOUR);
     assert_eq!(fresh.level, Level::Ok, "{:?}", fresh.reasons);
-    let stale = assess(&h, &Faults::default(), &Limits::default(), T0 + 3 * 24 * HOUR);
+    let stale = assess(
+        &h,
+        &Faults::default(),
+        &Limits::default(),
+        T0 + 3 * 24 * HOUR,
+    );
     assert_eq!(stale.level, Level::Suspect, "{:?}", stale.reasons);
     assert!(
-        stale.reasons.iter().any(|r| r.contains("no reading of the disk for 72 h")),
+        stale
+            .reasons
+            .iter()
+            .any(|r| r.contains("no reading of the disk for 72 h")),
         "{:?}",
         stale.reasons
     );

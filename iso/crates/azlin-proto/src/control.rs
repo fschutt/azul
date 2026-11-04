@@ -821,7 +821,10 @@ impl NodeStatus {
     /// groups short of shards, each going down is progress (the repair-stuck alert); an unknown
     /// count adds nothing (it pages as `meta_corrupt`).
     pub fn repair_left(&self) -> i64 {
-        repair_left(self.missing_pieces.unwrap_or(0), self.pg_short_groups.unwrap_or(0))
+        repair_left(
+            self.missing_pieces.unwrap_or(0),
+            self.pg_short_groups.unwrap_or(0),
+        )
     }
 }
 

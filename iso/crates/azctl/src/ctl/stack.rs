@@ -640,7 +640,11 @@ async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<In
             .send()
             .await
         {
-            Ok(r) if r.status().is_success() => azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX).await.ok(),
+            Ok(r) if r.status().is_success() => {
+                azinit::util::http::json_capped::<Value>(r, azinit::util::http::ANSWER_MAX)
+                    .await
+                    .ok()
+            }
             _ => {
                 say!("warning: no payment sandbox at {url}: the token Worker sells through no provider");
                 None

@@ -1007,10 +1007,10 @@ pub async fn rollout(
                 .filter_map(|x| {
                     // K5-2: only a reported 0 is "nothing missing"; an unread count (-1) or
                     // none keeps the gate closed
-                    let blockers = statuses
-                        .iter()
-                        .find(|s| s.node_id == x.id)
-                        .map_or_else(|| vec!["no heartbeat".to_string()], |s| s.rollout_blockers());
+                    let blockers = statuses.iter().find(|s| s.node_id == x.id).map_or_else(
+                        || vec!["no heartbeat".to_string()],
+                        |s| s.rollout_blockers(),
+                    );
                     (!blockers.is_empty()).then(|| format!("{}: {}", x.name, blockers.join(", ")))
                 })
                 .collect();
@@ -1169,7 +1169,11 @@ mod tests {
             "K1-10: short groups hold the gate: {held:?}"
         );
         assert!(!status(Some("{")).rollout_blockers().is_empty());
-        assert_eq!(status(Some(&short)).repair_left(), 2, "the repair-stuck alert's work");
+        assert_eq!(
+            status(Some(&short)).repair_left(),
+            2,
+            "the repair-stuck alert's work"
+        );
     }
 
     /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:

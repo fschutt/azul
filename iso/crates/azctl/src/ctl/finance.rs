@@ -1631,7 +1631,9 @@ pub async fn tedb_rates(day: Day) -> Result<Vec<(Country, u32)>, String> {
         .await
         .map_err(|e| format!("TEDB: {e}"))?;
     let status = answer.status();
-    let text = azinit::util::http::text_capped(answer, azinit::util::http::ANSWER_MAX).await.map_err(|e| format!("TEDB: {e}"))?;
+    let text = azinit::util::http::text_capped(answer, azinit::util::http::ANSWER_MAX)
+        .await
+        .map_err(|e| format!("TEDB: {e}"))?;
     if !status.is_success() {
         return Err(format!("TEDB answered {status}"));
     }

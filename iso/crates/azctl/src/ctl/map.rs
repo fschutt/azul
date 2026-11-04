@@ -1621,8 +1621,7 @@ pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Pro
             .iter()
             .find(|r| r.get("node_id").map(String::as_str) == Some(n.id.to_string().as_str()));
         let num = |k: &str| r.and_then(|r| r.get(k)).and_then(|v| v.parse::<i64>().ok());
-        let heard = num("db_now")
-            .map(|t| Heard::new(t, num("received_at"), num("reported_at")));
+        let heard = num("db_now").map(|t| Heard::new(t, num("received_at"), num("reported_at")));
         let pg = r
             .and_then(|r| r.get("pg_health"))
             .and_then(|b| serde_json::from_str::<PgHealth>(b).ok())

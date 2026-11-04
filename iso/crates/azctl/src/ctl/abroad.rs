@@ -198,7 +198,9 @@ pub async fn ecb_text(url: &str, max: usize) -> Result<String, String> {
     if answer.content_length().is_some_and(|n| n > max as u64) {
         return Err("ECB: the answer is larger than its rates file can be".into());
     }
-    let text = azinit::util::http::text_capped(answer, azinit::util::http::ANSWER_MAX).await.map_err(|e| format!("ECB: {e}"))?;
+    let text = azinit::util::http::text_capped(answer, azinit::util::http::ANSWER_MAX)
+        .await
+        .map_err(|e| format!("ECB: {e}"))?;
     if text.len() > max {
         return Err("ECB: the answer is larger than its rates file can be".into());
     }

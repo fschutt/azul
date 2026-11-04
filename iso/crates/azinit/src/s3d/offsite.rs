@@ -1228,7 +1228,12 @@ pub async fn open_group<S: Source + ?Sized>(
         Read::Absent => None,
         Read::Failed(e) => return Err(format!("the metadata group's id does not read: {e}")),
     };
-    if id.is_none() && src.versions_after(&VersionCursor::default(), 1).await?.is_empty() {
+    if id.is_none()
+        && src
+            .versions_after(&VersionCursor::default(), 1)
+            .await?
+            .is_empty()
+    {
         return Ok(None);
     }
     let groups = copy_groups(root).await?;

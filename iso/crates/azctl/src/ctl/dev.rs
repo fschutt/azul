@@ -1232,7 +1232,12 @@ async fn up_inner(
             .send()
             .await
         {
-            if let Ok(v) = azinit::util::http::json_capped::<serde_json::Value>(r, azinit::util::http::ANSWER_MAX).await {
+            if let Ok(v) = azinit::util::http::json_capped::<serde_json::Value>(
+                r,
+                azinit::util::http::ANSWER_MAX,
+            )
+            .await
+            {
                 if v["healthy"].as_array().map(|a| a.len()).unwrap_or(0) == nodes.len() {
                     lb_healthy = true;
                     break;
@@ -1908,7 +1913,9 @@ pub async fn lb_follow(dev: &DevJson) {
         Ok(r) => say!(
             "warning: the load balancer kept its pool: {} {}",
             r.status(),
-            azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default()
+            azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
+                .await
+                .unwrap_or_default()
         ),
         Err(e) => say!("warning: the load balancer kept its pool: {e}"),
     }

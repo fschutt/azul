@@ -518,7 +518,12 @@ impl PgHealth {
 /// "settled" was decided four ways, and a server that did not answer, had no report, or settled
 /// under an older version counted as settled).
 #[must_use]
-pub fn settled_under(h: Option<&PgHealth>, epoch: u64, now: i64, fresh: crate::units::Secs) -> bool {
+pub fn settled_under(
+    h: Option<&PgHealth>,
+    epoch: u64,
+    now: i64,
+    fresh: crate::units::Secs,
+) -> bool {
     let Some(h) = h else {
         return false;
     };

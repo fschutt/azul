@@ -130,7 +130,9 @@ impl AdminEndpoint {
             header(at::HEADER_EXPIRES_AT).as_deref(),
         );
         let expired = status == 401 && header(at::HEADER_STATE).as_deref() == Some("expired");
-        let body = azinit::util::http::text_capped(resp, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
+        let body = azinit::util::http::text_capped(resp, azinit::util::http::ANSWER_MAX)
+            .await
+            .unwrap_or_default();
         Ok(AdminAnswer {
             status,
             body,
@@ -1655,18 +1657,19 @@ pub fn status_text(doc: &StatusDoc) -> String {
                 .unwrap_or_default()
         ));
         for n in &b.nodes {
-            let repair = if azlin_proto::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0 {
-                format!(
-                    "  repairing {} pieces, {} group(s), {} left, {}/s, eta {}",
-                    n.missing_pieces,
-                    n.pg_short_groups,
-                    human_bytes(n.repair_bytes_left.max(0) as u64),
-                    human_bytes(n.repair_rate.max(0) as u64),
-                    human_secs(n.repair_eta_secs.unwrap_or(0))
-                )
-            } else {
-                String::new()
-            };
+            let repair =
+                if azlin_proto::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0 {
+                    format!(
+                        "  repairing {} pieces, {} group(s), {} left, {}/s, eta {}",
+                        n.missing_pieces,
+                        n.pg_short_groups,
+                        human_bytes(n.repair_bytes_left.max(0) as u64),
+                        human_bytes(n.repair_rate.max(0) as u64),
+                        human_secs(n.repair_eta_secs.unwrap_or(0))
+                    )
+                } else {
+                    String::new()
+                };
             let failed = if n.failed_disks.is_empty() {
                 String::new()
             } else {

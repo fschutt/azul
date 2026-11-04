@@ -208,7 +208,12 @@ pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
     let (status, text) = match answer {
         Ok(r) => {
             let st = r.status().as_u16();
-            (Some(st), azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default())
+            (
+                Some(st),
+                azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
+                    .await
+                    .unwrap_or_default(),
+            )
         }
         Err(e) => (None, e.to_string()),
     };
@@ -376,7 +381,12 @@ async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let (status, body) = match answer {
         Ok(r) => {
             let st = r.status().as_u16();
-            (Some(st), azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default())
+            (
+                Some(st),
+                azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
+                    .await
+                    .unwrap_or_default(),
+            )
         }
         Err(e) => (None, e.to_string()),
     };

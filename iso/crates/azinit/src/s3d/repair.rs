@@ -364,7 +364,9 @@ async fn audit_pass(node: &Arc<Node>, slot: u32) -> (u64, u64, u64) {
     let mut cursor: Option<[u8; 16]> = None;
     loop {
         let page = node
-            .sm.read(move |db| db.pieces_of_slot(slot, None, cursor, AUDIT_BATCH)).await;
+            .sm
+            .read(move |db| db.pieces_of_slot(slot, None, cursor, AUDIT_BATCH))
+            .await;
         let (batch, next) = match page {
             Ok(p) => p,
             Err(e) => {
@@ -528,7 +530,10 @@ pub async fn run(node: Arc<Node>) {
             cursor = None;
             continue;
         }
-        let page = node.sm.read(move |db| db.missing_for_slot(slot, cursor, 64)).await;
+        let page = node
+            .sm
+            .read(move |db| db.missing_for_slot(slot, cursor, 64))
+            .await;
         let (ids, next) = match page {
             Ok(p) => p,
             Err(e) => {
@@ -1059,7 +1064,10 @@ pub async fn restore_rows<P, F, S, G>(
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
         let msg = azlin_proto::rowsig::restore_msg(&id, &bucket, &prefix, as_of, at);
         let sig = r.opt_str("sig");
-        if let Err(why) = round.trust.check_row(&msg, sig.as_deref(), t, round.overlap) {
+        if let Err(why) = round
+            .trust
+            .check_row(&msg, sig.as_deref(), t, round.overlap)
+        {
             let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
             let error = format!("refused: {why}");
             set_status(sql, azlin_proto::args![error, id.clone()], id.clone()).await;
@@ -1165,7 +1173,10 @@ pub async fn retention_loop(node: Arc<Node>) {
 pub async fn cold_move(node: &Node) {
     let slot = node.my_slot();
     let after = node.repair.cold_cursor.load(Ordering::Relaxed);
-    let page = node.sm.read(move |db| db.cold_pending(slot, after, 256)).await;
+    let page = node
+        .sm
+        .read(move |db| db.cold_pending(slot, after, 256))
+        .await;
     let pending = match page {
         Ok((p, next)) => {
             node.repair
@@ -1312,7 +1323,13 @@ mod tests {
                 .unwrap()
         };
         let sig = |id: &str, bucket: &str| {
-            master.sign_row(&azlin_proto::rowsig::restore_msg(id, bucket, "p/", t - 20, t - 5))
+            master.sign_row(&azlin_proto::rowsig::restore_msg(
+                id,
+                bucket,
+                "p/",
+                t - 20,
+                t - 5,
+            ))
         };
         let row = |id: &str, bucket: &str, sig: Option<String>| {
             vec![
@@ -1374,7 +1391,12 @@ mod tests {
         let done: Vec<_> = statuses.iter().filter(|(id, _, _)| id == "r1").collect();
         assert_eq!(done.len(), 1, "{statuses:?}");
         assert_eq!(done[0].2[0], Value::Text("done".into()), "{:?}", done[0]);
-        assert_eq!(done[0].2[2], Value::Integer(3), "three keys restored: {:?}", done[0]);
+        assert_eq!(
+            done[0].2[2],
+            Value::Integer(3),
+            "three keys restored: {:?}",
+            done[0]
+        );
         // two pages, under the ids every leader derives alike
         let want: Vec<[u8; 16]> = [None, Some("p/b")]
             .iter()

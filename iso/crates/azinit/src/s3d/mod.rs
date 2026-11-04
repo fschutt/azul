@@ -448,7 +448,11 @@ impl Node {
         key: &str,
         account: Option<&str>,
     ) -> Result<u64, ReadFailed> {
-        let (bucket, key, account) = (bucket.to_string(), key.to_string(), account.map(String::from));
+        let (bucket, key, account) = (
+            bucket.to_string(),
+            key.to_string(),
+            account.map(String::from),
+        );
         self.sm
             .read(move |db| {
                 db.charged_size(&bucket, &key, account.as_deref())
@@ -605,10 +609,8 @@ impl Node {
         // and apply checks it again with the layout's k once the group reads protocol 7: two
         // marks across a leader change both passed the check above (keep-k)
         // (the leader's k, whatever a proposer put there)
-        let speaks_7 = matches!(
-            req,
-            RaftRequest::PieceRelocated { locator: None, .. }
-        ) && self.raft.speaks(azlin_proto::raft::KEEP_K_PROTOCOL).await;
+        let speaks_7 = matches!(req, RaftRequest::PieceRelocated { locator: None, .. })
+            && self.raft.speaks(azlin_proto::raft::KEEP_K_PROTOCOL).await;
         let mark = match &req {
             RaftRequest::PieceMissing { chunk_id, slot, .. } => Some((*chunk_id, *slot)),
             RaftRequest::PieceRelocated {
@@ -2141,8 +2143,7 @@ pub fn self_url(
 
 /// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s.
 pub fn poll_interval(knob: Option<azlin_proto::units::Secs>) -> Duration {
-    knob.unwrap_or(azlin_proto::cadence::POLL)
-        .to_duration()
+    knob.unwrap_or(azlin_proto::cadence::POLL).to_duration()
 }
 
 /// node.toml's `master_keys`; an entry that does not parse is logged and skipped.
@@ -3693,7 +3694,11 @@ mod tests {
         // never asked for; state_tests' k1_2_every_state_file_name_is_in_the_registry_or_lives_
         // elsewhere holds every file name s3d declares to the registry)
         let beside: Vec<&str> = state::StateFile::ALL.iter().map(|f| f.name()).collect();
-        for must in [CONTROL_CACHE_FILE, control::STICKY_FILE, status::UNSENT_FILE] {
+        for must in [
+            CONTROL_CACHE_FILE,
+            control::STICKY_FILE,
+            status::UNSENT_FILE,
+        ] {
             assert!(beside.contains(&must), "{must}: {beside:?}");
         }
         // the sticky file is decoded and merged at start (4a39174f): a real one, empty
@@ -4016,7 +4021,10 @@ mod tests {
                     "        .propose_to_log(req)",
                     "    RaftNode::propose_to_log(&r, req).await?;",
                 ],
-                &["    node.propose(req).await?;", "    r.propose(req).await?;"],
+                &[
+                    "    node.propose(req).await?;",
+                    "    r.propose(req).await?;",
+                ],
             ),
             Needle::text(
                 ".propose_local(",
@@ -4145,7 +4153,9 @@ mod tests {
             }
         };
         let leader_only = RaftRequest::GcDone { before: i64::MAX };
-        let e = arm(leader_only, Some(1)).await.expect_err("a peer's GcDone");
+        let e = arm(leader_only, Some(1))
+            .await
+            .expect_err("a peer's GcDone");
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
         assert!(proposed.borrow().is_empty(), "refused, yet proposed");
         // a client's write a member forwards
@@ -4479,8 +4489,9 @@ mod tests {
                 code.match_indices(PAT)
                     .filter(|(at, _)| {
                         let rest = code[at + PAT.len()..].trim_start();
-                        rest.strip_prefix('{')
-                            .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                        rest.strip_prefix('{').is_some_and(|r| {
+                            r.trim_start().starts_with(|c: char| c.is_ascii_digit())
+                        })
                     })
                     .map(|(at, _)| code[..at].matches('\n').count() + 1)
                     .collect()

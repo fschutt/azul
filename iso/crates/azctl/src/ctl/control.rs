@@ -1414,9 +1414,9 @@ impl Ctl {
         match written {
             rowsig::BucketWrite::Written { .. } => Ok(()),
             rowsig::BucketWrite::NoBucket => anyhow::bail!("no bucket named {name}"),
-            rowsig::BucketWrite::Refused(why) => anyhow::bail!(
-                "bucket {name}: {why} changed while it was written; run it again"
-            ),
+            rowsig::BucketWrite::Refused(why) => {
+                anyhow::bail!("bucket {name}: {why} changed while it was written; run it again")
+            }
         }
     }
 

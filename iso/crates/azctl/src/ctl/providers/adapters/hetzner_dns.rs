@@ -314,8 +314,7 @@ impl Cloud<'_> {
             return Ok(());
         };
         let mut status = action["status"].as_str().unwrap_or("running").to_string();
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(ACTION_WAIT_SECS);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(ACTION_WAIT_SECS);
         loop {
             if status == "success" {
                 return Ok(());
@@ -397,14 +396,16 @@ impl Zone for Cloud<'_> {
                 let path = format!("{}/actions/set_records", self.rrset_path(name, typ));
                 let body = json!({"records": [{"value": value}]});
                 let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-                self.action_done(&r, &format!("setting {name} {typ}")).await?;
+                self.action_done(&r, &format!("setting {name} {typ}"))
+                    .await?;
             }
             None => {
                 let path = format!("/zones/{}/rrsets", self.zone);
                 let body =
                     json!({"name": name, "type": typ, "ttl": ttl, "records": [{"value": value}]});
                 let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-                self.action_done(&r, &format!("creating {name} {typ}")).await?;
+                self.action_done(&r, &format!("creating {name} {typ}"))
+                    .await?;
             }
         }
         Ok(())
@@ -415,7 +416,8 @@ impl Zone for Cloud<'_> {
         let path = format!("{}/actions/add_records", self.rrset_path(name, "TXT"));
         let body = json!({"ttl": ttl, "records": [{"value": cloud_txt(value)}]});
         let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-        self.action_done(&r, &format!("adding a TXT value to {name}")).await?;
+        self.action_done(&r, &format!("adding a TXT value to {name}"))
+            .await?;
         // the handle names the RRSet and the value: removing it leaves any other value there
         Ok(serde_json::to_string(&[name, value])?)
     }

@@ -1515,10 +1515,7 @@ impl ShardStore {
             let ix = Index::open_reader(&path, cfg)?;
             let mut out = DigestWriter::default();
             ix.dump_to(&mut out)?;
-            Ok((
-                out.lines,
-                azlin_proto::hex(out.hash.finalize().as_bytes()),
-            ))
+            Ok((out.lines, azlin_proto::hex(out.hash.finalize().as_bytes())))
         })
         .await
         .map_err(io::Error::other)?

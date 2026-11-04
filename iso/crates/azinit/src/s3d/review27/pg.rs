@@ -29,20 +29,26 @@ const NOW: i64 = 4_000_000_000;
 struct Committed(Vec<([u8; 16], u32, [u8; 32])>);
 
 impl check::Catalog for Committed {
-    fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<(u32, [u8; 32])>> {
+    fn chunk(
+        &self,
+        chunk: &[u8; 16],
+    ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<(u32, [u8; 32])>> {
         let r = (|| -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
-        match self.0.iter().find(|(id, _, _)| id == chunk) {
-            Some((_, len, hash)) => azlin_proto::outcome::Read::Found((*len, *hash)),
-            None => azlin_proto::outcome::Read::Absent,
-        }
-    })();
+            match self.0.iter().find(|(id, _, _)| id == chunk) {
+                Some((_, len, hash)) => azlin_proto::outcome::Read::Found((*len, *hash)),
+                None => azlin_proto::outcome::Read::Absent,
+            }
+        })();
         Box::pin(std::future::ready(r))
     }
 
-    fn receipts(&self, _chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<Vec<Receipt>>> {
+    fn receipts(
+        &self,
+        _chunk: &[u8; 16],
+    ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<Vec<Receipt>>> {
         let r = (|| -> azlin_proto::outcome::Read<Vec<Receipt>> {
-        azlin_proto::outcome::Read::Absent
-    })();
+            azlin_proto::outcome::Read::Absent
+        })();
         Box::pin(std::future::ready(r))
     }
 }

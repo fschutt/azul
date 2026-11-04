@@ -452,7 +452,9 @@ pub async fn activate(
         .await
         .map_err(|e| out::err(out::UNREACHABLE, format!("{endpoint}: {e}")))?;
     let status = r.status().as_u16();
-    let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX).await.unwrap_or_default();
+    let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
+        .await
+        .unwrap_or_default();
     if !(200..300).contains(&status) {
         let shown: String = text.chars().take(300).collect();
         let why = format!("the token server answered {status}: {shown}");

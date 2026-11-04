@@ -1750,10 +1750,7 @@ fn bucket_generation(control: &super::control::Unsealed, name: &str) -> Option<i
 /// cluster that has no record gets its stored bytes now (as the state machine counts them for the
 /// quota), sealed to the bucket's block key so the control database holds no bucket's usage in
 /// the clear; written once ("insert or ignore") and dropped once the bucket takes writes again.
-async fn frozen_stmts(
-    node: &Node,
-    t: i64,
-) -> (Vec<Stmt>, std::collections::BTreeMap<String, i64>) {
+async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<String, i64>) {
     let control = node.control.get();
     let mut kept = node.frozen_gens.get();
     let Some(own) = control.block().cloned() else {

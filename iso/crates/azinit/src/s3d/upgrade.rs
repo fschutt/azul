@@ -571,11 +571,10 @@ pub async fn stage(
 pub(crate) async fn drain(node: &Node) {
     node.draining
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let secs = node
-        .cfg
-        .dev
-        .drain_secs
-        .map_or(super::Intervals::AS_BUILT.drain, azlin_proto::units::Secs::get);
+    let secs = node.cfg.dev.drain_secs.map_or(
+        super::Intervals::AS_BUILT.drain,
+        azlin_proto::units::Secs::get,
+    );
     log::info!(target: "azlin::upgrade", "draining for {secs} s before the handover");
     tokio::time::sleep(Duration::from_secs(secs)).await;
     // in-flight requests finish; the balancer stopped sending new ones after its health pass
@@ -796,7 +795,10 @@ mod tests {
         let mut short = h.clone();
         short.histogram.pgs[6] -= 1;
         short.histogram.pgs[5] = 1;
-        assert!(placed_gate(&short, 2, false, 0).is_err(), "a group at 5 of 6");
+        assert!(
+            placed_gate(&short, 2, false, 0).is_err(),
+            "a group at 5 of 6"
+        );
         assert!(placed_gate(&short, 2, true, 0).is_err(), "alone too");
         let mut moving = h.clone();
         moving.settled = false;
@@ -855,7 +857,10 @@ mod tests {
         assert_eq!(placed_gate(&h, 2, true, 0), Ok(()));
         assert!(placed_gate(&h, 2, false, 0).is_err(), "with other servers");
         h.backlog.insert(Priority::Degraded, 1);
-        assert!(placed_gate(&h, 2, true, 0).is_err(), "a group at 5 of 6 waits");
+        assert!(
+            placed_gate(&h, 2, true, 0).is_err(),
+            "a group at 5 of 6 waits"
+        );
     }
 
     /// CHAOSSTORE28 upgrade-in-maintenance: groups whose six shards are home and whose

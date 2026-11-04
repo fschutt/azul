@@ -615,7 +615,10 @@ fn rf5_a_lease_has_one_holder_until_it_is_released_or_ends() {
             commits(run2.held(1_801)).await,
             Err(TxError::Refused(_))
         ));
-        assert!(!run2.renew(db, 600, 1_802).await.unwrap(), "run-2 renews no more");
+        assert!(
+            !run2.renew(db, 600, 1_802).await.unwrap(),
+            "run-2 renews no more"
+        );
     });
 }
 
@@ -777,14 +780,20 @@ fn a_trimmed_lesser_hold_is_not_believed() {
                 .unwrap()
                 .unwrap()
         };
-        assert!(row().await.holds.has(ReadOnlyWhy::Unpaid), "setup: held unpaid");
+        assert!(
+            row().await.holds.has(ReadOnlyWhy::Unpaid),
+            "setup: held unpaid"
+        );
         // a database writer trims the lesser hold
         exec(
             &ctl,
             "update buckets set read_only_holds = 'operator' where name = 'd-x'",
         )
         .await;
-        assert!(!row().await.holds.has(ReadOnlyWhy::Unpaid), "setup: trimmed");
+        assert!(
+            !row().await.holds.has(ReadOnlyWhy::Unpaid),
+            "setup: trimmed"
+        );
         ctl.bucket_set("d-x", Some(false), None, None, None)
             .await
             .unwrap();
@@ -807,7 +816,10 @@ fn a_trimmed_lesser_hold_is_not_believed() {
         ctl.bucket_set("d-x", Some(false), None, None, None)
             .await
             .unwrap();
-        assert!(!row().await.bucket.read_only, "a paid drive's bucket is lifted");
+        assert!(
+            !row().await.bucket.read_only,
+            "a paid drive's bucket is lifted"
+        );
     });
 }
 
@@ -920,7 +932,9 @@ impl MockS3 {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 8192];
                     let head_end = loop {
-                        let Ok(n) = sock.read(&mut chunk).await else { return };
+                        let Ok(n) = sock.read(&mut chunk).await else {
+                            return;
+                        };
                         if n == 0 {
                             return;
                         }
@@ -934,11 +948,14 @@ impl MockS3 {
                         .lines()
                         .find_map(|l| {
                             let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
                         })
                         .unwrap_or(0);
                     while buf.len() < head_end + len {
-                        let Ok(n) = sock.read(&mut chunk).await else { return };
+                        let Ok(n) = sock.read(&mut chunk).await else {
+                            return;
+                        };
                         if n == 0 {
                             break;
                         }
@@ -1036,7 +1053,10 @@ fn finish_keeps_the_old_copy_seven_days_unless_yes() {
             .await
             .expect_err("kept for 7 days");
         assert!(format!("{e:#}").contains("kept for 7 days"), "{e:#}");
-        assert!(old_block.seen.lock().unwrap().is_empty(), "the old block was asked");
+        assert!(
+            old_block.seen.lock().unwrap().is_empty(),
+            "the old block was asked"
+        );
         assert_eq!(knob().await, 1, "the knob stays");
         // eight days after the switch: deleted on the old block, nothing asked of the row's
         ctl.node_config_set("bucket_move:d-x", &switched(8 * day))
@@ -1045,7 +1065,12 @@ fn finish_keeps_the_old_copy_seven_days_unless_yes() {
         super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
             .await
             .expect("the old copy goes after 7 days");
-        assert_eq!(old_block.deletes(), 1, "{:?}", old_block.seen.lock().unwrap());
+        assert_eq!(
+            old_block.deletes(),
+            1,
+            "{:?}",
+            old_block.seen.lock().unwrap()
+        );
         assert!(
             row_block.seen.lock().unwrap().is_empty(),
             "the row's block was asked: {:?}",
@@ -1066,8 +1091,14 @@ fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_co
         // the source's listing fails: the first copy pass breaks off
         let src = MockS3::start(&["a", "b"], false).await;
         let dst = MockS3::start(&["a"], true).await;
-        let (b1, _) = ctl.block_create("b1", &src.url, 2, 1, "local").await.unwrap();
-        let _ = ctl.block_create("b2", &dst.url, 2, 1, "local").await.unwrap();
+        let (b1, _) = ctl
+            .block_create("b1", &src.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let _ = ctl
+            .block_create("b2", &dst.url, 2, 1, "local")
+            .await
+            .unwrap();
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -1081,18 +1112,38 @@ fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_co
             .await
             .expect_err("the copy broke off");
         assert!(format!("{e:#}").contains("nothing switched"), "{e:#}");
-        assert_eq!(dst.deletes(), 1, "the partial copy: {:?}", dst.seen.lock().unwrap());
-        assert_eq!(src.deletes(), 0, "the source: {:?}", src.seen.lock().unwrap());
+        assert_eq!(
+            dst.deletes(),
+            1,
+            "the partial copy: {:?}",
+            dst.seen.lock().unwrap()
+        );
+        assert_eq!(
+            src.deletes(),
+            0,
+            "the source: {:?}",
+            src.seen.lock().unwrap()
+        );
         assert!(
-            !src.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE")),
+            !src.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.starts_with("DELETE")),
             "{:?}",
             src.seen.lock().unwrap()
         );
-        let row = rowsig::read_bucket(&ctl.client, "d-x").await.unwrap().unwrap();
+        let row = rowsig::read_bucket(&ctl.client, "d-x")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.bucket.block_id, b1.id, "the row stays on the source");
         let knob = ctl
             .client
-            .query("select 1 from node_config where key = 'bucket_move:d-x'", vec![])
+            .query(
+                "select 1 from node_config where key = 'bucket_move:d-x'",
+                vec![],
+            )
             .await
             .unwrap();
         assert!(knob.is_empty(), "the move's knob ends");
@@ -1627,7 +1678,11 @@ fn a_server_add_that_stopped_after_its_row_is_finished_by_the_same_add_again() {
             .await
             .expect("finished by the same add again");
         let node = ctl.node_by_name("n1").await.unwrap();
-        assert_eq!((node.id, node.block_id), (row.id, row.block_id), "the same row");
+        assert_eq!(
+            (node.id, node.block_id),
+            (row.id, row.block_id),
+            "the same row"
+        );
         let toml = azlin_proto::node_toml::NodeToml::parse(
             &std::fs::read_to_string(out.join("node.toml")).unwrap(),
         )

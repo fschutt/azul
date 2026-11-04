@@ -531,13 +531,19 @@ fn restore_refuses_a_file_changed_since_its_plan() {
     std::fs::write(&file, b"the export the plan opened").unwrap();
     let planned = azlin_proto::sigv4::sha256_hex(b"the export the plan opened");
     std::fs::write(&file, b"another export under the same name").unwrap();
-    let f = azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
-        .expect_err("refused");
+    let f =
+        azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
+            .expect_err("refused");
     assert_eq!(f.kind, "refused", "{f:?}");
-    assert!(f.message.contains("changed since its plan"), "{}", f.message);
+    assert!(
+        f.message.contains("changed since its plan"),
+        "{}",
+        f.message
+    );
     // the bytes the plan saw: past the check, refused by what follows (no export to decrypt)
     std::fs::write(&file, b"the export the plan opened").unwrap();
-    let f = azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
-        .expect_err("not an export");
+    let f =
+        azctl::api::golive_backup_restore(io(), Some("trial"), Some(&file), Some(&planned), false)
+            .expect_err("not an export");
     assert!(!f.message.contains("changed since its plan"), "{f:?}");
 }

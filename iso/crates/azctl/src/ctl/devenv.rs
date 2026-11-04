@@ -608,7 +608,9 @@ pub async fn drive_create(
         .send()
         .await?;
     let status = reply.status();
-    let body: Value = azinit::util::http::json_capped(reply, azinit::util::http::ANSWER_MAX).await.unwrap_or(Value::Null);
+    let body: Value = azinit::util::http::json_capped(reply, azinit::util::http::ANSWER_MAX)
+        .await
+        .unwrap_or(Value::Null);
     if !status.is_success() {
         let why = body["message"].as_str().unwrap_or("no message");
         return Err(out::err(
