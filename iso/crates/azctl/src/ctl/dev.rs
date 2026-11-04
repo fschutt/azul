@@ -1800,7 +1800,9 @@ async fn proxy_route(admin: &str, listen: u16, cluster: u16) -> anyhow::Result<(
     anyhow::ensure!(
         status.is_success(),
         "the fault proxy refused the route {listen}: {status} {}",
-        r.text().await.unwrap_or_default()
+        azinit::util::http::text_capped(r, 64 * 1024)
+            .await
+            .unwrap_or_default()
     );
     Ok(())
 }

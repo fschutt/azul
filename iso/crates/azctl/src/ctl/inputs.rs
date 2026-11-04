@@ -59,13 +59,15 @@ fn client() -> anyhow::Result<reqwest::Client> {
 
 /// kernel.org's `releases.json`: the newest version of the pinned series, or the series' end of life.
 pub async fn kernel_latest(rep: &mut Report) -> anyhow::Result<()> {
-    let v: Value = client()?
-        .get("https://www.kernel.org/releases.json")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let v: Value = azinit::util::http::json_capped(
+        client()?
+            .get("https://www.kernel.org/releases.json")
+            .send()
+            .await?
+            .error_for_status()?,
+        azinit::util::http::ANSWER_MAX,
+    )
+    .await?;
     let pinned_series = series(pinned_kernel());
     let releases = v["releases"].as_array().cloned().unwrap_or_default();
     let same: Vec<&Value> = releases
@@ -106,13 +108,11 @@ pub async fn kernel_latest(rep: &mut Report) -> anyhow::Result<()> {
 pub async fn kernel_sha256(version: &str) -> anyhow::Result<String> {
     let major = version.split('.').next().unwrap_or("7");
     let url = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/sha256sums.asc");
-    let text = client()?
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let text = azinit::util::http::text_capped(
+        client()?.get(&url).send().await?.error_for_status()?,
+        azinit::util::http::ANSWER_MAX,
+    )
+    .await?;
     let want = format!("linux-{version}.tar.xz");
     text.lines()
         .find_map(|l| {
@@ -207,13 +207,15 @@ fn affects_us(files: &[String], compiled: &[String]) -> Vec<String> {
 
 /// The kernel CNA's announcements (lore's atom feed): CVEs whose affected files we compile.
 pub async fn kernel_cves(rep: &mut Report) -> anyhow::Result<()> {
-    let text = client()?
-        .get("https://lore.kernel.org/linux-cve-announce/new.atom")
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let text = azinit::util::http::text_capped(
+        client()?
+            .get("https://lore.kernel.org/linux-cve-announce/new.atom")
+            .send()
+            .await?
+            .error_for_status()?,
+        azinit::util::http::ANSWER_MAX,
+    )
+    .await?;
     let compiled = compiled_files();
     if compiled.is_empty() {
         rep.notes.push("no out/<target>.files.txt: matching CVE files against the configured directories instead of the compiled file list".into());
@@ -271,7 +273,7 @@ pub async fn kernel_cves(rep: &mut Report) -> anyhow::Result<()> {
 }
 
 async fn gh_latest_tag(repo: &str, prefix: &str) -> Option<String> {
-    let v: Value = client()
+    let resp = client()
         .ok()?
         .get(format!(
             "https://api.github.com/repos/{repo}/releases?per_page=30"
@@ -279,8 +281,8 @@ async fn gh_latest_tag(repo: &str, prefix: &str) -> Option<String> {
         .header("accept", "application/vnd.github+json")
         .send()
         .await
-        .ok()?
-        .json()
+        .ok()?;
+    let v: Value = azinit::util::http::json_capped(resp, azinit::util::http::ANSWER_MAX)
         .await
         .ok()?;
     v.as_array()?
@@ -502,14 +504,8 @@ pub async fn other_inputs(rep: &mut Report) {
 /// The newest release in a web server's directory listing at `url`: the versions between
 /// `stem` and `ext` in its file names. None when the listing cannot be read.
 async fn listing_latest(c: &reqwest::Client, url: &str, stem: &str, ext: &str) -> Option<String> {
-    let page = c
-        .get(url)
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .text()
+    let resp = c.get(url).send().await.ok()?.error_for_status().ok()?;
+    let page = azinit::util::http::text_capped(resp, azinit::util::http::ANSWER_MAX)
         .await
         .ok()?;
     newest_in_listing(&page, stem, ext)
@@ -657,13 +653,11 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
     let major = new.split('.').next().unwrap_or("7");
     let url = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/linux-{new}.tar.xz");
     say!("downloading {url}");
-    let bytes = client()?
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
+    let bytes = azinit::util::http::bytes_capped(
+        client()?.get(&url).send().await?.error_for_status()?,
+        super::build::INPUT_MAX,
+    )
+    .await?;
     let got = azlin_proto::hex(&azlin_proto::sha256(&bytes));
     anyhow::ensure!(
         got == sha,

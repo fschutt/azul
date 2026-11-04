@@ -33,12 +33,12 @@ impl check::Catalog for Committed {
         &self,
         chunk: &[u8; 16],
     ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<(u32, [u8; 32])>> {
-        let r = (|| -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
+        let r: azlin_proto::outcome::Read<(u32, [u8; 32])> = {
             match self.0.iter().find(|(id, _, _)| id == chunk) {
                 Some((_, len, hash)) => azlin_proto::outcome::Read::Found((*len, *hash)),
                 None => azlin_proto::outcome::Read::Absent,
             }
-        })();
+        };
         Box::pin(std::future::ready(r))
     }
 
@@ -46,9 +46,7 @@ impl check::Catalog for Committed {
         &self,
         _chunk: &[u8; 16],
     ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<Vec<Receipt>>> {
-        let r = (|| -> azlin_proto::outcome::Read<Vec<Receipt>> {
-            azlin_proto::outcome::Read::Absent
-        })();
+        let r: azlin_proto::outcome::Read<Vec<Receipt>> = { azlin_proto::outcome::Read::Absent };
         Box::pin(std::future::ready(r))
     }
 }

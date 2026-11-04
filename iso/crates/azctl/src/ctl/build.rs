@@ -131,6 +131,8 @@ pub const S3S_FS_VERSION: &str = "0.17.0";
 pub const MINIO_SOURCE: &str = "github.com/minio/minio@latest";
 pub const WARP_URL: &str =
     "https://github.com/minio/warp/releases/download/v1.3.0/warp_Linux_x86_64.tar.gz";
+/// The most a pinned input's download may be (the biggest is the kernel's tarball, 160 MB); the SHA-256 is checked after.
+pub(crate) const INPUT_MAX: usize = 512 * 1024 * 1024;
 pub const WARP_SHA256: &str = "e406bf04136ac1545b2a61d8d2b01823ec6e5f039d1af1b762a585e210a1b245";
 
 pub const DEBIAN_IMAGE: &str = "debian:trixie-20261020-slim";
@@ -204,13 +206,11 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             continue;
         }
         say!("{:<8} {:<10} fetching {}", i.name, i.version, i.url);
-        let bytes = client
-            .get(i.url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
+        let bytes = azinit::util::http::bytes_capped(
+            client.get(i.url).send().await?.error_for_status()?,
+            INPUT_MAX,
+        )
+        .await?;
         let got = azlin_proto::hex(&azlin_proto::sha256(&bytes));
         anyhow::ensure!(
             got == i.sha256,
@@ -280,13 +280,11 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     }
     if wanted("warp") && !tools.join("bin").join("warp").exists() {
         say!("warp     fetching {WARP_URL}");
-        let bytes = client
-            .get(WARP_URL)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
+        let bytes = azinit::util::http::bytes_capped(
+            client.get(WARP_URL).send().await?.error_for_status()?,
+            INPUT_MAX,
+        )
+        .await?;
         let got = azlin_proto::hex(&azlin_proto::sha256(&bytes));
         anyhow::ensure!(
             got == WARP_SHA256,

@@ -300,15 +300,16 @@ async fn doh(
         "CNAME" => 5,
         _ => 257,
     };
-    let v: serde_json::Value = http
-        .get(resolver)
-        .query(&[("name", name), ("type", rtype)])
-        .header("accept", "application/dns-json")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let v: serde_json::Value = azinit::util::http::json_capped(
+        http.get(resolver)
+            .query(&[("name", name), ("type", rtype)])
+            .header("accept", "application/dns-json")
+            .send()
+            .await?
+            .error_for_status()?,
+        azinit::util::http::ANSWER_MAX,
+    )
+    .await?;
     Ok(super::net::doh_answers(&v, code))
 }
 

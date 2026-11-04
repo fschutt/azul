@@ -273,7 +273,11 @@ fn client(url: &str) -> DavClient {
         key: Some(azlin_proto::b64(&SEAL_KEY).into()),
         ..Default::default()
     };
-    DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+    DavClient::new(
+        &cfg,
+        crate::util::http::build_client(std::time::Duration::from_secs(30)),
+    )
+    .unwrap()
 }
 
 /// The client of a node.toml without `[offsite] key` (an older release's): the copy's metadata
@@ -286,7 +290,11 @@ fn plain_client(url: &str) -> DavClient {
         password: Some("pw".into()),
         ..Default::default()
     };
-    DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+    DavClient::new(
+        &cfg,
+        crate::util::http::build_client(std::time::Duration::from_secs(30)),
+    )
+    .unwrap()
 }
 
 // ---- a copier source over an in-memory meta.db ------------------------------------------------

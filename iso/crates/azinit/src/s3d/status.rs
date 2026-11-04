@@ -2813,7 +2813,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("round {round}: {e:?}"));
             assert_eq!(r.version(), reqwest::Version::HTTP_11, "ALPN http/1.1");
             assert_eq!(r.status().as_u16(), 503, "waiting for the control plane");
-            let v: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            let v: serde_json::Value = serde_json::from_str(
+                &crate::util::http::text_capped(r, crate::util::http::ANSWER_MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
             assert_eq!(v["disks"].as_array().map(Vec::len), Some(3), "{v}");
             assert_eq!(v["ready"], false);
         }
@@ -2826,7 +2831,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status().as_u16(), 503);
-        let said = r.text().await.unwrap();
+        let said = crate::util::http::text_capped(r, crate::util::http::ANSWER_MAX)
+            .await
+            .unwrap();
         assert!(said.contains("waiting for the control plane"), "{said}");
         let stranger = azlin_proto::keys::Seed::generate().identity();
         let refused = pinned(stranger.verifying_key().to_bytes())

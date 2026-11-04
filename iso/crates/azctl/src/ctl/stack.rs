@@ -935,12 +935,11 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
             tick.is_success(),
             "the token server did not take the tick ({tick}) at {token}"
         );
-        let tiers: Value = client
-            .get(format!("{token}/v1/tiers"))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let tiers: Value = azinit::util::http::json_capped(
+            client.get(format!("{token}/v1/tiers")).send().await?,
+            azinit::util::http::ANSWER_MAX,
+        )
+        .await?;
         let version = ladder_version(&tiers).unwrap_or(0);
         anyhow::ensure!(
             version >= 1,

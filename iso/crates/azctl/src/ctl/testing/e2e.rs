@@ -1088,7 +1088,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 b["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
                 b["drive"]["location"]["bucket"].as_str().unwrap_or(""),
                 &azlin_proto::creds::Credentials {
-                    access_key_id: b_akid.clone().into(),
+                    access_key_id: b_akid.clone(),
                     secret_access_key: key["secret_access_key"].as_str().unwrap_or("").into(),
                     session_token: "".into(),
                     expires_at: 0,

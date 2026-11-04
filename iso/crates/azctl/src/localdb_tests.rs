@@ -475,7 +475,9 @@ impl HttpPost for OverHttp {
             }
             let r = req.send().await.map_err(|e| e.to_string())?;
             let status = r.status().as_u16();
-            let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+            let bytes = azinit::util::http::bytes_capped(r, azinit::util::http::ANSWER_MAX)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok((status, bytes.to_vec()))
         })
     }
@@ -493,7 +495,9 @@ async fn the_stand_in_answers_the_same_over_its_own_port() {
     let health = reqwest::get(format!("{base}/health")).await.unwrap();
     assert_eq!(health.status().as_u16(), 200);
     let c = Client::new(
-        OverHttp(reqwest::Client::new()),
+        OverHttp(azinit::util::http::build_client(
+            std::time::Duration::from_secs(30),
+        )),
         &format!("libsql://{addr}?tls=0"),
         Some(rw()),
     );
@@ -505,7 +509,13 @@ async fn the_stand_in_answers_the_same_over_its_own_port() {
         .unwrap();
     let rows = c.query("select x from h", vec![]).await.unwrap();
     assert_eq!(rows.rows, vec![vec![Value::Integer(3)]]);
-    let anonymous = Client::new(OverHttp(reqwest::Client::new()), &base, None);
+    let anonymous = Client::new(
+        OverHttp(azinit::util::http::build_client(
+            std::time::Duration::from_secs(30),
+        )),
+        &base,
+        None,
+    );
     let refused = anonymous.query("select 1", vec![]).await.unwrap_err();
     assert!(matches!(refused, HranaError::Http(401, _)), "{refused}");
 }

@@ -516,7 +516,11 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
         ..Default::default()
     };
     let plan = azinit::s3d::turso_export::plan_of(&cfg, azlin_proto::units::Days::new(30)).unwrap();
-    let copy = azinit::s3d::offsite::DavClient::new(&cfg, reqwest::Client::new()).unwrap();
+    let copy = azinit::s3d::offsite::DavClient::new(
+        &cfg,
+        azinit::util::http::build_client(std::time::Duration::from_secs(30)),
+    )
+    .unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
     let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, made_at)
         .await
@@ -860,8 +864,8 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     // the parents' read, one more each time - the export is refused, never written half
     let churn: Box<dyn Fn(usize) -> Vec<String> + Send + Sync> = Box::new(|n| {
         let mut sql = vec![
-            format!("delete from zchild where id >= 1000"),
-            format!("delete from aparent where id >= 1000"),
+            "delete from zchild where id >= 1000".to_string(),
+            "delete from aparent where id >= 1000".to_string(),
         ];
         for k in 0..=n + 1 {
             let id = 1000 + k * 10 + n * 100;
@@ -931,7 +935,11 @@ async fn copy_with_parts(
         recipients: vec![age::x25519::Identity::generate().to_public().to_string()],
         ..Default::default()
     };
-    let copy = azinit::s3d::offsite::DavClient::new(&cfg, reqwest::Client::new()).unwrap();
+    let copy = azinit::s3d::offsite::DavClient::new(
+        &cfg,
+        azinit::util::http::build_client(std::time::Duration::from_secs(30)),
+    )
+    .unwrap();
     copy.ready().await.unwrap();
     for n in [
         "turso-trial-2026-10-20.azlb.part",

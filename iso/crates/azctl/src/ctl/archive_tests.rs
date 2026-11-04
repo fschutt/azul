@@ -711,7 +711,7 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             ctl,
             env: "trial".into(),
             cfg: Default::default(),
-            http: reqwest::Client::new(),
+            http: azinit::util::http::build_client(std::time::Duration::from_secs(30)),
             down_secs: azlin_proto::units::Secs::new(120),
         };
         let refused = release_live(&ops, "d_x", true, false)

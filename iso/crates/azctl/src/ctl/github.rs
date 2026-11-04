@@ -387,8 +387,7 @@ impl GitHub {
                     .await)
             }
         }
-        let list: ArtifactList = r
-            .json()
+        let list: ArtifactList = azinit::util::http::json_capped(r, azinit::util::http::ANSWER_MAX)
             .await
             .map_err(|e| anyhow::anyhow!("GitHub's list of the artifacts of run {run}: {e}"))?;
         let found = list.artifacts.into_iter().find(|a| a.name == name).ok_or_else(|| {

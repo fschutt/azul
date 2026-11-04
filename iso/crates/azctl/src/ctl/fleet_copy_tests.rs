@@ -162,9 +162,17 @@ async fn k8_4_copy_object_sends_the_plan_s_parts_and_the_bytes_reassemble_equal(
         last_modified: 0,
     };
     let mark = ("x-amz-meta-azlin-moved".to_string(), "1".to_string());
-    let copied = copy_object(&reqwest::Client::new(), &src, &dst, &o, vec![], &mark, part)
-        .await
-        .unwrap();
+    let copied = copy_object(
+        &azinit::util::http::build_client(std::time::Duration::from_secs(30)),
+        &src,
+        &dst,
+        &o,
+        vec![],
+        &mark,
+        part,
+    )
+    .await
+    .unwrap();
     assert!(matches!(copied, Copied::Bytes(n) if n == size));
     let plan = part_plan(&o.key, ByteSize::new(size), part).unwrap();
     assert_eq!(plan.parts, 3);

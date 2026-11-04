@@ -1633,7 +1633,7 @@ fn a_failed_push_to_the_token_server_activates_nothing() {
 }
 
 /// TESTREVIEW27 (rf5_tests.rs:940, server add's re-run): `server add` fails after the node's row
-/// - its output folder cannot be made, a file stands in its place - and is run again: the same
+/// (its output folder cannot be made, a file stands in its place) and is run again: the same
 /// row in the same block, the kept seed in the node.toml it writes, the kept seed gone, one
 /// block. Before, the run again made the first server's `stage-` block again and was refused,
 /// and the row's seed was never written anywhere.

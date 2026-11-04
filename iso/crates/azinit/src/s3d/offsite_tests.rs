@@ -269,7 +269,11 @@ fn client(url: &str) -> DavClient {
         roots: Vec::new(),
         ..Default::default()
     };
-    DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+    DavClient::new(
+        &cfg,
+        crate::util::http::build_client(std::time::Duration::from_secs(30)),
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -648,7 +652,11 @@ fn sealed_client(url: &str) -> DavClient {
         key: Some(azlin_proto::b64(&SEAL_KEY).into()),
         ..Default::default()
     };
-    DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+    DavClient::new(
+        &cfg,
+        crate::util::http::build_client(std::time::Duration::from_secs(30)),
+    )
+    .unwrap()
 }
 
 /// M28: with `[offsite] key` nothing but the objects' own bytes (the client's ciphertext) reaches
@@ -796,7 +804,11 @@ async fn with_a_key_the_copys_plain_files_are_refused_unless_node_toml_says_read
             read_plain,
             ..Default::default()
         };
-        DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+        DavClient::new(
+            &cfg,
+            crate::util::http::build_client(std::time::Duration::from_secs(30)),
+        )
+        .unwrap()
     };
     // what the provider puts there: plain files, through a client without the key
     let provider = client(&url);
@@ -2182,7 +2194,11 @@ fn credentials_go_only_over_https_or_to_this_machine() {
             password: Some("pw".into()),
             ..Default::default()
         };
-        DavClient::new(&cfg, reqwest::Client::new()).map(|_| ())
+        DavClient::new(
+            &cfg,
+            crate::util::http::build_client(std::time::Duration::from_secs(30)),
+        )
+        .map(|_| ())
     };
     assert!(new("https://dav.example.net/azlin/", Some("u")).is_ok());
     for local in [

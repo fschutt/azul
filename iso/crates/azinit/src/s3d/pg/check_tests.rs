@@ -200,14 +200,14 @@ impl Catalog for Known {
         &self,
         chunk: &[u8; 16],
     ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<(u32, [u8; 32])>> {
-        let r = (|| -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
+        let r: azlin_proto::outcome::Read<(u32, [u8; 32])> = {
             azlin_proto::outcome::Read::lookup(Ok::<_, String>(
                 self.0
                     .iter()
                     .find(|(id, _, _)| id == chunk)
                     .map(|(_, l, h)| (*l, *h)),
             ))
-        })();
+        };
         Box::pin(std::future::ready(r))
     }
     fn receipts(
@@ -217,9 +217,8 @@ impl Catalog for Known {
         '_,
         azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>>,
     > {
-        let r = (|| -> azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>> {
-            azlin_proto::outcome::Read::Absent
-        })();
+        let r: azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>> =
+            { azlin_proto::outcome::Read::Absent };
         Box::pin(std::future::ready(r))
     }
 }
@@ -319,9 +318,7 @@ impl Catalog for Receipted {
         &self,
         _chunk: &[u8; 16],
     ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<(u32, [u8; 32])>> {
-        let r = (|| -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
-            azlin_proto::outcome::Read::Absent
-        })();
+        let r: azlin_proto::outcome::Read<(u32, [u8; 32])> = { azlin_proto::outcome::Read::Absent };
         Box::pin(std::future::ready(r))
     }
     fn receipts(
@@ -331,9 +328,8 @@ impl Catalog for Receipted {
         '_,
         azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>>,
     > {
-        let r = (|| -> azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>> {
-            azlin_proto::outcome::Read::Found(self.0.clone())
-        })();
+        let r: azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>> =
+            { azlin_proto::outcome::Read::Found(self.0.clone()) };
         Box::pin(std::future::ready(r))
     }
 }
