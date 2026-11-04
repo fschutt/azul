@@ -506,6 +506,7 @@ fn stripe_payment_intents_authorize_settle_and_fail_by_their_metadata() {
     assert_eq!(o.provider_ref.as_deref(), Some(REF));
     let o = stripe_outcome("payment_intent.succeeded", pi("succeeded")).expect("succeeded");
     assert_eq!(o.kind, OutcomeKind::Paid { period: None });
+    assert_eq!(o.session, None, "a PaymentIntent names no session");
     let o = stripe_outcome(
         "payment_intent.payment_failed",
         pi("requires_payment_method"),
@@ -522,7 +523,11 @@ fn stripe_payment_intents_authorize_settle_and_fail_by_their_metadata() {
         "checkout.session.expired",
         json!({"id": "cs_test_a1", "object": "checkout.session", "client_reference_id": REF, "status": "expired"}),
     );
-    assert_eq!(o.expect("expired").kind, OutcomeKind::Expired);
+    let o = o.expect("expired");
+    assert_eq!(o.kind, OutcomeKind::Expired);
+    // REVIEW28 T1-1: it names the session that ran out, so the route closes the checkout only on
+    // the session it is on
+    assert_eq!(o.session.as_deref(), Some("cs_test_a1"));
 }
 
 #[test]
@@ -962,15 +967,15 @@ fn a_recurring_stripe_session_is_a_subscription_with_the_free_month_as_its_trial
     assert!(!f.contains_key("payment_intent_data[metadata][provider_ref]"));
 }
 
+/// REVIEW28 T1-1: the adapter only makes the new session; it does not expire the old one. The
+/// route does that once the checkout names the new session, so the old one's expiry event closes
+/// nothing.
 #[test]
-fn a_stripe_surface_switch_expires_the_old_session_and_makes_a_new_one_under_a_new_key() {
-    let http = Recorder::answering(vec![
-        (200, json!({"id": "cs_test_a1", "status": "expired"})),
-        (
-            200,
-            json!({"id": "cs_test_b2", "url": "https://checkout.stripe.com/c/pay/cs_test_b2"}),
-        ),
-    ]);
+fn a_stripe_surface_switch_makes_a_new_session_under_a_new_key_and_leaves_the_old_to_the_route() {
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": "cs_test_b2", "url": "https://checkout.stripe.com/c/pay/cs_test_b2"}),
+    )]);
     let c = Checkout {
         provider_ref: REF.into(),
         currency: "EUR".into(),
@@ -983,13 +988,10 @@ fn a_stripe_surface_switch_expires_the_old_session_and_makes_a_new_one_under_a_n
     let s = ready(stripe().switch_surface(&http, &stripe_keys(), &c, &req)).expect("switched");
     assert_eq!(s.session_id, "cs_test_b2");
     let sent = http.seen();
+    assert_eq!(sent.len(), 1, "one request, no expiry: {sent:?}");
+    assert_eq!(sent[0].url, "https://api.stripe.com/v1/checkout/sessions");
     assert_eq!(
-        sent[0].url,
-        "https://api.stripe.com/v1/checkout/sessions/cs_test_a1/expire"
-    );
-    assert_eq!(sent[1].url, "https://api.stripe.com/v1/checkout/sessions");
-    assert_eq!(
-        sent[1].header("Idempotency-Key"),
+        sent[0].header("Idempotency-Key"),
         Some(format!("{REF}/after/cs_test_a1").as_str())
     );
 }

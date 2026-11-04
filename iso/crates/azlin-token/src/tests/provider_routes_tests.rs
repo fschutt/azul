@@ -1010,7 +1010,7 @@ fn a_country_azlin_does_not_sell_to_is_refused_in_the_contract_s_words() {
 #[test]
 fn a_surface_switch_makes_a_new_session_for_the_same_checkout() {
     let pending = row("pending", "stripe", "card", false);
-    let (svc, sent, _) = server(
+    let (svc, sent, seen) = server(
         vec![("select * from checkouts where id", vec![pending])],
         vec![
             (
@@ -1038,6 +1038,22 @@ fn a_surface_switch_makes_a_new_session_for_the_same_checkout() {
     );
     let session = args_of(&sent, "update checkouts set provider_session");
     assert_eq!(session.first().map(String::as_str), Some("cs_b"));
+    // REVIEW28 T1-1: the old session is expired AFTER the new one was made and stored, so the
+    // event of its expiry finds the checkout on the new session
+    let urls: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, u, _)| u.clone())
+        .collect();
+    let made = urls
+        .iter()
+        .position(|u| u.ends_with("/v1/checkout/sessions"));
+    let expired = urls.iter().position(|u| u.ends_with("/cs_a/expire"));
+    assert!(
+        matches!((made, expired), (Some(m), Some(e)) if m < e),
+        "the new session first, then the old one's expiry: {urls:?}"
+    );
     let r = ready(svc.handle(
         post("/v1/checkout/ck_routes/surface", r#"{"kind": "iban"}"#),
         T0,
@@ -3029,14 +3045,22 @@ fn sqlite_server_on(
     db: &crate::sqlite_db::Sqlite,
     api: Vec<(&'static str, u16, Value)>,
 ) -> Service<crate::sqlite_db::Sqlite> {
-    let cfg = crate::tests::service(false).config();
-    let client = azlin_proto::hrana::Client::new(db.clone(), "http://127.0.0.1:1", None);
     let http = Api {
         answers: api,
         seen: Arc::default(),
     };
+    sqlite_server_over(db, Box::new(http))
+}
+
+/// [`sqlite_server_on`] with the providers' transport `http` of the test's own.
+fn sqlite_server_over(
+    db: &crate::sqlite_db::Sqlite,
+    http: Box<dyn crate::providers::Http>,
+) -> Service<crate::sqlite_db::Sqlite> {
+    let cfg = crate::tests::service(false).config();
+    let client = azlin_proto::hrana::Client::new(db.clone(), "http://127.0.0.1:1", None);
     let list = Providers::build(keys(), false, BASE).expect("the providers");
-    Service::new(client, cfg).with_providers(list, Some(Box::new(http)))
+    Service::new(client, cfg).with_providers(list, Some(http))
 }
 
 /// TESTREVIEW27 (provider_routes_tests.rs:1372, :2961): the hourly reconcile, run, on Turso's
@@ -3696,5 +3720,320 @@ fn a_payment_arriving_after_its_checkout_expired_is_booked_for_refund() {
             .iter()
             .any(|s| s.starts_with("update checkouts set status = 'approved'")),
         "an expired checkout is not approved behind the operator's back"
+    );
+}
+
+// ---- REVIEW28 T1-1: a surface switch must not close the checkout it switches ----
+
+/// Stripe's `checkout.session.expired` object for session `id` of the checkout [`REF`].
+fn session_expired(id: &str) -> Value {
+    json!({"id": id, "object": "checkout.session", "client_reference_id": REF,
+           "metadata": {"provider_ref": REF}, "status": "expired"})
+}
+
+/// The session the stored checkout `ck_routes` is on.
+fn session_of(db: &crate::sqlite_db::Sqlite) -> Option<String> {
+    db.column("select provider_session from checkouts where id = 'ck_routes'")[0].clone()
+}
+
+/// The status of the stored checkout `ck_routes`.
+fn status_of(db: &crate::sqlite_db::Sqlite) -> Option<String> {
+    db.column("select status from checkouts where id = 'ck_routes'")[0].clone()
+}
+
+/// A pending prepaid Stripe card checkout on session `cs_a`, a drive in the pool, switched to its
+/// page by the app: it is on `cs_b` now. The server, the database and the app's claim secret.
+fn switched_to_cs_b() -> (
+    Service<crate::sqlite_db::Sqlite>,
+    crate::sqlite_db::Sqlite,
+    [u8; 32],
+) {
+    let db = crate::sqlite_db::Sqlite::new();
+    let secret = checkout_at(&db, "stripe", "card", "pending", false);
+    db.exec("update checkouts set provider_session = 'cs_a' where id = 'ck_routes'");
+    pool_slot(&db);
+    let svc = sqlite_server_on(
+        &db,
+        vec![
+            (
+                "cs_a/expire",
+                200,
+                json!({"id": "cs_a", "status": "expired"}),
+            ),
+            (
+                "checkout/sessions",
+                200,
+                json!({"id": "cs_b", "url": "https://checkout.stripe.com/c/pay/cs_b"}),
+            ),
+        ],
+    );
+    let r = ready(svc.handle(
+        post("/v1/checkout/ck_routes/surface", r#"{"kind": "page"}"#),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(session_of(&db).as_deref(), Some("cs_b"));
+    (svc, db, secret)
+}
+
+/// REVIEW28 T1-1 (the checkout of a customer who pays anyway): a surface switch expires the
+/// session it replaces, and Stripe sends `checkout.session.expired` for it. The event names the
+/// checkout (both sessions carry its reference), and it used to close it: the live replacement
+/// session could still be paid, the app dropped its claim key at the "expired" answer, and the
+/// payer was charged with no drive. An expiry now closes a checkout only on the session the
+/// checkout is on; a payment on the replacement approves it and the app opens its drive.
+#[test]
+fn t1_1_the_expiry_of_a_session_a_switch_replaced_does_not_close_the_checkout() {
+    let (svc, db, secret) = switched_to_cs_b();
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_exp_a",
+            "checkout.session.expired",
+            session_expired("cs_a"),
+        ),
+        T0 + 2,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "the checkout lives on cs_b"
+    );
+    // the event was taken: its redelivery is a duplicate, not a second try
+    let again = ready(svc.handle(
+        stripe_event(
+            "evt_exp_a",
+            "checkout.session.expired",
+            session_expired("cs_a"),
+        ),
+        T0 + 3,
+    ));
+    assert_eq!(body_of(&again)["duplicates"], 1, "{}", body_of(&again));
+    // the payer pays on cs_b: approved, one drive handed out
+    let mut paid = completed();
+    paid["id"] = json!("cs_b");
+    let r = ready(svc.handle(
+        stripe_event("evt_paid_b", "checkout.session.completed", paid),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x");
+    // the natural expiry of cs_b after the payment leaves it approved
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_exp_b",
+            "checkout.session.expired",
+            session_expired("cs_b"),
+        ),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    // the control: nobody pays, cs_b runs out after its hour, and that closes the checkout
+    let (svc, db, _) = switched_to_cs_b();
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_exp_b",
+            "checkout.session.expired",
+            session_expired("cs_b"),
+        ),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("expired"));
+}
+
+/// A provider API for the race of REVIEW28 T1-1: when `cs_a` is expired it notes which session the
+/// checkout is on at that moment and delivers Stripe's event for the expiry at once, to another
+/// server on the same database (the event may be handled by another isolate while the switch is
+/// still running). Every call is answered, the doubles never wait.
+struct ExpiryRace {
+    db: crate::sqlite_db::Sqlite,
+    /// For each expiry of `cs_a`: the checkout's session then, and the status the event got.
+    seen: Arc<Mutex<Vec<(Option<String>, u16)>>>,
+}
+
+impl AcmeHttp for ExpiryRace {
+    fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
+        let answer = if req.url.ends_with("/cs_a/expire") {
+            let on = session_of(&self.db);
+            let other = sqlite_server_on(&self.db, vec![]);
+            let event = stripe_event(
+                "evt_exp_a",
+                "checkout.session.expired",
+                session_expired("cs_a"),
+            );
+            let r = ready(other.handle(event, T0 + 1));
+            self.seen.lock().unwrap().push((on, r.status));
+            json!({"id": "cs_a", "status": "expired"})
+        } else {
+            json!({"id": "cs_b", "url": "https://checkout.stripe.com/c/pay/cs_b"})
+        };
+        Box::pin(async move {
+            Ok(Reply {
+                status: 200,
+                headers: vec![],
+                body: serde_json::to_vec(&answer).unwrap(),
+            })
+        })
+    }
+}
+
+/// REVIEW28 T1-1, the race: Stripe's event for the expiry of the replaced session may be handled
+/// by another isolate the moment the session expires. The route therefore expires it only after
+/// the checkout names the new one; before, the adapter expired it first, the event found the
+/// checkout still on `cs_a` and closed it.
+#[test]
+fn t1_1_the_checkout_names_the_new_session_before_the_old_one_is_expired() {
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "card", "pending", false);
+    db.exec("update checkouts set provider_session = 'cs_a' where id = 'ck_routes'");
+    pool_slot(&db);
+    let race = ExpiryRace {
+        db: db.clone(),
+        seen: Arc::default(),
+    };
+    let seen = race.seen.clone();
+    let svc = sqlite_server_over(&db, Box::new(race));
+    let r = ready(svc.handle(
+        post("/v1/checkout/ck_routes/surface", r#"{"kind": "page"}"#),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(Some("cs_b".to_string()), 200)],
+        "cs_a was expired once, with the checkout already on cs_b, and its event was taken"
+    );
+    assert_eq!(session_of(&db).as_deref(), Some("cs_b"));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "the replaced session's expiry closed nothing"
+    );
+}
+
+/// REVIEW28 T1-1: an expiry closes a checkout only on its current session. One for another
+/// session is taken (noted, a redelivery is a duplicate) and changes nothing; a checkout with no
+/// session yet closes on any, and so does an outcome of an adapter that names none.
+#[test]
+fn t1_1_an_expiry_closes_a_checkout_only_on_its_current_session() {
+    let db = crate::sqlite_db::Sqlite::new();
+    let svc = sqlite_server_on(&db, vec![]);
+    checkout_at(&db, "stripe", "card", "pending", false);
+    db.exec("update checkouts set provider_session = 'cs_b' where id = 'ck_routes'");
+    let deliver = |id: &str, session: &str, at: i64| {
+        ready(svc.handle(
+            stripe_event(id, "checkout.session.expired", session_expired(session)),
+            at,
+        ))
+    };
+    let r = deliver("evt_exp_a", "cs_a", T0);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "not its session"
+    );
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'stripe:evt_exp_a'"),
+        1,
+        "the event is noted"
+    );
+    let r = deliver("evt_exp_a", "cs_a", T0 + 1);
+    assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("pending"));
+    let r = deliver("evt_exp_b", "cs_b", T0 + 2);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("expired"),
+        "its own session"
+    );
+    // no session stored yet: any expiry of the checkout closes it, as before
+    db.exec(
+        "update checkouts set status = 'pending', provider_session = null where id = 'ck_routes'",
+    );
+    let r = deliver("evt_exp_c", "cs_c", T0 + 3);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("expired"));
+    // an adapter whose events name no session (KOMOJU, dLocal): the expiry closes it as before
+    db.exec(
+        "update checkouts set status = 'pending', provider_session = 'cs_b' where id = 'ck_routes'",
+    );
+    let ev = crate::providers::ProviderEvent {
+        id: "evt_exp_d".into(),
+        created_at: T0,
+        kind: "payment.expired".into(),
+        provider_ref: Some(REF.into()),
+        ..Default::default()
+    };
+    let o = crate::providers::Outcome::of(&ev, crate::providers::OutcomeKind::Expired);
+    assert_eq!(o.session, None);
+    let p = svc.providers.get("stripe").expect("stripe");
+    let note = crate::payments::webhook_note("stripe:evt_exp_d", T0 + 4);
+    let done = ready(crate::providers::routes::apply(&svc, p, &o, T0 + 4, &note));
+    assert_eq!(done.ok(), Some("expired"));
+    assert_eq!(status_of(&db).as_deref(), Some("expired"));
+}
+
+/// REVIEW28 T1-1, the other end of the route: the old session was paid while the app switched.
+/// Its expiry is refused (`session_complete`), the checkout goes back to that session (the
+/// reconcile reads `provider_session`, and its webhook approves the checkout) and the app is told
+/// the checkout is closed to switching, not that it has a new page.
+#[test]
+fn t1_1_a_switched_checkout_whose_old_session_was_paid_goes_back_to_it() {
+    let pending = row("pending", "stripe", "card", false);
+    let (svc, sent, seen) = server(
+        vec![("select * from checkouts where id", vec![pending])],
+        vec![
+            (
+                "cs_a/expire",
+                400,
+                json!({"error": {"type": "invalid_request_error", "code": "checkout_session_not_expirable"}}),
+            ),
+            (
+                "checkout/sessions/cs_a",
+                200,
+                json!({"id": "cs_a", "status": "complete"}),
+            ),
+            (
+                "checkout/sessions",
+                200,
+                json!({"id": "cs_b", "url": "https://checkout.stripe.com/c/pay/cs_b"}),
+            ),
+        ],
+    );
+    let r = ready(svc.handle(
+        post("/v1/checkout/ck_routes/surface", r#"{"kind": "page"}"#),
+        T0,
+    ));
+    let body = body_of(&r);
+    assert_eq!(
+        (r.status, body["error"].as_str()),
+        (409, Some("checkout_closed")),
+        "{body}"
+    );
+    let back = args_of(
+        &sent,
+        "update checkouts set provider_session = ? where id = ? and provider_session = ?",
+    );
+    assert_eq!(
+        back,
+        ["cs_a", "ck_routes", "cs_b"],
+        "back to the paid session"
+    );
+    let urls: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, u, _)| u.clone())
+        .collect();
+    assert!(
+        urls.iter().any(|u| u.ends_with("/v1/checkout/sessions")),
+        "the new session was made first: {urls:?}"
     );
 }

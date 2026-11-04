@@ -745,6 +745,35 @@ pub async fn surface<H: HttpPost>(
         .await
         .map_err(db_err)?;
     link(svc, &p.keys.id, id, &s.objects, now).await?;
+    // only now the previous session: its expiry event finds the checkout on the new one (REVIEW28
+    // T1-1). A provider whose switch keeps the session id (GoCardless: a new flow on the same
+    // Billing Request) has nothing to expire.
+    if let Some(old) = c
+        .provider_session
+        .as_deref()
+        .filter(|old| *old != s.session_id)
+    {
+        match p.adapter.expire_session(http, &p.keys, old, now).await {
+            Ok(()) => {}
+            // the old session was paid meanwhile: its webhook approves the checkout; the checkout
+            // goes back to it (the reconcile reads provider_session) and the new one is left to end
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
+                let back = "update checkouts set provider_session = ? where id = ? and provider_session = ?";
+                svc.db
+                    .execute(back, args![old, id, s.session_id.clone()])
+                    .await
+                    .map_err(db_err)?;
+                let why = "the payment went through; the checkout waits for the provider";
+                return Err(Response::error(409, "checkout_closed", why));
+            }
+            // not expired: the checkout is on the new session; the old one ends by itself (an
+            // hour), and its expiry closes nothing
+            Err(e) => log_err(&format!(
+                "{}: the replaced session was not expired: {e}",
+                p.keys.id
+            )),
+        }
+    }
     Ok(Response::json(
         200,
         json!({
@@ -1378,12 +1407,30 @@ pub(crate) async fn apply<H: HttpPost>(
             Ok("declined")
         }
         OutcomeKind::Expired => {
-            let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
-            svc.db
-                .transaction(&[Stmt::new(sql, args![c.id.clone()]), note.clone()])
+            // closes the checkout only when it is the expiry of the session the checkout is on
+            // now: a surface switch expires the previous one on purpose (REVIEW28 T1-1). Compared
+            // in the statement, with the status, so no read from before decides it. The note goes
+            // in either way.
+            let close = match &o.session {
+                Some(session) => Stmt::new(
+                    "update checkouts set status = 'expired' where id = ? and status = 'pending' and (provider_session is null or provider_session = ?)",
+                    args![c.id.clone(), session.clone()],
+                ),
+                None => Stmt::new(
+                    "update checkouts set status = 'expired' where id = ? and status = 'pending'",
+                    args![c.id.clone()],
+                ),
+            };
+            let rows = svc
+                .db
+                .transaction(&[close, note.clone()])
                 .await
                 .map_err(db_err)?;
-            Ok("expired")
+            Ok(if rows.first().is_some_and(|r| r.affected_rows == 0) {
+                "expiry ignored"
+            } else {
+                "expired"
+            })
         }
         OutcomeKind::Reversal(r) => {
             reverse(svc, &c, *r, amount, o.key.clone(), eur, now, note).await
@@ -1495,13 +1542,13 @@ fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
 /// as late ([`book_late_payment`]).
 const CLOSED_WITHOUT_MONEY: [&str; 3] = ["expired", "declined", "rejected"];
 
-/// What a late payment's event says to the operator.
-pub(crate) const LATE_PAYMENT: &str =
-    "paid after its checkout closed: refund it, or approve the checkout by hand";
+/// What a late payment's event says to the operator. No tool approves a closed checkout (the
+/// app dropped its claim key with the closed checkout), so the one remedy is the refund.
+pub(crate) const LATE_PAYMENT: &str = "paid after its checkout closed: refund it";
 
 /// Books money that arrived for checkout `c`, closed without it: one `paid` event per checkout
 /// (a second event for the same money adds nothing), with [`LATE_PAYMENT`] as its action and an
-/// error line, so the books hold what was taken and the operator refunds or approves it.
+/// error line, so the books hold what was taken and the operator refunds it.
 async fn book_late_payment<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
@@ -1540,7 +1587,7 @@ async fn book_late_payment<H: HttpPost>(
     stmts.push(note.clone());
     svc.db.transaction(&stmts).await.map_err(db_err)?;
     log_err(&format!(
-        "checkout {} ({}): {amount} arrived after it closed; booked for a refund or a manual approval",
+        "checkout {} ({}): {amount} arrived after it closed; booked for a refund",
         c.id, c.status
     ));
     Ok("paid late")

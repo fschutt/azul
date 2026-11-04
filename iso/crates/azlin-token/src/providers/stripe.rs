@@ -757,12 +757,11 @@ impl ProviderAdapter for Stripe {
     ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
             // a new session for each step, its key named after the one it replaces, so a retried
-            // switch finds the same new session and two switches never share a key
+            // switch finds the same new session and two switches never share a key. The old
+            // session is NOT expired here: the route expires it once the checkout names the new
+            // one, so its expiry event finds the checkout on the new session (REVIEW28 T1-1)
             let key = match &c.session_id {
-                Some(old) => {
-                    self.expire(http, s, old).await?;
-                    format!("{}/after/{old}", req.provider_ref)
-                }
+                Some(old) => format!("{}/after/{old}", req.provider_ref),
                 None => req.provider_ref.to_string(),
             };
             self.create(http, s, req, key).await
@@ -921,6 +920,12 @@ impl ProviderAdapter for Stripe {
             _ => return None,
         };
         let mut o = Outcome::of(ev, kind);
+        // the session a session event is about: an expiry closes a checkout only on its current one
+        o.session = ev
+            .kind
+            .starts_with("checkout.session.")
+            .then(|| ev.object_id.clone())
+            .flatten();
         // where the euros of the money are read: the payment's PaymentIntent, the refund, the dispute
         o.settle = match &o.kind {
             OutcomeKind::Paid { .. } => ev.payment.clone(),

@@ -1198,6 +1198,11 @@ pub struct Outcome {
     pub fetch: Option<String>,
     /// The provider's sentence about a failure or a decline ([`ProviderEvent::reason_text`]).
     pub reason_text: Option<String>,
+    /// The provider session this event is about, when it is about one (Stripe: the Checkout
+    /// Session of a `checkout.session.*` event). An expiry closes a checkout only when it is the
+    /// expiry of the session the checkout is on now (REVIEW28 T1-1); none: the adapter has one
+    /// session per checkout.
+    pub session: Option<String>,
 }
 
 impl Outcome {
@@ -1218,6 +1223,7 @@ impl Outcome {
             country: ev.country,
             fetch: None,
             reason_text: ev.reason_text.clone(),
+            session: None,
         }
     }
 }
@@ -1340,8 +1346,10 @@ pub trait ProviderAdapter: Shared {
         s: &'a Secrets,
         req: &'a SessionRequest<'a>,
     ) -> BoxFut<'a, Result<Session, AdapterError>>;
-    /// The same checkout on another surface (`req.surface`): the old session is expired first
-    /// when the provider needs a new one.
+    /// The same checkout on another surface (`req.surface`): returns the new session when the
+    /// provider needs one. The old session is not expired here: the route expires it once the
+    /// checkout names the new one, so the expiry's event finds the checkout on the new session
+    /// (REVIEW28 T1-1).
     fn switch_surface<'a>(
         &'a self,
         http: &'a dyn Http,
