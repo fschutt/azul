@@ -69,7 +69,8 @@ crons = ["*/5 * * * *"]
 # client (an IPv6 client by its /64) and route scope: RATE_STRICT for what anyone may call that
 # makes something, moves money or probes a secret (signups, recovery, pick-ups, vouchers,
 # checkouts and their payment steps, lockdowns, archive proofs), RATE_GRANT for credentials,
-# period tokens and diagnostics. Each isolate also keeps its own 10-minute windows. Like the vars,
+# period tokens, diagnostics and the issuer-key list (`GET /v1/tokens/keys`, open to anyone).
+# Each isolate also keeps its own 10-minute windows. Like the vars,
 # every environment below names its own (wrangler does not inherit them; `azctl`'s tests check
 # it, and a live deploy without them is refused); each environment counts in namespaces of its
 # own. The period is 10 or 60 seconds (Cloudflare's).

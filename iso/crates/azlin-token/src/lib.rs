@@ -43,7 +43,7 @@ pub mod upkeep;
 
 pub use tiers::PriceConfig;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use azlin_proto::args;
@@ -810,6 +810,11 @@ pub struct State {
     /// A development server's last provider events and what became of each (`GET
     /// /v1/dev/webhooks`): the end-to-end checks' view of one checkout's deliveries.
     pub webhook_journal: std::collections::VecDeque<Value>,
+    /// The tiers a paid checkout still owes months of, and when they were read
+    /// ([`blind::keys`]; the question scans `checkouts` and anyone may ask it).
+    pub owed_tiers: Option<(i64, Vec<String>)>,
+    /// The issuer keys (tier, year, public PEM) this isolate wrote to `issuer_keys` already.
+    pub published_keys: BTreeSet<(String, i64, String)>,
 }
 
 /// The most entries [`State::webhook_journal`] keeps.

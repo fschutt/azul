@@ -28,7 +28,7 @@ runs in workerd (`local/fullsim.sh --worker-token`) against the payment sandbox 
 The rate limits across isolates (M03, `azlin_token::limits`) are the `[[ratelimits]]` bindings
 `RATE_STRICT` (10 a minute per client and route scope: signups, recovery, pick-ups, vouchers,
 checkouts and their payment steps, lockdowns, archive proofs) and `RATE_GRANT` (60 a minute:
-credentials, period tokens, diagnostics), declared in `wrangler.toml` for every environment with
+credentials, period tokens, diagnostics, the issuer-key list `GET /v1/tokens/keys`), declared in `wrangler.toml` for every environment with
 namespaces of its own; Cloudflare counts them per location, an IPv6 client by its /64. Each isolate
 also keeps its own 10-minute windows (20 and 120). `azctl` uploads the bindings with the Worker and
 refuses a live deploy without them, so no Cloudflare dashboard rule is needed. Every answer of the

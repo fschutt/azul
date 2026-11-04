@@ -74,10 +74,17 @@ fn issuer_for<H: HttpPost>(
     Err(Response::error(503, "issuer_key_missing", why))
 }
 
+/// How long [`keys`] remembers which tiers a paid checkout still owes months of: the question
+/// scans `checkouts` (REVIEW28 T1-2), and the route answers anyone. A tier owed but left out of
+/// the list for up to this long after an approval is fine, the client asks again.
+const OWED_TIERS_TTL: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
+
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it
 /// finalizes), for every tier a signed ladder sells or sold and every tier a paid checkout still
 /// owes months of (a tier retired from the ladders keeps issuing its prepays); the tiers whose
-/// key this server lacks are listed under `missing`.
+/// key this server lacks are listed under `missing`. Anyone may ask, so a request costs the
+/// database next to nothing (REVIEW28 T1-2): the owed tiers are read once a minute per isolate,
+/// each key is written once per isolate, and the route is rate limited ([`crate::limits::of`]).
 pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let mut out = Vec::new();
     let mut missing = Vec::new();
@@ -85,7 +92,7 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let year = svc.config().issuer_year(now);
     let view = tiers::view(svc, now).await;
     let mut listed = view.issued_tiers();
-    listed.extend(owed_tiers(svc).await?);
+    listed.extend(owed_tiers(svc, now).await?);
     for tier in listed {
         let (key, pem) = match issuer_for(svc, &tier, year) {
             Ok(k) => k,
@@ -94,13 +101,7 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
                 continue;
             }
         };
-        svc.db
-            .execute(
-                "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
-                args![tier.clone(), year, pem.clone()],
-            )
-            .await
-            .map_err(db_err)?;
+        publish(svc, &tier, year, &pem).await?;
         out.push(json!({"tier": tier, "year": year, "key_id": key, "public_key_pem": pem}));
     }
     Ok(Response::json(
@@ -109,16 +110,64 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     ))
 }
 
-/// The tiers of the approved checkouts with months not issued yet.
-async fn owed_tiers<H: HttpPost>(svc: &Service<H>) -> Result<Vec<String>, Response> {
+/// Writes the public key of `tier` and `year` to `issuer_keys` (what `redeem` falls back on and
+/// `azctl prices` lists), once per isolate: a key already written is not written again. A rotated
+/// key within a year is another PEM and is written.
+async fn publish<H: HttpPost>(
+    svc: &Service<H>,
+    tier: &str,
+    year: i64,
+    pem: &str,
+) -> Result<(), Response> {
+    let entry = (tier.to_string(), year, pem.to_string());
+    if svc
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .published_keys
+        .contains(&entry)
+    {
+        return Ok(());
+    }
+    svc.db
+        .execute(
+            "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
+            args![tier, year, pem],
+        )
+        .await
+        .map_err(db_err)?;
+    svc.state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .published_keys
+        .insert(entry);
+    Ok(())
+}
+
+/// The tiers of the approved checkouts with months not issued yet, as read at most
+/// [`OWED_TIERS_TTL`] ago (a read that fails is a 503, as before).
+async fn owed_tiers<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<Vec<String>, Response> {
+    {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, tiers)) = &st.owed_tiers {
+            if (0..OWED_TIERS_TTL.to_i64()).contains(&(now - *at)) {
+                return Ok(tiers.clone());
+            }
+        }
+    }
     let sql =
         "select distinct tier from checkouts where status = 'approved' and tokens_issued < months";
     let rows = svc.db.query(sql, vec![]).await.map_err(db_err)?;
-    Ok(rows
+    let owed: Vec<String> = rows
         .iter()
         .map(|r| r.str("tier"))
         .filter(|t| !t.is_empty())
-        .collect())
+        .collect();
+    svc.state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .owed_tiers = Some((now, owed.clone()));
+    Ok(owed)
 }
 
 /// An issue refused as the contract words it, at its status, with a sentence for logs.

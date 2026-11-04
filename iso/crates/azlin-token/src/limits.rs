@@ -55,10 +55,15 @@ impl Class {
 pub const CLASSES: [Class; 2] = [Class::Strict, Class::Grant];
 
 /// The scope (a counter of its own) and the class of a request; none for a route without a
-/// limit (reads, webhooks, the pages, the owner's own changes behind its drive token).
+/// limit (reads, webhooks, the pages, the owner's own changes behind its drive token). The one
+/// read that is limited is the list of issuer keys: anyone may ask it, and it reads and writes
+/// the control database (REVIEW28 T1-2).
 #[must_use]
 pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
     use Class::{Grant, Strict};
+    if method == "GET" {
+        return matches!(segs, ["v1", "tokens", "keys"]).then_some(("keys", Grant));
+    }
     if method != "POST" {
         return None;
     }

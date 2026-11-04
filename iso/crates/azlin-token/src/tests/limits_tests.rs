@@ -67,6 +67,11 @@ fn the_routes_that_spend_or_grant_are_limited_and_reads_and_webhooks_are_not() {
     }
     assert_eq!(of("GET", &seg("/v1/checkout/ck_1")), None, "the app's poll");
     assert_eq!(of("GET", &seg("/v1/tiers")), None);
+    // the one read that costs the database work for anyone who asks (REVIEW28 T1-2)
+    assert_eq!(
+        of("GET", &seg("/v1/tokens/keys")),
+        Some(("keys", Class::Grant))
+    );
 }
 
 #[test]
@@ -135,6 +140,35 @@ fn a_client_stepping_through_its_ipv6_64_is_one_client() {
     }
     let r = ready(svc.handle(from("2001:db8:7:7:abcd::1", "/v1/vouchers/redeem"), T));
     assert_eq!(r.status, 429, "the same /64");
+}
+
+/// REVIEW28 T1-2: the issuer-key list is open to anyone and reads and writes the control
+/// database, so it is limited per client like the other grants: the grant window's worth passes,
+/// the next is refused with the 60 s retry, and another address is not limited by it.
+#[test]
+fn t1_2_the_keys_route_is_limited_per_client() {
+    let (svc, _) = scripted(vec![]);
+    let keys = |ip: &str| Request {
+        method: "GET".into(),
+        ..from(ip, "/v1/tokens/keys")
+    };
+    for _ in 0..Class::Grant.per_window() {
+        let r = ready(svc.handle(keys("203.0.113.9"), T));
+        assert_ne!(r.status, 429, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = ready(svc.handle(keys("203.0.113.9"), T));
+    assert_eq!(r.status, 429);
+    let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(body["error"], azlin_contract::RATE_LIMITED, "{body}");
+    assert!(
+        r.headers
+            .iter()
+            .any(|(k, v)| k == "retry-after" && v == "60"),
+        "{:?}",
+        r.headers
+    );
+    let r = ready(svc.handle(keys("198.51.100.4"), T));
+    assert_ne!(r.status, 429, "another address");
 }
 
 #[test]

@@ -177,6 +177,54 @@ fn the_keys_name_every_tier_a_checkout_still_has_months_of() {
     assert!(named.contains(&"6TB/2026"), "{keys}");
 }
 
+/// REVIEW28 T1-2: `GET /v1/tokens/keys` is open to anyone, and each request scanned `checkouts`
+/// and wrote one `issuer_keys` row per listed tier. The owed tiers are read once a minute per
+/// isolate and each key is written once per isolate: five reads in a row cost one scan and one
+/// write per tier, a read a minute later scans again and writes nothing.
+#[test]
+fn t1_2_the_keys_route_writes_each_key_once_and_scans_the_checkouts_once() {
+    let owed: Row = vec![("tier", json!("6TB"))];
+    let (svc, probe) = server(vec![("distinct tier from checkouts", vec![owed])]);
+    let ask = |at: i64| {
+        ready(svc.handle(
+            Request {
+                method: "GET".into(),
+                ..post("/v1/tokens/keys", "")
+            },
+            at,
+        ))
+    };
+    let first = ask(T);
+    assert_eq!(first.status, 200, "{}", body_of(&first));
+    let listed = body_of(&first)["keys"].as_array().map_or(0, Vec::len);
+    assert!(listed >= 1, "the owed tier is listed: {}", body_of(&first));
+    for i in 1..5 {
+        let r = ask(T + i);
+        assert_eq!(body_of(&r), body_of(&first), "the same list, read {i}");
+    }
+    let count = |needle: &str, starts: bool| {
+        probe
+            .seen()
+            .iter()
+            .filter(|s| {
+                if starts {
+                    s.starts_with(needle)
+                } else {
+                    s.contains(needle)
+                }
+            })
+            .count()
+    };
+    let writes = "insert or replace into issuer_keys";
+    assert_eq!(count(writes, true), listed, "each key written once");
+    assert_eq!(count("distinct tier from checkouts", false), 1, "one scan");
+    // a minute later: the owed tiers are read again, the keys are not written again
+    let r = ask(T + 61);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(count("distinct tier from checkouts", false), 2);
+    assert_eq!(count(writes, true), listed, "nothing written again");
+}
+
 #[test]
 fn an_issue_answer_is_kept_for_as_long_as_its_tokens_can_be_redeemed() {
     // the app was not started for 31 days after its answer was lost: the answer is still there
