@@ -6,9 +6,12 @@
 //! chunk ids come from. Every server reads both queues from its own meta.db (applied entries
 //! only, so a chunk something still references is never in them: a placed chunk enters meta.db
 //! only through its commit and never comes back once its last reference went), drops the shards
-//! of those chunks from all its disks (a tombstone each, synced), and compaction later gives the
-//! space back. The leader ends the queues' rows a day after they were queued
-//! ([`RaftRequest::GcDone`]), when every running server has long dropped them.
+//! of those chunks from all its disks (a tombstone each, synced; a group of them per fdatasync),
+//! and compaction later gives the space back. The leader ends the queues' rows a day after they
+//! were queued ([`RaftRequest::GcDone`]), when every running server should have long dropped them:
+//! no server's progress is consulted, so a server that is down or detached for more than a day, or
+//! far slower than its queue, keeps shards nobody will name again (REVIEW28 B3-3 step 2 would end
+//! the rows by the sweeps the servers finished; it is not built).
 //!
 //! Not here: the weekly Bloom sweep for shards a server missed (it was down all that day), and
 //! the client's reconcile of its own leaked objects.
@@ -60,9 +63,16 @@ pub const PASS_CHUNKS: usize = 65_536;
 const PAGE_EVERY: Duration = Duration::from_secs(5);
 /// The problems of one pass kept as text; the rest are counted (K7-10, as `pg::ERRORS_SHOWN`).
 const ERRORS_SHOWN: usize = 5;
-/// The dropped chunks a server remembers, so a pass does not look again at what it dropped
-/// already; past it the memory starts over (looking again finds nothing to drop).
+/// The chunks one sweep of the queues names at most, kept for the end of the sweep
+/// ([`Dropped::keep_only`]); past it the sweep forgets nothing (looking again finds nothing to
+/// drop).
 const DONE_MAX: usize = 1 << 20;
+/// The (chunk, disk) records a server remembers, so a pass does not look again at what it dropped
+/// already; past it the memory starts over (looking again finds nothing to drop). Counted in
+/// records, not chunks: a chunk is one record per disk, and a 12-disk server held twelve times the
+/// chunks' worth in memory, in the copy the save made and in the file (REVIEW28 B3-7). 2^21
+/// records are a 40 MB file.
+const DONE_RECORDS_MAX: usize = 1 << 21;
 /// The dropped chunks and the disks they were dropped from, kept in the node's state home
 /// ([`crate::s3d::state::StateFile::GcDone`]): 20 bytes per (chunk id, disk), the disk as a
 /// little-endian u32. A restart no longer looks at every queued chunk again (DURABLE27 round 2:
@@ -73,13 +83,20 @@ pub const DONE_FILE: &str = "gc-done.bin";
 const DONE_SAVE_SECS: i64 = 900;
 /// One (chunk id, disk) of [`DONE_FILE`].
 const DONE_RECORD: usize = 20;
-/// The disks of one server [`DONE_FILE`]'s size cap allows for.
-const DONE_DISKS_MAX: u64 = 64;
+const _: () = assert!(
+    DONE_RECORDS_MAX * DONE_RECORD <= 64 << 20,
+    "the file stays a few tens of MB"
+);
+/// Deletes in flight per disk: one writer batch, one fdatasync (REVIEW28 B3-3). The writer takes
+/// the jobs that arrive inside its 5 ms commit window as one batch and syncs once; one delete at
+/// a time paid the window and a sync each (40 to 70 deletes a second for a whole server). Below
+/// the writer's job queue (1024) with room for puts.
+const DROP_PARALLEL: usize = 128;
 
 /// What [`DONE_FILE`] at `path` holds. None there: nothing. One that does not read is said (the
 /// chunks are looked at again, which drops nothing twice).
 pub fn load_done(path: &std::path::Path) -> Dropped {
-    let cap = (DONE_MAX as u64) * (DONE_RECORD as u64) * DONE_DISKS_MAX;
+    let cap = (DONE_RECORDS_MAX as u64) * (DONE_RECORD as u64);
     let bytes = match crate::util::safe_fs::read_regular(path, cap) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Dropped::default(),
@@ -111,10 +128,7 @@ pub fn load_done(path: &std::path::Path) -> Dropped {
         ) else {
             continue;
         };
-        done.0
-            .entry(chunk)
-            .or_default()
-            .insert(u32::from_le_bytes(disk));
+        done.mark(chunk, u32::from_le_bytes(disk));
     }
     done
 }
@@ -122,7 +136,7 @@ pub fn load_done(path: &std::path::Path) -> Dropped {
 /// Writes `done` to [`DONE_FILE`] at `path` (sorted, so the same set writes the same bytes).
 pub fn save_done(path: &std::path::Path, done: &Dropped) -> std::io::Result<()> {
     let mut records: Vec<([u8; 16], u32)> = done
-        .0
+        .chunks
         .iter()
         .flat_map(|(c, disks)| disks.iter().map(move |d| (*c, *d)))
         .collect();
@@ -351,20 +365,30 @@ async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u6
                 break;
             }
         };
-        for (key, h) in batch.iter().zip(held) {
-            if !matches!(h, Held::Live { .. }) {
-                continue;
-            }
-            match store.delete(disk, key).await {
-                Ok(true) => dropped += 1,
-                Ok(false) => {}
-                Err(e) => errors.push(|| {
-                    format!(
-                        "disk {disk}, chunk {} shard {}: {e}",
-                        azlin_proto::hex(&key.chunk),
-                        key.pos
-                    )
-                }),
+        // a group of deletes at a time, so the disk's writer syncs once for the group: the
+        // writer answers a delete only after its batch's fdatasync, which is unchanged
+        let live: Vec<&ShardKey> = batch
+            .iter()
+            .zip(held)
+            .filter(|(_, h)| matches!(h, Held::Live { .. }))
+            .map(|(key, _)| key)
+            .collect();
+        for group in live.chunks(DROP_PARALLEL) {
+            let answers =
+                futures::future::join_all(group.iter().map(|key| store.delete(disk, key))).await;
+            for (key, answer) in group.iter().zip(answers) {
+                match answer {
+                    Ok(true) => dropped += 1,
+                    Ok(false) => {}
+                    // a full queue answers per job: an error here, tried again next pass
+                    Err(e) => errors.push(|| {
+                        format!(
+                            "disk {disk}, chunk {} shard {}: {e}",
+                            azlin_proto::hex(&key.chunk),
+                            key.pos
+                        )
+                    }),
+                }
             }
         }
     }
@@ -376,8 +400,24 @@ async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u6
 /// moment) gets the chunk's shards dropped once it serves again; before, the chunk counted as
 /// done after the other disks, and its shards stayed on that disk for good (TESTREVIEW27
 /// gc.rs:182).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Dropped(HashMap<[u8; 16], BTreeSet<u32>>);
+#[derive(Debug, Clone, Default)]
+pub struct Dropped {
+    chunks: HashMap<[u8; 16], BTreeSet<u32>>,
+    /// (chunk, disk) pairs in `chunks`.
+    records: usize,
+    /// Bumped by every change, so the loop tells a changed set from a saved one by comparing two
+    /// integers, not two copies of the set (REVIEW28 B3-7).
+    generation: u64,
+}
+
+/// Two sets are equal when they name the same (chunk, disk) pairs; the counters are bookkeeping.
+impl PartialEq for Dropped {
+    fn eq(&self, other: &Self) -> bool {
+        self.chunks == other.chunks
+    }
+}
+
+impl Eq for Dropped {}
 
 /// One pass's work: the shards dropped, the errors, and the chunks some disk still needed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -388,19 +428,52 @@ pub struct PassWork {
 }
 
 impl Dropped {
+    /// Remembers that `chunk`'s shards were dropped from `disk`.
+    fn mark(&mut self, chunk: [u8; 16], disk: u32) {
+        if self.chunks.entry(chunk).or_default().insert(disk) {
+            self.records += 1;
+            self.generation += 1;
+        }
+    }
+
+    /// How many (chunk, disk) pairs it holds.
+    pub fn records(&self) -> usize {
+        self.records
+    }
+
+    /// Changes whenever the set does ([`Dropped::generation`] compared with the value at the last
+    /// save).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The memory starts over once it holds more than [`DONE_RECORDS_MAX`] records (looking
+    /// again finds nothing to drop). Whether it did.
+    fn forget_if_over(&mut self) -> bool {
+        self.forget_if_over_cap(DONE_RECORDS_MAX)
+    }
+
+    fn forget_if_over_cap(&mut self, cap: usize) -> bool {
+        if self.records <= cap {
+            return false;
+        }
+        self.chunks.clear();
+        self.records = 0;
+        self.generation += 1;
+        true
+    }
+
     /// One pass over the `queued` chunks (a page of the queues): each one's shards dropped from
     /// every serving disk that has not had them dropped yet.
     pub async fn pass(&mut self, store: &ShardStore, queued: &[[u8; 16]]) -> PassWork {
-        if self.0.len() > DONE_MAX {
-            self.0.clear();
-        }
+        self.forget_if_over();
         let mut work = PassWork::default();
         let mut touched: HashSet<[u8; 16]> = HashSet::new();
         for disk in store.serving_ids() {
             let todo: Vec<[u8; 16]> = queued
                 .iter()
                 .copied()
-                .filter(|c| !self.0.get(c).is_some_and(|d| d.contains(&disk)))
+                .filter(|c| !self.chunks.get(c).is_some_and(|d| d.contains(&disk)))
                 .collect();
             if todo.is_empty() {
                 continue;
@@ -409,7 +482,7 @@ impl Dropped {
             work.dropped += n;
             if errors.is_empty() {
                 for c in &todo {
-                    self.0.entry(*c).or_default().insert(disk);
+                    self.mark(*c, disk);
                 }
             }
             work.errors.extend(errors);
@@ -421,7 +494,12 @@ impl Dropped {
 
     /// At the end of a sweep of the queues: what it did not name left them, and is forgotten.
     pub fn keep_only(&mut self, swept: &HashSet<[u8; 16]>) {
-        self.0.retain(|c, _| swept.contains(c));
+        let before = self.records;
+        self.chunks.retain(|c, _| swept.contains(c));
+        self.records = self.chunks.values().map(BTreeSet::len).sum();
+        if self.records != before {
+            self.generation += 1;
+        }
     }
 }
 
@@ -455,8 +533,14 @@ impl Sweep {
 /// than [`GC_GRACE_SECS`] end, at most once an hour.
 pub async fn gc_loop(node: Arc<Node>) {
     let done_file = node.home.file(crate::s3d::state::StateFile::GcDone);
-    let mut done = load_done(&done_file);
-    let mut saved = done.clone();
+    // the file can be 40 MB: read off the runtime's workers
+    let mut done = {
+        let path = done_file.clone();
+        tokio::task::spawn_blocking(move || load_done(&path))
+            .await
+            .unwrap_or_default()
+    };
+    let mut saved_generation = done.generation();
     let mut saved_at = 0i64;
     let mut ended_at = 0i64;
     let mut cursor = QueueCursor::Start;
@@ -530,13 +614,35 @@ pub async fn gc_loop(node: Arc<Node>) {
             sweep = Sweep::default();
         }
         let t_now = crate::util::now();
-        if done != saved && t_now.saturating_sub(saved_at) >= DONE_SAVE_SECS {
-            match save_done(&done_file, &done) {
-                Ok(()) => {
-                    saved = done.clone();
-                    saved_at = t_now;
+        if done.generation() != saved_generation && t_now.saturating_sub(saved_at) >= DONE_SAVE_SECS
+        {
+            // the sort and the write of a big set run on a blocking thread, with the set moved
+            // there and back: no worker of the runtime is held for seconds, and no copy is made
+            let owned = std::mem::take(&mut done);
+            let generation = owned.generation();
+            let path = done_file.clone();
+            match tokio::task::spawn_blocking(move || {
+                let saved = save_done(&path, &owned);
+                (owned, saved)
+            })
+            .await
+            {
+                Ok((back, saved)) => {
+                    done = back;
+                    match saved {
+                        Ok(()) => {
+                            saved_generation = generation;
+                            saved_at = t_now;
+                        }
+                        Err(e) => log::warn!(target: "azlin::gc", "{}: {e}", done_file.display()),
+                    }
                 }
-                Err(e) => log::warn!(target: "azlin::gc", "{}: {e}", done_file.display()),
+                // the task panicked and took the set with it: it is rebuilt by looking again,
+                // which drops nothing twice (the file on disk is left as it is)
+                Err(e) => {
+                    log::warn!(target: "azlin::gc", "saving the dropped chunks: {e}");
+                    saved_generation = done.generation();
+                }
             }
         }
         // the leader ends what every running server had a day to drop
@@ -545,22 +651,35 @@ pub async fn gc_loop(node: Arc<Node>) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let due = oldest.is_some_and(|o| o < t - GC_GRACE_SECS.to_i64());
-        if due && t - ended_at >= 3600 && node.raft.is_leader().await {
-            match node
-                .propose(RaftRequest::GcDone {
-                    before: t - GC_GRACE_SECS.to_i64(),
-                })
-                .await
-            {
-                Ok(_) => ended_at = t,
-                Err(e) => log::info!(
-                    target: "azlin::gc",
-                    "ending the delete queues' old rows: {e} (tried again within the hour)"
-                ),
+        let time_sync_failed =
+            super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some();
+        if let Some(before) = gc_ends_before(t, oldest, ended_at, time_sync_failed) {
+            if node.raft.is_leader().await {
+                match node.propose(RaftRequest::GcDone { before }).await {
+                    Ok(_) => ended_at = t,
+                    Err(e) => log::info!(
+                        target: "azlin::gc",
+                        "ending the delete queues' old rows: {e} (tried again within the hour)"
+                    ),
+                }
             }
         }
     }
+}
+
+/// Where the leader ends the delete queues' rows now: a day before `t`, when some row is older
+/// than that and an hour has passed since it last did. None while this node's clock sync fails: a
+/// clock that ran ahead would end rows the servers have not dropped yet (the retention tick has
+/// the same rule, REVIEW28 B3-3).
+fn gc_ends_before(
+    t: i64,
+    oldest: Option<i64>,
+    ended_at: i64,
+    time_sync_failed: bool,
+) -> Option<i64> {
+    let before = t.saturating_sub(GC_GRACE_SECS.to_i64());
+    (!time_sync_failed && oldest.is_some_and(|o| o < before) && t.saturating_sub(ended_at) >= 3600)
+        .then_some(before)
 }
 
 #[cfg(test)]
@@ -576,8 +695,9 @@ mod tests {
         let p = d.path().join(DONE_FILE);
         assert_eq!(load_done(&p), Dropped::default());
         let mut done = Dropped::default();
-        done.0.entry([1u8; 16]).or_default().extend([1, 2]);
-        done.0.entry([9u8; 16]).or_default().insert(300);
+        for (chunk, disk) in [([1u8; 16], 1), ([1u8; 16], 2), ([9u8; 16], 300)] {
+            done.mark(chunk, disk);
+        }
         save_done(&p, &done).unwrap();
         assert_eq!(load_done(&p), done, "the restart forgot the dropped chunks");
         assert_eq!(std::fs::read(&p).unwrap().len(), 3 * DONE_RECORD);
@@ -743,7 +863,8 @@ mod tests {
         assert_eq!(work, PassWork::default());
         // out of the queues at the end of a sweep: forgotten
         done.keep_only(&HashSet::new());
-        assert!(done.0.is_empty());
+        assert!(done.chunks.is_empty());
+        assert_eq!(done.records(), 0);
     }
 
     /// M31: the queues name every `deletes` row's chunk and every id an ended session could have
@@ -1113,5 +1234,133 @@ mod tests {
             db.nonce_in_use(&[6; 32], &[2; 16]).unwrap(),
             "an ended one's"
         );
+    }
+
+    /// REVIEW28 B3-3: `drop_on_disk` deleted one shard at a time, and each delete cost the
+    /// writer's 5 ms commit window and one fdatasync (40 to 70 deletes a second for a whole
+    /// server): a purge of a few TiB took days, and the leader ended the queue's rows after one
+    /// (`GcDone`), stranding the rest on the disks for good. The deletes of a group go to the
+    /// writer together and share its syncs.
+    #[tokio::test]
+    async fn b3_3_a_drop_of_many_shards_takes_few_synced_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let chunks: Vec<[u8; 16]> = (0..200u32)
+            .map(|i| {
+                let mut c = [0xA5u8; 16];
+                c[..4].copy_from_slice(&i.to_le_bytes());
+                c
+            })
+            .collect();
+        for c in &chunks {
+            put(&s, *c, 0).await;
+        }
+        let batches = |s: &ShardStore| s.stats().iter().find(|d| d.disk == 1).unwrap().batches;
+        let before = batches(&s);
+        let (dropped, errors) = drop_chunks(&s, &chunks).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(dropped, 200);
+        let used = batches(&s) - before;
+        assert!(
+            used <= 200 / 8,
+            "200 deletes took {used} synced batches, one each"
+        );
+        // and every one of them is gone
+        let held = s
+            .peek(1, chunks.iter().map(|c| key(*c, 0)).collect())
+            .await
+            .unwrap();
+        assert!(held.iter().all(|h| !matches!(h, Held::Live { .. })));
+    }
+
+    /// REVIEW28 B3-3: the retention tick ends nothing while the clock sync fails, and the GC
+    /// ended every row older than a day by a clock that may have run ahead.
+    #[test]
+    fn b3_3_the_leader_ends_no_rows_while_its_clock_sync_fails() {
+        let t = 10 * 86_400;
+        let day = GC_GRACE_SECS.to_i64();
+        let old = Some(t - day - 1);
+        assert_eq!(gc_ends_before(t, old, 0, false), Some(t - day));
+        assert_eq!(
+            gc_ends_before(t, old, 0, true),
+            None,
+            "a clock that may run ahead ends nothing"
+        );
+        assert_eq!(
+            gc_ends_before(t, Some(t - 100), 0, false),
+            None,
+            "no row is a day old"
+        );
+        assert_eq!(
+            gc_ends_before(t, Some(t - day), 0, false),
+            None,
+            "a row of exactly a day"
+        );
+        assert_eq!(gc_ends_before(t, None, 0, false), None, "no rows");
+        assert_eq!(
+            gc_ends_before(t, old, t - 3599, false),
+            None,
+            "once an hour"
+        );
+        assert_eq!(gc_ends_before(t, old, t - 3600, false), Some(t - day));
+    }
+
+    /// REVIEW28 B3-7: the dropped-chunks memory was capped in chunks, and a chunk is one record
+    /// per disk: a 12-disk server held twelve times the cap in memory, in the copy the save
+    /// made and in the file. The cap counts records, and the memory starts over past it.
+    #[test]
+    fn b3_7_the_done_set_is_bounded_in_records_not_in_chunks() {
+        let mut done = Dropped::default();
+        // 9 chunks on 12 disks: 108 records, 9 chunks
+        for i in 0..9u8 {
+            for disk in 1..=12 {
+                done.mark([i; 16], disk);
+            }
+        }
+        assert_eq!((done.chunks.len(), done.records()), (9, 108));
+        assert!(!done.forget_if_over_cap(108), "at the cap it stays");
+        assert_eq!(done.records(), 108);
+        let before = done.generation();
+        assert!(
+            done.forget_if_over_cap(100),
+            "over the cap in records, though only 9 chunks"
+        );
+        assert_eq!((done.chunks.len(), done.records()), (0, 0));
+        assert_ne!(done.generation(), before, "a reset is a change");
+        // a chunk marked for a disk twice is one record
+        let mut once = Dropped::default();
+        once.mark([1; 16], 1);
+        once.mark([1; 16], 1);
+        assert_eq!(once.records(), 1);
+    }
+
+    /// REVIEW28 B3-7: the loop compared the whole set with a copy of it (`done != saved`, an
+    /// O(n) compare, and the copy held a second set); it compares two integers now: the
+    /// generation moves with every change and with no other thing.
+    #[test]
+    fn b3_7_an_unchanged_set_keeps_its_generation_and_a_change_moves_it() {
+        let mut d = Dropped::default();
+        let g0 = d.generation();
+        d.mark([1; 16], 1);
+        let g1 = d.generation();
+        assert_ne!(g0, g1);
+        d.mark([1; 16], 1);
+        assert_eq!(d.generation(), g1, "the same record again");
+        let keep: HashSet<[u8; 16]> = [[1u8; 16]].into_iter().collect();
+        d.keep_only(&keep);
+        assert_eq!(d.generation(), g1, "nothing left the set");
+        d.keep_only(&HashSet::new());
+        assert_ne!(d.generation(), g1, "a chunk left it");
+        assert_eq!(d.records(), 0);
+        // loaded from its file: the set equals the saved one, whatever the counters say
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(DONE_FILE);
+        let mut set = Dropped::default();
+        set.mark([3; 16], 7);
+        set.mark([3; 16], 8);
+        save_done(&p, &set).unwrap();
+        let loaded = load_done(&p);
+        assert_eq!(loaded, set);
+        assert_eq!(loaded.records(), 2);
     }
 }
