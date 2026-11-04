@@ -36,6 +36,15 @@ pub(crate) struct Sqlite {
     /// each once: after the database ran it (`true`: the answer was lost) or before (`false`:
     /// the request never arrived).
     transport: Arc<Mutex<Vec<(String, bool)>>>,
+    /// The first batch with a statement containing the needle is refused at its `BEGIN
+    /// IMMEDIATE`, each once: as sqld answers when a checkpoint holds the write slot for longer
+    /// than its busy timeout - step 0 errors, nothing after it runs, ROLLBACK finds no
+    /// transaction (REVIEW28 P1-1).
+    begin_refused: Arc<Mutex<Vec<String>>>,
+    /// In the first batch with a statement containing the needle, COMMIT really runs but is
+    /// reported failed ("disk I/O error"): the ROLLBACK that follows finds no transaction to end,
+    /// as when the engine fails after it committed (REVIEW28 P1-2).
+    commit_lies: Arc<Mutex<Vec<String>>>,
 }
 
 impl Sqlite {
@@ -50,7 +59,21 @@ impl Sqlite {
             faults: Arc::default(),
             interleaved: Arc::default(),
             transport: Arc::default(),
+            begin_refused: Arc::default(),
+            commit_lies: Arc::default(),
         }
+    }
+
+    /// The first batch with a statement containing `needle` is refused at its `BEGIN IMMEDIATE`
+    /// (once): nothing of it runs, and the database says so as sqld does.
+    pub(crate) fn refuse_begin_once(&self, needle: &str) {
+        self.begin_refused.lock().unwrap().push(needle.to_string());
+    }
+
+    /// In the first batch with a statement containing `needle`, the COMMIT goes in but is reported
+    /// as failed with a disk error (once): the transaction is written, the caller cannot tell.
+    pub(crate) fn commit_fails_after_committing_once(&self, needle: &str) {
+        self.commit_lies.lock().unwrap().push(needle.to_string());
     }
 
     /// Another writer's `sql` (statements, committed) runs right before the first request that
@@ -140,9 +163,15 @@ impl Sqlite {
             .iter()
             .map(|(n, _)| n.clone())
             .collect();
+        let refused = self.begin_refused.lock().unwrap().clone();
+        let lies = self.commit_lies.lock().unwrap().clone();
         assert!(
-            interleaved.is_empty() && faults.is_empty() && transport.is_empty(),
-            "never fired - another writer at {interleaved:?}, a fault at {faults:?}, a transport failure at {transport:?}"
+            interleaved.is_empty()
+                && faults.is_empty()
+                && transport.is_empty()
+                && refused.is_empty()
+                && lies.is_empty(),
+            "never fired - another writer at {interleaved:?}, a fault at {faults:?}, a transport failure at {transport:?}, a refused BEGIN at {refused:?}, a lying COMMIT at {lies:?}"
         );
     }
 
@@ -295,6 +324,29 @@ impl Sqlite {
 
     /// A batch: each step only when its condition holds, as sqld runs it.
     fn batch(&self, conn: &rusqlite::Connection, steps: &[J]) -> J {
+        // the queued one-off scenarios whose needle one of this batch's statements contains
+        let sqls: Vec<&str> = steps
+            .iter()
+            .map(|s| s["stmt"]["sql"].as_str().unwrap_or_default())
+            .collect();
+        let take = |list: &Mutex<Vec<String>>| {
+            let mut list = list.lock().unwrap();
+            let at = list
+                .iter()
+                .position(|n| sqls.iter().any(|q| q.contains(n.as_str())));
+            at.map(|i| list.remove(i)).is_some()
+        };
+        if take(&self.begin_refused) {
+            // as sqld answers: step 0 errors, every later step and COMMIT are skipped, and
+            // ROLLBACK runs and has no transaction to end
+            let k = steps.len();
+            let mut errors = vec![J::Null; k];
+            errors[0] =
+                json!({"message": "SQLite error: database is locked", "code": "SQLITE_BUSY"});
+            errors[k - 1] = json!({"message": "SQLite error: cannot rollback - no transaction is active", "code": "SQLITE_ERROR"});
+            return json!({ "step_results": vec![J::Null; k], "step_errors": errors });
+        }
+        let lies = take(&self.commit_lies);
         let mut results: Vec<J> = Vec::with_capacity(steps.len());
         let mut errors: Vec<J> = Vec::with_capacity(steps.len());
         for step in steps {
@@ -309,6 +361,16 @@ impl Sqlite {
                 }
             } else {
                 (J::Null, J::Null)
+            };
+            // a COMMIT that went in, reported failed: the ROLLBACK after it then runs for real
+            // and finds no transaction ("cannot rollback - no transaction is active")
+            let (result, error) = if lies && step["stmt"]["sql"] == "COMMIT" && error.is_null() {
+                (
+                    J::Null,
+                    json!({"message": "SQLite error: disk I/O error", "code": "SQLITE_IOERR"}),
+                )
+            } else {
+                (result, error)
             };
             results.push(result);
             errors.push(error);

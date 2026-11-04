@@ -4172,3 +4172,73 @@ fn t1_6_no_log_line_names_a_checkout() {
         );
     }
 }
+
+// ---- REVIEW28 P1-1 / P1-2: an approval's BEGIN refused, and its COMMIT that failed after it went in ----
+
+/// REVIEW28 P1-1: the database refused the approval's `BEGIN IMMEDIATE` (a checkpoint holds the
+/// write slot): nothing ran, so the drive the approval took from the pool goes back under a new
+/// slot and the provider's retry hands it out. Read as "the transaction did not commit" (maybe
+/// applied) the drive was kept: a pool drive nobody held, counted as sold quota for ever.
+#[test]
+fn p1_1_an_approval_whose_begin_failed_gives_its_drive_back() {
+    let (svc, db) = sqlite_server();
+    let secret = checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    db.refuse_begin_once("insert into signup_handoff");
+    let deliver = |at: i64| {
+        ready(svc.handle(
+            stripe_event("evt_paid", "checkout.session.completed", completed()),
+            at,
+        ))
+    };
+    let r = deliver(T0);
+    assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(status_of(&db).as_deref(), Some("pending"));
+    assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
+    assert_eq!(
+        db.count("from drive_pool"),
+        1,
+        "the drive is back in the pool"
+    );
+    assert_eq!(
+        db.count("from drive_pool where slot = 'p_1'"),
+        0,
+        "under a new slot"
+    );
+    // the provider's retry
+    let r = deliver(T0 + 60);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x");
+    assert_eq!(db.count("from drive_pool"), 0, "its one slot spent");
+}
+
+/// REVIEW28 P1-2: the approval's COMMIT failed with a disk error after the transaction went in
+/// (the ROLLBACK that follows finds no transaction to end): the outcome is unknown, so the
+/// approval asks whether its own handoff is there, finds it and stands - the drive it took is not
+/// put back into the pool, where a second customer would get it. Before, a COMMIT error was
+/// always "surely undone" and the pool drive named by the committed handoff went back.
+#[test]
+fn p1_2_an_approval_whose_commit_errored_after_it_committed_keeps_its_drive() {
+    let (svc, db) = sqlite_server();
+    let secret = checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    db.commit_fails_after_committing_once("insert into signup_handoff");
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(
+        handed_out(&db, &secret)["drive"]["id"],
+        "d_x",
+        "the drive handed out"
+    );
+    assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
+}

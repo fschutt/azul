@@ -286,11 +286,16 @@ pub enum HranaError {
 
 /// K6 (ARCH27 RF2, RF5): which failures of a request leave it surely undone. A statement that
 /// failed, alone or in a transaction (rolled back), and a 4xx answer (refused before anything ran)
-/// wrote nothing. A transport failure (the request may have reached sqld), a 5xx (a proxy may have
-/// forwarded it) and an answer that does not read (it ran, its reply is lost) may have applied. A
-/// compensation (a drive given back, an id forgotten, a row undone) runs only when this is
-/// `false`; [`crate::outcome::Outcome::of`] sorts a result by it. In [`Client::execute_many`]
-/// the statements before a failed one ran: its caller knows that, this does not.
+/// wrote nothing. So did a `BEGIN IMMEDIATE` the database refused (a checkpoint holding the write
+/// slot): no later step ran (REVIEW28 P1-1). A COMMIT that failed is surely undone only when the
+/// ROLLBACK after it found the transaction still open; one that left nothing to roll back may have
+/// committed before it failed (the engine's replication, an fsync fault), and its outcome is
+/// unknown (REVIEW28 P1-2). A transport failure (the request may have reached sqld), a 5xx (a
+/// proxy may have forwarded it) and an answer that does not read (it ran, its reply is lost) may
+/// have applied. A compensation (a drive given back, an id forgotten, a row undone) runs only when
+/// this is `false`; [`crate::outcome::Outcome::of`] sorts a result by it. In
+/// [`Client::execute_many`] the statements before a failed one ran: its caller knows that, this
+/// does not.
 impl crate::outcome::MayHaveApplied for HranaError {
     fn may_have_applied(&self) -> bool {
         match self {
@@ -727,13 +732,30 @@ impl<H: HttpPost> Client<H> {
             .and_then(|a| a.as_array())
             .cloned()
             .unwrap_or_default();
+        // the text of a step's error (its code is not read: an engine's wording is no contract)
+        let message = |e: &serde_json::Value, otherwise: &str| {
+            e.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or(otherwise)
+                .to_string()
+        };
+        // step 0 is BEGIN IMMEDIATE. When the database refuses it (a checkpoint holds the write
+        // slot for longer than its busy timeout), no later step ran - each is conditioned on the one
+        // before - and the ROLLBACK found no transaction: the BEGIN's own error, surely undone
+        // (REVIEW28 P1-1). Read as "the transaction did not commit" it was a maybe-applied one, and
+        // an approval that took a drive from the pool never gave it back.
+        if let Some(e) = step_errors.first().filter(|e| !e.is_null()) {
+            return Err((
+                None,
+                HranaError::Stmt(message(e, "begin failed"), BEGIN.into()),
+            ));
+        }
         for (i, s) in stmts.iter().enumerate() {
             if let Some(e) = step_errors.get(i + 1).filter(|e| !e.is_null()) {
-                let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("error");
                 return Err((
                     Some(i),
                     HranaError::Stmt(
-                        msg.to_string(),
+                        message(e, "error"),
                         s.sql
                             .split_whitespace()
                             .take(12)
@@ -744,16 +766,22 @@ impl<H: HttpPost> Client<H> {
             }
         }
         if let Some(e) = step_errors.get(n + 1).filter(|e| !e.is_null()) {
-            return Err((
-                None,
-                HranaError::Stmt(
-                    e.get("message")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("commit failed")
-                        .into(),
-                    "COMMIT".into(),
-                ),
-            ));
+            let msg = message(e, "commit failed");
+            // ROLLBACK runs when COMMIT did not go through. Its succeeding proves that a
+            // transaction was still open after COMMIT failed, so COMMIT did not commit it: surely
+            // undone. Its failing ("no transaction is active") means COMMIT ended the transaction:
+            // the engine rolled it back, or it committed and then failed (a replicator taken during
+            // a stop, an fsync fault), and the outcome is unknown (REVIEW28 P1-2). A rollback by
+            // the server's timeout (the ROLLBACK errors too) reads as unknown: the safe direction.
+            let rolled_back = step_results.get(n + 2).is_some_and(|r| !r.is_null());
+            let err = if rolled_back {
+                HranaError::Stmt(msg, "COMMIT".into())
+            } else {
+                HranaError::Protocol(format!(
+                    "COMMIT failed and left no transaction to roll back (the outcome is unknown): {msg}"
+                ))
+            };
+            return Err((None, err));
         }
         if step_results.get(n + 1).map(|r| r.is_null()).unwrap_or(true) {
             let e = HranaError::Protocol("transaction did not commit".into());
@@ -1218,6 +1246,102 @@ mod tests {
                 );
             }
             other => panic!("the failed step's error, not {other:?}"),
+        }
+    }
+
+    /// The answer sqld gives a batch whose `BEGIN IMMEDIATE` it refused (a checkpoint holds the
+    /// write slot for longer than the 100 ms busy timeout): step 0 errors, every later step and
+    /// COMMIT are skipped, and ROLLBACK runs and errors (nothing to roll back).
+    #[cfg(not(target_family = "wasm"))]
+    const BEGIN_REFUSED: &str = r#"{"results":[{"type":"ok","response":{"type":"batch","result":{"step_results":[null,null,null,null,null],"step_errors":[{"message":"SQLite error: database is locked","code":"SQLITE_BUSY"},null,null,null,{"message":"SQLite error: cannot rollback - no transaction is active","code":"SQLITE_ERROR"}]}}},{"type":"ok","response":{"type":"close"}}]}"#;
+
+    /// REVIEW28 P1-1: a refused `BEGIN IMMEDIATE` is the statement's definite error, not a maybe
+    /// applied one. Read as "the transaction did not commit" (a protocol error, which may have
+    /// applied) it made `payments::approve` keep a pool drive it had taken, forgotten by every
+    /// retirement, and counted as sold quota.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn p1_1_a_failed_begin_is_the_statements_definite_error_not_a_maybe_applied_one() {
+        use crate::outcome::MayHaveApplied;
+        let stmts = [
+            Stmt::new("insert into a(x) values(1)", vec![]),
+            Stmt::new("insert into b(y) values(2)", vec![]),
+        ];
+        let http = Answers(BEGIN_REFUSED);
+        let c = Client::new(http, "http://127.0.0.1:8080", None);
+        match ready(c.transaction(&stmts)).err() {
+            Some(e @ HranaError::Stmt(..)) => {
+                assert!(!e.may_have_applied(), "{e}");
+                let HranaError::Stmt(msg, sql) = e else {
+                    unreachable!()
+                };
+                assert!(msg.contains("database is locked"), "{msg}");
+                assert_eq!(sql, BEGIN);
+            }
+            other => panic!("the BEGIN's error, not {other:?}"),
+        }
+        // through a transaction with checks
+        let mut tx = Tx::new();
+        tx.extend(stmts.clone());
+        match ready(c.commit(&tx)) {
+            Err(TxError::Failed(e @ HranaError::Stmt(..))) => {
+                assert!(!e.may_have_applied(), "{e}");
+            }
+            other => panic!("a failure that did not apply, not {other:?}"),
+        }
+        // an answer with no error anywhere and no COMMIT result is still unknown
+        let c = Client::new(Bodies::default(), "http://127.0.0.1:8080", None);
+        let undone = ready(c.transaction(&stmts));
+        assert!(
+            matches!(undone, Err(ref e @ HranaError::Protocol(_)) if e.may_have_applied()),
+            "{undone:?}"
+        );
+    }
+
+    /// REVIEW28 P1-2: a COMMIT that failed is surely undone only when the ROLLBACK after it found
+    /// the transaction open. One whose ROLLBACK had nothing to roll back may have committed before
+    /// it failed (a replicator taken during a stop, an fsync fault): its outcome is unknown.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn p1_2_a_commit_error_is_definite_only_when_the_rollback_found_the_transaction_open() {
+        use crate::outcome::MayHaveApplied;
+        let stmts = [Stmt::new("insert into a(x) values(1)", vec![])];
+        let answer = |results: &str, errors: &str| -> &'static str {
+            let body = format!(
+                r#"{{"results":[{{"type":"ok","response":{{"type":"batch","result":{{"step_results":{results},"step_errors":{errors}}}}}}},{{"type":"ok","response":{{"type":"close"}}}}]}}"#
+            );
+            Box::leak(body.into_boxed_str())
+        };
+        let ok = r#"{"cols":[],"rows":[],"affected_row_count":0}"#;
+        // (a) COMMIT failed (a deferred foreign key) and the ROLLBACK found the transaction open
+        let fk = r#"{"message":"SQLite error: FOREIGN KEY constraint failed","code":"SQLITE_CONSTRAINT"}"#;
+        let body = answer(
+            &format!("[{ok},{ok},null,{ok}]"),
+            &format!("[null,null,{fk},null]"),
+        );
+        let c = Client::new(Answers(body), "http://127.0.0.1:8080", None);
+        match ready(c.transaction(&stmts)).err() {
+            Some(e @ HranaError::Stmt(..)) => {
+                assert!(!e.may_have_applied(), "{e}");
+                assert!(e.to_string().contains("COMMIT"), "{e}");
+            }
+            other => panic!("the COMMIT's definite error, not {other:?}"),
+        }
+        // (b) COMMIT failed and the ROLLBACK had no transaction to roll back: unknown
+        let io = r#"{"message":"SQLite error: disk I/O error","code":"SQLITE_IOERR"}"#;
+        let none = r#"{"message":"SQLite error: cannot rollback - no transaction is active"}"#;
+        let body = answer(
+            &format!("[{ok},{ok},null,null]"),
+            &format!("[null,null,{io},{none}]"),
+        );
+        let c = Client::new(Answers(body), "http://127.0.0.1:8080", None);
+        match ready(c.transaction(&stmts)).err() {
+            Some(e) => {
+                assert!(e.may_have_applied(), "the outcome is unknown: {e}");
+                assert!(!matches!(e, HranaError::Stmt(..)), "{e}");
+                assert!(e.to_string().contains("disk I/O error"), "{e}");
+            }
+            None => panic!("a failed COMMIT is an error"),
         }
     }
 

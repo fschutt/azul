@@ -1035,6 +1035,56 @@ fn k2_16_a_voucher_whose_answer_was_lost_gives_no_drive_back_to_the_pool() {
     );
 }
 
+/// REVIEW28 P1-1, a voucher's sign-up: the database refused the transaction's `BEGIN IMMEDIATE`.
+/// Nothing ran, the voucher is unspent and the drive it took goes back to the pool (a pool drive
+/// nobody holds is counted as sold for ever); the app's retry spends the voucher once and gets the
+/// drive. Before, the refusal read as "did it apply?" and the drive stayed taken.
+#[test]
+fn p1_1_a_voucher_whose_begin_failed_gives_its_drive_back() {
+    let (svc, db) = signup_pool();
+    let code = month_voucher(&db, Some("100GB"));
+    db.refuse_begin_once("insert into idempotent_answers");
+    let r = ask(&svc, signup_with(&code), T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
+    assert_eq!(db.count("from drive_pool"), 1, "the drive is back");
+    let r = ask(&svc, signup_with(&code), T + 60);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "the retry: {body}");
+    assert_eq!(body["drive"]["id"], "d_x", "{body}");
+    assert_eq!(
+        db.count("from vouchers where redeemed = 1"),
+        1,
+        "spent once"
+    );
+    assert_eq!(db.count("from drive_pool"), 0, "one drive taken");
+}
+
+/// REVIEW28 P1-2, the voucher twin of the approval's: the COMMIT errored after the transaction
+/// went in. The voucher is spent and its answer kept: the sign-up is answered as written and its
+/// drive stays out of the pool.
+#[test]
+fn p1_2_a_voucher_whose_commit_errored_after_it_committed_keeps_its_drive() {
+    let (svc, db) = signup_pool();
+    let code = month_voucher(&db, Some("100GB"));
+    db.commit_fails_after_committing_once("insert into idempotent_answers");
+    let r = ask(&svc, signup_with(&code), T);
+    assert_eq!(r.status, 201, "answered as written: {}", body_of(&r));
+    assert_eq!(body_of(&r)["drive"]["id"], "d_x");
+    db.assert_spent();
+    assert_eq!(
+        db.count("from vouchers where redeemed = 1"),
+        1,
+        "spent once"
+    );
+    assert_eq!(
+        db.count("from drive_pool"),
+        0,
+        "the drive stays out of the pool"
+    );
+}
+
 // ---- a checkout asked again ----------------------------------------------------------------------
 
 /// A checkout asked again with its idempotency key and the same order gets the first checkout
