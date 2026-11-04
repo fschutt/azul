@@ -209,8 +209,21 @@ fn provider_event(
     at: i64,
     secret: &str,
 ) -> crate::Request {
+    provider_event_for("ck_1", id, event, amount, provider_ref, at, secret)
+}
+
+/// [`provider_event`] about checkout `checkout`.
+fn provider_event_for(
+    checkout: &str,
+    id: &str,
+    event: &str,
+    amount: i64,
+    provider_ref: &str,
+    at: i64,
+    secret: &str,
+) -> crate::Request {
     let body = json!({
-        "event": event, "event_id": id, "created_at": at, "checkout_id": "ck_1",
+        "event": event, "event_id": id, "created_at": at, "checkout_id": checkout,
         "amount_cents": amount, "provider_ref": provider_ref,
     })
     .to_string();
@@ -221,10 +234,15 @@ fn provider_event(
     }
 }
 
-/// A server whose provider webhook takes [`SECRET`], with checkout `ck_1` approved: 59.99 EUR.
+/// A development server (the fake provider's webhook carries every method, REVIEW28 T1-9) whose
+/// provider webhook takes [`SECRET`], with checkout `ck_1` approved: 59.99 EUR.
 fn approved_checkout() -> (crate::Service<Sqlite>, Sqlite) {
     let (svc, db) = sqlite_service();
-    svc.cfg.lock().unwrap().webhook_secret = Some(SECRET.into());
+    {
+        let mut cfg = svc.cfg.lock().unwrap();
+        cfg.webhook_secret = Some(SECRET.into());
+        cfg.dev = true;
+    }
     db.exec(&format!(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency) values('ck_1', '1TB', 'card', 12, 5999, 'DE', 190, 'approved', {}, 'EUR')",
         T - DAY
@@ -269,6 +287,62 @@ fn the_provider_webhook_refuses_a_bad_signature_and_counts_an_event_id_once() {
     );
     assert_eq!(status(&db).as_deref(), Some("reversed"));
     assert_eq!(db.count("from webhook_events where event_id = 'ev_1'"), 1);
+}
+
+/// REVIEW28 T1-9: on a real server `/v1/webhook/provider` carries cash checkouts only (the
+/// operator's `azctl payments cash activate`); a provider's payments arrive on its own webhook.
+/// Whoever held the signing secret could approve any checkout for free (a drive, and a sale booked
+/// without money) or reverse any checkout whose id they knew. A signed `paid` or `refund` event
+/// for a card checkout is refused (403 `not_cash`, nothing recorded, its id not noted), a cash
+/// checkout still approves, and the development server's fake provider keeps using the channel
+/// for every method.
+#[test]
+fn t1_9_a_signed_paid_event_for_a_card_checkout_is_refused_on_a_real_server() {
+    let (svc, db) = approved_checkout();
+    svc.cfg.lock().unwrap().dev = false;
+    for (id, method, status) in [
+        ("ck_2", "card", "pending"),
+        ("ck_cash", crate::cash::METHOD, crate::cash::AWAITING),
+    ] {
+        db.exec(&format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency) values('{id}', '1TB', '{method}', 12, 5999, 'DE', 190, '{status}', {}, 'EUR')",
+            T - 60
+        ));
+    }
+    let state =
+        |id: &str| db.column(&format!("select status from checkouts where id = '{id}'"))[0].clone();
+    // a card checkout: neither a payment nor a reversal is taken
+    let paid = provider_event_for("ck_2", "ev_p", "paid", 5999, "pi_1", T - 5, SECRET);
+    let r = ready(svc.handle(paid, T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "not_cash");
+    let refund = provider_event_for("ck_1", "ev_r", "refund", 5999, "re_1", T - 5, SECRET);
+    let r = ready(svc.handle(refund, T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(state("ck_2").as_deref(), Some("pending"), "not approved");
+    assert_eq!(state("ck_1").as_deref(), Some("approved"), "not reversed");
+    assert_eq!(db.count("from payment_events"), 0, "nothing recorded");
+    assert_eq!(db.count("from webhook_events"), 0, "no id noted");
+    // a cash checkout, the operator's activation: approved and booked
+    let cash = provider_event_for(
+        "ck_cash",
+        "cash-ck_cash",
+        "paid",
+        5999,
+        crate::cash::METHOD,
+        T - 5,
+        SECRET,
+    );
+    let r = ready(svc.handle(cash, T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(state("ck_cash").as_deref(), Some("approved"));
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
+    // the development server: the fake provider's event approves the card checkout as before
+    svc.cfg.lock().unwrap().dev = true;
+    let paid = provider_event_for("ck_2", "ev_p", "paid", 5999, "pi_1", T - 5, SECRET);
+    let r = ready(svc.handle(paid, T + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(state("ck_2").as_deref(), Some("approved"));
 }
 
 /// TESTREVIEW27 (money.rs:246): part refunds leave a checkout paid until together they reach its

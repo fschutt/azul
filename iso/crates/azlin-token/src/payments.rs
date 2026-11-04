@@ -1161,9 +1161,10 @@ async fn late_sale<H: HttpPost>(
         .extend(fx_row(currency, amount, None, day));
     match svc.db.commit(&tx).await {
         Ok(_) => {
-            log_err(&format!(
-                "approve: checkout {id} was reversed before its payment arrived; the sale is booked, nothing handed out"
-            ));
+            // no checkout in the line (D37): the booked row names it for the operator
+            log_err(
+                "approve: a checkout was reversed before its payment arrived; the sale is booked, nothing handed out",
+            );
             Ok(())
         }
         Err(TxError::Refused(_)) => Ok(()),
@@ -1509,6 +1510,17 @@ async fn record_event<H: HttpPost>(
     let is_cash = known
         .first()
         .is_some_and(|r| r.str("method") == cash::METHOD);
+    // on a real server this channel carries cash by post, which the operator's azctl signs; a
+    // provider's payments arrive on its own webhook. Whoever held the secret could otherwise
+    // approve any checkout (a free drive, a sale booked without money) or reverse one
+    // (REVIEW28 T1-9). The development server's fake provider uses it for every method.
+    if !is_cash && !svc.config().dev {
+        return Err(Response::error(
+            403,
+            "not_cash",
+            "this webhook carries cash checkouts only",
+        ));
+    }
     let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
     // K5: what arrived (cash) or was taken back (a reversal) is the event's amount: one that is
     // missing, not a number or not positive is refused before anything is written, never booked

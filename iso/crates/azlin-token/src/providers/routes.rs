@@ -1295,10 +1295,8 @@ pub(crate) async fn apply<H: HttpPost>(
     // less, or in another currency, approves and credits nothing - the checkout stays as it is,
     // the shortfall is on record and in the log for the operator
     if let Some(why) = short_payment(&c, &o, pays_by_debit(svc, &c)) {
-        log_err(&format!(
-            "{provider}: checkout {}: {why}; nothing approved",
-            c.id
-        ));
+        // no checkout in the line (D37): the declined row names it for the operator
+        log_err(&format!("{provider}: {why}; nothing approved"));
         let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", &why);
         svc.db
             .transaction(&[stmt, note.clone()])
@@ -1325,7 +1323,35 @@ pub(crate) async fn apply<H: HttpPost>(
             // written (a transfer or a voucher paid after the reconcile expired its checkout)
             if CLOSED_WITHOUT_MONEY.contains(&c.status.as_str()) {
                 let paid_ref = o.provider_ref.clone();
-                return book_late_payment(svc, &c, amount, paid_ref, eur, now, note).await;
+                let late = LateMoney {
+                    action: LATE_PAYMENT,
+                    per_period: false,
+                };
+                return book_late_payment(svc, &c, amount, paid_ref, eur, now, note, late).await;
+            }
+            // a month of a plan its reversal ended: the provider goes on charging and `issue`
+            // hands out nothing for a reversed checkout, so it is booked for the operator, never
+            // counted as a paid month (REVIEW28 T1-10)
+            if c.recurring && c.status == "reversed" {
+                if let Some(period) = period {
+                    // a stopped mandate declines the month as it always did (`credit_period`)
+                    let stopped = match &c.mandate_ref {
+                        Some(m) => payments::mandate_stopped(svc, m).await?,
+                        None => false,
+                    };
+                    if !stopped {
+                        if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period.clone()]).await? {
+                            return Ok("period counted before");
+                        }
+                        let late = LateMoney {
+                            action: LATE_PERIOD,
+                            per_period: true,
+                        };
+                        let month = Some(period.clone());
+                        return book_late_payment(svc, &c, amount, month, eur, now, note, late)
+                            .await;
+                    }
+                }
             }
             match period {
                 Some(period) if c.recurring => {
@@ -1546,9 +1572,23 @@ const CLOSED_WITHOUT_MONEY: [&str; 3] = ["expired", "declined", "rejected"];
 /// app dropped its claim key with the closed checkout), so the one remedy is the refund.
 pub(crate) const LATE_PAYMENT: &str = "paid after its checkout closed: refund it";
 
+/// What a month of a plan paid after the plan's reversal says to the operator (REVIEW28 T1-10).
+pub(crate) const LATE_PERIOD: &str =
+    "a month of a plan paid after the plan's reversal: refund it, or end the plan at the provider";
+
+/// How money that arrived for a checkout that cannot be served is booked.
+struct LateMoney {
+    /// What the event tells the operator ([`LATE_PAYMENT`], [`LATE_PERIOD`]).
+    action: &'static str,
+    /// One booking per provider reference (a plan's month: the invoice) rather than one `paid`
+    /// event per checkout.
+    per_period: bool,
+}
+
 /// Books money that arrived for checkout `c`, closed without it: one `paid` event per checkout
-/// (a second event for the same money adds nothing), with [`LATE_PAYMENT`] as its action and an
-/// error line, so the books hold what was taken and the operator refunds it.
+/// (a second event for the same money adds nothing; `late.per_period`: one per provider
+/// reference, a plan's month per invoice), with `late.action` as its action and an error line, so
+/// the books hold what was taken and the operator refunds it.
 async fn book_late_payment<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
@@ -1557,6 +1597,7 @@ async fn book_late_payment<H: HttpPost>(
     eur: Option<i64>,
     now: i64,
     note: &Stmt,
+    late: LateMoney,
 ) -> Result<&'static str, Response> {
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
@@ -1564,15 +1605,17 @@ async fn book_late_payment<H: HttpPost>(
         Stmt::new(
             "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref, action) \
              select ?, ?, 'paid', ?, ?, ?, ? where not exists \
-             (select 1 from payment_events where checkout_id = ? and kind = 'paid')",
+             (select 1 from payment_events where checkout_id = ? and kind = 'paid' and (? = 0 or provider_ref = ?))",
             args![
                 day,
                 c.id.clone(),
                 amount,
                 c.vat_country.clone(),
-                provider_ref,
-                LATE_PAYMENT,
-                c.id.clone()
+                provider_ref.clone(),
+                late.action,
+                c.id.clone(),
+                i64::from(late.per_period),
+                provider_ref
             ],
         ),
     ];
@@ -1586,9 +1629,10 @@ async fn book_late_payment<H: HttpPost>(
     // the event's note with its effect (K2-17)
     stmts.push(note.clone());
     svc.db.transaction(&stmts).await.map_err(db_err)?;
+    // no checkout in the line (D37): the booked row names it for the operator
     log_err(&format!(
-        "checkout {} ({}): {amount} arrived after it closed; booked for a refund",
-        c.id, c.status
+        "{amount} arrived for a checkout that is {}; booked for a refund",
+        c.status
     ));
     Ok("paid late")
 }

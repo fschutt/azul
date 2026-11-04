@@ -4037,3 +4037,138 @@ fn t1_1_a_switched_checkout_whose_old_session_was_paid_goes_back_to_it() {
         "the new session was made first: {urls:?}"
     );
 }
+
+// ---- REVIEW28 T1-10: a month of a plan its reversal ended -------------------------------------
+
+/// What `payment_events` holds for the paid month `in_1`: its count and its action.
+fn month_booked(db: &crate::sqlite_db::Sqlite) -> (i64, Option<String>) {
+    let paid = "from payment_events where kind = 'paid' and provider_ref = 'in_1'";
+    let action = db
+        .column("select action from payment_events where kind = 'paid' and provider_ref = 'in_1'");
+    (db.count(paid), action.first().cloned().flatten())
+}
+
+/// REVIEW28 T1-10: a plan whose month was refunded is `reversed` (a refund of its one month
+/// reaches its amount), but the provider's subscription goes on. The next paid month was counted
+/// (`months + 1`) with nothing flagged: `issue` hands out nothing for a reversed checkout, so the
+/// payer was charged every month for nothing and the operator was told the plan was dead. It is
+/// booked for the operator now, like money for an expired checkout, and counts as no month - once
+/// per invoice.
+#[test]
+fn t1_10_a_month_of_a_reversed_plan_is_booked_for_refund_not_counted() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "reversed", true);
+    let deliver = |id: &str, at: i64| {
+        let r = ready(svc.handle(stripe_event(id, "invoice.paid", invoice()), at));
+        assert_eq!(r.status, 200, "{id}: {}", body_of(&r));
+    };
+    deliver("evt_a", T0);
+    assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
+    assert_eq!(
+        month_booked(&db),
+        (1, Some(crate::providers::routes::LATE_PERIOD.to_string())),
+        "booked for the operator"
+    );
+    // the same invoice under another event id adds neither a row nor a month
+    deliver("evt_b", T0 + 60);
+    assert_eq!(months_of(&db).as_deref(), Some("1"));
+    assert_eq!(month_booked(&db).0, 1, "once per invoice");
+    // the control: the same delivery to an approved plan still adds the month
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(months_of(&db).as_deref(), Some("2"), "an approved plan");
+    assert_eq!(month_booked(&db), (1, None), "booked as a month, no action");
+}
+
+/// REVIEW28 T1-10, the other way in: the plan reaches `reversed` through a refund of its whole
+/// month (what `azctl payments refund` of a month does), and the next invoice is a late payment
+/// all the same.
+#[test]
+fn t1_10_a_plan_refunded_for_its_month_books_the_next_month_for_refund() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    db.exec(&format!(
+        "insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', 'pi_p1', 'ck_routes', {})",
+        T0.div_euclid(86_400)
+    ));
+    db.exec(&format!(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values({}, 'ck_routes', 'paid', 599, 'in_0')",
+        T0 - 86_400
+    ));
+    let refund = json!({"id": "re_p1", "object": "refund", "amount": 599, "payment_intent": "pi_p1",
+                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let r = ready(svc.handle(stripe_event("evt_refund", "refund.created", refund), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "one month reaches the plan's amount"
+    );
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0 + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
+    assert_eq!(
+        month_booked(&db),
+        (1, Some(crate::providers::routes::LATE_PERIOD.to_string()))
+    );
+}
+
+// ---- REVIEW28 T1-6: no log line names a checkout ----------------------------------------------
+
+/// REVIEW28 T1-6 (D37): a checkout id next to the second of its payment ties the payer to the
+/// drive, so the token server's log lines say the code and the amount and never the checkout - the
+/// booked row names it for the operator. A short payment, money for a closed checkout and a
+/// payment after the reversal each logged `ck_...` before.
+#[test]
+fn t1_6_no_log_line_names_a_checkout() {
+    let logs = crate::tests::captured_logs();
+    let id = "ck_t1x6neverinalogline";
+    // a checkout of that id in `status`, on a server of its own
+    let checkout_in = |status: &str| {
+        let (svc, db) = sqlite_server();
+        checkout_row(&db, status, false);
+        db.exec(&format!(
+            "update checkouts set id = '{id}' where id = 'ck_routes'"
+        ));
+        (svc, db)
+    };
+    let deliver = |svc: &Service<crate::sqlite_db::Sqlite>, event: &str, kind: &str, o: Value| {
+        let r = ready(svc.handle(stripe_event(event, kind, o), T0));
+        assert_eq!(r.status, 200, "{event}: {}", body_of(&r));
+    };
+    // a short payment: a tenth of the price approves nothing
+    let (svc, _) = checkout_in("pending");
+    let mut short = completed();
+    short["amount_total"] = json!(599);
+    deliver(&svc, "evt_short", "checkout.session.completed", short);
+    // money for a checkout that closed without it
+    let (svc, _) = checkout_in("expired");
+    let intent = json!({"id": "pi_w1", "object": "payment_intent", "amount": 5999,
+                        "status": "succeeded", "metadata": {"provider_ref": REF}});
+    deliver(&svc, "evt_late", "payment_intent.succeeded", intent);
+    // a payment of a checkout its reversal reached first
+    let (svc, db) = checkout_in("reversed");
+    deliver(&svc, "evt_paid", "checkout.session.completed", completed());
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "the sale is booked"
+    );
+    let lines = logs.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert!(
+        !lines.iter().any(|l| l.contains(id)),
+        "a log line names the checkout: {lines:?}"
+    );
+    for what in [
+        "nothing approved",
+        "booked for a refund",
+        "reversed before its payment",
+    ] {
+        assert!(
+            lines.iter().any(|l| l.contains(what)),
+            "{what} is logged: {lines:?}"
+        );
+    }
+}
