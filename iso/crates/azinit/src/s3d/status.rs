@@ -2387,6 +2387,7 @@ fn stats_turn(leader: bool, t: i64, last_stats: i64) -> StatsTurn {
 }
 
 /// One block's `block_stats` sample: its stored totals, and for the leader's own block its S3 window.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct BlockStatsRow {
     block_id: i64,
     bytes: i64,
@@ -2396,6 +2397,55 @@ struct BlockStatsRow {
     errors: Option<i64>,
     p50_ms: Option<i64>,
     p99_ms: Option<i64>,
+}
+
+/// What the leader reads from meta.db for its `block_stats` rows (REVIEW28 B2-TS2): the group's
+/// stored totals split by block ([`block_totals`]) and the garbage of every slot. A read that does
+/// not read is an error, never a 0: a row of 0s would break the growth series and the capacity ETA.
+fn read_block_stats(
+    db: &super::meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    own: i64,
+    slots: u32,
+) -> Result<(std::collections::BTreeMap<i64, (u64, u64)>, i64), azlin_proto::outcome::ReadFailed> {
+    let totals = db.totals().required("the stored totals")?;
+    let usage = db
+        .usage_counts_all(QUOTA_REPORT_MAX_BUCKETS)
+        .required("the buckets' stored bytes")?;
+    let mut garbage = 0i64;
+    for slot in 0..slots {
+        garbage = garbage.saturating_add(db.garbage_for_slot(slot).required("the garbage")?);
+    }
+    Ok((block_totals(snap, own, &usage, totals), garbage))
+}
+
+/// The rows of one report: one per block whose buckets the group holds (K1-9: the whole group's
+/// totals went under the leader's block, the others showed nothing, and the series jumped when
+/// leadership moved); the garbage and the S3 window (`window`: requests, errors, p50, p99) are this
+/// leader's own, on its own block's row (`own`) and on no other.
+fn block_stats_rows(
+    blocks: std::collections::BTreeMap<i64, (u64, u64)>,
+    garbage: i64,
+    own: i64,
+    window: (u64, u64, u64, u64),
+) -> Vec<BlockStatsRow> {
+    let (requests, errors, p50, p99) = window;
+    blocks
+        .into_iter()
+        .map(|(block_id, (bytes, objects))| {
+            let mine = |v: i64| (block_id == own).then_some(v);
+            BlockStatsRow {
+                block_id,
+                bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
+                objects: i64::try_from(objects).unwrap_or(i64::MAX),
+                garbage: mine(garbage),
+                requests: mine(requests as i64),
+                errors: mine(errors as i64),
+                p50_ms: mine(p50 as i64),
+                p99_ms: mine(p99 as i64),
+            }
+        })
+        .collect()
 }
 
 /// The `block_stats` insert of one sample, stamped by the control database's clock like the heartbeat
@@ -2771,48 +2821,18 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if turn == StatsTurn::Report {
             last_stats = t;
             let window = node.stats.reserve_window();
-            let (req, err, p50, p99) = window.figures();
+            let figures = window.figures();
             let control = node.control.get();
             let own = control.block().map(|b| b.id).unwrap_or(0);
             let slots = node.layout().n() as u32;
             let stats = node
                 .sm
-                .read(move |db| {
-                    db.totals()
-                        .required("the stored totals")
-                        .and_then(|totals| {
-                            let usage = db
-                                .usage_counts_all(QUOTA_REPORT_MAX_BUCKETS)
-                                .required("the buckets' stored bytes")?;
-                            let mut g = 0i64;
-                            for s in 0..slots {
-                                g = g.saturating_add(
-                                    db.garbage_for_slot(s).required("the garbage")?,
-                                );
-                            }
-                            Ok((block_totals(&control.snap, own, &usage, totals), g))
-                        })
-                })
+                .read(move |db| read_block_stats(db, &control.snap, own, slots))
                 .await;
             match stats {
                 Ok((blocks, garbage)) => {
-                    // one row per block whose buckets the group holds (K1-9: the whole group's
-                    // totals went under the leader's block, the others showed nothing, and the
-                    // series jumped when leadership moved); the garbage and the S3 window are
-                    // this leader's own, on its own block's row
-                    for (block_id, (bytes, objects)) in blocks {
-                        let own_row = block_id == own;
-                        let mine = |v: i64| own_row.then_some(v);
-                        report.row(&BlockStatsRow {
-                            block_id,
-                            bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
-                            objects: i64::try_from(objects).unwrap_or(i64::MAX),
-                            garbage: mine(garbage),
-                            requests: mine(req as i64),
-                            errors: mine(err as i64),
-                            p50_ms: mine(p50 as i64),
-                            p99_ms: mine(p99 as i64),
-                        });
+                    for row in block_stats_rows(blocks, garbage, own, figures) {
+                        report.row(&row);
                     }
                     report.window(window);
                     stats_row_built = true;
@@ -4203,6 +4223,65 @@ mod tests {
         assert_eq!((requests, errors), (3, 1), "only what came after the drop");
         // the totals of /admin/status are not touched
         assert_eq!(stats.requests.load(Ordering::Relaxed), 13);
+    }
+
+    /// REVIEW28 B2-TS2: the block_stats write path was tested at its helpers only. The read the
+    /// report is built from, the rows it makes and the unread case are functions the loop calls now:
+    /// a healthy meta.db gives the own block's row with its totals and the garbage; a table that does
+    /// not read is an error that names what did not read, and no row.
+    #[test]
+    fn b2_ts2_the_report_reads_totals_and_garbage_and_an_unread_table_makes_no_row() {
+        use crate::s3d::meta::db::MetaDb;
+        let snap = azlin_proto::control::ControlSnapshot::default();
+        let db = MetaDb::open_memory().unwrap();
+        let (blocks, garbage) =
+            read_block_stats(&db, &snap, 1, 6).expect("a healthy meta.db reads");
+        assert_eq!(
+            blocks.get(&1),
+            Some(&(0, 0)),
+            "the own block has its row: {blocks:?}"
+        );
+        assert_eq!(garbage, 0);
+        db.break_table_for_test("garbage");
+        let why = read_block_stats(&db, &snap, 1, 6).unwrap_err().to_string();
+        assert!(why.contains("the garbage"), "{why}");
+        let db = MetaDb::open_memory().unwrap();
+        db.break_table_for_test("bucket_usage");
+        let why = read_block_stats(&db, &snap, 1, 6).unwrap_err().to_string();
+        assert!(why.contains("the stored totals"), "{why}");
+    }
+
+    /// K1-9 and B2-TS2 (`mine()`): one row per block the group holds, the window and the garbage on
+    /// the leader's own block's row and on no other.
+    #[test]
+    fn b2_ts2_the_window_and_the_garbage_are_on_the_leaders_own_block_row_only() {
+        let blocks = std::collections::BTreeMap::from([(1i64, (100u64, 2u64)), (2, (50, 1))]);
+        let rows = block_stats_rows(blocks, 7, 1, (10, 1, 5, 9));
+        assert_eq!(
+            rows,
+            vec![
+                BlockStatsRow {
+                    block_id: 1,
+                    bytes: 100,
+                    objects: 2,
+                    garbage: Some(7),
+                    requests: Some(10),
+                    errors: Some(1),
+                    p50_ms: Some(5),
+                    p99_ms: Some(9),
+                },
+                BlockStatsRow {
+                    block_id: 2,
+                    bytes: 50,
+                    objects: 1,
+                    garbage: None,
+                    requests: None,
+                    errors: None,
+                    p50_ms: None,
+                    p99_ms: None,
+                },
+            ]
+        );
     }
 
     /// REVIEW28 B2-8: the leader took its S3 window (`take_window`) before it knew the row could
