@@ -1,7 +1,12 @@
 //! Secrets for `ctl` live in the OS keychain (D20-style: never plaintext on disk): the macOS Keychain
 //! (through the Security framework, in-process), the freedesktop Secret Service (`secret-tool`) on
 //! Linux, the Credential Manager on Windows (PowerShell). A read tells a secret that is not there
-//! from a keychain that could not be read, and says the latter. Environment variables override for CI (`AZLIN_SECRET_<NAME>`). Where no keychain exists
+//! from a keychain that could not be read, and says the latter: [`read`] answers [`Read::Found`],
+//! [`Read::Absent`] or [`Read::Failed`] with the keychain's reason, and a step that makes a secret
+//! when there is none, or that skips work when there is none, matches all three (a failed read is
+//! never an absent secret: ARCH28 AR3-2 step 1). [`get`] folds the last two into none and stays only
+//! for the callers that have not moved to [`read`] yet. Environment variables override for CI
+//! (`AZLIN_SECRET_<NAME>`). Where no keychain exists
 //! (containers, the cloud sandbox) an encrypted file (argon2id + XSalsa20-Poly1305) with a passphrase
 //! from `AZLIN_KEYCHAIN_PASSPHRASE` stands in, and `ctl` says so.
 //!
@@ -20,6 +25,10 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
+/// What a read of the keychain answers (azlin-proto's outcome type): found, not there, or failed
+/// with a reason.
+pub use azlin_proto::outcome::Read;
+
 const SERVICE: &str = "io.azlin.ctl";
 
 /// How long the signing keys stay unlocked after the owner said yes.
@@ -27,10 +36,11 @@ pub const UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// Where the secrets live and who confirms an unlock: the OS keychain, or a test's own store.
 pub trait KeyStore: Send + Sync {
-    /// The secret `name` as stored.
+    /// The secret `name` as stored; none for a store that could not be read too.
     fn get(&self, name: &str) -> Option<String>;
     /// [`KeyStore::get`] that tells a store that could not be read from a secret that is not
-    /// there: what a check that must not pass on a missing secret reads (TESTREVIEW27 report 5).
+    /// there: what a check that must not pass on a missing secret reads (TESTREVIEW27 report 5),
+    /// and what a step that makes a secret when there is none reads ([`read`]).
     fn read(&self, name: &str) -> Result<Option<String>, String> {
         Ok(self.get(name))
     }
@@ -87,6 +97,15 @@ struct Unlocked {
     keys: BTreeMap<String, Zeroizing<String>>,
 }
 
+/// What a signing key needs before it is read.
+enum Gate<'a> {
+    /// The key is unlocked in memory already.
+    Cached(String),
+    /// The owner said yes (now, or earlier in the burst): the unlocked keys to keep the key in
+    /// once it is read, and the name it is kept as.
+    Open(MutexGuard<'a, Unlocked>, String),
+}
+
 /// A key store with the gate in front of its signing keys.
 pub struct Keyring {
     store: Arc<dyn KeyStore>,
@@ -124,29 +143,69 @@ impl Keyring {
         format!("{}\n{name}", self.store.scope())
     }
 
+    /// The signing key `name` in memory when it is unlocked, else once the owner confirmed (the
+    /// first key of a burst asks, the rest ride on the answer); the owner's no is the error.
+    fn gate(&self, name: &str) -> Result<Gate<'_>, String> {
+        let at = self.cache_key(name);
+        let mut u = self.unlocked();
+        if let Some(v) = u.keys.get(&at) {
+            return Ok(Gate::Cached(String::clone(v)));
+        }
+        if u.until.is_none() {
+            self.store.confirm(&format!("sign with {name}"))?;
+            u.until = Some(Instant::now() + self.unlock_for);
+        }
+        Ok(Gate::Open(u, at))
+    }
+
+    /// Keeps `value`, just read as the signing key `name`, unlocked (as `at`), and its public half
+    /// beside it.
+    fn keep_unlocked(&self, mut u: MutexGuard<'_, Unlocked>, at: String, name: &str, value: &str) {
+        u.keys.insert(at, Zeroizing::new(value.to_string()));
+        drop(u);
+        self.keep_public(name, value);
+    }
+
     /// `name` from the store; a signing key only while unlocked, the first one of a burst after
-    /// the owner confirmed.
+    /// the owner confirmed. None for a key that is not there and for one that could not be read
+    /// (said): [`Keyring::read`] tells them apart.
     pub fn get(&self, name: &str) -> Option<String> {
         if !is_signing_key(name) {
             return self.store.get(name);
         }
-        let key = self.cache_key(name);
-        let mut u = self.unlocked();
-        if let Some(v) = u.keys.get(&key) {
-            return Some(String::clone(v));
-        }
-        if u.until.is_none() {
-            if let Err(e) = self.store.confirm(&format!("sign with {name}")) {
+        match self.gate(name) {
+            Err(e) => {
                 say!("the signing keys stay locked: {e}");
-                return None;
+                None
             }
-            u.until = Some(Instant::now() + self.unlock_for);
+            Ok(Gate::Cached(v)) => Some(v),
+            Ok(Gate::Open(u, at)) => {
+                let v = self.store.get(name)?;
+                self.keep_unlocked(u, at, name, &v);
+                Some(v)
+            }
         }
-        let v = self.store.get(name)?;
-        u.keys.insert(key, Zeroizing::new(v.clone()));
-        drop(u);
-        self.keep_public(name, &v);
-        Some(v)
+    }
+
+    /// `name` as a three-way answer: found, not there, or why it could not be read. A signing key
+    /// is unlocked as [`Keyring::get`] unlocks it, and an owner who says no is a read that failed
+    /// (the signing keys stay locked), never a key that is not there.
+    pub fn read(&self, name: &str) -> Read<String> {
+        if !is_signing_key(name) {
+            return Read::lookup(self.store.read(name));
+        }
+        match self.gate(name) {
+            Err(e) => Read::Failed(format!("the signing keys stay locked: {e}")),
+            Ok(Gate::Cached(v)) => Read::Found(v),
+            Ok(Gate::Open(u, at)) => match self.store.read(name) {
+                Ok(Some(v)) => {
+                    self.keep_unlocked(u, at, name, &v);
+                    Read::Found(v)
+                }
+                Ok(None) => Read::Absent,
+                Err(e) => Read::Failed(e),
+            },
+        }
     }
 
     /// Stores `value` as `name`; a signing key's public half goes beside it.
@@ -195,20 +254,25 @@ impl Keyring {
     }
 
     /// [`Keyring::public`] that tells a keychain that could not be read (its error) from a key
-    /// that is not there (none).
+    /// that is not there (none). A key that is there and does not read as one is an error too: it
+    /// is no absent key, and nothing may be made over it.
     pub fn public_checked(&self, name: &str) -> Result<Option<String>, String> {
         if let Some(p) = self.store.read(&public_name(name))? {
             return Ok(Some(p));
         }
         let key = self.cache_key(name);
         if let Some(v) = self.unlocked().keys.get(&key) {
-            return Ok(public_half(name, v));
+            return public_half(name, v)
+                .map(Some)
+                .ok_or_else(|| not_a_key(name));
         }
         let Some(v) = self.store.read(name)? else {
             return Ok(None);
         };
         let v = Zeroizing::new(v);
-        Ok(self.keep_public(name, &v))
+        self.keep_public(name, &v)
+            .map(Some)
+            .ok_or_else(|| not_a_key(name))
     }
 
     /// Keeps the public half of `value` beside `name` when it is not there yet (or differs).
@@ -227,6 +291,11 @@ impl Keyring {
     pub fn lock(&self) {
         *self.unlocked() = Unlocked::default();
     }
+}
+
+/// Why a secret that is stored is no absent one when it does not read as the key its name says.
+fn not_a_key(name: &str) -> String {
+    format!("{name} is in the key store but does not read as a key: it is kept as it is")
 }
 
 /// The key store this run works with: its own (a test's), else this computer's keychain.
@@ -373,12 +442,57 @@ fn stand_in(name: &str) -> Option<String> {
 }
 
 /// The secret `name`: its environment variable (not live's, [`stand_in`]), else the key store (a
-/// signing key unlocked for an operation that signs).
+/// signing key unlocked for an operation that signs). None when the key store holds none and when
+/// it could not be read (said): a step that makes a secret when there is none, or skips work when
+/// there is none, must not take a read that failed for an absent secret, and reads [`read`].
 pub fn get(name: &str) -> Option<String> {
     if let Some(v) = stand_in(name) {
         return Some(v);
     }
     keyring().get(name)
+}
+
+/// The secret `name` as a three-way answer: its environment variable (not live's,
+/// [`stand_in`]) or the key store's value is [`Read::Found`]; a key store that holds none is
+/// [`Read::Absent`]; one that could not be read (locked and its password refused, a cancelled
+/// prompt, no Secret Service, a wrong passphrase for the encrypted file, an owner who said no to
+/// an unlock) is [`Read::Failed`] with its reason. Making a secret "when there is none" matches
+/// all three: only `Absent` makes one.
+pub fn read(name: &str) -> Read<String> {
+    if let Some(v) = stand_in(name) {
+        return Read::Found(v);
+    }
+    keyring().read(name)
+}
+
+/// [`public_checked`] as a three-way answer: the public half of the signing key `name`, never
+/// asking anyone to unlock it. What an existence check of a signing key reads.
+pub fn read_public(name: &str) -> Read<String> {
+    Read::lookup(public_checked(name))
+}
+
+/// The error of a step that stops because the key store could not say whether `what` is there
+/// (`why`: the key store's reason): nothing was made and nothing was changed. The kind is `failed`,
+/// so a window shows the reason ([`super::out::FAILED`]).
+pub fn not_read(what: &str, why: &str) -> anyhow::Error {
+    super::out::err(
+        super::out::FAILED,
+        format!("{what} could not be read from the key store ({why}): nothing was changed"),
+    )
+}
+
+/// Whether the key store holds none of `what`, from `read` ([`read`] or [`read_public`]): true to
+/// make it, false when it is there. A key store that could not say stops the step
+/// ([`not_read`]): it is no key store without `what`.
+///
+/// # Errors
+/// The key store could not be read.
+pub fn holds_none(what: &str, read: Read<String>) -> anyhow::Result<bool> {
+    match read {
+        Read::Found(_) => Ok(false),
+        Read::Absent => Ok(true),
+        Read::Failed(why) => Err(not_read(what, &why)),
+    }
 }
 
 /// The public half of the signing key `name` (from its environment variable, not live's, else the
@@ -394,7 +508,9 @@ pub fn public(name: &str) -> Option<String> {
 /// there (none).
 pub fn public_checked(name: &str) -> Result<Option<String>, String> {
     if let Some(v) = stand_in(name) {
-        return Ok(public_half(name, &v));
+        return public_half(name, &v)
+            .map(Some)
+            .ok_or_else(|| not_a_key(name));
     }
     keyring().public_checked(name)
 }

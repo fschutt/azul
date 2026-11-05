@@ -8,14 +8,23 @@ use std::time::Duration;
 
 use super::*;
 
-/// A key store in memory: it counts the owner's confirmations and the signing keys it handed
-/// out, and refuses to confirm while `refuse` is set.
+/// What a locked keychain answers a read with (the double's [`Counting::lock_up`]).
+pub(crate) const LOCKED: &str = "the test keychain is locked (the owner cancelled the prompt)";
+
+/// A key store in memory: it counts the owner's confirmations, the signing keys it handed out
+/// and the writes it took; it refuses to confirm while `refuse` is set, and fails its reads the
+/// way a locked keychain or a cancelled prompt does while [`Counting::lock_up`] says so (a read
+/// that fails is no read that finds nothing: its `get` says none, as the OS store's does, and its
+/// `read` says why).
 #[derive(Default)]
 pub(crate) struct Counting {
     items: Mutex<BTreeMap<String, String>>,
     confirms: AtomicUsize,
     signing_reads: AtomicUsize,
     refuse: AtomicBool,
+    locked: AtomicBool,
+    fail_next: AtomicUsize,
+    writes: AtomicUsize,
 }
 
 impl Counting {
@@ -26,18 +35,35 @@ impl Counting {
     pub(crate) fn signing_reads(&self) -> usize {
         self.signing_reads.load(Ordering::SeqCst)
     }
+
+    /// Every read fails with [`LOCKED`] from now on (`false`: they work again).
+    pub(crate) fn lock_up(&self, locked: bool) {
+        self.locked.store(locked, Ordering::SeqCst);
+    }
 }
 
 impl KeyStore for Counting {
     fn get(&self, name: &str) -> Option<String> {
+        self.read(name).ok().flatten()
+    }
+
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        let failing_once = self
+            .fail_next
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if failing_once || self.locked.load(Ordering::SeqCst) {
+            return Err(LOCKED.to_string());
+        }
         let found = self.items.lock().unwrap().get(name).cloned();
         if found.is_some() && is_signing_key(name) {
             self.signing_reads.fetch_add(1, Ordering::SeqCst);
         }
-        found
+        Ok(found)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.items
             .lock()
             .unwrap()
@@ -46,6 +72,7 @@ impl KeyStore for Counting {
     }
 
     fn delete(&self, name: &str) -> Result<(), String> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.items.lock().unwrap().remove(name);
         Ok(())
     }
@@ -381,10 +408,168 @@ fn a_keychain_that_cannot_be_read_is_said_and_named_never_taken_for_a_missing_se
     let (_run, _entered) = crate::ctx::begin(io);
     let e = backend_read("trial/x").unwrap_err();
     assert!(e.contains("secret-tool") && e.contains("libsecret"), "{e}");
-    assert_eq!(super::get("trial/plain-token"), None);
+    // RF14 step 1: the three-state read says why; it never answers "absent" for a keychain it
+    // could not read
+    match read("trial/plain-token") {
+        Read::Failed(why) => assert!(
+            why.contains("secret-tool") && why.contains("libsecret"),
+            "{why}"
+        ),
+        other => panic!("a keychain that could not be read answered {other:?}"),
+    }
+    // the readers that still fold a failure into none say what they could not read
+    drop(super::get("trial/plain-token"));
     let text = said.text();
     assert!(
         text.contains("trial/plain-token") && text.contains("secret-tool"),
         "{text}"
     );
+}
+
+// ---- RF14 step 1: a read has three answers --------------------------------------------------------
+
+/// ARCH28 AR3-2 step 1: found, not there and could not be read are three answers, for a plain
+/// secret and for a signing key. A failed read is never an absent one, and it is not remembered.
+#[test]
+fn rf14_a_keyring_read_is_found_absent_or_failed_and_a_failure_is_no_absent_key() {
+    let (store, k) = keyring();
+    k.set("trial/turso-token", "a token").unwrap();
+    k.set("trial/token-master", MASTERS).unwrap();
+    k.lock();
+    assert_eq!(
+        k.read("trial/turso-token"),
+        Read::Found("a token".to_string())
+    );
+    assert_eq!(
+        k.read("trial/token-master"),
+        Read::Found(MASTERS.to_string())
+    );
+    assert_eq!(k.read("trial/not-there"), Read::Absent);
+    assert_eq!(
+        k.read("trial/jwt-seed"),
+        Read::Absent,
+        "a signing key that is not there"
+    );
+
+    store.lock_up(true);
+    k.lock();
+    for name in [
+        "trial/turso-token",
+        "trial/token-master",
+        "trial/not-there",
+        "trial/jwt-seed",
+    ] {
+        match k.read(name) {
+            Read::Failed(why) => assert!(why.contains(LOCKED), "{name}: {why}"),
+            other => panic!("{name}: a locked keychain read as {other:?}"),
+        }
+    }
+    // the keychain answers again: nothing was remembered
+    store.lock_up(false);
+    k.lock();
+    assert_eq!(
+        k.read("trial/turso-token"),
+        Read::Found("a token".to_string())
+    );
+    assert_eq!(
+        k.read("trial/token-master"),
+        Read::Found(MASTERS.to_string())
+    );
+    assert_eq!(k.read("trial/not-there"), Read::Absent);
+}
+
+/// The owner's no to an unlock is a read that failed, not a key that is not there: a step that
+/// makes a signing key when there is none must not make one over a key it was not allowed to read.
+#[test]
+fn rf14_an_owner_who_says_no_to_an_unlock_is_a_failed_read_not_an_absent_key() {
+    let (store, k) = keyring();
+    k.set("trial/token-master", MASTERS).unwrap();
+    k.lock();
+    store.refuse.store(true, Ordering::SeqCst);
+    match k.read("trial/token-master") {
+        Read::Failed(why) => assert!(why.contains("the owner said no"), "{why}"),
+        other => panic!("a refused unlock read as {other:?}"),
+    }
+    assert_eq!(store.signing_reads(), 0, "the key was not read");
+    store.refuse.store(false, Ordering::SeqCst);
+    assert_eq!(
+        k.read("trial/token-master"),
+        Read::Found(MASTERS.to_string())
+    );
+    assert_eq!(store.confirms(), 2, "the next read asks again");
+    // and once unlocked, the keys of the burst ride on that answer
+    assert_eq!(
+        k.read("trial/token-master"),
+        Read::Found(MASTERS.to_string())
+    );
+    assert_eq!(store.confirms(), 2, "one unlock for the burst");
+}
+
+/// A key that is stored and does not read as a key is no absent key: a step that makes a key
+/// when there is none must not make one over it (the public half would be none, and was read as
+/// "absent").
+#[test]
+fn rf14_a_stored_key_that_does_not_read_as_a_key_is_an_error_not_an_absent_key() {
+    let (store, k) = keyring();
+    assert_eq!(k.public_checked("trial/token-master"), Ok(None));
+    store.set("trial/token-master", "not a key").unwrap();
+    let e = k.public_checked("trial/token-master").unwrap_err();
+    assert!(e.contains("does not read as a key"), "{e}");
+    store.set("trial/token-master", MASTERS).unwrap();
+    assert!(k.public_checked("trial/token-master").unwrap().is_some());
+    store.lock_up(true);
+    assert_eq!(
+        k.public_checked("trial/jwt-seed"),
+        Err(LOCKED.to_string()),
+        "a locked store is an error, not no key"
+    );
+    // the three-answer form of it
+    let none = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(
+        crate::Io::new(std::io::sink(), std::io::sink())
+            .with_keyring(Arc::new(Keyring::new(none.clone()))),
+    );
+    assert_eq!(read_public("trial/token-master"), Read::Absent);
+    none.set("trial/token-master", "not a key").unwrap();
+    assert!(matches!(read_public("trial/token-master"), Read::Failed(_)));
+    none.set("trial/token-master", MASTERS).unwrap();
+    assert!(matches!(read_public("trial/token-master"), Read::Found(_)));
+}
+
+/// The run's variable stands in for a secret of an environment that is not live; live reads its
+/// own store (K10-4), and a secret that is not there is absent.
+#[test]
+fn rf14_the_read_takes_a_variable_for_a_stand_in_but_not_for_live() {
+    let store = Arc::new(Counting::default());
+    store.set("live/turso-token", "stored").unwrap();
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_keyring(Arc::new(Keyring::new(store.clone())))
+        .with_var("AZLIN_SECRET_TRIAL_TURSO_TOKEN", "from the variable")
+        .with_var("AZLIN_SECRET_LIVE_TURSO_TOKEN", "from the variable");
+    let (_run, _entered) = crate::ctx::begin(io);
+    assert_eq!(
+        read("trial/turso-token"),
+        Read::Found("from the variable".to_string())
+    );
+    assert_eq!(
+        read("live/turso-token"),
+        Read::Found("stored".to_string()),
+        "live reads its own store"
+    );
+    assert_eq!(read("trial/other"), Read::Absent);
+    store.lock_up(true);
+    assert!(matches!(read("live/turso-token"), Read::Failed(_)));
+}
+
+/// `holds_none` is the create-if-absent test: only an absent answer makes, and a failed one
+/// stops the step with the key store's reason, as `failed`.
+#[test]
+fn rf14_a_step_that_makes_a_secret_when_there_is_none_makes_it_only_on_absent() {
+    assert!(holds_none("a seed", Read::Absent).unwrap());
+    assert!(!holds_none("a seed", Read::Found("v".to_string())).unwrap());
+    let e = holds_none("the seed", Read::Failed(LOCKED.to_string())).unwrap_err();
+    assert_eq!(super::super::out::kind_of(&e), super::super::out::FAILED);
+    let said = format!("{e:#}");
+    assert!(said.contains("the seed") && said.contains(LOCKED), "{said}");
+    assert!(said.contains("nothing was changed"), "{said}");
 }
