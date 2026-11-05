@@ -2014,6 +2014,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut frozen_table_warned = false;
     // whether the unread missing count was told already (once per spell, as an event)
     let mut meta_unread_told = false;
+    // whether the events that wait for Turso were told already (once per spell)
+    let mut events_wait = false;
     let mut last_role = "";
     // the schedule of the beats ([`Beats`]): the first goes out as soon as the control plane
     // answers, not an interval after the start; a failed one waits out its backoff
@@ -2221,7 +2223,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let delivered = client.execute_many(&stmts).await;
         if let Err(e) = &delivered {
             if failing_since.is_none() {
-                log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e} (events wait in the queue)");
+                log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e}");
                 failing_since = Some(t);
             }
         } else {
@@ -2328,8 +2330,23 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         }
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
-        let went_out = send_events(client, &PENDING, node.node_id as i64, budget).await;
-        events_this_minute.1 = events_this_minute.1.saturating_add(went_out as u32);
+        match send_events(client, &PENDING, node.node_id as i64, budget).await {
+            Delivery::Sent(went_out) => {
+                events_this_minute.1 = events_this_minute.1.saturating_add(went_out as u32);
+                events_wait = false;
+            }
+            // told once per spell, and only when they really wait (the heartbeat's own failure
+            // says nothing of the events)
+            Delivery::Waiting(why) => {
+                if !events_wait {
+                    let queued = pending().len();
+                    log::warn!(target: "azlin::heartbeat", "{queued} event(s) wait in the queue for the next beat: the control database's answer was {}", why.name());
+                    events_wait = true;
+                }
+            }
+            // told by send_events, with the count
+            Delivery::Dropped(..) => {}
+        }
         // the interval counts from the end of the beat; a failed beat waits out its backoff
         match delivered {
             Ok(_) => beats.succeeded(clock(), shows),
@@ -2339,20 +2356,20 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
 }
 
 /// One beat's send of the queued events to the control database: the next `budget` of them
-/// ([`EventQueue::batch`]), how many went out. A send that fails leaves the batch in `queue` for
-/// the next beat, unless the database answered by refusing it ([`EventQueue::send_failed`]): an
-/// event the outage itself raises (`tls_pin`, a certificate the node refuses) still goes out when
-/// the database is trusted and back.
+/// ([`EventQueue::batch`]), and what became of them ([`Delivery`], `Sent` with how many rows went
+/// out). A send that fails leaves the batch in `queue` for the next beat, unless the database
+/// judged its rows ([`EventQueue::delivered`]): an event the outage itself raises (`tls_pin`, a
+/// certificate the node refuses) still goes out when the database is trusted and back.
 async fn send_events<H: azlin_proto::hrana::HttpPost>(
     client: &azlin_proto::hrana::Client<H>,
     queue: &Mutex<EventQueue>,
     node_id: i64,
     budget: usize,
-) -> usize {
+) -> Delivery {
     let locked = || queue.lock().unwrap_or_else(|p| p.into_inner());
     let batch = locked().batch(budget);
     if batch.is_empty() {
-        return 0;
+        return Delivery::Sent(0);
     }
     let rows: Vec<Stmt> = batch
         .iter()
@@ -2368,20 +2385,15 @@ async fn send_events<H: azlin_proto::hrana::HttpPost>(
             )
         })
         .collect();
-    match client.execute_many(&rows).await {
-        Ok(_) => {
-            let mut queue = locked();
-            let n = queue.last_batch();
-            queue.sent(n);
-            batch.len()
-        }
-        Err(e) => {
-            let dropped = locked().send_failed(&e);
-            if dropped {
-                log::warn!(target: "azlin::heartbeat", "a batch of events was refused three times and dropped (counted): {e}");
-            }
-            0
-        }
+    let sent = client.execute_many(&rows).await;
+    let delivery = locked().delivered(&sent);
+    if let (Delivery::Dropped(n, _), Err(e)) = (&delivery, &sent) {
+        log::warn!(target: "azlin::heartbeat", "a batch of {n} events was refused {EVENT_SEND_TRIES} times and dropped (counted): {e}");
+    }
+    match delivery {
+        // the rows that went out, the summary of what was dropped before included
+        Delivery::Sent(_) => Delivery::Sent(batch.len()),
+        other => other,
     }
 }
 
@@ -2504,9 +2516,25 @@ pub fn purge_archived_allowed(
 
 /// How many events wait for Turso at most; past it the oldest go, counted.
 pub const EVENT_QUEUE_MAX: usize = 2000;
-/// Refused sends of one batch before it is dropped (a row Turso refuses must not stop every later
-/// event). A send Turso never answered is no refusal ([`EventQueue::send_failed`]).
+/// Refused sends of one batch, in a row, before it is dropped (a row Turso refuses must not stop
+/// every later event). Only an answer that judged the rows is a refusal ([`EventQueue::delivered`]).
 const EVENT_SEND_TRIES: u32 = 3;
+
+/// What became of one beat's batch of events (ARCH28 AR3-7, RF13): the one answer to "did it go,
+/// does it wait, is it gone", decided in [`EventQueue::delivered`] and nowhere else.
+#[derive(Debug)]
+pub enum Delivery {
+    /// The batch is in `node_events`: this many queued events left the queue.
+    Sent(usize),
+    /// Nothing went out and the batch stays for the next beat: the database was not reached, was
+    /// failing, refused this node (a token, a quota, a rate), or answered what does not read - but
+    /// judged no row. The queue is bounded and counts what it evicts, so waiting costs the memory
+    /// of that many events and no more.
+    Waiting(azlin_proto::outcome::Failure),
+    /// The database judged the rows and refused them [`EVENT_SEND_TRIES`] beats running: this many
+    /// events are gone, counted in the next batch's summary. The witness is the one licence to drop.
+    Dropped(usize, azlin_proto::outcome::Judged),
+}
 
 /// One folded event on its way to `node_events`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2787,34 +2815,54 @@ impl EventQueue {
         self.last_picks.clear();
     }
 
-    /// The last batch was refused; `true` when it was dropped after [`EVENT_SEND_TRIES`]. A send
-    /// that failed goes through [`EventQueue::send_failed`], which says whether it counts.
-    pub fn failed(&mut self) -> bool {
+    /// The last batch was refused, and the database judged its rows (`judged`): a row it refuses
+    /// must not stop every later event, so the [`EVENT_SEND_TRIES`]-th refusal in a row drops the
+    /// batch. The witness is how the type says that no other failure may drop one: a
+    /// [`azlin_proto::outcome::Judged`] comes from a classified error and from nowhere else.
+    pub fn failed(&mut self, judged: azlin_proto::outcome::Judged) -> Delivery {
         self.failures = self.failures.saturating_add(1);
         if self.failures < EVENT_SEND_TRIES {
-            return false;
+            return Delivery::Waiting(azlin_proto::outcome::Failure::Rejected);
         }
         let n = self.last_picks.len();
         self.remove_picked(n);
         self.dropped = self.dropped.saturating_add(n as u64);
         self.failures = 0;
-        true
+        Delivery::Dropped(n, judged)
     }
 
-    /// The last batch did not go out, for the reason `e`; `true` when it was dropped. Only an
-    /// answer that refuses the rows counts toward the drop ([`EventQueue::failed`]). A database
-    /// that was not reached (a transport error: no connection, a certificate the node pins
-    /// refused, a timeout) or that is failing (a 5xx) has refused nothing, and the batch waits for
-    /// the next beat: an event raised because the database is out of reach (`tls_pin`) was
-    /// dropped after three beats, before it could ever arrive (TESTROUND29 tls-pin-mismatch). The
-    /// queue is bounded and what overflows is counted ([`EVENT_QUEUE_MAX`]), so waiting costs the
-    /// memory of that many events and no more.
-    pub fn send_failed(&mut self, e: &azlin_proto::hrana::HranaError) -> bool {
-        use azlin_proto::hrana::HranaError;
-        if matches!(e, HranaError::Transport(_) | HranaError::Http(500..=599, _)) {
-            return false;
+    /// What became of the last batch (`batch`) now that its send came back as `sent` - the only
+    /// place a batch's fate is decided (REVIEW28 B2-3, ARCH28 AR3-7):
+    /// - it went out: it leaves the queue;
+    /// - the database judged its rows (a statement refused, a request it found wrong): a refusal,
+    ///   [`EventQueue::failed`] counts it, and the third in a row drops the batch;
+    /// - anything else waits for the next beat and ends the streak of refusals (two refusals, any
+    ///   number of unanswered beats and one more refusal are not three in a row): a database that
+    ///   was not reached (no connection, a certificate the node pins refused, a timeout), that is
+    ///   failing (5xx), that refused the node itself (401, 403, 429) or whose answer does not read
+    ///   has judged nothing. An event raised because the database is out of reach (`tls_pin`) was
+    ///   dropped after three beats, before it could ever arrive (TESTROUND29 tls-pin-mismatch),
+    ///   and a refused token dropped the events that would have explained it. The queue is
+    ///   bounded and what overflows is counted ([`EVENT_QUEUE_MAX`]).
+    ///
+    /// A batch is a pipeline of independent statements: a failure of one of several comes back as
+    /// a `Partial`, and what the database judged is the statement that failed.
+    pub fn delivered<T>(&mut self, sent: &Result<T, azlin_proto::hrana::HranaError>) -> Delivery {
+        use azlin_proto::outcome::{Classified, Judged};
+        match sent {
+            Ok(_) => {
+                let n = self.last_batch();
+                self.sent(n);
+                Delivery::Sent(n)
+            }
+            Err(e) => match Judged::of(e.through_partial()) {
+                Some(judged) => self.failed(judged),
+                None => {
+                    self.failures = 0;
+                    Delivery::Waiting(e.through_partial().failure())
+                }
+            },
         }
-        self.failed()
     }
 }
 
@@ -3741,7 +3789,8 @@ mod tests {
         assert_eq!(b[10].kind, "events_dropped");
         assert!(b[10].message.contains("6"), "{}", b[10].message);
         // Turso did not answer: everything stays for the next heartbeat
-        assert!(!q.failed());
+        let silent = azlin_proto::hrana::HranaError::Transport("timed out".into());
+        assert!(waits(&mut q, &silent));
         assert_eq!(q.len(), EVENT_QUEUE_MAX);
         q.sent(10);
         assert_eq!(q.len(), EVENT_QUEUE_MAX - 10);
@@ -3751,9 +3800,47 @@ mod tests {
             "the dropped count went out with the batch"
         );
         // a batch Turso refuses three times is dropped (counted), not retried for ever
-        assert!(!q.failed() && !q.failed());
-        assert!(q.failed(), "the third failure drops the head batch");
+        let refused = refusal();
+        assert!(waits(&mut q, &refused) && waits(&mut q, &refused));
+        assert!(
+            !waits(&mut q, &refused),
+            "the third refusal drops the head batch"
+        );
         assert!(q.batch(100).iter().any(|e| e.kind == "events_dropped"));
+    }
+
+    /// A statement the database refused: it judged the rows.
+    fn refusal() -> azlin_proto::hrana::HranaError {
+        azlin_proto::hrana::HranaError::Stmt(
+            "constraint failed".into(),
+            "insert into node_events".into(),
+        )
+    }
+
+    /// The queue's verdict on a send that failed with `e`: true when the batch waits, false when it
+    /// was dropped. A failed send is never "sent".
+    fn waits(q: &mut EventQueue, e: &azlin_proto::hrana::HranaError) -> bool {
+        match q.delivered::<()>(&Err(again(e))) {
+            Delivery::Waiting(_) => true,
+            Delivery::Dropped(..) => false,
+            Delivery::Sent(n) => panic!("a failed send is not sent ({n})"),
+        }
+    }
+
+    /// The same error once more (the database's error type is not `Clone`).
+    fn again(e: &azlin_proto::hrana::HranaError) -> azlin_proto::hrana::HranaError {
+        use azlin_proto::hrana::HranaError;
+        match e {
+            HranaError::Transport(m) => HranaError::Transport(m.clone()),
+            HranaError::Http(s, m) => HranaError::Http(*s, m.clone()),
+            HranaError::Stmt(m, sql) => HranaError::Stmt(m.clone(), sql.clone()),
+            HranaError::Protocol(m) => HranaError::Protocol(m.clone()),
+            HranaError::Partial { at, of, cause } => HranaError::Partial {
+                at: *at,
+                of: *of,
+                cause: Box::new(again(cause)),
+            },
+        }
     }
 
     /// TESTROUND29 tls-pin-mismatch: a node that refuses Turso's certificate raises one `tls_pin`
@@ -3779,43 +3866,116 @@ mod tests {
                 "beat {beat}: still queued"
             );
             assert!(
-                !q.send_failed(&unreachable),
+                waits(&mut q, &unreachable),
                 "beat {beat}: no answer is no refusal"
             );
         }
         for status in [500, 502, 503, 504, 599] {
             q.batch(60);
             assert!(
-                !q.send_failed(&HranaError::Http(status, "unavailable".into())),
+                waits(&mut q, &HranaError::Http(status, "unavailable".into())),
                 "{status}: a failing front refused no row either"
             );
         }
-        assert_eq!(q.len(), 1, "the event waited through 25 failed beats");
+        // REVIEW28 B2-3: a refused token, a rate limit and an answer that does not read judged no
+        // row either - these dropped the batch on the third beat
+        for refusal in [
+            HranaError::Http(401, "unauthorized".into()),
+            HranaError::Http(403, "forbidden".into()),
+            HranaError::Http(404, "no such database".into()),
+            HranaError::Http(408, "request timeout".into()),
+            HranaError::Http(429, "slow down".into()),
+            HranaError::Protocol("missing result".into()),
+        ] {
+            for beat in 0..5 {
+                q.batch(60);
+                assert!(
+                    waits(&mut q, &refusal),
+                    "{refusal}, beat {beat}: the node was refused, not its rows"
+                );
+            }
+        }
+        assert_eq!(q.len(), 1, "the event waited through 55 failed beats");
         // an answer that refuses the rows is what the drop is for
-        let refused =
-            HranaError::Stmt("constraint failed".into(), "insert into node_events".into());
+        let refused = refusal();
         q.batch(60);
-        assert!(!q.send_failed(&refused) && !q.send_failed(&refused));
-        assert!(q.send_failed(&refused), "the third refusal drops the batch");
+        assert!(waits(&mut q, &refused) && waits(&mut q, &refused));
+        assert!(
+            !waits(&mut q, &refused),
+            "the third refusal drops the batch"
+        );
         assert!(q.is_empty());
         assert!(
             q.batch(60).iter().any(|e| e.kind == "events_dropped"),
             "and says so"
         );
-        // a request Turso refused (4xx), or an answer that does not read, counts as well
+        // a request Turso found wrong (400, 413, 422) judged the rows as well
         for refusal in [
             HranaError::Http(400, "bad request".into()),
             HranaError::Http(413, "too large".into()),
-            HranaError::Protocol("missing result".into()),
+            HranaError::Http(422, "unprocessable".into()),
         ] {
             q.push(err("x", "y"));
             q.batch(60);
             assert!(
-                !q.send_failed(&refusal) && !q.send_failed(&refusal),
+                waits(&mut q, &refusal) && waits(&mut q, &refusal),
                 "{refusal}"
             );
-            assert!(q.send_failed(&refusal), "{refusal}: the third drops it");
+            assert!(!waits(&mut q, &refusal), "{refusal}: the third drops it");
         }
+    }
+
+    /// REVIEW28 B2-3 (b): the drop needs three refusals IN A ROW. `failures` was reset only by a
+    /// send that went out (and by a drop), so two refusals, any number of beats the database did not
+    /// answer, and one more refusal dropped whatever batch was then picked.
+    #[test]
+    fn an_unanswered_beat_ends_a_streak_of_refusals() {
+        use azlin_proto::hrana::HranaError;
+        let silent = HranaError::Transport("connection reset".into());
+        let mut q = EventQueue::default();
+        q.push(err("log", "a row"));
+        q.batch(60);
+        assert!(waits(&mut q, &refusal()));
+        assert!(waits(&mut q, &refusal()));
+        assert!(waits(&mut q, &silent), "the database did not answer");
+        assert!(
+            waits(&mut q, &refusal()),
+            "the first refusal of a new streak, not the third of the old one"
+        );
+        assert_eq!(q.len(), 1, "still queued");
+        assert!(waits(&mut q, &refusal()));
+        assert!(!waits(&mut q, &refusal()), "three in a row drop it");
+        assert!(q.is_empty());
+    }
+
+    /// A batch is a pipeline of independent statements: a failure of one of several comes back as
+    /// a `Partial`, and what the database judged is the statement that failed. A refused row counts
+    /// toward the drop (the others ran; the event rows are written once, so the batch may be sent
+    /// again); a locked database is "not now", whatever number of statements the batch had.
+    #[test]
+    fn a_partial_batch_is_judged_by_the_statement_that_failed() {
+        use azlin_proto::hrana::HranaError;
+        let partial = |cause: HranaError| HranaError::Partial {
+            at: 1,
+            of: 3,
+            cause: Box::new(cause),
+        };
+        let mut q = EventQueue::default();
+        q.push(err("log", "a poisoned row"));
+        q.batch(60);
+        let poisoned = partial(refusal());
+        assert!(waits(&mut q, &poisoned) && waits(&mut q, &poisoned));
+        assert!(!waits(&mut q, &poisoned), "the third drops the batch");
+        q.push(err("log", "a row behind a busy database"));
+        q.batch(60);
+        let busy = partial(HranaError::Stmt(
+            "SQLite error: database is locked".into(),
+            "insert into node_events".into(),
+        ));
+        for beat in 0..10 {
+            assert!(waits(&mut q, &busy), "beat {beat}");
+        }
+        assert_eq!(q.len(), 1);
     }
 
     /// A control database that answers from a script, one answer to a request, and with every
@@ -3885,9 +4045,11 @@ mod tests {
             "the control plane's certificate chains to none of the roots pinned for it",
         ));
         for beat in 0..16 {
-            assert_eq!(
-                send_events(&client, &queue, 7, 60).await,
-                0,
+            assert!(
+                matches!(
+                    send_events(&client, &queue, 7, 60).await,
+                    Delivery::Waiting(_)
+                ),
                 "beat {beat}: nothing reached Turso"
             );
             assert_eq!(
@@ -3896,9 +4058,8 @@ mod tests {
                 "beat {beat}: the event waits for the next one"
             );
         }
-        assert_eq!(
-            send_events(&client, &queue, 7, 60).await,
-            1,
+        assert!(
+            matches!(send_events(&client, &queue, 7, 60).await, Delivery::Sent(1)),
             "Turso is trusted and back: the event goes out"
         );
         assert!(queue.lock().unwrap().is_empty());
@@ -3915,10 +4076,51 @@ mod tests {
                 "nothing was dropped on the way"
             );
         }
-        assert_eq!(
-            send_events(&client, &queue, 7, 60).await,
-            0,
+        assert!(
+            matches!(send_events(&client, &queue, 7, 60).await, Delivery::Sent(0)),
             "nothing is left to send, and no summary of dropped events"
+        );
+    }
+
+    /// REVIEW28 B2-3 through the heartbeat's own send: a token Turso refuses (401), a rate limit
+    /// (429) and an answer that does not read judge no row, and the third beat dropped the batch
+    /// in each case - the events that would have explained the refusal were the first to go. A dozen
+    /// beats of each, and the event is still queued and goes out with the first good one.
+    #[tokio::test]
+    async fn a_refused_token_waits_with_the_batch() {
+        let answers: Vec<Result<(u16, Vec<u8>), String>> = (0..12)
+            .map(|_| Ok((401, b"unauthorized".to_vec())))
+            .chain((0..12).map(|_| Ok((429, b"slow down".to_vec()))))
+            .chain((0..12).map(|_| Ok((200, b"this is not JSON".to_vec()))))
+            .collect();
+        let (db, requests) = Scripted::new(answers);
+        let client = azlin_proto::hrana::Client::new(db, "libsql://db.example", None);
+        let queue = Mutex::new(EventQueue::default());
+        queue.lock().unwrap().push(err(
+            "disk_full",
+            "the metadata disk is full: the event the refused token would have explained",
+        ));
+        for beat in 0..36 {
+            let delivery = send_events(&client, &queue, 7, 60).await;
+            assert!(
+                matches!(delivery, Delivery::Waiting(_)),
+                "beat {beat}: {delivery:?}"
+            );
+            assert_eq!(
+                queue.lock().unwrap().len(),
+                1,
+                "beat {beat}: the event is still queued"
+            );
+        }
+        assert!(matches!(
+            send_events(&client, &queue, 7, 60).await,
+            Delivery::Sent(1)
+        ));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 37, "one request a beat");
+        assert!(
+            requests.iter().all(|r| !r.contains("events_dropped")),
+            "nothing was dropped on the way"
         );
     }
 
@@ -3940,17 +4142,22 @@ mod tests {
             .unwrap()
             .push(err("log", "a row Turso will not take"));
         for beat in 0..2 {
-            assert_eq!(send_events(&client, &queue, 7, 60).await, 0);
+            assert!(matches!(
+                send_events(&client, &queue, 7, 60).await,
+                Delivery::Waiting(_)
+            ));
             assert_eq!(queue.lock().unwrap().len(), 1, "beat {beat}: tried again");
         }
-        assert_eq!(send_events(&client, &queue, 7, 60).await, 0);
+        assert!(matches!(
+            send_events(&client, &queue, 7, 60).await,
+            Delivery::Dropped(1, _)
+        ));
         assert!(
             queue.lock().unwrap().is_empty(),
             "the third refusal drops the batch"
         );
-        assert_eq!(
-            send_events(&client, &queue, 7, 60).await,
-            1,
+        assert!(
+            matches!(send_events(&client, &queue, 7, 60).await, Delivery::Sent(1)),
             "the summary of what was dropped"
         );
         let requests = requests.lock().unwrap();

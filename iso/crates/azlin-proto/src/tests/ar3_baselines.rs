@@ -146,12 +146,6 @@ pub const CLASSIFIER: &[Allow] = &[
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(
-        "iso/crates/azinit/src/s3d/status.rs",
-        "HranaError::Http(",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
         "iso/crates/azlin-client/src/lib.rs",
         "a status number decided on",
         1,

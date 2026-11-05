@@ -498,6 +498,17 @@ impl HranaError {
         }
     }
 
+    /// The statement's own error: a [`HranaError::Partial`]'s cause, any other error itself. A
+    /// caller that asks whether the database JUDGED what it sent (the event queue's drop of a batch
+    /// of independent statements) looks here: the statement that failed was refused or not, the
+    /// others ran. A caller that asks whether the call may have applied looks at the error as it is.
+    pub fn through_partial(&self) -> &HranaError {
+        match self {
+            HranaError::Partial { cause, .. } => cause.through_partial(),
+            other => other,
+        }
+    }
+
     /// Whether the database lacks a table or a column the statement names: the schema is behind
     /// the code (`azctl schema apply`). Never a reason to read "no rows" in a decision: only a
     /// best-effort read (a list for display, a sweep of what only grows) may go on without it.
@@ -1917,6 +1928,22 @@ mod tests {
             );
             assert_eq!(Undoable::of(&e).is_some(), !applied_before, "{e}");
         }
+        // a pipeline of independent statements: the call may have applied (the others ran), and the
+        // statement that failed is judged on its own (a batch of events drops on that)
+        let partial = HranaError::Partial {
+            at: 0,
+            of: 2,
+            cause: Box::new(stmt("CHECK constraint failed: level")),
+        };
+        assert_eq!(partial.failure(), Failure::NoAnswer);
+        assert_eq!(partial.through_partial().failure(), Failure::Rejected);
+        let locked = HranaError::Partial {
+            at: 1,
+            of: 2,
+            cause: Box::new(stmt("database is locked")),
+        };
+        assert_eq!(locked.through_partial().failure(), Failure::Busy);
+        assert_eq!(http(503).through_partial().failure(), Failure::NoAnswer);
         // a transaction: a check that did not hold judged the request; a failure is its request's
         let refused = TxError::Refused("changed meanwhile".into());
         assert_eq!(refused.failure(), Failure::Rejected);
