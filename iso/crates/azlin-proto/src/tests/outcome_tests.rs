@@ -2,7 +2,9 @@
 //! "refused" apart from "may have applied".
 
 use crate::hrana::HranaError;
-use crate::outcome::{MayHaveApplied, Outcome, Read, ReadFailed};
+use crate::outcome::{
+    Classified, Failure, Judged, MayHaveApplied, Outcome, Read, ReadFailed, Undoable,
+};
 
 #[test]
 fn k5_a_failed_lookup_is_failed_never_absent() {
@@ -128,4 +130,139 @@ fn k6_into_result_keeps_the_error_of_either_kind() {
     assert!(u.into_result().is_err());
     let d: Outcome<u8, HranaError> = Outcome::of(Ok(4));
     assert_eq!(d.into_result().ok(), Some(4));
+}
+
+// ---- RF13 (ARCH28, class K18): one failure vocabulary --------------------------------------------
+
+/// The five failures and what each says: only "no answer" may have applied, only "rejected" may
+/// drop a payload, only "denied" needs a person. `ALL` lists each once, in this order.
+#[test]
+fn rf13_the_failure_table() {
+    // (failure, may_have_applied, drops_payload, needs_operator, name)
+    let table = [
+        (Failure::Rejected, false, true, false, "rejected"),
+        (Failure::Denied, false, false, true, "denied"),
+        (Failure::Busy, false, false, false, "busy"),
+        (Failure::NotSent, false, false, false, "not_sent"),
+        (Failure::NoAnswer, true, false, false, "no_answer"),
+    ];
+    assert_eq!(Failure::ALL.len(), table.len());
+    for (i, (f, applied, drops, operator, name)) in table.into_iter().enumerate() {
+        assert_eq!(Failure::ALL[i], f, "ALL lists them in the table's order");
+        assert_eq!(f.may_have_applied(), applied, "{f:?}");
+        assert_eq!(f.drops_payload(), drops, "{f:?}");
+        assert_eq!(f.needs_operator(), operator, "{f:?}");
+        assert_eq!(f.name(), name);
+    }
+    // an exhaustive match: a sixth failure does not compile until this table has its row
+    for f in Failure::ALL {
+        let row = match f {
+            Failure::Rejected | Failure::Denied | Failure::Busy | Failure::NotSent => 0,
+            Failure::NoAnswer => 1,
+        };
+        assert_eq!(row == 1, f.may_have_applied());
+    }
+}
+
+/// A made-up error type that classifies itself by one exhaustive `match`, as the real ones will.
+#[derive(Debug)]
+enum Probe {
+    Bad,
+    Locked,
+    Unauthorised,
+    Unreachable,
+    Lost,
+}
+
+impl Classified for Probe {
+    fn failure(&self) -> Failure {
+        match self {
+            Probe::Bad => Failure::Rejected,
+            Probe::Locked => Failure::Busy,
+            Probe::Unauthorised => Failure::Denied,
+            Probe::Unreachable => Failure::NotSent,
+            Probe::Lost => Failure::NoAnswer,
+        }
+    }
+}
+
+/// The witnesses: a compensation's licence exists for every failure that surely had no effect and
+/// for no other; the licence to drop a payload for the rejected one alone.
+#[test]
+fn rf13_witnesses_are_minted_by_the_classification_alone() {
+    for (e, undo, judged) in [
+        (Probe::Bad, true, true),
+        (Probe::Locked, true, false),
+        (Probe::Unauthorised, true, false),
+        (Probe::Unreachable, true, false),
+        (Probe::Lost, false, false),
+    ] {
+        assert_eq!(Undoable::of(&e).is_some(), undo, "{e:?}");
+        assert_eq!(Judged::of(&e).is_some(), judged, "{e:?}");
+    }
+}
+
+/// `Outcome::classified` sorts a result as `Outcome::of` does for a `MayHaveApplied` type: done,
+/// surely refused (a compensation may run) or unknown (it may not); and a refused call gives the
+/// licence, an unknown one does not.
+#[test]
+fn rf13_a_classified_result_is_sorted_and_only_a_refused_call_licenses_a_compensation() {
+    let done: Outcome<u8, Probe> = Outcome::classified(Ok(4));
+    assert!(done.is_done() && done.undoable().is_none());
+    for e in [
+        Probe::Bad,
+        Probe::Locked,
+        Probe::Unauthorised,
+        Probe::Unreachable,
+    ] {
+        let r: Outcome<u8, Probe> = Outcome::classified(Err(e));
+        assert!(matches!(r, Outcome::Refused(_)), "{r:?}");
+        assert!(r.may_compensate() && r.undoable().is_some());
+    }
+    let lost: Outcome<u8, Probe> = Outcome::classified(Err(Probe::Lost));
+    assert!(matches!(lost, Outcome::Unknown(_)));
+    assert!(!lost.may_compensate() && lost.undoable().is_none());
+}
+
+/// RF13 step 2 re-expresses `HranaError` and `TxError` as `Classified`: this is the table it must
+/// agree with, and it agrees today with the bool they answer now (`MayHaveApplied`), for every
+/// variant and every status code, so the move changes no behaviour. (Lane T's step 2 replaces
+/// `planned` with the trait impl and keeps the loop.)
+#[test]
+fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
+    use crate::hrana::{HranaError, TxError};
+    fn planned(e: &HranaError) -> Failure {
+        match e {
+            HranaError::Transport(_) | HranaError::Protocol(_) => Failure::NoAnswer,
+            HranaError::Http(401 | 403, _) => Failure::Denied,
+            HranaError::Http(408 | 425 | 429, _) => Failure::Busy,
+            HranaError::Http(s, _) if *s >= 500 => Failure::NoAnswer,
+            HranaError::Http(..) => Failure::Rejected,
+            HranaError::Stmt(..) => Failure::Rejected,
+        }
+    }
+    let mut errors = vec![
+        HranaError::Transport("reset".into()),
+        HranaError::Protocol("expected value".into()),
+        HranaError::Stmt("UNIQUE constraint failed".into(), "insert".into()),
+    ];
+    errors.extend((100u16..600).map(|s| HranaError::Http(s, String::new())));
+    for e in &errors {
+        assert_eq!(
+            planned(e).may_have_applied(),
+            e.may_have_applied(),
+            "{e:?}: the planned class disagrees with MayHaveApplied"
+        );
+    }
+    // the transaction adds one more case: a check that did not hold wrote nothing and was judged
+    for refused in [TxError::Refused("changed".into())] {
+        assert!(!refused.may_have_applied());
+    }
+    // the five classes each occur in the table: none is dead
+    for f in Failure::ALL {
+        assert!(
+            errors.iter().any(|e| planned(e) == f) || f == Failure::NotSent,
+            "{f:?} is never produced by hrana's errors (NotSent comes with PostError)"
+        );
+    }
 }

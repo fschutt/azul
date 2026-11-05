@@ -176,3 +176,155 @@ impl<T, E> Outcome<T, E> {
         }
     }
 }
+
+// ---- the failure vocabulary (RF13, class K18) ------------------------------------------------------
+
+/// What a failed call says about its payload and the far end. One per error type, from one
+/// exhaustive `match` in the type's own module ([`Classified`]); every consumer asks here and none
+/// rebuilds a reaction from a status number, a variant list or English (the event queue's drop, the
+/// copier's set-aside, the refund undo and `give_back` each did, five different ways: K18).
+///
+/// Two questions are answered, and nothing else: did the call surely have no effect
+/// ([`Failure::may_have_applied`], so a compensation may run), and did the far end judge the
+/// payload itself ([`Failure::drops_payload`], so dropping it is legal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Failure {
+    /// The far end judged the payload and refused it: a statement that failed and rolled back, a
+    /// guard that did not hold, 400/413/422, a path rule. Nothing took effect, and the same
+    /// payload fails again. The ONLY failure that may drop a payload.
+    Rejected,
+    /// The far end refused the caller, not the payload: a 401/403 on a token, an expired
+    /// credential. Nothing took effect, the payload is fine, and a person has to act.
+    Denied,
+    /// The far end said "not now" before it looked: 429, a lock, a checkpoint, a full disk.
+    /// Nothing took effect; wait and send it again.
+    Busy,
+    /// The request never left: a refused connection, no route, DNS, a certificate it does not
+    /// trust. Nothing took effect, and the payload was not judged.
+    NotSent,
+    /// The request left and no usable answer came back: a timeout, a reset, a body cut short, a
+    /// 5xx from a front, an answer that does not read. The call MAY have applied.
+    NoAnswer,
+}
+
+impl Failure {
+    /// Every failure, for the table tests that walk them all.
+    pub const ALL: [Failure; 5] = [
+        Failure::Rejected,
+        Failure::Denied,
+        Failure::Busy,
+        Failure::NotSent,
+        Failure::NoAnswer,
+    ];
+
+    /// Whether the call may have taken effect: only when it left and nothing usable came back.
+    #[must_use]
+    pub const fn may_have_applied(self) -> bool {
+        matches!(self, Failure::NoAnswer)
+    }
+
+    /// Whether the payload may be dropped for good: only when the far end judged it.
+    #[must_use]
+    pub const fn drops_payload(self) -> bool {
+        matches!(self, Failure::Rejected)
+    }
+
+    /// Whether waiting does not help and a person has to act.
+    #[must_use]
+    pub const fn needs_operator(self) -> bool {
+        matches!(self, Failure::Denied)
+    }
+
+    /// The word for a log line or an event: `rejected`, `denied`, `busy`, `not_sent`,
+    /// `no_answer`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Failure::Rejected => "rejected",
+            Failure::Denied => "denied",
+            Failure::Busy => "busy",
+            Failure::NotSent => "not_sent",
+            Failure::NoAnswer => "no_answer",
+        }
+    }
+}
+
+/// An error type that sorts itself into a [`Failure`]: one exhaustive `match`, no `_` arm, in the
+/// type's own module. A new variant does not compile until it says what it means for a payload.
+/// `ar3_1_no_second_classifier` (azlin-proto's tests) fails on a status list or a message search
+/// anywhere else.
+pub trait Classified {
+    /// What this error says about the call that ended in it.
+    fn failure(&self) -> Failure;
+}
+
+/// Proof that a call surely had no effect: the only licence for a compensation (a drive given
+/// back, an id forgotten, a refund undone, a set-aside key dropped). It is minted by
+/// [`Undoable::of`] from a classified error, or by [`Outcome::undoable`] from a refused call, and
+/// by nothing else: it cannot be built, cloned, defaulted or read from the wire, and a
+/// compensation takes it by value.
+///
+/// ```compile_fail,E0599
+/// use azlin_proto::outcome::Undoable;
+/// fn undo(_proof: Undoable) {}
+/// # fn mint(u: Undoable) {
+/// undo(u.clone()); // one proof licenses one compensation
+/// # }
+/// ```
+///
+/// ```compile_fail,E0423
+/// use azlin_proto::outcome::Undoable;
+/// let _ = Undoable(()); // no constructor outside this module
+/// ```
+#[must_use = "an Undoable is the licence for one compensation: hand it to the compensation"]
+#[derive(Debug)]
+pub struct Undoable(());
+
+impl Undoable {
+    /// The proof for an error whose call surely had no effect; none when it may have applied.
+    pub fn of<E: Classified>(e: &E) -> Option<Undoable> {
+        (!e.failure().may_have_applied()).then_some(Undoable(()))
+    }
+}
+
+/// Proof that the far end judged the payload: the one reason to drop it for good (an event batch
+/// the database rejected, a version the provider will never take). Minted by [`Judged::of`]
+/// only; same rules as [`Undoable`].
+///
+/// ```compile_fail,E0599
+/// use azlin_proto::outcome::Judged;
+/// # fn mint(j: Judged) {
+/// let _ = j.clone();
+/// # }
+/// ```
+#[must_use = "a Judged is the licence to drop a payload: hand it to the drop"]
+#[derive(Debug)]
+pub struct Judged(());
+
+impl Judged {
+    /// The proof for an error the far end judged the payload with; none for anything else.
+    pub fn of<E: Classified>(e: &E) -> Option<Judged> {
+        e.failure().drops_payload().then_some(Judged(()))
+    }
+}
+
+impl<T, E: Classified> Outcome<T, E> {
+    /// A call's result, its error sorted by [`Classified`] (the same sorting as [`Outcome::of`]
+    /// for a type that has not moved from [`MayHaveApplied`] yet).
+    pub fn classified(r: Result<T, E>) -> Outcome<T, E> {
+        match r {
+            Ok(v) => Outcome::Done(v),
+            Err(e) if e.failure().may_have_applied() => Outcome::Unknown(e),
+            Err(e) => Outcome::Refused(e),
+        }
+    }
+}
+
+impl<T, E> Outcome<T, E> {
+    /// The licence for a compensation: only a call that surely had no effect gives one. For a
+    /// type that is [`Classified`] use [`Undoable::of`]; this is the same proof from an
+    /// [`Outcome`] already sorted by [`MayHaveApplied`].
+    pub fn undoable(&self) -> Option<Undoable> {
+        self.may_compensate().then_some(Undoable(()))
+    }
+}
