@@ -13,6 +13,12 @@
 //!   first test module; this one reads the lexer's code of every harness file, tells an answer's
 //!   field and a header from any other read, and counts the debt per file and kind (a count that
 //!   only goes down); a site states `// collapse-ok: <why>` to leave it.
+//! - `chaos_coverage_counts_are_the_tables_and_a_dagger_is_a_finding_still_open` (X-AR3-NE5): the
+//!   chaos coverage matrix counts the cells that name a scenario, says how many of them have a
+//!   killer, and marks the named scenarios that cannot fail, each for a finding still open.
+//! - `ar3_3_no_source_text_for_behaviour` (O6): a test that includes a `.rs` file as text and
+//!   judges its words is a row of a table that only goes down; a gate that reads the code through
+//!   `pins::gate` is the exception.
 
 use std::collections::BTreeSet;
 
