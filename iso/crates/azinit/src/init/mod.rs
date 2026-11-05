@@ -712,8 +712,10 @@ fn shutdown(
     for d in data_dirs {
         ring::detach(d);
     }
-    if sys::run_bounded("sync", Duration::from_secs(30), sys::sync).is_none() {
-        initwarn!("shutdown: sync did not finish within 30 s; going on");
+    // outside the pool of bounded calls: with eight hung ones it would be refused unflushed
+    let flush_limit = Duration::from_secs(30);
+    if let Some(said) = sys::sync_all(flush_limit).unanswered("shutdown: sync", flush_limit) {
+        initwarn!("{said}; going on");
     }
     disks::unmount_all(data_dirs);
     // the metadata SSD after s3d stopped (R01)

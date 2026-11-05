@@ -29,14 +29,19 @@ const MAX_RUNNING: usize = 4;
 /// Whether the whole disk `dev` reads blank now: its head read within [`HEAD_LIMIT`], all zero.
 fn reads_blank(dev: &str) -> bool {
     let d = dev.to_string();
-    let head = super::sys::run_bounded("blank", HEAD_LIMIT, move || {
-        use std::io::Read;
-        let mut f = std::fs::File::open(format!("/dev/{d}")).ok()?;
-        let mut buf = vec![0u8; parse::BLANK_HEAD];
-        f.read_exact(&mut buf).ok()?;
-        Some(buf)
-    });
-    matches!(head, Some(Some(h)) if parse::is_blank(&h))
+    let head = super::sys::run_bounded(
+        &super::disks::device_key(dev),
+        "blank",
+        HEAD_LIMIT,
+        move || {
+            use std::io::Read;
+            let mut f = std::fs::File::open(format!("/dev/{d}")).ok()?;
+            let mut buf = vec![0u8; parse::BLANK_HEAD];
+            f.read_exact(&mut buf).ok()?;
+            Some(buf)
+        },
+    );
+    matches!(head, super::sys::Bounded::Done(Some(h)) if parse::is_blank(&h))
 }
 
 /// The whole disks that read blank. A disk in use (mounted, partitioned, a file system) has a

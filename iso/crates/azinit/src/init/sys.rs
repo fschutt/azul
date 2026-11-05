@@ -45,8 +45,19 @@ pub fn umount(target: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Flushes every file system. Only the shutdown calls this (through [`run_unpooled`]): a flush of
+/// one mount is [`syncfs`].
 pub fn sync() {
     rustix::fs::sync();
+}
+
+/// Flushes the file system `path` is on, and only it (REVIEW28 B7-16: the global [`sync`] waits
+/// for every mounted disk, and one that cannot flush held PID 1's main loop for good). The caller
+/// bounds it ([`run_bounded`]).
+pub fn syncfs(path: &str) -> io::Result<()> {
+    let dir = std::fs::File::open(path)?;
+    rustix::fs::syncfs(&dir)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,34 +155,249 @@ pub fn kill(pid: i32, sig: Signal) -> io::Result<()> {
     Ok(())
 }
 
-/// Runs `f` on a thread of its own and waits at most `limit` for it. A call into a dying disk (a
-/// superblock read, a mount, `sync`) can sleep in the kernel forever. Then PID 1 goes on without it
-/// and gets None, which the caller logs. Such a thread stays stuck, so at most 8 of these calls may
-/// run at once; more are refused right away.
+/// Why a bounded call was not made at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A call for this key is running now (its caller is still waiting for it).
+    Busy,
+    /// An earlier call for this key gave up waiting and its thread has not returned: whatever it
+    /// asks (a device, a mount) hangs, and a second thread would only join the first.
+    Stuck,
+    /// [`MAX_STUCK`] other keys are stuck: more threads would only be more hung ones.
+    PoolFull,
+    /// The thread could not be started (said).
+    NoThread(String),
+    /// The thread ended without an answer (it panicked).
+    Lost,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Busy => f.write_str("a call for it is running"),
+            Refusal::Stuck => f.write_str("an earlier call for it still hangs"),
+            Refusal::PoolFull => write!(f, "{MAX_STUCK} other calls hang already"),
+            Refusal::NoThread(e) => write!(f, "no thread: {e}"),
+            Refusal::Lost => f.write_str("the call ended without an answer"),
+        }
+    }
+}
+
+/// How a bounded call ended (REVIEW28 B7-9, X-AR4-28): a timeout, a refusal and a failed spawn
+/// were all `None`, and the caller logged each as "did not answer within N s".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bounded<T> {
+    /// It answered within its limit.
+    Done(T),
+    /// It did not answer within its limit; its thread may still be running.
+    TimedOut,
+    /// It was not made.
+    Refused(Refusal),
+}
+
+impl<T> Bounded<T> {
+    /// The answer, if there is one.
+    pub fn done(self) -> Option<T> {
+        match self {
+            Bounded::Done(v) => Some(v),
+            Bounded::TimedOut | Bounded::Refused(_) => None,
+        }
+    }
+
+    /// What a log line says of a call that did not answer (`what` is the call: "probe of
+    /// /dev/sdb", `limit` the wait it had); none when it answered.
+    pub fn unanswered(&self, what: &str, limit: std::time::Duration) -> Option<String> {
+        match self {
+            Bounded::Done(_) => None,
+            Bounded::TimedOut => Some(format!(
+                "{what} did not answer within {} s (a dying disk?)",
+                limit.as_secs()
+            )),
+            Bounded::Refused(why) => Some(format!("{what} was not tried: {why}")),
+        }
+    }
+}
+
+/// How many keys may be stuck (given up on, their thread not back) before a new key is refused
+/// too: a thread that hangs in the kernel stays, so the count of them is what is bounded.
+pub const MAX_STUCK: usize = 8;
+
+/// The bounded calls running now, by key. The value is (the call's number, whether its caller
+/// gave up on it). A key is in the map from its spawn until its thread returns.
+pub struct Pool {
+    calls: std::sync::Mutex<std::collections::BTreeMap<String, (u64, bool)>>,
+    next: std::sync::atomic::AtomicU64,
+    max_stuck: usize,
+}
+
+/// Takes the key of a call out of its pool when the call's thread ends, whichever way it ends.
+struct Release {
+    pool: std::sync::Arc<Pool>,
+    key: String,
+    id: u64,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.pool.finish(&self.key, self.id);
+    }
+}
+
+impl Pool {
+    /// A pool that refuses a new key while `max_stuck` others are stuck.
+    pub fn new(max_stuck: usize) -> std::sync::Arc<Pool> {
+        std::sync::Arc::new(Pool {
+            calls: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            next: std::sync::atomic::AtomicU64::new(0),
+            max_stuck,
+        })
+    }
+
+    fn calls(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, (u64, bool)>> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Admits a call for `key`: its number, or why not.
+    fn begin(&self, key: &str) -> Result<u64, Refusal> {
+        let mut calls = self.calls();
+        if let Some((_, gave_up)) = calls.get(key) {
+            return Err(if *gave_up {
+                Refusal::Stuck
+            } else {
+                Refusal::Busy
+            });
+        }
+        if calls.values().filter(|(_, gave_up)| *gave_up).count() >= self.max_stuck {
+            return Err(Refusal::PoolFull);
+        }
+        let id = self
+            .next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1);
+        calls.insert(key.to_string(), (id, false));
+        Ok(id)
+    }
+
+    /// The caller of call `id` stopped waiting for it.
+    fn give_up(&self, key: &str, id: u64) {
+        if let Some(call) = self.calls().get_mut(key) {
+            // a later call for the same key is not the one that timed out
+            if call.0 == id {
+                call.1 = true;
+            }
+        }
+    }
+
+    /// Call `id`'s thread is back.
+    fn finish(&self, key: &str, id: u64) {
+        let mut calls = self.calls();
+        if calls.get(key).is_some_and(|c| c.0 == id) {
+            calls.remove(key);
+        }
+    }
+
+    /// Whether a call for `key` was given up on and its thread is not back.
+    pub fn stuck_key(&self, key: &str) -> bool {
+        self.calls().get(key).is_some_and(|(_, gave_up)| *gave_up)
+    }
+
+    /// How many keys are stuck now.
+    pub fn stuck(&self) -> usize {
+        self.calls()
+            .values()
+            .filter(|(_, gave_up)| *gave_up)
+            .count()
+    }
+
+    /// Runs `f` on a thread of its own and waits at most `limit` for it. A call into a dying disk
+    /// (a superblock read, a mount) can sleep in the kernel forever; then PID 1 goes on without it
+    /// and gets [`Bounded::TimedOut`]. The thread stays, and the call's `key` (the device, the
+    /// mount point) is [`Refusal::Stuck`] until it returns: one hung device costs one thread
+    /// however often it is probed, and no more than `max_stuck` keys are stuck at once.
+    pub fn run<T: Send + 'static>(
+        self: &std::sync::Arc<Pool>,
+        key: &str,
+        name: &str,
+        limit: std::time::Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Bounded<T> {
+        let id = match self.begin(key) {
+            Ok(id) => id,
+            Err(why) => return Bounded::Refused(why),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let release = Release {
+            pool: self.clone(),
+            key: key.to_string(),
+            id,
+        };
+        let spawned = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let _release = release;
+                let r = f();
+                let _ = tx.send(r); // the caller may have given up waiting
+            });
+        if let Err(e) = spawned {
+            // the closure (and the Release in it) was dropped with the failed spawn
+            return Bounded::Refused(Refusal::NoThread(e.to_string()));
+        }
+        match rx.recv_timeout(limit) {
+            Ok(r) => Bounded::Done(r),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.give_up(key, id);
+                Bounded::TimedOut
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Bounded::Refused(Refusal::Lost),
+        }
+    }
+}
+
+/// The pool every call of init shares.
+pub fn pool() -> &'static std::sync::Arc<Pool> {
+    static POOL: std::sync::OnceLock<std::sync::Arc<Pool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| Pool::new(MAX_STUCK))
+}
+
+/// [`Pool::run`] in the pool of init.
 pub fn run_bounded<T: Send + 'static>(
+    key: &str,
     name: &str,
     limit: std::time::Duration,
     f: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static RUNNING: AtomicUsize = AtomicUsize::new(0);
-    if RUNNING.fetch_add(1, Ordering::SeqCst) >= 8 {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
-        return None;
-    }
+) -> Bounded<T> {
+    pool().run(key, name, limit, f)
+}
+
+/// The shutdown's flush of every file system: on a thread outside the pool ([`run_unpooled`]),
+/// waited for at most `limit`.
+pub fn sync_all(limit: std::time::Duration) -> Bounded<()> {
+    run_unpooled("sync", limit, sync)
+}
+
+/// Runs `f` on a thread of its own that no pool counts or refuses, and waits at most `limit`: the
+/// shutdown's `sync` must run however many other calls hang (REVIEW28 B7-9: with the pool full it
+/// was refused without a try).
+pub fn run_unpooled<T: Send + 'static>(
+    name: &str,
+    limit: std::time::Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Bounded<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
             let r = f();
-            RUNNING.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(r); // the caller may have given up waiting
         });
-    if spawned.is_err() {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
-        return None;
+    if let Err(e) = spawned {
+        return Bounded::Refused(Refusal::NoThread(e.to_string()));
     }
-    rx.recv_timeout(limit).ok()
+    match rx.recv_timeout(limit) {
+        Ok(r) => Bounded::Done(r),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Bounded::TimedOut,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Bounded::Refused(Refusal::Lost),
+    }
 }
 
 /// Turns XON/XOFF flow control off on a terminal (`IXON`), so a Ctrl-S on the console cannot stop
@@ -205,6 +431,158 @@ pub fn sleep_forever() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+
+    /// A call that parks until `release` is sent, counting the threads that started in `started`.
+    fn parked(
+        started: &Arc<AtomicUsize>,
+    ) -> (mpsc::Sender<()>, impl FnOnce() -> u8 + Send + 'static) {
+        let (release, wait) = mpsc::channel::<()>();
+        let started = started.clone();
+        (release, move || {
+            started.fetch_add(1, Ordering::SeqCst);
+            let _ = wait.recv();
+            7
+        })
+    }
+
+    /// Waits until `pool` has no stuck key (the parked threads returned).
+    fn drained(pool: &Pool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while pool.stuck() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pool.stuck(), 0, "the parked threads did not return");
+    }
+
+    /// REVIEW28 B7-9 (X-AR4-28): the pool counted running calls, so one disk whose reads hang used
+    /// a thread at every probe (a rescan probes it three times) and eight of those made every
+    /// later call, of any disk, refuse at once and be logged as a 10 s timeout. A call is keyed
+    /// now: while the first call for a device hangs, a second for the same device is refused at
+    /// once with a word of its own and starts no thread, and another device is probed as usual.
+    /// Mutation check (run by hand): key every call "probe" and the second device is refused.
+    #[test]
+    fn a_hung_device_costs_one_thread_however_often_it_is_probed() {
+        let pool = Pool::new(MAX_STUCK);
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, hang) = parked(&started);
+        assert_eq!(
+            pool.run("sdb", "probe", Duration::from_millis(60), hang),
+            Bounded::TimedOut,
+            "the first call waits out its limit"
+        );
+        let asked = Instant::now();
+        for _ in 0..19 {
+            let again = pool.run("sdb", "probe", Duration::from_secs(10), || 1u8);
+            assert_eq!(again, Bounded::Refused(Refusal::Stuck));
+        }
+        assert!(asked.elapsed() < Duration::from_secs(1), "a refusal waits");
+        assert_eq!(started.load(Ordering::SeqCst), 1, "one thread, 20 calls");
+        assert_eq!(
+            pool.run("sdc", "probe", Duration::from_secs(5), || 5u8),
+            Bounded::Done(5),
+            "another device is probed as usual"
+        );
+        assert_eq!(pool.stuck(), 1);
+        release.send(()).unwrap();
+        drained(&pool);
+        assert_eq!(
+            pool.run("sdb", "probe", Duration::from_secs(5), || 9u8),
+            Bounded::Done(9),
+            "the key is free again once its thread returned"
+        );
+    }
+
+    /// The ways a call does not answer are told apart: a timeout, and a refusal because the stuck
+    /// keys are used up (they were all `None`, logged as "did not answer within 10 s").
+    #[test]
+    fn a_call_that_does_not_answer_says_why() {
+        let pool = Pool::new(2);
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        for key in ["sda", "sdb"] {
+            let (release, hang) = parked(&started);
+            releases.push(release);
+            assert_eq!(
+                pool.run(key, "probe", Duration::from_millis(30), hang),
+                Bounded::TimedOut
+            );
+        }
+        assert_eq!(pool.stuck(), 2);
+        let full = pool.run("sdc", "probe", Duration::from_secs(5), || 1u8);
+        assert_eq!(full, Bounded::Refused(Refusal::PoolFull));
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "the third key spawned none"
+        );
+        let said = full.unanswered("probe of /dev/sdc", Duration::from_secs(10));
+        assert!(said.is_some_and(|s| s.contains("not tried") && s.contains("hang")));
+        let timed =
+            Bounded::<u8>::TimedOut.unanswered("probe of /dev/sdb", Duration::from_secs(10));
+        assert!(timed.is_some_and(|s| s.contains("did not answer within 10 s")));
+        assert!(Bounded::Done(1u8)
+            .unanswered("probe", Duration::from_secs(1))
+            .is_none());
+        for r in releases {
+            r.send(()).unwrap();
+        }
+        drained(&pool);
+    }
+
+    /// A key whose call is still being waited for is busy (not stuck: nobody gave up on it), and a
+    /// second call for it starts no thread.
+    #[test]
+    fn a_key_whose_call_is_waited_for_is_busy() {
+        let pool = Pool::new(MAX_STUCK);
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, hang) = parked(&started);
+        let first = {
+            let pool = pool.clone();
+            std::thread::spawn(move || pool.run("sdd", "probe", Duration::from_secs(30), hang))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while started.load(Ordering::SeqCst) < 1 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            pool.run("sdd", "probe", Duration::from_secs(1), || 2u8),
+            Bounded::Refused(Refusal::Busy)
+        );
+        assert_eq!(pool.stuck(), 0, "nobody gave up on it");
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Bounded::Done(7));
+    }
+
+    /// REVIEW28 B7-9: at shutdown `run_bounded("sync", ..)` was refused without a try when the
+    /// pool was full, and the node went down with its page cache unflushed. The flush runs on a
+    /// thread outside the pool: with every slot of a pool taken, a call is refused and the flush
+    /// still runs.
+    #[test]
+    fn the_shutdown_sync_does_not_need_a_free_slot() {
+        let pool = Pool::new(1);
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, hang) = parked(&started);
+        assert_eq!(
+            pool.run("sdb", "probe", Duration::from_millis(30), hang),
+            Bounded::TimedOut
+        );
+        assert_eq!(
+            pool.run("sync", "sync", Duration::from_secs(5), || ()),
+            Bounded::Refused(Refusal::PoolFull),
+            "setup: the pool refuses a new key"
+        );
+        assert_eq!(
+            run_unpooled("sync", Duration::from_secs(5), || 4u8),
+            Bounded::Done(4)
+        );
+        // the shutdown's own call is the unpooled one (it reaches the kernel's sync: no error)
+        assert_eq!(sync_all(Duration::from_secs(60)), Bounded::Done(()));
+        release.send(()).unwrap();
+        drained(&pool);
+    }
 
     #[test]
     fn a_sysctl_is_written_as_echo_writes_it_with_its_newline() {

@@ -14,11 +14,14 @@ use std::time::Duration;
 use rustix::mount::MountFlags;
 
 use super::disks;
+use super::sys::Bounded;
 
 pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/azlin/node.toml/raw";
 pub const ESP_MOUNT: &str = "/boot/esp";
 pub const METADATA_URL: &str = "169.254.169.254:80";
 pub const METADATA_PATH: &str = "/latest/user-data";
+/// How long one mount of an ESP may take.
+const ESP_MOUNT_LIMIT: Duration = Duration::from_secs(30);
 
 /// Where node.toml came from. [`answer_node_toml_changes`] uses it to decide whether a change can
 /// be stored at all.
@@ -57,8 +60,12 @@ pub fn local() -> Option<(Source, String)> {
             crate::initwarn!("{ESP_MOUNT}: {e}");
         }
         let src = dev.clone();
-        let mounted =
-            super::sys::run_bounded("mount-esp", std::time::Duration::from_secs(30), move || {
+        let limit = ESP_MOUNT_LIMIT;
+        let mounted = super::sys::run_bounded(
+            &format!("mount:{ESP_MOUNT}"),
+            "mount-esp",
+            limit,
+            move || {
                 super::sys::mount(
                     &src,
                     ESP_MOUNT,
@@ -66,15 +73,19 @@ pub fn local() -> Option<(Source, String)> {
                     MountFlags::RDONLY | MountFlags::NOATIME,
                     "",
                 )
-            });
+            },
+        );
         match mounted {
-            Some(Ok(())) => {}
-            Some(Err(e)) => {
+            Bounded::Done(Ok(())) => {}
+            Bounded::Done(Err(e)) => {
                 crate::initwarn!("mount {dev} at {ESP_MOUNT}: {e}");
                 return None;
             }
-            None => {
-                crate::initwarn!("mount {dev} at {ESP_MOUNT} did not finish within 30 s");
+            other => {
+                if let Some(said) = other.unanswered(&format!("mount {dev} at {ESP_MOUNT}"), limit)
+                {
+                    crate::initwarn!("{said}");
+                }
                 return None;
             }
         }
@@ -139,13 +150,16 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
             continue;
         }
         let (src, to) = (dev.clone(), at.clone());
-        let mounted = super::sys::run_bounded("mount-esp", Duration::from_secs(30), move || {
-            super::sys::mount(&src, &to, "vfat", MountFlags::NOATIME, "")
-        });
-        if !matches!(mounted, Some(Ok(()))) {
+        let mounted = super::sys::run_bounded(
+            &format!("mount:{at}"),
+            "mount-esp",
+            ESP_MOUNT_LIMIT,
+            move || super::sys::mount(&src, &to, "vfat", MountFlags::NOATIME, ""),
+        );
+        if !matches!(mounted, Bounded::Done(Ok(()))) {
             crate::initwarn!("mount {dev} at {at}: {mounted:?}; its node.toml is not changed");
         }
-        if matches!(mounted, Some(Ok(()))) {
+        if matches!(mounted, Bounded::Done(Ok(()))) {
             let p = std::path::Path::new(&at).join("azlin/node.toml");
             if p.exists() {
                 targets.push(p);

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use rustix::mount::MountFlags;
 
+use super::sys::Bounded;
 use super::{parse, sys};
 use crate::{initlog, initwarn};
 
@@ -52,6 +53,17 @@ pub fn fat_label(dev: &str) -> Option<String> {
     parse::fat_label(&read_at(dev, 0, 512)?)
 }
 
+/// The key of every bounded call that reads or writes the device `dev`: a device that hangs costs
+/// one thread however many things ask it (a probe, a blank read), see [`sys::Pool`].
+pub fn device_key(dev: &str) -> String {
+    format!("dev:{dev}")
+}
+
+/// The key of a bounded call on the mount point `target` (a mount, an unmount, a listing).
+fn mount_key(what: &str, target: &str) -> String {
+    format!("{what}:{target}")
+}
+
 /// Runs `probe` on each device and returns `(device, label)` for those that have a label. A dying
 /// disk can block a read in the kernel for a long time, so a device that does not answer within
 /// `limit` is skipped with a warning.
@@ -64,13 +76,14 @@ pub fn probe_labels(
     for d in devs {
         super::watchdog::alive();
         let dev = d.clone();
-        match sys::run_bounded("probe", limit, move || probe(&dev)) {
-            Some(Some(label)) => out.push((d.clone(), label)),
-            Some(None) => {}
-            None => initwarn!(
-                "/dev/{d} did not answer within {} s (a dying disk?); skipped",
-                limit.as_secs()
-            ),
+        match sys::run_bounded(&device_key(d), "probe", limit, move || probe(&dev)) {
+            Bounded::Done(Some(label)) => out.push((d.clone(), label)),
+            Bounded::Done(None) => {}
+            other => {
+                if let Some(said) = other.unanswered(&format!("the read of /dev/{d}"), limit) {
+                    initwarn!("{said}; skipped");
+                }
+            }
         }
     }
     out
@@ -221,11 +234,14 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
         super::watchdog::alive();
         let (src, at) = (format!("/dev/{dev}"), target.clone());
         let opts = data_mount_options(returning.contains(&label));
-        let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
-            sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts)
-        });
+        let mounted = sys::run_bounded(
+            &mount_key("mount", &target),
+            "mount",
+            MOUNT_LIMIT,
+            move || sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts),
+        );
         match mounted {
-            Some(Ok(())) => {
+            Bounded::Done(Ok(())) => {
                 if let Err(e) = sys::chown(&target, uid, uid) {
                     initwarn!("{target}: chown to s3d: {e}");
                 }
@@ -233,11 +249,14 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
                 initlog!("mounted /dev/{dev} ({label}) at {target}");
                 mounts.push(target);
             }
-            Some(Err(e)) => initwarn!("mount /dev/{dev} ({label}): {e}"),
-            None => initwarn!(
-                "mount /dev/{dev} ({label}) did not finish within {} s; going on without it (it may still finish)",
-                MOUNT_LIMIT.as_secs()
-            ),
+            Bounded::Done(Err(e)) => initwarn!("mount /dev/{dev} ({label}): {e}"),
+            other => {
+                if let Some(said) =
+                    other.unanswered(&format!("mount /dev/{dev} ({label})"), MOUNT_LIMIT)
+                {
+                    initwarn!("{said}; going on without it (it may still finish)");
+                }
+            }
         }
     }
     mounts
@@ -304,21 +323,22 @@ pub fn mount_meta(uid: u32) -> Option<String> {
         .collect();
     mount_meta_at(&target, &found, uid, |dev, at| {
         super::watchdog::alive();
+        let key = mount_key("mount", at);
         let (src, at) = (format!("/dev/{dev}"), at.to_string());
         let opts = data_mount_options(false);
-        sys::run_bounded("mount", MOUNT_LIMIT, move || {
+        sys::run_bounded(&key, "mount", MOUNT_LIMIT, move || {
             sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts)
         })
     })
 }
 
 /// [`mount_meta`] at `target` among the devices `found` carrying the label, mounting with
-/// `mount(device, target)` (none: it did not finish in time).
+/// `mount(device, target)` (which says how it ended: [`Bounded`]).
 fn mount_meta_at<E: std::fmt::Display>(
     target: &str,
     found: &[String],
     uid: u32,
-    mount: impl FnOnce(&str, &str) -> Option<Result<(), E>>,
+    mount: impl FnOnce(&str, &str) -> Bounded<Result<(), E>>,
 ) -> Option<String> {
     // no directory is made before a device is chosen: an SSD that is not there leaves none on the
     // RAM root for s3d to take for its metadata
@@ -335,22 +355,23 @@ fn mount_meta_at<E: std::fmt::Display>(
     }
     let target = target.to_string();
     match mount(&dev, &target) {
-        Some(Ok(())) => {
+        Bounded::Done(Ok(())) => {
             if let Err(e) = sys::chown(&target, uid, uid) {
                 initwarn!("{target}: chown to s3d: {e}");
             }
             initlog!("mounted /dev/{dev} ({META_LABEL}) at {target}: the metadata SSD");
             Some(target)
         }
-        Some(Err(e)) => {
+        Bounded::Done(Err(e)) => {
             initwarn!("mount /dev/{dev} ({META_LABEL}): {e}; the metadata stays on the data disks");
             None
         }
-        None => {
-            initwarn!(
-                "mount /dev/{dev} ({META_LABEL}) did not finish within {} s; the metadata stays on the data disks",
-                MOUNT_LIMIT.as_secs()
-            );
+        other => {
+            if let Some(said) =
+                other.unanswered(&format!("mount /dev/{dev} ({META_LABEL})"), MOUNT_LIMIT)
+            {
+                initwarn!("{said}; the metadata stays on the data disks");
+            }
             None
         }
     }
@@ -477,32 +498,38 @@ fn release_dead(
     for target in mounts.clone() {
         super::watchdog::alive();
         let t = target.clone();
-        match sys::run_bounded("probe", limit, move || answers(&t)) {
-            Some(false) => {}
-            Some(true) => continue,
-            None => {
-                initwarn!(
-                    "{target}: no answer within {} s; left mounted (a disk still there and dying)",
-                    limit.as_secs()
-                );
+        match sys::run_bounded(&mount_key("fs", &target), "probe", limit, move || {
+            answers(&t)
+        }) {
+            Bounded::Done(false) => {}
+            Bounded::Done(true) => continue,
+            other => {
+                if let Some(said) = other.unanswered(&target, limit) {
+                    initwarn!("{said}; left mounted (a disk still there and dying)");
+                }
                 continue;
             }
         }
         // the log ring may keep a segment open there: it moves to another disk first
         super::ring::detach(&target);
         let t = target.clone();
-        match sys::run_bounded("umount", limit, move || umount(&t)) {
-            Some(Ok(())) => {
+        match sys::run_bounded(&mount_key("umount", &target), "umount", limit, move || {
+            umount(&t)
+        }) {
+            Bounded::Done(Ok(())) => {
                 initwarn!("{target}: its file system no longer answers (the disk was pulled or died); let go of it, so the disk can be mounted again when it is back");
                 mounts.retain(|m| *m != target);
                 let _ = std::fs::remove_dir(&target);
                 gone.push(target);
             }
-            Some(Err(e)) => initwarn!("{target}: its file system no longer answers; umount: {e}"),
-            None => initwarn!(
-                "{target}: its file system no longer answers and its umount did not finish within {} s",
-                limit.as_secs()
-            ),
+            Bounded::Done(Err(e)) => {
+                initwarn!("{target}: its file system no longer answers; umount: {e}")
+            }
+            other => {
+                if let Some(said) = other.unanswered(&format!("{target}: its umount"), limit) {
+                    initwarn!("{target}: its file system no longer answers and {said}");
+                }
+            }
         }
     }
     gone
@@ -522,31 +549,37 @@ fn unmount_evacuated(
     limit: std::time::Duration,
 ) {
     let t = target.to_string();
-    match sys::run_bounded("umount", limit, move || umount(&t)) {
-        Some(Ok(())) => {
+    match sys::run_bounded(&mount_key("umount", target), "umount", limit, move || {
+        umount(&t)
+    }) {
+        Bounded::Done(Ok(())) => {
             initlog!("unmounted {target} (evacuated; the disk can be pulled)");
             mounts.retain(|m| m != target);
             // An empty mount point left behind is harmless: the next rescan reuses it.
             let _ = std::fs::remove_dir(target);
         }
-        Some(Err(e)) => initwarn!("umount {target}: {e}"),
-        None => initwarn!(
-            "umount {target} did not finish within {} s; going on without it (it may still finish)",
-            limit.as_secs()
-        ),
+        Bounded::Done(Err(e)) => initwarn!("umount {target}: {e}"),
+        other => {
+            if let Some(said) = other.unanswered(&format!("umount {target}"), limit) {
+                initwarn!("{said}; going on without it (it may still finish)");
+            }
+        }
     }
 }
 
 pub fn unmount_all(mounts: &[String]) {
     for m in mounts.iter().rev() {
         let t = m.clone();
-        match sys::run_bounded("umount", UMOUNT_LIMIT, move || sys::umount(&t)) {
-            Some(Ok(())) => initlog!("unmounted {m}"),
-            Some(Err(e)) => initwarn!("umount {m}: {e}"),
-            None => initwarn!(
-                "umount {m} did not finish within {} s; going on",
-                UMOUNT_LIMIT.as_secs()
-            ),
+        match sys::run_bounded(&mount_key("umount", m), "umount", UMOUNT_LIMIT, move || {
+            sys::umount(&t)
+        }) {
+            Bounded::Done(Ok(())) => initlog!("unmounted {m}"),
+            Bounded::Done(Err(e)) => initwarn!("umount {m}: {e}"),
+            other => {
+                if let Some(said) = other.unanswered(&format!("umount {m}"), UMOUNT_LIMIT) {
+                    initwarn!("{said}; going on");
+                }
+            }
         }
     }
 }
@@ -610,7 +643,7 @@ mod tests {
         let target = root.path().join("azlin-meta");
         let at = target.to_str().unwrap();
         let never =
-            |_: &str, _: &str| -> Option<Result<(), String>> { panic!("a mount was tried") };
+            |_: &str, _: &str| -> Bounded<Result<(), String>> { panic!("a mount was tried") };
         assert_eq!(mount_meta_at(at, &[], 0, never), None);
         assert!(!target.exists(), "a directory without an SSD");
         let two = ["nvme0n1".to_string(), "nvme1n1".to_string()];
@@ -621,10 +654,12 @@ mod tests {
         );
         let failed = mount_meta_at(at, &two[..1], 0, |dev, to| {
             assert_eq!((dev, to), ("nvme0n1", at));
-            Some(Err("EIO".to_string()))
+            Bounded::Done(Err("EIO".to_string()))
         });
         assert_eq!(failed, None);
-        let hung = mount_meta_at(at, &two[..1], 0, |_, _| None::<Result<(), String>>);
+        let hung = mount_meta_at(at, &two[..1], 0, |_, _| {
+            Bounded::<Result<(), String>>::TimedOut
+        });
         assert_eq!(hung, None);
     }
 
@@ -671,12 +706,17 @@ mod tests {
     }
 
     /// A disk that died after s3d asked for its unmount can hang the call in the kernel. PID 1's
-    /// loop must go on: the wait ends after its limit and the disk stays in the list of mounts,
-    /// so a later request or the shutdown tries again.
+    /// loop must go on: the wait ends after its limit and the disk stays in the list of mounts.
+    /// While that call still hangs, a second request for the same mount point is refused at once
+    /// (one hung mount costs one thread however often it is asked), and once the call is back a
+    /// later request or the shutdown tries again.
     #[test]
     fn an_unmount_that_hangs_is_given_up_and_the_disk_stays_listed() {
+        static RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         fn hangs(_: &str) -> std::io::Result<()> {
-            std::thread::sleep(Duration::from_secs(30));
+            while !RELEASE.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             Ok(())
         }
         fn works(_: &str) -> std::io::Result<()> {
@@ -692,6 +732,17 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(mounts, vec![target.clone()], "not unmounted: still listed");
+        // asked again while the first still hangs: refused at once, not another thread
+        let again = Instant::now();
+        unmount_evacuated(&target, &mut mounts, works, Duration::from_secs(30));
+        assert!(again.elapsed() < Duration::from_secs(2), "a refusal waits");
+        assert_eq!(mounts, vec![target.clone()], "a stuck mount is not retried");
+        // the hung call returns (the dead disk is gone): the next request unmounts
+        RELEASE.store(true, std::sync::atomic::Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(5);
+        while sys::pool().stuck_key(&mount_key("umount", &target)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         unmount_evacuated(&target, &mut mounts, works, Duration::from_millis(300));
         assert!(mounts.is_empty(), "unmounted: off the list");
     }
