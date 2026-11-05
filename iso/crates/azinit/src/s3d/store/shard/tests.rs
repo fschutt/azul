@@ -923,6 +923,82 @@ async fn a_crash_after_the_sync_and_before_the_answer_costs_a_retry_never_the_sh
     assert_eq!(&got[..], &payload(&id, 0, 5_000)[..]);
 }
 
+// ---- REVIEW28 B6-2: the ordinary batch's fdatasync -------------------------------------------------
+
+/// "A receipt only after fdatasync" for the ordinary batch (REVIEW28 B6-2, K13). No other test can
+/// see a missing sync: kill -9 leaves the page cache, the lying-fsync test writes its control shard
+/// with tracking off, the crash-after-the-sync test reopens with no power cut, and R06's reopen
+/// syncs the volume itself (recover.rs) before its cut. Here no disk lies and no crash is armed; the
+/// fault layer only records each write no real sync has covered. With a receipt in hand nothing may
+/// be recorded, and the power cut that follows must take nothing: the shard reads back after the
+/// reopen. A writer that answers a batch it did not sync (a job kind that leaves `wrote` false,
+/// `sync_via` dropped from `commit`, a sync that bypasses the fault layer) leaves the volume's tail
+/// recorded: the first assertion fails.
+#[tokio::test]
+async fn a_receipted_shard_survives_a_power_cut_on_a_disk_that_does_not_lie() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    faults.set_track_unsynced(true);
+    let id = chunk(70);
+    {
+        let store =
+            ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+        let r = put(&store, 1, id, 0, 20_000).await;
+        assert_eq!(r.verify(&key().verifying_key()), Ok(()));
+        assert_eq!(
+            faults.status().unsynced_files,
+            0,
+            "the receipt went out while a write of its batch was in the page cache only"
+        );
+        let cuts = faults.power_cut(&PowerCut::default());
+        assert!(
+            cuts.is_empty(),
+            "the power cut found writes no fdatasync covered: {cuts:?}"
+        );
+    }
+    // the power is back: a fresh fault layer, the disk as the cut left it
+    let store = open(dir.path(), &[1], cfg());
+    let (_, got) = store
+        .get(Some(1), &skey(id, 0), None)
+        .await
+        .expect("a receipted shard survives the power cut");
+    assert_eq!(&got[..], &payload(&id, 0, 20_000)[..]);
+}
+
+/// The same for a delete: its tombstone is a needle like any other, and a delete answered before
+/// the batch's fdatasync is a shard of a deleted chunk that comes back with the power.
+#[tokio::test]
+async fn a_receipted_delete_survives_a_power_cut_on_a_disk_that_does_not_lie() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    faults.set_track_unsynced(true);
+    let (gone, kept) = (chunk(71), chunk(72));
+    {
+        let store =
+            ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+        put(&store, 1, gone, 0, 5_000).await;
+        put(&store, 1, kept, 0, 5_000).await;
+        assert!(store.delete(1, &skey(gone, 0)).await.unwrap(), "killed");
+        assert_eq!(
+            faults.status().unsynced_files,
+            0,
+            "the delete was answered before its tombstone was synced"
+        );
+        let cuts = faults.power_cut(&PowerCut::default());
+        assert!(
+            cuts.is_empty(),
+            "the power cut found writes no fdatasync covered: {cuts:?}"
+        );
+    }
+    let store = open(dir.path(), &[1], cfg());
+    assert!(
+        store.has(Some(1), &skey(gone, 0)).await.unwrap().is_none(),
+        "the deleted shard came back with the power"
+    );
+    let (_, got) = store.get(Some(1), &skey(kept, 0), None).await.unwrap();
+    assert_eq!(&got[..], &payload(&kept, 0, 5_000)[..]);
+}
+
 /// A read that hits a bad sector is an I/O error, never other bytes.
 #[tokio::test]
 async fn a_bad_sector_under_a_shard_is_an_error_never_other_bytes() {

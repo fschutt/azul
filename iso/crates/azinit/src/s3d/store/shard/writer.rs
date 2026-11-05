@@ -768,7 +768,7 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use super::*;
-    use crate::s3d::store::faults::{DiskFault, TornWrite};
+    use crate::s3d::store::faults::{DiskFault, PowerCut, TornWrite};
     use crate::s3d::store::shard::index::IndexConfig;
     use crate::s3d::store::shard::tests::{chunk, pg_of};
     use crate::s3d::store::shard::volume::volume_numbers;
@@ -888,6 +888,84 @@ mod tests {
             status.batches.load(Ordering::Relaxed),
             0,
             "no batch was synced"
+        );
+    }
+
+    /// REVIEW28 B6-2 (K13): the batch's fdatasync through the writer's own loop, in the two shapes
+    /// the store-level tests cannot make: a batch that ends one volume and starts the next, and a
+    /// delete alone in its batch. The fault layer records every write no real sync has covered (no
+    /// disk lies, no crash is armed); after each batch nothing may be recorded, and a power cut
+    /// takes nothing.
+    #[test]
+    fn a_batch_across_two_volumes_and_a_delete_alone_are_synced_before_they_are_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let faults = Arc::new(Faults::default());
+        faults.set_track_unsynced(true);
+        let status = Arc::new(DiskStatus::default());
+        let budget = Arc::new(Semaphore::new(8));
+
+        // Five puts queued before the loop starts make one batch. 30 000 bytes make a 32 KiB
+        // needle and three fit a volume of 100 KiB: the batch ends volume 1 and starts volume 2,
+        // and volume 1's tail is covered only by the sync of the volume the batch retired.
+        let mut st = state(&shard_dir, faults.clone(), status.clone());
+        st.capacity = 100 * 1024;
+        let (tx, rx) = std::sync::mpsc::sync_channel(5);
+        let mut answers = Vec::new();
+        for n in 0..5u32 {
+            let (job, answer) = put_job(30_000 + n, 30_000, &budget);
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            answers.push(answer);
+        }
+        drop(tx);
+        run(st, rx);
+        assert_eq!(
+            volume_numbers(&shard_dir).unwrap(),
+            vec![1, 2],
+            "the batch spilled into a second volume"
+        );
+        for (n, mut a) in answers.into_iter().enumerate() {
+            assert!(
+                matches!(a.try_recv(), Ok(Ok(_))),
+                "shard {n} of the batch was stored"
+            );
+        }
+        assert_eq!(
+            faults.status().unsynced_files,
+            0,
+            "a batch that spilled into a second volume was answered with a volume's tail unsynced"
+        );
+
+        // A delete alone: its tombstone is a write like the puts', and a batch of deletes is a
+        // batch that wrote.
+        let target = chunk(30_000);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (reply, mut answer) = oneshot::channel();
+        let delete = Job::Delete {
+            key: ShardKey {
+                pg: pg_of(&target),
+                chunk: target,
+                pos: 0,
+            },
+            permit: budget.clone().try_acquire_owned().unwrap(),
+            reply,
+        };
+        assert!(tx.send(delete).is_ok(), "the queue closed");
+        drop(tx);
+        run(state(&shard_dir, faults.clone(), status.clone()), rx);
+        assert!(
+            matches!(answer.try_recv(), Ok(Ok(true))),
+            "the shard was killed"
+        );
+        assert_eq!(
+            faults.status().unsynced_files,
+            0,
+            "a delete was answered before its tombstone was synced"
+        );
+        let cuts = faults.power_cut(&PowerCut::default());
+        assert!(
+            cuts.is_empty(),
+            "the power cut found writes no fdatasync covered: {cuts:?}"
         );
     }
 }
