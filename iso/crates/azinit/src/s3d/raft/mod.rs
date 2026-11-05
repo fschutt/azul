@@ -263,20 +263,37 @@ const RESTART_TELL: Duration = Duration::from_secs(600);
 /// Below this much free space on meta.db's filesystem the node logs nothing new: an entry it
 /// could not apply there would stop its core (B02). Such a write is refused for now (503) and
 /// the node goes on serving reads (M57).
-const META_FREE_MIN: u64 = 8 << 20;
+pub(crate) const META_FREE_MIN: u64 = 8 << 20;
 
-/// The free bytes of the filesystem `dir` is on; none where that cannot be told.
-fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+/// What a filesystem has left for new files: the free bytes, and the free inodes where the
+/// filesystem counts them (REVIEW28 B5-3: a snapshot is a new file of the size of meta.db).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Room {
+    pub bytes: u64,
+    /// None where the filesystem reports no inode count (it makes them as it needs them).
+    pub inodes: Option<u64>,
+}
+
+/// The room on the filesystem `dir` is on; none where that cannot be told.
+pub(crate) fn room(dir: &std::path::Path) -> Option<Room> {
     #[cfg(unix)]
     {
         let st = rustix::fs::statvfs(dir).ok()?;
-        Some(st.f_bavail.saturating_mul(st.f_frsize))
+        Some(Room {
+            bytes: st.f_bavail.saturating_mul(st.f_frsize),
+            inodes: (st.f_files > 0).then_some(st.f_favail),
+        })
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
         None
     }
+}
+
+/// The free bytes of the filesystem `dir` is on; none where that cannot be told.
+fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    room(dir).map(|r| r.bytes)
 }
 
 /// The most chunk refs one entry may carry: 8 GiB of object at 4 MiB a chunk, about 1 MB encoded.
@@ -454,7 +471,12 @@ impl RaftNode {
             heartbeat_interval: hb,
             election_timeout_min: min,
             election_timeout_max: max,
-            install_snapshot_timeout: 60_000,
+            // a follower that catches up from a large meta.db copies, checks and hashes the file
+            // before it answers the last chunk: 60 s timed out the leader's chunk from about 2-3 GB
+            // and the whole snapshot went again (REVIEW28 B5-2). openraft's `Config` is static, so
+            // this is the longest; a refused connection still returns at once, the long value only
+            // bounds a follower that hangs.
+            install_snapshot_timeout: 600_000,
             // At most 64 entries of at most MAX_CHUNKS_PER_ENTRY refs per append, so an append
             // fits the cluster's body cap.
             max_payload_entries: 64,

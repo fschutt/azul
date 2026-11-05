@@ -32,7 +32,7 @@ use rusqlite::params;
 
 use super::db::{MetaDb, MetaError};
 use crate::s3d::memory::cache::ObjectCache;
-use crate::s3d::raft::TypeConfig;
+use crate::s3d::raft::{room, Room, TypeConfig, META_FREE_MIN};
 
 type Entry = openraft::Entry<TypeConfig>;
 
@@ -78,6 +78,32 @@ impl Readers {
         Readers {
             slots: (0..READERS).map(|_| Mutex::new(None)).collect(),
             next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// A free reader connection: the first slot, from a rotating start, that nobody holds. When
+    /// all are held the wait is bounded by `budget`, never by the longest read ahead on one slot
+    /// (REVIEW28 B1-6: a read took the slot its counter named and waited behind a scan that ran
+    /// its two seconds while the other three sat idle).
+    fn acquire(
+        &self,
+        budget: std::time::Duration,
+    ) -> Option<std::sync::MutexGuard<'_, Option<MetaDb>>> {
+        let n = self.slots.len().max(1);
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % n;
+        let until = std::time::Instant::now() + budget;
+        loop {
+            for i in 0..n {
+                match self.slots.get((start + i) % n)?.try_lock() {
+                    Ok(g) => return Some(g),
+                    Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+                    Err(std::sync::TryLockError::WouldBlock) => {}
+                }
+            }
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
@@ -132,6 +158,30 @@ use crate::util::durable::{rename_synced, DurableFile};
 /// running beside it never sees the fault.
 #[cfg(test)]
 pub(crate) static FAIL_INSTALL_AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Tests: the mirror directory whose next snapshot copy waits for the test (REVIEW28 B5-2: the
+/// copy of an installed snapshot must not hold the readers and the apply). The copy blocks until
+/// a message arrives, the sender is dropped, or 30 s have passed. Keyed by the mirror path; fires
+/// once.
+#[cfg(test)]
+pub(crate) static MIRROR_GATE: Mutex<Option<(PathBuf, std::sync::mpsc::Receiver<()>)>> =
+    Mutex::new(None);
+
+/// Blocks at the gate [`MIRROR_GATE`] holds for `mirror`, if it holds one.
+#[cfg(test)]
+fn wait_at_mirror_gate(mirror: &Path) {
+    let gate = {
+        let mut g = MIRROR_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        if g.as_ref().is_some_and(|(p, _)| p == mirror) {
+            g.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, rx)) = gate {
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(30));
+    }
+}
 
 /// Whether the install over `db_path` fails now (taking the fault: it fires once).
 #[cfg(test)]
@@ -312,6 +362,8 @@ fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo) {
     let Some(m) = mirror else {
         return;
     };
+    #[cfg(test)]
+    wait_at_mirror_gate(m);
     let res = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(m)?;
         DurableFile::new(m.join(&info.file)).replace_with_copy_of(file)?;
@@ -458,15 +510,12 @@ impl StateMachine {
         budget: std::time::Duration,
         f: impl FnOnce(&MetaDb) -> T,
     ) -> T {
-        let n = self
-            .readers
-            .next
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            % self.readers.slots.len().max(1);
-        let Some(slot) = self.readers.slots.get(n) else {
-            return T::unread("no reader connection".into());
+        let Some(mut conn) = self.readers.acquire(budget) else {
+            return T::unread(format!(
+                "every reader connection of meta.db stayed busy for {} ms",
+                budget.as_millis()
+            ));
         };
-        let mut conn = slot.lock().unwrap_or_else(|p| p.into_inner());
         if conn.is_none() {
             match MetaDb::open_query_only(&self.db_path, budget) {
                 Ok(db) => *conn = Some(db),
@@ -786,8 +835,61 @@ fn meta_io(e: MetaError) -> std::io::Error {
     }
 }
 
-/// One snapshot of meta.db as a file in `snap_dir`, recorded as the current one.
+/// Whether a snapshot of `db_len` bytes fits where the snapshots go, before a byte of it is
+/// written: the file's size and [`META_FREE_MIN`] in bytes, and a handful of inodes. A snapshot
+/// that did not fit wrote until the disk was full, removed what it had written, waited ten
+/// seconds and did it again, and each attempt took the last free bytes from meta.db's own
+/// applies and the Raft log's appends (REVIEW28 B5-3). Fits where the room cannot be told.
+fn snapshot_room(db_len: u64, room: Option<Room>) -> std::io::Result<()> {
+    let Some(r) = room else {
+        return Ok(());
+    };
+    let need = db_len.saturating_add(META_FREE_MIN);
+    if r.bytes < need || r.inodes.is_some_and(|i| i < 16) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            format!(
+                "{} bytes and {} inodes free where the snapshots go, a snapshot of {db_len} bytes needs {need}",
+                r.bytes,
+                r.inodes.map_or_else(|| "unknown".to_string(), |i| i.to_string())
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A snapshot build's failure, as a full disk when the filesystem says it has no room: XFS (the
+/// nodes' file system) answers a create on a filesystem with no free blocks with ENOSPC even
+/// with inodes free, and SQLite reports that as `CannotOpen`, not `DiskFull`; the build then
+/// stopped the core instead of waiting (the TR29 `building.db` failure). With room left the error
+/// stays what it is: a permissions fault must not read as "disk full" for ever.
+fn classify(e: std::io::Error, room: Option<Room>) -> std::io::Error {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return e;
+    }
+    match room {
+        Some(r) if r.bytes < META_FREE_MIN || r.inodes == Some(0) => std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            format!(
+                "{e} ({} bytes and {} inodes free where the snapshots go)",
+                r.bytes,
+                r.inodes
+                    .map_or_else(|| "unknown".to_string(), |i| i.to_string())
+            ),
+        ),
+        _ => e,
+    }
+}
+
+/// One snapshot of meta.db as a file in `snap_dir`, recorded as the current one. Nothing is
+/// written when it cannot fit ([`snapshot_room`]).
 fn build_snapshot_file(me: &StateMachine) -> std::io::Result<SnapInfo> {
+    let db_len = std::fs::metadata(&me.db_path).map(|m| m.len()).unwrap_or(0);
+    snapshot_room(db_len, room(&me.snap_dir))?;
+    build_snapshot_file_in(me).map_err(|e| classify(e, room(&me.snap_dir)))
+}
+
+fn build_snapshot_file_in(me: &StateMachine) -> std::io::Result<SnapInfo> {
     let building = me.snap_dir.join("building.db");
     {
         let reader = MetaDb::open_reader(&me.db_path).map_err(io_err)?;
@@ -834,8 +936,19 @@ fn build_snapshot_file(me: &StateMachine) -> std::io::Result<SnapInfo> {
     Ok(info)
 }
 
-/// How long a snapshot that met a full disk waits before it is tried again.
+/// How long a snapshot that met a full disk waits before it is tried again the first time; the
+/// wait doubles up to [`SNAPSHOT_FULL_WAIT_MAX`] (a try costs a `statvfs` now, not a disk-sized
+/// write, but a disk that stays full is not asked every ten seconds for ever).
 const SNAPSHOT_FULL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The longest wait between two tries of a snapshot that meets a full disk.
+const SNAPSHOT_FULL_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The wait after the `tries`-th failed try (0 for the first): 10 s, 20 s, 40 s ... up to 5 min.
+fn snapshot_full_wait(tries: u32) -> std::time::Duration {
+    SNAPSHOT_FULL_WAIT
+        .saturating_mul(2u32.saturating_pow(tries.min(16)))
+        .min(SNAPSHOT_FULL_WAIT_MAX)
+}
 
 impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
     /// `VACUUM INTO` through a second connection: a consistent read of the WAL database, while the
@@ -844,6 +957,7 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
     /// a failed build, and the node would stop serving reads for a snapshot (M57).
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
         let mut said = false;
+        let mut tries = 0u32;
         let info = loop {
             if let Some(e) = self.fenced_off() {
                 return Err(StorageIOError::write_snapshot(None, &e).into());
@@ -860,12 +974,14 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
                         crate::event!(
                             log::Level::Error,
                             "disk_full",
-                            "a snapshot of meta.db waits for room on {}: {e}; tried again every {} s, the node goes on meanwhile",
+                            "a snapshot of meta.db waits for room on {}: {e}; tried again after {} s, then at longer intervals up to {} s, the node goes on meanwhile",
                             self.snap_dir.display(),
-                            SNAPSHOT_FULL_WAIT.as_secs()
+                            SNAPSHOT_FULL_WAIT.as_secs(),
+                            SNAPSHOT_FULL_WAIT_MAX.as_secs()
                         );
                     }
-                    tokio::time::sleep(SNAPSHOT_FULL_WAIT).await;
+                    tokio::time::sleep(snapshot_full_wait(tries)).await;
+                    tries = tries.saturating_add(1);
                 }
                 Err(e) => return Err(StorageIOError::write_snapshot(None, &e).into()),
             }
@@ -992,7 +1108,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             // no reader keeps the replaced file open, or opens it again, until the new meta.db
             // is in place (the readers are taken before the apply's lock, as nothing takes
             // them the other way round)
-            let _readers = me.readers.close_all();
+            let readers = me.readers.close_all();
             let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(e) = me.fenced_off() {
                 return Err(e);
@@ -1046,6 +1162,12 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             if let Some(cache) = &me.cache {
                 cache.clear();
             }
+            // meta.db is in place and open: reads and applies go on while the snapshot's files
+            // are rotated and copied to the mirror device (a copy of a large meta.db takes tens
+            // of seconds, with every read of the block parked on a slot and the apply behind the
+            // lock: REVIEW28 B5-2). Both only touch the snapshot directories and are repeatable.
+            drop(guard);
+            drop(readers);
             let info = SnapInfo {
                 meta: meta.clone(),
                 file,

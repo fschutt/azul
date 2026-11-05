@@ -5,6 +5,8 @@
 //! The state machine (`meta/sm.rs`): R35 (a failed snapshot install left an empty in-memory meta.db behind;
 //! fixed), R36 (the meta renames had no directory fsync after them; fixed by b3c73b5d).
 
+use std::time::Duration;
+
 use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine};
 
 use super::*;
@@ -203,4 +205,224 @@ fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
             .any(|l| l.contains("DurableFile::new(snap_dir.join(CURRENT))")),
         "current.json is replaced durably"
     );
+}
+
+// ---- REVIEW28 -------------------------------------------------------------------------------------
+
+/// REVIEW28 B5-2: `install_snapshot` held the readers and the apply's lock until the copy of the
+/// installed snapshot to the mirror device was done, so every read of the block parked on a slot
+/// and every apply waited for tens of seconds on a large meta.db, and the leader's chunk timed
+/// out. The gate holds the mirror copy; while it waits, a read and an apply must go through.
+#[tokio::test]
+async fn review28_b5_2_reads_and_applies_go_on_while_an_installed_snapshot_is_mirrored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut leader =
+        StateMachine::open(&dir.path().join("l/l.db"), &dir.path().join("ls")).unwrap();
+    leader
+        .apply(vec![entry(1, "k1"), entry(2, "k2")])
+        .await
+        .unwrap();
+    let snap = leader.build_snapshot().await.unwrap();
+    let mirror = dir.path().join("mirror");
+    let mut follower = StateMachine::open(&dir.path().join("f/f.db"), &dir.path().join("fs"))
+        .unwrap()
+        .with_snapshot_mirror(&mirror);
+    follower.apply(vec![entry(1, "old")]).await.unwrap();
+    let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+    let mut from = snap.snapshot;
+    tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+        .await
+        .unwrap();
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    *crate::s3d::meta::sm::MIRROR_GATE.lock().unwrap() = Some((mirror.clone(), hold));
+    let mut installing = follower.clone();
+    let meta = snap.meta.clone();
+    let install = tokio::spawn(async move { installing.install_snapshot(&meta, incoming).await });
+    // the install is at the mirror copy once the gate has been taken
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while crate::s3d::meta::sm::MIRROR_GATE.lock().unwrap().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the install never reached the mirror copy"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // while the copy waits: a read of the installed database, and an apply on top of it
+    let read = tokio::time::timeout(
+        Duration::from_secs(3),
+        follower.read(|db| db.object("b", "k1", false).map_err(|e| e.to_string())),
+    )
+    .await
+    .expect("B5-2: a read waited for the mirror copy");
+    assert!(matches!(read, Ok(Some(_))), "{read:?}");
+    let applied = tokio::time::timeout(
+        Duration::from_secs(3),
+        follower.apply(vec![entry(3, "later")]),
+    )
+    .await
+    .expect("B5-2: an apply waited for the mirror copy");
+    assert!(applied.is_ok());
+    drop(release);
+    install.await.unwrap().unwrap();
+}
+
+/// REVIEW28 B1-6: a read took the reader slot its counter named and waited behind whatever ran
+/// there, while the other three connections sat idle. It takes the first free slot now, and when
+/// all are held it waits no longer than its own budget.
+#[test]
+fn review28_b1_6_a_slow_read_on_one_connection_does_not_hold_up_reads_that_find_another_free() {
+    use azlin_proto::outcome::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let sm = StateMachine::open(&dir.path().join("m.db"), &dir.path().join("snaps")).unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let slow = {
+        let sm = sm.clone();
+        std::thread::spawn(move || {
+            sm.read_blocking(READ_BUDGET, |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                Read::Found(())
+            })
+        })
+    };
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // four quick reads: the rotation sends the fourth to the slot the slow read holds
+    let quick: Vec<_> = (0..4)
+        .map(|_| {
+            let sm = sm.clone();
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                let r = sm.read_blocking(READ_BUDGET, |db| {
+                    db.object("b", "x", false).map_err(|e| e.to_string())
+                });
+                (r.is_ok(), t.elapsed())
+            })
+        })
+        .collect();
+    for q in quick {
+        let (ok, took) = q.join().unwrap();
+        assert!(ok);
+        assert!(
+            took < Duration::from_millis(500),
+            "B1-6: a quick read waited {took:?} behind the slow one"
+        );
+    }
+    let _ = release_tx.send(());
+    let _ = slow.join();
+}
+
+/// REVIEW28 B1-6: with every connection held, a read gives up after its budget instead of waiting
+/// for ever.
+#[test]
+fn review28_b1_6_with_every_connection_held_a_read_gives_up_after_its_budget() {
+    use azlin_proto::outcome::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let sm = StateMachine::open(&dir.path().join("m.db"), &dir.path().join("snaps")).unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let release = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let holders: Vec<_> = (0..4)
+        .map(|_| {
+            let (sm, started, release) = (sm.clone(), started_tx.clone(), release.clone());
+            std::thread::spawn(move || {
+                sm.read_blocking(READ_BUDGET, |_| {
+                    let _ = started.send(());
+                    let until = std::time::Instant::now() + Duration::from_secs(10);
+                    while !*release.lock().unwrap() && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Read::Found(())
+                })
+            })
+        })
+        .collect();
+    for _ in 0..4 {
+        started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    let t = std::time::Instant::now();
+    let r = sm.read_blocking(Duration::from_millis(300), |db| {
+        db.object("b", "x", false).map_err(|e| e.to_string())
+    });
+    let took = t.elapsed();
+    assert!(
+        matches!(&r, Err(why) if why.contains("stayed busy")),
+        "B1-6: {r:?}"
+    );
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    *release.lock().unwrap() = true;
+    for h in holders {
+        let _ = h.join();
+    }
+}
+
+/// REVIEW28 B5-3: a snapshot that cannot fit is not started: it wrote until the disk was full,
+/// removed what it wrote, waited ten seconds and did it again, and each try took the last free
+/// bytes from meta.db and the Raft log. Nothing is written when the room is short.
+#[test]
+fn review28_b5_3_a_snapshot_that_cannot_fit_waits_without_writing() {
+    let room = |bytes: u64, inodes: Option<u64>| Some(Room { bytes, inodes });
+    let e = snapshot_room(30 << 30, room(20 << 30, Some(1000))).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::StorageFull);
+    assert!(snapshot_room(30 << 30, room(40 << 30, Some(1000))).is_ok());
+    assert!(
+        snapshot_room(1 << 20, room(40 << 30, Some(0))).is_err(),
+        "no inode"
+    );
+    assert!(
+        snapshot_room(1 << 20, room(40 << 30, None)).is_ok(),
+        "a filesystem that counts no inodes"
+    );
+    assert!(
+        snapshot_room(30 << 30, None).is_ok(),
+        "the room cannot be told"
+    );
+    // the margin: the file's size and the free space meta.db's applies keep
+    assert!(snapshot_room(1 << 30, room((1 << 30) + META_FREE_MIN - 1, None)).is_err());
+    assert!(snapshot_room(1 << 30, room((1 << 30) + META_FREE_MIN, None)).is_ok());
+}
+
+/// REVIEW28 B5-3 (the TR29 `building.db` failure): a create on a filesystem without room is
+/// ENOSPC, which SQLite reports as `CannotOpen`; it is a full disk when the filesystem says it
+/// has no room, and stays what it is when it has.
+#[test]
+fn review28_b5_3_cannot_open_on_a_filesystem_without_room_is_storage_full() {
+    use std::io::ErrorKind;
+    let cannot_open = || std::io::Error::other("unable to open database file");
+    let no_bytes = Some(Room {
+        bytes: 0,
+        inodes: Some(5),
+    });
+    assert_eq!(
+        classify(cannot_open(), no_bytes).kind(),
+        ErrorKind::StorageFull
+    );
+    let no_inodes = Some(Room {
+        bytes: 100 << 30,
+        inodes: Some(0),
+    });
+    assert_eq!(
+        classify(cannot_open(), no_inodes).kind(),
+        ErrorKind::StorageFull
+    );
+    let roomy = Some(Room {
+        bytes: 100 << 30,
+        inodes: Some(1_000_000),
+    });
+    assert_eq!(
+        classify(cannot_open(), roomy).kind(),
+        ErrorKind::Other,
+        "a permissions fault must not read as a full disk for ever"
+    );
+    assert_eq!(classify(cannot_open(), None).kind(), ErrorKind::Other);
+    let full = std::io::Error::new(ErrorKind::StorageFull, "full");
+    assert_eq!(classify(full, roomy).kind(), ErrorKind::StorageFull);
+}
+
+/// REVIEW28 B5-3: a disk that stays full is asked less and less often.
+#[test]
+fn review28_b5_3_the_wait_backs_off() {
+    let secs: Vec<u64> = (0..8).map(|n| snapshot_full_wait(n).as_secs()).collect();
+    assert_eq!(secs, [10, 20, 40, 80, 160, 300, 300, 300]);
+    assert_eq!(snapshot_full_wait(u32::MAX).as_secs(), 300);
 }
