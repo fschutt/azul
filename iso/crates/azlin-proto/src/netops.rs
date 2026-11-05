@@ -348,10 +348,53 @@ pub fn covers_half(ranges: &[(std::net::Ipv4Addr, u8)]) -> bool {
         >= 1 << 31
 }
 
+/// Whether some range of `list` (`network/len`, as [`admin_from`] writes them) holds `peer`. An
+/// IPv4-mapped IPv6 address counts as the IPv4 address it maps; any other IPv6 address is in none
+/// (the lists are IPv4 only). The node uses it to refuse a list that would close its admin port to
+/// the one who sets it (REVIEW28 C2-7).
+#[must_use]
+pub fn admits(list: &[String], peer: std::net::IpAddr) -> bool {
+    let ip = match peer {
+        std::net::IpAddr::V4(a) => a,
+        std::net::IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(a) => a,
+            None => return false,
+        },
+    };
+    list.iter()
+        .filter_map(|c| parse_cidr4(c))
+        .any(|(net, len)| {
+            let mask = u32::MAX
+                .checked_shl(32u32.saturating_sub(u32::from(len)))
+                .unwrap_or(0);
+            u32::from(ip) & mask == u32::from(net)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::control::{Block, Node};
+
+    /// REVIEW28 C2-7: which addresses a list lets in. A range holds its hosts and not its
+    /// neighbours; /0 holds everyone; an empty list holds nobody (anyone is the empty list's
+    /// meaning for the firewall, and the caller of `admits` handles it before asking); an IPv4
+    /// address mapped into IPv6 is the IPv4 address, another IPv6 address is in no list.
+    #[test]
+    fn c2_7_admits_says_whether_a_range_holds_the_caller() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let office = list(&["198.51.100.0/24", "192.0.2.7/32"]);
+        assert!(admits(&office, ip("198.51.100.77")));
+        assert!(admits(&office, ip("192.0.2.7")));
+        assert!(!admits(&office, ip("198.51.101.1")), "the next /24");
+        assert!(!admits(&office, ip("192.0.2.8")), "the next host of a /32");
+        assert!(admits(&list(&["0.0.0.0/0"]), ip("203.0.113.9")));
+        assert!(!admits(&[], ip("203.0.113.9")));
+        assert!(admits(&office, ip("::ffff:198.51.100.77")), "mapped IPv4");
+        assert!(!admits(&office, ip("2001:db8::1")), "IPv6 is in no list");
+        assert!(!admits(&list(&["not a range"]), ip("198.51.100.77")));
+    }
 
     /// REVIEW28 B2-4: a list that covers half of IPv4 or more is no list of the operator's own
     /// ranges: `0.0.0.0/0`, `203.0.113.7/0` (masked to the same), the two halves.

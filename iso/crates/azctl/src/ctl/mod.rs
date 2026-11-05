@@ -938,6 +938,11 @@ pub enum FirewallCmd {
         /// keeps its own.
         #[arg(long, value_delimiter = ',')]
         admin_from: Option<Vec<String>>,
+        /// Apply an --admin-from that holds no range with this machine's address (as the node
+        /// sees it). A node refuses such a list otherwise: the admin port would close to you and
+        /// only the rescue system would reach the node's settings again.
+        #[arg(long)]
+        lock_out: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -6091,6 +6096,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     block,
                     enabled,
                     admin_from,
+                    lock_out,
                     dry_run,
                 },
         } => {
@@ -6102,6 +6108,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 block,
                 enabled,
                 admin_from,
+                lock_out,
                 dry_run,
                 yes,
             };

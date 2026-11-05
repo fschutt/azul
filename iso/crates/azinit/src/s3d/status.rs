@@ -736,7 +736,7 @@ async fn handle(
         }
         refused => return refuse(peer, refused, bearer),
     };
-    let mut resp = route(node, method, &path, req).await;
+    let mut resp = route(node, peer, method, &path, req).await;
     use azlin_proto::admin_token::{HEADER_EXPIRES_AT, HEADER_SET_AT};
     let headers = resp.headers_mut();
     headers.insert(HEADER_SET_AT, hyper::header::HeaderValue::from(set_at));
@@ -825,6 +825,7 @@ async fn renewal(
 /// The admin endpoints, for a request whose token was accepted.
 async fn route(
     node: Arc<Node>,
+    peer: std::net::SocketAddr,
     method: hyper::Method,
     path: &str,
     req: Request<Incoming>,
@@ -894,10 +895,14 @@ async fn route(
                 Err(e) => admin_error(&e),
             }
         }
-        ("POST", "/admin/firewall") => match super::netops::set_firewall(&node, &body).await {
-            Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
-            Err(e) => admin_error(&e),
-        },
+        // the caller's address: a list that would close the admin port to it is refused unless the
+        // body says lock_out (REVIEW28 C2-7)
+        ("POST", "/admin/firewall") => {
+            match super::netops::set_firewall_from(&node, Some(peer.ip()), &body).await {
+                Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+                Err(e) => admin_error(&e),
+            }
+        }
         ("POST", "/admin/vswitch") => match super::netops::set_vswitch(&node, &body).await {
             Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
             Err(e) => admin_error(&e),

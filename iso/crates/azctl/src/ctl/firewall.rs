@@ -108,11 +108,18 @@ pub async fn sync(
     admin_from: Vec<String>,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let admin_from = if admin_from.is_empty() {
-        cfg.env_config(env).admin_from
+    let (admin_from, given) = if admin_from.is_empty() {
+        (
+            cfg.env_config(env).admin_from,
+            format!("envs.{env}.admin_from"),
+        )
     } else {
-        admin_from
+        (admin_from, "--admin-from".to_string())
     };
+    // IPv4 ranges, written as the nodes write them: an IPv6 address or a name was `x/32` and went
+    // to the provider's API as it was (REVIEW28 C2-6)
+    let admin_from = azlin_proto::netops::admin_from(&admin_from)
+        .map_err(|e| out::err(out::USAGE, format!("{given}: {e}")))?;
     let blocks: Vec<_> = ctl
         .blocks()
         .await?
@@ -467,6 +474,9 @@ pub struct SetOpts {
     pub enabled: Option<bool>,
     /// The new `admin_from`; none: each node keeps its own.
     pub admin_from: Option<Vec<String>>,
+    /// Apply an `admin_from` that holds no range with this machine's address: the node refuses
+    /// such a list otherwise, for the admin port would close to the one who sets it (REVIEW28 C2-7).
+    pub lock_out: bool,
     /// Only the plan.
     pub dry_run: bool,
     /// The answer to the question before the run (`--yes`).
@@ -506,6 +516,7 @@ pub fn set_plan(
     nodes: &[(String, Option<azlin_proto::node_toml::Firewall>)],
     enabled: bool,
     admin_from: Option<&[String]>,
+    lock_out: bool,
 ) -> anyhow::Result<Action> {
     if nodes.is_empty() {
         return Err(out::err(out::NOT_FOUND, "no node to change"));
@@ -581,6 +592,21 @@ pub fn set_plan(
         let was = copy.as_ref().map(|c| c.enabled);
         per_node.push(json!({ "node": name, "was": was, "admin_from": after }));
     }
+    // a new list is held to the one who sets it: the node refuses one with no range that holds
+    // the address it sees the request from (REVIEW28 C2-7)
+    if let Some(list) = admin_from.filter(|l| !l.is_empty()) {
+        a.warnings.push(if lock_out {
+            format!(
+                "--lock-out: the nodes take {} even if this machine is not in it, and the admin port then closes to azctl",
+                list.join(", ")
+            )
+        } else {
+            format!(
+                "a node refuses {} unless it holds the address the node sees this machine at (behind a router that is the router's); --lock-out applies it anyway",
+                list.join(", ")
+            )
+        });
+    }
     if enabled {
         a.warnings.push(
             "the cluster port then answers only the block's other nodes (s3d keeps the list \
@@ -617,7 +643,7 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
         .iter()
         .map(|n| (n.name.clone(), copied(&n.name)))
         .collect();
-    let mut a = set_plan(&copies, enabled, admin_from.as_deref())?;
+    let mut a = set_plan(&copies, enabled, admin_from.as_deref(), o.lock_out)?;
     a.dry_run = o.dry_run;
     if o.dry_run {
         return Ok(a);
@@ -634,6 +660,10 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
     let mut body = json!({ "enabled": enabled });
     if let Some(list) = &admin_from {
         body["admin_from"] = json!(list);
+    }
+    // only when asked: the GUI never asks
+    if o.lock_out {
+        body["lock_out"] = json!(true);
     }
     let mut done: Vec<String> = Vec::new();
     let mut states = Vec::new();
@@ -751,6 +781,7 @@ mod tests {
             block: block.map(String::from),
             enabled,
             admin_from: from.map(|f| f.iter().map(|s| s.to_string()).collect()),
+            lock_out: false,
             dry_run: true,
             yes: false,
         }
@@ -776,6 +807,93 @@ mod tests {
         assert!(bad.contains("office"), "{bad}");
     }
 
+    /// REVIEW28 C2-6: `firewall sync --admin-from 2001:db8:1::5` became `2001:db8:1::5/32` and a
+    /// name `office/32` at the provider; the list is IPv4 ranges, written as the nodes write them,
+    /// whether it comes from the flag or from `envs.<env>.admin_from`.
+    #[test]
+    fn c2_6_firewall_sync_takes_ipv4_ranges_only_and_writes_them_as_networks() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::ctl::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.client
+                .apply_schema(crate::ctl::control::SCHEMA_SQL)
+                .await
+                .unwrap();
+            let cfg = CtlConfig::default();
+            let api = Api::new(cfg.clone(), "trial".into(), true);
+            for bad in ["2001:db8:1::5", "office", "10.0.0.0/33"] {
+                let e = sync(&cfg, "trial", &ctl, &api, None, vec![bad.to_string()], true)
+                    .await
+                    .expect_err(bad);
+                assert_eq!(out::kind_of(&e), out::USAGE, "{bad}: {e:#}");
+                assert!(format!("{e:#}").contains("--admin-from"), "{e:#}");
+            }
+            let a = sync(
+                &cfg,
+                "trial",
+                &ctl,
+                &api,
+                None,
+                vec!["192.0.2.77/24".into(), "198.51.100.7".into()],
+                true,
+            )
+            .await
+            .expect("a plan");
+            assert_eq!(
+                a.details["admin_from"],
+                json!(["192.0.2.0/24", "198.51.100.7/32"]),
+                "networks, not the strings given"
+            );
+            // and the configured list is held to the same rule
+            let mut cfg = CtlConfig::default();
+            cfg.envs.entry("trial".into()).or_default().admin_from = vec!["office".into()];
+            let e = sync(&cfg, "trial", &ctl, &api, None, vec![], true)
+                .await
+                .expect_err("a name in the configuration");
+            assert!(format!("{e:#}").contains("envs.trial.admin_from"), "{e:#}");
+        });
+    }
+
+    /// REVIEW28 C2-6: `config set envs.<env>.admin_from` keeps IPv4 ranges only.
+    #[test]
+    fn c2_6_config_set_admin_from_keeps_ipv4_ranges_only() {
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.admin_from", "192.0.2.77/24, 198.51.100.7")
+            .expect("ranges");
+        assert_eq!(
+            cfg.env_config("trial").admin_from,
+            vec!["192.0.2.0/24".to_string(), "198.51.100.7/32".to_string()]
+        );
+        for bad in ["office", "2001:db8::1", "10.0.0.0/33"] {
+            let e = cfg.set("envs.trial.admin_from", bad).expect_err(bad);
+            assert_eq!(out::kind_of(&e), out::USAGE, "{bad}");
+        }
+        assert_eq!(
+            cfg.env_config("trial").admin_from.len(),
+            2,
+            "a refused list changes nothing"
+        );
+    }
+
+    /// REVIEW28 C2-7: a new list is held to the one who sets it. The plan says the node refuses a
+    /// list without this machine's address, and what `--lock-out` changes; the flag goes into the
+    /// request body, and a plan without a list says nothing of it.
+    #[test]
+    fn c2_7_the_plan_says_the_node_refuses_a_list_without_this_machine_and_what_lock_out_changes() {
+        let nodes = vec![("n1".to_string(), None)];
+        let list = ["198.51.100.0/24".to_string()];
+        let plain = set_plan(&nodes, true, Some(&list), false).unwrap();
+        let w = plain.warnings.join("\n");
+        assert!(w.contains("refuses") && w.contains("--lock-out"), "{w}");
+        let forced = set_plan(&nodes, true, Some(&list), true).unwrap();
+        let w = forced.warnings.join("\n");
+        assert!(w.contains("--lock-out: the nodes take"), "{w}");
+        let kept = set_plan(&nodes, true, None, false).unwrap();
+        assert!(!kept.warnings.join("\n").contains("--lock-out"));
+        let anyone = set_plan(&nodes, true, Some(&[]), false).unwrap();
+        assert!(!anyone.warnings.join("\n").contains("--lock-out"));
+        assert_eq!(SetOpts::default().lock_out, false);
+    }
+
     #[test]
     fn the_firewall_set_plan_goes_node_by_node_and_warns_what_it_opens_or_takes_away() {
         let fw = |enabled: bool, from: &[&str]| azlin_proto::node_toml::Firewall {
@@ -787,7 +905,7 @@ mod tests {
             ("n1".to_string(), Some(fw(false, &["198.51.100.7/32"]))),
             ("n2".to_string(), None),
         ];
-        let on = set_plan(&nodes, true, None).unwrap();
+        let on = set_plan(&nodes, true, None, false).unwrap();
         assert_eq!(on.action, "firewall set");
         assert!(on.dry_run && !on.done);
         let said = &on.summary;
@@ -804,25 +922,25 @@ mod tests {
         assert!(w.contains("n1") && w.contains(range), "only there: {w}");
         assert!(w.contains("n2") && w.contains("no copy"), "unknown: {w}");
         assert!(!on.destructive);
-        let anyone = set_plan(&nodes, true, Some(&[])).unwrap();
+        let anyone = set_plan(&nodes, true, Some(&[]), false).unwrap();
         let w = anyone.warnings.join("\n");
         assert!(w.contains("anyone"), "{w}");
-        let off = set_plan(&nodes, false, None).unwrap();
+        let off = set_plan(&nodes, false, None, false).unwrap();
         assert!(off.summary.contains(" off"), "{}", off.summary);
         assert!(off.destructive, "it takes a protection away");
         let w = off.warnings.join("\n");
         assert!(w.contains("mutual TLS"), "{w}");
         assert_eq!(off.details["enabled"], false);
-        assert!(set_plan(&[], true, None).is_err(), "no node");
+        assert!(set_plan(&[], true, None, false).is_err(), "no node");
         // REVIEW28 B2-4: a range that covers half the internet is warned about, a narrow one is not
         let wide = ["0.0.0.0/0".to_string()];
-        let w = set_plan(&nodes, true, Some(&wide))
+        let w = set_plan(&nodes, true, Some(&wide), false)
             .unwrap()
             .warnings
             .join("\n");
         assert!(w.contains("covers half the internet"), "{w}");
         let narrow = ["198.51.100.0/24".to_string()];
-        let w = set_plan(&nodes, true, Some(&narrow))
+        let w = set_plan(&nodes, true, Some(&narrow), false)
             .unwrap()
             .warnings
             .join("\n");
@@ -852,6 +970,7 @@ mod tests {
                     block,
                     enabled,
                     admin_from,
+                    lock_out,
                     dry_run,
                 },
         } = cli.cmd
@@ -862,6 +981,28 @@ mod tests {
         assert_eq!((block, enabled, dry_run), (None, Some(false), true));
         let ranges = vec!["198.51.100.7/32".to_string(), "192.0.2.0/24".to_string()];
         assert_eq!(admin_from, Some(ranges));
+        assert!(!lock_out, "asked for only on request");
+        // REVIEW28 C2-7: the flag that applies a list without this machine in it
+        let forced = [
+            "azctl",
+            "firewall",
+            "set",
+            "--node",
+            "n3",
+            "--enabled",
+            "true",
+            "--admin-from",
+            "198.51.100.0/24",
+            "--lock-out",
+        ];
+        let cli = super::super::Cli::try_parse_from(forced).unwrap();
+        let super::super::Cmd::Firewall {
+            cmd: super::super::FirewallCmd::Set { lock_out, .. },
+        } = cli.cmd
+        else {
+            panic!("firewall set --lock-out");
+        };
+        assert!(lock_out);
     }
 
     /// Whether `ip` is inside `cidr` (IPv4).

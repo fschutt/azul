@@ -315,10 +315,36 @@ pub fn release_refusal(change: &FirewallChange) -> Option<String> {
     None
 }
 
+/// Why a list that does not hold the address of the one who sets it is refused: the admin port
+/// would close to the caller, and only the rescue system would reach the node's settings again
+/// (REVIEW28 C2-7). None when the request changes no list or sets the empty one (anyone), when it
+/// holds the caller, when the body says `"lock_out": true` (the operator means it, or sets it from
+/// an address the node cannot see: behind a proxy, over IPv6), or when the caller is not known.
+#[must_use]
+pub fn lock_out_refusal(
+    change: &FirewallChange,
+    lock_out: bool,
+    peer: Option<std::net::IpAddr>,
+) -> Option<String> {
+    let (list, peer) = (change.admin_from.as_ref()?, peer?);
+    if lock_out || list.is_empty() || azlin_proto::netops::admits(list, peer) {
+        return None;
+    }
+    Some(format!(
+        "admin_from holds no range with your address {peer}: the admin port would close to you, and only the rescue system would reach this node's settings again. Add your range, or send \"lock_out\": true (azctl firewall set --lock-out) if that is what you mean"
+    ))
+}
+
 /// `POST /admin/firewall` (the admin token checked by the caller): node.toml's `[firewall]`
 /// changed as [`firewall_change`] reads the body. init applies the ruleset or removes it within
-/// seconds of writing node.toml, and `/admin/status` `net.firewall` says what it did.
-pub async fn set_firewall(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
+/// seconds of writing node.toml, and `/admin/status` `net.firewall` says what it did. A list that
+/// does not hold `peer`, the address the request came from, is refused unless the body says
+/// `"lock_out": true` ([`lock_out_refusal`]).
+pub async fn set_firewall_from(
+    node: &Node,
+    peer: Option<std::net::IpAddr>,
+    body: &[u8],
+) -> Result<serde_json::Value, AdminError> {
     let v: serde_json::Value = serde_json::from_slice(body)
         .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
     let change = firewall_change(&v).map_err(AdminError::BadRequest)?;
@@ -326,6 +352,13 @@ pub async fn set_firewall(node: &Node, body: &[u8]) -> Result<serde_json::Value,
         if let Some(why) = release_refusal(&change) {
             return Err(AdminError::BadRequest(why));
         }
+    }
+    let lock_out = v
+        .get("lock_out")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if let Some(why) = lock_out_refusal(&change, lock_out, peer) {
+        return Err(AdminError::BadRequest(why));
     }
     let req = ConfigRequest {
         id: admin::request_id(),
@@ -561,6 +594,50 @@ mod tests {
         let name = json!({"enabled": true, "admin_from": ["office"]});
         assert!(firewall_change(&name).unwrap_err().contains("office"));
         assert!(firewall_change(&json!({"enabled": true, "admin_from": [7]})).is_err());
+    }
+
+    /// REVIEW28 C2-7: a list that holds no range with the caller's address is refused unless the
+    /// body says lock_out; the node's own list kept, the empty list (anyone) and an unknown caller
+    /// are not a lock-out.
+    #[test]
+    fn c2_7_a_list_without_the_callers_address_is_refused_unless_lock_out_says_so() {
+        let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
+        let change = |v: serde_json::Value| firewall_change(&v).unwrap();
+        let office = change(json!({"enabled": true, "admin_from": ["198.51.100.0/24"]}));
+        let why = lock_out_refusal(&office, false, ip("203.0.113.9")).expect("locks out");
+        assert!(
+            why.contains("203.0.113.9") && why.contains("lock_out"),
+            "{why}"
+        );
+        assert_eq!(
+            lock_out_refusal(&office, false, ip("198.51.100.9")),
+            None,
+            "holds the caller"
+        );
+        assert_eq!(
+            lock_out_refusal(&office, true, ip("203.0.113.9")),
+            None,
+            "lock_out says so"
+        );
+        assert_eq!(
+            lock_out_refusal(&office, false, None),
+            None,
+            "an unknown caller"
+        );
+        let kept = change(json!({"enabled": true}));
+        assert_eq!(
+            lock_out_refusal(&kept, false, ip("203.0.113.9")),
+            None,
+            "no new list"
+        );
+        let anyone = change(json!({"enabled": true, "admin_from": []}));
+        assert_eq!(
+            lock_out_refusal(&anyone, false, ip("203.0.113.9")),
+            None,
+            "anyone"
+        );
+        let v6 = lock_out_refusal(&office, false, ip("2001:db8::7")).expect("IPv6 is in no list");
+        assert!(v6.contains("2001:db8::7"), "{v6}");
     }
 
     /// A release build takes no request that turns the firewall off or opens the admin port to

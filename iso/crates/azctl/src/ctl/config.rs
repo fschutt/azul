@@ -333,7 +333,13 @@ impl CtlConfig {
                     "token_server" => e.token_server = some(value),
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
                     "admin_port" => e.admin_port = value.parse().ok(),
-                    "admin_from" => e.admin_from = list(value),
+                    // IPv4 ranges, written as the nodes write them (REVIEW28 C2-6: a name or an
+                    // IPv6 address was kept and became `x/32` at the provider)
+                    "admin_from" => {
+                        e.admin_from = azlin_proto::netops::admin_from(&list(value)).map_err(
+                            |m| super::out::err(super::out::USAGE, format!("{key}: {m}")),
+                        )?;
+                    }
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
                     "backup_keep_days" => {
