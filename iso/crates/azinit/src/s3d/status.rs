@@ -660,11 +660,15 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
         })
         .unwrap_or_default();
     let version = text("version");
+    // One preparation per node, taken BEFORE the first gate and held to the end (REVIEW28 B2-12):
+    // two pushes to one node no longer stage into /run/azlin/next together, and a node that is
+    // preparing already (a push, or the upgrade loop's own) is not told to prepare again. The
+    // peers see this node not ready from here on, so two nodes that push at once back off.
+    let preparing = Preparing::begin(&node).map_err(|why| bad(why.into()))?;
     super::upgrade::gate(&node)
         .await
         .map_err(|e| bad(format!("the upgrade gate is closed: {e}")))?;
-    node.preparing.store(true, Ordering::Relaxed);
-    let staged = super::upgrade::stage(
+    let plan = super::upgrade::stage(
         &node,
         &version,
         &text("image_slug"),
@@ -674,30 +678,32 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
         &lists,
         Some(kernel),
     )
-    .await;
-    let plan = match staged {
-        Ok(p) => p,
-        Err(e) => {
-            node.preparing.store(false, Ordering::Relaxed);
-            return Err(bad(e));
-        }
-    };
+    .await
+    .map_err(bad)?;
+    // The gate again, after the jitter, as the upgrade loop does: a peer that prepared at the same
+    // time is not ready either, so both back off. The gate was checked once before any node had
+    // taken the flag, and two pushes that started together both passed it.
+    let mut r = [0u8; 8];
+    azlin_proto::random_bytes(&mut r);
+    tokio::time::sleep(super::upgrade::jitter(r)).await;
+    super::upgrade::gate(&node).await.map_err(|e| {
+        bad(format!(
+            "the upgrade gate closed while the image was staged ({e}); push again"
+        ))
+    })?;
     // as an upgrade from the control database: in maintenance for the reboot where the map needs it
-    let flagged = match super::upgrade::enter_maintenance(&node).await {
-        Ok(f) => f,
-        Err(e) => {
-            node.preparing.store(false, Ordering::Relaxed);
-            return Err(bad(e));
-        }
-    };
+    let flagged = super::upgrade::enter_maintenance(&node)
+        .await
+        .map_err(bad)?;
     super::status::status_event(
         azlin_proto::events::EventKind::Upgrade,
         format!("{version} pushed to the admin port: verified, draining and handing over"),
     );
     tokio::spawn(async move {
+        // the preparation ends with the hand-over, wherever it ends
+        let _preparing = preparing;
         super::upgrade::drain(&node).await;
         let r = super::upgrade::apply(&node, plan).await;
-        node.preparing.store(false, Ordering::Relaxed);
         if let Err(e) = r {
             if flagged {
                 super::upgrade::leave_maintenance(&node).await;
@@ -711,6 +717,35 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
         }
     });
     Ok(version)
+}
+
+/// Whether this node may begin preparing an upgrade: the flag is taken by one compare-and-set,
+/// so of two pushes (or a push and the upgrade loop) one wins and the other is told so
+/// (REVIEW28 B2-12: the flag was stored after the gate, and both passed it).
+fn begin_preparing(flag: &std::sync::atomic::AtomicBool) -> Result<(), &'static str> {
+    flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map(|_| ())
+        .map_err(|_| {
+            "this node is preparing an upgrade already: wait for it, or `azctl status` shows it"
+        })
+}
+
+/// A node preparing an upgrade (`Node::preparing`: its peers see it not ready): begun by
+/// [`begin_preparing`], ended when this is dropped - on a refused gate, a failed staging, an early
+/// `?`, a panic, or when the hand-over's task is done.
+struct Preparing(Arc<Node>);
+
+impl Preparing {
+    fn begin(node: &Arc<Node>) -> Result<Preparing, &'static str> {
+        begin_preparing(&node.preparing)?;
+        Ok(Preparing(node.clone()))
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        self.0.preparing.store(false, Ordering::SeqCst);
+    }
 }
 
 /// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
@@ -4354,6 +4389,24 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!(q.batch(10), first);
         assert!(q.peek().iter().all(|e| e.count == 1));
+    }
+
+    /// REVIEW28 B2-12: `image_push` stored `preparing` after its gate, so two pushes that started
+    /// together (to one node, or to two nodes of a block) both passed the gate; with the flag taken by
+    /// one compare-and-set before the gate, the second is refused until the first is done.
+    #[test]
+    fn a_second_push_while_one_prepares_is_refused() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(begin_preparing(&flag), Ok(()));
+        let why = begin_preparing(&flag).unwrap_err();
+        assert!(why.contains("preparing an upgrade already"), "{why}");
+        assert_eq!(
+            begin_preparing(&flag),
+            Err(why),
+            "and every try while the first runs"
+        );
+        flag.store(false, Ordering::SeqCst);
+        assert_eq!(begin_preparing(&flag), Ok(()), "once the first is done");
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
