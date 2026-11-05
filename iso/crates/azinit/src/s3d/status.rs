@@ -869,13 +869,17 @@ where
 }
 
 /// A request's body, read within the admin port's limits: at most [`ADMIN_BODY_MAX`] bytes (413 past
-/// it), all of it within [`ADMIN_BODY_SECS`] (408 after); else the response that says so. What
-/// `route` and `renewal` read their body with, on the body hyper hands them (`Incoming`).
-async fn read_body(req: Request<Incoming>) -> Result<Bytes, Response<Full<Bytes>>> {
+/// it), all of it within [`ADMIN_BODY_SECS`] (408 after); else the status and the words
+/// ([`refused_body`] makes the response). What `route` and `renewal` read their body with, on the
+/// body hyper hands them (`Incoming`).
+async fn read_body(req: Request<Incoming>) -> Result<Bytes, (StatusCode, String)> {
     let limit = Duration::from_secs(ADMIN_BODY_SECS);
-    admin_body(req.into_body(), limit)
-        .await
-        .map_err(|(status, why)| reply(status, format!("{why}\n"), "text/plain"))
+    admin_body(req.into_body(), limit).await
+}
+
+/// The response for a body [`read_body`] refused.
+fn refused_body((status, why): (StatusCode, String)) -> Response<Full<Bytes>> {
+    reply(status, format!("{why}\n"), "text/plain")
 }
 
 /// One admin connection after its TLS handshake: HTTP/1 over the stream, a request's head within
@@ -1011,7 +1015,7 @@ async fn renewal(
 ) -> Response<Full<Bytes>> {
     let body = match read_body(req).await {
         Ok(b) => b,
-        Err(refused) => return refused,
+        Err(refused) => return refused_body(refused),
     };
     // a body that is no renewal (a rotation with a token that expired, text, a renewal of another
     // shape) is a request with no credentials: the 401 that tells azctl to renew
@@ -1087,7 +1091,7 @@ async fn route(
     }
     let body = match read_body(req).await {
         Ok(b) => b,
-        Err(refused) => return refused,
+        Err(refused) => return refused_body(refused),
     };
     match (method.as_str(), path) {
         ("GET", "/admin/status") => {
@@ -5486,7 +5490,7 @@ mod tests {
                     let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
                         Ok::<_, std::convert::Infallible>(match read_body(req).await {
                             Ok(body) => reply(StatusCode::OK, body.len().to_string(), "text/plain"),
-                            Err(refused) => refused,
+                            Err(refused) => refused_body(refused),
                         })
                     });
                     let _ = admin_connection(tls, svc, Duration::from_secs(5)).await;
