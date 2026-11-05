@@ -21,8 +21,8 @@ use std::time::Duration;
 use azlin_proto::admin_doc::{
     AdminTokenLife, AdminTokenRequest, BlockDisk, ColdExportRequest, DiskFault, EvacuateRequest,
     FaultRequest, HeartbeatStatus, KeyRequest, Layout, NodeAdminStatus, NodeEventDoc, Peer,
-    PurgeArchivedRequest, PurgeMovedRequest, RaftRole, ReleaseFloor, RenewRequest, SignalFailing,
-    StoreIo,
+    PurgeArchivedRequest, PurgeMovedRequest, RaftRole, ReleaseFloor, RenewRequest, Route,
+    SignalFailing, StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
@@ -930,6 +930,7 @@ async fn handle(
 ) -> Response<Full<Bytes>> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
+    let which = Route::parse(method.as_str(), &path);
     if path == "/health" {
         let (ready, reason) = node.is_ready();
         return reply(
@@ -948,13 +949,13 @@ async fn handle(
     let bearer = bearer_of(&req).is_some();
     let (set_at, expires_at) = match node.admin.check(bearer_of(&req), now()) {
         admin::Check::Allowed { set_at, expires_at } => (set_at, expires_at),
-        refused if method == hyper::Method::POST && path == "/admin/admin-token" => {
+        refused if which == Some(Route::AdminToken) => {
             // an expired or lost token: a renewal the token master signed, or nothing
             return renewal(&node, peer, refused, bearer, req).await;
         }
         refused => return refuse(peer, refused, bearer),
     };
-    let mut resp = route(node, peer, method, &path, req).await;
+    let mut resp = route(node, peer, which, &method, &path, req).await;
     use azlin_proto::admin_token::{HEADER_EXPIRES_AT, HEADER_SET_AT};
     let headers = resp.headers_mut();
     headers.insert(HEADER_SET_AT, hyper::header::HeaderValue::from(set_at));
@@ -1043,48 +1044,75 @@ async fn renewal(
     }
 }
 
-/// The admin endpoints, for a request whose token was accepted.
+/// The admin endpoints, for a request whose token was accepted: the body is read (a pushed image
+/// with limits of its own), then the route the table of [`Route`] names is answered by
+/// [`dispatch`].
 async fn route(
     node: Arc<Node>,
     peer: std::net::SocketAddr,
-    method: hyper::Method,
+    which: Option<Route>,
+    method: &hyper::Method,
     path: &str,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
-    if method == hyper::Method::POST && path == "/admin/image" {
-        // an image is pushed whole (`azctl image push`): its own, larger limits
-        let limit = Duration::from_secs(IMAGE_PUSH_SECS);
-        let body = match tokio::time::timeout(
-            limit,
-            super::cluster::collect_capped(req.into_body(), IMAGE_PUSH_MAX),
-        )
-        .await
-        {
-            Ok(Ok(b)) => b,
-            Ok(Err(e)) => {
-                let why = format!("{e}: a pushed image is at most {IMAGE_PUSH_MAX} bytes\n");
-                return reply(StatusCode::PAYLOAD_TOO_LARGE, why, "text/plain");
-            }
-            Err(_) => {
-                let why = format!("the image did not arrive within {} s\n", limit.as_secs());
-                return reply(StatusCode::REQUEST_TIMEOUT, why, "text/plain");
-            }
-        };
-        return match image_push(node.clone(), &body).await {
-            Ok(version) => reply(
-                StatusCode::OK,
-                json!({ "staged": version }).to_string(),
-                "application/json",
-            ),
-            Err(e) => admin_error(&e),
-        };
-    }
-    let body = match read_body(req).await {
-        Ok(b) => b,
-        Err(refused) => return refused_body(refused),
+    let body = match which {
+        Some(Route::Image) => image_body(req).await,
+        _ => read_body(req).await,
     };
-    match (method.as_str(), path) {
-        ("GET", "/admin/status") => {
+    match body {
+        Ok(body) => dispatch(node, peer, which, method.as_str(), path, body).await,
+        Err(refused) => refused_body(refused),
+    }
+}
+
+/// The body of `POST /admin/image` (`azctl image push`, a fix during a control-plane outage): its
+/// own, larger limits - [`IMAGE_PUSH_MAX`] bytes (413 past it), all of it within [`IMAGE_PUSH_SECS`]
+/// (408 after); else the status and the words ([`refused_body`] makes the response).
+async fn image_body(req: Request<Incoming>) -> Result<Bytes, (StatusCode, String)> {
+    let limit = Duration::from_secs(IMAGE_PUSH_SECS);
+    match tokio::time::timeout(
+        limit,
+        super::cluster::collect_capped(req.into_body(), IMAGE_PUSH_MAX),
+    )
+    .await
+    {
+        Ok(Ok(b)) => Ok(b),
+        Ok(Err(e)) => {
+            let why = format!("{e}: a pushed image is at most {IMAGE_PUSH_MAX} bytes");
+            Err((StatusCode::PAYLOAD_TOO_LARGE, why))
+        }
+        Err(_) => {
+            let why = format!("the image did not arrive within {} s", limit.as_secs());
+            Err((StatusCode::REQUEST_TIMEOUT, why))
+        }
+    }
+}
+
+/// The placement groups' routes (`/admin/pg/..`): their handler answers, and refuses what it does
+/// not know.
+async fn pg_answer(
+    node: &Arc<Node>,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Response<Full<Bytes>> {
+    let (status, body) = super::pg::admin::handle(node, method, path, body).await;
+    reply(status, body, "application/json")
+}
+
+/// The answer of one admin route, for the body that was read. The match is over every route of the
+/// table with no wildcard for a known one: a route added to [`Route`] needs its arm here or this
+/// does not compile (ARCH28 RF27 step 8). `None` is a path the table does not know.
+async fn dispatch(
+    node: Arc<Node>,
+    peer: std::net::SocketAddr,
+    which: Option<Route>,
+    method: &str,
+    path: &str,
+    body: Bytes,
+) -> Response<Full<Bytes>> {
+    match which {
+        Some(Route::Status) => {
             // each disk's live shards, counted from its index for `store_v1.disks[].shards`
             if let Some(p) = node.placed.get() {
                 p.shards.store.count_shards().await;
@@ -1095,8 +1123,8 @@ async fn route(
                 "application/json",
             )
         }
-        ("GET", "/admin/logs") => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
-        ("POST", "/admin/admin-token") => {
+        Some(Route::Logs) => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
+        Some(Route::AdminToken) => {
             let AdminTokenRequest { sha256 } = match request(&body) {
                 Ok(r) => r,
                 Err(e) => return admin_error(&e),
@@ -1112,17 +1140,17 @@ async fn route(
         }
         // the caller's address: a list that would close the admin port to it is refused unless the
         // body says lock_out (REVIEW28 C2-7)
-        ("POST", "/admin/firewall") => {
+        Some(Route::Firewall) => {
             match super::netops::set_firewall_from(&node, Some(peer.ip()), &body).await {
                 Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
                 Err(e) => admin_error(&e),
             }
         }
-        ("POST", "/admin/vswitch") => match super::netops::set_vswitch(&node, &body).await {
+        Some(Route::Vswitch) => match super::netops::set_vswitch(&node, &body).await {
             Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
             Err(e) => admin_error(&e),
         },
-        ("POST", "/admin/master-keys") => match master_keys(&node, &body).await {
+        Some(Route::MasterKeys) => match master_keys(&node, &body).await {
             Ok(gens) => {
                 let body = json!({ "anchored": gens }).to_string();
                 reply(StatusCode::OK, body, "application/json")
@@ -1130,7 +1158,7 @@ async fn route(
             Err(e) => admin_error(&e),
         },
         // M10: a Turso token the operator signed, for a node whose own is refused
-        ("POST", "/admin/control-token") => match super::node_token::give(&node, &body).await {
+        Some(Route::ControlToken) => match super::node_token::give(&node, &body).await {
             Ok(until) => reply(
                 StatusCode::OK,
                 json!(azlin_proto::admin_doc::ControlTokenAnswer {
@@ -1142,23 +1170,23 @@ async fn route(
             ),
             Err(e) => admin_error(&e),
         },
-        ("POST", "/admin/allow-downgrade") => match allow_downgrade(&node, &body) {
+        Some(Route::AllowDowngrade) => match allow_downgrade(&node, &body) {
             Ok(v) => {
                 let body = json!({ "allowed": v }).to_string();
                 reply(StatusCode::OK, body, "application/json")
             }
             Err(e) => admin_error(&e),
         },
-        ("POST", "/admin/drain") => {
+        Some(Route::Drain) => {
             node.draining.store(true, Ordering::Relaxed);
             reply(StatusCode::OK, "draining\n".into(), "text/plain")
         }
-        ("GET", "/admin/disks") => reply(
+        Some(Route::Disks) => reply(
             StatusCode::OK,
             json!(node.disks.snapshot(&node)).to_string(),
             "application/json",
         ),
-        ("POST", "/admin/disks/evacuate") => {
+        Some(Route::DisksEvacuate) => {
             let EvacuateRequest { label } = match request(&body) {
                 Ok(r) => r,
                 Err(e) => return admin_error(&e),
@@ -1172,22 +1200,20 @@ async fn route(
                 Err(e) => reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
             }
         }
-        ("POST", "/admin/disks/rebalance") => match super::disks::rebalance(node.clone()) {
+        Some(Route::DisksRebalance) => match super::disks::rebalance(node.clone()) {
             Ok(()) => reply(StatusCode::OK, "rebalancing\n".into(), "text/plain"),
             Err(e) => reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
         },
-        ("GET", "/admin/disks/life") => reply(
+        Some(Route::DisksLife) => reply(
             StatusCode::OK,
             json!(super::disklife::status(&node)).to_string(),
             "application/json",
         ),
-        ("POST", "/admin/disks/burnin") => {
-            disk_answer(super::disklife::start_burnin(&node, &body).await)
-        }
-        ("POST", "/admin/disks/burnin-abort") => {
+        Some(Route::DisksBurnin) => disk_answer(super::disklife::start_burnin(&node, &body).await),
+        Some(Route::DisksBurninAbort) => {
             disk_answer(super::disklife::abort_burnin(&node, &body).await)
         }
-        ("POST", "/admin/disks/rescan") => {
+        Some(Route::DisksRescan) => {
             let found = super::disks::rescan(&node).await;
             reply(
                 StatusCode::OK,
@@ -1195,11 +1221,11 @@ async fn route(
                 "application/json",
             )
         }
-        ("POST", "/admin/undrain") => {
+        Some(Route::Undrain) => {
             node.draining.store(false, Ordering::Relaxed);
             reply(StatusCode::OK, "serving\n".into(), "text/plain")
         }
-        ("POST", "/admin/gc-now") => {
+        Some(Route::GcNow) => {
             // where this node leads, the retention tick first (sessions past their time end and
             // their chunk ids queue, uploads past theirs are aborted); then a GC pass here at once
             let retention = if node.raft.is_leader().await {
@@ -1217,7 +1243,7 @@ async fn route(
                 "application/json",
             )
         }
-        ("POST", "/admin/retention") => match super::repair::retention_tick(&node).await {
+        Some(Route::Retention) => match super::repair::retention_tick(&node).await {
             Ok(r) => reply(StatusCode::OK, format!("{r:?}\n"), "text/plain"),
             Err(e) => reply(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1225,7 +1251,7 @@ async fn route(
                 "text/plain",
             ),
         },
-        ("POST", "/admin/purge-moved") => {
+        Some(Route::PurgeMoved) => {
             // The old copy of a moved bucket, purged through Raft by this block's leader.
             let PurgeMovedRequest { bucket, early } = match request(&body) {
                 Ok(r) => r,
@@ -1289,7 +1315,7 @@ async fn route(
                 ),
             }
         }
-        ("POST", "/admin/purge-archived") => {
+        Some(Route::PurgeArchived) => {
             // The live copy of a locked bucket whose files an operator exported to offline
             // storage and read back there, purged through Raft by this block's leader. The
             // archive holds every object: a move, not a deletion.
@@ -1341,21 +1367,39 @@ async fn route(
                 ),
             }
         }
-        (m, p) if p.starts_with(azlin_proto::admin_doc::Route::PG_PREFIX) => {
-            let (status, body) = super::pg::admin::handle(&node, m, p, &body).await;
-            reply(status, body, "application/json")
-        }
-        ("POST", "/admin/repair-now") => {
+        Some(Route::Image) => match image_push(node.clone(), &body).await {
+            Ok(version) => reply(
+                StatusCode::OK,
+                json!({ "staged": version }).to_string(),
+                "application/json",
+            ),
+            Err(e) => admin_error(&e),
+        },
+        Some(
+            Route::PgStatus
+            | Route::PgCheck
+            | Route::PgLocate
+            | Route::PgDisk
+            | Route::PgObject
+            | Route::PgRepair
+            | Route::PgScrub
+            | Route::PgCompact
+            | Route::PgIndex,
+        ) => pg_answer(&node, method, path, &body).await,
+        // a path under the placement groups' prefix the table does not know: their handler refuses
+        // it in its own words
+        None if path.starts_with(Route::PG_PREFIX) => pg_answer(&node, method, path, &body).await,
+        Some(Route::RepairNow) => {
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
-        ("POST", "/admin/audit") => {
+        Some(Route::Audit) => {
             // A slot audit pass now. `/admin/status` `audit.passes` counts it when it ends.
             node.repair.audit.requested.store(true, Ordering::Relaxed);
             node.repair.audit.kick.notify_one();
             reply(StatusCode::OK, "audit requested\n".into(), "text/plain")
         }
-        ("POST", "/admin/compact") => {
+        Some(Route::Compact) => {
             let raw_secs = if super::s3::auth::test_hooks() {
                 serde_json::from_slice::<azlin_proto::admin_doc::CompactRequest>(&body)
                     .ok()
@@ -1383,7 +1427,7 @@ async fn route(
                 ),
             }
         }
-        ("POST", "/admin/remote-reconcile") => {
+        Some(Route::RemoteReconcile) => {
             if !node.raft.is_leader().await {
                 return reply(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1404,7 +1448,7 @@ async fn route(
                 ),
             }
         }
-        ("POST", "/admin/cold-export") => {
+        Some(Route::ColdExport) => {
             if !node.raft.is_leader().await {
                 return reply(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1429,12 +1473,12 @@ async fn route(
                 ),
             }
         }
-        ("GET", "/admin/offsite") => reply(
+        Some(Route::Offsite) => reply(
             StatusCode::OK,
             json!(super::offsite::status(&node).await).to_string(),
             "application/json",
         ),
-        ("POST", "/admin/offsite/repair") => {
+        Some(Route::OffsiteRepair) => {
             let KeyRequest { bucket, key } = match key_request(&body) {
                 Ok(r) => r,
                 Err(e) => return admin_error(&e),
@@ -1448,7 +1492,7 @@ async fn route(
                 ),
             }
         }
-        ("POST", "/admin/offsite/locate") => {
+        Some(Route::OffsiteLocate) => {
             let KeyRequest { bucket, key } = match key_request(&body) {
                 Ok(r) => r,
                 Err(e) => return admin_error(&e),
@@ -1462,7 +1506,7 @@ async fn route(
                 ),
             }
         }
-        ("POST", "/admin/offsite/restore") => {
+        Some(Route::OffsiteRestore) => {
             if !super::offsite::start_restore(&node) {
                 return reply(
                     StatusCode::CONFLICT,
@@ -1476,7 +1520,7 @@ async fn route(
                 "application/json",
             )
         }
-        ("POST", "/admin/snapshot") => match node.raft.trigger_snapshot().await {
+        Some(Route::Snapshot) => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1484,7 +1528,7 @@ async fn route(
                 "text/plain",
             ),
         },
-        ("POST", "/admin/fault") if super::s3::auth::test_hooks() => {
+        Some(Route::Fault) if super::s3::auth::test_hooks() => {
             // a field the request does not know is refused: a misspelled fault is an error, not
             // a no-op that lets a scenario pass with nothing injected (ARCH27 K13)
             let v: FaultRequest = match serde_json::from_slice(&body) {
@@ -1614,7 +1658,7 @@ async fn route(
             }
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
-        ("GET", "/admin/events") => {
+        Some(Route::Events) => {
             // a GET reads: what the heartbeat has not reported yet, taken by nobody here
             // (REVIEW28 B2-5)
             let docs = events_view_of(
@@ -1630,7 +1674,8 @@ async fn route(
                 "application/json",
             )
         }
-        _ => reply(
+        // the fault hooks of a node that has none, and a path the table does not know
+        Some(Route::Fault) | None => reply(
             StatusCode::NOT_FOUND,
             "no such admin endpoint\n".into(),
             "text/plain",
@@ -1728,7 +1773,7 @@ pub fn start_overdue(budget: Duration) -> Option<&'static str> {
 /// What the waiting admin port answers: `/admin/status` lists the data directories and the step as
 /// its `reason`, anything else is the step. 503 either way.
 fn waiting_body(path: &str, step: &str, disks: usize) -> String {
-    if path == "/admin/status" {
+    if path == Route::Status.path() {
         json!({"ready": false, "reason": step, "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
     } else {
         format!("{step}\n")

@@ -158,14 +158,16 @@ fn statement_bounds(t: &[(Tok, usize)], i: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// One arm of the admin router, `("GET", "/admin/events") => ..`: its method, its path and the
-/// tokens of its body (a block, or an expression up to the arm's `,`).
+/// One arm of an admin router: the routes it answers as (method, path), its pattern's tokens and
+/// the tokens of its body (a block, or an expression up to the arm's `,`).
 struct Arm {
-    method: String,
-    path: String,
+    routes: Vec<(String, String)>,
+    pattern: Vec<(Tok, usize)>,
     body: Vec<(Tok, usize)>,
 }
 
+/// The arms of a router that names its routes by strings, `("GET", "/admin/events") => ..` (the
+/// placement groups' `handle`).
 fn route_arms(code: &str) -> Vec<Arm> {
     let t = tokens(code);
     let mut out = Vec::new();
@@ -210,36 +212,133 @@ fn route_arms(code: &str) -> Vec<Arm> {
             i += 1;
             continue;
         };
-        // the body: a block to its closing brace, else an expression to the arm's comma
-        let mut k = from;
-        let mut depth = 0i32;
-        let block = t.get(from).is_some_and(|(x, _)| x.is_punct('{'));
-        while k < t.len() {
-            match &t[k].0 {
-                Tok::Punct('(' | '[' | '{') => depth += 1,
-                Tok::Punct(')' | ']' | '}') => {
-                    depth -= 1;
-                    if depth == 0 && block {
-                        k += 1;
-                        break;
-                    }
-                    if depth < 0 {
-                        break;
-                    }
-                }
-                Tok::Punct(',') if depth == 0 && !block => break,
-                _ => {}
-            }
-            k += 1;
-        }
+        let k = body_end(&t, from);
         out.push(Arm {
-            method: method.clone(),
-            path: path.clone(),
+            routes: vec![(method.clone(), path.clone())],
+            pattern: t.get(i..from).unwrap_or_default().to_vec(),
             body: t.get(from..k).unwrap_or_default().to_vec(),
         });
         i = k.max(i + 1);
     }
     out
+}
+
+/// Where the body of the arm that starts at `from` ends: a block at its closing brace, else an
+/// expression at the arm's comma (which is not part of it).
+fn body_end(t: &[(Tok, usize)], from: usize) -> usize {
+    let mut k = from;
+    let mut depth = 0i32;
+    let block = t.get(from).is_some_and(|(x, _)| x.is_punct('{'));
+    while k < t.len() {
+        match &t[k].0 {
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => {
+                depth -= 1;
+                if depth == 0 && block {
+                    k += 1;
+                    break;
+                }
+                if depth < 0 {
+                    break;
+                }
+            }
+            Tok::Punct(',') if depth == 0 && !block => break,
+            _ => {}
+        }
+        k += 1;
+    }
+    k.min(t.len())
+}
+
+/// The arms of the node's exhaustive router: the `match` of `fn dispatch` (status.rs), whose
+/// patterns name the routes of the table, `Some(Route::Events)` or `Some(Route::PgStatus |
+/// Route::PgCheck)`, and take `None` for a path the table does not know.
+fn dispatch_arms(code: &str) -> Vec<Arm> {
+    let t = tokens(code);
+    let Some(f) = t
+        .windows(2)
+        .position(|w| w[0].0.is_ident("fn") && w[1].0.is_ident("dispatch"))
+    else {
+        return Vec::new();
+    };
+    let Some(m) = (f..t.len()).find(|&i| t[i].0.is_ident("match")) else {
+        return Vec::new();
+    };
+    let Some(open) = (m..t.len()).find(|&i| t[i].0.is_punct('{')) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut i = open + 1;
+    while i < t.len() && !t[i].0.is_punct('}') {
+        // the pattern, and a guard after it, up to the `=>` at depth 0
+        let mut j = i;
+        let mut depth = 0i32;
+        let mut arrow = None;
+        while j + 1 < t.len() {
+            match &t[j].0 {
+                Tok::Punct('(' | '[' | '{') => depth += 1,
+                Tok::Punct(')' | ']' | '}') => {
+                    depth -= 1;
+                    if depth < 0 {
+                        break;
+                    }
+                }
+                Tok::Punct('=') if depth == 0 && t[j + 1].0.is_punct('>') => {
+                    arrow = Some(j);
+                    break;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        let Some(arrow) = arrow else { break };
+        let pattern: Vec<(Tok, usize)> = t.get(i..arrow).unwrap_or_default().to_vec();
+        let from = arrow + 2;
+        let k = body_end(&t, from);
+        let routes = pattern
+            .windows(4)
+            .filter_map(|w| {
+                let route_path = matches!(
+                    (&w[0].0, &w[1].0, &w[2].0),
+                    (Tok::Ident(r), Tok::Punct(':'), Tok::Punct(':')) if r == "Route"
+                );
+                let Tok::Ident(name) = &w[3].0 else {
+                    return None;
+                };
+                if !route_path {
+                    return None;
+                }
+                Route::ALL
+                    .iter()
+                    .find(|r| format!("{r:?}") == *name)
+                    .map(|r| (r.method().to_string(), r.path().to_string()))
+            })
+            .collect();
+        out.push(Arm {
+            routes,
+            pattern,
+            body: t.get(from..k).unwrap_or_default().to_vec(),
+        });
+        i = k;
+        if t.get(i).is_some_and(|(x, _)| x.is_punct(',')) {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// An arm of `fn dispatch` that is a wildcard: `_ =>`, `Some(_) =>`, or a binding that takes
+/// whatever is left (`other =>`). The match over the table names every route and has none, or a
+/// route added to the table would not fail to compile.
+fn dispatch_wildcards(code: &str) -> Vec<usize> {
+    dispatch_arms(code)
+        .into_iter()
+        .filter(|a| {
+            a.pattern.iter().any(|(t, _)| t.is_ident("_"))
+                || (a.routes.is_empty() && !a.pattern.iter().any(|(t, _)| t.is_ident("None")))
+        })
+        .map(|a| a.pattern.first().map_or(0, |(_, line)| *line))
+        .collect()
 }
 
 /// A `GET` arm that takes: a call of `take_*` (`take_events`, `take_status_events`, `take_window`),
@@ -248,8 +347,8 @@ fn route_arms(code: &str) -> Vec<Arm> {
 /// heartbeat reports from).
 fn get_arm_takes(code: &str) -> Vec<usize> {
     let mut out = Vec::new();
-    for arm in route_arms(code) {
-        if arm.method != "GET" {
+    for arm in route_arms(code).into_iter().chain(dispatch_arms(code)) {
+        if !arm.routes.iter().any(|(method, _)| method == "GET") {
             continue;
         }
         let b = &arm.body;
@@ -314,10 +413,17 @@ fn boundary_no_request_body_is_read_by_hand() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// RF27: a `GET` arm of the admin router takes nothing out of the node.
+/// RF27: a `GET` arm of the admin router takes nothing out of the node. The node's router names its
+/// routes as `Some(Route::Events)` and takes the method from the table; the placement groups'
+/// still match `("GET", "/admin/pg/status")`; both are read.
 #[test]
 fn boundary_a_get_arm_takes_nothing() {
     let planted = |arm: &str| format!("match (method.as_str(), path) {{ {arm} _ => {{}} }}");
+    let in_dispatch = |arm: &str| {
+        format!(
+            "async fn dispatch(which: Option<Route>) {{ match which {{ {arm} None => {{}} }} }}"
+        )
+    };
     let needles = vec![Needle::spanning(
         "a GET arm that takes",
         get_arm_takes,
@@ -328,6 +434,14 @@ fn boundary_a_get_arm_takes_nothing() {
             planted(r#"("GET", "/admin/stats") => reply(node.stats.take_window()),"#),
             planted(r#"("GET", "/admin/x") => { node.queue.drain(..); }"#),
             planted(r#"("GET", "/admin/y") => { node.flag.swap(false, Ordering::Relaxed); }"#),
+            in_dispatch(
+                r#"Some(Route::Events) => { let ev = crate::util::logging::take_events(); reply(ev) }"#,
+            ),
+            in_dispatch(r#"Some(Route::Logs) => reply(node.stats.take_window()),"#),
+            in_dispatch(r#"Some(Route::Status) => { node.flag.swap(false, Ordering::Relaxed); }"#),
+            in_dispatch(
+                r#"Some(Route::PgStatus | Route::PgCheck) => { node.queue.drain(..); reply(a) }"#,
+            ),
         ],
         &[
             planted(
@@ -337,6 +451,11 @@ fn boundary_a_get_arm_takes_nothing() {
                 r#"("POST", "/admin/gc") => { node.gc.wake.notify_one(); let e = take_events(); }"#,
             ),
             planted(r#"("GET", "/admin/z") => reply(node.counts.swap_remove(0)),"#),
+            in_dispatch(
+                r#"Some(Route::Events) => { let ev = crate::util::logging::peek_events(); reply(ev) }"#,
+            ),
+            in_dispatch(r#"Some(Route::Drain) => { node.queue.drain(..); reply(a) }"#),
+            in_dispatch(r#"Some(Route::Offsite) => reply(node.counts.swap_remove(0)),"#),
         ],
     )];
     gate::self_test(&needles);
@@ -346,7 +465,10 @@ fn boundary_a_get_arm_takes_nothing() {
         BOUNDARY.len(),
         "the gate reads all of {BOUNDARY:?}"
     );
-    let arms: usize = files.iter().map(|f| route_arms(&f.text).len()).sum();
+    let arms: usize = files
+        .iter()
+        .map(|f| route_arms(&f.text).len() + dispatch_arms(&f.text).len())
+        .sum();
     assert!(
         arms >= 20,
         "the gate found only {arms} route arms: the router changed shape and the gate no longer reads it"
@@ -360,10 +482,11 @@ fn boundary_a_get_arm_takes_nothing() {
     let status = files.iter().find(|f| f.rel == STATUS);
     let gets: Vec<String> = status
         .map(|f| {
-            route_arms(&f.text)
+            dispatch_arms(&f.text)
                 .into_iter()
-                .filter(|a| a.method == "GET")
-                .map(|a| a.path)
+                .flat_map(|a| a.routes)
+                .filter(|(method, _)| method == "GET")
+                .map(|(_, path)| path)
                 .collect()
         })
         .unwrap_or_default();
@@ -382,11 +505,12 @@ const ALL: [Root; 1] = [Root {
 }];
 
 /// The paths written out in code as strings that start with `/admin/`, and how many of them stand
-/// outside the table in admin_doc.rs: azctl's callers, the harness's scenarios and the router's own
-/// arms. Each of them is checked against the table below, and the count only goes down; whoever
-/// moves a caller onto `Route` lowers it in the same commit. Measured at the start of round 30 (a
-/// scan of every non-test source for the string tokens, 160); the gate reads at most this many.
-const ADMIN_PATHS_WRITTEN_OUT: usize = 160;
+/// outside the table in admin_doc.rs: azctl's callers, the harness's scenarios and the placement
+/// groups' router. Each of them is checked against the table below, and the count only goes down;
+/// whoever moves a caller onto `Route` lowers it in the same commit. Measured at the start of round
+/// 30 (a scan of every non-test source for the string tokens, 160); the node's router names its
+/// routes as `Route` variants since (status.rs held 36 of them), 124.
+const ADMIN_PATHS_WRITTEN_OUT: usize = 124;
 
 /// The first word of a string that starts with a route's path: the path of a message such as
 /// `"/admin/status: {e}"`.
@@ -468,12 +592,31 @@ fn boundary_an_admin_path_in_the_code_is_a_route_of_the_table() {
     );
 }
 
-/// RF27 step 4: the router answers exactly the table. Every `("METHOD", "/admin/...")` arm of the
-/// node's two routers (status.rs `route`, the placement groups' `handle`) is a route of
-/// `admin_doc::Route`, and every route of the table but the image push (read before the match, by
-/// its path) has an arm: a route added to one and not the other fails here, not in a run.
+/// RF27 steps 4 and 8: the router answers exactly the table. The node's router is a match over
+/// `Option<Route>` with an arm for every route of the table and none for a wildcard, so a route
+/// added to the table does not compile until it has its arm (`dispatch_arms` reads them, the compiler
+/// checks them); the placement groups' `handle` still names its routes by strings, and each of them
+/// is a route of the table too. A route in one and not the other fails here, not in a run.
 #[test]
 fn boundary_the_router_answers_exactly_the_route_table() {
+    let planted = |arms: &str| {
+        format!("async fn dispatch(which: Option<Route>) {{ match which {{ {arms} }} }}")
+    };
+    let wildcard = Needle::spanning(
+        "a wildcard arm in the router",
+        dispatch_wildcards,
+        &[
+            planted("Some(Route::Status) => {}, _ => {}"),
+            planted("Some(Route::Status) => {}, other => {}"),
+            planted("Some(Route::Status) => {}, Some(_) => {}, None => {}"),
+        ],
+        &[
+            planted("Some(Route::Status) => {}, None => {}"),
+            planted("Some(Route::Fault) if hooks() => {}, Some(Route::Fault) | None => {}"),
+            planted("Some(Route::Status) => { match x { _ => {} } }, None => {}"),
+        ],
+    );
+    gate::self_test(std::slice::from_ref(&wildcard));
     let files = gate::files(&AZINIT);
     let read = |rel: &str| -> &Code {
         let Some(file) = files.iter().find(|f| f.rel == rel) else {
@@ -482,14 +625,20 @@ fn boundary_the_router_answers_exactly_the_route_table() {
         file
     };
     let mut answered: BTreeSet<(String, String)> = BTreeSet::new();
-    for rel in [STATUS, PG_ADMIN] {
-        for arm in route_arms(&read(rel).text) {
-            answered.insert((arm.method, arm.path));
-        }
+    let node_arms = dispatch_arms(&read(STATUS).text);
+    assert!(
+        node_arms.len() >= 30,
+        "the gate found {} arms of the node's router: it changed shape and the gate no longer reads it",
+        node_arms.len()
+    );
+    for arm in node_arms {
+        answered.extend(arm.routes);
+    }
+    for arm in route_arms(&read(PG_ADMIN).text) {
+        answered.extend(arm.routes);
     }
     let table: BTreeSet<(String, String)> = Route::ALL
         .iter()
-        .filter(|r| **r != Route::Image)
         .map(|r| (r.method().to_string(), r.path().to_string()))
         .collect();
     let only_in_code: Vec<_> = answered.difference(&table).collect();
@@ -498,13 +647,12 @@ fn boundary_the_router_answers_exactly_the_route_table() {
         only_in_code.is_empty() && only_in_table.is_empty(),
         "arms of the router that are no route: {only_in_code:?}; routes of the table with no arm: {only_in_table:?}"
     );
-    // the image push is read before the match, by its method and path
-    let image_read = tokens(&read(STATUS).text)
-        .iter()
-        .any(|(t, _)| matches!(t, Tok::Str(p) if p == Route::Image.path()));
+    let found = gate::hits(
+        std::slice::from_ref(read(STATUS)),
+        std::slice::from_ref(&wildcard),
+    );
     assert!(
-        image_read,
-        "{STATUS} reads {} before its match",
-        Route::Image.path()
+        found.is_empty(),
+        "the node's router has an arm for whatever is left, so a route added to the table is not a compile error: {found:#?}"
     );
 }
