@@ -2001,12 +2001,20 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
             r.note.clone()
         ];
         row.extend(key());
-        match ctl.client.query(&insert, row).await {
-            Ok(_) => {
-                let found = ctl.client.query(&find, key()).await?;
-                return found.first().map(|x| x.i64("id")).ok_or_else(|| {
-                    anyhow::anyhow!("the filing was written and is not there to read")
-                });
+        // the read-back is part of the attempt: a row that was written and whose id could not be
+        // read is found by the next attempt, not reported as a filing that is not recorded
+        let attempt = async {
+            ctl.client.query(&insert, row).await?;
+            let found = ctl.client.query(&find, key()).await?;
+            Ok::<_, HranaError>(found.first().map(|x| x.i64("id")))
+        }
+        .await;
+        match attempt {
+            Ok(Some(id)) => return Ok(id),
+            Ok(None) => {
+                return Err(anyhow::anyhow!(
+                    "the filing was written and is not there to read"
+                ))
             }
             Err(e) => last = Some(e),
         }
