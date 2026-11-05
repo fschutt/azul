@@ -172,7 +172,10 @@ enum Payload {
     None,
     Json(Value),
     /// Bytes as they are, with their content type: the Worker upload's multipart form.
-    Raw { content_type: String, bytes: Vec<u8> },
+    Raw {
+        content_type: String,
+        bytes: Vec<u8>,
+    },
 }
 
 impl Payload {
@@ -403,8 +406,16 @@ impl Api {
         bytes: Vec<u8>,
     ) -> anyhow::Result<Value> {
         let content_type = content_type.to_string();
-        self.call_with(ep, method, path, Payload::Raw { content_type, bytes })
-            .await
+        self.call_with(
+            ep,
+            method,
+            path,
+            Payload::Raw {
+                content_type,
+                bytes,
+            },
+        )
+        .await
     }
 
     async fn call_with(
