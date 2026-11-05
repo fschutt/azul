@@ -9,6 +9,9 @@
 //!   does not parse is a 400 and never "the defaults", and a `GET` arm reads: it takes nothing out of
 //!   the node's buffers.
 
+use std::collections::BTreeSet;
+
+use crate::admin_doc::Route;
 use crate::pins::gate::{self, Allow, Code, Needle, Root};
 use crate::pins::source::{self, Tok};
 
@@ -20,6 +23,10 @@ const AZINIT: [Root; 1] = [Root {
 
 /// The heartbeat and the admin port.
 const STATUS: &str = "iso/crates/azinit/src/s3d/status.rs";
+/// The placement groups' admin routes.
+const PG_ADMIN: &str = "iso/crates/azinit/src/s3d/pg/admin.rs";
+/// The table of routes: the one file that writes the paths out.
+const ROUTE_TABLE: &str = "iso/crates/azlin-proto/src/admin_doc.rs";
 /// The files the admin port's requests are read in.
 const BOUNDARY: [&str; 3] = [
     "iso/crates/azinit/src/s3d/status.rs",
@@ -375,5 +382,141 @@ fn boundary_a_get_arm_takes_nothing() {
     assert!(
         gets.iter().any(|p| p == "/admin/events"),
         "the GET arms the gate read: {gets:?}"
+    );
+}
+
+// ---- RF27 step 4: route literals ----------------------------------------------------------------------
+
+/// Every crate of the backend, production code (as the AR3 gates read it).
+const ALL: [Root; 1] = [Root {
+    dir: "iso/crates",
+    min_files: 300,
+}];
+
+/// The paths written out in code as strings that start with `/admin/`, and how many of them stand
+/// outside the table in admin_doc.rs: azctl's callers, the harness's scenarios and the router's own
+/// arms. Each of them is checked against the table below, and the count only goes down; whoever
+/// moves a caller onto `Route` lowers it in the same commit. Measured at the start of round 30 (a
+/// scan of every non-test source for the string tokens, 160); the gate reads at most this many.
+const ADMIN_PATHS_WRITTEN_OUT: usize = 160;
+
+/// The first word of a string that starts with a route's path: the path of a message such as
+/// `"/admin/status: {e}"`.
+fn path_of(literal: &str) -> &str {
+    literal
+        .split(|c: char| c.is_whitespace() || c == ':' || c == '{' || c == '?')
+        .next()
+        .unwrap_or(literal)
+}
+
+/// The lines of the string literals of `code` that start with `/admin/`, for which `keep` says yes.
+fn admin_strings(code: &str, keep: impl Fn(&str) -> bool) -> Vec<usize> {
+    tokens(code)
+        .into_iter()
+        .filter_map(|(tok, line)| match tok {
+            Tok::Str(text) if text.starts_with(Route::PREFIX) && keep(&text) => Some(line),
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_a_route_path(literal: &str) -> bool {
+    let word = path_of(literal);
+    word == Route::PREFIX.trim_end_matches('/')
+        || Route::ALL.iter().any(|r| r.path() == word)
+        || literal == Route::PREFIX
+        || literal == Route::PG_PREFIX
+}
+
+/// RF27 step 4 (REVIEW28 X-AR4-6): a path that is written out is a route of the table. A typo in one
+/// (`/admin/offsite/repiar`) is a 404 that a run finds, and a route that is renamed in the node leaves
+/// its callers asking for nothing; the table in admin_doc.rs is what both sides name, and this gate
+/// reads every path in the code against it. (The prefixes the router matches on are
+/// `Route::PREFIX` and `Route::PG_PREFIX`.)
+#[test]
+fn boundary_an_admin_path_in_the_code_is_a_route_of_the_table() {
+    let wrong = |code: &str| admin_strings(code, |t| !is_a_route_path(t));
+    let written = |code: &str| admin_strings(code, |_| true);
+    let needles = vec![
+        Needle::spanning(
+            "an admin path that is no route",
+            wrong,
+            &[r#"let url = "/admin/staus";"#.to_string()],
+            &[
+                r#"let url = "/admin/status";"#.to_string(),
+                r#"let said = format!("/admin/status: {e}");"#.to_string(),
+                r#"let other = "/health";"#.to_string(),
+            ],
+        ),
+        Needle::spanning(
+            "an admin path written out",
+            written,
+            &[r#"let url = "/admin/status";"#.to_string()],
+            &[r#"let url = azlin_proto::admin_doc::Route::Status.path();"#.to_string()],
+        ),
+    ];
+    gate::self_test(&needles);
+    let files: Vec<Code> = gate::files(&ALL)
+        .into_iter()
+        .filter(|f| f.rel != ROUTE_TABLE)
+        .collect();
+    let found = gate::hits(&files, &needles);
+    let no_route: Vec<&gate::Hit> = found
+        .iter()
+        .filter(|h| h.needle == "an admin path that is no route")
+        .collect();
+    assert!(
+        no_route.is_empty(),
+        "a path that is no route of admin_doc::Route: {no_route:#?}"
+    );
+    let written_out = found
+        .iter()
+        .filter(|h| h.needle == "an admin path written out")
+        .count();
+    assert!(
+        written_out <= ADMIN_PATHS_WRITTEN_OUT,
+        "{written_out} admin paths are written out, {ADMIN_PATHS_WRITTEN_OUT} at the start of round 30 and \
+         the count only goes down: name a route as `Route::X.path()`"
+    );
+}
+
+/// RF27 step 4: the router answers exactly the table. Every `("METHOD", "/admin/...")` arm of the
+/// node's two routers (status.rs `route`, the placement groups' `handle`) is a route of
+/// `admin_doc::Route`, and every route of the table but the image push (read before the match, by
+/// its path) has an arm: a route added to one and not the other fails here, not in a run.
+#[test]
+fn boundary_the_router_answers_exactly_the_route_table() {
+    let files = gate::files(&AZINIT);
+    let read = |rel: &str| -> &Code {
+        let Some(file) = files.iter().find(|f| f.rel == rel) else {
+            panic!("{rel} is compiled, so the gate reads it");
+        };
+        file
+    };
+    let mut answered: BTreeSet<(String, String)> = BTreeSet::new();
+    for rel in [STATUS, PG_ADMIN] {
+        for arm in route_arms(&read(rel).text) {
+            answered.insert((arm.method, arm.path));
+        }
+    }
+    let table: BTreeSet<(String, String)> = Route::ALL
+        .iter()
+        .filter(|r| **r != Route::Image)
+        .map(|r| (r.method().to_string(), r.path().to_string()))
+        .collect();
+    let only_in_code: Vec<_> = answered.difference(&table).collect();
+    let only_in_table: Vec<_> = table.difference(&answered).collect();
+    assert!(
+        only_in_code.is_empty() && only_in_table.is_empty(),
+        "arms of the router that are no route: {only_in_code:?}; routes of the table with no arm: {only_in_table:?}"
+    );
+    // the image push is read before the match, by its method and path
+    let image_read = tokens(&read(STATUS).text)
+        .iter()
+        .any(|(t, _)| matches!(t, Tok::Str(p) if p == Route::Image.path()));
+    assert!(
+        image_read,
+        "{STATUS} reads {} before its match",
+        Route::Image.path()
     );
 }

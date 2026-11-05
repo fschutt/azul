@@ -948,7 +948,7 @@ async fn handle(
             "text/plain",
         );
     }
-    if !path.starts_with("/admin/") {
+    if !path.starts_with(azlin_proto::admin_doc::Route::PREFIX) {
         return reply(StatusCode::NOT_FOUND, "not found\n".into(), "text/plain");
     }
     let bearer = bearer_of(&req).is_some();
@@ -1347,7 +1347,7 @@ async fn route(
                 ),
             }
         }
-        (m, p) if p.starts_with("/admin/pg/") => {
+        (m, p) if p.starts_with(azlin_proto::admin_doc::Route::PG_PREFIX) => {
             let (status, body) = super::pg::admin::handle(&node, m, p, &body).await;
             reply(status, body, "application/json")
         }

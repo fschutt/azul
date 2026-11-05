@@ -1853,6 +1853,146 @@ impl<T: Serialize> Serialize for Patch<T> {
     }
 }
 
+macro_rules! routes {
+    ($($(#[$doc:meta])* $variant:ident = $method:literal $path:literal;)*) => {
+        /// A route of the node's admin API (ARCH28 RF27 step 4, REVIEW28 X-AR4-6): the one table of
+        /// what the admin port answers, with its method and path. The router (`s3d::status::route`,
+        /// and the placement groups' `pg::admin::handle`) answers exactly these, and a path written
+        /// anywhere else in the code names one of them (`boundary_tests`): a typo in a route used to
+        /// be a 404 found by a run.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Route {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl Route {
+            /// Every route, in the order of the table.
+            pub const ALL: &'static [Route] = &[$(Route::$variant,)*];
+
+            /// The HTTP method.
+            #[must_use]
+            pub const fn method(self) -> &'static str {
+                match self {
+                    $(Route::$variant => $method,)*
+                }
+            }
+
+            /// The path, as the request line carries it.
+            #[must_use]
+            pub const fn path(self) -> &'static str {
+                match self {
+                    $(Route::$variant => $path,)*
+                }
+            }
+        }
+    };
+}
+
+routes! {
+    /// `GET /admin/status`: [`NodeAdminStatus`].
+    Status = "GET" "/admin/status";
+    /// `GET /admin/logs`: the node's log ring.
+    Logs = "GET" "/admin/logs";
+    /// `POST /admin/admin-token`: a rotation, or a renewal the token master signed ([`AdminTokenRequest`], [`RenewRequest`]).
+    AdminToken = "POST" "/admin/admin-token";
+    /// `POST /admin/firewall`: node.toml's `[firewall]`.
+    Firewall = "POST" "/admin/firewall";
+    /// `POST /admin/vswitch`: node.toml's `[vswitch]` ([`VswitchRequest`]).
+    Vswitch = "POST" "/admin/vswitch";
+    /// `POST /admin/master-keys`: the token-master anchors.
+    MasterKeys = "POST" "/admin/master-keys";
+    /// `POST /admin/control-token`: a Turso token the operator signed.
+    ControlToken = "POST" "/admin/control-token";
+    /// `POST /admin/allow-downgrade`: one version below the release floor.
+    AllowDowngrade = "POST" "/admin/allow-downgrade";
+    /// `POST /admin/drain`.
+    Drain = "POST" "/admin/drain";
+    /// `POST /admin/undrain`.
+    Undrain = "POST" "/admin/undrain";
+    /// `GET /admin/disks`.
+    Disks = "GET" "/admin/disks";
+    /// `POST /admin/disks/evacuate` ([`EvacuateRequest`]).
+    DisksEvacuate = "POST" "/admin/disks/evacuate";
+    /// `POST /admin/disks/rebalance`.
+    DisksRebalance = "POST" "/admin/disks/rebalance";
+    /// `GET /admin/disks/life`.
+    DisksLife = "GET" "/admin/disks/life";
+    /// `POST /admin/disks/burnin`.
+    DisksBurnin = "POST" "/admin/disks/burnin";
+    /// `POST /admin/disks/burnin-abort`.
+    DisksBurninAbort = "POST" "/admin/disks/burnin-abort";
+    /// `POST /admin/disks/rescan`.
+    DisksRescan = "POST" "/admin/disks/rescan";
+    /// `POST /admin/gc-now`.
+    GcNow = "POST" "/admin/gc-now";
+    /// `POST /admin/retention`.
+    Retention = "POST" "/admin/retention";
+    /// `POST /admin/purge-moved` ([`PurgeMovedRequest`]).
+    PurgeMoved = "POST" "/admin/purge-moved";
+    /// `POST /admin/purge-archived` ([`PurgeArchivedRequest`]).
+    PurgeArchived = "POST" "/admin/purge-archived";
+    /// `POST /admin/repair-now`.
+    RepairNow = "POST" "/admin/repair-now";
+    /// `POST /admin/audit`.
+    Audit = "POST" "/admin/audit";
+    /// `POST /admin/compact` ([`CompactRequest`]).
+    Compact = "POST" "/admin/compact";
+    /// `POST /admin/remote-reconcile`.
+    RemoteReconcile = "POST" "/admin/remote-reconcile";
+    /// `POST /admin/cold-export` ([`ColdExportRequest`]).
+    ColdExport = "POST" "/admin/cold-export";
+    /// `GET /admin/offsite`.
+    Offsite = "GET" "/admin/offsite";
+    /// `POST /admin/offsite/repair` ([`KeyRequest`]).
+    OffsiteRepair = "POST" "/admin/offsite/repair";
+    /// `POST /admin/offsite/locate` ([`KeyRequest`]).
+    OffsiteLocate = "POST" "/admin/offsite/locate";
+    /// `POST /admin/offsite/restore`.
+    OffsiteRestore = "POST" "/admin/offsite/restore";
+    /// `POST /admin/snapshot`.
+    Snapshot = "POST" "/admin/snapshot";
+    /// `POST /admin/fault`: the test hooks ([`FaultRequest`]); a node without them answers 404.
+    Fault = "POST" "/admin/fault";
+    /// `GET /admin/events`: the pending events, read and not taken.
+    Events = "GET" "/admin/events";
+    /// `POST /admin/image`: an image pushed whole (`azctl image push`).
+    Image = "POST" "/admin/image";
+    /// `GET /admin/pg/status`.
+    PgStatus = "GET" "/admin/pg/status";
+    /// `POST /admin/pg/check`.
+    PgCheck = "POST" "/admin/pg/check";
+    /// `POST /admin/pg/locate`.
+    PgLocate = "POST" "/admin/pg/locate";
+    /// `POST /admin/pg/disk`.
+    PgDisk = "POST" "/admin/pg/disk";
+    /// `POST /admin/pg/object`.
+    PgObject = "POST" "/admin/pg/object";
+    /// `POST /admin/pg/repair`.
+    PgRepair = "POST" "/admin/pg/repair";
+    /// `POST /admin/pg/scrub`.
+    PgScrub = "POST" "/admin/pg/scrub";
+    /// `POST /admin/pg/compact`.
+    PgCompact = "POST" "/admin/pg/compact";
+    /// `POST /admin/pg/index`.
+    PgIndex = "POST" "/admin/pg/index";
+}
+
+impl Route {
+    /// The prefix of every admin path: the router sends anything else to `/health` or a 404.
+    pub const PREFIX: &'static str = "/admin/";
+    /// The prefix of the placement groups' routes (answered by `pg::admin::handle`).
+    pub const PG_PREFIX: &'static str = "/admin/pg/";
+
+    /// The route a request names; none for a method and path no route has.
+    #[must_use]
+    pub fn parse(method: &str, path: &str) -> Option<Route> {
+        Route::ALL
+            .iter()
+            .copied()
+            .find(|r| r.method() == method && r.path() == path)
+    }
+}
+
 /// `POST /admin/vswitch`: `{"vswitch": {..}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`
 /// removes it. A body that names no `vswitch` is [`Patch::Unchanged`], and the route answers 400
 /// (it used to remove the section: B2-11).

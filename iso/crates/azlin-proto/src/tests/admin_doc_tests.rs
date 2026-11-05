@@ -807,3 +807,50 @@ fn rf27_the_post_bodies_read_as_their_types_and_no_other() {
         assert!(req.get("bucket").is_some());
     }
 }
+
+/// RF27 step 4 (REVIEW28 X-AR4-6): the table of the node's admin routes is consistent. Each route has
+/// a method the router knows and a path under the admin prefix, no two routes share a method and a
+/// path (nor a path: a path answers one method), and a route parses back from its own method and
+/// path and from nothing else.
+#[test]
+fn rf27_the_route_table_is_consistent_and_parses_back() {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = std::collections::BTreeSet::new();
+    for r in Route::ALL {
+        assert!(matches!(r.method(), "GET" | "POST"), "{r:?}");
+        assert!(r.path().starts_with(Route::PREFIX), "{r:?}: {}", r.path());
+        assert!(
+            !r.path().ends_with('/') && !r.path().contains(' '),
+            "{r:?}: {}",
+            r.path()
+        );
+        assert!(seen.insert((r.method(), r.path())), "{r:?} twice");
+        assert!(paths.insert(r.path()), "{r:?}: a path answers one method");
+        assert_eq!(Route::parse(r.method(), r.path()), Some(*r));
+        let other = if r.method() == "GET" { "POST" } else { "GET" };
+        assert_eq!(Route::parse(other, r.path()), None, "{r:?} with {other}");
+    }
+    assert_eq!(Route::parse("GET", "/admin/nope"), None);
+    assert_eq!(Route::parse("GET", "/health"), None);
+    assert!(Route::PG_PREFIX.starts_with(Route::PREFIX));
+    for r in Route::ALL {
+        let is_pg = matches!(
+            r,
+            Route::PgStatus
+                | Route::PgCheck
+                | Route::PgLocate
+                | Route::PgDisk
+                | Route::PgObject
+                | Route::PgRepair
+                | Route::PgScrub
+                | Route::PgCompact
+                | Route::PgIndex
+        );
+        assert_eq!(
+            r.path().starts_with(Route::PG_PREFIX),
+            is_pg,
+            "{r:?}: the placement groups' routes, and only they, are under {}",
+            Route::PG_PREFIX
+        );
+    }
+}
