@@ -171,6 +171,33 @@ fn a_long_lived_key_row_is_the_one_ctl_and_the_token_server_wrote() {
     assert_eq!(row(&stmts::access_key(&f, None)), row(&unsigned));
 }
 
+/// REVIEW28 P1-TS5: the statement a node writes its events with cuts a long message as
+/// `node_event` does, and the row it compares and writes is the cut one. The bound was tested on
+/// `node_event` alone; `node_event_once`, which the node calls, wrote the message whole - a row
+/// without a bound, the page that failed for good. Sent again, the same long message is the same
+/// row (the cut text is what the not-exists compares).
+#[test]
+fn p1_ts5_the_nodes_event_statement_cuts_a_long_message_too() {
+    let long = "ä".repeat(10_000);
+    let at = crate::units::UnixSecs::<crate::units::NodeClock>::new(100);
+    let st = stmts::node_event_once(3, at, "error", "restore_failed", &long, 1);
+    // ?1..?6: node, time, level, kind, message, count
+    let Value::Text(held) = &st.args[4] else {
+        panic!("{:?}", st.args)
+    };
+    assert!(
+        held.len() <= stmts::EVENT_MESSAGE_MAX.to_usize(),
+        "{}",
+        held.len()
+    );
+    assert!(held.len() > 1000, "most of it kept");
+    assert!(held.ends_with("(cut)"), "{held}");
+    let again = stmts::node_event_once(3, at, "error", "restore_failed", &long, 1);
+    assert_eq!(st.args, again.args, "the same message is the same row");
+    let short = stmts::node_event_once(3, at, "info", "k", "as it is", 1);
+    assert_eq!(short.args[4], Value::Text("as it is".into()));
+}
+
 /// ARCH27 K8 PATTERN (row LIMITs against sqld's 10 MB answer): a `node_events` message was
 /// stored whole, so a page of rows read by count (the compaction's, `azctl logs`) could pass
 /// the answer limit and fail every time. A message is cut to EVENT_MESSAGE_MAX at a character

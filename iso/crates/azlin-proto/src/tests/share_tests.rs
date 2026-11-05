@@ -164,6 +164,59 @@ fn encoded(s: &str) -> String {
         .collect()
 }
 
+/// Where in `shown` the key `key` is printed, in any form a Debug could print it: the encoding's
+/// name, none when it is nowhere.
+fn key_shown_as(shown: &str, key: &[u8; 32]) -> Option<&'static str> {
+    let forms: [(&'static str, String); 6] = [
+        ("hex", hex::encode(key)),
+        ("upper hex", hex::encode_upper(key)),
+        ("base64", crate::b64(key)),
+        ("base64url", crate::b64url(key)),
+        ("array", format!("{key:?}")),
+        (
+            "decimal",
+            key.iter()
+                .map(|b| b.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    ];
+    forms
+        .into_iter()
+        .find(|(_, form)| shown.contains(form.as_str()))
+        .map(|(name, _)| name)
+}
+
+/// REVIEW28 P1-TS7: the share key is in no encoding in a link's Debug. The check looked for the
+/// key as a Debug array of bytes only, and passed for a Debug that printed it as hex or base64.
+/// The key here has distinct bytes (a repeated byte hides an encoding that prints byte by byte),
+/// and the check itself is proved on a link type that leaks in each form.
+#[test]
+fn p1_ts7_a_share_links_debug_shows_its_key_in_no_encoding_at_all() {
+    // 0x41, 0x44, ...: distinct and printable
+    let key: [u8; 32] = std::array::from_fn(|i| 0x41 + 3 * i as u8);
+    let id = hex::encode(share_id(&key));
+    let link = format!("https://dl.azlin.io/s/{id}#k={}", hex::encode(key));
+    let l = parse_link(&link).expect("reads");
+    assert_eq!(*l.key.expose(), key);
+    let shown = format!("{l:?} {l:#?}");
+    assert!(shown.contains("key: <redacted>"), "{shown}");
+    assert_eq!(key_shown_as(&shown, &key), None, "{shown}");
+    // the oracle can fail: a Debug that prints the key in each of the forms is found in each
+    for (form, text) in [
+        ("hex", hex::encode(key)),
+        ("base64", crate::b64(&key)),
+        ("base64url", crate::b64url(&key)),
+        ("array", format!("{key:?}")),
+    ] {
+        let leaky = format!("ShareLink {{ key: {text} }}");
+        assert!(
+            key_shown_as(&leaky, &key).is_some(),
+            "a Debug that prints the key as {form} is found: {leaky}"
+        );
+    }
+}
+
 #[test]
 fn a_share_link_names_its_key_and_its_manifest_in_either_form() {
     let id = hex::encode(share_id(&KEY));

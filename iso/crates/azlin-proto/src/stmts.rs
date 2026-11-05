@@ -56,6 +56,10 @@ pub fn node_event_once(
     count: i64,
 ) -> Stmt {
     let at = at.get();
+    // cut as `node_event` cuts it, and the cut message is the one compared and written: the node
+    // writes through this statement, and a message of an error body was a row without a bound
+    // (REVIEW28 P1-TS5)
+    let message = event_message(message);
     Stmt::new(
         "insert into node_events(node_id, at, level, kind, message, count) \
          select ?1, ?2, ?3, ?4, ?5, ?6 where not exists (select 1 from node_events \
