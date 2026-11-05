@@ -796,7 +796,7 @@ async fn b3_4_a_draining_disk_the_store_has_not_open_is_not_counted_empty() {
     let dir = root.path().join("azlin-data7");
     std::fs::create_dir_all(dir.join("volumes")).unwrap();
     std::fs::create_dir_all(dir.join("cold")).unwrap();
-    let v1 = crate::s3d::store::Store::open(&[dir.clone()], 1 << 20).unwrap();
+    let v1 = crate::s3d::store::Store::open(std::slice::from_ref(&dir), 1 << 20).unwrap();
     let life = DiskLife::default();
     let paths = crate::s3d::placed::MetaPaths {
         dir: root.path().join("meta"),
