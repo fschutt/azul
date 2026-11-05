@@ -848,13 +848,26 @@ pub fn findings_banner(what: &str) -> Dom {
 /// The banner key of the outcome's Details toggle.
 pub const OUTCOME_DETAILS: &str = "outcome";
 
+/// The outcome's title, with the environment it ran on in front when the window shows another
+/// one by now (a run that was started before the switch).
+#[must_use]
+pub fn outcome_title(s: &AzCtl, o: &Outcome) -> String {
+    match &o.env {
+        Some(env) if o.env != s.env => t_args(
+            "azctl-outcome-on-env",
+            &[("env", Arg::from(env.as_str())), ("title", Arg::from(o.title.as_str()))],
+        ),
+        _ => o.title.clone(),
+    }
+}
+
 /// The last action's outcome on its page, with a Dismiss; azctl's own message of a failure only
 /// under Details.
 #[must_use]
 pub fn outcome_banner(s: &AzCtl, o: &Outcome, app: &RefAny) -> Dom {
     let tone = if o.ok { look::BANNER_OK } else { look::BANNER_BAD };
     let open = s.details.contains(OUTCOME_DETAILS);
-    let mut head = vec![para(o.title.clone(), look::BANNER_TITLE), spacer()];
+    let mut head = vec![para(outcome_title(s, o), look::BANNER_TITLE), spacer()];
     if !o.details.is_empty() {
         let label = if open { "azctl-trouble-hide-details" } else { "azctl-trouble-details" };
         head.push(button(
@@ -1393,6 +1406,12 @@ pub fn confirm_detail(env: &str) -> String {
     t_args("azctl-confirm-env", &[("env", Arg::from(env))])
 }
 
+/// Whether the confirm's plan runs against the LIVE environment: the one it was made on.
+#[must_use]
+pub fn confirm_is_live(c: &Confirm) -> bool {
+    c.env.as_deref().is_some_and(|e| azctl::api::Env::of(e).is_live())
+}
+
 /// The plan's confirm: azul's MessageBox in a Modal - the summary (LIVE: when it is), what it
 /// costs or destroys, the warnings, the steps numbered, the environment it runs on. Confirm runs it with
 /// `--yes` (in the danger face when it costs money, cannot be undone or runs on LIVE); Cancel (and
@@ -1400,7 +1419,8 @@ pub fn confirm_detail(env: &str) -> String {
 #[must_use]
 pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
     let plan = &c.plan;
-    let live = s.is_live();
+    // by the environment the plan was made on, not the one the window shows when it is drawn
+    let live = confirm_is_live(c);
     let title = if live {
         t_args("azctl-confirm-live-title", &[("summary", Arg::from(&plan.summary))])
     } else {
@@ -1415,7 +1435,7 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
     let steps: Vec<AzString> = plan.steps.iter().map(|x| AzString::from(x.as_str())).collect();
     let mut message = MessageBox::create(kind, title, confirm_text(plan, live))
         .with_steps(StringVec::from_vec(steps))
-        .with_detail(confirm_detail(s.env_or_dev()))
+        .with_detail(confirm_detail(c.env.as_deref().unwrap_or(s.env_or_dev())))
         .with_buttons(l10n::labels(&CONFIRM_BUTTONS), CONFIRM_BUTTON)
         .with_on_event(app.clone(), on_confirm_answer as StandardDialogOnEventCallbackType);
     if let Some(w) = warning {

@@ -4094,3 +4094,6 @@ azctl-quit-warn = Beenden lässt sich nicht rückgängig machen.
 azctl-job-providers-set = API des DNS-Anbieters wechseln
 
 azctl-frame-checked = geprüft { $time } UTC
+
+azctl-notice-plan-other-env = Der Plan für { $label } wurde in einer anderen Umgebung erstellt und wird verworfen.
+azctl-outcome-on-env = In { $env }: { $title }

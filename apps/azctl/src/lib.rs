@@ -317,6 +317,9 @@ pub struct Job {
     /// What it is the same thing as: no other change of this flight runs beside it
     /// ([`jobs::flight_of`]); none for a fetch and a stream.
     pub flight: Option<FlightKey>,
+    /// The environment it was started on (`--env`); none for a command that takes none. The window
+    /// can switch environments while it runs: its answer is read against this one (A1-8).
+    pub env: Option<String>,
 }
 
 impl Job {
@@ -332,6 +335,9 @@ pub struct Confirm {
     pub request: ActionRequest,
     pub plan: ActionDoc,
     pub page: Page,
+    /// The environment the plan was made on: the confirm says LIVE by this, never by the
+    /// environment the window shows when it is drawn, and runs on it or not at all (A1-8).
+    pub env: Option<String>,
 }
 
 /// The confirm's buttons, left to right.
@@ -367,6 +373,8 @@ pub struct Outcome {
     pub lines: Vec<String>,
     /// azctl's own message of a failure, shown only under Details (empty: none).
     pub details: String,
+    /// The environment the change ran on, when the window may show another by now (A1-8).
+    pub env: Option<String>,
 }
 
 impl Outcome {
@@ -391,6 +399,7 @@ impl Outcome {
             title,
             lines: Vec::new(),
             details: String::new(),
+            env: None,
         }
     }
 
@@ -418,6 +427,7 @@ impl Outcome {
             title: title.to_string(),
             lines,
             details: f.message.clone(),
+            env: None,
         }
     }
 
@@ -445,6 +455,7 @@ impl Outcome {
             },
             lines,
             details: String::new(),
+            env: None,
         }
     }
 
@@ -455,6 +466,7 @@ impl Outcome {
             title: t("azctl-outcome-form"),
             lines: vec![why.to_string()],
             details: String::new(),
+            env: None,
         }
     }
 
@@ -477,6 +489,7 @@ impl Outcome {
             title: t_args("azctl-outcome-stopped", &[("label", Arg::from(label))]),
             lines,
             details: String::new(),
+            env: None,
         }
     }
 
@@ -502,6 +515,7 @@ impl Outcome {
             },
             lines,
             details: String::new(),
+            env: None,
         }
     }
 }
@@ -677,6 +691,12 @@ impl AzCtl {
                 })
                 .collect(),
         )
+    }
+
+    /// The open confirm was planned on another environment than the window works on now.
+    #[must_use]
+    pub fn confirm_is_stale(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|c| c.env != self.env)
     }
 
     /// What Escape does now ([`jobs::escape_does`]): the open question closes first, else the
@@ -1284,6 +1304,7 @@ fn start_work(
         long: spec.long,
         typed,
         flight,
+        env,
     });
     Some(id)
 }
@@ -1469,6 +1490,12 @@ fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, request: Result<Ac
 
 /// The confirm's Confirm: the plan's arguments with `--yes`.
 fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    // a plan made on another environment than the window works on now never runs (set_env clears
+    // the confirm; this is the second line, A1-8)
+    if s.confirm_is_stale() {
+        decline(s);
+        return;
+    }
     let Some(c) = s.confirm.take() else {
         return;
     };
@@ -1675,7 +1702,9 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             // and read the page again (A1-2)
             Purpose::Run(_) | Purpose::Submit { .. } => {
                 let said = job.progress.lines();
-                s.outcome = Some(Outcome::stopped(page, &ui::job_name(&job), &said, may_have_run_in_part));
+                let mut stopped = Outcome::stopped(page, &ui::job_name(&job), &said, may_have_run_in_part);
+                stopped.env.clone_from(&job.env);
+                s.outcome = Some(stopped);
                 fetch_page(app, s, info, page, true);
             }
             Purpose::Plan(_) => {}
@@ -1686,6 +1715,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
         return;
     }
     let changes = job.purpose.changes();
+    let job_env = job.env.clone();
     let mut parsed = match &done.spawn_error {
         Some(e) => Parsed::Error(Failure {
             kind: azctl::api::kinds::FAILED.to_string(),
@@ -1764,13 +1794,10 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                     body: Body::Action(plan),
                     ..
                 }) if plan.dry_run => {
-                    println!("AZCTL_PLAN {}", request.label());
                     // the confirm runs what the plan showed: its draft, its file
-                    s.confirm = Some(Confirm {
-                        request: request.planned(&plan),
-                        plan,
-                        page,
-                    });
+                    if offer_plan(s, &job_env, &request, plan, page) {
+                        println!("AZCTL_PLAN {}", request.label());
+                    }
                     None
                 }
                 Parsed::Error(f) => Some(f),
@@ -1819,6 +1846,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }
             }
             let ok = finish_change(s, page, request.label(), parsed);
+            outcome_on(s, &job_env);
             release_held(s, id, ok);
             fetch_page(app, s, info, page, true);
         }
@@ -1831,6 +1859,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }
             }
             let ok = finish_change(s, page, &label, parsed);
+            outcome_on(s, &job_env);
             release_held(s, id, ok);
             // a setting changed: the configuration is read again (it says which providers show)
             if label == "config set" {
@@ -1855,6 +1884,37 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
     // one; said once, on the page the call was for
     if let Some(change) = azctl::api::schema_notice() {
         s.outcome = Some(Outcome::schema(page, &change));
+    }
+}
+
+/// A plan that came back: the confirm opens only when it was asked on the environment the window
+/// works on now. A plan that crossed an environment switch is dropped with a word: its steps and
+/// prices are the other environment's, and the confirm would have asked about them under this
+/// one's name (A1-8). Whether it opened.
+fn offer_plan(
+    s: &mut AzCtl,
+    job_env: &Option<String>,
+    request: &ActionRequest,
+    plan: ActionDoc,
+    page: Page,
+) -> bool {
+    if *job_env != s.env {
+        s.say(t_args("azctl-notice-plan-other-env", &[("label", Arg::from(ui::action_words(request.label())))]));
+        return false;
+    }
+    s.confirm = Some(Confirm {
+        request: request.planned(&plan),
+        plan,
+        page,
+        env: job_env.clone(),
+    });
+    true
+}
+
+/// The outcome just made belongs to the environment the job ran on.
+fn outcome_on(s: &mut AzCtl, job_env: &Option<String>) {
+    if let Some(o) = s.outcome.as_mut() {
+        o.env.clone_from(job_env);
     }
 }
 
@@ -3904,6 +3964,7 @@ mod tests {
                 ..ActionDoc::default()
             },
             page: Page::Capacity,
+            env: Some("dev".into()),
         });
         s.start_after_wipe = true;
         decline(&mut s);
@@ -3936,6 +3997,7 @@ mod tests {
             progress: Tail::new(runner::TAIL_LINES),
             long: false,
             typed: None,
+            env: Some(env.to_string()),
         }
     }
 
@@ -4023,6 +4085,56 @@ mod tests {
         let mut s = windowless();
         s.jobs.push(in_flight(8, spec.purpose.clone(), &args, "dev"));
         assert_eq!(admitted(&mut s, &spec, Some("dev")), None, "one click at a time");
+    }
+
+    /// A1-8: a plan asked on trial and answered after the window moved to live opened a confirm
+    /// titled "LIVE: ..." with the steps and prices of the trial plan; Confirm then ran the live
+    /// environment. The plan of another environment is dropped with a word.
+    #[test]
+    fn a1_8_a_plan_asked_on_another_environment_is_dropped() {
+        l10n::in_english();
+        let mut s = windowless();
+        s.env = Some("live".into());
+        let plan = ActionDoc { action: "block order".into(), dry_run: true, ..ActionDoc::default() };
+        let order = order_request();
+        assert!(!offer_plan(&mut s, &Some("trial".to_string()), &order, plan.clone(), Page::Capacity));
+        assert!(s.confirm.is_none(), "no confirm opens over a plan of another environment");
+        assert_eq!(s.notice, "The plan for Order servers was made on another environment and is dropped.");
+        assert!(offer_plan(&mut s, &Some("live".to_string()), &order, plan, Page::Capacity));
+        assert_eq!(s.confirm.as_ref().and_then(|c| c.env.as_deref()), Some("live"));
+        assert!(!s.confirm_is_stale());
+        s.env = Some("trial".into());
+        assert!(s.confirm_is_stale(), "a confirm that outlived a switch never runs");
+    }
+
+    /// A1-8: the confirm says LIVE by the environment its plan was made on.
+    #[test]
+    fn a1_8_the_confirm_is_live_by_its_own_environment() {
+        let confirm = |env: &str| Confirm {
+            request: order_request(),
+            plan: ActionDoc::default(),
+            page: Page::Capacity,
+            env: Some(env.to_string()),
+        };
+        assert!(ui::confirm_is_live(&confirm("live")));
+        assert!(!ui::confirm_is_live(&confirm("trial")), "the window may show live by the time it is drawn");
+    }
+
+    /// A1-8: an outcome of a run that started before a switch names the environment it ran on.
+    #[test]
+    fn a1_8_a_run_started_before_the_switch_names_its_environment() {
+        l10n::in_english();
+        let mut s = windowless();
+        s.env = Some("trial".into());
+        let mut outcome = Outcome::form(Page::Capacity, "x");
+        outcome.title = "Done: Order servers".into();
+        outcome.env = Some("live".into());
+        assert_eq!(ui::outcome_title(&s, &outcome), "On live: Done: Order servers");
+        s.env = Some("live".into());
+        assert_eq!(ui::outcome_title(&s, &outcome), "Done: Order servers", "the window shows that environment");
+        outcome.env = None;
+        s.env = Some("trial".into());
+        assert_eq!(ui::outcome_title(&s, &outcome), "Done: Order servers", "an outcome that names none says none");
     }
 
     /// A step of the recovery key, open and not ticked as stored.
@@ -4172,6 +4284,7 @@ mod tests {
             request: order_request(),
             plan: ActionDoc { action: "block order".into(), dry_run: true, ..ActionDoc::default() },
             page: Page::Capacity,
+            env: Some("dev".into()),
         });
         assert_eq!(s.escape(), EscapeDoes::DeclinePlan, "the open confirm closes first");
         s.stop_ask = Some(2);

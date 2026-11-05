@@ -4096,3 +4096,6 @@ azctl-quit-warn = Quitting cannot be undone.
 azctl-job-providers-set = Switch the DNS provider's API
 
 azctl-frame-checked = checked { $time } UTC
+
+azctl-notice-plan-other-env = The plan for { $label } was made on another environment and is dropped.
+azctl-outcome-on-env = On { $env }: { $title }
