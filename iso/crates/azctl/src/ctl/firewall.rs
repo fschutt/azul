@@ -19,6 +19,7 @@ use super::control::Ctl;
 use super::out::{self, Action};
 use super::providers::adapter::FirewallNode;
 use super::providers::{self, Api};
+use super::target::{Target, TargetKind, Targets};
 
 /// What a node's firewall is made of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -524,9 +525,16 @@ pub fn set_plan(
     let names: Vec<&str> = nodes.iter().map(|(n, _)| n.as_str()).collect();
     let state = if enabled { "on" } else { "off" };
     let summary = format!("turn the node firewall {state}: {}", names.join(", "));
-    let mut a = Action::new("firewall set", true, summary);
-    // off takes a protection away: the confirm wears the danger face
-    a.destructive = !enabled;
+    // off takes a protection away: the confirm wears the danger face and names the nodes
+    let unprotected =
+        (!enabled)
+            .then(|| {
+                Targets::of(nodes.iter().map(|(name, _)| {
+                    Target::own(TargetKind::Node, format!("the firewall of {name}"))
+                }))
+            })
+            .flatten();
+    let mut a = Action::destroying("firewall set", true, summary, unprotected);
     let ranges = |list: &[String]| match list.is_empty() {
         true => "anyone (the token guards it)".to_string(),
         false => list.join(", "),

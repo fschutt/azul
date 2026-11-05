@@ -14,6 +14,7 @@ use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::keychain::{self, Read};
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// The run's variable a window hands a secret in (a database token, a Platform API token, a
 /// secret's value): never an argument, so no command line or log line carries it.
@@ -998,7 +999,7 @@ pub async fn map_key_rotate(
             "this computer holds no cluster-map key for the environment",
         )
     })?;
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "setup map-key-rotate",
         dry_run,
         format!(
@@ -1006,8 +1007,11 @@ pub async fn map_key_rotate(
             current.gen,
             current.gen + 1
         ),
+        Targets::one(Target::own(
+            TargetKind::Key,
+            format!("the cluster-map key of {env}, generation {}", current.gen),
+        )),
     );
-    a.destructive = true;
     a.steps = vec![
         format!(
             "make generation {}, vouched for by generation {}",

@@ -12,6 +12,8 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::target::{Target, Targets};
+
 /// The contract version every document carries.
 pub const CONTRACT: u32 = 1;
 
@@ -509,6 +511,10 @@ pub struct Action {
     pub warnings: Vec<String>,
     pub costs_money: bool,
     pub destructive: bool,
+    /// What a destructive action acts on, as the confirm shows it (X-AR4-25); absent from the
+    /// document of any other.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<Target>,
     pub done: bool,
     pub details: Value,
     pub result: Value,
@@ -525,9 +531,39 @@ impl Action {
             warnings: Vec::new(),
             costs_money: false,
             destructive: false,
+            targets: Vec::new(),
             done: false,
             details: json!({}),
             result: Value::Null,
+        }
+    }
+
+    /// The plan (`dry_run`) or the run of a destructive `action`: it names what it acts on. The
+    /// only way to make an action `destructive` (a gate keeps the field from being set by hand),
+    /// and `targets` cannot be empty.
+    pub fn destructive(
+        action: &str,
+        dry_run: bool,
+        summary: impl Into<String>,
+        targets: Targets,
+    ) -> Action {
+        let mut a = Action::new(action, dry_run, summary);
+        a.destructive = true;
+        a.targets = targets.into_vec();
+        a
+    }
+
+    /// [`Action::destructive`] when the command found something to destroy, a plain action when
+    /// it found none (a load-balancer sync that deletes no record, a firewall turned on).
+    pub fn destroying(
+        action: &str,
+        dry_run: bool,
+        summary: impl Into<String>,
+        targets: Option<Targets>,
+    ) -> Action {
+        match targets {
+            Some(t) => Action::destructive(action, dry_run, summary, t),
+            None => Action::new(action, dry_run, summary),
         }
     }
 

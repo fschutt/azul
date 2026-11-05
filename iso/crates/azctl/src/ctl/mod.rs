@@ -91,6 +91,8 @@ pub mod speed;
 pub mod stack;
 // the local environment's state folder, found or reported missing, and removed only through a proof
 pub mod statedir;
+// what a destructive command acts on, in words a person reads (the action document's `targets`)
+pub mod target;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;

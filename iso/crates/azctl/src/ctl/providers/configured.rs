@@ -14,6 +14,7 @@ use super::schema::{self, Capability, FieldKind, ProviderType};
 use crate::ctl::config::CtlConfig;
 use crate::ctl::out::{self, Action};
 use crate::ctl::secrets;
+use crate::ctl::target::{Target, TargetKind, Targets};
 
 /// A provider as ctl.toml keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,10 +601,14 @@ pub fn remove(cfg: &mut CtlConfig, env: &str, name: &str, dry_run: bool) -> anyh
             format!("no provider {name} in {env} (`azctl providers list`)"),
         ));
     }
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "providers remove",
         dry_run,
         format!("Remove the provider {name} from {env}"),
+        Targets::one(Target::own(
+            TargetKind::Provider,
+            format!("the provider {name} of {env} in ctl.toml"),
+        )),
     );
     a.steps
         .push(format!("ctl.toml: [envs.{env}.providers.{name}] removed"));
@@ -611,7 +616,6 @@ pub fn remove(cfg: &mut CtlConfig, env: &str, name: &str, dry_run: bool) -> anyh
         "kept: its secrets in the secrets repo ({env}/{}.yaml; `azctl secrets edit` removes them)",
         secrets_file(name)
     ));
-    a.destructive = true;
     a.details = json!({ "name": name });
     if dry_run {
         return Ok(a);

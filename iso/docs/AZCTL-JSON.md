@@ -118,6 +118,7 @@ Every mutating command (plan and run) answers with:
 | `warnings` | [string] | what the operator should know before confirming |
 | `costs_money` | bool | the run orders or creates something that is billed |
 | `destructive` | bool | the run deletes, wipes, revokes or blocks something |
+| `targets` | [object] | only when `destructive`: what it acts on, each `{"kind", "words", "claim"}` (`kind`: server, node, disk, bucket, drive, database, folder, key, record, name, link, provider; `words`: the operator's words for it, which the confirm shows; `claim`: `own` read from this environment's registry, `free`, `foreign`, `unknown` named by the arguments and checked against nothing); never empty; absent from any other action |
 | `done` | bool | false in a plan; true when the run completed |
 | `details` | object | the command's plan facts (below) |
 | `result` | object or null | the command's outcome; null in a plan |

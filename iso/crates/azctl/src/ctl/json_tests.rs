@@ -223,14 +223,17 @@ fn a_question_under_json_is_an_error_that_tells_how_to_answer_it() {
 
 #[test]
 fn an_action_document_has_the_fields_the_confirm_dialog_reads() {
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "node provision",
         true,
         "Provision server #2345003 as n2345003",
+        super::target::Targets::one(super::target::Target::own(
+            super::target::TargetKind::Server,
+            "server #2345003",
+        )),
     );
     a.steps.push("node add".into());
     a.warnings.push("wipes the server's disks".into());
-    a.destructive = true;
     a.details = json!({"block": "b2", "slot": 0});
     let v = serde_json::to_value(&a).unwrap();
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -244,6 +247,7 @@ fn an_action_document_has_the_fields_the_confirm_dialog_reads() {
         "result",
         "steps",
         "summary",
+        "targets",
         "warnings",
     ];
     want.sort_unstable();
@@ -252,6 +256,14 @@ fn an_action_document_has_the_fields_the_confirm_dialog_reads() {
     assert_eq!(got, want);
     assert_eq!(v["done"], false);
     assert_eq!(v["result"], Value::Null, "a plan has no result");
+    // X-AR4-25: the confirm names what the action acts on
+    assert_eq!(
+        v["targets"],
+        json!([{ "kind": "server", "words": "server #2345003", "claim": "own" }])
+    );
+    // any other action's document has no `targets` (the GUI and the pin of this test read none)
+    let plain = serde_json::to_value(Action::new("rollout halt", true, "Halt")).unwrap();
+    assert!(plain.get("targets").is_none(), "{plain}");
 }
 
 #[test]

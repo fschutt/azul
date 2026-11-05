@@ -14,6 +14,7 @@ use serde_json::json;
 use super::control::Ctl;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// The forget request for `name` on the node `node` (its name `n3` or its id `3`), or on every
 /// node (`all`, also when neither is given), made at `at`.
@@ -66,15 +67,15 @@ pub async fn forget(
             .join(", "),
     };
     // the operator's own words: the plan's summary is the GUI confirm's title
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "dns forget",
         dry_run,
         format!(
             "{}: this name really doesn't exist any more - forget it (on {on})",
             f.name
         ),
+        Targets::one(Target::new(TargetKind::Name, format!("{} on {on}", f.name))),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "node_config {} = {:?}, signed: at the next poll (30 s) {on} drops {} from its resolver's \
          cache and dns-cache.json and logs a dns_forget event; the next lookup asks the resolvers",

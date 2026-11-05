@@ -32,6 +32,7 @@ pub use super::workers::{
 pub use azlin_token::providers::Mode as PayMode;
 
 use super::api::{call_local, call_mut, call_read, secrets_env, Action, Failure};
+use super::target::{Target, TargetKind, Targets};
 use crate::ctx::Io;
 
 fn now() -> i64 {
@@ -383,15 +384,18 @@ pub fn golive_backup_restore(
             let ex = super::backup::decode(&super::secrets::decrypt(&data)?)?;
             let drill = super::backup::drill(&ex)?;
             let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
-            let mut a = Action::new(
+            let mut a = Action::destructive(
                 "golive backup-restore",
                 dry_run,
                 format!(
                     "Restore the control database of {env} from the export of {}",
                     azlin_proto::time::ymd(ex.made_at)
                 ),
+                Targets::one(Target::own(
+                    TargetKind::Database,
+                    format!("the control database of {env}"),
+                )),
             );
-            a.destructive = true;
             a.steps.push(format!(
             "open {} (made {} in {}): {} tables, {rows} rows, every table loads and matches its digest",
             file.display(),
@@ -513,9 +517,25 @@ fn drill_plan(step: DrillStep, node: Option<&str>) -> Action {
             vec!["the drill's objects and its bucket are deleted".to_string()],
         ),
     };
-    let mut a = Action::new("golive drill", true, summary);
+    let acts_on = match step {
+        DrillStep::Restore => Some(Targets::one(Target::new(
+            TargetKind::Server,
+            match node {
+                Some(n) => format!("the server {n}: the off-site copy is written back onto it"),
+                None => {
+                    "the server the drill started on: the off-site copy is written back onto it"
+                        .to_string()
+                }
+            },
+        ))),
+        DrillStep::Cleanup => Some(Targets::one(Target::new(
+            TargetKind::Bucket,
+            "the drill's test bucket and its objects",
+        ))),
+        _ => None,
+    };
+    let mut a = Action::destroying("golive drill", true, summary, acts_on);
     a.steps = steps;
-    a.destructive = matches!(step, DrillStep::Restore | DrillStep::Cleanup);
     a
 }
 

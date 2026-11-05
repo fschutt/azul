@@ -16,6 +16,7 @@ use serde_json::json;
 use super::config::{config_dir, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 // ---- boot media ------------------------------------------------------------------------------------
 
@@ -348,7 +349,12 @@ pub async fn dns_sync(
         );
         ctl.log_done("ctl", "lb-sync", Some(&detail)).await
     };
-    let mut a = Action::new(
+    let deleted = Targets::of(
+        plan.deletes
+            .iter()
+            .map(|d| Target::new(TargetKind::Record, d.to_string())),
+    );
+    let mut a = Action::destroying(
         "lb sync",
         dry_run,
         format!(
@@ -357,8 +363,8 @@ pub async fn dns_sync(
             plan.updates.len(),
             plan.deletes.len()
         ),
+        deleted,
     );
-    a.destructive = !plan.deletes.is_empty();
     a.warnings.extend(logged);
     for c in &plan.creates {
         a.steps.push(format!("create {c}"));

@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 use super::{dev, keychain};
 use azinit::util::{human_bytes, human_secs, now};
 
@@ -1229,7 +1230,15 @@ impl Ops {
             .first()
             .map(|l| (col(l, "bucket"), l.get("object_key").cloned()))
             .unwrap_or_default();
-        let mut a = Action::new(
+        let blocked = block_link.then(|| {
+            let words = format!("the public link {link_id} on every node");
+            Targets::one(if link.is_empty() {
+                Target::new(TargetKind::Link, words)
+            } else {
+                Target::own(TargetKind::Link, words)
+            })
+        });
+        let mut a = Action::destroying(
             "reports decide",
             dry_run,
             if block_link {
@@ -1237,8 +1246,8 @@ impl Ops {
             } else {
                 format!("Decide report #{id} ({status}): the link stays reachable")
             },
+            blocked,
         );
-        a.destructive = block_link;
         a.steps.push(format!(
             "record the decision on report #{id}: {status}, \"{decision}\""
         ));

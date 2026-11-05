@@ -29,6 +29,7 @@ use serde_json::{json, Map, Value};
 
 use super::dev::{self, DevJson, DevStatusDoc};
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// What a hidden secret reads.
 pub const MASK: &str = "********";
@@ -391,7 +392,13 @@ pub async fn up_sized(
 
 /// The plan of `dev down`: what stops (`running`: each process and its pid) and what goes.
 pub fn down_plan(wipe: bool, running: &[(String, u32)], dir: &Path, dry_run: bool) -> Action {
-    let mut a = Action::new(
+    let wiped = wipe.then(|| {
+        Targets::one(Target::new(
+            TargetKind::Folder,
+            format!("the state folder {} and everything in it", dir.display()),
+        ))
+    });
+    let mut a = Action::destroying(
         "dev down",
         dry_run,
         if wipe {
@@ -399,8 +406,8 @@ pub fn down_plan(wipe: bool, running: &[(String, u32)], dir: &Path, dry_run: boo
         } else {
             "Stop the local environment (its data stays until the next start)"
         },
+        wiped,
     );
-    a.destructive = wipe;
     for (name, pid) in running {
         a.steps.push(format!("stop {name} (pid {pid})"));
     }
@@ -651,12 +658,18 @@ pub async fn drive_create(
 
 /// The plan of `dev drive delete`.
 pub fn drive_delete_plan(drive: &DevDrive, dry_run: bool) -> Action {
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "dev drive delete",
         dry_run,
         format!("Delete the test drive {} (\"{}\")", drive.id, drive.name),
+        Targets::one(Target::own(
+            TargetKind::Drive,
+            format!(
+                "the test drive {} (\"{}\") and its bucket {}",
+                drive.id, drive.name, drive.bucket
+            ),
+        )),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "revoke drive {}: every device of it loses access",
         drive.id
