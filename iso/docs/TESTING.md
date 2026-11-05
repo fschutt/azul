@@ -261,3 +261,25 @@ kernel boot, macOS and Windows host builds, every supply-chain gate of `scripts/
 checks), `iso-weekly.yml` (a 12 h soak, warp, pinned inputs), `iso-kernel-check.yml` (kernel bump + CVE
 check), `iso-release.yml` (the release build, see RELEASES.md). Run one with
 `gh workflow run iso.yml` or from the Actions tab.
+
+### The gates on the CI itself, and the one before a commit
+
+The workflows are read as YAML, not as text. `scripts/workflow_lint.py` (needs PyYAML; `AZ_REQUIRE=1` makes a
+missing module a failure, not a skip) holds ten rules: actions pinned by commit with a version comment,
+`permissions: contents: read`, no input, matrix value or step output inside a `run:` line (it goes through
+`env:`), no secret in the environment of a step that installs or builds, `persist-credentials: false`, every tool
+install pinned and equal to `scripts/tool-pins.toml` (the one place for the versions), a tag input only through
+`.github/actions/release-tag`, no commit id outside `uses:`, a concurrency group that names the inputs that select
+what runs, and no gate excused by `continue-on-error` or `|| true`. `scripts/manifests_built.py` asks that a job
+builds every `Cargo.toml` (the fuzz crate and the Workers are outside the workspace: `--locked`, their lock beside
+them). Both run in the `check` job and in `cargo test` (`ci_gates_tests.rs`), and each rule has a planted case in
+`scripts/test_workflow_lint.py`. A rule is never weakened to pass a workflow: an exception is a row in the
+script's tables, with its reason.
+
+CI is started by hand, so the gate before a commit is `scripts/ci-local.sh`: rustfmt on the changed files,
+clippy `-D warnings --all-targets` per changed crate (CI's line), the Linux build of the node
+(`cargo zigbuild`), the Workers' wasm check, the fuzz crate and the lint. Its last lines say what ran and what did
+not (a missing tool is "not run", never "ok"): paste them into the commit message. Two more gates keep the tree
+honest. Every `#[ignore]` is a row of `scripts/ignored-tests.tsv` with what runs it and why
+(`g10_every_ignored_test_has_a_row`); a commit that moves a golden, a pin or a fixture carries a
+`Pin-Change: <why nothing else moved>` trailer (`g7_no_commit_moved_a_pin_without_a_reason`).

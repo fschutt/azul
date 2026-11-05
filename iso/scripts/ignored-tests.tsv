@@ -1,0 +1,21 @@
+# Every #[ignore] of the repository, once (AR6 G10, ARCH28 RF32; lane rule 6: an ignored test is a tracker row).
+# ci_gates_tests.rs `g10_every_ignored_test_has_a_row` reads every `#[ignore]` attribute of the Rust files under
+# iso/ and apps/azctl/ and compares it with this file both ways: an ignored test without a row fails, a row whose
+# test is not ignored any more fails. Tab separated: file, test, kind, run by, why.
+#
+# kind   env     needs something the unit run has not (a binary, a stack, root): `run by` is the command
+#        helper  a child process another test starts: `run by` names that test
+#        slow    the long form of a test whose short form runs everywhere: `run by` names the job
+#        open    a known failing test (a bug nobody has fixed): `run by` is empty, `why` starts with the register
+#                id of the open row (notes/audits/closeout-2026-11/ISSUES.tsv), and the test fails once the row is closed
+# A new #[ignore] is a row in the same commit. Never ignore a test to turn a run green: that is an `open` row.
+file	test	kind	run by	why
+iso/crates/azctl/src/ctl/schema_tests.rs	c44_vacuum_into_keeps_a_copy_through_sqld	env	AZLIN_SQLD=<sqld binary> cargo test -p azctl --features dev --lib -- --ignored c44_	needs the sqld binary
+iso/crates/azlin-client/tests/vm.rs	signup_put_get_list_delete	env	azctl test client (a running stack)	the AzDrive flows against a running environment
+iso/crates/azlin-client/tests/vm.rs	cas_only_one_writer_wins	env	azctl test client (a running stack)	the AzDrive flows against a running environment
+iso/crates/azlin-client/tests/vm.rs	big_object_multipart_and_parallel_get	env	azctl test client (a running stack)	the AzDrive flows against a running environment
+iso/crates/azlin-client/tests/vm.rs	failover_to_a_direct_node_url	env	azctl test client (a running stack)	the AzDrive flows against a running environment
+iso/crates/azlin-client/tests/vm.rs	s3_over_iroh_roundtrip	env	azctl test client --iroh (a running stack, AZLIN_IROH_NODE)	the same flows over iroh
+iso/crates/azinit/src/s3d/store/shard/tests.rs	crash_child_writes_shards_until_killed	helper	kill_9_during_group_commits_loses_no_receipted_shard	the child the crash test starts and kills; without CRASH_DIR it does nothing
+iso/crates/azinit/src/s3d/ec.rs	independent_rs	slow	iso-nightly.yml job established-tools	the long form of the independent Reed-Solomon check (random lengths up to a full chunk)
+iso/crates/azinit/src/init/supervisor.rs	a_child_started_as_s3d_runs_unprivileged	env	cargo test -- --ignored in the VM (root)	the privilege drop is a setuid: needs root

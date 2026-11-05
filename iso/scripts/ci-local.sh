@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# ci-local.sh - the gate before a commit: the checks CI would run, on what you changed (ARCH27-GATE, ARCH28 RF32,
+# AR6 G9/G13). The CI is manual (the owner starts it by hand), so this is the per-commit gate: rustfmt, clippy,
+# the Linux build of the node, the Workers' wasm check, the fuzz crate, the workflow lint. It installs nothing.
+#
+#   iso/scripts/ci-local.sh                  the files changed since HEAD (staged, unstaged, new)
+#   iso/scripts/ci-local.sh --since REV      the files changed since REV (after a commit: --since HEAD~1)
+#   iso/scripts/ci-local.sh --crate NAME     treat the crate as changed (azctl, azinit, azlin-proto, ...); repeatable
+#   iso/scripts/ci-local.sh --tests          also `cargo test --lib` the changed crates (slow: the coordinator runs the
+#                                            suites at the wave's RUN step, so lanes leave this off)
+#   iso/scripts/ci-local.sh --supply-chain   also the supply-chain gates (AZ_SC_REQUIRE=1 run_all.sh; needs the tools)
+#   iso/scripts/ci-local.sh --fuzz           also check the fuzz crate (it is checked when iso/fuzz changed)
+#
+# The last lines are the RESULT block: paste it into the commit message. It names what ran AND what did not (a
+# missing tool, an untouched area), because "clippy was clean" without the line it ran on is how 9f3bdea5,
+# 436287d0a and 40b8b0e7 reached the tree with errors the CI line finds. Exit status 1 when a check failed;
+# a check that could not run is "not run", never "ok".
+#
+# The clippy line is CI's (iso.yml, job check: `cargo clippy --workspace --all-targets --features azctl/dev --
+# -D warnings`), here per changed crate with that crate's own `dev` feature; ci_gates_tests.rs compares the two.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+ISO="$ROOT/iso"
+
+export AZ_KEYRING="${AZ_KEYRING:-memory}" AZLIN_KEYCHAIN="${AZLIN_KEYCHAIN:-file}" AZLIN_KEYCHAIN_PASSPHRASE="${AZLIN_KEYCHAIN_PASSPHRASE:-test}" CARGO_INCREMENTAL=0
+# the lowest priority and three jobs: other builds share the machine (the lane rules)
+CARGO=(nice -n 10 cargo)
+JOBS=(-j 3)
+
+since="" tests=0 supply=0 fuzz=0
+crates=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --since) since="${2:?--since REV}"; shift ;;
+    --crate) crates+=("${2:?--crate NAME}"); shift ;;
+    --tests) tests=1 ;;
+    --supply-chain) supply=1 ;;
+    --fuzz) fuzz=1 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+ok=()
+failed=()
+skipped=()
+step() { printf '\n== %s\n' "$*"; }
+good() { ok+=("$1"); printf '[ok] %s\n' "$1"; }
+bad() { failed+=("$1"); printf '[FAIL] %s\n' "$1"; }
+skip() { skipped+=("$1: $2"); printf '[not run] %s: %s\n' "$1" "$2"; }
+# run LABEL COMMAND...: the command, its output shown; the label is ok or FAIL
+run() {
+  local label="$1"; shift
+  printf '$ %s\n' "$*"
+  if "$@"; then good "$label"; else bad "$label"; fi
+}
+# within DIR LABEL COMMAND...: run in another directory and come back (no subshell: the lists above stay ours)
+within() {
+  local dir="$1" old="$PWD"; shift
+  cd "$dir" || { bad "$1 (no directory $dir)"; return 1; }
+  run "$@"
+  cd "$old" || return 1
+}
+
+cd "$ROOT" || exit 2
+if [ -n "$since" ]; then
+  changed="$(git diff --name-only "$since" -- | sort -u)"
+else
+  changed="$( { git diff --name-only HEAD --; git ls-files --others --exclude-standard; } | sort -u)"
+fi
+# what still exists (a deleted file has nothing to format)
+existing=()
+while IFS= read -r f; do
+  if [ -n "$f" ] && [ -e "$f" ]; then existing+=("$f"); fi
+done <<EOF
+$changed
+EOF
+
+# the crates of iso/ that changed: iso/crates/<name>/...
+while IFS= read -r f; do
+  case "$f" in iso/crates/*/*) c="${f#iso/crates/}"; crates+=("${c%%/*}") ;; esac
+done <<EOF
+$changed
+EOF
+if [ ${#crates[@]} -gt 0 ]; then
+  sorted="$(printf '%s\n' "${crates[@]}" | sort -u)"
+  crates=()
+  while IFS= read -r c; do crates+=("$c"); done <<EOF
+$sorted
+EOF
+fi
+
+# touches PREFIX...: whether a changed file starts with one of them
+touches() {
+  local p f
+  for f in "${existing[@]+"${existing[@]}"}"; do
+    for p in "$@"; do
+      case "$f" in "$p"*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+has_crate() { local c; for c in "${crates[@]+"${crates[@]}"}"; do [ "$c" = "$1" ] && return 0; done; return 1; }
+
+printf 'ci-local: %d changed files; crates: %s\n' "${#existing[@]}" "${crates[*]:-none}"
+
+# --- rustfmt on the changed files only (never `cargo fmt --all`: it also formats the path dependencies) -------------
+step "rustfmt --check on the changed .rs files"
+rs=()
+for f in "${existing[@]+"${existing[@]}"}"; do
+  case "$f" in
+    */target/*) ;;
+    *.rs) rs+=("$ROOT/$f") ;;
+  esac
+done
+if [ ${#rs[@]} -eq 0 ]; then
+  skip "rustfmt" "no .rs file changed"
+elif ! command -v rustfmt >/dev/null; then
+  skip "rustfmt" "rustfmt is not installed"
+else
+  run "rustfmt --check (${#rs[@]} files)" rustfmt --edition 2021 --check "${rs[@]}"
+fi
+
+# --- clippy per changed crate: CI's line, with that crate's own dev feature ----------------------------------------------
+dev_for() { case "$1" in azctl|azinit) echo dev ;; esac; }
+step "clippy --all-targets -D warnings per changed crate (CI: cargo clippy --workspace --all-targets --features azctl/dev -- -D warnings)"
+if [ ${#crates[@]} -eq 0 ]; then
+  skip "clippy" "no crate of iso/crates changed"
+else
+  for c in "${crates[@]}"; do
+    f="$(dev_for "$c")"
+    if [ -n "$f" ]; then
+      within "$ISO" "clippy $c" "${CARGO[@]}" clippy -p "$c" --all-targets --features "$f" "${JOBS[@]}" -- -D warnings
+    else
+      within "$ISO" "clippy $c" "${CARGO[@]}" clippy -p "$c" --all-targets "${JOBS[@]}" -- -D warnings
+    fi
+  done
+fi
+
+# --- the node for Linux: init/ is cfg(target_os = "linux") and does not compile on a Mac or Windows host -------------------
+step "the node for x86_64-unknown-linux-gnu (azinit; init/ compiles only there)"
+if has_crate azinit || touches iso/image/; then
+  if ! command -v cargo-zigbuild >/dev/null; then
+    skip "zigbuild azinit x86_64-unknown-linux-gnu" "cargo-zigbuild is not installed"
+  elif ! rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-linux-gnu; then
+    skip "zigbuild azinit x86_64-unknown-linux-gnu" "the rust target x86_64-unknown-linux-gnu is not installed"
+  else
+    within "$ISO" "zigbuild check azinit x86_64-unknown-linux-gnu" "${CARGO[@]}" zigbuild check --target x86_64-unknown-linux-gnu -p azinit --features dev "${JOBS[@]}"
+  fi
+else
+  skip "zigbuild azinit" "azinit did not change"
+fi
+
+# --- the Workers (wasm32; outside the workspace, so nothing above reaches them) ---------------------------------------------
+step "the Workers (CI: iso.yml job workers - fmt, check --locked, clippy --locked -D warnings in each directory)"
+workers=0
+for w in token watcher; do
+  if touches "iso/azworker/$w/"; then
+    workers=1
+    if [ ! -d "$ISO/azworker/$w" ]; then bad "worker $w (no directory)"; continue; fi
+    within "$ISO/azworker/$w" "worker $w: cargo fmt -- --check" cargo fmt -- --check
+    within "$ISO/azworker/$w" "worker $w: cargo check --locked" "${CARGO[@]}" check --locked "${JOBS[@]}"
+    within "$ISO/azworker/$w" "worker $w: cargo clippy --locked" "${CARGO[@]}" clippy --locked "${JOBS[@]}" -- -D warnings
+  fi
+done
+if [ "$workers" = 0 ]; then skip "workers" "iso/azworker did not change"; fi
+
+# --- the fuzz crate (outside the workspace; `cargo fuzz run` builds only the target it is asked for) ---------------------------
+step "the fuzz crate (CI: iso.yml job check - cargo check --manifest-path fuzz/Cargo.toml --bins --locked)"
+if [ "$fuzz" = 1 ] || touches iso/fuzz/; then
+  within "$ISO" "fuzz crate: every target" "${CARGO[@]}" check --manifest-path fuzz/Cargo.toml --bins --locked "${JOBS[@]}"
+else
+  skip "fuzz crate" "iso/fuzz did not change (--fuzz checks it anyway)"
+fi
+
+# --- the workflows and the manifests (python3 with PyYAML; AZ_REQUIRE=1 makes a missing module a failure) ---------------------
+step "the workflow lint and the manifests nobody builds"
+if touches .github/ iso/scripts/workflow_lint.py iso/scripts/manifests_built.py iso/scripts/tool-pins.toml iso/scripts/ci-requirements.txt iso/Cargo.toml Cargo.toml apps/azctl/Cargo.toml iso/fuzz/Cargo.toml iso/azworker/; then
+  within "$ISO" "workflow lint (WL1-WL10)" env AZ_REQUIRE=1 python3 scripts/workflow_lint.py
+  within "$ISO" "manifests_built" env AZ_REQUIRE=1 python3 scripts/manifests_built.py
+else
+  skip "workflow lint, manifests_built" "no workflow, manifest or lint file changed"
+fi
+
+# --- the supply-chain gates and the tests, on request ----------------------------------------------------------------------------------
+if [ "$supply" = 1 ]; then
+  step "the supply-chain gates (run_all.sh, every tool required)"
+  within "$ISO" "supply-chain gates" env AZ_SC_REQUIRE=1 scripts/supply-chain/run_all.sh
+else
+  skip "supply-chain gates" "--supply-chain not given"
+fi
+if [ "$tests" = 1 ] && [ ${#crates[@]} -gt 0 ]; then
+  step "cargo test --lib per changed crate"
+  for c in "${crates[@]}"; do
+    f="$(dev_for "$c")"
+    if [ -n "$f" ]; then
+      within "$ISO" "test $c" "${CARGO[@]}" test -p "$c" --features "$f" --lib --no-fail-fast "${JOBS[@]}"
+    else
+      within "$ISO" "test $c" "${CARGO[@]}" test -p "$c" --lib --no-fail-fast "${JOBS[@]}"
+    fi
+  done
+else
+  skip "tests" "--tests not given (they run at the wave's RUN step)"
+fi
+if touches apps/azctl/; then
+  skip "AzCtl (apps/azctl)" "the GUI links libazul: check it with AZ_LINK_PATH=<azul>/target/release/libazul.a cargo check -p AzCtl --all-targets"
+fi
+
+# --- the result block -----------------------------------------------------------------------------------------------------------------
+printf '\n== ci-local result (paste it into the commit message)\n'
+printf 'ci-local:\n'
+for x in "${ok[@]+"${ok[@]}"}"; do printf '  ok: %s\n' "$x"; done
+for x in "${failed[@]+"${failed[@]}"}"; do printf '  FAILED: %s\n' "$x"; done
+for x in "${skipped[@]+"${skipped[@]}"}"; do printf '  not run: %s\n' "$x"; done
+[ ${#failed[@]} -eq 0 ]

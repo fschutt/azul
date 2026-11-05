@@ -1,9 +1,23 @@
 //! ARCH27 RF12, the CI half (K9-14, C34, n11): the workflows run every supply-chain gate and
 //! excuse none, the Workers' deny.toml are iso's, cargo audit takes deny.toml's ignores, the
 //! nightly's witness test is one that exists, and docs/COMMANDS.md is checked against the built
-//! azctl.
+//! azctl. And ARCH28 RF32 (REVIEW28 T2-*): the workflows are read as YAML, not as text -
+//! `iso/scripts/workflow_lint.py` holds WL1-WL10 and these tests ask it (`--runs` for the run
+//! scripts) - every manifest is built, the fuzz crate resolves and its matrix is its manifest's,
+//! every `#[ignore]` and every moved pin is accounted for, and `iso/scripts/ci-local.sh` runs what
+//! the `check` job runs.
+//!
+//! The workflows are `workflow_dispatch` only (the owner starts CI by hand), so no gate they hold
+//! runs on a push: what these tests certify is their structure, and they run in every `cargo test`;
+//! ci-local.sh is the per-commit gate that runs the same checks (REVIEW28 C2-TS5).
+//!
+//! The Python tools need python3 with PyYAML (and Python 3.11 for tomllib). Without them a test says
+//! SKIP, unless `AZ_REQUIRE=1` (CI sets it): then it fails, because a gate that passes by not
+//! running is no gate.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -14,29 +28,82 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// The lines of `text` that run something (`run:` lines and the lines of a `run: |` block).
-fn run_lines(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut block: Option<usize> = None;
-    for line in text.lines() {
-        let indent = line.len() - line.trim_start().len();
-        if let Some(b) = block {
-            if line.trim().is_empty() || indent > b {
-                out.push(line.trim().to_string());
-                continue;
-            }
-            block = None;
-        }
-        let t = line.trim_start();
-        let Some(cmd) = t.strip_prefix("run:").or_else(|| t.strip_prefix("- run:")) else {
-            continue;
-        };
-        match cmd.trim() {
-            "|" | ">" => block = Some(indent),
-            one => out.push(one.to_string()),
-        }
+/// `AZ_REQUIRE=1`: a tool that is missing fails the test that wanted it instead of skipping it.
+fn required() -> bool {
+    std::env::var("AZ_REQUIRE").is_ok_and(|v| v == "1")
+}
+
+/// Whether python3 with PyYAML and tomllib is there; the test returns when it is not (and says so),
+/// or fails under AZ_REQUIRE=1.
+fn python() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    let ok = *OK.get_or_init(|| {
+        Command::new("python3")
+            .args(["-c", "import yaml, tomllib"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if !ok {
+        assert!(
+            !required(),
+            "AZ_REQUIRE=1 and python3 with PyYAML and tomllib is missing (pip3 install PyYAML==6.0.2; Python 3.11 or later)"
+        );
+        eprintln!("SKIP: python3 with PyYAML and tomllib is not installed (the workflow gates did not run)");
     }
-    out
+    ok
+}
+
+/// Runs `python3 iso/scripts/<script> <args>` in the repository: (exit code, stdout and stderr).
+fn script(script: &str, args: &[&str]) -> (i32, String) {
+    let out = Command::new("python3")
+        .arg(repo().join("iso/scripts").join(script))
+        .args(args)
+        .current_dir(repo())
+        .output()
+        .unwrap_or_else(|e| panic!("python3 {script}: {e}"));
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// One `run:` step as the lint reads it (`workflow_lint.py --runs`): the YAML parsed, not scanned.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Run {
+    file: String,
+    job: Option<String>,
+    step: String,
+    working_directory: Option<String>,
+    lines: Vec<String>,
+    script: String,
+    continue_on_error: bool,
+}
+
+/// Every `run:` step of the workflows and composite actions, in file order; None where the Python
+/// tools are missing (see [`python`]).
+fn runs() -> Option<&'static Vec<Run>> {
+    static RUNS: OnceLock<Option<Vec<Run>>> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        if !python() {
+            return None;
+        }
+        let (code, text) = script("workflow_lint.py", &["--runs"]);
+        assert_eq!(code, 0, "workflow_lint.py --runs: {text}");
+        Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("--runs said {e}: {text}")))
+    })
+    .as_ref()
+}
+
+/// The non-blank lines of the `run:` steps of workflow `file` (its file name), of `job` if named.
+fn lines(file: &str, job: Option<&str>) -> Vec<String> {
+    runs()
+        .map(|all| {
+            all.iter()
+                .filter(|r| r.file.ends_with(&format!("workflows/{file}")))
+                .filter(|r| job.is_none() || r.job.as_deref() == job)
+                .flat_map(|r| r.lines.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// n11: the Workers' deny.toml are copies of iso's, so the policy cannot drift between them.
@@ -52,52 +119,51 @@ fn rf12_pin_workers_deny_toml() {
 
 /// K9-14, C34: CI runs every supply-chain gate (run_all.sh: lockfile, build-script digests,
 /// environment reads, cargo-deny, cargo-audit, cargo-vet) with every tool required, the weekly run
-/// with the cooldown floor too, and no workflow excuses a gate's failure with `|| true`.
+/// with the cooldown floor too, and no workflow excuses a gate's failure with `|| true` or with
+/// `continue-on-error` (read from the YAML: the old check looked at `run:` lines only and never saw
+/// the key on a line of its own, REVIEW28 C2-TS5, X-AR4-34).
 #[test]
 fn k9_14_ci_runs_every_supply_chain_gate_and_excuses_none() {
-    let iso = read(".github/workflows/iso.yml");
-    let weekly = read(".github/workflows/iso-weekly.yml");
-    let audit_job = iso
-        .split("\n  audit:\n")
-        .nth(1)
-        .and_then(|j| j.split("\n  # ").next())
-        .expect("iso.yml has its audit job");
-    let runs = run_lines(audit_job);
+    let Some(all_runs) = runs() else { return };
+    let audit = lines("iso.yml", Some("audit"));
     assert!(
-        runs.iter()
+        audit
+            .iter()
             .any(|l| l == "AZ_SC_REQUIRE=1 scripts/supply-chain/run_all.sh"),
-        "the audit job runs every gate with the tools required: {runs:?}"
+        "the audit job runs every gate with the tools required: {audit:?}"
     );
     assert!(
-        runs.iter()
-            .any(|l| l.contains("cargo install") && l.contains("cargo-vet")),
-        "cargo-vet is installed: {runs:?}"
+        audit
+            .iter()
+            .any(|l| l.starts_with("cargo install cargo-vet ")),
+        "cargo-vet is installed: {audit:?}"
     );
     assert!(
-        run_lines(&weekly)
+        lines("iso-weekly.yml", None)
             .iter()
             .any(|l| l.contains("AZ_SC_REQUIRE=1 scripts/supply-chain/run_all.sh --with-cooldown")),
         "the weekly run has the cooldown floor"
     );
     let gates = ["cargo deny", "cargo audit", "cargo vet", "run_all.sh"];
-    let mut workflows = 0;
-    for wf in std::fs::read_dir(repo().join(".github/workflows")).unwrap() {
-        // a workflow the walk cannot read fails, it is never skipped
-        let wf = wf.unwrap();
-        let text = std::fs::read_to_string(wf.path())
-            .unwrap_or_else(|e| panic!("{}: {e}", wf.path().display()));
-        workflows += 1;
-        for l in run_lines(&text) {
+    let mut files = std::collections::BTreeSet::new();
+    for r in all_runs {
+        files.insert(r.file.clone());
+        for l in &r.lines {
             if gates.iter().any(|g| l.contains(g)) {
-                assert!(
-                    !l.contains("|| true") && !l.contains("continue-on-error"),
-                    "{}: a gate excused: {l}",
-                    wf.path().display()
-                );
+                assert!(!l.contains("|| true"), "{}: a gate excused: {l}", r.file);
             }
         }
+        if r.continue_on_error {
+            assert!(
+                !r.lines.iter().any(|l| gates.iter().any(|g| l.contains(g))),
+                "{}: step {} runs a gate and may fail: {:?}",
+                r.file,
+                r.step,
+                r.lines
+            );
+        }
     }
-    assert!(workflows >= 5, "{workflows} workflows read");
+    assert!(files.len() >= 5, "{} files read: {files:?}", files.len());
     // the gates need azul's scripts beside the contract crate
     let sibling = read(".github/actions/azul-sibling/action.yml");
     assert!(
@@ -158,8 +224,10 @@ fn c34_every_ignored_advisory_is_in_deny_toml_with_its_reason() {
 /// passed every night.
 #[test]
 fn rf12_the_nightly_s_independent_rs_step_names_a_test_that_exists() {
-    let nightly = read(".github/workflows/iso-nightly.yml");
-    let runs = run_lines(&nightly);
+    let runs = lines("iso-nightly.yml", None);
+    if runs.is_empty() {
+        return;
+    }
     let i = runs
         .iter()
         .position(|l| l.contains("independent_rs"))
@@ -204,8 +272,10 @@ fn rf12_the_nightly_s_independent_rs_step_names_a_test_that_exists() {
 /// it built, and runs the generator's own tests.
 #[test]
 fn rf12_ci_checks_commands_md_against_the_built_azctl() {
-    let iso = read(".github/workflows/iso.yml");
-    let runs = run_lines(&iso);
+    let runs = lines("iso.yml", None);
+    if runs.is_empty() {
+        return;
+    }
     assert!(
         runs.iter()
             .any(|l| l == "python3 scripts/gen_commands_md.py --check target/debug/azctl"),
@@ -223,13 +293,6 @@ fn rf12_ci_checks_commands_md_against_the_built_azctl() {
         .position(|l| l.contains("gen_commands_md.py --check"))
         .unwrap();
     assert!(build < check, "the check runs after the build");
-}
-
-/// The line reader of these tests: `run:` lines and `run: |` blocks, nothing else.
-#[test]
-fn run_lines_reads_one_liners_and_blocks() {
-    let wf = "steps:\n  - name: a\n    run: echo one\n  - name: b\n    run: |\n      first\n      second\n  - name: c\n    with:\n      x: run: no\n";
-    assert_eq!(run_lines(wf), vec!["echo one", "first", "second"]);
 }
 
 /// ARCH27 RF12, the hand-kept lists of K9 (ae0efa7e, 103678e5, 4a89d797): local/e2e.sh's list of
@@ -282,24 +345,22 @@ fn rf12_e2e_sh_takes_its_check_names_from_its_check_lines() {
 }
 
 /// C29: the Workers are workspaces of their own, which iso's fmt job does not reach: the workers
-/// job checks their formatting.
+/// job checks their formatting, in each Worker's directory.
 #[test]
 fn c29_the_workers_formatting_is_checked() {
-    let iso = read(".github/workflows/iso.yml");
-    let workers = iso
-        .split("\n  workers:\n")
-        .nth(1)
-        .and_then(|j| j.split("\n  # ").next())
-        .expect("iso.yml has its workers job");
-    assert!(
-        workers.contains("working-directory: iso/azworker/${{ matrix.worker }}"),
+    let Some(all_runs) = runs() else { return };
+    let fmt = all_runs
+        .iter()
+        .find(|r| {
+            r.file.ends_with("workflows/iso.yml")
+                && r.job.as_deref() == Some("workers")
+                && r.lines.iter().any(|l| l == "cargo fmt -- --check")
+        })
+        .expect("the workers job checks formatting");
+    assert_eq!(
+        fmt.working_directory.as_deref(),
+        Some("iso/azworker/${{ matrix.worker }}"),
         "the job runs in each Worker"
-    );
-    assert!(
-        run_lines(workers)
-            .iter()
-            .any(|l| l == "cargo fmt -- --check"),
-        "{workers}"
     );
 }
 
@@ -760,4 +821,988 @@ esac
         line("b-allowed").is_some_and(|l| l.contains("not run (allowed:")),
         "{summary}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// ARCH28 RF32: the workflows and the manifests are read as what they are (REVIEW28 T2-*, X-AR4-*)
+// ---------------------------------------------------------------------------------------------
+
+/// X-AR4-34, C2-TS5: the repository's workflows and composite actions hold WL1-WL10 (workflow_lint.py).
+/// A finding is a line `path:line: WLn: what`. Never weaken a rule to make a workflow pass: fix the
+/// workflow (the tables of exceptions in the script carry a reason each).
+#[test]
+fn x_ar4_34_the_workflow_lint_finds_nothing() {
+    if !python() {
+        return;
+    }
+    let (code, text) = script("workflow_lint.py", &[]);
+    assert_eq!(code, 0, "workflow_lint.py:\n{text}");
+}
+
+/// The lint's and the manifests script's own tests (each rule has a planted case it must find and a
+/// clean one it must not): an oracle nothing tests may be one that cannot fail (ARCH28 rule 22).
+#[test]
+fn x_ar4_34_the_lint_and_manifest_scripts_pass_their_own_tests() {
+    if !python() {
+        return;
+    }
+    for file in [
+        "test_workflow_lint.py",
+        "test_manifests_built.py",
+        "test_wrangler_deploy_config.py",
+    ] {
+        let out = Command::new("python3")
+            .args(["-m", "unittest"])
+            .arg(format!("scripts/{file}"))
+            .current_dir(repo().join("iso"))
+            .env("AZ_REQUIRE", if required() { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{file}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// T2-2, X-AR4-35: every Cargo.toml is a member of a workspace a workflow builds, or is built by
+/// `--manifest-path` / a `working-directory:` with `--locked` and its lock beside it.
+#[test]
+fn t2_2_every_manifest_is_built_by_a_job() {
+    if !python() {
+        return;
+    }
+    let (code, text) = script("manifests_built.py", &[]);
+    assert_eq!(code, 0, "manifests_built.py:\n{text}");
+}
+
+/// A workflow as it was before the fix, written to a temporary file named `name`, linted: (clean?, the
+/// lint's report). The rules look at the file's name for their exceptions, so `iso.yml` is iso.yml.
+fn lint_planted(name: &str, yaml: &str) -> Option<(bool, String)> {
+    if !python() {
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(name);
+    std::fs::write(&file, yaml).unwrap();
+    let (code, text) = script("workflow_lint.py", &[file.to_str().unwrap()]);
+    Some((code == 0, text))
+}
+
+/// A planted workflow must be found by the rule: its report names `rule` (the first RED of each
+/// finding, kept as a test so the lint cannot go blind to it).
+fn assert_found(rule: &str, name: &str, yaml: &str) {
+    let Some((clean, text)) = lint_planted(name, yaml) else {
+        return;
+    };
+    assert!(!clean, "{rule} found nothing in the planted {name}");
+    assert!(
+        text.contains(&format!(": {rule}: ")),
+        "{rule} not reported:\n{text}"
+    );
+}
+
+const HEAD: &str = "name: t\non:\n  workflow_dispatch:\n    inputs:\n      jobs: {description: x, default: ''}\npermissions:\n  contents: read\n";
+const PINNED: &str = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2";
+
+macro_rules! planted {
+    ($name:ident, $rule:literal, $file:literal, $yaml:expr) => {
+        #[test]
+        fn $name() {
+            assert_found($rule, $file, &$yaml);
+        }
+    };
+}
+
+planted!(
+    t2_6_a_workflow_with_an_azul_commit_of_its_own_is_found,
+    "WL8",
+    "azctl-standalone.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    env:\n      AZUL: e7a31f5f2cc5c2feb705b86162d614554c24f715\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n")
+);
+planted!(
+    t2_9_a_tag_input_checked_out_as_a_ref_is_found,
+    "WL7",
+    "iso-release.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with:\n          ref: ${{{{ github.event.inputs.tag }}}}\n          persist-credentials: false\n")
+);
+planted!(
+    t2_9_a_deploy_token_beside_an_install_is_found,
+    "WL4",
+    "iso-release.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - env:\n          CLOUDFLARE_API_TOKEN: ${{{{ secrets.CLOUDFLARE_API_TOKEN }}}}\n        run: |\n          cargo install worker-build --version 0.8.7 --locked\n          npx --yes wrangler@4.148.0 deploy --env trial\n")
+);
+planted!(
+    t2_10_a_step_output_in_a_run_line_is_found,
+    "WL3",
+    "iso-kernel-check.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - run: ./target/release/azctl build bump-kernel ${{{{ steps.check.outputs.kernel_latest }}}}\n")
+);
+planted!(
+    t2_10_a_checkout_that_keeps_its_token_is_found,
+    "WL5",
+    "iso-kernel-check.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n")
+);
+planted!(
+    t2_13_a_concurrency_group_without_the_jobs_input_is_found,
+    "WL9",
+    "iso.yml",
+    format!("{HEAD}concurrency:\n  group: ${{{{ github.workflow }}}}-${{{{ github.ref }}}}\n  cancel-in-progress: true\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n")
+);
+planted!(
+    t2_14_an_unpinned_pip_install_is_found,
+    "WL6",
+    "iso.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - run: pip3 install --user awscli >/dev/null\n")
+);
+planted!(
+    t2_14_an_apt_installed_tool_is_found,
+    "WL6",
+    "iso.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rclone\n")
+);
+planted!(
+    t2_14_three_cargo_tools_on_one_unpinned_line_are_found,
+    "WL6",
+    "iso.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - run: cargo install cargo-audit cargo-deny cargo-vet --locked\n")
+);
+planted!(
+    x_ar4_32_a_dispatch_input_in_a_run_line_is_found,
+    "WL3",
+    "iso-nightly.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - run: azctl test chaos --minutes ${{{{ github.event.inputs.minutes || 60 }}}}\n")
+);
+planted!(
+    x_ar4_33_an_unpinned_nightly_toolchain_is_found,
+    "WL6",
+    "iso-nightly.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable\n        with:\n          toolchain: nightly\n")
+);
+planted!(
+    c2_ts5_a_gate_excused_with_continue_on_error_is_found,
+    "WL10",
+    "iso.yml",
+    format!("{HEAD}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {PINNED}\n        with: {{persist-credentials: false}}\n      - name: audit\n        continue-on-error: true\n        run: AZ_SC_REQUIRE=1 scripts/supply-chain/run_all.sh\n")
+);
+
+/// X-AR4-12: the release half of the build axis is every unit test of the node, the contract and the
+/// token server without `dev` - nothing filtered by name (the old step ran `-- k10_` only).
+#[test]
+fn x_ar4_12_the_release_shape_job_runs_every_unit_test_without_dev() {
+    let Some(_) = runs() else { return };
+    let unit = lines("iso.yml", Some("unit-release"));
+    let all = unit
+        .iter()
+        .find(|l| l.starts_with("cargo test -p azinit -p azlin-proto -p azlin-token"))
+        .unwrap_or_else(|| panic!("the unit-release job runs the three crates: {unit:?}"));
+    assert!(all.contains("--lib"), "{all}");
+    assert!(
+        !all.contains("--features") && !all.contains(" -- "),
+        "no dev feature and no name filter: {all}"
+    );
+    // and the regular round has no release step of its own left that filters by name
+    let check = lines("iso.yml", Some("check"));
+    assert!(
+        !check.iter().any(|l| l.contains("-- k10_")),
+        "the check job has the old release-build step: {check:?}"
+    );
+}
+
+/// T2-6: azctl-standalone.yml builds the azul commit iso/AZUL_CONTRACT names (no commit, no input of
+/// its own) and runs the contract pin test before it builds.
+#[test]
+fn t2_6_azctl_standalone_builds_the_azul_the_contract_names() {
+    let text = read(".github/workflows/azctl-standalone.yml");
+    assert!(
+        !text.contains("azul_ref"),
+        "the workflow has an azul input of its own"
+    );
+    let l = lines("azctl-standalone.yml", Some("build"));
+    if l.is_empty() {
+        return;
+    }
+    assert!(
+        l.iter().any(|x| x.contains("azul-apps/iso/AZUL_CONTRACT")),
+        "the commit is read from the contract file: {l:?}"
+    );
+    let pin = l
+        .iter()
+        .position(|x| x.contains("cargo test -p azlin-proto rf12_pin_azul_contract"))
+        .expect("the job runs the contract pin test");
+    let build = l
+        .iter()
+        .position(|x| x.contains("cargo build -r -p azul-dll"))
+        .expect("the job builds libazul");
+    assert!(pin < build, "the pin test runs before the long builds");
+}
+
+// --- the fuzz crate (T2-2, T2-TS8, X-AR4-35) ---
+
+fn requirement(v: &toml::Value) -> Option<String> {
+    match v {
+        toml::Value::String(s) => Some(s.clone()),
+        toml::Value::Table(t) => t.get("version").and_then(|v| v.as_str()).map(String::from),
+        _ => None,
+    }
+}
+
+/// T2-2: the fuzz manifest names no exact version of a crate the workspace pins. `=1.53.2` beside the
+/// workspace's `=1.53.3` made the whole manifest unresolvable and none of the 28 targets built; azinit,
+/// which the fuzz crate depends on by path, takes the exact pin from the workspace, and a second
+/// exact pin is a second owner.
+#[test]
+fn t2_2_the_fuzz_manifest_pins_nothing_the_workspace_pins_differently() {
+    let ws: toml::Table = read("iso/Cargo.toml").parse().unwrap();
+    let fuzz: toml::Table = read("iso/fuzz/Cargo.toml").parse().unwrap();
+    let ws_deps = ws["workspace"]["dependencies"].as_table().unwrap();
+    let mut seen = 0;
+    for (name, v) in fuzz["dependencies"].as_table().unwrap() {
+        let (Some(mine), Some(theirs)) = (requirement(v), ws_deps.get(name).and_then(requirement))
+        else {
+            continue;
+        };
+        seen += 1;
+        assert!(
+            !mine.starts_with('='),
+            "the fuzz manifest pins {name} {mine} beside the workspace's {theirs}: name a compatible range, azinit's pin decides"
+        );
+    }
+    assert!(
+        seen >= 2,
+        "the comparison read {seen} shared crates (tokio, s3s, ...)"
+    );
+    // and the lock the images use decides: one tokio in the fuzz lock, the workspace's
+    let tokio_ws = ws_deps["tokio"]["version"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('=');
+    let lock = read("iso/fuzz/Cargo.lock");
+    let mut versions = Vec::new();
+    let mut lines = lock.lines();
+    while let Some(l) = lines.next() {
+        if l == "name = \"tokio\"" {
+            versions.push(
+                lines
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches("version = \"")
+                    .trim_end_matches('"')
+                    .to_string(),
+            );
+        }
+    }
+    assert_eq!(
+        versions,
+        vec![tokio_ws.to_string()],
+        "iso/fuzz/Cargo.lock holds the tokio the images use"
+    );
+}
+
+/// The files that the fuzz targets include by `#[path]` and that are known to use `crate::` or
+/// `super::` still, each with its owner: the fuzz crate has no `crate::s3d`, so such a file does not
+/// compile there (E0432). The list only goes down; a row whose file is clean fails, so it is deleted.
+const CRATE_PATHS_PENDING: &[(&str, &str)] = &[(
+    "iso/crates/azinit/src/init/parse.rs",
+    "azinit's init::parse re-exports crate::s3d::health::next_data_label (line 382), which the fuzz crate's init_parse \
+     target cannot resolve: B30-N-INIT removes the re-export and the tests import it themselves (the three-compile-errors \
+     row of REVIEW28's T2 slice)",
+)];
+
+/// The code of `src` a module of another crate would see: line comments out, everything from the first
+/// `#[cfg(test)]` on out (the tests of such a file are its own crate's).
+fn included_code(src: &str) -> String {
+    let code: String = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.split("#[cfg(test)]").next().unwrap_or("").to_string()
+}
+
+/// T2-2: a file a fuzz target includes by `#[path]` is a module of the fuzz crate, where `crate::` is
+/// the fuzz crate: it uses std and no `crate::` or `super::` path (parse.rs's header says so, and a
+/// re-export added later broke it).
+#[test]
+fn t2_2_files_the_fuzz_crate_includes_by_path_use_no_crate_paths() {
+    let dir = repo().join("iso/fuzz/fuzz_targets");
+    let root = std::fs::canonicalize(repo()).unwrap();
+    let mut offenders = std::collections::BTreeMap::new();
+    let mut included = 0;
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let text = std::fs::read_to_string(e.path()).unwrap();
+        for part in text.split("#[path = \"").skip(1) {
+            let rel = part.split('"').next().unwrap();
+            let file = std::fs::canonicalize(dir.join(rel))
+                .unwrap_or_else(|err| panic!("{}: includes {rel}: {err}", e.path().display()));
+            included += 1;
+            let code = included_code(&std::fs::read_to_string(&file).unwrap());
+            if code.contains("crate::") || code.contains("super::") {
+                let rel = file
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                offenders.insert(rel, e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert!(
+        included >= 2,
+        "the scan found {included} included files (init_parse, init_scrub)"
+    );
+    for (file, target) in &offenders {
+        assert!(
+            CRATE_PATHS_PENDING.iter().any(|(f, _)| *f == file.as_str()),
+            "{target} includes {file} by #[path], and it uses crate:: or super:: outside its tests: the fuzz crate cannot compile it"
+        );
+    }
+    for (f, why) in CRATE_PATHS_PENDING {
+        assert!(
+            offenders.contains_key(*f),
+            "CRATE_PATHS_PENDING names {f}, which is clean now: delete the row ({why})"
+        );
+    }
+}
+
+/// T2-2: the nightly's fuzz matrix is what its `fuzz-targets` job derives from the manifest's `[[bin]]`
+/// names, and those are the files of fuzz_targets/ both ways (a hand list was nine targets short;
+/// an orphan file is a target nobody builds or runs). The job's own script is run here.
+#[cfg(unix)]
+#[test]
+fn t2_2_the_nightly_fuzz_matrix_lists_every_target_of_the_fuzz_manifest() {
+    let fuzz: toml::Table = read("iso/fuzz/Cargo.toml").parse().unwrap();
+    let mut bins: Vec<String> = fuzz["bin"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_string())
+        .collect();
+    bins.sort();
+    // each [[bin]] is the file fuzz_targets/<name>.rs, and no file lacks its [[bin]]
+    for b in fuzz["bin"].as_array().unwrap() {
+        let name = b["name"].as_str().unwrap();
+        assert_eq!(
+            b["path"].as_str(),
+            Some(format!("fuzz_targets/{name}.rs").as_str())
+        );
+    }
+    let mut files: Vec<String> = std::fs::read_dir(repo().join("iso/fuzz/fuzz_targets"))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".rs")
+                .map(String::from)
+        })
+        .collect();
+    files.sort();
+    assert_eq!(bins, files, "[[bin]] names and fuzz_targets/*.rs differ");
+    assert!(bins.len() >= 28, "{} targets", bins.len());
+    let Some(all_runs) = runs() else { return };
+    let step = all_runs
+        .iter()
+        .find(|r| {
+            r.file.ends_with("workflows/iso-nightly.yml")
+                && r.job.as_deref() == Some("fuzz-targets")
+        })
+        .expect("the nightly has a fuzz-targets job");
+    // the job's script writes `targets=[...]` to $GITHUB_OUTPUT: run it where it would run
+    let out = tempfile::NamedTempFile::new().unwrap();
+    let ran = Command::new("bash")
+        .arg("-c")
+        .arg(&step.script)
+        .current_dir(repo())
+        .env("GITHUB_OUTPUT", out.path())
+        .output()
+        .unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let written = std::fs::read_to_string(out.path()).unwrap();
+    let list = written
+        .lines()
+        .find_map(|l| l.strip_prefix("targets="))
+        .expect("targets=");
+    let derived: Vec<String> = serde_json::from_str(list).unwrap();
+    assert_eq!(derived, bins, "the job derives the manifest's targets");
+    let fuzz_job: Vec<&Run> = all_runs
+        .iter()
+        .filter(|r| {
+            r.file.ends_with("workflows/iso-nightly.yml") && r.job.as_deref() == Some("fuzz")
+        })
+        .collect();
+    assert!(
+        fuzz_job.iter().any(|r| r
+            .lines
+            .iter()
+            .any(|l| l.starts_with("cargo fuzz run \"$TARGET\""))),
+        "the fuzz job runs the matrix's target"
+    );
+    assert!(
+        read(".github/workflows/iso-nightly.yml")
+            .contains("fromJSON(needs.fuzz-targets.outputs.targets)"),
+        "the fuzz job's matrix is the derived list"
+    );
+}
+
+/// T2-2: iso.yml's check job builds every target of the fuzz crate against the lock the images use.
+#[test]
+fn t2_2_the_check_job_builds_the_fuzz_crate() {
+    let check = lines("iso.yml", Some("check"));
+    if check.is_empty() {
+        return;
+    }
+    assert!(
+        check
+            .iter()
+            .any(|l| l == "cargo check --manifest-path fuzz/Cargo.toml --bins --locked"),
+        "{check:?}"
+    );
+}
+
+/// T2-TS8: the token_webhooks target asserts that a body sent without its signature is refused (a
+/// fuzzer cannot make an HMAC); the sibling creds.rs asserts the same of tokens. The target itself is
+/// the test - `cargo fuzz run token_webhooks` - and this pins that its assertion is still there.
+#[test]
+fn t2_ts8_the_token_webhooks_target_asserts_that_an_unsigned_body_is_refused() {
+    let src = read("iso/fuzz/fuzz_targets/token_webhooks.rs");
+    let at = src
+        .find("if !signed {")
+        .expect("the target branches on `signed`");
+    let after: String = src[at..].split_whitespace().collect();
+    assert!(
+        after.contains("assert!(verdict.is_err(),"),
+        "an unsigned body that verified must fail the target"
+    );
+    assert!(
+        !src.contains("let _ = p.adapter.verify_webhook"),
+        "the verdict is not thrown away"
+    );
+}
+
+// --- ARCH27-GATE: the gate before a commit is one script (G9, G13) ---
+
+/// ARCH27-GATE, X-AR6 G9: iso/scripts/ci-local.sh runs the line CI runs. CI's clippy is
+/// `--workspace --all-targets --features azctl/dev` (azctl/dev switches azinit's `dev` on too), the
+/// script's is that per changed crate with the crate's own `dev`; the lint, the manifests and the fuzz
+/// build of the `check` job are in it, and it parses.
+#[cfg(unix)]
+#[test]
+fn arch27_gate_ci_local_runs_what_the_check_job_runs() {
+    let sh = read("iso/scripts/ci-local.sh");
+    let syntax = Command::new("bash")
+        .arg("-n")
+        .arg(repo().join("iso/scripts/ci-local.sh"))
+        .output()
+        .unwrap();
+    assert!(
+        syntax.status.success(),
+        "{}",
+        String::from_utf8_lossy(&syntax.stderr)
+    );
+    let Some(_) = runs() else { return };
+    let check = lines("iso.yml", Some("check"));
+    let clippy = check
+        .iter()
+        .find(|l| l.starts_with("cargo clippy"))
+        .expect("the check job runs clippy");
+    assert_eq!(
+        clippy, "cargo clippy --workspace --all-targets --features azctl/dev -- -D warnings",
+        "CI's clippy line (and the line ci-local.sh runs per crate)"
+    );
+    for needle in [
+        "clippy -p \"$c\" --all-targets",
+        "-D warnings",
+        "azctl|azinit) echo dev",
+        "scripts/workflow_lint.py",
+        "scripts/manifests_built.py",
+        "--manifest-path fuzz/Cargo.toml --bins --locked",
+        "zigbuild check --target x86_64-unknown-linux-gnu -p azinit --features dev",
+        "rustfmt --edition 2021 --check",
+    ] {
+        assert!(sh.contains(needle), "ci-local.sh lacks `{needle}`");
+    }
+    // what the check job runs of the gates is what the script runs
+    for step in [
+        "python3 scripts/workflow_lint.py",
+        "python3 scripts/manifests_built.py",
+        "cargo check --manifest-path fuzz/Cargo.toml --bins --locked",
+    ] {
+        assert!(
+            check.iter().any(|l| l == step),
+            "the check job lacks `{step}`"
+        );
+    }
+}
+
+// --- G10: every #[ignore] is a row (lane rule 6) ---
+
+/// The `#[ignore]` attributes of Rust source `src`, as (the test's name, the reason if it has one). A
+/// comment or a string that mentions one is no attribute (the lexer leaves comments out and makes
+/// strings one token).
+fn ignored_in(src: &str) -> Vec<(String, Option<String>)> {
+    use azlin_proto::pins::source::{lex, Tok};
+    let t = lex(src);
+    let mut out = Vec::new();
+    for i in 0..t.len().saturating_sub(3) {
+        if !(t[i].is_punct('#') && t[i + 1].is_punct('[') && t[i + 2].is_ident("ignore")) {
+            continue;
+        }
+        let reason = match (t.get(i + 3), t.get(i + 4)) {
+            (Some(eq), Some(Tok::Str(s))) if eq.is_punct('=') => Some(s.clone()),
+            _ => None,
+        };
+        let name = (i + 3..t.len())
+            .find(|&j| t[j].is_ident("fn"))
+            .and_then(|j| t.get(j + 1))
+            .and_then(|n| n.ident())
+            .unwrap_or("?")
+            .to_string();
+        out.push((name, reason));
+    }
+    out
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                rust_files(&p, out);
+            }
+        } else if name.ends_with(".rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// G10, lane rule 6: an `#[ignore]`d test is a row of iso/scripts/ignored-tests.tsv - what it needs,
+/// what runs it, why - and a row whose test is not ignored any more goes. An ignore that turns a
+/// red green is an `open` row naming a register row that is open. A new ignore is a row in the same
+/// commit.
+#[test]
+fn g10_every_ignored_test_has_a_row() {
+    use std::collections::BTreeSet;
+    // the scanner, on planted source
+    let planted = "#[test]\n#[ignore = \"needs sqld\"]\nfn a() {}\n// #[ignore] fn comment() {}\nconst S: &str = \"#[ignore] fn string()\";\n#[cfg(test)]\nmod t {\n    #[tokio::test]\n    #[ignore]\n    async fn b() {}\n    #[test]\n    fn not_ignored() {}\n}\n";
+    assert_eq!(
+        ignored_in(planted),
+        vec![
+            ("a".to_string(), Some("needs sqld".to_string())),
+            ("b".to_string(), None)
+        ]
+    );
+    let root = std::fs::canonicalize(repo()).unwrap();
+    let mut files = Vec::new();
+    for d in ["iso/crates", "iso/fuzz", "apps/azctl"] {
+        rust_files(&root.join(d), &mut files);
+    }
+    assert!(files.len() > 300, "the scan read {} files", files.len());
+    let mut found: BTreeSet<(String, String)> = BTreeSet::new();
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (name, _) in ignored_in(&std::fs::read_to_string(f).unwrap()) {
+            found.insert((rel.clone(), name));
+        }
+    }
+    let ledger = read("iso/scripts/ignored-tests.tsv");
+    let register = std::fs::read_to_string(repo().join("notes/audits/closeout-2026-11/ISSUES.tsv"))
+        .unwrap_or_default();
+    let mut rows: BTreeSet<(String, String)> = BTreeSet::new();
+    for line in ledger
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let c: Vec<&str> = line.split('\t').collect();
+        assert_eq!(
+            c.len(),
+            5,
+            "a row is file, test, kind, run by, why: {line:?}"
+        );
+        if c[0] == "file" {
+            continue;
+        }
+        assert!(
+            ["env", "helper", "slow", "open"].contains(&c[2]),
+            "kind of {line:?}"
+        );
+        assert!(!c[4].trim().is_empty(), "a row says why: {line:?}");
+        if c[2] == "open" {
+            assert!(c[3].is_empty(), "an open row has no runner: {line:?}");
+            let id = c[4].split_whitespace().next().unwrap();
+            let open = register.lines().any(|r| {
+                r.split('\t').next() == Some(id)
+                    && r.split('\t')
+                        .nth(10)
+                        .is_some_and(|s| s == "OPEN" || s.starts_with("PARTIAL"))
+            });
+            assert!(
+                open,
+                "{line:?} names {id}, which is not an open row of the register"
+            );
+        } else {
+            assert!(!c[3].trim().is_empty(), "a row says what runs it: {line:?}");
+        }
+        assert!(
+            rows.insert((c[0].to_string(), c[1].to_string())),
+            "{line:?} twice"
+        );
+    }
+    let missing: Vec<_> = found.difference(&rows).collect();
+    assert!(
+        missing.is_empty(),
+        "ignored tests without a row in iso/scripts/ignored-tests.tsv (add the row in the same commit): {missing:?}"
+    );
+    let stale: Vec<_> = rows.difference(&found).collect();
+    assert!(
+        stale.is_empty(),
+        "rows of tests that are not ignored any more: {stale:?}"
+    );
+}
+
+// --- G7: a pin, a golden or a fixture that moves says why (lane rule 13) ---
+
+/// The day the rule starts: commits before it are not asked (`git log --since`). Pin-Change is a trailer
+/// of the commit message: `Pin-Change: <why nothing else moved>`.
+const PIN_CHANGE_FROM: &str = "2026-11-05T01:50:00+01:00";
+
+/// Whether `path` is a pin, a golden or a fixture: a file a test recomputes or a person blesses.
+fn is_pin_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path == "iso/AZUL_CONTRACT"
+        || (name.contains("golden") && name.ends_with(".txt"))
+        || (path.starts_with("iso/azworker/") && name == "deny.toml")
+        || path.starts_with("iso/fixtures/")
+        || path == "iso/tests/s3tests-subset.txt"
+        || matches!(
+            path,
+            "iso/scripts/supply-chain/env-exceptions.txt"
+                | "iso/scripts/supply-chain/cooldown-exempt.txt"
+                | "iso/scripts/supply-chain/build-script-policy.toml"
+                | "iso/scripts/tool-pins.toml"
+                | "iso/scripts/ci-requirements.txt"
+        )
+}
+
+/// The commits of a `git log --format=%x1e%H%x1f%B%x1f --name-only` that touch a pin file and carry
+/// no `Pin-Change: <reason>` line: "<hash>: <file>".
+fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for commit in log.split('\u{1e}').filter(|c| !c.trim().is_empty()) {
+        let mut parts = commit.splitn(3, '\u{1f}');
+        let (hash, body, files) = (
+            parts.next().unwrap_or("").trim(),
+            parts.next().unwrap_or(""),
+            parts.next().unwrap_or(""),
+        );
+        let says_why = body.lines().any(|l| {
+            l.strip_prefix("Pin-Change:")
+                .is_some_and(|r| !r.trim().is_empty())
+        });
+        if says_why {
+            continue;
+        }
+        for f in files.lines().map(str::trim).filter(|f| is_pin_file(f)) {
+            out.push(format!("{}: {f}", &hash[..hash.len().min(10)]));
+        }
+    }
+    out
+}
+
+fn git_out(args: &[&str]) -> Option<String> {
+    Command::new("git")
+        .args(args)
+        .current_dir(repo())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// G7: the check, on planted logs.
+#[test]
+fn g7_the_pin_change_check_finds_a_pin_moved_without_a_reason() {
+    let log = |hash: &str, body: &str, files: &[&str]| {
+        format!("\u{1e}{hash}\u{1f}{body}\u{1f}\n\n{}\n", files.join("\n"))
+    };
+    let planted = [
+        log(
+            "a111111111111",
+            "fix: x\n\nbody\n",
+            &["iso/AZUL_CONTRACT", "src/a.rs"],
+        ),
+        log(
+            "b222222222222",
+            "fix: y\n\nPin-Change: only the contract moved; the fixtures digest is the same\n",
+            &["iso/AZUL_CONTRACT"],
+        ),
+        log(
+            "c333333333333",
+            "fix: z\n\nPin-Change:\n",
+            &["iso/crates/azlin-proto/src/tests/raft_golden.txt"],
+        ),
+        log(
+            "d444444444444",
+            "fix: w\n",
+            &["iso/crates/azctl/src/ctl/mod.rs", "iso/docs/COMMANDS.md"],
+        ),
+        log(
+            "e555555555555",
+            "fix: v\n",
+            &[
+                "iso/azworker/token/deny.toml",
+                "iso/fixtures/rsa/notify-message.txt",
+            ],
+        ),
+    ]
+    .concat();
+    assert_eq!(
+        pins_moved_without_a_reason(&planted),
+        vec![
+            "a111111111: iso/AZUL_CONTRACT".to_string(),
+            "c333333333: iso/crates/azlin-proto/src/tests/raft_golden.txt".to_string(),
+            "e555555555: iso/azworker/token/deny.toml".to_string(),
+            "e555555555: iso/fixtures/rsa/notify-message.txt".to_string(),
+        ],
+        "a reason, a reason that is empty, a pin among other files, no pin at all"
+    );
+}
+
+/// G7: since PIN_CHANGE_FROM no commit of this checkout moved a pin, golden or fixture without a
+/// `Pin-Change:` trailer, nor changed the schema's pinned hash (`SCHEMA_SHA256`) without one. (In a
+/// shallow clone the log is what the clone has; where there is no git it says SKIP.)
+#[test]
+fn g7_no_commit_moved_a_pin_without_a_reason() {
+    let since = format!("--since={PIN_CHANGE_FROM}");
+    let Some(log) = git_out(&[
+        "log",
+        "--no-merges",
+        &since,
+        "--format=%x1e%H%x1f%B%x1f",
+        "--name-only",
+    ]) else {
+        eprintln!("SKIP: no git history to read");
+        return;
+    };
+    let bad = pins_moved_without_a_reason(&log);
+    assert!(
+        bad.is_empty(),
+        "commits that moved a pin, golden or fixture without a `Pin-Change: <why nothing else moved>` trailer: {bad:#?}"
+    );
+    // the schema's hash is a constant in schema.rs: found by what the diff changes, not by the path
+    let schema = git_out(&[
+        "log",
+        "--no-merges",
+        &since,
+        "-G",
+        "const SCHEMA_SHA256",
+        "--format=%x1e%H%x1f%B%x1f",
+        "--",
+        "iso/crates/azctl/src/ctl/schema.rs",
+    ])
+    .unwrap_or_default();
+    let moved: Vec<String> = schema
+        .split('\u{1e}')
+        .filter(|c| !c.trim().is_empty())
+        .filter(|c| {
+            !c.lines().any(|l| {
+                l.strip_prefix("Pin-Change:")
+                    .is_some_and(|r| !r.trim().is_empty())
+            })
+        })
+        .map(|c| c.split('\u{1f}').next().unwrap_or("").trim().to_string())
+        .collect();
+    assert!(
+        moved.is_empty(),
+        "commits that changed SCHEMA_SHA256 without a `Pin-Change:` trailer: {moved:?}"
+    );
+}
+
+// --- the security regressions' oracles (T2-7, T2-8, T2-TS3..5) ---
+
+/// T2-7: the oracles of local/security tell a cut handshake from a dead port, an HTTP 404 and a
+/// timeout, a refusal from a server error, and they count a failure that was printed at the end of a
+/// pipeline (local/security/test_oracles.sh plants each, against a stand-in for curl).
+#[cfg(unix)]
+#[test]
+fn t2_7_the_security_oracles_tell_a_cut_handshake_from_a_dead_port() {
+    let out = Command::new("bash")
+        .arg(repo().join("local/security/test_oracles.sh"))
+        .output()
+        .expect("bash");
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("oracles: ") && text.contains(" cases"),
+        "{text}"
+    );
+}
+
+/// The scripts of local/security: path and text.
+fn security_scripts() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![repo().join("local/security")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "sh") {
+                let rel = p
+                    .strip_prefix(repo().join("local/security"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                out.push((rel, std::fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// T2-7: a script that expects refusals first shows that the thing answers (`expect_open`): a refusal
+/// measured against a service that is down proves nothing, and `r-cluster-01` passed against a dead port.
+#[test]
+fn t2_7_every_script_that_expects_a_refusal_first_shows_the_thing_answers() {
+    let mut checked = 0;
+    for (rel, text) in security_scripts() {
+        if !rel.contains("/r-") {
+            continue;
+        }
+        let refuses = [
+            "expect_refused",
+            "expect_handshake_fails",
+            "expect_no_http_answer",
+        ]
+        .iter()
+        .any(|f| text.lines().any(|l| l.trim_start().starts_with(f)));
+        if refuses {
+            checked += 1;
+            assert!(
+                text.lines()
+                    .any(|l| l.trim_start().starts_with("expect_open")),
+                "{rel} expects refusals and never runs an expect_open control"
+            );
+        }
+    }
+    assert!(checked >= 4, "{checked} scripts expect refusals");
+}
+
+/// T2-8: no script carries the old `# after: <unit>` marker (it had no end and named units nothing
+/// defined: two properties that were built stayed XFAIL-only) and none carries `# xfail:` without a
+/// date; oracles.sh's marker logic is tested in test_oracles.sh.
+#[test]
+fn t2_8_no_security_script_is_excused_by_an_open_ended_marker() {
+    for (rel, text) in security_scripts() {
+        if !rel.contains("/r-") {
+            continue;
+        }
+        assert!(
+            !text.lines().any(|l| l.starts_with("# after:")),
+            "{rel} carries the retired `# after: <unit>` marker"
+        );
+        for l in text.lines().filter(|l| l.starts_with("# xfail:")) {
+            assert!(
+                l.contains(" until 20") && l.matches(' ').count() >= 4,
+                "{rel}: `{l}` is not `# xfail: <register id> until <YYYY-MM-DD>`"
+            );
+        }
+    }
+    let run = read("local/security/run.sh");
+    assert!(
+        run.contains("xfail_marker"),
+        "run.sh reads the marker through oracles.sh"
+    );
+    assert!(
+        run.contains("! grep -q '^FAIL ' \"$logf\""),
+        "run.sh fails a script that printed FAIL and exited 0"
+    );
+}
+
+/// T2-TS3: the webhook script puts "each event id counts once" to a checkout that EXISTS: for an
+/// unknown one the first answer is a 404 that notes nothing, so the replay was the same 404 and a
+/// webhook that applied every replay passed. (RED not run: the script needs the dev stack, RUN list.)
+#[test]
+fn t2_ts3_the_webhook_replay_is_put_to_a_known_checkout() {
+    let text = read("local/security/token/r-token-01-webhook.sh");
+    let at = text.find("each event id counts once").expect("the section");
+    let section = &text[at..];
+    assert!(
+        section.contains("insert into checkouts"),
+        "a checkout row is made"
+    );
+    assert!(
+        section.contains("duplicate"),
+        "the replay is answered as a duplicate"
+    );
+    assert!(
+        section.contains("from payment_events where checkout_id"),
+        "the effect is counted"
+    );
+    assert!(
+        section.contains("from webhook_events where event_id"),
+        "the id is counted"
+    );
+    assert!(
+        !section.contains("ck_does_not_exist"),
+        "no unknown checkout in the replay"
+    );
+}
+
+/// T2-TS4: the privacy script shows the node shipped events after the probe before it reads them,
+/// and a dump that cannot be read is a failure (not an empty string every "no match" passed on).
+#[test]
+fn t2_ts4_the_privacy_script_proves_the_events_path_was_exercised() {
+    let text = read("local/security/privacy/r-privacy-01-nothing-of-the-customer.sh");
+    assert!(
+        text.contains("max(id)"),
+        "node_events is compared by its newest id before and after the probe"
+    );
+    assert!(text.contains("expect_read_no_match \"no customer object key in node_events.message\""));
+    assert!(
+        text.contains("fail \"the control database did not answer"),
+        "a dump that failed is a failure"
+    );
+    let dump = text
+        .split("dump() {")
+        .nth(1)
+        .and_then(|d| d.split("\n}\n").next())
+        .expect("the script has its dump function");
+    assert!(
+        !dump.contains("except"),
+        "the dump no longer swallows its errors: {dump}"
+    );
+}
+
+/// T2-TS5: r-s3-03 counts a refusal as a 4xx, never "not 200" (a 500 or a dead node is no refusal),
+/// and shows that each drive reads its own object before and after.
+#[test]
+fn t2_ts5_the_scope_script_counts_only_a_4xx_as_a_refusal() {
+    let text = read("local/security/s3/r-s3-03-scope.sh");
+    assert!(
+        !text.contains("[ \"$st\" != 200 ]") && !text.contains("[ \"$st\" != 500 ]"),
+        "a status other than 200 or 500 is not a refusal"
+    );
+    assert!(text.contains("expect_code") && text.contains("4xx"));
+    assert!(
+        text.matches("reads its own object").count() >= 2,
+        "the controls before the refusals"
+    );
+    assert!(text.contains("is unchanged"), "and after them");
 }
