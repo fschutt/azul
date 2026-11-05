@@ -648,10 +648,12 @@ fn k1_2_the_map_state_writes_only_registry_files_in_the_state_home() {
 /// K5-4: the leader judges the other servers with the maintenance flags of the committed liveness
 /// table. When the table does not read it judges nobody that round: read as empty, the server
 /// in maintenance below would be judged down (a rebuild for a reboot) and its flag overwritten.
-#[test]
-fn k5_4_an_unread_liveness_table_gives_the_leader_no_flags_to_judge_with() {
+/// The first half proves the fault fires on a real meta.db; the second drives the turn the node
+/// runs (REVIEW28 B3-TS6: the old last assertion only restated what `judge_servers` does with no
+/// flags, and passed whatever the turn did).
+#[tokio::test]
+async fn k5_4_an_unread_liveness_table_gives_the_leader_no_flags_to_judge_with() {
     use crate::s3d::meta::db::MetaDb;
-    let m = map(3);
     let until = 1000 + 1800;
     let mut db = MetaDb::open_memory().unwrap();
     let report = RaftRequest::Liveness {
@@ -679,20 +681,89 @@ fn k5_4_an_unread_liveness_table_gives_the_leader_no_flags_to_judge_with() {
         leader_view(read).is_err(),
         "K5-4: an unread liveness table reads as no maintenance flags"
     );
-    // what judging with no flags would have done: the server in maintenance judged down
-    let judged = judge_servers(
-        &m,
-        1,
-        &[(2, true), (3, false)],
-        &BTreeMap::from([(3u32, 1000)]),
-        &BTreeMap::new(),
-        1100,
+    // the turn the node runs, on a leader whose table does not read: it judges nobody, proposes
+    // nothing and does not say the overlay is in
+    let m = map(3);
+    let mut side = FakeLiveness::new(&m, false);
+    side.leader = true;
+    side.unreadable = true;
+    let mut turns = LivenessTurns::default();
+    liveness_turn(&side, &mut turns, T0).await;
+    assert!(
+        side.reported.lock().unwrap().is_empty(),
+        "K5-4: the leader made a report from a table it could not read"
     );
     assert!(
-        judged
-            .iter()
-            .any(|(s, l)| *s == Subject::Server(3) && matches!(l, Liveness::Down { .. })),
-        "setup: without its flag the server in maintenance is judged down: {judged:?}"
+        side.log.lock().unwrap().is_empty(),
+        "no overlay, no start-up mark and no proposal: {:?}",
+        side.log.lock().unwrap()
+    );
+    // the same turn, once the table reads, judges the other servers and reports
+    side.unreadable = false;
+    liveness_turn(&side, &mut turns, T0 + 10).await;
+    assert_eq!(side.reported.lock().unwrap().len(), 1);
+}
+
+/// REVIEW28 B3-5: the leader read the liveness table, then pinged every other server (up to the
+/// ping timeout for one that is down), then proposed its report. A maintenance flag committed in
+/// between - a server entering maintenance for its upgrade while the leader waited for a third
+/// server's timeout - was not in the table the leader judged with, so the report said `Up` for it
+/// and replaced the flag; the server then set `draining` and never said it again. The table is read
+/// after the pings now.
+#[tokio::test]
+async fn b3_5_a_maintenance_flag_committed_during_the_ping_fan_out_is_kept() {
+    let m = map(3);
+    let mut side = FakeLiveness::new(&m, false);
+    side.leader = true;
+    *side.committed.lock().unwrap() = vec![
+        (Subject::Server(1), Liveness::Up),
+        (Subject::Server(2), Liveness::Up),
+    ];
+    let flag = (
+        Subject::Server(2),
+        Liveness::Maintenance { until: T0 + 600 },
+    );
+    *side.committed_meanwhile.lock().unwrap() = vec![flag];
+    let mut turns = LivenessTurns::default();
+    liveness_turn(&side, &mut turns, T0).await;
+    let reported = side.reported.lock().unwrap().clone();
+    assert_eq!(reported.len(), 1, "one report: {reported:?}");
+    assert!(
+        reported[0].contains(&LiveFact::from(flag)),
+        "B3-5: server 2's flag, committed while the leader pinged, is kept: {:?}",
+        reported[0]
+    );
+    assert!(
+        !reported[0].contains(&LiveFact::from((Subject::Server(2), Liveness::Up))),
+        "and it is not reported up: {:?}",
+        reported[0]
+    );
+}
+
+/// REVIEW28 B3-6: `install_overlay` returned nothing and skipped the install when the table did not
+/// read, and the turn then said the overlay was in all the same: the start-up stage "liveness
+/// observed" was reached with an empty overlay, the node was ready and the first placement pass took
+/// every other server as up. The mark is made only for an overlay that was installed.
+#[tokio::test]
+async fn b3_6_the_start_up_is_told_the_overlay_is_in_only_when_it_is() {
+    let m = map(3);
+    let mut side = FakeLiveness::new(&m, false);
+    side.unreadable = true;
+    let mut turns = LivenessTurns::default();
+    liveness_turn(&side, &mut turns, T0).await;
+    assert!(
+        !side.log.lock().unwrap().contains(&"seen"),
+        "B3-6: the overlay was not installed, and the start-up was told it was: {:?}",
+        side.log.lock().unwrap()
+    );
+    // the table reads on the next look: the overlay is in, and then the start-up is told
+    side.unreadable = false;
+    liveness_turn(&side, &mut turns, T0 + 10).await;
+    let log = side.log.lock().unwrap().clone();
+    let at = |what: &str| log.iter().position(|e| *e == what);
+    assert!(
+        at("overlay").is_some() && at("seen") > at("overlay"),
+        "{log:?}"
     );
 }
 
@@ -841,10 +912,19 @@ fn round2_a_map_whose_disks_none_mount_here_is_the_paged_disks_missing_event() {
 struct FakeLiveness {
     cur: Arc<crate::s3d::map::Current>,
     own: Vec<(Subject, Liveness)>,
-    committed: Vec<(Subject, Liveness)>,
+    /// The group's committed table.
+    committed: Mutex<Vec<(Subject, Liveness)>>,
+    /// What the ping fan-out commits to the table while it waits (another server's flag).
+    committed_meanwhile: Mutex<Vec<(Subject, Liveness)>>,
+    /// Whether this server is the metadata group's leader.
+    leader: bool,
+    /// The table does not read.
+    unreadable: bool,
     hang: bool,
     log: Mutex<Vec<&'static str>>,
     overlay: Mutex<Vec<(Subject, Liveness)>>,
+    /// The entries of each liveness report proposed.
+    reported: Mutex<Vec<Vec<LiveFact>>>,
 }
 
 impl FakeLiveness {
@@ -864,7 +944,7 @@ impl FakeLiveness {
                 Subject::Server(1),
                 Liveness::Maintenance { until: T0 + 600 },
             )],
-            committed: vec![
+            committed: Mutex::new(vec![
                 (Subject::Server(1), Liveness::Up),
                 (
                     Subject::Server(2),
@@ -873,10 +953,14 @@ impl FakeLiveness {
                         io_errors: false,
                     },
                 ),
-            ],
+            ]),
+            committed_meanwhile: Mutex::new(Vec::new()),
+            leader: false,
+            unreadable: false,
             hang,
             log: Mutex::new(Vec::new()),
             overlay: Mutex::new(Vec::new()),
+            reported: Mutex::new(Vec::new()),
         }
     }
 }
@@ -895,7 +979,11 @@ impl LivenessSide for FakeLiveness {
         self.own.clone()
     }
     fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>> {
-        let r: Read<Vec<(Subject, Liveness)>> = Read::Found(self.committed.clone());
+        let r: Read<Vec<(Subject, Liveness)>> = if self.unreadable {
+            Read::Failed("database disk image is malformed".into())
+        } else {
+            Read::Found(self.committed.lock().unwrap().clone())
+        };
         Box::pin(std::future::ready(r))
     }
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
@@ -906,14 +994,24 @@ impl LivenessSide for FakeLiveness {
         self.log.lock().unwrap().push("seen");
     }
     fn is_leader(&self) -> futures::future::BoxFuture<'_, bool> {
-        Box::pin(async { false })
+        let leader = self.leader;
+        Box::pin(async move { leader })
     }
     fn reaches(&self, servers: Vec<u32>) -> futures::future::BoxFuture<'_, Vec<(u32, bool)>> {
-        Box::pin(async move { servers.into_iter().map(|s| (s, true)).collect() })
+        Box::pin(async move {
+            // the fan-out takes its time: what another server commits meanwhile is in the table
+            // when it is over
+            let late = std::mem::take(&mut *self.committed_meanwhile.lock().unwrap());
+            self.committed.lock().unwrap().extend(late);
+            servers.into_iter().map(|s| (s, true)).collect()
+        })
     }
-    fn propose(&self, _req: RaftRequest) -> futures::future::BoxFuture<'_, Result<(), String>> {
+    fn propose(&self, req: RaftRequest) -> futures::future::BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             self.log.lock().unwrap().push("propose");
+            if let RaftRequest::Liveness { entries, .. } = &req {
+                self.reported.lock().unwrap().push(entries.clone());
+            }
             if self.hang {
                 futures::future::pending::<()>().await;
             }

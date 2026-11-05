@@ -1753,18 +1753,14 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
         return;
     };
     let own = side.own(&cur.map, me, t);
-    install_overlay(side, &own).await;
-    side.overlay_seen();
+    // the start-up's mark that the overlay is in is made only when it is: a table that did not
+    // read leaves the overlay as it was, and a node marked ready on it took every other server of
+    // the group for up and placed on one counted out for hours (B3-6)
+    if install_overlay(side, &own).await {
+        side.overlay_seen();
+    }
     let mut report = own.clone();
     if side.is_leader().await {
-        // K5-4: an unread table is not an empty one (see leader_view)
-        let (table, flags) = match leader_view(side.committed().await) {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); no report this round");
-                return;
-            }
-        };
         let others: Vec<u32> = cur
             .map
             .servers
@@ -1773,6 +1769,19 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
             .filter(|id| *id != me)
             .collect();
         let reach = side.reaches(others).await;
+        // The table is read AFTER the pings: they take up to a ping timeout for a server that is
+        // down, and a maintenance flag a server committed meanwhile (it enters maintenance for its
+        // upgrade) is in the table now and not in the one read before them. The report is applied
+        // after this read and replaces the entries it carries, so judging with the older table
+        // overwrote the flag with `Up` and the draining server never said it again (B3-5).
+        // K5-4: an unread table is not an empty one (see leader_view).
+        let (table, flags) = match leader_view(side.committed().await) {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); no report this round");
+                return;
+            }
+        };
         track_down(&mut turns.down_since, &reach, &table, t);
         report.extend(judge_servers(
             &cur.map,
@@ -1801,23 +1810,25 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
             Err(e) => log::debug!(target: "azlin::liveness", "liveness report: {e}"),
         }
     }
-    // again, with what this report committed
+    // again, with what this report committed (the mark was made by the first)
     install_overlay(side, &own).await;
 }
 
 /// The overlay the placement uses: [`ClusterView::with_own`] of the group's committed table and
-/// this server's own facts (`own`) as it sees them this moment.
-async fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) {
+/// this server's own facts (`own`) as it sees them this moment. Whether it was installed: a table
+/// that does not read installs nothing, and the caller then does not say the overlay is in.
+async fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) -> bool {
     // unread: the overlay stays as it was (read as empty, every other server would look up)
     let committed = match side.committed().await {
         Read::Found(l) => l,
         Read::Absent => Vec::new(),
         Read::Failed(e) => {
             log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); the overlay stays as it was");
-            return;
+            return false;
         }
     };
     side.set_overlay(ClusterView::committed(committed), own);
+    true
 }
 
 /// Every hour: a Raft snapshot (verified, so the off-site copy has a fresh one), SQLite's quick
