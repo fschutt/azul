@@ -103,6 +103,9 @@ mod acme_tests;
 #[path = "tests/admin_doc_tests.rs"]
 mod admin_doc_tests;
 #[cfg(test)]
+#[path = "tests/ar3_gates_tests.rs"]
+mod ar3_gates_tests;
+#[cfg(test)]
 #[path = "tests/contract_tests.rs"]
 mod contract_tests;
 #[cfg(test)]
