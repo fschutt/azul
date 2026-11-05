@@ -1,15 +1,25 @@
-//! Watches s3d's `/health` endpoint. One background thread asks every 5 s. Its answers move the
-//! boot status between "s3d started" and "serving", and the upgrade code uses [`healthy_for`] to
-//! decide when a new release has run well long enough to keep. The liveness probe, which restarts a
-//! hung s3d, sends its requests through [`http_status`] too. The admin port speaks TLS only, with
-//! the node's identity key as its certificate: the request goes through that TLS, pinned to the
-//! key of this node's seed (REVIEW28 B7-1: the plain-HTTP request init sent before got a TLS alert,
-//! and a healthy s3d was killed every 2 to 3 minutes).
+//! Watches s3d's `/health` endpoint. ONE background thread asks every [`PROBE_EVERY`] and keeps
+//! what it saw: the newest [`Observation`] and when s3d last answered ([`observed`]). Its answers
+//! move the boot status between "s3d started" and "serving", and the upgrade code uses
+//! [`healthy_for`] to decide when a new release has run well long enough to keep. The liveness
+//! judge, which restarts a hung s3d (`liveness.rs`), reads the same observations on its own
+//! cycle: before (REVIEW28 X-AR4-1) it asked the port itself, every 30 s, through the same
+//! function, so "serving" and "hung" were two answers to one question that could disagree for 25 s
+//! and nothing owned the answer. The admin port speaks TLS only, with the node's identity key as
+//! its certificate: the request goes through that TLS, pinned to the key of this node's seed
+//! (REVIEW28 B7-1: the plain-HTTP request init sent before got a TLS alert, and a healthy s3d was
+//! killed every 2 to 3 minutes). The probe runs inside [`guard_sync`](crate::util::panics::guard_sync):
+//! rustls runs on a thread of PID 1, and a panic there must not reach init's global hook.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use azlin_proto::units::Secs;
+
 use super::status;
+
+/// How often the probe asks the port.
+pub const PROBE_EVERY: Duration = Duration::from_secs(5);
 
 /// /health failures in a row before a serving node counts as not serving any more. One slow answer
 /// should not flip the status.
@@ -17,6 +27,46 @@ const FAILS_TO_DROP: u32 = 3;
 
 /// When /health started answering 200 without a failure since. None while s3d is not healthy.
 static HEALTHY_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// What one probe saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Observation {
+    /// The HTTP status of the answer; none when the port gave no HTTP answer (3 s to connect, 5 s
+    /// per read or write).
+    pub status: Option<u16>,
+    /// When the probe finished, on init's monotonic clock ([`super::liveness::mono`]).
+    pub at: Secs,
+}
+
+/// What the probe thread has seen so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Observed {
+    /// The newest observation; none before the first probe ended.
+    pub latest: Option<Observation>,
+    /// When a probe last got an HTTP answer (any status: a 503 "not ready" is alive).
+    pub last_answer: Option<Secs>,
+}
+
+impl Observed {
+    /// Takes `o` in: the newest, and the last answer when it was one.
+    pub fn take(&mut self, o: Observation) {
+        self.latest = Some(o);
+        if o.status.is_some() {
+            self.last_answer = Some(o.at);
+        }
+    }
+}
+
+/// The probe thread's record, read by the liveness judge.
+static OBSERVED: Mutex<Observed> = Mutex::new(Observed {
+    latest: None,
+    last_answer: None,
+});
+
+/// What the probe saw so far.
+pub fn observed() -> Observed {
+    *OBSERVED.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// Where and as whom init asks: s3d's admin port, whose TLS certificate carries the node's own
 /// identity key.
@@ -62,16 +112,35 @@ pub fn healthy_for() -> Option<Duration> {
         .map(|t| t.elapsed())
 }
 
-/// Starts the poller thread: it checks `/health` every 5 s and moves the boot status to serving and
-/// back.
+/// One probe of the port, as the one probe loop makes it: the observation to keep, none when the
+/// probe itself panicked (init's own fault, said; it is nothing s3d did, so it is no observation).
+pub fn probe_once(probe: Probe, now: Secs) -> Option<Observation> {
+    match crate::util::panics::guard_sync(|| http_status(probe)) {
+        Ok(status) => Some(Observation { status, at: now }),
+        Err(crate::util::panics::Panicked(why)) => {
+            crate::initwarn!("health: the probe of s3d's admin port panicked: {why}");
+            None
+        }
+    }
+}
+
+/// Starts the probe thread: it asks the port every [`PROBE_EVERY`], keeps what it saw
+/// ([`observed`]) and moves the boot status to serving and back.
 pub fn start(probe: Probe) {
     let spawned = std::thread::Builder::new()
         .name("health".into())
         .spawn(move || {
             let mut fails = 0u32;
             loop {
-                std::thread::sleep(Duration::from_secs(5));
-                let ok = health_ok(probe);
+                std::thread::sleep(PROBE_EVERY);
+                let Some(seen) = probe_once(probe, Secs::new(super::liveness::mono())) else {
+                    continue;
+                };
+                OBSERVED
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take(seen);
+                let ok = seen.status == Some(200);
                 let mut since = HEALTHY_SINCE.lock().unwrap_or_else(|p| p.into_inner());
                 if ok {
                     fails = 0;
@@ -136,10 +205,10 @@ mod tests {
         }
     }
 
-    /// REVIEW28 B7-1: init's probe against the real admin server (TLS only, the node's key as its
-    /// certificate): a node that is still starting answers 503, which is alive and not serving.
-    #[test]
-    fn http_status_reaches_the_real_admin_tls_server() {
+    /// The real admin server (TLS only, the node's key as its certificate) in its waiting state,
+    /// and the probe that dials it. The runtime and the handle stay alive as long as the caller
+    /// holds them: dropped, the handle stops the server.
+    fn waiting_server() -> (tokio::runtime::Runtime, crate::s3d::status::Waiting, Probe) {
         use crate::s3d::cluster::tls::{admin_server_config, node_identity, AdminClients};
         crate::util::install_crypto_provider();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -148,8 +217,7 @@ mod tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(
             admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
         );
-        // the handle stays alive for the whole test: dropped, it stops the server
-        let (addr, _waiting) = rt.block_on(async {
+        let (addr, waiting) = rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let waiting = crate::s3d::status::serve_waiting(listener, acceptor, 1);
@@ -159,7 +227,45 @@ mod tests {
             addr,
             node_key: id.verifying_key().to_bytes(),
         };
+        (rt, waiting, probe)
+    }
+
+    /// REVIEW28 B7-1: init's probe against the real admin server (TLS only, the node's key as its
+    /// certificate): a node that is still starting answers 503, which is alive and not serving.
+    #[test]
+    fn http_status_reaches_the_real_admin_tls_server() {
+        let (_rt, _waiting, probe) = waiting_server();
         assert_eq!(http_status(probe), Some(503));
         assert!(!health_ok(probe));
+    }
+
+    /// REVIEW28 X-AR4-1: ONE probe makes the observation that both readers use. Against the real
+    /// admin server a probe records the 503 as an answer (the judge's "alive", the status's "not
+    /// serving yet"); against a port nobody listens on it records no status, and the last answer
+    /// stays the one before. Mutation check by hand: have `probe_once` return the status of a
+    /// second probe and the two readers can disagree again.
+    #[test]
+    fn x_ar4_1_one_probe_makes_the_observation_both_readers_use() {
+        let (_rt, _waiting, probe) = waiting_server();
+        let mut seen = Observed::default();
+        let first = probe_once(probe, Secs::new(10)).expect("the probe ran");
+        assert_eq!(first.status, Some(503));
+        seen.take(first);
+        assert_eq!(seen.last_answer, Some(Secs::new(10)));
+        let nobody = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            drop(l);
+            Probe { addr, ..probe }
+        };
+        let second = probe_once(nobody, Secs::new(40)).expect("the probe ran");
+        assert_eq!(second.status, None, "no HTTP answer from a closed port");
+        seen.take(second);
+        assert_eq!(seen.latest, Some(second));
+        assert_eq!(
+            seen.last_answer,
+            Some(Secs::new(10)),
+            "an unanswered probe is not an answer"
+        );
     }
 }

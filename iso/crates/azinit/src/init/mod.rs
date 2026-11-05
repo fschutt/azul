@@ -566,10 +566,11 @@ pub fn main(args: &[String]) {
     if let Some(n) = node {
         let mut s = supervisor::Supervisor::s3d(NODE_TOML, &data_dirs);
         s.start();
-        // s3d's admin port speaks TLS with the node's identity key: both probes pin it
+        // s3d's admin port speaks TLS with the node's identity key: the one probe loop pins it
         let probe = health::Probe::of(n);
-        // A hung s3d is killed; one stuck in the kernel resets the machine.
-        liveness::thread(probe, s.started.clone(), tx.clone(), hold_wd.clone());
+        // A hung s3d is killed; one stuck in the kernel resets the machine. The judge reads what
+        // the probe loop saw, so "serving" and "hung" are one answer (X-AR4-1).
+        liveness::thread(s.started.clone(), tx.clone(), hold_wd.clone());
         s3d = Some(s);
         status::set_phase(status::S3D_STARTED);
         health::start(probe);

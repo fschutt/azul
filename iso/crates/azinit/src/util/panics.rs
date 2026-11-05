@@ -35,6 +35,24 @@ pub fn guard<F: Future>(fut: F) -> Guarded<F> {
     }
 }
 
+/// `f`, run on this thread with its panic caught: `Err` instead of an unwinding thread (RF28 step
+/// 1b). It is [`guard`] for code that is no future - init's probe of s3d's admin port runs rustls
+/// on a thread of PID 1, and init's global panic hook (`init::panic`) re-executes PID 1 for any
+/// panic that is not a guarded request's; while `f` runs the thread counts as one
+/// ([`in_request`]), so the hook leaves its panic to this `catch_unwind`. It must wrap only the
+/// closure that needs it: it is an unwinding window inside PID 1.
+pub fn guard_sync<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
+    GUARDED.with(|g| g.set(g.get().saturating_add(1)));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    GUARDED.with(|g| g.set(g.get().saturating_sub(1)));
+    ran.map_err(|payload| {
+        Panicked(
+            LAST.with(|l| l.borrow_mut().take())
+                .unwrap_or_else(|| payload_text(payload.as_ref())),
+        )
+    })
+}
+
 /// The future [`guard`] makes.
 pub struct Guarded<F> {
     /// None once it panicked: a future that unwound is never polled again.
@@ -195,6 +213,20 @@ mod tests {
                 }
                 println!("after the guarded panic");
             }
+            "guarded_sync" => {
+                // init's probe: a plain thread's closure, not a future
+                let got = guard_sync(|| {
+                    if in_request() {
+                        panic!("boom in a guarded closure");
+                    }
+                    1
+                });
+                match got {
+                    Err(Panicked(why)) => println!("survived: {why}"),
+                    Ok(v) => println!("not caught: {v}"),
+                }
+                println!("after the guarded panic");
+            }
             "loose" => {
                 // a background loop's panic: never caught, the process ends
                 let ends = what.len() == 5;
@@ -233,6 +265,15 @@ mod tests {
         assert!(guarded.status.success(), "{:?}: {out}", guarded.status);
         assert!(
             out.contains("survived: ") && out.contains("boom in a guarded request"),
+            "{out}"
+        );
+        assert!(out.contains("after the guarded panic"), "{out}");
+        // RF28 step 1b: a closure on a plain thread (init's probe) is guarded the same way
+        let sync = run("guarded_sync");
+        let out = String::from_utf8_lossy(&sync.stdout);
+        assert!(sync.status.success(), "{:?}: {out}", sync.status);
+        assert!(
+            out.contains("survived: ") && out.contains("boom in a guarded closure"),
             "{out}"
         );
         assert!(out.contains("after the guarded panic"), "{out}");
@@ -275,6 +316,28 @@ mod tests {
         .await;
         assert_eq!(outer, Ok((true, true)));
         assert_eq!(guard(async { 7 }).await, Ok(7));
+    }
+
+    /// RF28 step 1b: `guard_sync` catches a panic of a plain closure and says what it was; the
+    /// thread is a request only while the closure runs; it nests with the async guard.
+    #[test]
+    fn x_ar4_1_a_closure_that_panics_is_caught_and_the_thread_goes_on() {
+        let ok = guard_sync(|| (in_request(), 7));
+        assert_eq!(ok, Ok((true, 7)));
+        assert!(!in_request(), "the thread left the guard");
+        let bad = guard_sync(|| {
+            if in_request() {
+                panic!("boom in a closure");
+            }
+            1
+        });
+        match bad {
+            Err(Panicked(why)) => assert!(why.contains("boom in a closure"), "{why}"),
+            Ok(v) => panic!("not caught: {v}"),
+        }
+        assert!(!in_request(), "the guard is left after a panic too");
+        let nested = guard_sync(|| (guard_sync(|| panic!("inner")).is_err(), in_request()));
+        assert_eq!(nested, Ok((true, true)), "the outer guard stays");
     }
 
     /// A service that panics answers what `on_panic` makes instead of taking the connection

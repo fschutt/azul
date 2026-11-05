@@ -59,7 +59,6 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/proxy.rs", 1),
     ("azinit/src/init/disks.rs", 1),
     ("azinit/src/init/firewall.rs", 2),
-    ("azinit/src/init/liveness.rs", 1),
     ("azinit/src/init/log.rs", 1),
     ("azinit/src/init/netx.rs", 2),
     ("azinit/src/init/nl.rs", 2),
@@ -179,4 +178,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 4),
 ];
-pub const WIDER_LEFT: usize = 583;
+pub const WIDER_LEFT: usize = 582;
