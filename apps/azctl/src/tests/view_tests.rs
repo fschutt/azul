@@ -69,3 +69,19 @@ fn the_overview_marks_a_blocks_fill_where_the_capacity_page_does() {
     assert_eq!(fill_tone(th.order), ui::Tone::Warn);
     assert_eq!(fill_tone(0.0), ui::Tone::Ok);
 }
+
+/// A1-5: a node whose meta.db could not be read reports `missing_pieces = -1`
+/// (MISSING_UNKNOWN); the cell read "-" for it, as for a node with nothing to repair, and the
+/// repair-stuck page it stands for was silent.
+#[test]
+fn a1_5_the_repair_cell_of_a_node_that_could_not_say_is_unknown_not_nothing() {
+    let unknown = -1; // the wire's MISSING_UNKNOWN
+    assert_eq!(repair_of(unknown, 0), Repair::Unknown, "the node could not read its pieces");
+    assert_eq!(repair_of(0, unknown), Repair::Unknown, "or its placement groups");
+    assert_eq!(repair_of(unknown, unknown), Repair::Unknown);
+    assert_eq!(repair_of(0, 0), Repair::Nothing, "a node that said nothing to repair");
+    assert_eq!(repair_of(12, 0), Repair::Pieces(12));
+    assert_eq!(repair_of(0, 3), Repair::Groups(3));
+    assert_eq!(repair_of(12, unknown), Repair::Pieces(12), "what is known is shown");
+    assert_eq!(repair_of(unknown, 3), Repair::Unknown, "a count that could not be read hides nothing known");
+}

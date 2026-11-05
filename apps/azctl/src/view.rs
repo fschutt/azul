@@ -33,6 +33,35 @@ use crate::{
     Act, AzCtl, Seg,
 };
 
+/// What a node's repair cell on the Overview says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repair {
+    /// Nothing to rebuild.
+    Nothing,
+    /// Pieces repair can rebuild.
+    Pieces(i64),
+    /// Placement groups short of shards.
+    Groups(i64),
+    /// The node could not say (the wire's -1, `MISSING_UNKNOWN` of azlin-proto: it could not read
+    /// its metadata, or did not report): that is not "nothing to repair" (K5-2).
+    Unknown,
+}
+
+/// The repair cell from a node's two counts: what is known to be rebuilding first, else a count
+/// that is negative (unread) is unknown, else the groups, else nothing.
+#[must_use]
+pub fn repair_of(missing_pieces: i64, pg_short_groups: i64) -> Repair {
+    if missing_pieces > 0 {
+        Repair::Pieces(missing_pieces)
+    } else if missing_pieces < 0 || pg_short_groups < 0 {
+        Repair::Unknown
+    } else if pg_short_groups > 0 {
+        Repair::Groups(pg_short_groups)
+    } else {
+        Repair::Nothing
+    }
+}
+
 // ==== The frame ====
 
 /// The slot whose arrival time the page's head shows.
@@ -840,14 +869,9 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
         .iter()
         .map(|n| {
             // the pieces repair can rebuild, else the placement groups short of shards (their own
-            // count, ARCH27 K1-10)
-            let (key, what, n_of) = if n.missing_pieces > 0 {
-                ("azctl-overview-repair", "pieces", n.missing_pieces)
-            } else {
-                ("azctl-overview-repair-groups", "groups", n.pg_short_groups)
-            };
-            let repair = if n_of > 0 {
-                t_args(
+            // count, ARCH27 K1-10); a node that could not say is "unknown", never "nothing" (A1-5)
+            let rebuilding = |key: &str, what: &str, n_of: i64| {
+                text(t_args(
                     key,
                     &[
                         (what, Arg::from(n_of)),
@@ -857,9 +881,13 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                             Arg::from(n.repair_eta_secs.map_or_else(|| "-".to_string(), format::duration)),
                         ),
                     ],
-                )
-            } else {
-                "-".to_string()
+                ))
+            };
+            let repair = match repair_of(n.missing_pieces, n.pg_short_groups) {
+                Repair::Pieces(n_of) => rebuilding("azctl-overview-repair", "pieces", n_of),
+                Repair::Groups(n_of) => rebuilding("azctl-overview-repair-groups", "groups", n_of),
+                Repair::Nothing => text("-".to_string()),
+                Repair::Unknown => badge(t("azctl-word-unknown"), Tone::Warn),
             };
             let release = match (&n.release, &n.desired_release) {
                 (Some(r), Some(d)) if r != d => format!("{r} -> {d}"),
@@ -887,7 +915,7 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                     text(release),
                     text(seen),
                     text(disk),
-                    text(repair),
+                    repair,
                 ],
                 pick: None,
                 picked: false,
