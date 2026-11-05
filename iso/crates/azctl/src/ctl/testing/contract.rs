@@ -188,7 +188,7 @@ pub async fn run(view: &DevView) -> Suite {
     let stack = match Stack::of(view) {
         Ok(st) => st,
         Err(e) => {
-            s.run("an HTTP client", || async move { Err(e) }).await;
+            s.run_text("an HTTP client", || async move { Err(e) }).await;
             return s;
         }
     };
@@ -197,7 +197,7 @@ pub async fn run(view: &DevView) -> Suite {
         Ok(r) => r,
         Err(e) => {
             let why = format!("the payment methods registry: {:?}", e.problems);
-            s.run("the payment methods registry", || async move { Err(why) })
+            s.run_text("the payment methods registry", || async move { Err(why) })
                 .await;
             return s;
         }
@@ -209,7 +209,7 @@ pub async fn run(view: &DevView) -> Suite {
 
     // 1. Poland: the answer names the country and the currency, the price is in zloty
     let poland = std::sync::Mutex::new(Value::Null);
-    s.run(
+    s.run_text(
         "the options for a buyer in Poland answer for PL in zloty",
         || async {
             tick(st).await?;
@@ -234,7 +234,7 @@ pub async fn run(view: &DevView) -> Suite {
     let pl = poland.lock().unwrap_or_else(|p| p.into_inner()).clone();
 
     // 2. the country's order of use, and nothing it does not list
-    s.run(
+    s.run_text(
         "every method is ranked and comes in Poland's order of use",
         || async {
             let prefer = reg
@@ -271,7 +271,7 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "every method is in zloty at the options' price, no direct debit in zloty",
         || async {
             let price = pl["price"]["amount_cents"].as_i64().ok_or("no price")?;
@@ -297,7 +297,7 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
 
-    s.run("each method names what its provider learns of the payer and what the app asks, never an address", || async {
+    s.run_text("each method names what its provider learns of the payer and what the app asks, never an address", || async {
         for country in ["PL", "BR", "DE"] {
             let (status, o) = st.get(&options(country, "")).await?;
             expect(status == 200, format!("options {country} {status}: {o}"))?;
@@ -318,7 +318,7 @@ pub async fn run(view: &DevView) -> Suite {
     // the operator's switches (PROVIDER_<ID>_METHODS, as the sandbox hands them to the stack) and
     // the registry's routes: a method is offered only through a provider that carries it and
     // only where the operator switched it on
-    s.run(
+    s.run_text(
         "a method is offered only where the operator switched it on and the provider carries it",
         || async {
             let (_, keys) = st
@@ -352,7 +352,7 @@ pub async fn run(view: &DevView) -> Suite {
     // stack. Here one of Stripe's methods is switched off (the token server restarted with the
     // others named), and it is not offered while the others still are; the stack's own token
     // server comes back after, whatever the check found.
-    s.run(
+    s.run_text(
         "stripe_methods_switched_off_are_not_offered: a Stripe method switched off is offered nowhere",
         || async {
             let (status, o) = st.get(&options("DE", "")).await?;
@@ -413,7 +413,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     // 3. the tiers in the country's currency are the signed ladder's rows
-    s.run(
+    s.run_text(
         "the tiers for Poland are the signed ladder's zloty rows at the options' price",
         || async {
             let (status, tiers) = st.get("/v1/tiers?country=PL").await?;
@@ -472,7 +472,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     // 4. sanctions only: the options, the tiers and a checkout
-    s.run("a sanctioned country is 403 blocked_country on the options, the tiers and a checkout", || async {
+    s.run_text("a sanctioned country is 403 blocked_country on the options, the tiers and a checkout", || async {
         for c in SANCTIONED {
             for path in [options(c, ""), format!("/v1/tiers?country={c}")] {
                 let (status, v) = st.get(&path).await?;
@@ -489,7 +489,7 @@ pub async fn run(view: &DevView) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "the US, the UK, Switzerland, Brazil and Germany are sold to",
         || async {
             for c in SOLD_TO {
@@ -505,7 +505,7 @@ pub async fn run(view: &DevView) -> Suite {
 
     // 5. the payer's details: asked for by name, passed through once, kept nowhere
     let brazil = std::sync::Mutex::new(None::<(String, String, Vec<String>)>);
-    s.run("a method that asks the app for the payer's details names each one it lacks", || async {
+    s.run_text("a method that asks the app for the payer's details names each one it lacks", || async {
         let (status, o) = st.get(&options("BR", "BRL")).await?;
         expect(status == 200, format!("options BR {status}: {o}"))?;
         let (provider, m) = methods_of(&o)?
@@ -553,7 +553,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
     let asking = brazil.lock().unwrap_or_else(|p| p.into_inner()).clone();
 
-    s.run("an anonymous method takes no payer details", || async {
+    s.run_text("an anonymous method takes no payer details", || async {
         let (_, o) = st.get(&options("DE", "")).await?;
         let card = methods_of(&o)?.into_iter().find(|(_, m)| m["method"] == "card" && names(&m["identity_in_app"]).is_empty());
         let (provider, m) = card.ok_or_else(|| format!("no card without details in Germany: {o}"))?;
@@ -573,7 +573,7 @@ pub async fn run(view: &DevView) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "with exactly those details the checkout is paid, approved and no answer holds them",
         || async {
             let (provider, method, asked) = asking
@@ -629,7 +629,7 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "the payer's details are in no table of the control database",
         || async {
             let ctl = view.ctl();
@@ -665,7 +665,7 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "the payer's details are in no file of the stack: no log, no database file, no notice",
         || async {
             let mut files = Vec::new();

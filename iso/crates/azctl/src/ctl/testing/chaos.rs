@@ -471,17 +471,17 @@ pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expe
     let ledger = load.stop().await;
     // a fault or a proxy rule left set skews every later check: their clearing is a check
     suite
-        .run("the test faults are cleared", || dh::clear_faults(&cx.dev))
+        .run_text("the test faults are cleared", || dh::clear_faults(&cx.dev))
         .await;
     if let Some(p) = &cx.proxy {
         suite
-            .run("the fault proxy's rules are cleared", || async {
+            .run_text("the fault proxy's rules are cleared", || async {
                 p.clear().await.map(|()| "cleared".to_string())
             })
             .await;
     }
     suite
-        .run("heal: every node healthy again", || async {
+        .run_text("heal: every node healthy again", || async {
             let ok = invariants::wait_healthy(&cx.dev, Duration::from_secs(120)).await;
             expect(ok, "a node did not come back".into())?;
             Ok("all healthy".into())
@@ -581,7 +581,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             };
             let victim = n.name.clone();
             suite
-                .run(
+                .run_text(
                     &format!("kill -9 {victim} (leader was {leader})"),
                     || async { dh::kill_node(&n, true) },
                 )
@@ -589,7 +589,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             if name == "kill-leader" {
                 // what the leader's death must cause: another node leads
                 suite
-                    .run("another node is elected leader", || async {
+                    .run_text("another node is elected leader", || async {
                         let deadline = std::time::Instant::now() + Duration::from_secs(60);
                         loop {
                             match dev.leader().await {
@@ -612,7 +612,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let pages =
                 invariants::pages_from_turso_with(dev, azlin_proto::units::Secs::new(30)).await;
             suite
-                .run("no page for a single failure", || async {
+                .run_text("no page for a single failure", || async {
                     let pages = pages?;
                     expect(pages.is_empty(), format!("{pages:?}"))?;
                     Ok("none past the down threshold".into())
@@ -622,7 +622,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // opens no page
             let ops = ops_for_dev();
             suite
-                .run(
+                .run_text(
                     &format!("`azctl status` shows {victim} DOWN within 60 s"),
                     || async {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
@@ -646,7 +646,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "the daily report lists the node, the watcher sends no critical page",
                     || async {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
@@ -671,7 +671,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(&format!("restart {victim}"), || async {
+                .run_text(&format!("restart {victim}"), || async {
                     dh::restart_node(dev, &n).map_err(|e| e.to_string())?;
                     Ok("started".into())
                 })
@@ -704,14 +704,14 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             };
             let leader = n.name.clone();
             suite
-                .run(&format!("SIGSTOP {leader}"), || async {
+                .run_text(&format!("SIGSTOP {leader}"), || async {
                     dh::signal_node(&n, "STOP")
                 })
                 .await;
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             let new_leader = dev.leader().await;
             suite
-                .run(
+                .run_text(
                     "a new leader was elected while the old one is frozen",
                     || async {
                         expect(
@@ -723,7 +723,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(&format!("SIGCONT {leader}"), || async {
+                .run_text(&format!("SIGCONT {leader}"), || async {
                     dh::signal_node(&n, "CONT")
                 })
                 .await;
@@ -745,14 +745,14 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             for n in dev.nodes.clone() {
                 suite
-                    .run(&format!("restart {}", n.name), || async {
+                    .run_text(&format!("restart {}", n.name), || async {
                         dh::restart_node(dev, &n).map_err(|e| e.to_string())?;
                         Ok("ok".into())
                     })
                     .await;
                 let ok = invariants::wait_healthy(dev, Duration::from_secs(60)).await;
                 suite
-                    .run(&format!("{} healthy again", n.name), || async {
+                    .run_text(&format!("{} healthy again", n.name), || async {
                         expect(ok, "not healthy".into())?;
                         Ok("ok".into())
                     })
@@ -836,7 +836,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 let o = dev.nodes.iter().find(|n| n.name != victim.name).cloned();
                 if let Some(o) = &o {
                     suite
-                        .run(&format!("kill -9 {} as well", o.name), || async {
+                        .run_text(&format!("kill -9 {} as well", o.name), || async {
                             dh::kill_node(o, true)
                         })
                         .await;
@@ -863,7 +863,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 _ => cx.target.client.clone(),
             };
             suite
-                .run(
+                .run_text(
                     "the damaged object reads back whole or as integrity, never other bytes",
                     || async {
                         let r = send(
@@ -892,7 +892,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             // the read found the damage: the piece is marked missing and queued for repair
             suite
-                .run("the node reports the damaged piece (piece_missing)", || {
+                .run_text("the node reports the damaged piece (piece_missing)", || {
                     super::store_view::expect_events(
                         dev,
                         started,
@@ -903,7 +903,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             if let Some(o) = &other {
                 suite
-                    .run(&format!("restart {}", o.name), || async {
+                    .run_text(&format!("restart {}", o.name), || async {
                         dh::restart_node(dev, o)
                             .map(|()| "started".to_string())
                             .map_err(|e| e.to_string())
@@ -918,7 +918,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             if name == "delete-meta-and-log" {
                 suite
-                    .run("snapshot on every node", || dh::trigger_snapshot(dev))
+                    .run_text("snapshot on every node", || dh::trigger_snapshot(dev))
                     .await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -938,7 +938,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // off azlin-data0, and the log has a mirror)
             let meta = dh::node_status(&victim).await.map(|s| s.store_v1.meta);
             suite
-                .run(
+                .run_text(
                     &format!(
                         "stop {}, delete meta.db{}, restart",
                         victim.name,
@@ -974,7 +974,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "partition-leader" => {
             let Some(proxy) = &cx.proxy else {
                 suite
-                    .run("fault proxy present", || async {
+                    .run_text("fault proxy present", || async {
                         Err("run `dev up --fault-proxy` for network scenarios".into())
                     })
                     .await;
@@ -994,7 +994,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             };
             let leader = n.name.clone();
             suite
-                .run(
+                .run_text(
                     &format!("isolate {leader}: inbound blocked at the proxy, outbound blackholed"),
                     || async {
                         proxy.isolate_inbound(&n).await?;
@@ -1006,7 +1006,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // the block cut its peers' connections to it: the proof the partition held
             let port = n.proxy_port;
             suite
-                .run("the proxy refused the peers' connections to it", || async {
+                .run_text("the proxy refused the peers' connections to it", || async {
                     let port = port.ok_or("the node has no proxied port")?;
                     super::proof::proxy_rules_fired(proxy, &[port], Duration::from_secs(30)).await
                 })
@@ -1014,7 +1014,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(10))).await;
             let new_leader = dev.leader().await;
             suite
-                .run("the followers elected a new leader", || async {
+                .run_text("the followers elected a new leader", || async {
                     expect(
                         new_leader.is_some() && new_leader.as_deref() != Some(leader.as_str()),
                         format!("{new_leader:?}"),
@@ -1023,7 +1023,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run(
+                .run_text(
                     "the isolated node answers 503 unavailable with alternative endpoints",
                     || async {
                         let c = cx.target.for_node(&format!("http://127.0.0.1:{}", n.s3));
@@ -1052,7 +1052,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(&format!("{leader} joins its peers again"), || async {
+                .run_text(&format!("{leader} joins its peers again"), || async {
                     proxy.clear().await?;
                     dh::set_fault(&n, json!({"clear": true})).await?;
                     Ok("cleared".to_string())
@@ -1074,7 +1074,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "latency" | "packet-loss" | "bandwidth" => {
             let Some(proxy) = &cx.proxy else {
                 suite
-                    .run("fault proxy present", || async {
+                    .run_text("fault proxy present", || async {
                         Err("run `dev up --fault-proxy` for network scenarios".into())
                     })
                     .await;
@@ -1096,7 +1096,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // showed they touched a byte)
             let ports: Vec<u16> = dev.nodes.iter().filter_map(|n| n.proxy_port).collect();
             suite
-                .run(&format!("{name} on every cluster link"), || async {
+                .run_text(&format!("{name} on every cluster link"), || async {
                     if ports.len() != dev.nodes.len() {
                         return Err(format!(
                             "{} of {} nodes have a proxied port",
@@ -1112,7 +1112,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             let load = cx.load(name);
             suite
-                .run("the rule acts on the cluster's traffic", || {
+                .run_text("the rule acts on the cluster's traffic", || {
                     super::proof::proxy_rules_fired(proxy, &ports, Duration::from_secs(30))
                 })
                 .await;
@@ -1132,16 +1132,18 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "turso-down" => {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
-            suite.run("stop sqld", || async { dh::stop_sqld() }).await;
+            suite
+                .run_text("stop sqld", || async { dh::stop_sqld() })
+                .await;
             // Turso is down for the nodes too: their control fetches fail while the load runs
             suite
-                .run("the nodes' control fetches fail while sqld is down", || {
+                .run_text("the nodes' control fetches fail while sqld is down", || {
                     control_fetch_fails(dev, Duration::from_secs(60))
                 })
                 .await;
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(12))).await;
             suite
-                .run("start sqld", || async {
+                .run_text("start sqld", || async {
                     dh::start_sqld().map_err(|e| e.to_string())?;
                     Ok("started".into())
                 })
@@ -1163,7 +1165,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // the cache looks 25 h old on every node (Turso unreachable for a day): writes stop, reads go
             // on; the clock itself stays, so credentials remain valid
             suite
-                .run("every node's cache looks 25 h old", || async {
+                .run_text("every node's cache looks 25 h old", || async {
                     for n in &dev.nodes {
                         dh::set_fault(n, json!({"control_age_secs": 25 * 3600})).await?;
                     }
@@ -1172,7 +1174,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             suite
-                .run(
+                .run_text(
                     "a write is refused with 503 unavailable while the cache is stale",
                     || async {
                         let r = send(
@@ -1211,7 +1213,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run("the caches are fresh again", || dh::clear_faults(dev))
+                .run_text("the caches are fresh again", || dh::clear_faults(dev))
                 .await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             let load = cx.load(name);
@@ -1248,7 +1250,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let before =
                 dh::admin_doc::<azlin_proto::admin_doc::DisksDoc>(&n, "/admin/disks").await;
             suite
-                .run(&format!("{name} on {} azlin-data0", n.name), || async {
+                .run_text(&format!("{name} on {} azlin-data0", n.name), || async {
                     dh::set_fault(&n, fault).await?;
                     Ok("set".into())
                 })
@@ -1256,7 +1258,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // the fault acts on the disk's I/O under the load: the proof it fired
             let label = vec!["azlin-data0".to_string()];
             suite
-                .run("the fault acts on azlin-data0's I/O", || {
+                .run_text("the fault acts on azlin-data0's I/O", || {
                     super::proof::disk_faults_fired(&n, &label, Duration::from_secs(60))
                 })
                 .await;
@@ -1264,7 +1266,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             if name != "disk-slow" {
                 // the node's other disks took the writes azlin-data0 refused
                 suite
-                    .run("the writes went to the other disks", || async {
+                    .run_text("the writes went to the other disks", || async {
                         let before = before.clone()?;
                         let after: azlin_proto::admin_doc::DisksDoc =
                             dh::admin_doc(&n, "/admin/disks").await?;
@@ -1290,7 +1292,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     .await;
             }
             suite
-                .run("the fault is cleared", || async {
+                .run_text("the fault is cleared", || async {
                     dh::set_fault(&n, json!({"clear": true}))
                         .await
                         .map(|()| "cleared".to_string())
@@ -1320,7 +1322,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             };
             let before = dh::node_status(&n).await.map(|s| s.missing_pieces);
             suite
-                .run(&format!("{} refuses every piece write", n.name), || async {
+                .run_text(&format!("{} refuses every piece write", n.name), || async {
                     dh::set_fault(&n, json!({"refuse_writes": true})).await?;
                     Ok("set".into())
                 })
@@ -1331,7 +1333,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 n.name
             );
             suite
-                .run(&what, || async {
+                .run_text(&what, || async {
                     let before = before.clone()?;
                     let st = dh::node_status(&n).await?;
                     let missing = st.missing_pieces;
@@ -1352,7 +1354,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run("the node takes writes again", || async {
+                .run_text("the node takes writes again", || async {
                     dh::set_fault(&n, json!({"clear": true}))
                         .await
                         .map(|()| "cleared".to_string())
@@ -1383,7 +1385,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             suite
-                .run(&format!("{} runs 10 min ahead", n.name), || async {
+                .run_text(&format!("{} runs 10 min ahead", n.name), || async {
                     dh::set_fault(&n, json!({"clock_offset": 600}))
                         .await
                         .map(|()| "set".to_string())
@@ -1394,7 +1396,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // 15 minutes for a node on time and 17 minutes off for the skewed one (the old check
             // sent a client 20 minutes off, which every node refuses, skew or not)
             suite
-                .run(
+                .run_text(
                     "the skewed node refuses a request 7 min old that a node on time takes",
                     || async {
                         let get = |node: &super::super::dev::DevNode| {
@@ -1428,7 +1430,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(&format!("{} is on time again", n.name), || async {
+                .run_text(&format!("{} is on time again", n.name), || async {
                     dh::set_fault(&n, json!({"clear": true}))
                         .await
                         .map(|()| "cleared".to_string())
@@ -1455,7 +1457,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             suite
-                .run(&format!("kill -9 {} and {}", a.name, b.name), || async {
+                .run_text(&format!("kill -9 {} and {}", a.name, b.name), || async {
                     let one = dh::kill_node(&a, true)?;
                     let two = dh::kill_node(&b, true)?;
                     Ok(format!("{one}; {two}"))
@@ -1465,7 +1467,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             if !can_serve {
                 suite
-                    .run(
+                    .run_text(
                         "without a majority every request fails fast with 503 unavailable",
                         || async {
                             let started = std::time::Instant::now();
@@ -1506,7 +1508,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let pages =
                 invariants::pages_from_turso_with(dev, azlin_proto::units::Secs::new(30)).await;
             suite
-                .run(
+                .run_text(
                     if can_serve {
                         "4+2: a second failure pages exactly once, the block still serves"
                     } else {
@@ -1525,7 +1527,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             let ops = ops_for_dev();
             suite
-                .run(
+                .run_text(
                     "the watcher opens exactly one page and does not repeat it",
                     || async {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
@@ -1552,7 +1554,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(&format!("restart {} and {}", a.name, b.name), || async {
+                .run_text(&format!("restart {} and {}", a.name, b.name), || async {
                     dh::restart_node(dev, &a).map_err(|e| e.to_string())?;
                     dh::restart_node(dev, &b).map_err(|e| e.to_string())?;
                     Ok("started".to_string())
@@ -1603,7 +1605,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .map(|r| r.first().and_then(|row| row.get("value").cloned()))
                 .map_err(|e| e.to_string());
             suite
-                .run("the delete rate is 300 per 10 s", || async {
+                .run_text("the delete rate is 300 per 10 s", || async {
                     was.clone()?;
                     dev.ctl()
                         .node_config_set(KEY, "300")
@@ -1614,7 +1616,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(Duration::from_secs(3)).await;
             suite
-                .run(
+                .run_text(
                     "500 deletes in a burst: at least one SlowDown (503)",
                     || async {
                         let mut slow = 0;
@@ -1641,7 +1643,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run("the delete rate is as it was", || async {
+                .run_text("the delete rate is as it was", || async {
                     let ctl = dev.ctl();
                     match was.clone()? {
                         Some(v) => ctl
@@ -1679,7 +1681,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "tampered-creds" => {
             let c = cx.target.client.clone();
             suite
-                .run("a tampered session token is refused", || async {
+                .run_text("a tampered session token is refused", || async {
                     let mut bad = c.clone();
                     let mut tok = bad
                         .session_token
@@ -1702,7 +1704,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run("a token under another key's id is refused", || async {
+                .run_text("a token under another key's id is refused", || async {
                     let other = dev::dev_creds_for(&cx.dev.dev, &cx.target.bucket, "d_other")
                         .map_err(|e| e.to_string())?;
                     let mut bad = c.clone();
@@ -1719,7 +1721,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run(
+                .run_text(
                     "a replayed request within the window is accepted, an expired one is not",
                     || async {
                         let req = c.head_object((cx.target.now)(), "chaos/none");
@@ -1779,7 +1781,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             }
             .await;
             suite
-                .run("a revocation cuts the drive off within 30 s", || async {
+                .run_text("a revocation cuts the drive off within 30 s", || async {
                     let creds = drive.clone()?;
                     let c =
                         azlin_proto::s3req::S3Client::new(&cx.target.endpoint, "d-revoke", &creds);
@@ -1901,13 +1903,13 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "token-down" => {
             let load = cx.load(name);
             suite
-                .run("stop the token server", || async { dh::stop_token() })
+                .run_text("stop the token server", || async { dh::stop_token() })
                 .await;
             // what depends on the fault: the token server does not answer, and S3 does with the
             // credentials the clients hold (I6 then judges the load over the outage)
             let token_url = cx.target.token_url.clone();
             suite
-                .run("the token server does not answer while S3 does", || async {
+                .run_text("the token server does not answer while S3 does", || async {
                     let url = token_url
                         .clone()
                         .ok_or("the environment has no token server")?;
@@ -1933,7 +1935,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
             suite
-                .run("start the token server", || async {
+                .run_text("start the token server", || async {
                     dh::start_token(dev)
                         .map(|()| "started".to_string())
                         .map_err(|e| e.to_string())
@@ -1958,7 +1960,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let ctl = dev.ctl();
             let version = format!("v-chaos-{}", azinit::util::now() % 100_000);
             suite
-                .run(
+                .run_text(
                     "a test image signed with this run's key is published and active",
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, false)
@@ -1969,7 +1971,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "rollout start: every node reaches the new release, one at a time, 3 s soak",
                     || async {
                         super::super::release::rollout(
@@ -2016,7 +2018,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let ctl = dev.ctl();
             let version = format!("v-bad-{}", azinit::util::now() % 100_000);
             suite
-                .run(
+                .run_text(
                     "an image signed with an untrusted key is published and active",
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, true)
@@ -2027,7 +2029,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "rollout start --no-wait, then no node leaves the running release",
                     || async {
                         // what each node runs now: an earlier scenario on the same stack (--no-up)
@@ -2093,7 +2095,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // the untrusted release is desired no more, whatever the checks above found: left
             // set, later scenarios ran under it (TESTREVIEW27 bad_release_always_clears)
             suite
-                .run("the untrusted release is desired no more", || async {
+                .run_text("the untrusted release is desired no more", || async {
                     ctl.clear_desired_releases()
                         .await
                         .map(|_| "cleared".to_string())
@@ -2123,7 +2125,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             suite
-                .run(
+                .run_text(
                     &format!("{} killed and restarted every 5 s for 45 s", victim.name),
                     || async {
                         for i in 0..9 {
@@ -2156,7 +2158,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             suite
-                .run("every node killed at once, then restarted", || async {
+                .run_text("every node killed at once, then restarted", || async {
                     for n in &dev.nodes {
                         dh::kill_node(n, true)?;
                     }
@@ -2169,7 +2171,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(10))).await;
             suite
-                .run("the block serves again within 20 s", || async {
+                .run_text("the block serves again within 20 s", || async {
                     for _ in 0..20 {
                         let r = send(
                             &cx.target.http,
@@ -2220,7 +2222,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             suite
-                .run("sqld stopped and started three times", || async {
+                .run_text("sqld stopped and started three times", || async {
                     for i in 0..3 {
                         dh::stop_sqld().map_err(|e| format!("stop {i}: {e}"))?;
                         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -2258,7 +2260,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             suite
-                .run(
+                .run_text(
                     &format!(
                         "sqld down, {} restarted: up from control-cache.json",
                         victim.name
@@ -2319,7 +2321,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let ctl = dev.ctl();
             let bucket = format!("d-quota-{}", azinit::util::now() % 100_000);
             suite
-                .run("a bucket with a 1 MiB quota", || async {
+                .run_text("a bucket with a 1 MiB quota", || async {
                     let b = ctl
                         .block_by_name(&dev.block)
                         .await
@@ -2338,7 +2340,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run(
+                .run_text(
                     "600 KiB fits, the next 600 KiB is quota_exceeded, the first object still reads and lists",
                     || async {
                         let creds = dev::dev_creds_for(&dev.dev, &bucket, "d_quota")
@@ -2398,7 +2400,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             suite
-                .run(
+                .run_text(
                     &format!("a release that {behaviour}s on start is published"),
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, false)
@@ -2413,7 +2415,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "rollout start stops at the canary (wait 40 s, soak 2 s)",
                     || async {
                         let r = super::super::release::rollout(
@@ -2452,7 +2454,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run("the other two nodes still serve the block", || async {
+                .run_text("the other two nodes still serve the block", || async {
                     let r = send(
                         &cx.target.http,
                         cx.target.client.put_object(
@@ -2472,7 +2474,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // undo: no desired release, the canary back on the running release; an undo that
             // fails leaves the broken release desired for every later scenario, so it is a check
             suite
-                .run("undo: the canary back on the running release", || async {
+                .run_text("undo: the canary back on the running release", || async {
                     ctl.clear_desired_releases()
                         .await
                         .map_err(|e| e.to_string())?;
@@ -2507,7 +2509,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let ctl = dev.ctl();
             let version = format!("v-mixed-{}", azinit::util::now() % 100_000);
             suite
-                .run(
+                .run_text(
                     "a test release is published and the canary alone moves to it",
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, false)
@@ -2536,7 +2538,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // mixed releases serve together for a while
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(12))).await;
             suite
-                .run(
+                .run_text(
                     "the rest follow (rollout start again, 2 s soak)",
                     || async {
                         super::super::release::rollout(
@@ -2589,7 +2591,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 return suite;
             };
             suite
-                .run(
+                .run_text(
                     &format!("{} dies and a fresh node takes its slot", old.name),
                     || async {
                         dh::kill_node(&old, true)?;
@@ -2638,7 +2640,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // RC1: the newcomer held none of the slot's older pieces; its audit marked them, the
             // repair rebuilt them, and a second pass on every node finds nothing absent
             suite
-                .run(
+                .run_text(
                     "every node holds every piece of its slot after the refill (slot audit)",
                     || async {
                         let (ok, vals) =
@@ -2653,7 +2655,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             // RC11: a block is one node per slot; a node beyond them is refused, never a voter
             suite
-                .run(
+                .run_text(
                     &format!(
                         "a node in slot {} of the {}+{} block is refused",
                         cx2.dev.k + cx2.dev.m,
@@ -2715,7 +2717,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let ctl = dev.ctl();
             suite
-                .run(
+                .run_text(
                     "block secrets rotated; old and new credentials both work",
                     || async {
                         let b = ctl
@@ -2812,7 +2814,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let new_label = format!("azlin-data{count}");
             let new_dir = std::path::Path::new(&n.dir).join(&new_label);
             suite
-                .run(
+                .run_text(
                     &format!("{} gets {new_label} and `disk rescan` picks it up", n.name),
                     || async {
                         std::fs::create_dir_all(&new_dir).map_err(|e| e.to_string())?;
@@ -2830,7 +2832,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             let after_add = dh::admin_doc::<DisksDoc>(&n, "/admin/disks").await;
             suite
-                .run("new writes land on the new disk", || async {
+                .run_text("new writes land on the new disk", || async {
                     let v = after_add.clone()?;
                     let used = used_of(&v, &new_label)
                         .ok_or_else(|| format!("{new_label} is not listed"))?;
@@ -2840,7 +2842,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             if name == "disk-hot-add" {
                 suite
-                    .run("`disk rebalance` evens the disks out", || async {
+                    .run_text("`disk rebalance` evens the disks out", || async {
                         let before = used_of(&after_add.clone()?, &new_label).unwrap_or(0);
                         dh::admin_post(&n, "/admin/disks/rebalance", json!({})).await?;
                         for _ in 0..60 {
@@ -2871,7 +2873,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             } else {
                 let victim = "azlin-data0".to_string();
                 suite
-                    .run(
+                    .run_text(
                         &format!("`disk evacuate {victim}` finishes under load"),
                         || async {
                             dh::admin_post(&n, "/admin/disks/evacuate", json!({"label": victim}))
@@ -2902,7 +2904,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     )
                     .await;
                 suite
-                    .run("the disk is pulled (directory renamed away)", || async {
+                    .run_text("the disk is pulled (directory renamed away)", || async {
                         let dir = std::path::Path::new(&n.dir).join(&victim);
                         std::fs::rename(&dir, dir.with_extension("pulled"))
                             .map_err(|e| e.to_string())?;
@@ -2913,7 +2915,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 // RC28: nothing the node still references was on the pulled disk (a piece the
                 // evacuation could not read was marked missing and rebuilt from the peers)
                 suite
-                    .run(
+                    .run_text(
                         "after the pull every node holds every piece of its slot (slot audit)",
                         || async {
                             let (ok, vals) =
@@ -2947,7 +2949,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let layout = format!("{}+{}", dev.k, dev.m);
             let sites_mod = super::super::sites::sites;
             suite
-                .run(
+                .run_text(
                     "sites rented (the first block) and own (a second block) exist",
                     || async {
                         super::super::sites::create(
@@ -2995,7 +2997,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             let ops = super::super::ops::Ops::new(Default::default(), dev::DEV_ENV.into()).ok();
             suite
-                .run(
+                .run_text(
                     "`site prefer own`: a new bucket is placed on b2",
                     || async {
                         let ops = ops.as_ref().ok_or("ops")?;
@@ -3012,7 +3014,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "`site drain rented --move` moves the test bucket while writes continue",
                     || async {
                         let ops = ops.as_ref().ok_or("ops")?;
@@ -3035,7 +3037,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(4))).await;
             let ledger = load.stop().await;
             suite
-                .run("every acknowledged object reads back from b2", || async {
+                .run_text("every acknowledged object reads back from b2", || async {
                     let d = dev::load_dev().map_err(|e| e.to_string())?;
                     let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
                     let creds = dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
@@ -3070,7 +3072,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run(
+                .run_text(
                     "`site status` shows rented draining with no bucket left",
                     || async {
                         let ops = ops.as_ref().ok_or("ops")?;
@@ -3093,7 +3095,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let ctl = dev.ctl();
             let layout = format!("{}+{}", dev.k, dev.m);
             suite
-                .run("a second block b2 joins the environment", || async {
+                .run_text("a second block b2 joins the environment", || async {
                     let added = dev::add_block("b2", &layout, "local", None)
                         .await
                         .map_err(|e| e.to_string())?;
@@ -3122,7 +3124,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 stop.clone(),
             );
             suite
-                .run(
+                .run_text(
                     "bucket move --to b2 (copy), then --finish while writes continue",
                     || async {
                         super::super::fleet::bucket_move(
@@ -3151,7 +3153,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // the client wrote through the move: acknowledged on the old block before the
             // switch and on b2 after it (over nothing, the check below passed)
             suite
-                .run(
+                .run_text(
                     "the following client was acknowledged on both blocks",
                     || async {
                         let f = followed.as_ref().map_err(Clone::clone)?;
@@ -3164,7 +3166,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "a client that followed the row: its last acknowledged write or delete of each key is what b2 holds (nothing overwritten by the copy, no delete undone)",
                     || async {
                         let d = dev::load_dev().map_err(|e| e.to_string())?;
@@ -3193,7 +3195,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "the moved object keeps its content type and metadata",
                     || async {
                         expect(meta_ok, "the object with metadata was not written".into())?;
@@ -3221,7 +3223,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             let ledger = load.stop().await;
             suite
-                .run(
+                .run_text(
                     "every acknowledged object reads back from b2 with the right bytes",
                     || async {
                         let d = dev::load_dev().map_err(|e| e.to_string())?;
@@ -3269,7 +3271,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             suite
-                .run(
+                .run_text(
                     "the old block answers PermanentRedirect for writes to the moved bucket",
                     || async {
                         let r = send(
@@ -3292,7 +3294,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             // AZLINSEC17 F30: the token server names the block of the bucket row, not the one the
             // drive was made on
             suite
-                .run(
+                .run_text(
                     "a drive's credential refresh after bucket move names the new block",
                     || async {
                         let url = cx.target.token_url.clone().ok_or("no token server")?;
@@ -3344,7 +3346,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let c = cx.target.client.clone();
             let prefix = "chaos/list-churn/";
             suite
-                .run(
+                .run_text(
                     "200 keys, then pages of 7 while 60 keys are deleted and 60 added underneath",
                     || async {
                         for i in 0..200 {
@@ -3508,7 +3510,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .for_node(&format!("http://127.0.0.1:{}", receiver.s3));
             let revived = std::sync::atomic::AtomicBool::new(false);
             suite
-                .run(
+                .run_text(
                     "a 150 MiB PUT with a follower killed 1 s in, then read back whole",
                     || async {
                         let body: Vec<u8> = (0..150u32 * 1024 * 1024)
@@ -3612,7 +3614,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             if !revived.load(std::sync::atomic::Ordering::Relaxed) {
                 suite
-                    .run(&format!("restart {}", victim.name), || async {
+                    .run_text(&format!("restart {}", victim.name), || async {
                         dh::restart_node(dev, &victim)
                             .map(|()| "started".to_string())
                             .map_err(|e| e.to_string())
@@ -3644,7 +3646,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 std::sync::Mutex::new(None);
             let revived = std::sync::atomic::AtomicBool::new(false);
             suite
-                .run(
+                .run_text(
                     "create, part 1, kill the leader, part 2, complete, read back",
                     || async {
                         let key = "chaos/mp-leader.bin";
@@ -3773,7 +3775,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             if let Some(leader) = gone {
                 if !revived.load(std::sync::atomic::Ordering::Relaxed) {
                     suite
-                        .run(&format!("restart {}", leader.name), || async {
+                        .run_text(&format!("restart {}", leader.name), || async {
                             dh::restart_node(dev, &leader)
                                 .map(|()| "started".to_string())
                                 .map_err(|e| e.to_string())
@@ -3804,7 +3806,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 // TESTREVIEW27 (chaos.rs:3046): a lockdown is the token server's; a target
                 // without one tested nothing, which is no pass
                 suite
-                    .run("token server", || async {
+                    .run_text("token server", || async {
                         Err("no token server in this target: the lockdown was not tested".into())
                     })
                     .await;
@@ -3840,7 +3842,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             };
             let creds_of = drive_creds;
             suite
-                .run("owner signs up, a second device joins, lockdown cuts the second device off, the owner reads on", || async {
+                .run_text("owner signs up, a second device joins, lockdown cuts the second device off, the owner reads on", || async {
                     let (st, d) = post("/v1/drives".into(), json!({"tier": "100GB", "name": "lockdown chaos"}), None).await?;
                     expect(st == 200 || st == 201, format!("signup {st}"))?;
                     let id = d["drive"]["id"].as_str().ok_or("no drive id")?.to_string();
@@ -3923,7 +3925,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
             let n = dev.nodes[2].clone();
             suite
-                .run(
+                .run_text(
                     &format!(
                         "drain {}: 503 maintenance with alternative endpoints",
                         n.name
@@ -3961,7 +3963,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(6))).await;
             suite
-                .run("the balancer removed it", || async {
+                .run_text("the balancer removed it", || async {
                     let v: serde_json::Value = cx
                         .target
                         .http
@@ -3981,7 +3983,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             suite
-                .run(&format!("undrain {}", n.name), || async {
+                .run_text(&format!("undrain {}", n.name), || async {
                     dh::admin_post(&n, "/admin/undrain", json!({})).await
                 })
                 .await;
@@ -4021,7 +4023,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "bad-config" => super::chaos_ops::bad_config(cx, &mut suite).await,
         other => {
             suite
-                .run("known scenario", || async {
+                .run_text("known scenario", || async {
                     Err(format!("unknown scenario {other}"))
                 })
                 .await;
@@ -4035,7 +4037,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
 async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
     let Some(token_url) = cx.target.token_url.clone() else {
         suite
-            .run("token server", || async {
+            .run_text("token server", || async {
                 Err("no token server in this environment".to_string())
             })
             .await;
@@ -4092,7 +4094,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
     let (st, v) = match post("/v1/drives".into(), json!({"tier": "100GB"}), None).await {
         Ok(x) => x,
         Err(e) => {
-            suite.run("signup", || async { Err(e) }).await;
+            suite.run_text("signup", || async { Err(e) }).await;
             return;
         }
     };
@@ -4101,7 +4103,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
         (Some(b), Some(c)) if st == 200 || st == 201 => (b, c),
         _ => {
             suite
-                .run("signup", || async { Err(format!("signup {st} {v}")) })
+                .run_text("signup", || async { Err(format!("signup {st} {v}")) })
                 .await;
             return;
         }
@@ -4117,7 +4119,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
     let body = b"keep me for 14 days".to_vec();
     let mut as_of = 0;
     suite
-        .run(
+        .run_text(
             "put, delete: hidden at once (404) on every node",
             || async {
                 let r = send(
@@ -4151,7 +4153,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "a retention tick with the real windows purges nothing",
             || async {
                 let mut ticked = None;
@@ -4171,7 +4173,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "restore as of before the delete brings the object back",
             || async {
                 let n = restore(id.clone(), tok.clone(), as_of).await?;
@@ -4192,7 +4194,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
         .await;
     let ledger = load.stop().await;
     suite
-        .run(
+        .run_text(
             "no API purges early: only the clock past flag + purge windows does",
             || async {
                 // the window is the bucket's retention (14 days min) + the 72 h flag; jump 16 days ahead on every node
@@ -4227,10 +4229,10 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the test faults are cleared", || dh::clear_faults(&cx.dev))
+        .run_text("the test faults are cleared", || dh::clear_faults(&cx.dev))
         .await;
     suite
-        .run("heal: every node healthy again", || async {
+        .run_text("heal: every node healthy again", || async {
             let ok = invariants::wait_healthy(&cx.dev, Duration::from_secs(120)).await;
             expect(ok, "a node did not come back".into())?;
             Ok("all healthy".into())
@@ -4363,7 +4365,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
     let (rotated, late) = tokio::join!(rotation, late_write);
     let rotated = rotated.map_err(|e| format!("{e:#}"));
     suite
-        .run(
+        .run_text(
             "`secrets rotate token-master`: the next generation is active",
             || async {
                 let a = rotated.as_ref().map_err(|e| e.clone())?;
@@ -4383,7 +4385,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         .map(|c| S3Client::new(&dev.dev.endpoint, &cx.target.bucket, &c))
         .map_err(|e| e.to_string());
     suite
-        .run(
+        .run_text(
             "credentials of the new generation work on every node at once",
             || async {
                 let new = fresh.as_ref().map_err(|e| e.clone())?;
@@ -4400,7 +4402,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "credentials of the old generation still work in the overlap",
             || async {
                 let st = put_with(cx, &old, "chaos/master-old.txt").await?;
@@ -4410,7 +4412,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the token server mints the new generation", || async {
+        .run_text("the token server mints the new generation", || async {
             let url = cx.target.token_url.clone().ok_or("no token server")?;
             let body = json!({"tier": "100GB", "name": "master rotation"});
             let r = cx.target.http.post(format!("{url}/v1/drives")).json(&body);
@@ -4462,7 +4464,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
     };
     let title = format!("after the overlap ({overlap:?} s) only the new generation works");
     suite
-        .run(&title, || async {
+        .run_text(&title, || async {
             let overlap = overlap.clone()?;
             let why = format!("overlap {overlap} s: needs `dev up` by this azctl");
             expect((0..=300).contains(&overlap), why)?;
@@ -4495,7 +4497,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(
+        .run_text(
             "a bucket row written with the old generation just after the activation is served after the overlap",
             || async {
                 late.clone()?;
@@ -4525,7 +4527,7 @@ async fn burnin_gate(cx: &Ctx, suite: &mut Suite, m: usize) {
     tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
     let Some(n) = cx.dev.nodes.first().cloned() else {
         suite
-            .run("a node to ask", || async { Err("no node".to_string()) })
+            .run_text("a node to ask", || async { Err("no node".to_string()) })
             .await;
         return;
     };
@@ -4549,13 +4551,13 @@ async fn burnin_gate(cx: &Ctx, suite: &mut Suite, m: usize) {
         Err(_) => (String::new(), String::new()),
     };
     suite
-        .run(&format!("{} reports its disks' life", n.name), || async {
+        .run_text(&format!("{} reports its disks' life", n.name), || async {
             let r = row.clone()?;
             Ok(format!("{}: {}", r.label, r.lifecycle.as_str()))
         })
         .await;
     suite
-        .run(
+        .run_text(
             "a burn-in without the wipe confirmed is refused",
             || async {
                 match dh::admin_post(&n, "/admin/disks/burnin", json!({ "disk": label })).await {
@@ -4568,7 +4570,7 @@ async fn burnin_gate(cx: &Ctx, suite: &mut Suite, m: usize) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "a burn-in of a disk that holds data is refused, confirmed or not",
             || async {
                 let body = json!({ "disk": label, "confirm": tag, "wipe": true });
@@ -4612,7 +4614,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
     // a few events first: warnings from a disk fault under a short load
     let load = cx.load("compaction");
     suite
-        .run("a disk fault makes warnings to fold", || async {
+        .run_text("a disk fault makes warnings to fold", || async {
             let n = dev.nodes.first().ok_or("no node")?;
             dh::set_fault(
                 n,
@@ -4625,12 +4627,12 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
         .await;
     tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(5))).await;
     suite
-        .run("the test faults are cleared", || dh::clear_faults(dev))
+        .run_text("the test faults are cleared", || dh::clear_faults(dev))
         .await;
     let ledger = load.stop().await;
     tokio::time::sleep(Duration::from_secs(12)).await; // one heartbeat carries the events
     suite
-        .run(
+        .run_text(
             "the leader compacts everything (raw window 0) into rollups and an archive",
             || async {
                 let mut out = None;
@@ -4655,7 +4657,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "event_rollups and event_archives hold the day; raw rows are gone",
             || async {
                 let ctl = dev.ctl();
@@ -4692,7 +4694,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "`azctl logs --since 30d --raw` reads the archive back through S3",
             || async {
                 let ops = ops.as_ref().map_err(|e| e.to_string())?;
@@ -4737,7 +4739,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
     let unresolvable = "http://b1.azlin-dns-test.invalid:9000";
     let c_bad = cx.target.for_node(unresolvable);
     suite
-        .run(
+        .run_text(
             "the block name is unresolvable: the endpoint fails with a connection error",
             || async {
                 match send(
@@ -4758,7 +4760,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
     let token_url = cx.target.token_url.clone();
     let mut node_urls: Vec<(String, String)> = Vec::new();
     suite
-        .run(
+        .run_text(
             "the credential refresh lists every node with URL and IPv4 (layer 3)",
             || async {
                 let token_url = token_url.ok_or("no token server")?;
@@ -4798,7 +4800,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "every node serves a signed request addressed by IP (layer 4)",
             || async {
                 let key = "chaos/no-dns.txt";
@@ -4895,7 +4897,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
     // stage 0 is its whole cluster and is the one whose resolvers fail (store-dns-outage)
     let Some(victim) = dev.nodes.get(1).or(dev.nodes.first()).cloned() else {
         suite
-            .run("a node", || async { Err("no node".into()) })
+            .run_text("a node", || async { Err("no node".into()) })
             .await;
         return;
     };
@@ -4906,7 +4908,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         Err(e) => {
             let e = format!("{}: {e}", toml_path.display());
             suite
-                .run("read the node.toml", || async move { Err(e) })
+                .run_text("read the node.toml", || async move { Err(e) })
                 .await;
             return;
         }
@@ -4921,7 +4923,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         Err(e) => {
             let e = e.to_string();
             suite
-                .run("start the fake DNS server", || async move { Err(e) })
+                .run_text("start the fake DNS server", || async move { Err(e) })
                 .await;
             return;
         }
@@ -4931,7 +4933,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         Err(e) => {
             let e = e.to_string();
             suite
-                .run("bind the black hole", || async move { Err(e) })
+                .run_text("bind the black hole", || async move { Err(e) })
                 .await;
             return;
         }
@@ -4939,7 +4941,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
     let load = cx.load("dns-outage");
     tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(3))).await;
     suite
-        .run(
+        .run_text(
             &format!(
                 "{}'s primary resolver is a black hole: it comes up and polls Turso through the fallback",
                 victim.name
@@ -4970,7 +4972,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "every resolver silent and sqld restarted: the next connection uses the last good answer",
             || async {
                 dns.set_answering(false);
@@ -4989,7 +4991,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "restarted with every resolver silent: dns-cache.json finds Turso",
             || async {
                 // the node's state lives beside its metadata (R01): the SSD stand-in when the
@@ -5017,7 +5019,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("node.toml restored, the node restarted", || async {
+        .run_text("node.toml restored, the node restarted", || async {
             std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
             dh::kill_node(&victim, true)?;
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -5106,7 +5108,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
     let spread = n.div_ceil(m.max(1)).max(1);
     let spread_dcs: Vec<String> = (0..n).map(|s| format!("dc-{}", s % spread + 1)).collect();
     suite
-        .run(
+        .run_text(
             &format!("{n} nodes round robin over {spread} datacenters: `block placement` says one may go"),
             || async {
                 let p = tag_datacenters(cx, &nodes, &spread_dcs).await?;
@@ -5139,7 +5141,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         .collect::<Vec<_>>()
         .join(", ");
     suite
-        .run(&format!("dc-1 ({names}) loses power"), || async {
+        .run_text(&format!("dc-1 ({names}) loses power"), || async {
             for x in &lost {
                 dh::kill_node(x, true)?;
             }
@@ -5148,7 +5150,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         .await;
     tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
     suite
-        .run(
+        .run_text(
             "every object acknowledged before the loss reads back with its bytes",
             || async {
                 // every key acknowledged before the loss, not a sample of 200 (a layout that
@@ -5189,7 +5191,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("dc-1's nodes restart", || async {
+        .run_text("dc-1's nodes restart", || async {
             for x in &lost {
                 dh::restart_node(dev, x).map_err(|e| format!("{}: {e:#}", x.name))?;
             }
@@ -5198,7 +5200,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         .await;
     let healthy = invariants::wait_healthy(dev, Duration::from_secs(180)).await;
     suite
-        .run("dc-1 back: every node healthy", || async {
+        .run_text("dc-1 back: every node healthy", || async {
             expect(healthy, "a node did not come back".into())?;
             Ok("healthy".into())
         })
@@ -5218,7 +5220,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
     // a claim that the block survives (that default let any read pass)
     let claim = tag_datacenters(cx, &nodes, &split_dcs).await;
     suite
-        .run(
+        .run_text(
             &format!("split {first}+{} over two datacenters: `block placement` says the block does NOT survive", n - first),
             || async {
                 let p = claim.clone()?;
@@ -5230,7 +5232,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
     let lost_a: Vec<_> = nodes.iter().take(first).cloned().collect();
     let before = snapshot(load.ledger.as_ref());
     suite
-        .run(&format!("dc-a ({first} node(s)) loses power"), || async {
+        .run_text(&format!("dc-a ({first} node(s)) loses power"), || async {
             for x in &lost_a {
                 dh::kill_node(x, true)?;
             }
@@ -5239,7 +5241,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         .await;
     tokio::time::sleep(cx.hold(azlin_proto::units::Secs::new(8))).await;
     suite
-        .run(
+        .run_text(
             "reads fail while dc-a is down, as the claim says (the data is back with it)",
             || async {
                 let claim_survives = claim
@@ -5257,7 +5259,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("dc-a's nodes restart", || async {
+        .run_text("dc-a's nodes restart", || async {
             for x in &lost_a {
                 dh::restart_node(dev, x).map_err(|e| format!("{}: {e:#}", x.name))?;
             }
@@ -5267,7 +5269,7 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
     // the tags go again: the other scenarios run untagged (tags left skew them: a check)
     let none: Vec<String> = vec![String::new(); n];
     suite
-        .run("the datacenter tags are removed", || async {
+        .run_text("the datacenter tags are removed", || async {
             tag_datacenters(cx, &nodes, &none).await.map(|p| p.verdict)
         })
         .await;

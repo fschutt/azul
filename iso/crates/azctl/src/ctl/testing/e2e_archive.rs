@@ -116,7 +116,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     let disk = match tempfile::tempdir() {
         Ok(dir) => dir,
         Err(e) => {
-            s.run("a folder for the archive disk", || async {
+            s.run_text("a folder for the archive disk", || async {
                 Err(e.to_string())
             })
             .await;
@@ -126,7 +126,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     let archived_at = Arc::new(Mutex::new(std::path::PathBuf::new()));
     let want = objects();
 
-    s.run("a drive signs up and holds files", || async {
+    s.run_text("a drive signs up and holds files", || async {
         let r = http
             .post(format!("{token_url}/v1/drives"))
             .json(&json!({"tier": "100GB"}))
@@ -157,7 +157,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "unpaid past its read-only time, the token server's tick locks it",
         || async {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
@@ -192,7 +192,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("archive export copies it to the disk", || async {
+    s.run_text("archive export copies it to the disk", || async {
         let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
         let a = archive::export(&ctl, &id, disk.path(), Some("e2e-disk"), true, false)
             .await
@@ -212,7 +212,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     // verify that passed, a byte flipped in an object file on the disk fails the next verify,
     // which leaves the archive unverified, so release-live is refused again and the live copy
     // stays. The file put back as it was, a verify passes once more before the drop.
-    s.run("release-live waits for a verify", || async {
+    s.run_text("release-live waits for a verify", || async {
         let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
         let ops = super::chaos::ops_for_dev().map_err(|e| format!("{e:#}"))?;
         let early = archive::release_live(&ops, &id, true, false).await;
@@ -247,12 +247,12 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
             Ok(format!("{what} verify passed"))
         }
     };
-    s.run("archive verify reads the copy back whole", || {
+    s.run_text("archive verify reads the copy back whole", || {
         verify_whole("first")
     })
     .await;
 
-    s.run(
+    s.run_text(
         "a failed verify after a good one unverifies the copy, and release-live refuses",
         || async {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
@@ -303,12 +303,12 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("archive verify reads the copy back whole again", || {
+    s.run_text("archive verify reads the copy back whole again", || {
         verify_whole("second")
     })
     .await;
 
-    s.run(
+    s.run_text(
         "archive release-live drops the live copy, the disk keeps it",
         || async {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
@@ -334,7 +334,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "its owner proved it and paid: archive import brings every file back",
         || async {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
@@ -360,7 +360,7 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "every object reads back with the drive's own credentials, SHA-256 equal, its headers kept",
         || async {
             let v = drive.lock().unwrap_or_else(|p| p.into_inner()).1.clone();

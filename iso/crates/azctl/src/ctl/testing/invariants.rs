@@ -216,7 +216,7 @@ pub async fn check_all(
     // the invariants judge what the load did: a load that did nothing makes every one of them
     // pass over nothing (ARCH27 RF11)
     suite
-        .run("the load ran and acknowledged writes", || async {
+        .run_text("the load ran and acknowledged writes", || async {
             let ops = ledger.ops.load(Ordering::Relaxed);
             let writes = ledger.writes.lock().expect("lock").len();
             expect(ops > 0, "the load ran no operation".into())?;
@@ -225,7 +225,7 @@ pub async fn check_all(
         .await;
     // I1: every acknowledged write reads back with the same bytes
     suite
-        .run("I1 no acknowledged write is lost", || async {
+        .run_text("I1 no acknowledged write is lost", || async {
             let writes: Vec<(String, super::load::Rec)> = ledger
                 .writes
                 .lock()
@@ -287,7 +287,7 @@ pub async fn check_all(
     // deleted object that came back after a repair, a restart or a restore passed I1
     // (TESTREVIEW27 i1b_acknowledged_deletes_stay_deleted)
     suite
-        .run("I1b acknowledged deletes stay deleted", || async {
+        .run_text("I1b acknowledged deletes stay deleted", || async {
             let deleted: Vec<String> = {
                 let writes = ledger.writes.lock().expect("lock");
                 ledger
@@ -343,7 +343,7 @@ pub async fn check_all(
     // PUT failed passed I1 over the writes from before the fault (TESTREVIEW27
     // i1_nonempty_and_post_fault)
     suite
-        .run(
+        .run_text(
             "I1c a write after the fault is acknowledged and reads back",
             || async {
                 let key = format!(
@@ -390,7 +390,7 @@ pub async fn check_all(
         .await;
 
     suite
-        .run("I2 never wrong bytes during the run", || async {
+        .run_text("I2 never wrong bytes during the run", || async {
             let w = ledger.wrong_bytes.load(Ordering::Relaxed);
             let l = ledger.lost_reads.load(Ordering::Relaxed);
             expect(w == 0, format!("{w} reads returned wrong bytes"))?;
@@ -403,7 +403,7 @@ pub async fn check_all(
         .await;
 
     suite
-        .run("I3 hot keys are linearizable (CAS history)", || async {
+        .run_text("I3 hot keys are linearizable (CAS history)", || async {
             let hist = ledger.history.lock().expect("lock").clone();
             let mut total = 0;
             for (key, events) in &hist {
@@ -423,7 +423,7 @@ pub async fn check_all(
         suite.skip(i4, "skipped: one node: nothing to compare across nodes");
     } else {
         suite
-            .run(i4, || async {
+            .run_text(i4, || async {
                 // every acknowledged key, not 20 of them in hash order (TESTREVIEW27
                 // i4_all_keys_all_nodes)
                 let keys: Vec<String> = ledger
@@ -501,14 +501,14 @@ pub async fn check_all(
     if v1 {
         let what = format!("I5 it heals: every PG back to {} of 6", exp.heal_to);
         suite
-            .run(&what, || {
+            .run_text(&what, || {
                 super::store_view::wait_pgs(dev, exp.heal_to, Duration::from_secs(300))
             })
             .await;
     }
     if !v1 {
         suite
-            .run("I5 it heals: missing_pieces reaches 0", || async {
+            .run_text("I5 it heals: missing_pieces reaches 0", || async {
                 let (ok, vals) = wait_repaired(dev, Duration::from_secs(180)).await;
                 expect(ok, format!("missing pieces after 180 s: {vals:?}"))?;
                 let mut garbage = Vec::new();
@@ -531,7 +531,7 @@ pub async fn check_all(
     }
 
     suite
-        .run("I6 availability matches the design", || async {
+        .run_text("I6 availability matches the design", || async {
             let failed = ledger.failed_ops.load(Ordering::Relaxed);
             let failed_writes = ledger.failed_writes.load(Ordering::Relaxed);
             let ops = ledger.ops.load(Ordering::Relaxed);
@@ -561,7 +561,7 @@ pub async fn check_all(
         .await;
 
     suite
-        .run("I7 only the expected error codes", || async {
+        .run_text("I7 only the expected error codes", || async {
             let errs = ledger.errors.lock().expect("lock").clone();
             let mut allowed: Vec<String> = vec![
                 "503/unavailable".into(),
@@ -602,7 +602,7 @@ pub async fn check_all(
         .await;
 
     suite
-        .run(
+        .run_text(
             "I8 paging: one failure no page, a second exactly one",
             || async {
                 if v1 {
@@ -649,7 +649,7 @@ pub async fn check_all(
         .await;
 
     suite
-        .run("I9 resources stay bounded", || async {
+        .run_text("I9 resources stay bounded", || async {
             // one sample more as the scenario ends, of the nodes there are now (a node that
             // replaced another, a scenario shorter than two rounds of the sampler: turso-stale
             // ended with one sample; TESTROUND28)

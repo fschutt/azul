@@ -520,7 +520,7 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 20, 64 * 1024).await;
     let dir = r.disk_dir(&first);
     suite
-        .run(&format!("restart with {first} not mounted"), || async {
+        .run_text(&format!("restart with {first} not mounted"), || async {
             r.stop().await?;
             let what = unmount(&dir)?;
             r.start().await?;
@@ -532,7 +532,7 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let mut written = Vec::new();
     suite
-        .run(
+        .run_text(
             &format!("R01: while {first} is out, no seeded object reads 404 and the listing is never empty"),
             || async {
                 let t = &r.cx.target;
@@ -583,14 +583,14 @@ async fn r01(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(&format!("restart with {first} back"), || async {
+        .run_text(&format!("restart with {first} back"), || async {
             r.stop().await?;
             let what = remount(&dir)?;
             restart_after_stop(r).await.map(|s| format!("{what}; {s}"))
         })
         .await;
     suite
-        .run(
+        .run_text(
             "R01: every object acknowledged, before and while the disk was out, reads back (I1)",
             || async {
                 let mut all = objs.clone();
@@ -654,7 +654,7 @@ async fn r03(r: &Run<'_>, suite: &mut Suite) {
         }
     };
     suite
-        .run(
+        .run_text(
             &format!("R03: every server takes a PUT and a multipart upload while {leader} leads"),
             || writes_through_every_server(r, dev, "first"),
         )
@@ -665,7 +665,7 @@ async fn r03(r: &Run<'_>, suite: &mut Suite) {
     };
     let mut moved = String::new();
     suite
-        .run(
+        .run_text(
             &format!("the metadata leadership moves off {}", first.name),
             || async {
                 moved = lead_off(dev, &first).await?;
@@ -674,7 +674,7 @@ async fn r03(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             &format!(
                 "R03: every server takes a PUT and a multipart upload while {moved}, a later server, leads"
             ),
@@ -721,7 +721,7 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 20, 64 * 1024).await;
     let since = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "the node starts with a soft limit of 256 open files",
             || async {
                 let own = raise_own_nofile(4096);
@@ -755,7 +755,7 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
     // the disks' probe runs every 15 s: two of them meet the shortage
     tokio::time::sleep(Duration::from_secs(20)).await;
     suite
-        .run(
+        .run_text(
             &format!("R05: the node takes a write while {held} idle clients hold connections"),
             || async {
                 let c = client_of(r, &r.node);
@@ -779,7 +779,7 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
     drop(idle);
     tokio::time::sleep(Duration::from_secs(5)).await;
     suite
-        .run(
+        .run_text(
             &format!("R05: no disk is failed while {held} connections hold the node's files"),
             || async {
                 let st = r.status().await?;
@@ -806,7 +806,7 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "R05: writes resume within a minute of the clients going, without an operator",
             || async {
                 let deadline = Instant::now() + Duration::from_secs(60);
@@ -828,14 +828,14 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
         .await;
     // the node back as the environment runs it: its usual limit, every disk rescanned
     suite
-        .run("the node back with its usual limit", || async {
+        .run_text("the node back with its usual limit", || async {
             restart(r).await?;
             azctl(&["disk", "rescan", &r.node.name]).await?;
             Ok("restarted, disks rescanned".to_string())
         })
         .await;
     suite
-        .run("every seeded object reads back", || r.reads_back(&objs))
+        .run_text("every seeded object reads back", || r.reads_back(&objs))
         .await;
 }
 
@@ -853,19 +853,19 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
     };
     // the bucket's own server leads, so its writes are taken (R03 refuses them otherwise)
     suite
-        .run("n1 leads the metadata group", || lead_on(r.dev(), &first))
+        .run_text("n1 leads the metadata group", || lead_on(r.dev(), &first))
         .await;
     let c = client_of(r, &first);
     let prefix = format!("chaos-store/{}/seed/", r.sc.name);
     let mut objs = Vec::new();
     suite
-        .run("write 300 objects of 64 KiB", || async {
+        .run_text("write 300 objects of 64 KiB", || async {
             objs = seed_via(r, &c, &prefix, 300, 64 * 1024).await?;
             Ok(format!("{} written", objs.len()))
         })
         .await;
     suite
-        .run("every PG at 6 of 6 before the fault", || {
+        .run_text("every PG at 6 of 6 before the fault", || {
             sv::wait_pgs(r.dev(), 6, Duration::from_secs(300))
         })
         .await;
@@ -908,7 +908,7 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
         }
     };
     suite
-        .run(&format!("{label} of {} fails", second.name), || async {
+        .run_text(&format!("{label} of {} fails", second.name), || async {
             sv::disk_fault(&second, &label, json!({"removed": true})).await?;
             dh::set_fault(&second, json!({"mark_disk_failed": label})).await?;
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -928,13 +928,13 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(
+        .run_text(
             "R07: every PG of every server returns to 6 of 6 without `map apply`",
             || sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)),
         )
         .await;
     suite
-        .run("the repair rebuilt the lost disk's shards", || async {
+        .run_text("the repair rebuilt the lost disk's shards", || async {
             let now = repaired_total(r.dev()).await?;
             if now > before.1 {
                 Ok(format!(
@@ -951,7 +951,7 @@ async fn r07(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("every seeded object reads back", || {
+        .run_text("every seeded object reads back", || {
             reads_back_via(r, &c, &objs)
         })
         .await;
@@ -981,13 +981,13 @@ fn last_needle(
 async fn r09(r: &Run<'_>, suite: &mut Suite) {
     // nothing reaches the copy from now on: the chunk lost below cannot come back from it
     suite
-        .run("the off-site copy refuses every request", || {
+        .run_text("the off-site copy refuses every request", || {
             dav_fault(json!({"status": 503}))
         })
         .await;
     // other groups' shards on every disk (a fresh node holds none): one of them rots below
     suite
-        .run("24 objects of other groups", || async {
+        .run_text("24 objects of other groups", || async {
             for i in 0..24 {
                 let k = format!("chaos-store/{}/other-{i}", r.sc.name);
                 match r.put(&k, pattern(&k, ByteSize::of_len(64 * 1024))).await {
@@ -1001,7 +1001,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let key = format!("chaos-store/{}/doomed", r.sc.name);
     suite
-        .run(
+        .run_text(
             "one object of one chunk, the last write of the node",
             || async {
                 r.put(&key, pattern(&key, ByteSize::of_len(64 * 1024)))
@@ -1022,7 +1022,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
     let mut cut = Vec::new();
     let mut spare = None;
     suite
-        .run(
+        .run_text(
             "three of its six shards are cut off their disks while the node is down",
             || async {
                 r.stop().await?;
@@ -1074,7 +1074,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "the PG engine counts the chunk lost (it cannot come back)",
             || async {
                 let deadline = Instant::now() + Duration::from_secs(240);
@@ -1105,7 +1105,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
     };
     let since = azinit::util::now();
     suite
-        .run(
+        .run_text(
             &format!("a needle of another group rots on {label}"),
             || async {
                 let dir = r.disk_dir(&label);
@@ -1125,7 +1125,7 @@ async fn r09(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "R09: the scrub finds it within 5 minutes although a group cannot be repaired",
             || {
                 sv::expect_events(
@@ -1148,7 +1148,7 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
         return;
     };
     suite
-        .run(
+        .run_text(
             &format!("{label} answers every I/O 200 ms late"),
             || async {
                 sv::disk_fault(&r.node, &label, json!({"slow_io_ms": 200}))
@@ -1178,7 +1178,7 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
     let since = azinit::util::now();
     let started = Instant::now();
     suite
-        .run(
+        .run_text(
             &format!("the operator drains {label} ({live} live shards)"),
             || async {
                 let id = r
@@ -1197,7 +1197,7 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
     // synced drop each takes over 0.4 s a shard
     let limit = Duration::from_secs((live / 5).max(60) + 30);
     suite
-        .run(
+        .run_text(
             &format!(
                 "R12: the drain settles at least 5 shards a second ({live} within {} s)",
                 limit.as_secs()
@@ -1221,7 +1221,7 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "R12: a stray dropped by the drain is not logged as a bad shard",
             || async {
                 // the heartbeat ships the events within seconds
@@ -1239,7 +1239,7 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let _ = sv::disk_fault(&r.node, &label, json!({})).await;
     suite
-        .run("every seeded object reads back", || r.reads_back(&objs))
+        .run_text("every seeded object reads back", || r.reads_back(&objs))
         .await;
 }
 
@@ -1259,23 +1259,25 @@ async fn r14(r: &Run<'_>, suite: &mut Suite) {
     // inside the copier's lag (and is set aside once its chunks are lost)
     let copied = seed_step_in(r, suite, "copied", 800, 1024).await;
     suite
-        .run("the copy holds them", || {
+        .run_text("the copy holds them", || {
             wait_copied(r, Duration::from_secs(600))
         })
         .await;
     suite
-        .run("the off-site target refuses every request", || {
+        .run_text("the off-site target refuses every request", || {
             dav_fault(json!({"status": 503}))
         })
         .await;
     let _uncopied = seed_step_in(r, suite, "uncopied", R14_UNCOPIED, 1024).await;
-    suite.run("pause repair", || r.pause_repair(true)).await;
+    suite
+        .run_text("pause repair", || r.pause_repair(true))
+        .await;
     let Some(three) = r.picked::<3>(suite) else {
         return;
     };
     for label in three {
         suite
-            .run(&format!("{label} dies"), || async {
+            .run_text(&format!("{label} dies"), || async {
                 sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
                 dh::set_fault(&r.node, json!({"mark_disk_failed": label})).await?;
                 Ok("out".to_string())
@@ -1283,11 +1285,13 @@ async fn r14(r: &Run<'_>, suite: &mut Suite) {
             .await;
     }
     suite
-        .run("the off-site target answers again", || dav_fault(json!({})))
+        .run_text("the off-site target answers again", || dav_fault(json!({})))
         .await;
-    suite.run("resume repair", || r.pause_repair(false)).await;
     suite
-        .run(
+        .run_text("resume repair", || r.pause_repair(false))
+        .await;
+    suite
+        .run_text(
             &format!("more than {R14_LOST_FLOOR} chunks are counted lost"),
             || async {
                 let deadline = Instant::now() + Duration::from_secs(240);
@@ -1307,7 +1311,7 @@ async fn r14(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             &format!(
                 "R14: every one of the {} objects the copy holds reads back within 10 minutes",
                 copied.len()
@@ -1336,7 +1340,7 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
         return;
     };
     suite
-        .run("n1 leads the metadata group", || lead_on(r.dev(), &first))
+        .run_text("n1 leads the metadata group", || lead_on(r.dev(), &first))
         .await;
     let victim = nodes.iter().skip(1).last().cloned();
     let Some(victim) = victim else {
@@ -1352,12 +1356,12 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
     let body = pattern(&key, ByteSize::of_len(64 << 20));
     let hash = *blake3::hash(&body).as_bytes();
     suite
-        .run("a 64 MiB object, written through n1", || {
+        .run_text("a 64 MiB object, written through n1", || {
             put_via(r, &c, &key, body)
         })
         .await;
     suite
-        .run(&format!("{} is frozen (SIGSTOP)", victim.name), || async {
+        .run_text(&format!("{} is frozen (SIGSTOP)", victim.name), || async {
             let sent = dh::signal_node(&victim, "STOP")?;
             // the freeze took: its admin port no longer answers (TESTREVIEW27 review27.rs:1196)
             match tokio::time::timeout(Duration::from_secs(3), dh::node_status(&victim)).await {
@@ -1370,7 +1374,7 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
     // hedged after 500 ms (1d4e996a), so 64 MiB reads back in about 16 chunks x 0.5 s, not after
     // a timeout per chunk (r19_read_right_after_the_freeze_is_hedged)
     suite
-        .run(
+        .run_text(
             "R19: right after the freeze the object reads back within 15 s (the hedge)",
             || async {
                 let t = &r.cx.target;
@@ -1400,14 +1404,14 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the leader counts the frozen server down", || async {
+        .run_text("the leader counts the frozen server down", || async {
             // about 13 s without its heartbeat
             tokio::time::sleep(Duration::from_secs(25)).await;
             Ok("frozen 25 s".to_string())
         })
         .await;
     suite
-        .run(
+        .run_text(
             "R19: the object reads back through n1 within 30 s while the server is frozen",
             || async {
                 let t = &r.cx.target;
@@ -1437,7 +1441,7 @@ async fn r19(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(&format!("{} thaws", victim.name), || async {
+        .run_text(&format!("{} thaws", victim.name), || async {
             dh::signal_node(&victim, "CONT")?;
             if super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
                 Ok("healthy".to_string())
@@ -1459,10 +1463,10 @@ async fn r23(r: &Run<'_>, suite: &mut Suite) {
     // the bucket's own server leads: a leader of another block refuses at once (R03), which
     // would hide the hold
     suite
-        .run("n1 leads the metadata group", || lead_on(r.dev(), &first))
+        .run_text("n1 leads the metadata group", || lead_on(r.dev(), &first))
         .await;
     suite
-        .run("every server's cluster calls are blackholed", || async {
+        .run_text("every server's cluster calls are blackholed", || async {
             for n in &nodes {
                 dh::set_fault(n, json!({"blackhole_peers": true})).await?;
             }
@@ -1487,7 +1491,7 @@ async fn r23(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(
+        .run_text(
             "R23: a PUT straight to the cut-off leader is answered within 15 s",
             || async {
                 let t = &r.cx.target;
@@ -1522,7 +1526,7 @@ async fn r23(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the partition heals", || async {
+        .run_text("the partition heals", || async {
             for n in &nodes {
                 dh::set_fault(n, json!({"blackhole_peers": false})).await?;
             }
@@ -1636,19 +1640,19 @@ async fn r24(r: &Run<'_>, suite: &mut Suite) {
     let c = client_of(r, &r.node);
     let key = format!("chaos-store/{}/big", r.sc.name);
     suite
-        .run("a 32 MiB object", || {
+        .run_text("a 32 MiB object", || {
             put_via(r, &c, &key, pattern(&key, ByteSize::of_len(SIZE)))
         })
         .await;
     let small = format!("chaos-store/{}/small", r.sc.name);
     suite
-        .run("a small object", || {
+        .run_text("a small object", || {
             put_via(r, &c, &small, pattern(&small, ByteSize::of_len(4096)))
         })
         .await;
     let mut conns = Vec::new();
     suite
-        .run(
+        .run_text(
             &format!("{READERS} clients GET it, read the head and stop reading"),
             || async {
                 let t = &r.cx.target;
@@ -1667,7 +1671,7 @@ async fn r24(r: &Run<'_>, suite: &mut Suite) {
         .await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     suite
-        .run("other GETs keep working meanwhile", || async {
+        .run_text("other GETs keep working meanwhile", || async {
             let t = &r.cx.target;
             let got = tokio::time::timeout(
                 Duration::from_secs(10),
@@ -1685,7 +1689,7 @@ async fn r24(r: &Run<'_>, suite: &mut Suite) {
     // two minutes in all since the heads: a send deadline has ended every stalled response
     tokio::time::sleep(Duration::from_secs(120)).await;
     suite
-        .run(
+        .run_text(
             "R24: the node ended every stalled response within 2 minutes",
             || async {
                 // TESTREVIEW27 review27.rs:1383 (r24_each_stalled_response_ends_by_eof_or_reset):
@@ -1741,7 +1745,7 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
         crate::ctl::config::write_private(&toml_path, text.as_bytes()).map_err(|e| format!("{e:#}"))
     };
     suite
-        .run(
+        .run_text(
             &format!("the node restarts with a read bound of {R24_BOUND}"),
             || async {
                 let mut toml = azlin_proto::node_toml::NodeToml::parse(&original)
@@ -1754,7 +1758,7 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
         .await;
     let mut held = Vec::new();
     suite
-        .run(
+        .run_text(
             &format!("{R24_BOUND} clients GET the big object and stop reading"),
             || async {
                 let t = &r.cx.target;
@@ -1772,7 +1776,7 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
         )
         .await;
     suite
-        .run(
+        .run_text(
             "R24: a GET past the bound waits its 10 s and is told too many downloads",
             || async {
                 let t = &r.cx.target;
@@ -1802,7 +1806,7 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
         )
         .await;
     suite
-        .run(
+        .run_text(
             "R24: a stalled reader cut off gives its permit back",
             || async {
                 let cut = held.pop().ok_or("no stalled reader to cut off")?;
@@ -1835,7 +1839,7 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
         .await;
     drop(held);
     suite
-        .run("the node's node.toml as it was", || async {
+        .run_text("the node's node.toml as it was", || async {
             write(&original)?;
             restart(r).await
         })
@@ -1846,10 +1850,12 @@ async fn r24_read_bound(r: &Run<'_>, suite: &mut Suite, c: &S3Client, key: &str,
 
 async fn r26(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 300, 64 * 1024).await;
-    suite.run("pause repair", || r.pause_repair(true)).await;
+    suite
+        .run_text("pause repair", || r.pause_repair(true))
+        .await;
     let mut epoch = 0u64;
     suite
-        .run("5 disks join the free bays in one signed epoch", || async {
+        .run_text("5 disks join the free bays in one signed epoch", || async {
             let labels: Vec<String> = (12..17).map(|n| format!("azlin-data{n}")).collect();
             disks_confirm(r, &labels).await?;
             epoch = apply().await?["result"]["epoch"]
@@ -1867,7 +1873,7 @@ async fn r26(r: &Run<'_>, suite: &mut Suite) {
         .await;
     // before the restart the engine knows the earlier epoch: nothing is counted lost
     suite
-        .run("before the restart no group is counted lost", || async {
+        .run_text("before the restart no group is counted lost", || async {
             tokio::time::sleep(Duration::from_secs(10)).await;
             let _ = r.repair_now().await;
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -1881,10 +1887,10 @@ async fn r26(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let since = azinit::util::now();
     suite
-        .run("the node restarts mid-backfill", || restart(r))
+        .run_text("the node restarts mid-backfill", || restart(r))
         .await;
     suite
-        .run(
+        .run_text(
             "R26: after the restart no group and no chunk is counted lost",
             || async {
                 // TESTREVIEW27 review27.rs:1522 (r26_a_pass_after_the_restart_counts_nothing_lost):
@@ -1922,7 +1928,7 @@ async fn r26(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("R26: no piece_lost since the restart", || async {
+        .run_text("R26: no piece_lost since the restart", || async {
             tokio::time::sleep(Duration::from_secs(10)).await;
             let n = events_count(r.dev(), "piece_lost", since).await?;
             if n == 0 {
@@ -1932,14 +1938,16 @@ async fn r26(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    suite.run("resume repair", || r.pause_repair(false)).await;
     suite
-        .run("the backfill settles", || {
+        .run_text("resume repair", || r.pause_repair(false))
+        .await;
+    suite
+        .run_text("the backfill settles", || {
             sv::wait_settled(r.dev(), epoch, Duration::from_secs(900))
         })
         .await;
     suite
-        .run("every seeded object reads back", || r.reads_back(&objs))
+        .run_text("every seeded object reads back", || r.reads_back(&objs))
         .await;
 }
 
@@ -1960,7 +1968,7 @@ async fn r34(r: &Run<'_>, suite: &mut Suite) {
     let dir = r.disk_dir(&label);
     let before = shards_on(&dir);
     suite
-        .run(
+        .run_text(
             "the node restarts with no map: its cache removed, the control database down",
             || async {
                 if before == 0 {
@@ -1989,7 +1997,7 @@ async fn r34(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             &format!("R34: a burn-in with wipe of {label} is refused while it holds shards"),
             || async {
                 let rows = wait_disk_rows(&r.node, Duration::from_secs(120)).await?;
@@ -2029,7 +2037,7 @@ async fn r34(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the control database and the node back", || async {
+        .run_text("the control database and the node back", || async {
             let _ =
                 dh::admin_post(&r.node, "/admin/disks/burnin-abort", json!({"disk": label})).await;
             dh::start_sqld().map_err(|e| format!("{e:#}"))?;
@@ -2037,7 +2045,7 @@ async fn r34(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("every seeded object reads back", || r.reads_back(&objs))
+        .run_text("every seeded object reads back", || r.reads_back(&objs))
         .await;
 }
 
@@ -2066,7 +2074,7 @@ async fn r45(r: &Run<'_>, suite: &mut Suite) {
     let dir = r.disk_dir(&label);
     let mut tag = String::new();
     suite
-        .run(&format!("{label}'s row is in Turso"), || async {
+        .run_text(&format!("{label}'s row is in Turso"), || async {
             let rows = wait_disk_rows(&r.node, Duration::from_secs(120)).await?;
             tag = rows
                 .iter()
@@ -2087,11 +2095,11 @@ async fn r45(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("the control database stops", || async { dh::stop_sqld() })
+        .run_text("the control database stops", || async { dh::stop_sqld() })
         .await;
     let mut counter = 0u64;
     suite
-        .run(
+        .run_text(
             &format!("{label}'s SMART 5 climbs until the monitor advises a drain"),
             || async {
                 let deadline = Instant::now() + Duration::from_secs(600);
@@ -2128,14 +2136,14 @@ async fn r45(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the control database is back", || async {
+        .run_text("the control database is back", || async {
             dh::start_sqld()
                 .map(|()| "started".to_string())
                 .map_err(|e| format!("{e:#}"))
         })
         .await;
     suite
-        .run(
+        .run_text(
             "R45: the changed row reaches Turso within 2 minutes of its return",
             || async {
                 // the counter stays where it is: every look from now on computes the same row

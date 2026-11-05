@@ -448,6 +448,7 @@ fn the_checks_outcome_is_each_step_and_whether_all_passed() {
         name: "a card checkout".into(),
         ok: true,
         outcome: crate::ctl::testing::Outcome::Passed,
+        basis: Some(crate::ctl::testing::Basis::Text),
         detail: "paid".into(),
         ms: azlin_proto::units::Millis::new(30),
     });
@@ -455,6 +456,7 @@ fn the_checks_outcome_is_each_step_and_whether_all_passed() {
         name: "a file on the new drive".into(),
         ok: false,
         outcome: crate::ctl::testing::Outcome::Failed,
+        basis: None,
         detail: "403".into(),
         ms: azlin_proto::units::Millis::new(5),
     });

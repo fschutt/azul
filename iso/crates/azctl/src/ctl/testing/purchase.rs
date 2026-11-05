@@ -809,13 +809,13 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     let stack = match Stack::of(view) {
         Ok(st) => st,
         Err(e) => {
-            s.run("an HTTP client", || async move { Err(e) }).await;
+            s.run_text("an HTTP client", || async move { Err(e) }).await;
             return s;
         }
     };
     let st = &stack;
 
-    s.run(
+    s.run_text(
         "the payment sandbox runs and the token server offers its stand-ins",
         || async {
             let r = st
@@ -850,7 +850,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     // the operator's signed ladder (`map key init`, `prices draft seed`, `prices apply`), read
     // by the token server at its next tick
     let ladder = std::sync::Mutex::new(0i64);
-    s.run(
+    s.run_text(
         "a signed price ladder is what new customers buy from",
         || async {
             azctl(&["map", "key", "init"])?;
@@ -872,7 +872,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
 
     // 1. a card in the sandbox's fields (the popover's surface): declined, then paid
     let first: std::sync::Mutex<Option<(Purchase, Value)>> = std::sync::Mutex::new(None);
-    s.run("a card declined then paid in the sandbox's fields approves the checkout through the signed webhook", || async {
+    s.run_text("a card declined then paid in the sandbox's fields approves the checkout through the signed webhook", || async {
         let p = st.checkout("fake-stripe", "card", "fields", json!({})).await?;
         let surface = &p.answer["surface"];
         expect(surface["kind"] == "fields", format!("surface {surface}"))?;
@@ -912,7 +912,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     // TESTREVIEW27 (money): the provider's signed word that a payment of a tenth of the price
     // went through approves nothing - the token server compares what was charged with the
     // checkout's amount
-    s.run("a payment the provider says was a tenth of the price approves nothing", || async {
+    s.run_text("a payment the provider says was a tenth of the price approves nothing", || async {
         let p = st.checkout("fake-stripe", "card", "fields", json!({})).await?;
         let secret = p.answer["surface"]["client_secret"].as_str().unwrap_or("").to_string();
         let pi = secret.split("_secret_").next().unwrap_or("").to_string();
@@ -970,7 +970,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "the paid months' first period token is issued (one a month) and redeemed on the new drive",
         || async {
             let (p, su) = first.clone().ok_or("no paid checkout")?;
@@ -1017,7 +1017,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     )
     .await;
 
-    s.run("the new drive takes a file and gives it back", || async {
+    s.run_text("the new drive takes a file and gives it back", || async {
         let (_, su) = first.clone().ok_or("no paid checkout")?;
         let c = drive_client(&su);
         let data = b"a file bought through the payment sandbox".to_vec();
@@ -1053,7 +1053,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     }
 
     // 2. a renewal keeps the price its checkout locked
-    s.run(
+    s.run_text(
         "a renewal pays the price its checkout locked and adds months to the same drive",
         || async {
             let (p, su) = first.clone().ok_or("no paid checkout")?;
@@ -1136,7 +1136,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 2b. a tier change (decision 5): period tokens only, redeemed as the drive's new tier
-    s.run(
+    s.run_text(
         "a bigger tier bought for the drive moves it at once with its remaining days credited",
         || async {
             let (_, su) = first.clone().ok_or("no paid checkout")?;
@@ -1189,7 +1189,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "a smaller tier bought for the drive waits for the end of its paid period",
         || async {
             let (_, su) = first.clone().ok_or("no paid checkout")?;
@@ -1226,7 +1226,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 3. a monthly plan: the free month, then the next month paid when the sandbox advances it
-    s.run(
+    s.run_text(
         "a monthly plan starts with its free month and the next month's charge adds a month",
         || async {
             let p = st
@@ -1283,7 +1283,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
 
     // 4. a SEPA debit through the GoCardless-shaped flow that the bank returns
     let returned = std::sync::Mutex::new(String::new());
-    s.run(
+    s.run_text(
         "a SEPA debit the bank returns reverses its checkout",
         || async {
             st.switch("return_next_debit").await?;
@@ -1338,7 +1338,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
 
     // 5. a card payment charged back
     let charged_back = std::sync::Mutex::new(String::new());
-    s.run(
+    s.run_text(
         "a chargeback reverses the card payment's checkout",
         || async {
             st.switch("chargeback_next").await?;
@@ -1372,7 +1372,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     // 5b. TESTREVIEW27 (purchase.rs:153): a webhook the provider delivers twice books once. The
     // sandbox drops its next delivery (the charge's, which moves nothing) and sends the one after
     // it (the PaymentIntent's success, which approves) twice.
-    s.run(
+    s.run_text(
         "a payment's webhook delivered twice books one sale",
         || async {
             let p = st
@@ -1432,7 +1432,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
 
     // 5b'. TESTREVIEW27 (purchase.rs:153, :1105): a payment none of whose webhooks arrive is
     // found by the token server's reconcile, which reads its session at the provider
-    s.run(
+    s.run_text(
         "a payment whose webhooks are all lost is found by the reconcile",
         || async {
             let p = st
@@ -1489,7 +1489,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     // 5c. TESTREVIEW27 (purchase.rs:153): the refund's webhook arrives before the payment's (a
     // provider's deliveries are not ordered): the checkout ends reversed, with one sale and one
     // reversal booked that net to nothing, and nothing is handed out
-    s.run(
+    s.run_text(
         "a refund whose webhook arrives before its payment's ends reversed, with one sale and one reversal",
         || async {
             let p = st
@@ -1568,7 +1568,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 6. a refund made at the provider (its dashboard: here the sandbox's API with its key)
-    s.run(
+    s.run_text(
         "a refund made at the provider is recorded on its checkout",
         || async {
             let (p, _) = first.clone().ok_or("no paid checkout")?;
@@ -1618,7 +1618,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
 
     // 6b. every local method the token server offers, each paid in the sandbox the way its
     // flow is paid (with its documented test data, as the registry has it), each a drive
-    s.run(
+    s.run_text(
         "every local method the token server offers is paid in the sandbox and its drive appears",
         || async {
             let registry = Registry::builtin().map_err(|e| e.to_string())?;
@@ -1712,7 +1712,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     // 6c. a Pix through the stand-ins whose APIs want the payer's identity: the options say which
     // fields, the checkout carries exactly those once, the drive appears, and neither the sandbox
     // nor the checkout's answers name the payer
-    s.run("a Pix through dLocal's and EBANX's stand-ins asks the payer once, keeps nothing and its drive appears", || async {
+    s.run_text("a Pix through dLocal's and EBANX's stand-ins asks the payer once, keeps nothing and its drive appears", || async {
         let (status, o) = st.get(&format!("/v1/checkout/options?tier={TIER}&months={MONTHS}&country=BR")).await?;
         expect(status == 200, format!("options for BR {status}: {o}"))?;
         let mut paid = Vec::new();
@@ -1777,7 +1777,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 7. the books: every sale and reversal in the payment events and the tax journal
-    s.run(
+    s.run_text(
         "the payment events and the tax journal hold every sale and reversal, the chain verifies",
         || async {
             tick(st).await?;

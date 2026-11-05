@@ -59,7 +59,7 @@ async fn check_with(
     } else {
         check(&v)
     };
-    s.run(name, || async { verdict }).await;
+    s.run_text(name, || async { verdict }).await;
     v
 }
 
@@ -286,7 +286,7 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     .await;
     let drive = drive_of(&revealed, &id).cloned().unwrap_or(Value::Null);
     let works = key_works(&drive).await;
-    s.run(
+    s.run_text(
         "a test drive's S3 key works through the endpoint",
         || async { works },
     )
@@ -321,7 +321,7 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     )
     .await;
     let refused = key_refused(&drive).await;
-    s.run("a deleted test drive's S3 key is refused", || async {
+    s.run_text("a deleted test drive's S3 key is refused", || async {
         refused
     })
     .await;
@@ -347,7 +347,7 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     .await;
     let unchanged = std::fs::read_to_string(&config)
         .unwrap_or_else(|e| format!("{} cannot be read: {e}", config.display()));
-    s.run("a plan leaves the config alone", || async {
+    s.run_text("a plan leaves the config alone", || async {
         if unchanged.contains("production") && !unchanged.contains("local") {
             Ok("unchanged".to_string())
         } else {
@@ -369,7 +369,7 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     let backup = dir.join("config.json.before-local");
     let saved = std::fs::read_to_string(&backup)
         .unwrap_or_else(|e| format!("{} cannot be read: {e}", backup.display()));
-    s.run("use-local keeps a copy of the file before", || async {
+    s.run_text("use-local keeps a copy of the file before", || async {
         if saved.contains("production") {
             Ok(format!("{} holds the production profile", backup.display()))
         } else {
@@ -403,7 +403,7 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     // AzDrive is planned, never started (it would open a window)
     let open = ["dev", "open-azdrive", "--dry-run"];
     let (code, v, raw) = azctl_json(&open, &[]);
-    s.run("dev open-azdrive --dry-run", || async {
+    s.run_text("dev open-azdrive --dry-run", || async {
         if code == 0 && v["dry_run"] == true {
             Ok(v["steps"][0]
                 .as_str()

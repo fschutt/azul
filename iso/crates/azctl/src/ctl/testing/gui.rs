@@ -57,7 +57,7 @@ pub async fn run(o: GuiOpts) -> Suite {
     let mut suite = Suite::new("gui");
     let Some(azul) = azul_dir(o.azul.as_deref()) else {
         suite
-            .run("azul checkout", || async {
+            .run_text("azul checkout", || async {
                 Err(
                     "no azul checkout with scripts/azcloud_e2e.py: pass --azul or set AZUL_DIR"
                         .to_string(),

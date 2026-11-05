@@ -166,7 +166,7 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
     let (old, new) = (format!("v{major}.1"), format!("v{major}.2"));
     for v in [&old, &new] {
         suite
-            .run(
+            .run_text(
                 &format!("{v} is published and rolls out to every node"),
                 || async {
                     release::publish_test_image(&ctl, v, false)
@@ -182,7 +182,7 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
     }
     let ops = ops_for_dev();
     suite
-        .run(
+        .run_text(
             &format!(
                 "rollback to {old} without a permission: every node refuses it and stays on {new}"
             ),
@@ -215,7 +215,7 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
         .await;
     // TESTREVIEW27 chaos_ops.rs:90 (`downgrade_permission_forgeries_refused`)
     suite
-        .run(
+        .run_text(
             &format!("rollback to {old} with forged downgrade permissions: every node refuses each and stays on {new}"),
             || async {
                 let ops = ops.as_ref().map_err(|e| format!("{e:#}"))?;
@@ -263,7 +263,7 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             &format!("rollback to {old} with a downgrade permission the release key signed: every node runs it"),
             || async {
                 let ops = ops.as_ref().map_err(|e| format!("{e:#}"))?;
@@ -384,7 +384,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
         return;
     };
     suite
-        .run(
+        .run_text(
             &format!(
                 "{}'s node.toml cut in half: it does not start and its log names the file",
                 victim.name
@@ -416,7 +416,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             &format!(
                 "{}'s node.toml with {}'s node_id and seed: it never serves as {}",
                 victim.name, other.name, other.name
@@ -469,7 +469,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             &format!("{} on its own node.toml again: it rejoins", victim.name),
             || async {
                 // it may have refused to start on the mixed identity: then nothing runs to kill

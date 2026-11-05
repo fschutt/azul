@@ -369,7 +369,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     }
     let mut small = None;
     suite
-        .run(
+        .run_text(
             "the SSD directory on a small filesystem of its own",
             || async {
                 let fs = if inodes {
@@ -391,7 +391,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let mut before = Vec::new();
     suite
-        .run("objects acknowledged before the SSD fills", || async {
+        .run_text("objects acknowledged before the SSD fills", || async {
             before = r
                 .seed(&format!("chaos-store/{}/before/", r.sc.name), 20, 64 * 1024)
                 .await?;
@@ -399,7 +399,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         })
         .await;
     suite
-        .run(
+        .run_text(
             if inodes {
                 "the SSD runs out of inodes"
             } else {
@@ -421,7 +421,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     // runs on and answers 500 or nothing: Raft stopped behind a /health that says 200.
     let alive_while_full = node_alive(r).is_ok();
     suite
-        .run(
+        .run_text(
             "reads go on while the SSD is full (or the node exited for init to restart)",
             || async {
                 if node_alive(r).is_err() {
@@ -432,7 +432,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "writes are refused with 503 within a minute (or the node exited)",
             || async {
                 // a write the log still had room for may be acknowledged, but one that never is
@@ -459,7 +459,7 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "a snapshot asked for while the SSD is full breaks nothing",
             || async {
                 if node_alive(r).is_err() {
@@ -478,10 +478,10 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         )
         .await;
     suite
-        .run("the space comes back", || async { unfill(&ssd) })
+        .run_text("the space comes back", || async { unfill(&ssd) })
         .await;
     suite
-        .run(
+        .run_text(
             "a node that exited is started again, as init would",
             || async {
                 if node_alive(r).is_ok() {
@@ -498,19 +498,19 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         .await;
     let after = format!("chaos-store/{}/after/", r.sc.name);
     suite
-        .run("writes resume within 60 s, without an operator", || {
+        .run_text("writes resume within 60 s, without an operator", || {
             writes_resume(r, &after, Duration::from_secs(60))
         })
         .await;
     suite
-        .run("a snapshot succeeds again", || async {
+        .run_text("a snapshot succeeds again", || async {
             dh::admin_post(&r.node, "/admin/snapshot", json!({}))
                 .await
                 .map(|t| format!("ok {}", t.trim()))
         })
         .await;
     suite
-        .run("what the node acknowledged before still reads back", || {
+        .run_text("what the node acknowledged before still reads back", || {
             r.reads_back(&before)
         })
         .await;
@@ -519,14 +519,14 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     // is the design; waiting for it here keeps event latency out of I8's verdict
     if !inodes {
         suite
-            .run("the watcher opens meta-disk-full", || {
+            .run_text("the watcher opens meta-disk-full", || {
                 sv::expect_alert(r.dev(), "meta-disk-full", Duration::from_secs(120))
             })
             .await;
     }
     finish(r, suite, load, ssd_full_expect(inodes)).await;
     suite
-        .run(
+        .run_text(
             "the SSD back on its own directory, the node restarted",
             || ssd_back(r, &fs),
         )
@@ -670,7 +670,7 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
     });
     let mut taken_at = 0;
     suite
-        .run(
+        .run_text(
             &format!(
                 "another connection takes the write lock of {} for {hold} s",
                 db.display()
@@ -685,7 +685,7 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the lock bites: a control write waits or fails", || async {
+        .run_text("the lock bites: a control write waits or fails", || async {
             let started = Instant::now();
             let ctl = r.dev().ctl();
             let wrote = tokio::time::timeout(
@@ -707,7 +707,7 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         .await;
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(10))).await;
     suite
-        .run(
+        .run_text(
             "the node and the control side still run while it is locked",
             || async {
                 node_alive(r)?;
@@ -716,19 +716,19 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the lock is let go", || async {
+        .run_text("the lock is let go", || async {
             holder.await.map_err(|e| e.to_string()).and_then(|r| r)
         })
         .await;
     let released = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "the node's heartbeat reaches Turso again within 60 s",
             || heartbeat_after(r, released, Duration::from_secs(60)),
         )
         .await;
     suite
-        .run("a control write goes through again", || async {
+        .run_text("a control write goes through again", || async {
             let ctl = r.dev().ctl();
             tokio::time::timeout(
                 Duration::from_secs(30),
@@ -741,13 +741,13 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("the node and the control side still run", || async {
+        .run_text("the node and the control side still run", || async {
             node_alive(r)?;
             control_side_alive()
         })
         .await;
     suite
-        .run("no event is written twice", || {
+        .run_text("no event is written twice", || {
             doubled_events(r, taken_at.max(r.since))
         })
         .await;
@@ -865,7 +865,7 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
     };
     let mut link = None;
     suite
-        .run(
+        .run_text(
             "the node reaches the control database through a slow link (2-3 s)",
             || async {
                 let target = control_addr(&original)?;
@@ -891,12 +891,12 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
     let slow_from = azinit::util::now();
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(30))).await;
     suite
-        .run("heartbeats reach Turso through the slow link", || {
+        .run_text("heartbeats reach Turso through the slow link", || {
             heartbeat_after(r, slow_from, Duration::from_secs(60))
         })
         .await;
     suite
-        .run(
+        .run_text(
             "the link answers later than the node waits (25 s against its 20 s)",
             || async {
                 proxy
@@ -908,28 +908,28 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
         .await;
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(40))).await;
     suite
-        .run("the node still runs", || async { node_alive(r) })
+        .run_text("the node still runs", || async { node_alive(r) })
         .await;
     suite
-        .run("the link is fast again", || async {
+        .run_text("the link is fast again", || async {
             proxy.rule(json!({})).await.map(|()| "cleared".to_string())
         })
         .await;
     let fast_from = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "the node's heartbeat reaches Turso again within 60 s",
             || heartbeat_after(r, fast_from, Duration::from_secs(60)),
         )
         .await;
     suite
-        .run("no event is written twice by a retried write", || {
+        .run_text("no event is written twice by a retried write", || {
             doubled_events(r, r.since)
         })
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
     suite
-        .run("the node back on its own control URL", || async {
+        .run_text("the node back on its own control URL", || async {
             r.stop().await?;
             std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
             r.start().await?;
@@ -946,7 +946,7 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let mut before = Vec::new();
     suite
-        .run("objects acknowledged before", || async {
+        .run_text("objects acknowledged before", || async {
             before = r
                 .seed(&format!("chaos-store/{}/before/", r.sc.name), 10, 32 * 1024)
                 .await?;
@@ -954,7 +954,7 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(
+        .run_text(
             "the control database stops, the node is killed and started",
             || async {
                 dh::stop_sqld()?;
@@ -965,7 +965,7 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "it comes up from its control cache and serves reads",
             || async {
                 r.routed(Duration::from_secs(90)).await?;
@@ -984,12 +984,12 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let cold = format!("chaos-store/{}/cold/", r.sc.name);
     suite
-        .run("it takes writes while its cache is fresh", || {
+        .run_text("it takes writes while its cache is fresh", || {
             writes_resume(r, &cold, Duration::from_secs(60))
         })
         .await;
     suite
-        .run("the control database starts again", || async {
+        .run_text("the control database starts again", || async {
             dh::start_sqld().map_err(|e| format!("{e:#}"))?;
             let back = azinit::util::now();
             heartbeat_after(r, back, Duration::from_secs(60)).await
@@ -1009,7 +1009,7 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(4))).await;
     let mut before = Vec::new();
     suite
-        .run("objects acknowledged before", || async {
+        .run_text("objects acknowledged before", || async {
             before = r
                 .seed(&format!("chaos-store/{}/before/", r.sc.name), 10, 32 * 1024)
                 .await?;
@@ -1018,7 +1018,7 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let frozen = r.cx.hold(azlin_proto::units::Secs::new(20));
     suite
-        .run(
+        .run_text(
             &format!("SIGSTOP {} for {} s", r.node.name, frozen.as_secs()),
             || async {
                 dh::signal_node(&r.node, "STOP")?;
@@ -1042,7 +1042,7 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("it answers again within 30 s of the thaw", || async {
+        .run_text("it answers again within 30 s of the thaw", || async {
             let started = Instant::now();
             if !crate::ctl::ops::dev_admin_wait(&r.node, Duration::from_secs(30), true).await {
                 return Err("no /health 200 within 30 s".into());
@@ -1054,7 +1054,7 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("reads and writes go on", || async {
+        .run_text("reads and writes go on", || async {
             r.reads_back(&before).await?;
             writes_resume(
                 r,
@@ -1196,30 +1196,30 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
     let gib5 = 5 * 1024 * MIB;
     let path = t.client.object_path(&key);
     suite
-        .run("a PutObject of 5 GiB + 1 B is refused at its head", || {
+        .run_text("a PutObject of 5 GiB + 1 B is refused at its head", || {
             refused_at_head(r, "PUT", path.clone(), vec![], gib5 + 1)
         })
         .await;
     suite
-        .run("a PutObject of 5 TB + 1 B is refused at its head", || {
+        .run_text("a PutObject of 5 TB + 1 B is refused at its head", || {
             refused_at_head(r, "PUT", path.clone(), vec![], 5_000_000_000_000 + 1)
         })
         .await;
     // at the limits the head is taken (the body never follows: the connection drops)
     suite
-        .run("a PutObject of exactly 5 GiB is taken at its head", || {
+        .run_text("a PutObject of exactly 5 GiB is taken at its head", || {
             accepted_at_head(r, "PUT", path.clone(), vec![], gib5)
         })
         .await;
     suite
-        .run(
+        .run_text(
             "a PutObject between 5 GB and 5 GiB is taken at its head",
             || accepted_at_head(r, "PUT", path.clone(), vec![], 5_000_000_000 + 1),
         )
         .await;
     let mut upload = None;
     suite
-        .run("a multipart upload is started", || async {
+        .run_text("a multipart upload is started", || async {
             let resp = send(&t.http, t.client.create_multipart((t.now)(), &key, ""))
                 .await
                 .map_err(|e| format!("{e:#}"))?;
@@ -1239,24 +1239,24 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
             ]
         };
         suite
-            .run("a part of 5 GiB + 1 B is refused at its head", || {
+            .run_text("a part of 5 GiB + 1 B is refused at its head", || {
                 refused_at_head(r, "PUT", path.clone(), part(1), gib5 + 1)
             })
             .await;
         suite
-            .run("part number 10,001 is refused at its head", || {
+            .run_text("part number 10,001 is refused at its head", || {
                 refused_at_head(r, "PUT", path.clone(), part(10_001), 1024)
             })
             .await;
         suite
-            .run("part number 10,000 is taken at its head", || {
+            .run_text("part number 10,000 is taken at its head", || {
                 accepted_at_head(r, "PUT", path.clone(), part(10_000), 1024)
             })
             .await;
         let _ = send(&t.http, t.client.abort_multipart((t.now)(), &key, &id)).await;
     }
     suite
-        .run("the node is unharmed: it runs and writes", || async {
+        .run_text("the node is unharmed: it runs and writes", || async {
             node_alive(r)?;
             writes_resume(
                 r,
@@ -1288,7 +1288,7 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
     let size = 32 * MIB as usize;
     let mut objects: Vec<(String, [u8; 32])> = Vec::new();
     suite
-        .run(&format!("{readers} objects of 32 MiB"), || async {
+        .run_text(&format!("{readers} objects of 32 MiB"), || async {
             for i in 0..readers {
                 let key = format!("chaos-store/{}/big-{i:02}", r.sc.name);
                 let body = pattern(&key, ByteSize::of_len(size));
@@ -1397,7 +1397,7 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(azlin_proto::units::Secs::new(5))).await;
     suite
-        .run("the objects read back whole at full speed", || {
+        .run_text("the objects read back whole at full speed", || {
             r.reads_back(&objects)
         })
         .await;
@@ -1458,7 +1458,7 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
     };
     let mut moved: Option<(PathBuf, PathBuf)> = None;
     suite
-        .run(
+        .run_text(
             "the node in a cgroup of its own, memory.high just above its use",
             || async {
                 let home = cgroup_of(pid)?;
@@ -1494,16 +1494,16 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
         let _ = task.await;
     }
     suite
-        .run("the node still runs under the squeeze", || async {
+        .run_text("the node still runs under the squeeze", || async {
             node_alive(r)
         })
         .await;
     let written = [(key.clone(), hash)];
     suite
-        .run("the object reads back whole", || r.reads_back(&written))
+        .run_text("the object reads back whole", || r.reads_back(&written))
         .await;
     suite
-        .run("the node back in its own cgroup", || async {
+        .run_text("the node back in its own cgroup", || async {
             cg_write(&home.join("cgroup.procs"), &pid.to_string())?;
             run_cmd("sudo", &["-n", "rmdir", &group.display().to_string()])
                 .map(|_| "removed".to_string())

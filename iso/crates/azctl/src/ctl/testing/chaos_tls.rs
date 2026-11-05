@@ -250,7 +250,7 @@ async fn renewed(ctl: &Ctl, id: i64, secs: u64) -> Result<String, String> {
 /// The common start: every node already serves its own certificate.
 async fn ready(cx: &Ctx, suite: &mut Suite, ctl: &Ctl) -> bool {
     suite
-        .run("every node serves its own certificate first", || async {
+        .run_text("every node serves its own certificate first", || async {
             within(180, || every_node_served(cx, ctl)).await
         })
         .await;
@@ -262,7 +262,7 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
     let ctl = cx.dev.ctl();
     let t0 = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "every node publishes a request signed with its key, for its own names",
             || async {
                 within(60, || async {
@@ -287,13 +287,13 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "the token server orders each certificate from the mock CA and every node serves its own",
             || async { within(180, || every_node_served(cx, &ctl)).await },
         )
         .await;
     suite
-        .run(
+        .run_text(
             "no order failed and the token server reported no renewal error",
             || async {
                 for n in &cx.dev.nodes {
@@ -317,7 +317,7 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
         return;
     };
     suite
-        .run(
+        .run_text(
             "a certificate two thirds through its life is renewed with a new one",
             || async {
                 let before = cert_rows(&ctl)
@@ -350,7 +350,7 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("no TXT record is left in the challenge zone", || async {
+        .run_text("no TXT record is left in the challenge zone", || async {
             let st = mock_state(cx).await?;
             match st.records.len() {
                 0 if st.issued > 0 => Ok(format!("none, {} issued", st.issued)),
@@ -388,7 +388,7 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
     };
     let t0 = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "the fault is on and the node's certificate is due",
             || async {
                 faults(cx, fault.clone()).await?;
@@ -398,7 +398,7 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
         )
         .await;
     suite
-        .run(&format!("the order fails: {why}"), || async {
+        .run_text(&format!("the order fails: {why}"), || async {
             within(fail_secs, || async {
                 match order_row(&ctl, n.id).await? {
                     Some((phase, _, Some(err))) if phase == "failed" => {
@@ -415,13 +415,13 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
         })
         .await;
     suite
-        .run(
+        .run_text(
             "it is said once, as the token server's tls_renew error",
             || async { said_once(&ctl, t0, 60).await },
         )
         .await;
     suite
-        .run(
+        .run_text(
             "the node keeps serving its certificate and no TXT record is left",
             || async {
                 let now_served = served_own(&n).await?;
@@ -437,7 +437,7 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
         )
         .await;
     suite
-        .run(
+        .run_text(
             "with the fault gone the next order renews (the six-hour wait cut short)",
             || async {
                 faults(cx, json!({})).await?;
@@ -510,7 +510,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
     let ((csr, key_sha, names, created, sig), issued_before, cert_before) = before;
     let t0 = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "a request for the node's names signed with another key is written",
             || async {
                 let forger = azlin_proto::keys::Seed::generate();
@@ -534,7 +534,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the token server refuses it and says so once", || async {
+        .run_text("the token server refuses it and says so once", || async {
             within(60, || async {
                 match order_row(&ctl, n.id).await? {
                     Some((phase, _, Some(err))) if phase == "failed" && err.contains("refused") => {
@@ -548,7 +548,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(
+        .run_text(
             "the CA never heard of it and the certificate row is the node's",
             || async {
                 let issued = mock_state(cx).await?.issued;
@@ -567,7 +567,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("with the node's own request back it renews again", || async {
+        .run_text("with the node's own request back it renews again", || async {
             ctl.client
                 .execute(
                     "update tls_requests set csr_pem = ?, key_sha256 = ?, names = ?, created_at = ?, sig = ? where node_id = ?",
@@ -711,7 +711,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     if dev.dev.mode == "vms" {
         suite
-            .run(
+            .run_text(
                 "skipped in VM mode (the guest cannot reach the host's TLS front)",
                 || async { Ok("skipped".into()) },
             )
@@ -722,7 +722,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
     let ctl = dev.ctl();
     let Some(victim) = dev.nodes.get(1).or(dev.nodes.first()).cloned() else {
         suite
-            .run("a node", || async { Err("no node".into()) })
+            .run_text("a node", || async { Err("no node".into()) })
             .await;
         return;
     };
@@ -731,7 +731,9 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         Ok(t) => t,
         Err(e) => {
             let e = format!("{}: {e}", toml_path.display());
-            suite.run("read the node.toml", || async { Err(e) }).await;
+            suite
+                .run_text("read the node.toml", || async { Err(e) })
+                .await;
             return;
         }
     };
@@ -741,7 +743,9 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
     let (root, trusted, foreign_cfg) = match made {
         Ok(m) => m,
         Err(e) => {
-            suite.run("make the test CAs", || async { Err(e) }).await;
+            suite
+                .run_text("make the test CAs", || async { Err(e) })
+                .await;
             return;
         }
     };
@@ -749,7 +753,9 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
     let front = match PinFront::start(trusted, foreign_cfg, sqld).await {
         Ok(f) => f,
         Err(e) => {
-            suite.run("start the TLS front", || async { Err(e) }).await;
+            suite
+                .run_text("start the TLS front", || async { Err(e) })
+                .await;
             return;
         }
     };
@@ -770,7 +776,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         }
     };
     suite
-        .run(
+        .run_text(
             &format!(
                 "{} polls Turso through a front its node.toml trusts",
                 victim.name
@@ -799,7 +805,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         .await;
     let t1 = azinit::util::now();
     suite
-        .run(
+        .run_text(
             "the front shows another CA's certificate: the node takes nothing from it",
             || async {
                 front.set_foreign(true);
@@ -814,7 +820,7 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
+        .run_text(
             "trusted again: the node polls, and its one tls_pin event reaches Turso",
             || async {
                 front.set_foreign(false);
@@ -834,12 +840,12 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the watcher opens tls-pin", || async {
+        .run_text("the watcher opens tls-pin", || async {
             super::store_view::expect_alert(dev, "tls-pin", Duration::from_secs(120)).await
         })
         .await;
     suite
-        .run("node.toml restored, the node restarted", || async {
+        .run_text("node.toml restored, the node restarted", || async {
             super::super::config::write_private(
                 std::path::Path::new(&toml_path),
                 original.as_bytes(),

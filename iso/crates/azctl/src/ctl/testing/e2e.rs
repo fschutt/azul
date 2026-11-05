@@ -80,7 +80,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     let small_md5 = md5_hex(&small);
     let key = format!("{prefix}file.bin");
 
-    s.run(
+    s.run_text(
         "PutObject with Content-Type returns the MD5 ETag",
         || async {
             let (st, etag) = put(t, &key, small.clone(), "application/octet-stream").await?;
@@ -91,7 +91,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "HeadObject has Content-Length, Last-Modified, ETag",
         || async {
             let r = send(&t.http, t.client.head_object((t.now)(), &key))
@@ -113,7 +113,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run("GetObject returns the bytes", || async {
+    s.run_text("GetObject returns the bytes", || async {
         let (st, _, body) = get(t, &key, None).await?;
         expect(st == 200, format!("status {st}"))?;
         expect(body == small, "bytes differ".into())?;
@@ -121,7 +121,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     })
     .await;
 
-    s.run("ranged GET answers 206 with Content-Range", || async {
+    s.run_text("ranged GET answers 206 with Content-Range", || async {
         let (st, h, body) = get(t, &key, Some((10, Some(19)))).await?;
         expect(st == 206, format!("status {st}"))?;
         expect(body == small[10..20], "range bytes differ".into())?;
@@ -139,7 +139,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     })
     .await;
 
-    s.run("unsatisfiable range answers 416 InvalidRange", || async {
+    s.run_text("unsatisfiable range answers 416 InvalidRange", || async {
         let (st, _, body) = get(t, &key, Some((small.len() as u64 + 100, None))).await?;
         expect(st == 416, format!("status {st}"))?;
         let e = s3req::parse_error(&String::from_utf8_lossy(&body));
@@ -150,7 +150,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
 
     let big = data(9 * 1024 * 1024 + 123, 2);
     let big_key = format!("{prefix}big.bin");
-    s.run(
+    s.run_text(
         "a 9 MiB object spans chunks and reads back whole and by range",
         || async {
             let (st, etag) = put(t, &big_key, big.clone(), "application/octet-stream").await?;
@@ -183,7 +183,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "Size and LastModified identical from every node",
         || async {
             let mut seen: Vec<(String, String, String)> = Vec::new();
@@ -205,7 +205,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run("empty PUT of prefix/ is a folder marker", || async {
+    s.run_text("empty PUT of prefix/ is a folder marker", || async {
         let (st, etag) = put(t, &format!("{prefix}folder/"), vec![], "").await?;
         expect(st == 200, format!("status {st}"))?;
         expect(etag == md5_hex(b""), format!("etag {etag}"))?;
@@ -227,7 +227,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "ListObjectsV2 with delimiter, max-keys and continuation tokens",
         || async {
             for i in 0..7 {
@@ -304,7 +304,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "CopyObject is metadata-only and returns CopyObjectResult",
         || async {
             let dst = format!("{prefix}copy.bin");
@@ -330,7 +330,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "DeleteObject: 204, then NoSuchKey XML with RequestId; deleting again is 204",
         || async {
             let r = send(&t.http, t.client.delete_object((t.now)(), &key))
@@ -357,7 +357,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run("x-amz-content-sha256 mismatch is rejected", || async {
+    s.run_text("x-amz-content-sha256 mismatch is rejected", || async {
         let mut req = t.client.put_object(
             (t.now)(),
             &format!("{prefix}bad.bin"),
@@ -379,7 +379,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     })
     .await;
 
-    s.run("a bad signature is 403 SignatureDoesNotMatch", || async {
+    s.run_text("a bad signature is 403 SignatureDoesNotMatch", || async {
         let mut c = t.client.clone();
         c.secret_access_key.expose_mut().push('x');
         // a GET, whose answer has a body to name the code in (a HEAD's has none)
@@ -395,7 +395,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "300 small PUTs in parallel, then a 1000-key listing",
         || async {
             let keys: Vec<String> = (0..300)
@@ -439,7 +439,7 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     let manifest = format!("e2e/{}/.azlin/meta/manifest", azlin_proto::random_id(""));
     let etag1 = Arc::new(std::sync::Mutex::new(String::new()));
 
-    s.run(
+    s.run_text(
         "PUT with If-None-Match: * creates once, then 412",
         || async {
             let r = send(
@@ -480,7 +480,7 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "GET with If-None-Match: <etag> is 304, with another etag 200",
         || async {
             let etag = etag1.lock().unwrap().clone();
@@ -513,7 +513,7 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "PUT with If-Match: the current etag wins once, the stale etag gets 412",
         || async {
             let etag = etag1.lock().unwrap().clone();
@@ -548,7 +548,7 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "CAS race: 2 clients x 500 attempts, every success accounted for",
         || async {
             let successes = Arc::new(AtomicU64::new(0));
@@ -615,7 +615,7 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     // TESTREVIEW27 (e2e.rs:427): If-Match on a key that does not exist, or no longer does, is
     // 412 and creates nothing: a CAS on a deleted manifest must not recreate it
     let gone = format!("e2e/{}/.azlin/meta/gone", azlin_proto::random_id(""));
-    s.run(
+    s.run_text(
         "if_match_on_a_missing_key_is_412_and_creates_nothing",
         || async {
             let put = |key: String, extra: Vec<(String, String)>| {
@@ -666,7 +666,7 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     // two requests sent one after the other give one 200 and one 412 as well, so many rounds on
     // fresh keys, several creates at once each, and the key holds the winner's body
     let raced = format!("e2e/{}/.azlin/meta/raced", azlin_proto::random_id(""));
-    s.run("two_concurrent_creates_have_one_winner", || async {
+    s.run_text("two_concurrent_creates_have_one_winner", || async {
         const ROUNDS: usize = 10;
         const AT_ONCE: usize = 4;
         for round in 0..ROUNDS {
@@ -727,7 +727,7 @@ pub async fn multipart_profile(t: &Target) -> Suite {
     ];
     let whole: Vec<u8> = parts.concat();
 
-    s.run(
+    s.run_text(
         "Create, 3 parts in reverse order, ListParts, Complete -> ETag md5-of-md5s-3",
         || async {
             let r = send(
@@ -805,7 +805,7 @@ pub async fn multipart_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "Complete with a wrong ETag is InvalidPart; a small middle part is EntityTooSmall",
         || async {
             let k2 = format!("{key}.2");
@@ -887,7 +887,7 @@ pub async fn multipart_profile(t: &Target) -> Suite {
     )
     .await;
 
-    s.run("DeleteObjects removes several keys at once", || async {
+    s.run_text("DeleteObjects removes several keys at once", || async {
         let keys: Vec<String> = (0..3).map(|i| format!("{key}.del{i}")).collect();
         for k in &keys {
             put(t, k, b"x".to_vec(), "").await?;
@@ -908,7 +908,7 @@ pub async fn multipart_profile(t: &Target) -> Suite {
     })
     .await;
 
-    s.run("a presigned GET URL works without headers", || async {
+    s.run_text("a presigned GET URL works without headers", || async {
         let url = t.client.presign_get((t.now)(), &key, 300);
         let r = t.http.get(&url).send().await.map_err(|e| e.to_string())?;
         let st = r.status().as_u16();
@@ -955,7 +955,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     };
     let signup = Arc::new(std::sync::Mutex::new(Value::Null));
 
-    s.run("GET /v1/tiers lists the ladder", || async {
+    s.run_text("GET /v1/tiers lists the ladder", || async {
         let (st, v) = getj("/v1/tiers".into(), None).await?;
         expect(
             st == 200 && v["tiers"].as_array().map(|a| a.len()).unwrap_or(0) >= 6,
@@ -965,7 +965,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "POST /v1/drives (dev) returns drive, credentials, failover and drive_token",
         || async {
             let (st, v) = post(
@@ -1017,7 +1017,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         )
     };
 
-    s.run(
+    s.run_text(
         "the returned credentials PUT and GET on the cluster",
         || async {
             let v = signup.lock().unwrap().clone();
@@ -1056,7 +1056,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "another drive's token is refused on every route of a drive, and that drive is left as it was",
         || async {
             // TESTREVIEW27 (e2e.rs:809): drive A's token on drive B's routes
@@ -1180,7 +1180,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "credential refresh rotates the drive token; a lost answer is retried with the old one; reusing it after the new one was used revokes the family",
         || async {
             let v = signup.lock().unwrap().clone();
@@ -1264,7 +1264,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "checkout: card 4242 approves, 4000...0002 declines, bank transfer approves after 5 s",
         || async {
             let (st, none) = post(
@@ -1402,7 +1402,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("blind period tokens: issue with the sealed issue key one month at a time, redeem once each, no timestamps", || async {
+    s.run_text("blind period tokens: issue with the sealed issue key one month at a time, redeem once each, no timestamps", || async {
         let (secret, claim_key) = claim_pair();
         let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key}), None).await?;
         let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
@@ -1477,7 +1477,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "vouchers: AZLIN-TEST-1M creates a drive, a second redemption of a real code fails",
         || async {
             let (st, v) = post(
@@ -1507,7 +1507,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
 
     // TESTREVIEW27 (e2e.rs:1205): a real voucher redeems once - two claimants at the same moment
     // get one drive between them, and a later one none
-    s.run(
+    s.run_text(
         "vouchers: a real code redeems once, also asked twice at once",
         || async {
             let issued = super::purchase::azctl(&[
@@ -1543,7 +1543,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "lockdown from a trusted device revokes every other family and the nodes cut them off",
         || async {
             let (_, v) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
@@ -1632,7 +1632,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "canary routing (D53): test drives get the newest release first, normal drives last",
         || async {
             let dev = super::super::dev::load_dev().map_err(|e| e.to_string())?;
@@ -1747,7 +1747,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         )?;
         Ok::<(String, i64), String>(("doc.txt is v1 again".into(), here - as_of))
     };
-    s.run(
+    s.run_text(
         "restore as of a time brings a deleted object back (D38)",
         || async { restore_as_of().await.map(|(done, _)| done) },
     )
@@ -1761,7 +1761,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         s.skip(what, "skipped: no node of this stack takes test faults");
         return s;
     }
-    s.run(what, || async {
+    s.run_text(what, || async {
         let (done, behind) = restore_as_of().await?;
         expect(
             behind >= 2,
@@ -1771,7 +1771,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     })
     .await;
     // a clock left shifted skews every later check of this stack: its reset is a check too
-    s.run("the nodes' clocks are this machine's again", || async {
+    s.run_text("the nodes' clocks are this machine's again", || async {
         for n in &shifted {
             super::dev_helpers::set_fault(n, json!({"clock_offset": 0})).await?;
         }
@@ -1821,7 +1821,7 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
     let share = Arc::new(std::sync::Mutex::new((String::new(), Value::Null)));
     const CAP: u64 = 300_000;
 
-    s.run("two drives sign up", || async {
+    s.run_text("two drives sign up", || async {
         for who in [&owner, &grantee] {
             let (st, v) = call("POST", "/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
             expect(st == 201, format!("{st} {v}"))?;
@@ -1835,7 +1835,7 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
 
     // the drive token rotates at every grant call's refresh; these calls never refresh, so the
     // signup's token stays the one to use
-    s.run(
+    s.run_text(
         "the owner shares a folder; credentials wait for the grantee",
         || async {
             let (oid, otok, _) = owner.lock().unwrap().clone();
@@ -1860,7 +1860,7 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "the grantee takes it and writes into the folder, within the cap",
         || async {
             let (gid, gtok, _) = grantee.lock().unwrap().clone();
@@ -1974,7 +1974,7 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "the owner's quota does not count the grantee's bytes",
         || async {
             let (_, _, ov) = owner.lock().unwrap().clone();
@@ -2015,7 +2015,7 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "revoking ends the share's credentials; its files are the owner's",
         || async {
             let (oid, otok, ov) = owner.lock().unwrap().clone();
@@ -2169,7 +2169,7 @@ pub async fn aws_cli(t: &Target) -> Suite {
         }
     };
     let b = t.bucket.clone();
-    s.run(
+    s.run_text(
         "put-object / head-object / get-object / copy-object / delete-object",
         || async {
             run(vec![
@@ -2244,7 +2244,7 @@ pub async fn aws_cli(t: &Target) -> Suite {
         },
     )
     .await;
-    s.run(
+    s.run_text(
         "aws s3 cp of a 20 MiB file uses multipart and reads back",
         || async {
             let bigf = tmp.path().join("big.bin");
@@ -2333,7 +2333,7 @@ pub async fn rclone(t: &Target) -> Suite {
         }
     };
     let b = t.bucket.clone();
-    s.run("rclone copy up, rclone check, rclone copy down", || async {
+    s.run_text("rclone copy up, rclone check, rclone copy down", || async {
         run(vec![
             "copy".into(),
             src.to_string_lossy().into(),

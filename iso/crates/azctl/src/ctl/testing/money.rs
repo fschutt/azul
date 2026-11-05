@@ -90,7 +90,7 @@ pub async fn run(view: &DevView) -> Suite {
     let stack = match Stack::of(view) {
         Ok(st) => st,
         Err(e) => {
-            s.run("an HTTP client", || async move { Err(e) }).await;
+            s.run_text("an HTTP client", || async move { Err(e) }).await;
             return s;
         }
     };
@@ -101,7 +101,7 @@ pub async fn run(view: &DevView) -> Suite {
     // stands on (an approval held while the checkout still waits, a reversal's count, a kept
     // answer). Asked of the database the stack runs (sqld), not of a script or the stand-in's
     // own reading of the check.
-    s.run(
+    s.run_text(
         "the control database refuses a transaction whose check fails and writes nothing of it",
         || async {
             use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
@@ -169,7 +169,7 @@ pub async fn run(view: &DevView) -> Suite {
 
     // 1. a card declined twice, each reason said, then paid
     let paid = std::sync::Mutex::new(None::<(Purchase, Value)>);
-    s.run(
+    s.run_text(
         "a declined card says why on the poll and in AzCtl, and the next card pays",
         || async {
             tick(st).await?;
@@ -229,7 +229,7 @@ pub async fn run(view: &DevView) -> Suite {
     // booked at the provider's retry, and the retry is applied - not answered as a duplicate of
     // the delivery that failed (the event id noted before its effect: the retries of a failed
     // payment were all "duplicates" for 8 days)
-    s.run(
+    s.run_text(
         "a webhook whose apply fails is booked once on the provider's retry",
         || async {
             tick(st).await?;
@@ -291,7 +291,7 @@ pub async fn run(view: &DevView) -> Suite {
     // 1c. the same with a real outage: the control database stopped while the payment's
     // webhooks arrive. Each delivery is refused (503), nothing is noted, and the provider's
     // retries after the database is back book the payment once.
-    s.run(
+    s.run_text(
         "a payment whose webhooks meet a stopped database is booked once at the provider's retry",
         || async {
             tick(st).await?;
@@ -371,7 +371,7 @@ pub async fn run(view: &DevView) -> Suite {
     // signup of this checkout) - gives the drive back to the pool, notes nothing, and the
     // provider's retry, the refusal gone, hands out one drive and books one sale. The faults of
     // 1b and 1c both strike before the approval writes anything.
-    s.run(
+    s.run_text(
         "an approval whose commit fails after it took a pool drive gives it back, and its retry hands out one",
         || async {
             tick(st).await?;
@@ -488,7 +488,7 @@ pub async fn run(view: &DevView) -> Suite {
 
     // 2. a renewal at the price its checkout locked
     let renewal = std::sync::Mutex::new(None::<(Purchase, Value)>);
-    s.run("a renewal pays the price its checkout locked", || async {
+    s.run_text("a renewal pays the price its checkout locked", || async {
         let (p, su) = first
             .clone()
             .ok_or("no paid checkout (an earlier check failed)")?;
@@ -533,7 +533,7 @@ pub async fn run(view: &DevView) -> Suite {
     let renewed = renewal.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
     // 3. the operator's refunds: all of the first payment, a part of the renewal's
-    s.run(
+    s.run_text(
         "a refund the operator makes is asked once, booked by the webhook and handled",
         || async {
             let (p, _) = first.clone().ok_or("no paid checkout")?;
@@ -581,7 +581,7 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
 
-    s.run("a refund of a part leaves its checkout paid", || async {
+    s.run_text("a refund of a part leaves its checkout paid", || async {
         let (r, _) = renewed
             .clone()
             .ok_or("no renewal (an earlier check failed)")?;
@@ -605,7 +605,7 @@ pub async fn run(view: &DevView) -> Suite {
     // TESTREVIEW27 (money.rs:246): the rest refunded at the provider (its dashboard; azctl asks a
     // payment's refund once) - two parts that together are the whole reverse the checkout, and its
     // payer mints no more months
-    s.run(
+    s.run_text(
         "two part refunds that reach the whole reverse the checkout and stop its months",
         || async {
             let (r, rsu) = renewed
@@ -648,7 +648,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     // 4. a provider that takes the request and never answers
-    s.run("a provider that hangs is given up after its own timeout", || async {
+    s.run_text("a provider that hangs is given up after its own timeout", || async {
         let (status, v) = st.sandbox("/_dev/hang", json!({"prefix": "/stripe/v1/checkout/sessions", "secs": 90})).await?;
         expect(status == 200, format!("hang {status}: {v}"))?;
         let started = Instant::now();
@@ -664,7 +664,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     // 5. sanctions, before anything is ordered
-    s.run("a sanctioned country is refused on the options, the tiers and a checkout", || async {
+    s.run_text("a sanctioned country is refused on the options, the tiers and a checkout", || async {
         for path in [format!("/v1/checkout/options?tier={TIER}&country=RU"), "/v1/tiers?country=RU".to_string()] {
             let (status, v) = st.get(&path).await?;
             expect(status == 403 && v["error"] == "blocked_country", format!("{path}: {status} {v}"))?;
@@ -680,7 +680,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     // 6. the books agree with themselves
-    s.run(
+    s.run_text(
         "the journal's chain verifies and holds the sales and refunds",
         || async {
             tick(st).await?;
@@ -732,7 +732,7 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "the UStVA and the VAT per country are the journal's own sums",
         || async {
             let journal = azctl(&["finance", "journal"])?;

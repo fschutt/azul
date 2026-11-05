@@ -612,7 +612,7 @@ pub async fn run(t: &Target, o: DiffOpts) -> Suite {
     }
     if refs.is_empty() {
         suite
-            .run("at least one reference server", || async {
+            .run_text("at least one reference server", || async {
                 Err("none available (s3s-fs or minio)".to_string())
             })
             .await;
@@ -715,7 +715,7 @@ pub async fn run(t: &Target, o: DiffOpts) -> Suite {
             .map(|(_, v)| *v)
             .sum();
         suite
-            .run(
+            .run_text(
                 &format!(
                     "{kind}: {n} ops vs {}",
                     refs.iter().map(|r| r.name).collect::<Vec<_>>().join(", ")
@@ -738,7 +738,7 @@ pub async fn run(t: &Target, o: DiffOpts) -> Suite {
             .await;
     }
     suite
-        .run("summary", || async move {
+        .run_text("summary", || async move {
             Ok(format!(
                 "{} ops in {secs:.1} s against {} reference(s)",
                 ops.len(),

@@ -69,7 +69,7 @@ const CLOUD_DNS: &str = "hetzner-cloud-dns";
 
 pub async fn run(ctl: &Ctl) -> Suite {
     let mut s = Suite::new("providers");
-    s.run(
+    s.run_text(
         "block order: lists EX-HDD12 products, orders 3 servers with the 10G uplink",
         || async {
             let api = api();
@@ -118,7 +118,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         },
     )
     .await;
-    s.run(
+    s.run_text(
         "providers status: the dedicated and the cloud servers next to ours",
         || async {
             let api = api();
@@ -133,7 +133,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         },
     )
     .await;
-    s.run("lb sync: monitor + pool + load balancer per block, records per node, stale ones removed, failover domain", || async {
+    s.run_text("lb sync: monitor + pool + load balancer per block, records per node, stale ones removed, failover domain", || async {
         let api = api();
         let plan = providers::lb_sync(&api, ctl, true).await.map_err(|e| e.to_string())?;
         let calls = api.calls();
@@ -146,7 +146,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(format!("{} creates, {} updates, {} deletes", plan.creates.len(), plan.updates.len(), plan.deletes.len()))
     })
     .await;
-    s.run("lb sync with api = cloud: the failover records as RRSets of the Cloud API's zone (UNVERIFIED shapes)", || async {
+    s.run_text("lb sync with api = cloud: the failover records as RRSets of the Cloud API's zone (UNVERIFIED shapes)", || async {
         let api = api_with("cloud");
         let plan = providers::lb_sync(&api, ctl, true).await.map_err(|e| e.to_string())?;
         let calls = api.calls();
@@ -161,7 +161,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(format!("{} creates", plan.creates.len()))
     })
     .await;
-    s.run("dns check: both DNS APIs asked, read-only", || async {
+    s.run_text("dns check: both DNS APIs asked, read-only", || async {
         let api = api();
         let p = configured::named(&api.cfg, &api.env, "dns").map_err(|e| e.to_string())?;
         let doc = super::hetzner_dns::check(&api, &p, Some("fz1"), "azlin-dns-failover.com").await;
@@ -177,7 +177,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(doc.advice)
     })
     .await;
-    s.run("dns rdns: a PTR per node IP at the server's provider", || async {
+    s.run_text("dns rdns: a PTR per node IP at the server's provider", || async {
         let api = api();
         // a node whose IP the fixtures know; the dev nodes' 127.0.0.1 is no provider's
         ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nptr', 'x', 'y', '203.0.113.10:7000', 'https://nptr', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
@@ -192,7 +192,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(format!("{n} PTR records"))
     })
     .await;
-    s.run(
+    s.run_text(
         "node provision --dry-run plans the server, its calls and its image and writes nothing",
         || async {
             let api = api();
@@ -272,7 +272,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         },
     )
     .await;
-    s.run(
+    s.run_text(
         "firewall sync: rules per dedicated node, a firewall per block of cloud servers",
         || async {
             let api = api();
@@ -307,7 +307,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         },
     )
     .await;
-    s.run("node reset/rescue by name at the server's provider", || async {
+    s.run_text("node reset/rescue by name at the server's provider", || async {
         let api = api();
         // a node whose IP the fixtures know
         ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nfix', 'x', 'y', '203.0.113.10:7000', 'https://nfix', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;

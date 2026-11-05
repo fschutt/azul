@@ -138,7 +138,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         suite
-            .run("state dir", || async { Err(e.to_string()) })
+            .run_text("state dir", || async { Err(e.to_string()) })
             .await;
         return suite;
     }
@@ -146,14 +146,14 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         Ok(k) => k,
         Err(e) => {
             suite
-                .run("kernel present", || async { Err(e.to_string()) })
+                .run_text("kernel present", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
     };
     let size = std::fs::metadata(&kernel).map(|m| m.len()).unwrap_or(0);
     suite
-        .run("image size under 15 MB", || async {
+        .run_text("image size under 15 MB", || async {
             expect(
                 size < IMAGE_LIMIT,
                 format!(
@@ -165,14 +165,14 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         })
         .await;
     suite
-        .run(
+        .run_text(
             "config as specified (fragments vs the built .config)",
             || async { check_config(&target) },
         )
         .await;
     if !vm::qemu_available(&target) {
         suite
-            .run("qemu available", || async {
+            .run_text("qemu available", || async {
                 Err(format!("{} not found", target.qemu()))
             })
             .await;
@@ -182,7 +182,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         Ok(x) => x,
         Err(e) => {
             suite
-                .run("node.toml", || async { Err(e.to_string()) })
+                .run_text("node.toml", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -190,7 +190,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
     let disk = dir.join("disk0.img");
     if let Err(e) = vm::prepare_disk(0, &disk) {
         suite
-            .run("data disk", || async { Err(e.to_string()) })
+            .run_text("data disk", || async { Err(e.to_string()) })
             .await;
         return suite;
     }
@@ -209,7 +209,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         Ok(c) => c,
         Err(e) => {
             suite
-                .run("qemu command", || async { Err(e.to_string()) })
+                .run_text("qemu command", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -227,7 +227,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         Ok(c) => c,
         Err(e) => {
             suite
-                .run("qemu start", || async { Err(e.to_string()) })
+                .run_text("qemu start", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -245,7 +245,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         Err(e) => {
             let _ = child.kill();
             suite
-                .run("the admin port's TLS client", || async { Err(e.clone()) })
+                .run_text("the admin port's TLS client", || async { Err(e.clone()) })
                 .await;
             return suite;
         }
@@ -255,7 +255,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
     while started.elapsed() < timeout {
         if let Ok(Some(st)) = child.try_wait() {
             suite
-                .run("boots to /health", || async {
+                .run_text("boots to /health", || async {
                     Err(format!(
                         "qemu exited early: {st}; see {}",
                         dir.join("console.log").display()
@@ -278,7 +278,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
     }
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
     suite
-        .run(&format!("boots to /health ({accel})"), || async {
+        .run_text(&format!("boots to /health ({accel})"), || async {
             match booted {
                 Some(d) => {
                     let secs = d.as_secs_f64();
@@ -313,7 +313,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         .await;
     if booted.is_some() {
         suite
-            .run(
+            .run_text(
                 "init mounted the data disk and configured DHCP (admin status)",
                 || async {
                     let r = http
@@ -337,7 +337,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
             )
             .await;
         suite
-            .run(
+            .run_text(
                 "init made every kernel setting (no sysctl warning on the console)",
                 || async {
                     let refused = sysctl_warnings(&console());
@@ -357,7 +357,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
             )
             .await;
         suite
-            .run("the power button shuts the VM down cleanly", || async {
+            .run_text("the power button shuts the VM down cleanly", || async {
                 vm::monitor(&spec.monitor, "system_powerdown").map_err(|e| e.to_string())?;
                 let deadline = Instant::now() + Duration::from_secs(90);
                 loop {

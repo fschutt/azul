@@ -9427,7 +9427,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         // with nothing run (TESTREVIEW27 store_run_fails_without_stage0)
         let mut setup = testing::Suite::new("chaos-store/setup");
         setup
-            .run("stage 0 is reached", || {
+            .run_text("stage 0 is reached", || {
                 testing::chaos_v1::bootstrap_stage0(&cx.dev)
             })
             .await;
@@ -9439,7 +9439,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             .is_some_and(|s| s.stage == testing::chaos_v1::Stage::OnePrime);
         if stage1 && cx.dev.nodes.len() < 3 {
             setup
-                .run("stage 1' is reached", || {
+                .run_text("stage 1' is reached", || {
                     testing::chaos_v1::bootstrap_stage1(&cx.dev)
                 })
                 .await;

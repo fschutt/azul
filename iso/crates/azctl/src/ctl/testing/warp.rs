@@ -104,7 +104,7 @@ pub async fn run(duration: &str, mode: &str, baseline: Option<&std::path::Path>)
         Ok(d) => d,
         Err(e) => {
             suite
-                .run("dev environment", || async { Err(e.to_string()) })
+                .run_text("dev environment", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -113,7 +113,7 @@ pub async fn run(duration: &str, mode: &str, baseline: Option<&std::path::Path>)
         Ok(c) => c,
         Err(e) => {
             suite
-                .run("credentials", || async { Err(e.to_string()) })
+                .run_text("credentials", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -164,7 +164,7 @@ pub async fn run(duration: &str, mode: &str, baseline: Option<&std::path::Path>)
                 .filter(|l| l.to_ascii_lowercase().contains("error"))
                 .count();
             suite
-                .run(&format!("warp {mode} for {duration}"), || async move {
+                .run_text(&format!("warp {mode} for {duration}"), || async move {
                     if o.status.success() && errors == 0 {
                         let judged = match baseline {
                             Some(path) => format!("; {}", against_baseline(path, &text)?),
@@ -186,7 +186,7 @@ pub async fn run(duration: &str, mode: &str, baseline: Option<&std::path::Path>)
         }
         Err(e) => {
             suite
-                .run("warp binary", || async {
+                .run_text("warp binary", || async {
                     Err(format!("{e} (azctl build fetch --only warp)"))
                 })
                 .await

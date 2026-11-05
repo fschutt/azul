@@ -78,10 +78,10 @@ async fn lose(r: &Run<'_>, suite: &mut Suite) -> bool {
     }
     let before = suite.failed();
     suite
-        .run(&format!("stop {}", r.node.name), || r.stop())
+        .run_text(&format!("stop {}", r.node.name), || r.stop())
         .await;
     suite
-        .run("the server is lost: disks and metadata wiped", || async {
+        .run_text("the server is lost: disks and metadata wiped", || async {
             let keep = [MARKER_FILE, FAKE_FILE];
             for label in &r.disks {
                 let d = r.disk_dir(label);
@@ -112,12 +112,12 @@ async fn lose(r: &Run<'_>, suite: &mut Suite) -> bool {
         })
         .await;
     suite
-        .run(&format!("start {} empty", r.node.name), || async {
+        .run_text(&format!("start {} empty", r.node.name), || async {
             r.start().await
         })
         .await;
     suite
-        .run(&format!("{} is healthy", r.node.name), || async {
+        .run_text(&format!("{} is healthy", r.node.name), || async {
             if super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(180)).await {
                 Ok("healthy".to_string())
             } else {
@@ -182,7 +182,7 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
         return;
     }
     suite
-        .run("the copy has them all", || {
+        .run_text("the copy has them all", || {
             wait_copied(r, Duration::from_secs(300))
         })
         .await;
@@ -204,7 +204,7 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
     // a slow target: the restore takes about 1.5 s per object, the clients' writes milliseconds;
     // the race key's object 20 s more
     suite
-        .run(
+        .run_text(
             "the WebDAV target answers in 1.5 s, the race key's object in 20 s",
             || {
                 dav_fault(json!({
@@ -215,14 +215,14 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the off-site restore starts", || {
+        .run_text("the off-site restore starts", || {
             r.admin("/admin/offsite/restore", json!({}))
         })
         .await;
     // the node shows `writing` before the first object of a bucket directory (it used to show it
     // only once the directory was written, so this wait found every key written already)
     suite
-        .run("the restore writes", || async {
+        .run_text("the restore writes", || async {
             wait_restore(
                 r,
                 |s| matches!(s, RestoreState::Writing(_) | RestoreState::Done(_)),
@@ -281,7 +281,7 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
         .into_bytes();
     let mut raced = false;
     suite
-        .run(
+        .run_text(
             "R15: a client writes the last key while the restore's GET of it is in flight",
             || async {
                 let deadline = Instant::now() + Duration::from_secs(600);
@@ -333,10 +333,10 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
         },
     );
     suite
-        .run("the WebDAV target is fast again", || dav_fault(json!({})))
+        .run_text("the WebDAV target is fast again", || dav_fault(json!({})))
         .await;
     suite
-        .run(
+        .run_text(
             "R15: each key written during the restore reads back the client's bytes",
             || r.reads_back(&newer),
         )
@@ -347,7 +347,7 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
         .cloned()
         .collect();
     suite
-        .run("every other key reads back from the copy", || {
+        .run_text("every other key reads back from the copy", || {
             r.reads_back(&rest)
         })
         .await;
@@ -364,7 +364,7 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
         return;
     }
     suite
-        .run("the copy has them all", || {
+        .run_text("the copy has them all", || {
             wait_copied(r, Duration::from_secs(300))
         })
         .await;
@@ -372,7 +372,7 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
         return;
     }
     suite
-        .run("the WebDAV target answers in 300 ms", || {
+        .run_text("the WebDAV target answers in 300 ms", || {
             dav_fault(json!({"latency_ms": 300}))
         })
         .await;
@@ -389,7 +389,7 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
     // r44_wall_clock_bound)
     let wall = started.elapsed();
     suite
-        .run("the WebDAV target is fast again", || dav_fault(json!({})))
+        .run_text("the WebDAV target is fast again", || dav_fault(json!({})))
         .await;
     // the node times its own writing phase (from the first object to the last): before, the
     // harness timed it from the first `writing` state it saw, which the node showed only once
@@ -430,7 +430,7 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
         check,
     );
     suite
-        .run("every object reads back", || r.reads_back(&objs))
+        .run_text("every object reads back", || r.reads_back(&objs))
         .await;
     events(r, suite).await;
 }
@@ -511,7 +511,7 @@ async fn restore_many_under_a_cap(r: &Run<'_>, suite: &mut Suite) {
         return;
     }
     suite
-        .run("the copy has them all", || {
+        .run_text("the copy has them all", || {
             wait_copied(r, Duration::from_secs(3600))
         })
         .await;
@@ -588,7 +588,7 @@ async fn restore_many_under_a_cap(r: &Run<'_>, suite: &mut Suite) {
         },
     );
     suite
-        .run("every object reads back", || r.reads_back(&objs))
+        .run_text("every object reads back", || r.reads_back(&objs))
         .await;
     events(r, suite).await;
 }

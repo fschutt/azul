@@ -124,7 +124,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(d) => d,
         Err(e) => {
             suite
-                .run("dev environment", || async { Err(e.to_string()) })
+                .run_text("dev environment", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -133,7 +133,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(d) => d,
         Err(e) => {
             suite
-                .run("ceph/s3-tests checkout", || async { Err(e.to_string()) })
+                .run_text("ceph/s3-tests checkout", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -143,7 +143,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(k) => k,
         Err(e) => {
             suite
-                .run("wildcard keys", || async { Err(e.to_string()) })
+                .run_text("wildcard keys", || async { Err(e.to_string()) })
                 .await;
             return suite;
         }
@@ -271,7 +271,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 .unwrap_or(0);
             let want = selectors.len();
             suite
-                .run(
+                .run_text(
                     &format!("{} selected tests", selectors.len()),
                     || async move {
                         if !o.status.success() {
@@ -285,7 +285,11 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 )
                 .await;
         }
-        Err(e) => suite.run("pytest", || async { Err(e.to_string()) }).await,
+        Err(e) => {
+            suite
+                .run_text("pytest", || async { Err(e.to_string()) })
+                .await
+        }
     }
     suite
 }

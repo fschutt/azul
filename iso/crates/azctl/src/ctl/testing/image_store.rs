@@ -14,7 +14,7 @@ fn pattern(len: usize) -> Vec<u8> {
 /// The checks against the control database `ctl` talks to.
 pub async fn suite(ctl: &Ctl) -> Suite {
     let mut s = Suite::new("image store (sqld)");
-    s.run(
+    s.run_text(
         "a 12 MiB file stored in sqld comes back through read_blob, two rows per query",
         || async {
             use azlin_proto::release::{blob_stmts, read_blob, BLOB_CHUNK};
@@ -50,7 +50,7 @@ pub async fn suite(ctl: &Ctl) -> Suite {
         },
     )
     .await;
-    s.run(
+    s.run_text(
         "sqld keeps the images' guard rails: no unsigned, unverified or unapproved image goes live",
         || async {
             let version = format!("v-e2e-{}", azlin_proto::hex(&azlin_proto::random_vec(4)));

@@ -630,7 +630,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     let st = Arc::new(Mutex::new(State::default()));
     let get = || st.lock().map(|g| g.clone());
 
-    s.run("two drives sign up and hold their fixtures", || async {
+    s.run_text("two drives sign up and hold their fixtures", || async {
         let mut drives = Vec::new();
         for tag in ["a", "b"] {
             let (code, v) = call(
@@ -680,7 +680,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     })
     .await;
 
-    s.run(
+    s.run_text(
         "a stranger's credentials: expired, revoked, and a share of one folder",
         || async {
             let cur = get().map_err(|e| e.to_string())?;
@@ -842,7 +842,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     // Every stranger's cell first: none of them may change anything, which the next check reads.
     for op in OPS {
         let name = format!("{op:?}: a stranger is refused");
-        s.run(&name, || async {
+        s.run_text(&name, || async {
             let cur = get().map_err(|e| e.to_string())?;
             let mut wrong = Vec::new();
             for col in REFUSALS {
@@ -859,7 +859,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
         .await;
     }
 
-    s.run(
+    s.run_text(
         "nothing a refused request named has changed, in either drive",
         || async {
             let cur = get().map_err(|e| e.to_string())?;
@@ -870,7 +870,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "a share its owner ended: its credentials are refused as revoked on every operation",
         || async {
             let cur = get().map_err(|e| e.to_string())?;
@@ -917,7 +917,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
 
     for op in OPS {
         let name = format!("{op:?}: the drive's own credentials");
-        s.run(&name, || async {
+        s.run_text(&name, || async {
             let cur = get().map_err(|e| e.to_string())?;
             let w = want(op, Col::Own).ok_or("no cell")?;
             let r = send(&t.http, cell(&cur, op, Col::Own, (t.now)())?)
@@ -957,7 +957,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
         .await;
     }
 
-    s.run(
+    s.run_text(
         "the other drive is still untouched after the drive's own writes",
         || async {
             let cur = get().map_err(|e| e.to_string())?;
@@ -966,7 +966,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "past its request rate a drive is slowed down, and the other drive is not (M23)",
         || async {
             let cur = get().map_err(|e| e.to_string())?;
@@ -1035,7 +1035,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     )
     .await;
 
-    s.run(
+    s.run_text(
         "`azctl revoke <drive>` ends every credential for its bucket (n24)",
         || async {
             let cur = get().map_err(|e| e.to_string())?;

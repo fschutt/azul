@@ -37,8 +37,10 @@ pub mod soak;
 pub mod store_view;
 pub mod warp;
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
+use azlin_proto::outcome::Evidence;
 use azlin_proto::s3req::{S3Client, SignedRequest};
 use serde::Serialize;
 
@@ -57,12 +59,47 @@ pub enum Outcome {
     Pending,
 }
 
+/// What a passing check rests on (ARCH28 RF15, class K30): a pass is an observation, not a
+/// sentence. The summary counts each kind, so a run that passes on free text shows it.
+///
+/// No scenario returns [`Evidence`] yet (B30-ORACLES-A and -B move them file by file), so the
+/// library build constructs only [`Basis::Text`]; the tests construct the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Basis {
+    /// It looked at this many things and found what its detail says ([`Evidence::looked`]).
+    Observed(u64),
+    /// It looked at nothing, on purpose, and says why ([`Evidence::vacuous`]); the summary lists
+    /// the reasons.
+    Vacuous(&'static str),
+    /// A sentence and no count: the legacy form ([`Suite::run_text`], [`Suite::add`]). It is
+    /// counted per file by `ar3_3_legacy_passes_only_shrink`, which only goes down as the scenarios
+    /// move to [`Suite::run`].
+    Text,
+}
+
+impl Basis {
+    /// What the evidence of a check says it rests on.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn of(e: &Evidence) -> Basis {
+        if e.is_vacuous() {
+            Basis::Vacuous(e.of())
+        } else {
+            Basis::Observed(e.seen())
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub name: String,
     /// The check passed (`outcome` is `Passed`).
     pub ok: bool,
     pub outcome: Outcome,
+    /// What a pass rests on; none for a check that did not pass. A pass recorded without one
+    /// (a hand-made `Check`) counts as free text.
+    pub basis: Option<Basis>,
     pub detail: String,
     pub ms: azlin_proto::units::Millis,
 }
@@ -81,25 +118,63 @@ impl Suite {
         }
     }
 
+    /// Records a check that already ran, on a sentence: the legacy form. An `Ok` is a pass whose
+    /// basis is [`Basis::Text`] (counted by `ar3_3_legacy_passes_only_shrink`); an `Err` is a
+    /// failure and costs nothing. A check that looked at something goes through
+    /// [`Suite::add_evidence`].
     pub fn add(&mut self, name: &str, started: Instant, r: Result<String, String>) {
-        let (outcome, detail) = match r {
-            Ok(d) => (Outcome::Passed, d),
-            Err(e) => (Outcome::Failed, e),
-        };
-        self.record(name, started, outcome, detail);
+        match r {
+            Ok(d) => self.record(name, started, Outcome::Passed, Some(Basis::Text), d),
+            Err(e) => self.record(name, started, Outcome::Failed, None, e),
+        }
+    }
+
+    /// Records a check that already ran and returned its [`Evidence`]: a pass rests on what it
+    /// looked at, and an `Err` (also the "nothing observed" of `Evidence::looked(0, ..)`) fails.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn add_evidence(&mut self, name: &str, started: Instant, r: Result<Evidence, String>) {
+        match r {
+            Ok(e) => self.record(
+                name,
+                started,
+                Outcome::Passed,
+                Some(Basis::of(&e)),
+                e.to_string(),
+            ),
+            Err(e) => self.record(name, started, Outcome::Failed, None, e),
+        }
     }
 
     /// A check that was not run here, and why: it fails the run unless the reason is allowed.
     pub fn skip(&mut self, name: &str, why: &str) {
-        self.record(name, Instant::now(), Outcome::Skipped, why.to_string());
+        self.record(
+            name,
+            Instant::now(),
+            Outcome::Skipped,
+            None,
+            why.to_string(),
+        );
     }
 
     /// A check that cannot run yet, and why: it fails the run unless the reason is allowed.
     pub fn pending(&mut self, name: &str, why: &str) {
-        self.record(name, Instant::now(), Outcome::Pending, why.to_string());
+        self.record(
+            name,
+            Instant::now(),
+            Outcome::Pending,
+            None,
+            why.to_string(),
+        );
     }
 
-    fn record(&mut self, name: &str, started: Instant, outcome: Outcome, detail: String) {
+    fn record(
+        &mut self,
+        name: &str,
+        started: Instant,
+        outcome: Outcome,
+        basis: Option<Basis>,
+        detail: String,
+    ) {
         let ms = azlin_proto::units::Millis::from_duration(started.elapsed());
         let tag = match outcome {
             Outcome::Passed => "ok  ",
@@ -119,12 +194,32 @@ impl Suite {
             name: name.into(),
             ok: outcome == Outcome::Passed,
             outcome,
+            basis,
             detail,
             ms,
         });
     }
 
+    /// Runs a check and records it. It passes with the [`Evidence`] it returns and fails with the
+    /// `Err` it returns, so a check that looked at nothing cannot pass: `Evidence::looked(0, ..)`
+    /// is the failure "nothing observed", and only `Evidence::vacuous` passes over nothing, by a
+    /// reason the summary lists (ARCH28 RF15, class K30).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn run<F, Fut>(&mut self, name: &str, f: F)
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Evidence, String>>,
+    {
+        let started = Instant::now();
+        let r = f().await;
+        self.add_evidence(name, started, r);
+    }
+
+    /// The legacy form of [`Suite::run`]: the check returns a sentence, and any sentence passes,
+    /// also one about nothing. It is kept so a scenario moves to [`Suite::run`] file by file, and
+    /// counted: `ar3_3_legacy_passes_only_shrink` lists the calls per file and only lets the
+    /// number fall. A new check uses [`Suite::run`].
+    pub async fn run_text<F, Fut>(&mut self, name: &str, f: F)
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<String, String>>,
@@ -179,6 +274,60 @@ pub fn nothing_ran(suites: &[Suite]) -> Vec<String> {
         .collect()
 }
 
+/// What the passes of a run rest on (ARCH28 RF15): how many looked at something and how many
+/// things in all, how many looked at nothing on purpose (by reason), and how many are a sentence.
+/// The summary prints it, so a run that is green on free text says so.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Passes that looked at something ([`Basis::Observed`]).
+    pub observed: usize,
+    /// The things those passes looked at, summed.
+    pub things: u64,
+    /// Passes that looked at nothing on purpose, by their reason ([`Basis::Vacuous`]).
+    pub vacuous: BTreeMap<&'static str, usize>,
+    /// Passes on a sentence ([`Basis::Text`], and a pass with no basis).
+    pub text: usize,
+}
+
+impl Tally {
+    /// The passes of `suites`, by what they rest on.
+    pub fn of(suites: &[Suite]) -> Tally {
+        let mut t = Tally::default();
+        for c in suites.iter().flat_map(|s| &s.checks).filter(|c| c.ok) {
+            match c.basis {
+                Some(Basis::Observed(n)) => {
+                    t.observed += 1;
+                    t.things = t.things.saturating_add(n);
+                }
+                Some(Basis::Vacuous(why)) => *t.vacuous.entry(why).or_default() += 1,
+                Some(Basis::Text) | None => t.text += 1,
+            }
+        }
+        t
+    }
+
+    /// All the passes.
+    pub fn passed(&self) -> usize {
+        self.observed + self.vacuous.values().sum::<usize>() + self.text
+    }
+
+    /// The summary's lines: the counts, then each vacuous reason.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!(
+            "{} passed: {} on evidence ({} things looked at), {} vacuous, {} on free text",
+            self.passed(),
+            self.observed,
+            self.things,
+            self.vacuous.values().sum::<usize>(),
+            self.text
+        )];
+        for (why, n) in &self.vacuous {
+            out.push(format!("  vacuous x{n}: {why}"));
+        }
+        out
+    }
+}
+
 /// One-screen summary and the exit code.
 pub fn summary(suites: &[Suite]) -> i32 {
     say!();
@@ -195,6 +344,9 @@ pub fn summary(suites: &[Suite]) -> i32 {
             f,
             if f > 0 { "  <--" } else { "" }
         );
+    }
+    for line in Tally::of(suites).lines() {
+        say!("{line}");
     }
     // nothing ran is no pass: no suite (an `--only` that matched none), or a suite without a
     // check (TESTREVIEW27 an_only_that_matches_nothing_fails)
@@ -355,6 +507,71 @@ mod summary_tests {
         assert!(nothing_ran(&[one]).is_empty());
     }
 
+    /// RF15 (ARCH28, class K30): a check passes on what it looked at. One that looked at nothing
+    /// fails (`Evidence::looked(0, ..)` is "nothing observed"), a vacuous pass names why, and a
+    /// sentence is the legacy `run_text` pass; the summary counts each kind apart.
+    #[tokio::test]
+    async fn rf15_a_check_passes_on_what_it_looked_at_and_the_tally_counts_what_each_pass_rests_on()
+    {
+        let mut s = Suite::new("rf15");
+        s.run("looked at disks", || async {
+            Evidence::looked(12, "disks", "all healthy")
+        })
+        .await;
+        s.run("looked at no disk", || async {
+            Evidence::looked(0, "disks", "all healthy")
+        })
+        .await;
+        s.run("a step with nothing to look at", || async {
+            Ok(Evidence::vacuous("no load is needed to see the refusal"))
+        })
+        .await;
+        s.run_text("a sentence", || async { Ok("fine".to_string()) })
+            .await;
+        let seen: Vec<(Outcome, Option<Basis>)> =
+            s.checks.iter().map(|c| (c.outcome, c.basis)).collect();
+        assert_eq!(
+            seen,
+            vec![
+                (Outcome::Passed, Some(Basis::Observed(12))),
+                (Outcome::Failed, None),
+                (
+                    Outcome::Passed,
+                    Some(Basis::Vacuous("no load is needed to see the refusal"))
+                ),
+                (Outcome::Passed, Some(Basis::Text)),
+            ]
+        );
+        assert_eq!(s.checks[0].detail, "all healthy (12 disks looked at)");
+        assert_eq!(s.checks[1].detail, "nothing observed: no disks");
+        assert_eq!(s.failed(), 1);
+        let tally = Tally::of(std::slice::from_ref(&s));
+        assert_eq!((tally.observed, tally.things, tally.text), (1, 12, 1));
+        assert_eq!(
+            tally.vacuous.get("no load is needed to see the refusal"),
+            Some(&1)
+        );
+        assert_eq!(
+            tally.lines(),
+            vec![
+                "3 passed: 1 on evidence (12 things looked at), 1 vacuous, 1 on free text"
+                    .to_string(),
+                "  vacuous x1: no load is needed to see the refusal".to_string(),
+            ]
+        );
+        // a pass recorded by hand without a basis is a sentence
+        let mut by_hand = Suite::new("by hand");
+        by_hand.checks.push(Check {
+            name: "x".into(),
+            ok: true,
+            outcome: Outcome::Passed,
+            basis: None,
+            detail: "d".into(),
+            ms: azlin_proto::units::Millis::new(1),
+        });
+        assert_eq!(Tally::of(&[by_hand]).text, 1);
+    }
+
     /// TESTROUND29 big-object-kill (block and store): a 150 MiB PUT to a local stack ended in
     /// under a second, before the kill 1 s in. Sent at the scenario's rate it cannot: its last
     /// slice leaves more than two kill delays after it began.
@@ -436,6 +653,11 @@ mod summary_tests {
         assert_eq!(server.await.unwrap(), body);
     }
 }
+
+/// ARCH28 RF15 gates over the harness's own sources (the free-text passes that only shrink).
+#[cfg(test)]
+#[path = "harness_gates_tests.rs"]
+mod harness_gates_tests;
 
 /// ARCH27 RF1/RF11 acceptance gates over the harness's own sources.
 #[cfg(test)]

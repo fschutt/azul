@@ -44,7 +44,7 @@ async fn check(
     let (code, out) = azctl(args);
     let shown = out.lines().take(3).collect::<Vec<_>>().join(" | ");
     let ok = code == want_code && (needle.is_empty() || out.contains(needle));
-    s.run(name, || async {
+    s.run_text(name, || async {
         if ok {
             Ok(shown.chars().take(160).collect())
         } else {
@@ -129,7 +129,7 @@ async fn check_json(
     } else {
         check(&v)
     };
-    s.run(name, || async { verdict }).await;
+    s.run_text(name, || async { verdict }).await;
     v
 }
 
@@ -831,7 +831,7 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     let listed = match bucket_names(&before) {
         Ok(l) => l,
         Err(why) => {
-            s.run("`bucket list` before the checkout", || async { Err(why) })
+            s.run_text("`bucket list` before the checkout", || async { Err(why) })
                 .await;
             return;
         }
@@ -839,7 +839,7 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     let (id, signup) = match claimed_checkout(&http, &base).await {
         Ok(x) => x,
         Err(why) => {
-            s.run("a paid and claimed checkout", || async { Err(why) })
+            s.run_text("a paid and claimed checkout", || async { Err(why) })
                 .await;
             return;
         }
@@ -850,7 +850,7 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
         .unwrap_or("")
         .to_string();
     let ahead = listed.contains(&bucket);
-    s.run(
+    s.run_text(
         "the paid drive was provisioned before its checkout existed",
         || async {
             if ahead {
@@ -904,7 +904,7 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     let expires = signup["credentials"]["expires_at"]
         .as_str()
         .and_then(azlin_proto::time::parse_iso);
-    s.run(
+    s.run_text(
         "the paid drive's first credentials start at a 6-hour slot",
         || async {
             let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS.to_i64();
@@ -951,7 +951,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         Ok(v) if v["drive_token"].is_string() => v,
         other => {
             let why = format!("{other:?}");
-            s.run("a dev drive for the forged rows", || async { Err(why) })
+            s.run_text("a dev drive for the forged rows", || async { Err(why) })
                 .await;
             return;
         }
@@ -981,7 +981,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
         got.push((planted.map_err(|e| e.to_string()), status));
     }
-    s.run(
+    s.run_text(
         "a token family a Turso writer planted gets no credentials",
         || async {
             match got.as_slice() {
@@ -1002,7 +1002,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let after = put_status(&http, &signup, "forged/after").await;
-    s.run(
+    s.run_text(
         "a bucket row changed without a signature counts on no node",
         || async {
             changed.map_err(|e| e.to_string())?;
@@ -1019,7 +1019,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
     let resigned = ctl.bucket_change(&bucket, |_, _| {}).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let again = put_status(&http, &signup, "forged/again").await;
-    s.run("the same row signed by azctl counts again", || async {
+    s.run_text("the same row signed by azctl counts again", || async {
         resigned.map_err(|e| e.to_string())?;
         match again {
             200 => Ok("200".into()),
@@ -1035,7 +1035,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
     let deleted = ctl.client.execute(delete, azlin_proto::args![id]).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let undone = put_status(&http, &signup, "forged/undone").await;
-    s.run(
+    s.run_text(
         "a signed revocation a Turso writer deleted stays in force",
         || async {
             deleted.map_err(|e| e.to_string())?;
@@ -1059,13 +1059,13 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     let id = match paid_checkout(&http, &base).await {
         Ok(id) => id,
         Err(why) => {
-            s.run("a paid checkout", || async { Err(why) }).await;
+            s.run_text("a paid checkout", || async { Err(why) }).await;
             return;
         }
     };
     let forged = provider_event("chargeback", &id, Some("MD-FORGED"));
     let unsigned = webhook_post(&http, &base, &forged, None).await;
-    s.run("an unsigned webhook is refused with 401", || async {
+    s.run_text("an unsigned webhook is refused with 401", || async {
         match unsigned? {
             (401, v) => Ok(format!("401 {}", v["error"])),
             (st, v) => Err(format!("{st} {v}")),
@@ -1073,7 +1073,7 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     })
     .await;
     let wrong = webhook_post(&http, &base, &forged, Some("not the webhook secret")).await;
-    s.run(
+    s.run_text(
         "a webhook signed with another secret is refused with 401",
         || async {
             match wrong? {
@@ -1101,7 +1101,7 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     let event = provider_event("sepa_return", &id, None);
     let first = webhook_post(&http, &base, &event, secret.as_deref()).await;
     let again = webhook_post(&http, &base, &event, secret.as_deref()).await;
-    s.run(
+    s.run_text(
         "a signed webhook is taken, its replay changes nothing",
         || async {
             match (first?, again?) {
@@ -1128,7 +1128,7 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     let mut stale = provider_event("refund", &id, None);
     stale["created_at"] = json!(azinit::util::now() - 8 * 86_400);
     let old = webhook_post(&http, &base, &stale, secret.as_deref()).await;
-    s.run(
+    s.run_text(
         "a signed webhook from outside the replay window is refused",
         || async {
             match old? {
@@ -1174,7 +1174,8 @@ async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
     let first = match first {
         Ok(id) => id,
         Err(why) => {
-            s.run("a reversed checkout", || async { Err(why) }).await;
+            s.run_text("a reversed checkout", || async { Err(why) })
+                .await;
             return;
         }
     };
@@ -1586,7 +1587,7 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     let after = ctl.client.query(sql, this.clone()).await;
     let gone = "delete from access_keys where id = ?";
     let _ = ctl.client.execute(gone, this).await;
-    s.run(
+    s.run_text(
         "the rotation leaves a planted long-lived key unsigned for the nodes",
         || async {
             planted_ok?;
@@ -1770,7 +1771,7 @@ pub async fn run(dev: &DevView) -> Suite {
             check(&mut s, "revoke <drive>", &["revoke", &id], 0, "").await;
         }
         None => {
-            s.run("a drive from the token server", || async {
+            s.run_text("a drive from the token server", || async {
                 Err("POST /v1/drives failed (token server down?)".to_string())
             })
             .await;
@@ -2239,7 +2240,7 @@ async fn first_server(s: &mut Suite, dev: &DevView) {
     .await;
     // the token server orders every node its own certificate from the mock CA; once each node
     // serves one, no block needs the shared certificate
-    s.run("every node serves its own certificate", || async {
+    s.run_text("every node serves its own certificate", || async {
         own_certificates(dev).await
     })
     .await;

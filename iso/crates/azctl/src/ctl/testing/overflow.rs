@@ -37,7 +37,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         // one failure that says why, not a skip that fails the run beside a failed check
         let why = standin_missing(notes);
         setup
-            .run("s3s-fs as the object storage's stand-in", || async {
+            .run_text("s3s-fs as the object storage's stand-in", || async {
                 Err(why)
             })
             .await;
@@ -50,7 +50,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
     );
     let mut nodes = Vec::new();
     setup
-        .run(
+        .run_text(
             "block b2 (remote-s3 backend, 3 nodes) joins the environment",
             || async {
                 let added = dev::add_block(
@@ -77,14 +77,16 @@ pub async fn run(t: &Target) -> Vec<Suite> {
     let d = match dev::load_dev() {
         Ok(d) => d,
         Err(e) => {
-            setup.run("dev.json", || async { Err(e.to_string()) }).await;
+            setup
+                .run_text("dev.json", || async { Err(e.to_string()) })
+                .await;
             return vec![setup];
         }
     };
     let ctl = dev::dev_ctl(&d);
     let bucket = "d-overflow".to_string();
     setup
-        .run("bucket d-overflow on b2", || async {
+        .run_text("bucket d-overflow on b2", || async {
             let b = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
             ctl.bucket_create(
                 &bucket,
@@ -103,7 +105,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         Ok(c) => c,
         Err(e) => {
             setup
-                .run("credentials", || async { Err(e.to_string()) })
+                .run_text("credentials", || async { Err(e.to_string()) })
                 .await;
             return vec![setup];
         }
@@ -127,7 +129,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
     let mut mv = Suite::new("overflow/move");
     let key = "overflow/moved.bin";
     let body: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    mv.run(
+    mv.run_text(
         "an object written through b2 lands in the stand-in bucket",
         || async {
             let r = send(
@@ -162,7 +164,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         },
     )
     .await;
-    mv.run(
+    mv.run_text(
         "bucket move d-overflow --to b1: readable from b1 afterwards; b2 answers with the redirect",
         || async {
             fleet::bucket_move(&ctl, &bucket, "b1", false, true)
@@ -189,7 +191,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         },
     )
     .await;
-    mv.run(
+    mv.run_text(
         "and back to b2 (the old copy on b1 is deleted with --finish --yes)",
         || async {
             fleet::bucket_move(&ctl, &bucket, "b2", false, true)
@@ -209,7 +211,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         },
     )
     .await;
-    mv.run(
+    mv.run_text(
         "remote reconciliation removes orphaned chunk objects",
         || async {
             let r = send(&t.http, t2.client.delete_object((t.now)(), key))
