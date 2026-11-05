@@ -41,7 +41,23 @@ fn a_pool_drive_is_made_with_its_claim_ticket_s_hash_and_a_master_s_mac() {
         ("endpoint", json!("http://127.0.0.1:9000")),
         ("backend", json!("local")),
     ];
-    let (svc, _, sent) = scripted_sent(vec![("from blocks order by id", vec![block])]);
+    // one node of the block, heard from five seconds ago by the database's clock: a block nobody
+    // reports for takes no drive (REVIEW28 X-AR2-A1)
+    let node: Row = vec![("id", json!(1)), ("block_id", json!(1))];
+    let report: Row = vec![
+        ("node_id", json!(1)),
+        ("ready", json!(1)),
+        ("disk_used", json!(10)),
+        ("disk_total", json!(1000)),
+        ("reported_at", json!(1_000)),
+        ("received_at", json!(1_000)),
+        ("db_now", json!(1_005)),
+    ];
+    let (svc, _, sent) = scripted_sent(vec![
+        ("from blocks order by id", vec![block]),
+        ("select id, block_id from nodes", vec![node]),
+        ("from node_status", vec![report]),
+    ]);
     let made = ready(pool::provision(&svc, "100GB", 1, T));
     assert!(made.is_ok(), "{:?}", made.err().map(|e| e.status));
     let sent = sent.lock().unwrap().clone();

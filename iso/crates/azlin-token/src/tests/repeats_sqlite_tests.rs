@@ -38,6 +38,10 @@ mod schema_gap_tests;
 #[path = "refusal_codes_tests.rs"]
 mod refusal_codes_tests;
 
+/// Which block takes a new drive and which nodes a client is sent to (X-AR2-A1, X-AR2-C2).
+#[path = "placement_tests.rs"]
+mod placement_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

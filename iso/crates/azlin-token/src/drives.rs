@@ -202,7 +202,34 @@ pub(crate) fn revocation(
     rowsig::revocation_insert(master, &r)
 }
 
-/// Picks the block for a new bucket: the emptiest block below 85 % of its fill target (§7.3), local first.
+/// `node_status` as the token server reads it: with the control database's clock beside every
+/// heartbeat ([`azlin_proto::control::DB_NOW_SQL`]), so how long ago a node was heard is judged on
+/// one clock (ARCH27 K8-5), never a node's stamp against a Worker's.
+fn node_status_sql() -> String {
+    format!(
+        "select node_id, release, ready, disk_used, disk_total, reported_at, received_at, {} as db_now from node_status",
+        azlin_proto::control::DB_NOW_SQL
+    )
+}
+
+/// Whether the node of this `node_status` row was heard from recently enough for what it says to
+/// count: within the pager's own bound ([`azlin_proto::paging::HEARTBEAT_DOWN_SECS`]), so "is this
+/// node up" has one answer. A stamp from the future is no sign of life ([`Heard::within`]).
+fn heard_recently(r: &azlin_proto::hrana::Row<'_>) -> bool {
+    azlin_proto::control::Heard::new(
+        r.i64("db_now"),
+        r.opt_i64("received_at"),
+        r.opt_i64("reported_at"),
+    )
+    .within(azlin_proto::paging::HEARTBEAT_DOWN_SECS)
+}
+
+/// Picks the block for a new bucket: the emptiest block below 85 % of its fill target (§7.3),
+/// local first. Only the nodes heard from within the heartbeat bound count: a block none of
+/// whose nodes reported (it never did, or it went quiet) takes no new drive - it used to read
+/// fill 0.0 and win - and a node's disk is taken as its report gives it, never more used than
+/// total and never negative (REVIEW28 X-AR2-A1; the rows are unsigned and any node token may
+/// write them, which the schema batch's signed report ends).
 pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), Response> {
     let blocks = svc
         .db
@@ -214,10 +241,7 @@ pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), 
         .map_err(db_err)?;
     let stats = svc
         .db
-        .query(
-            "select node_id, disk_used, disk_total from node_status",
-            vec![],
-        )
+        .query(&node_status_sql(), vec![])
         .await
         .map_err(db_err)?;
     let nodes = svc
@@ -228,18 +252,24 @@ pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), 
     let mut best: Option<(f64, i64, String)> = None;
     for b in blocks.iter() {
         let id = b.i64("id");
-        let (mut used, mut total) = (0i64, 0i64);
+        let (mut used, mut total, mut heard) = (0i64, 0i64, 0usize);
         for n in nodes.iter().filter(|n| n.i64("block_id") == id) {
-            if let Some(s) = stats.iter().find(|s| s.i64("node_id") == n.i64("id")) {
-                used += s.i64("disk_used");
-                total += s.i64("disk_total");
+            let Some(s) = stats.iter().find(|s| s.i64("node_id") == n.i64("id")) else {
+                continue;
+            };
+            if !heard_recently(&s) {
+                continue;
             }
+            let node_total = s.i64("disk_total").max(0);
+            used = used.saturating_add(s.i64("disk_used").clamp(0, node_total));
+            total = total.saturating_add(node_total);
+            heard += 1;
         }
-        let fill = if total > 0 {
-            used as f64 / total as f64 / azlin_proto::control::FILL_TARGET
-        } else {
-            0.0
-        };
+        // nobody heard, or nobody with a disk: no fill to compare, no new drive
+        if heard == 0 || total <= 0 {
+            continue;
+        }
+        let fill = used as f64 / total as f64 / azlin_proto::control::FILL_TARGET;
         if fill >= azlin_proto::control::CAPACITY_STOP_PLACING {
             continue;
         }
@@ -1018,19 +1048,18 @@ pub async fn node_list<H: HttpPost>(
     // clients go to these addresses
     let signers = svc.signers(now).await?;
     let nodes = signed_nodes(svc, block_id, signers.as_deref()).await?;
+    // a node that stopped reporting is not ready, whatever its last report said, and gets no
+    // address clients dial (REVIEW28 X-AR2-C2: a dead node stayed "ready" for ever)
     let statuses: Vec<NodeStatus> = svc
         .db
-        .query(
-            "select node_id, release, ready, reported_at from node_status",
-            vec![],
-        )
+        .query(&node_status_sql(), vec![])
         .await
         .map_err(db_err)?
         .iter()
         .map(|r| NodeStatus {
             node_id: r.i64("node_id"),
             release: r.opt_str("release"),
-            ready: r.bool("ready"),
+            ready: r.bool("ready") && heard_recently(&r),
             reported_at: r.opt_i64("reported_at"),
             ..Default::default()
         })
