@@ -40,16 +40,19 @@ pub mod store_view;
 pub mod warp;
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use azlin_proto::outcome::Evidence;
 use azlin_proto::s3req::{S3Client, SignedRequest};
 use serde::Serialize;
 
+use proof::Unrun;
+
 /// How a check ended. Only `Passed` passes a run: a skipped or pending check fails it unless its
-/// reason is allowed ([`proof::allowed_unrun`]), so a scenario that did not run is never counted
-/// as one that passed (ARCH27 RF11: "skipped" and "pending" read as passes, and CI stayed green
-/// over scenarios that never ran).
+/// call site names a reason from the closed list ([`Unrun`]; X-AR3-NE2: the sentence is never
+/// read), so a scenario that did not run is never counted as one that passed (ARCH27 RF11:
+/// "skipped" and "pending" read as passes, and CI stayed green over scenarios that never ran).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -69,11 +72,10 @@ pub enum Outcome {
 /// What a passing check rests on (ARCH28 RF15, class K30): a pass is an observation, not a
 /// sentence. The summary counts each kind, so a run that passes on free text shows it.
 ///
-/// No scenario returns [`Evidence`] yet (B30-ORACLES-A and -B move them file by file), so the
-/// library build constructs only [`Basis::Text`]; the tests construct the others.
+/// The scenarios return [`Evidence`] file by file (B30-ORACLES-A and -B); until they do, most
+/// passes are [`Basis::Text`] and the summary says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum Basis {
     /// It looked at this many things and found what its detail says ([`Evidence::looked`]).
     Observed(u64),
@@ -88,7 +90,6 @@ pub enum Basis {
 
 impl Basis {
     /// What the evidence of a check says it rests on.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn of(e: &Evidence) -> Basis {
         if e.is_vacuous() {
             Basis::Vacuous(e.of())
@@ -107,6 +108,11 @@ pub struct Check {
     /// What a pass rests on; none for a check that did not pass. A pass recorded without one
     /// (a hand-made `Check`) counts as free text.
     pub basis: Option<Basis>,
+    /// Why a check that did not run may stay unrun without failing the run: the reason the call
+    /// site named ([`Suite::skip_for`], [`Suite::pending_for`]). None for every other check, and
+    /// a skipped or pending check without one fails the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrun: Option<Unrun>,
     pub detail: String,
     pub ms: azlin_proto::units::Millis,
 }
@@ -115,17 +121,52 @@ pub struct Check {
 pub struct Suite {
     pub name: String,
     pub checks: Vec<Check>,
+    /// The ways the environment this suite ran against differs from production
+    /// (`DevJson::shape`, REVIEW28 X-AR4-9, X-AR4-13): a result obtained here was obtained under
+    /// these. Empty against an environment that was not announced ([`announce_shape`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shape: Vec<&'static str>,
+    /// Whether the line that names the shape was printed.
+    #[serde(skip)]
+    told: bool,
     /// The first precondition that did not hold ([`Suite::given`]): a check that would pass after
     /// it is recorded as skipped.
     #[serde(skip)]
     setup: Option<String>,
 }
 
+/// The shape of the environment the test command loaded, set by [`announce_shape`].
+static ANNOUNCED_SHAPE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// The test command has loaded its environment: every suite made from now on names the ways it
+/// differs from production, as its first line (`DevJson::shape`; the local stack is the one
+/// environment of the machine, so the shape is the process's, not a run's).
+pub fn announce_shape(dev: &super::dev::DevJson) {
+    *ANNOUNCED_SHAPE.lock().unwrap_or_else(|p| p.into_inner()) = dev.shape();
+}
+
+/// The line that opens a suite's output when its environment differs from production.
+fn shape_line(name: &str, shape: &[&str]) -> String {
+    format!("== {name}  not production: {}", shape.join(", "))
+}
+
 impl Suite {
     pub fn new(name: &str) -> Suite {
+        let shape = ANNOUNCED_SHAPE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Suite::under(name, shape)
+    }
+
+    /// A suite that ran against an environment of this shape ([`Suite::new`] takes the announced
+    /// one).
+    pub(crate) fn under(name: &str, shape: Vec<&'static str>) -> Suite {
         Suite {
             name: name.into(),
             checks: vec![],
+            shape,
+            told: false,
             setup: None,
         }
     }
@@ -142,14 +183,13 @@ impl Suite {
     /// [`Suite::add_evidence`].
     pub fn add(&mut self, name: &str, started: Instant, r: Result<String, String>) {
         match r {
-            Ok(d) => self.record(name, started, Outcome::Passed, Some(Basis::Text), d),
-            Err(e) => self.record(name, started, Outcome::Failed, None, e),
+            Ok(d) => self.record(name, started, Outcome::Passed, Some(Basis::Text), d, None),
+            Err(e) => self.record(name, started, Outcome::Failed, None, e, None),
         }
     }
 
     /// Records a check that already ran and returned its [`Evidence`]: a pass rests on what it
     /// looked at, and an `Err` (also the "nothing observed" of `Evidence::looked(0, ..)`) fails.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn add_evidence(&mut self, name: &str, started: Instant, r: Result<Evidence, String>) {
         match r {
             Ok(e) => self.record(
@@ -158,12 +198,14 @@ impl Suite {
                 Outcome::Passed,
                 Some(Basis::of(&e)),
                 e.to_string(),
+                None,
             ),
-            Err(e) => self.record(name, started, Outcome::Failed, None, e),
+            Err(e) => self.record(name, started, Outcome::Failed, None, e, None),
         }
     }
 
-    /// A check that was not run here, and why: it fails the run unless the reason is allowed.
+    /// A check that was not run here, and why: it FAILS the run. No sentence is a reason; a check
+    /// that may stay unrun by design names one of [`Unrun`] through [`Suite::skip_for`].
     pub fn skip(&mut self, name: &str, why: &str) {
         self.record(
             name,
@@ -171,10 +213,25 @@ impl Suite {
             Outcome::Skipped,
             None,
             why.to_string(),
+            None,
         );
     }
 
-    /// A check that cannot run yet, and why: it fails the run unless the reason is allowed.
+    /// A check that was not run here, by design: `why` is one of the closed list ([`Unrun`]),
+    /// `detail` says what, in words. It does not fail the run, and the summary lists it.
+    pub fn skip_for(&mut self, name: &str, why: Unrun, detail: &str) {
+        self.record(
+            name,
+            Instant::now(),
+            Outcome::Skipped,
+            None,
+            detail.to_string(),
+            Some(why),
+        );
+    }
+
+    /// A check that cannot run yet, and why: it FAILS the run, unless it is held for a reason of
+    /// the closed list ([`Suite::pending_for`]).
     pub fn pending(&mut self, name: &str, why: &str) {
         self.record(
             name,
@@ -182,6 +239,20 @@ impl Suite {
             Outcome::Pending,
             None,
             why.to_string(),
+            None,
+        );
+    }
+
+    /// A check held back by design: `why` is one of the closed list ([`Unrun`]) (a mode that is
+    /// not built, an open finding that holds its scenario). It does not fail the run.
+    pub fn pending_for(&mut self, name: &str, why: Unrun, detail: &str) {
+        self.record(
+            name,
+            Instant::now(),
+            Outcome::Pending,
+            None,
+            detail.to_string(),
+            Some(why),
         );
     }
 
@@ -192,29 +263,36 @@ impl Suite {
         outcome: Outcome,
         basis: Option<Basis>,
         detail: String,
+        unrun: Option<Unrun>,
     ) {
         let ms = azlin_proto::units::Millis::from_duration(started.elapsed());
         // a pass after a precondition that did not hold is no pass: the property could not have
         // failed there, so it is skipped, never passed (ARCH28 RF15 step 2)
-        let (outcome, basis, detail) = match (&self.setup, outcome) {
+        let (outcome, basis, detail, unrun) = match (&self.setup, outcome) {
             (Some(given), Outcome::Passed) => (
                 Outcome::Skipped,
                 None,
                 format!(
                     "skipped: the precondition \"{given}\" did not hold, so this proves nothing"
                 ),
+                None,
             ),
-            _ => (outcome, basis, detail),
+            _ => (outcome, basis, detail, unrun),
         };
         let tag = match outcome {
             Outcome::Passed => "ok  ",
             Outcome::Failed => "FAIL",
             Outcome::Setup => "SETUP",
-            Outcome::Skipped if proof::allowed_unrun(&detail).is_some() => "skip",
-            Outcome::Pending if proof::allowed_unrun(&detail).is_some() => "pend",
+            Outcome::Skipped if unrun.is_some() => "skip",
+            Outcome::Pending if unrun.is_some() => "pend",
             Outcome::Skipped => "SKIP",
             Outcome::Pending => "PEND",
         };
+        // the first line of the suite's output says what it ran against
+        if !self.told && !self.shape.is_empty() {
+            say!("{}", shape_line(&self.name, &self.shape));
+        }
+        self.told = true;
         say!(
             "  {tag} {:<52} {:>6} ms  {}",
             name,
@@ -226,6 +304,7 @@ impl Suite {
             ok: outcome == Outcome::Passed,
             outcome,
             basis,
+            unrun,
             detail,
             ms,
         });
@@ -235,7 +314,6 @@ impl Suite {
     /// `Err` it returns, so a check that looked at nothing cannot pass: `Evidence::looked(0, ..)`
     /// is the failure "nothing observed", and only `Evidence::vacuous` passes over nothing, by a
     /// reason the summary lists (ARCH28 RF15, class K30).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn run<F, Fut>(&mut self, name: &str, f: F)
     where
         F: FnOnce() -> Fut,
@@ -281,7 +359,7 @@ impl Suite {
                 self.setup.is_none()
             }
             Err(why) => {
-                self.record(name, started, Outcome::Setup, None, why);
+                self.record(name, started, Outcome::Setup, None, why, None);
                 self.setup.get_or_insert_with(|| name.to_string());
                 false
             }
@@ -304,12 +382,13 @@ impl Suite {
     }
 }
 
-/// Whether `c` fails a run: it failed, or it did not run for a reason that is not allowed.
+/// Whether `c` fails a run: it failed, or it did not run and its call site named no reason of the
+/// closed list. What its detail says is never read.
 pub fn fails_run(c: &Check) -> bool {
     match c.outcome {
         Outcome::Passed => false,
         Outcome::Failed | Outcome::Setup => true,
-        Outcome::Skipped | Outcome::Pending => proof::allowed_unrun(&c.detail).is_none(),
+        Outcome::Skipped | Outcome::Pending => c.unrun.is_none(),
     }
 }
 
@@ -424,9 +503,10 @@ pub fn summary(suites: &[Suite]) -> i32 {
     }
     say!();
     for c in suites.iter().flat_map(|s| &s.checks).filter(|c| !c.ok) {
-        if let Some(why) = proof::allowed_unrun(&c.detail).filter(|_| !fails_run(c)) {
+        if let Some(why) = c.unrun.filter(|_| !fails_run(c)) {
             say!(
-                "  not run (allowed: {why}): {}: {}",
+                "  not run (allowed: {}): {}: {}",
+                why.why(),
                 c.name,
                 truncate(&c.detail, 200)
             );
@@ -628,6 +708,7 @@ mod summary_tests {
             ok: true,
             outcome: Outcome::Passed,
             basis: None,
+            unrun: None,
             detail: "d".into(),
             ms: azlin_proto::units::Millis::new(1),
         });
@@ -700,6 +781,108 @@ mod summary_tests {
         assert!(s.checks.iter().skip(1).all(fails_run));
         // the tally counts the one pass
         assert_eq!(Tally::of(std::slice::from_ref(&s)).observed, 1);
+    }
+
+    /// X-AR3-NE2: a check that did not run fails the run unless its call site names a reason of
+    /// the closed list. What the sentence says is never read: the words of the old list ("skipped
+    /// in VM mode", "needs Linux", "needs mode_a (P7 mode (a))") written as free text name no
+    /// reason and fail the run.
+    #[test]
+    fn x_ar3_ne2_only_a_named_reason_lets_a_check_stay_unrun_and_a_sentence_never_does() {
+        let mut s = Suite::new("unrun");
+        s.skip_for("vm", Unrun::VmMode, "the files live inside the guest");
+        s.pending_for(
+            "mode a",
+            Unrun::ModeA,
+            "pending: needs mode_a (P7 mode (a))",
+        );
+        s.skip(
+            "vm text",
+            "skipped in VM mode (the files live inside the guest)",
+        );
+        s.pending("mode a text", "pending: needs mode_a (P7 mode (a))");
+        s.skip(
+            "linux text",
+            "skipped: prlimit needs Linux (the VM drill covers memory caps)",
+        );
+        s.skip("bare", "skipped");
+        let fails: Vec<bool> = s.checks.iter().map(fails_run).collect();
+        assert_eq!(fails, vec![false, false, true, true, true, true]);
+        assert_eq!(s.failing(), 4);
+        assert_eq!(s.failed(), 0, "not run is not failed");
+        assert_eq!(s.checks[0].unrun, Some(Unrun::VmMode));
+        assert_eq!(s.checks[1].unrun, Some(Unrun::ModeA));
+        assert_eq!(s.checks[2].unrun, None);
+        // a check's JSON carries the id of its reason, and no key when it has none
+        let json = serde_json::to_value(&s.checks).unwrap();
+        assert_eq!(json[0]["unrun"], "vm_mode");
+        assert_eq!(json[1]["unrun"], "mode_a");
+        assert!(json[2].get("unrun").is_none(), "{}", json[2]);
+        // a suite of allowed ones and a pass fails nothing
+        let mut ok = Suite::new("allowed");
+        ok.skip_for("one node", Unrun::OneNode, "one node: nothing to compare");
+        ok.add("a pass", Instant::now(), Ok("fine".into()));
+        assert_eq!(ok.failing(), 0);
+        // and the run ends red for the first
+        assert_eq!(summary(&[s]), 1);
+    }
+
+    /// X-AR3-NE2: the store catalogue's wait for the environment is by design for one thing only,
+    /// the client-side coding mode that is not built - alone, and with every stage it needs. A
+    /// feature that is also missing, or a stage that is not there, is not: the run fails on it.
+    #[test]
+    fn x_ar3_ne2_a_wait_is_by_design_only_for_the_mode_that_is_not_built() {
+        let list = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let mode_a = list(&["mode_a"]);
+        assert_eq!(chaos_v1::by_design(&mode_a, false), Some(Unrun::ModeA));
+        assert_eq!(chaos_v1::by_design(&list(&["mode_a", "gc"]), false), None);
+        assert_eq!(chaos_v1::by_design(&list(&["gc"]), false), None);
+        assert_eq!(chaos_v1::by_design(&mode_a, true), None, "a stage is short");
+        assert_eq!(
+            chaos_v1::by_design(&[], false),
+            None,
+            "it waits for nothing"
+        );
+        // recorded: the one by design does not fail the run, the other does
+        let by_design = chaos_v1::Waiting {
+            words: "pending: needs mode_a (P7 mode (a))".into(),
+            allowed: chaos_v1::by_design(&mode_a, false),
+        };
+        let lacking = chaos_v1::Waiting {
+            words: "pending: needs gc (P6 garbage)".into(),
+            allowed: chaos_v1::by_design(&list(&["gc"]), false),
+        };
+        let (mut a, mut b) = (Suite::new("a"), Suite::new("b"));
+        by_design.record(&mut a);
+        lacking.record(&mut b);
+        assert_eq!((a.failing(), b.failing()), (0, 1));
+        assert_eq!(a.checks[0].outcome, Outcome::Pending);
+        assert_eq!(a.checks[0].unrun, Some(Unrun::ModeA));
+    }
+
+    /// REVIEW28 X-AR4-9, X-AR4-13: a suite names the ways its environment differs from production
+    /// as the first line of its output (`DevJson::shape`), and its JSON carries them; a suite of an
+    /// environment nobody announced says nothing.
+    #[test]
+    fn x_ar4_13_a_suite_opens_with_the_ways_its_environment_differs_from_production() {
+        let dev = super::super::dev::DevJson {
+            fast_raft: true,
+            ..Default::default()
+        };
+        let shape = dev.shape();
+        assert!(!shape.is_empty(), "the stack's own rows are always named");
+        let mut s = Suite::under("chaos-store/r07", shape.clone());
+        assert!(!s.told, "nothing printed before the first check");
+        s.add("a check", Instant::now(), Ok("fine".into()));
+        assert!(s.told, "the line came before the first check's");
+        assert_eq!(
+            shape_line("chaos-store/r07", &shape),
+            format!("== chaos-store/r07  not production: {}", shape.join(", "))
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["shape"].as_array().map(Vec::len), Some(shape.len()));
+        let bare = Suite::under("e2e/x", Vec::new());
+        assert!(serde_json::to_value(&bare).unwrap().get("shape").is_none());
     }
 
     /// TESTROUND29 big-object-kill (block and store): a 150 MiB PUT to a local stack ended in

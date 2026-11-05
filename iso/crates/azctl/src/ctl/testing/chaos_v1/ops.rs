@@ -15,6 +15,7 @@ use crate::ctl::canary::pattern;
 use crate::ctl::dev;
 use crate::ctl::testing::dev_helpers as dh;
 use crate::ctl::testing::invariants::Expect;
+use crate::ctl::testing::proof::Unrun;
 use crate::ctl::testing::store_view as sv;
 use crate::ctl::testing::{send, Suite};
 
@@ -361,8 +362,9 @@ fn ssd_full_expect(inodes: bool) -> Expect {
 /// inodes, under load; then the space comes back.
 pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     if inodes && !cfg!(target_os = "linux") {
-        suite.skip(
+        suite.skip_for(
             "the metadata SSD's inodes",
+            Unrun::NeedsLinux,
             "skipped: an inode limit needs Linux (tmpfs nr_inodes; CI's chaos round runs it)",
         );
         return;
@@ -1446,8 +1448,9 @@ fn cg_write(file: &Path, value: &str) -> Result<(), String> {
 /// the kernel reclaims from it all the time, while the load and 16 slow readers run.
 pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
     if !cfg!(target_os = "linux") {
-        suite.skip(
+        suite.skip_for(
             "the node's memory cap",
+            Unrun::NeedsLinux,
             "skipped: a memory cap on a running process needs Linux cgroups (CI's chaos round runs it)",
         );
         return;

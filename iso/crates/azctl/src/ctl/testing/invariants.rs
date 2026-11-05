@@ -420,7 +420,11 @@ pub async fn check_all(
 
     let i4 = "I4 every node agrees on Size, LastModified and ETag";
     if t.nodes.len() < 2 {
-        suite.skip(i4, "skipped: one node: nothing to compare across nodes");
+        suite.skip_for(
+            i4,
+            proof::Unrun::OneNode,
+            "skipped: one node: nothing to compare across nodes",
+        );
     } else {
         suite
             .run_text(i4, || async {

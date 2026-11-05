@@ -225,8 +225,9 @@ pub fn open(name: &str) -> Option<String> {
 
 pub(super) async fn own(r: &Run<'_>, suite: &mut Suite) {
     if r.cx.dev.dev.mode == "vms" && LOCAL.contains(&r.sc.name) {
-        suite.skip(
+        suite.skip_for(
             "skipped in VM mode",
+            Unrun::VmMode,
             "skipped in VM mode (the scenario edits the node's files or starts its process)",
         );
         return;
@@ -712,8 +713,9 @@ fn raise_own_nofile(_want: u64) -> String {
 
 async fn r05(r: &Run<'_>, suite: &mut Suite) {
     if !cfg!(unix) {
-        suite.skip(
+        suite.skip_for(
             "the node's file limit",
+            Unrun::UnixOnly,
             "skipped: a process's file limit is set on Unix only",
         );
         return;

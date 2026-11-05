@@ -9294,6 +9294,8 @@ async fn test_e2e(
 
 /// A test target for the running dev environment, with rw credentials under `drive`.
 fn dev_target(d: &dev::DevJson, drive: &str) -> anyhow::Result<testing::Target> {
+    // every suite made from here names the ways this environment differs from production
+    testing::announce_shape(d);
     let creds = dev::dev_creds(d, &d.test_bucket, drive, azlin_proto::creds::Perms::Rw)?;
     Ok(testing::Target {
         endpoint: d.endpoint.clone(),
@@ -9396,8 +9398,9 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     if let Some(name) = o.scenario.as_deref() {
         if let Some(why) = testing::chaos_v1::review27::open(name) {
             let mut suite = testing::Suite::new(&format!("chaos-store/{name}"));
-            suite.pending(
+            suite.pending_for(
                 "the environment has what the scenario needs",
+                testing::proof::Unrun::OpenReview27,
                 &format!("pending: {why}"),
             );
             return Ok(testing::summary(&[suite]));
@@ -9489,9 +9492,9 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
                 let (run, pending) = testing::chaos_v1::plan(&cx.dev, o.quick).await;
                 // a scenario the run leaves out is a pending check of its own: it fails the run
                 // unless its reason is allowed (ARCH27 RF11: they were only printed)
-                for (name, why) in &pending {
+                for (name, wait) in &pending {
                     let mut suite = testing::Suite::new(&format!("chaos-store/{name}"));
-                    suite.pending("the environment has what the scenario needs", why);
+                    wait.record(&mut suite);
                     pending_suites.push(suite);
                 }
                 run

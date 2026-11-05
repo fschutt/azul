@@ -35,6 +35,7 @@ use super::chaos::{self, Ctx};
 use super::dev_helpers::{self as dh, DevView};
 use super::invariants::Expect;
 use super::load::LoadGen;
+use super::proof::Unrun;
 use super::store_view::{self as sv, feature as f, kind as k};
 use super::{send, Suite};
 
@@ -1368,11 +1369,43 @@ pub fn list() {
     }
 }
 
-/// What features a scenario misses on this environment, in words; empty when it can run.
-pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
+/// What a scenario waits for on this environment: in words, and whether it waits by design.
+pub struct Waiting {
+    /// What it misses (`pending: needs mode_a (P7 mode (a))`).
+    pub words: String,
+    /// The reason of the closed list the wait is by design for (X-AR3-NE2): the client-side
+    /// coding mode is not built, or an open REVIEW27 finding holds the scenario. None: the
+    /// environment lacks something it should have, and the wait fails the run.
+    pub allowed: Option<Unrun>,
+}
+
+impl Waiting {
+    /// Records the wait as the pending check of `suite`.
+    pub fn record(&self, suite: &mut Suite) {
+        const NAME: &str = "the environment has what the scenario needs";
+        match self.allowed {
+            Some(why) => suite.pending_for(NAME, why, &self.words),
+            None => suite.pending(NAME, &self.words),
+        }
+    }
+}
+
+/// Whether a wait for the features `missing` (and a stage the environment lacks) is by design:
+/// only the client-side coding mode (mode (a), phase P7) is not built, and a scenario that waits
+/// for that alone waits for nothing the environment could have.
+pub(crate) fn by_design(missing: &[String], stage_short: bool) -> Option<Unrun> {
+    (!stage_short && !missing.is_empty() && missing.iter().all(|m| m.as_str() == f::MODE_A))
+        .then_some(Unrun::ModeA)
+}
+
+/// What features a scenario misses on this environment; none when it can run.
+pub async fn pending(dev: &DevView, sc: &StoreScenario) -> Option<Waiting> {
     // a regression scenario of an open REVIEW27 finding waits for its fix
     if let Some(why) = review27::open(sc.name) {
-        return format!("pending: {why}");
+        return Some(Waiting {
+            words: format!("pending: {why}"),
+            allowed: Some(Unrun::OpenReview27),
+        });
     }
     // a feature shows in the node's reports once its loop has run: the disk monitor's rows, the
     // PG engine's report; give a fresh stack a minute before calling one missing
@@ -1391,7 +1424,8 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
         .iter()
         .map(|m| format!("{m} ({})", f::phase(m)))
         .collect();
-    if dev.nodes.len() < sc.stage.nodes() {
+    let stage_short = dev.nodes.len() < sc.stage.nodes();
+    if stage_short {
         why.push(format!(
             "a stage {} environment ({} servers)",
             sc.stage.name(),
@@ -1399,9 +1433,12 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
         ));
     }
     if why.is_empty() {
-        String::new()
+        None
     } else {
-        format!("pending: needs {}", why.join(", "))
+        Some(Waiting {
+            words: format!("pending: needs {}", why.join(", ")),
+            allowed: by_design(&missing, stage_short),
+        })
     }
 }
 
@@ -1658,7 +1695,7 @@ async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Resu
     }
 }
 
-pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'static str, String)>) {
+pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'static str, Waiting)>) {
     let mut run = Vec::new();
     let mut waiting = Vec::new();
     for sc in CATALOGUE
@@ -1666,11 +1703,9 @@ pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'stat
         .chain(review27::all())
         .filter(|s| !quick || s.quick)
     {
-        let why = pending(dev, sc).await;
-        if why.is_empty() {
-            run.push(sc.name);
-        } else {
-            waiting.push((sc.name, why));
+        match pending(dev, sc).await {
+            None => run.push(sc.name),
+            Some(wait) => waiting.push((sc.name, wait)),
         }
     }
     (run, waiting)
@@ -2211,14 +2246,14 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         );
         return suite;
     };
-    let why = pending(&cx.dev, sc).await;
-    if !why.is_empty() {
-        suite.pending("the environment has what the scenario needs", &why);
+    if let Some(wait) = pending(&cx.dev, sc).await {
+        wait.record(&mut suite);
         return suite;
     }
     if cx.dev.dev.mode == "vms" && LOCAL_FILES.contains(&name) {
-        suite.skip(
+        suite.skip_for(
             "skipped in VM mode",
+            Unrun::VmMode,
             "skipped in VM mode (the files live inside the guest)",
         );
         return suite;
@@ -7650,8 +7685,9 @@ async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
 
 async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
     if !cfg!(target_os = "linux") {
-        suite.skip(
+        suite.skip_for(
             "the node's file limit",
+            Unrun::NeedsLinux,
             "skipped: prlimit needs Linux (the VM drill covers memory caps)",
         );
         return;
@@ -8821,8 +8857,9 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     if r.cx.dev.dev.mode == "vms" {
-        suite.skip(
+        suite.skip_for(
             "its 6 shards lie in the two datacenters left",
+            Unrun::VmMode,
             "skipped in VM mode (the files live inside the guest)",
         );
     } else if acked {

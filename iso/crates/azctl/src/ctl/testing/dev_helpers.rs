@@ -22,6 +22,8 @@ pub struct DevView {
 impl DevView {
     pub fn load() -> anyhow::Result<DevView> {
         let dev = dev::load_dev()?;
+        // the suites made from here name the ways this environment differs from production
+        super::announce_shape(&dev);
         let (k, m) = super::super::control::parse_layout(&dev.layout)?;
         Ok(DevView {
             nodes: dev.nodes.clone(),

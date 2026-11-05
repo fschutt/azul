@@ -11,6 +11,7 @@ use serde_json::json;
 use super::dev_helpers::{self as dh, DevView, Proxy};
 use super::invariants::{self, Expect, Resources};
 use super::load::{LoadGen, LoadOpts};
+use super::proof::Unrun;
 use super::{send, send_paced, Suite, Target};
 
 pub struct Ctx {
@@ -546,8 +547,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
     let dev = &cx.dev;
     let m = dev.m as usize;
     if dev.dev.mode == "vms" && LOCAL_DISK_ONLY.contains(&name) {
-        suite.skip(
+        suite.skip_for(
             "skipped in VM mode",
+            Unrun::VmMode,
             "skipped in VM mode (the files live inside the guest)",
         );
         return suite;
@@ -4887,8 +4889,9 @@ async fn polled_after(
 async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     if dev.dev.mode == "vms" {
-        suite.skip(
+        suite.skip_for(
             "skipped in VM mode",
+            Unrun::VmMode,
             "skipped in VM mode (the guest cannot reach the host's fake DNS server)",
         );
         return;

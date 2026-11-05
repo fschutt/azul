@@ -449,6 +449,7 @@ fn the_checks_outcome_is_each_step_and_whether_all_passed() {
         ok: true,
         outcome: crate::ctl::testing::Outcome::Passed,
         basis: Some(crate::ctl::testing::Basis::Text),
+        unrun: None,
         detail: "paid".into(),
         ms: azlin_proto::units::Millis::new(30),
     });
@@ -457,6 +458,7 @@ fn the_checks_outcome_is_each_step_and_whether_all_passed() {
         ok: false,
         outcome: crate::ctl::testing::Outcome::Failed,
         basis: None,
+        unrun: None,
         detail: "403".into(),
         ms: azlin_proto::units::Millis::new(5),
     });

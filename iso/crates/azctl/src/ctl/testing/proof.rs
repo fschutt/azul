@@ -9,6 +9,7 @@ use std::time::Duration;
 use azlin_proto::admin_doc::DiskFaultState;
 use azlin_proto::errors::AzlinError;
 use azlin_proto::outcome::Evidence;
+use serde::Serialize;
 
 use super::super::dev::DevNode;
 use super::dev_helpers as dh;
@@ -101,55 +102,75 @@ pub fn expect_refused(r: &Reply, want: Refusal) -> Result<Evidence, String> {
     }
 }
 
-/// The reasons a check may stay unrun without failing the run, by a phrase its reason carries:
-/// each names why the scenario cannot run in that environment by design. Anything else that did
-/// not run fails the run, so a new reason has to be added here, in review.
-pub const ALLOWED_UNRUN: &[(&str, &str)] = &[
-    (
-        "skipped in VM mode",
-        "a VM run cannot reach into the guest (its files, its process, the host's fake resolver); the process run covers the scenario",
-    ),
-    (
-        "needs Linux",
-        "the limit is a Linux kernel feature (prlimit, tmpfs inodes, cgroups); the Linux chaos round covers the scenario",
-    ),
-    (
-        "on Unix only",
-        "the limit is a Unix one; the Unix runs cover the scenario",
-    ),
-    (
-        "one node: nothing to compare",
-        "a stage with one server has no second node to agree with; the stages with more cover it",
-    ),
-    (
-        "mode_a (P7 mode (a))",
-        "client-side coding (mode (a), phase P7) is not built: its scenarios wait for it",
-    ),
-    (
-        "open REVIEW27 finding",
-        "a known open bug holds its regression scenario (iso/docs/REVIEW27-TESTS.md)",
-    ),
-];
+/// Why a check may stay unrun without failing the run (X-AR3-NE2): the closed list. Each names why
+/// the scenario cannot run in that environment by design. The call site that skips or holds a
+/// scenario names the reason ([`super::Suite::skip_for`], [`super::Suite::pending_for`]); a check
+/// that did not run for any other reason fails the run, whatever its sentence says. This was a list
+/// of phrases matched with `contains` against the free text of the reason, so a sentence that
+/// carried one by chance ("the stage failed before it, which needs Linux") was allowed. The list
+/// is pinned by `unrun_golden.txt`: a new reason is a change of that file, and a commit that
+/// changes it carries a `Pin-Change:` trailer (AR6 G15, G7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unrun {
+    /// A VM run cannot reach into the guest (its files, its process, the host's fake resolver).
+    VmMode,
+    /// The limit is a Linux kernel feature (prlimit, tmpfs inodes, cgroups).
+    NeedsLinux,
+    /// The limit is a Unix one.
+    UnixOnly,
+    /// A stage with one server has no second node to agree with.
+    OneNode,
+    /// Client-side coding (mode (a), phase P7) is not built.
+    ModeA,
+    /// A known open bug holds its regression scenario (`OPEN`, iso/docs/REVIEW27-TESTS.md).
+    OpenReview27,
+}
 
-/// Why a check that did not run (its `detail`) is allowed to; None when it is not. A pending
-/// scenario that needs several things (`needs a, b`) is allowed only when each of them is: mode
-/// (a) and a stage that was not reached is a failure.
-pub fn allowed_unrun(detail: &str) -> Option<&'static str> {
-    let why = |item: &str| {
-        ALLOWED_UNRUN
-            .iter()
-            .find(|(phrase, _)| item.contains(phrase))
-            .map(|(_, why)| *why)
-    };
-    match detail.split_once("needs ") {
-        Some((_, list)) => {
-            // each item with its `needs `, which a phrase may carry ("needs Linux": the split
-            // took it off, so a Linux-only skip on macOS failed its run; TESTROUND28 fd-cap)
-            let mut whys = list.split(", ").map(|item| why(&format!("needs {item}")));
-            let first = whys.next().flatten()?;
-            whys.all(|w| w.is_some()).then_some(first)
+impl Unrun {
+    /// Every reason, in the order of the golden file.
+    #[cfg(test)]
+    pub const ALL: [Unrun; 6] = [
+        Unrun::VmMode,
+        Unrun::NeedsLinux,
+        Unrun::UnixOnly,
+        Unrun::OneNode,
+        Unrun::ModeA,
+        Unrun::OpenReview27,
+    ];
+
+    /// The reason's name, as the golden file and a check's JSON carry it.
+    #[cfg(test)]
+    pub fn id(self) -> &'static str {
+        match self {
+            Unrun::VmMode => "vm_mode",
+            Unrun::NeedsLinux => "needs_linux",
+            Unrun::UnixOnly => "unix_only",
+            Unrun::OneNode => "one_node",
+            Unrun::ModeA => "mode_a",
+            Unrun::OpenReview27 => "open_review27",
         }
-        None => why(detail),
+    }
+
+    /// Why the scenario may stay unrun there, by design (what a run prints beside it).
+    pub fn why(self) -> &'static str {
+        match self {
+            Unrun::VmMode => "a VM run cannot reach into the guest (its files, its process, the host's fake resolver); the process run covers the scenario",
+            Unrun::NeedsLinux => "the limit is a Linux kernel feature (prlimit, tmpfs inodes, cgroups); the Linux chaos round covers the scenario",
+            Unrun::UnixOnly => "the limit is a Unix one; the Unix runs cover the scenario",
+            Unrun::OneNode => "a stage with one server has no second node to agree with; the stages with more cover it",
+            Unrun::ModeA => "client-side coding (mode (a), phase P7) is not built: its scenarios wait for it",
+            Unrun::OpenReview27 => "a known open bug holds its regression scenario (iso/docs/REVIEW27-TESTS.md)",
+        }
+    }
+
+    /// The golden file's text: one line per reason, its id and its words, a tab between.
+    #[cfg(test)]
+    fn golden() -> String {
+        Unrun::ALL
+            .iter()
+            .map(|u| format!("{}\t{}\n", u.id(), u.why()))
+            .collect()
     }
 }
 
@@ -322,28 +343,41 @@ mod tests {
         }
     }
 
-    /// ARCH27 RF11: a check that did not run fails the run unless its reason is allowed by
-    /// design; a stage that was not reached is not such a reason.
+    /// X-AR3-NE2, AR6 G15 (with G7): the reasons a check may stay unrun are this file, which a test
+    /// compares with the enum. `UPDATE_PINS=1` writes it; a commit that changes it needs a
+    /// `Pin-Change: <why nothing else moved>` trailer (`g7_no_commit_moved_a_pin_without_a_reason`
+    /// reads a file named `*golden*.txt` as a pin), so a reason is not added to turn a red into a
+    /// pass without a sentence that says why.
     #[test]
-    fn rf11_only_a_known_reason_lets_a_check_stay_unrun() {
-        let vm = "skipped in VM mode (the files live inside the guest)";
-        assert!(allowed_unrun(vm).is_some());
-        assert!(allowed_unrun("pending: needs mode_a (P7 mode (a))").is_some());
-        assert!(
-            allowed_unrun("pending: needs mode_a (P7 mode (a)), gc (P6 garbage)").is_none(),
-            "mode (a) and an unbuilt phase"
-        );
-        assert!(allowed_unrun("pending: open REVIEW27 finding: the R07 fix (x, y)").is_some());
-        assert!(allowed_unrun("pending: needs a stage 1' environment (3 servers)").is_none());
-        assert!(allowed_unrun("pending: needs gc (P6 garbage)").is_none());
-        // the skips of fd-cap, meta-ssd-inodes and memory-pressure on macOS (TESTROUND28)
-        for linux in [
-            "skipped: prlimit needs Linux (the VM drill covers memory caps)",
-            "skipped: an inode limit needs Linux (tmpfs nr_inodes; CI's chaos round runs it)",
-            "skipped: a memory cap on a running process needs Linux cgroups (CI's chaos round runs it)",
-        ] {
-            assert!(allowed_unrun(linux).is_some(), "{linux}");
+    fn rf12_pin_unrun_reasons() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/ctl/testing/unrun_golden.txt");
+        azlin_proto::pins::file(&path, &Unrun::golden());
+    }
+
+    /// The list is closed and has no twin: every variant is listed once, with an id of its own and
+    /// words. (The match makes a new variant a compile error here: list it in `Unrun::ALL`.)
+    #[test]
+    fn x_ar3_ne2_every_unrun_reason_is_listed_once_with_its_words() {
+        fn index(u: Unrun) -> usize {
+            match u {
+                Unrun::VmMode => 0,
+                Unrun::NeedsLinux => 1,
+                Unrun::UnixOnly => 2,
+                Unrun::OneNode => 3,
+                Unrun::ModeA => 4,
+                Unrun::OpenReview27 => 5,
+            }
         }
-        assert!(allowed_unrun("skipped").is_none(), "no reason, no pass");
+        for (at, u) in Unrun::ALL.iter().enumerate() {
+            assert_eq!(index(*u), at, "{u:?} is listed at its place");
+            assert!(u.why().len() > 20, "{u:?}: words");
+            // the id is what a check's JSON carries
+            assert_eq!(serde_json::to_value(u).unwrap(), serde_json::json!(u.id()));
+        }
+        let mut ids: Vec<&str> = Unrun::ALL.iter().map(|u| u.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), Unrun::ALL.len(), "an id twice");
     }
 }
