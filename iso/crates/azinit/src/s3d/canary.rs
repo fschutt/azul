@@ -9,7 +9,9 @@
 //! Its production home (ARCH27 M41): each block's leader runs a round every
 //! [`ROUND_EVERY`] on its block's canary buckets ([`canary_buckets`]) through its own S3
 //! port on the loopback, with a credential it issues from the block secret it holds unsealed (as
-//! the archives do). `azctl canary` runs the same round from an operator's computer.
+//! the archives do). `azctl canary` runs the same round from an operator's computer. Its reads go
+//! to the disks, not to the node's object cache ([`is_canary_bucket`]): a read from memory proves
+//! the memory.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -167,6 +169,13 @@ impl Round {
             && self.wrong.is_empty()
             && self.unreadable.is_empty();
         self.ok
+    }
+
+    /// Whether the round found damage: an object lost, wrong or unreadable. A round that wrote or
+    /// verified nothing is not green ([`Round::judge`]) but proves nothing about stored bytes
+    /// either: "no evidence" is not damage (REVIEW28 B1-2).
+    pub fn damaged(&self) -> bool {
+        !(self.lost.is_empty() && self.wrong.is_empty() && self.unreadable.is_empty())
     }
 
     /// The first problems in words, for the `canary_runs` row and the page's reader.
@@ -341,19 +350,24 @@ pub async fn record(client: &ControlClient, r: &Round) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `name` is a canary bucket: [`BUCKET`], or `azlin-canary-<anything>`. One rule for the
+/// round's buckets and for the S3 front, whose reads of such a bucket go to the disks and not to
+/// the object cache (REVIEW28 B1-4).
+pub fn is_canary_bucket(name: &str) -> bool {
+    name == BUCKET
+        || name
+            .strip_prefix(BUCKET)
+            .and_then(|r| r.strip_prefix('-'))
+            .is_some_and(|r| !r.is_empty())
+}
+
 /// The canary buckets of block `block_id`: [`BUCKET`] or `azlin-canary-*` on it, not deleted and
 /// writable. Another block's are its own leader's.
 pub fn canary_buckets(snap: &ControlSnapshot, block_id: i64) -> Vec<String> {
-    let named = |n: &str| {
-        n == BUCKET
-            || n.strip_prefix(BUCKET)
-                .and_then(|r| r.strip_prefix('-'))
-                .is_some_and(|r| !r.is_empty())
-    };
     snap.buckets
         .iter()
         .filter(|b| b.block_id == block_id && b.deleted_at.is_none() && !b.read_only)
-        .filter(|b| named(&b.name))
+        .filter(|b| is_canary_bucket(&b.name))
         .map(|b| b.name.clone())
         .collect()
 }
@@ -428,8 +442,10 @@ async fn leader_round(
     let prev = previous.remove(bucket).unwrap_or_default();
     let (round, fresh) = run_round(&http, &c, &o, &prev).await?;
     previous.insert(bucket.to_string(), fresh);
-    if !round.ok {
+    if round.damaged() {
         log::error!(target: "azlin::canary", "canary {bucket}: DAMAGE: {}", round.detail());
+    } else if !round.ok {
+        log::warn!(target: "azlin::canary", "canary {bucket}: no evidence: {}", round.detail());
     }
     record(client, &round).await
 }

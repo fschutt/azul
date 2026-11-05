@@ -1147,10 +1147,15 @@ impl S3 for AzlinS3 {
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
-                // a client's read: what it misses is admitted to the object cache under its name
-                let reader = crate::s3d::memory::cache::Reader::Client {
-                    bucket: input.bucket.clone(),
-                    key: input.key.clone(),
+                // a client's read: what it misses is admitted to the object cache under its name;
+                // the storage canary's bucket proves the disks, so its reads neither hit nor admit
+                let reader = if crate::s3d::canary::is_canary_bucket(&input.bucket) {
+                    crate::s3d::memory::cache::Reader::Verify
+                } else {
+                    crate::s3d::memory::cache::Reader::Client {
+                        bucket: input.bucket.clone(),
+                        key: input.key.clone(),
+                    }
                 };
                 // one of the node's read streams, held until the body is sent or cut off (R24)
                 let read = self.read_slot(&cx).await?;

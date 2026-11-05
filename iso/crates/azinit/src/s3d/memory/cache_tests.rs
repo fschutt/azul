@@ -539,6 +539,47 @@ async fn a_cached_chunk_is_served_while_its_shards_cannot_be_read() {
     assert_eq!(joined(got), v);
 }
 
+/// REVIEW28 B1-4: the canary's reads came from the cache after the first one, so a shard that
+/// rotted under an old canary object stayed invisible. A verify read goes to the disks for a block
+/// the cache holds, and admits nothing.
+#[tokio::test]
+async fn b1_4_a_verify_read_goes_to_the_disks_for_a_cached_block_and_admits_nothing() {
+    let cache = ObjectCache::new(64 << 20);
+    let v = data(1 << 20, 7);
+    let c = placed(7, &v);
+    // a client's read admitted the chunk
+    read_all(&cache, &c, &v, &client("k")).await;
+    assert!(cache.bytes().get() > 0, "the setup: the chunk is cached");
+    let disks = Disks::new(&v);
+    let got = read(&cache, &c, &disks, 0, v.len(), &Reader::Verify).await;
+    assert_eq!(got, v);
+    assert_eq!(
+        disks.calls(),
+        1,
+        "B1-4: a verify read was served from the cache"
+    );
+    // another chunk, uncached: read from the disks, and not kept
+    let other = data(1 << 20, 9);
+    let c2 = placed(9, &other);
+    let d2 = Disks::new(&other);
+    assert_eq!(
+        read(&cache, &c2, &d2, 0, other.len(), &Reader::Verify).await,
+        other
+    );
+    assert!(
+        cache.get(&key(&c2, 0)).is_none(),
+        "a verify read admitted its block"
+    );
+    // and a disk that fails is an error, never an answer from memory
+    let e = cache
+        .read_through(&c, 0, v.len(), &Reader::Verify, false, no_disks)
+        .await;
+    assert!(
+        e.is_err(),
+        "the cache answered a verify read the disks could not"
+    );
+}
+
 #[tokio::test]
 async fn a_background_read_takes_hits_but_admits_nothing() {
     let cache = ObjectCache::new(64 << 20);

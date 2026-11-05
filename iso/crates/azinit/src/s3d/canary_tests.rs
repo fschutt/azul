@@ -112,6 +112,83 @@ fn a_round_that_verified_nothing_is_not_ok() {
     );
 }
 
+/// REVIEW28 B1-4: one rule names the canary's buckets, for the round and for the S3 front (whose
+/// reads of them go to the disks).
+#[test]
+fn b1_4_a_canary_bucket_is_named_by_one_rule() {
+    for yes in ["azlin-canary", "azlin-canary-eu1", "azlin-canary-x"] {
+        assert!(is_canary_bucket(yes), "{yes}");
+    }
+    for no in [
+        "azlin-canary-",
+        "azlin-canaryx",
+        "my-azlin-canary",
+        "d-abc",
+        "",
+    ] {
+        assert!(!is_canary_bucket(no), "{no}");
+    }
+    let mut snap = ControlSnapshot::default();
+    for name in [
+        "azlin-canary",
+        "azlin-canary-eu1",
+        "azlin-canary-",
+        "azlin-canaryx",
+        "d-abc",
+    ] {
+        snap.buckets.push(bucket(name, 1));
+    }
+    let named = canary_buckets(&snap, 1);
+    assert_eq!(
+        named,
+        vec!["azlin-canary".to_string(), "azlin-canary-eu1".to_string()]
+    );
+}
+
+/// REVIEW28 B1-2: a round that wrote or verified nothing is not green, and is not damage either:
+/// the page for damaged bytes is for an object lost, wrong or unreadable.
+#[test]
+fn b1_2_a_round_with_no_evidence_is_not_damage() {
+    let mut blind = Round {
+        write_failures: vec![format!("{}: 503", key(NOW, 0, sz(1)))],
+        verified: 3,
+        ..Default::default()
+    };
+    assert!(!blind.judge(), "not green");
+    assert!(!blind.damaged(), "and no damage found");
+    let mut lost = Round {
+        written: 2,
+        verified: 2,
+        lost: vec!["canary/1/00-1".into()],
+        ..Default::default()
+    };
+    assert!(!lost.judge());
+    assert!(lost.damaged());
+    for mut r in [
+        Round {
+            written: 1,
+            verified: 1,
+            wrong: vec!["x".into()],
+            ..Default::default()
+        },
+        Round {
+            written: 1,
+            verified: 1,
+            unreadable: vec!["x".into()],
+            ..Default::default()
+        },
+    ] {
+        r.judge();
+        assert!(r.damaged());
+    }
+    let mut green = Round {
+        written: 1,
+        verified: 1,
+        ..Default::default()
+    };
+    assert!(green.judge() && !green.damaged());
+}
+
 fn bucket(name: &str, block_id: i64) -> azlin_proto::control::Bucket {
     azlin_proto::control::Bucket {
         name: name.into(),

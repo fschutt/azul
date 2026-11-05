@@ -108,6 +108,11 @@ pub enum Reader {
     /// Background work that reads every object once (the off-site copy): it takes hits but
     /// admits nothing, so it cannot push out what clients read.
     Background,
+    /// A read that proves the disks (the storage canary's bucket): it takes no hit and admits
+    /// nothing. The canary reads its objects again 15 minutes later and in a sample of the older
+    /// ones; from the cache those reads proved the cache, and a shard that rotted or vanished
+    /// under an old object stayed invisible to it (REVIEW28 B1-4).
+    Verify,
 }
 
 /// An object name, for the invalidation by name. Never logged or shown.
@@ -491,6 +496,15 @@ impl ObjectCache {
         }
         if self.budget == 0 {
             return Ok(vec![fetch(from, len).await?]);
+        }
+        if matches!(reader, Reader::Verify) {
+            // straight from the disks, whatever the cache holds; nothing is offered to it
+            let b = fetch(from, len).await?;
+            self.stats.misses.fetch_add(1, Ordering::Relaxed);
+            self.stats
+                .miss_bytes
+                .fetch_add(b.len() as u64, Ordering::Relaxed);
+            return Ok(vec![b]);
         }
         let ck = ChunkKey::of(chunk);
         let key = |index: usize| BlockKey {
