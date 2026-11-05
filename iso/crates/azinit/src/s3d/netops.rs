@@ -225,17 +225,7 @@ async fn probe_privates(snap: &ControlSnapshot, me: i64) {
 /// "address": "10.42.0.11/24", "mtu": 1400}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`
 /// removes it; init brings the VLAN up or down within seconds of writing node.toml.
 pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
-    let v: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
-    let change = match v.get("vswitch").unwrap_or(&serde_json::Value::Null) {
-        serde_json::Value::Null => VswitchChange::Remove,
-        section => {
-            let vs: azlin_proto::node_toml::Vswitch = serde_json::from_value(section.clone())
-                .map_err(|e| AdminError::BadRequest(format!("vswitch: {e}")))?;
-            azlin_proto::netops::validate_vswitch(&vs).map_err(AdminError::BadRequest)?;
-            VswitchChange::Set(vs)
-        }
-    };
+    let change = vswitch_change(body)?;
     let req = ConfigRequest {
         id: admin::request_id(),
         vswitch: Some(change.clone()),
@@ -254,6 +244,32 @@ pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, 
     };
     log::warn!(target: "azlin::vswitch", "node.toml [vswitch] {what} (the operator, through the admin port)");
     Ok(serde_json::json!({ "vswitch": section, "persisted": true }))
+}
+
+/// The change `POST /admin/vswitch` asks for, from its body (REVIEW28 B2-11, ARCH28 RF27): the
+/// shared `azlin_proto::admin_doc::VswitchRequest`. A section sets it, an explicit `null` removes it, and a body that
+/// names no `vswitch` (`{}`, a flattened section, a misspelled key) is a 400: an absent key used to
+/// read as `null`, persisted "remove the vSwitch" with `persisted: true`, and init took the VLAN
+/// down, so the peers fell back to the public addresses. A section that is no vSwitch, or one the
+/// rules of [`azlin_proto::netops::validate_vswitch`] refuse, is a 400 as before.
+pub fn vswitch_change(body: &[u8]) -> Result<VswitchChange, AdminError> {
+    use azlin_proto::admin_doc::{Patch, VswitchRequest};
+    let req: VswitchRequest = serde_json::from_slice(body).map_err(|e| {
+        AdminError::BadRequest(format!(
+            "vswitch: {}",
+            azlin_proto::scrub::serde_message(&e.to_string())
+        ))
+    })?;
+    match req.vswitch {
+        Patch::Unchanged => Err(AdminError::BadRequest(
+            "vswitch: the section to set, or null to remove it".into(),
+        )),
+        Patch::Clear => Ok(VswitchChange::Remove),
+        Patch::Set(vs) => {
+            azlin_proto::netops::validate_vswitch(&vs).map_err(AdminError::BadRequest)?;
+            Ok(VswitchChange::Set(vs))
+        }
+    }
 }
 
 /// The change `POST /admin/firewall` asks for: `{"enabled": true, "admin_from": ["198.51.100.7/32"]}`.
@@ -594,6 +610,65 @@ mod tests {
         let name = json!({"enabled": true, "admin_from": ["office"]});
         assert!(firewall_change(&name).unwrap_err().contains("office"));
         assert!(firewall_change(&json!({"enabled": true, "admin_from": [7]})).is_err());
+    }
+
+    /// REVIEW28 B2-11: an absent `vswitch` key was read as "remove the vSwitch": `POST
+    /// /admin/vswitch {}` (or a flattened section, or a misspelled key) persisted the removal and
+    /// answered `persisted: true`, init took the VLAN down and the peers fell back to the public
+    /// addresses. Only an explicit `null` removes it now; the body is the shared request type.
+    #[test]
+    fn a_vswitch_request_without_the_key_is_refused() {
+        for body in [
+            r#"{}"#,
+            r#"{"vswitc": {"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400}}"#,
+            r#"{"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400}"#,
+        ] {
+            match vswitch_change(body.as_bytes()) {
+                Err(AdminError::BadRequest(why)) => assert!(why.contains("vswitch"), "{why}"),
+                other => panic!("{body} was taken: {other:?}"),
+            }
+        }
+        for not_json in ["", "null", "[]", "remove it"] {
+            assert!(
+                matches!(
+                    vswitch_change(not_json.as_bytes()),
+                    Err(AdminError::BadRequest(_))
+                ),
+                "{not_json:?}"
+            );
+        }
+        // an explicit null is the one way to remove it
+        assert_eq!(
+            vswitch_change(br#"{"vswitch": null}"#).unwrap(),
+            VswitchChange::Remove
+        );
+        // a section sets it
+        match vswitch_change(
+            br#"{"vswitch": {"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400}}"#,
+        ) {
+            Ok(VswitchChange::Set(vs)) => {
+                assert_eq!(
+                    (vs.vlan_id, vs.address.as_str(), vs.mtu),
+                    (4000, "10.42.0.11/24", 1400)
+                )
+            }
+            other => panic!("a valid section sets: {other:?}"),
+        }
+        // a section the rules refuse, or that is no section, is refused as before
+        for bad in [
+            r#"{"vswitch": {"vlan_id": 5000, "address": "10.42.0.11/24"}}"#,
+            r#"{"vswitch": {"vlan_id": 4000, "address": "8.8.8.8/24"}}"#,
+            r#"{"vswitch": "vlan4000"}"#,
+            r#"{"vswitch": {"address": "10.42.0.11/24"}}"#,
+        ] {
+            assert!(
+                matches!(
+                    vswitch_change(bad.as_bytes()),
+                    Err(AdminError::BadRequest(_))
+                ),
+                "{bad}"
+            );
+        }
     }
 
     /// REVIEW28 C2-7: a list that holds no range with the caller's address is refused unless the
