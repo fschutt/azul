@@ -283,6 +283,19 @@ pub(crate) fn forwarded(answer: Result<ProposeReply, cluster::ClusterError>) -> 
     }
 }
 
+/// The layout a "missing" mark is checked and stamped with (REVIEW28 B5-9): the verified block's.
+/// A node that holds no verified block row (a replayed row, a rekey in the wrong order: the snapshot
+/// drops a row it cannot verify) does not know `k`, and a mark made with the default (2, 1) on a
+/// 4+2 block would leave a chunk with fewer than the four pieces it needs, so the mark waits.
+pub(crate) fn mark_layout(layout: Option<Layout>) -> Result<Layout, ProposeError> {
+    layout.ok_or_else(|| {
+        ProposeError::NotProposed(
+            "a missing mark waits: this node has no verified block row, so the layout's k is not known"
+                .into(),
+        )
+    })
+}
+
 /// Everything one s3d holds, shared by its tasks and requests.
 pub struct Node {
     /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
@@ -412,6 +425,14 @@ impl Node {
     pub fn layout(&self) -> Layout {
         let (k, m) = self.control.get().layout();
         Layout::new(k, m)
+    }
+
+    /// The block's layout from its verified row; none when this node holds no verified block row.
+    /// [`Node::layout`] answers (2, 1) then, a guess that a read can live with and a decision that
+    /// rests on `k` cannot (REVIEW28 B5-9: a mark stamped with k = 2 on a 4+2 block was as weak as
+    /// the default).
+    pub fn layout_verified(&self) -> Option<Layout> {
+        self.control.get().block().map(|b| Layout::new(b.k, b.m))
     }
 
     pub fn my_slot(&self) -> u32 {
@@ -659,7 +680,7 @@ impl Node {
             _ => None,
         };
         if let Some((chunk_id, slot)) = mark {
-            let k = u32::try_from(self.layout().k).unwrap_or(u32::MAX);
+            let k = u32::try_from(mark_layout(self.layout_verified())?.k).unwrap_or(u32::MAX);
             req = RaftRequest::PieceMissing { chunk_id, slot, k };
         }
         // a placed commit counts only with receipts that save every chunk under the newest map
@@ -775,6 +796,8 @@ impl Node {
         chunk_id: [u8; 16],
         slot: u32,
     ) -> Result<MarkGuard<'_>, ProposeError> {
+        // the k a mark is checked with is the verified block's, never the default (B5-9)
+        let layout = mark_layout(self.layout_verified())?;
         {
             let mut set = self.marking.lock().unwrap_or_else(|p| p.into_inner());
             if !set.insert(chunk_id) {
@@ -794,7 +817,7 @@ impl Node {
             Read::Failed(e) => return Err(ProposeError::Fatal(e)),
         };
         if let Some(c) = chunk {
-            let k = self.layout().k;
+            let k = layout.k;
             if !repair::mark_keeps_k(&c.pieces, slot, k) {
                 let left = c.pieces.iter().filter(|p| p.is_some()).count();
                 crate::event!(
@@ -3467,6 +3490,23 @@ mod tests {
                 CONTROL_URL.map(String::from)
             );
         }
+    }
+
+    /// REVIEW28 B5-9: the `k` stamped into a `PieceMissing` (and checked by `guard_mark`) came from
+    /// `layout()`, which answers (2, 1) when the node holds no verified block row: a replayed row or a
+    /// rekey in the wrong order drops the row from the snapshot, and a mark that left two of six
+    /// locators of a 4+2 chunk passed with k = 2 and made the chunk unrecoverable. The mark takes the
+    /// verified layout or waits.
+    #[test]
+    fn b5_9_a_mark_takes_the_verified_layout_or_waits() {
+        match mark_layout(None) {
+            Err(ProposeError::NotProposed(why)) => {
+                assert!(why.contains("no verified block row"), "{why}")
+            }
+            other => panic!("a mark without a verified layout was taken: {other:?}"),
+        }
+        let l = mark_layout(Some(Layout::new(4, 2))).expect("a verified layout");
+        assert_eq!((l.k, l.m), (4, 2));
     }
 
     /// K6 (K2-3): a proposal forwarded to the leader that got no answer (a timeout, a connection
