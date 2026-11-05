@@ -66,6 +66,17 @@ pub fn status_event(kind: azlin_proto::events::EventKind, message: String) {
     });
 }
 
+/// The queued status events as they stand, none taken (`GET /admin/events` looks; the heartbeat
+/// takes).
+pub fn peek_status_events() -> Vec<crate::util::logging::Event> {
+    STATUS_EVENTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
 /// Takes the queued status events (the heartbeat; the log shipping may take them instead).
 pub fn take_status_events() -> Vec<crate::util::logging::Event> {
     let mut v: Vec<crate::util::logging::Event> = STATUS_EVENTS
@@ -551,6 +562,31 @@ fn cold_export_request(
         return Ok(azlin_proto::admin_doc::ColdExportRequest::default());
     }
     request(body)
+}
+
+/// What `GET /admin/events` shows: the events the node has not reported to Turso yet - the ones
+/// the heartbeat already moved into its queue (`queued`, oldest first) and the ones still in the
+/// log's and the status events' buffers (`buffered`) - scrubbed like the copies that go to
+/// `node_events`: the admin port is reachable from wherever admin_from allows, so it serves nothing
+/// of a customer either. The caller passes copies; this takes nothing from anywhere.
+fn events_view_of(
+    queued: Vec<QueuedEvent>,
+    buffered: Vec<crate::util::logging::Event>,
+) -> Vec<NodeEventDoc> {
+    let scrub = |m: &str| crate::util::logging::EVENT_SCRUB.scrub(m);
+    let waiting = queued.into_iter().map(|q| NodeEventDoc {
+        at: UnixSecs::new(q.at),
+        level: q.level,
+        kind: q.kind,
+        message: scrub(&q.message),
+    });
+    let fresh = buffered.into_iter().map(|e| NodeEventDoc {
+        at: UnixSecs::new(e.at),
+        level: e.level.to_string(),
+        kind: e.kind,
+        message: scrub(&e.message),
+    });
+    waiting.chain(fresh).collect()
 }
 
 /// The object an `/admin/offsite/repair` or `/locate` request names: `bucket` and `key`, both
@@ -1502,19 +1538,15 @@ async fn route(
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("GET", "/admin/events") => {
-            // scrubbed like the copies that go to node_events: the admin port is reachable from
-            // wherever admin_from allows, so it serves nothing of a customer either
-            let ev = crate::util::logging::take_events();
-            let scrub = |m: &str| crate::util::logging::EVENT_SCRUB.scrub(m);
-            let docs: Vec<NodeEventDoc> = ev
-                .iter()
-                .map(|e| NodeEventDoc {
-                    at: UnixSecs::new(e.at),
-                    level: e.level.to_string(),
-                    kind: e.kind.to_string(),
-                    message: scrub(&e.message),
-                })
-                .collect();
+            // a GET reads: what the heartbeat has not reported yet, taken by nobody here
+            // (REVIEW28 B2-5)
+            let docs = events_view_of(
+                pending().peek(),
+                crate::util::logging::peek_events()
+                    .into_iter()
+                    .chain(peek_status_events())
+                    .collect(),
+            );
             reply(
                 StatusCode::OK,
                 serde_json::to_string(&docs).unwrap_or_default(),
@@ -3084,6 +3116,12 @@ impl EventQueue {
         });
     }
 
+    /// The queued events as they stand, none picked (the heartbeat's batch is not touched): what
+    /// `GET /admin/events` shows of the events already moved off the log's buffer.
+    pub fn peek(&self) -> Vec<QueuedEvent> {
+        self.items.iter().cloned().collect()
+    }
+
     /// The next `budget` events, and one that says how many were dropped since the last send.
     /// The kinds take turns, each round the next event of every kind, the errors' kinds first
     /// (then the kind with the oldest event first), each kind oldest first: an error goes out in
@@ -4268,6 +4306,33 @@ mod tests {
                 "{not_a_renewal}"
             );
         }
+    }
+
+    /// REVIEW28 B2-5: `GET /admin/events` took the log's buffer (`take_events`), so a look within
+    /// the 10 to 30 s before a beat emptied what the heartbeat reports from, and the events it
+    /// took never reached Turso. The view is built from copies: the queue's events, then the
+    /// buffers', scrubbed; every look shows the same, and the queue still hands out the same batch.
+    #[test]
+    fn reading_the_pending_events_takes_none_of_the_queue() {
+        let mut q = EventQueue::default();
+        q.push(err("probe", "queued once from 93.184.216.34"));
+        let first = q.batch(10);
+        assert_eq!(first.len(), 1);
+        let buffered = vec![ev("repair", "still in the buffer")];
+        for look in 0..3 {
+            let docs = events_view_of(q.peek(), buffered.clone());
+            let kinds: Vec<&str> = docs.iter().map(|d| d.kind.as_str()).collect();
+            assert_eq!(kinds, ["probe", "repair"], "look {look}");
+            assert!(
+                !docs[0].message.contains("93.184.216.34"),
+                "scrubbed: {}",
+                docs[0].message
+            );
+        }
+        // the queue is as it was: the same batch, nothing dropped, nothing picked by the look
+        assert_eq!(q.len(), 1);
+        assert_eq!(q.batch(10), first);
+        assert!(q.peek().iter().all(|e| e.count == 1));
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in

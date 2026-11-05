@@ -66,6 +66,13 @@ impl EventBuf {
         }
     }
 
+    /// The waiting events as they stand, none taken and no `events_dropped` summary made: what a
+    /// reader that only looks (`GET /admin/events`) sees. A GET that took them emptied the buffer
+    /// the heartbeat reports from (REVIEW28 B2-5).
+    pub fn peek(&self) -> Vec<Event> {
+        self.items.clone()
+    }
+
     /// Takes every waiting event, and one `events_dropped` warning when some did not fit.
     pub fn take(&mut self) -> Vec<Event> {
         let mut v = std::mem::take(&mut self.items);
@@ -363,6 +370,15 @@ pub fn ring() -> String {
     lines.iter().map(|l| EVENT_SCRUB.scrub(l)).collect()
 }
 
+/// The pending warn/error events as they stand, none taken: the reporter's buffer is read, not
+/// emptied ([`EventBuf::peek`]).
+pub fn peek_events() -> Vec<Event> {
+    LOGGER
+        .get()
+        .and_then(|l| l.events.lock().ok().map(|e| e.peek()))
+        .unwrap_or_default()
+}
+
 /// Takes the pending warn/error events (for the Turso reporter).
 pub fn take_events() -> Vec<Event> {
     LOGGER
@@ -548,6 +564,37 @@ mod tests {
         assert!(!line.contains("93.184.216.34"), "{line}");
         assert!(!line.contains("passport.jpg"), "{line}");
         assert!(!line.contains("abcdefghij0123"), "{line}");
+    }
+
+    /// REVIEW28 B2-5: `GET /admin/events` took the buffer the heartbeat reports from, so a person
+    /// looking at the node within the 10 to 30 s before a beat emptied it, and the events never
+    /// reached Turso. A look is a copy: every look sees the same events, and the reporter still
+    /// takes them afterwards; nothing is counted as dropped by looking.
+    #[test]
+    fn reading_the_pending_events_takes_none() {
+        let mut b = EventBuf::default();
+        let ev = |msg: &str| Event {
+            at: 1,
+            level: Level::Warn,
+            kind: "probe".into(),
+            message: msg.into(),
+        };
+        b.push(ev("first"));
+        b.push(ev("second"));
+        for look in 0..3 {
+            let seen: Vec<String> = b.peek().into_iter().map(|e| e.message).collect();
+            assert_eq!(seen, ["first", "second"], "look {look}");
+        }
+        let taken = b.take();
+        assert_eq!(taken.len(), 2, "the reporter still takes them");
+        assert!(b.peek().is_empty(), "and then there is nothing to look at");
+        // a flood past the bound is not a thing a look reports
+        let mut full = EventBuf::default();
+        for i in 0..EVENTS_MAX + 3 {
+            full.push(ev(&format!("m{i}")));
+        }
+        assert_eq!(full.peek().len(), EVENTS_MAX, "no summary row from a look");
+        assert!(full.take().iter().any(|e| e.kind == "events_dropped"));
     }
 
     /// A flood past the buffer's bound is counted, and the count reaches Turso with the next
