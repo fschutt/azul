@@ -2692,9 +2692,10 @@ fn handed_out(db: &crate::sqlite_db::Sqlite, secret: &[u8; 32]) -> Value {
 }
 
 /// TESTREVIEW27 (provider_routes_tests.rs:690), ARCH27 K2-17 with a claim key: the approval that
-/// hands out a pool drive fails at its sealed signup. Nothing of it stays - the drive is back in
-/// the pool, no note, no sale, the checkout pending with its claim key - and the provider's retry
-/// hands out one drive, books one sale and spends the one slot; the next delivery is a duplicate.
+/// hands out a pool drive fails at its sealed signup. Nothing of it stays - the drive is in its
+/// slot (the slot's claim was part of the failed transaction), no note, no sale, the checkout
+/// pending with its claim key - and the provider's retry hands out one drive, books one sale and
+/// spends the one slot; the next delivery is a duplicate.
 /// Before, only a checkout without a claim key (approved without a drive) was redelivered.
 #[test]
 fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_retry() {
@@ -2729,15 +2730,13 @@ fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_ret
         "no note without its effect"
     );
     assert_eq!(db.count("from payment_events"), 0, "no sale");
-    assert_eq!(
-        db.count("from drive_pool"),
-        1,
-        "the drive is back in the pool"
-    );
+    // the slot was taken by the transaction that failed: it never left (RF24: nothing is given
+    // back under a new slot)
+    assert_eq!(db.count("from drive_pool"), 1, "the drive is in the pool");
     assert_eq!(
         db.count("from drive_pool where slot = 'p_1'"),
-        0,
-        "under a new slot"
+        1,
+        "in the slot it was in"
     );
     assert_eq!(
         db.count("from checkouts where id = 'ck_routes' and claim_key is not null"),
@@ -2952,7 +2951,10 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     db.assert_spent();
     assert_eq!(status(&db).as_deref(), Some("pending"));
     assert_eq!(db.count("from signup_handoff"), 0);
-    assert_eq!(db.count("from drive_pool"), 0, "no drive back on a guess");
+    // the request never arrived, so nothing of it ran - the slot's claim with it: the drive is
+    // where it was, and the provider's retry picks it (RF24: no drive is given back on a guess
+    // because none is taken on one)
+    assert_eq!(db.count("from drive_pool"), 1, "the slot was never taken");
     assert_eq!(db.count("from webhook_events"), 0, "no note");
 }
 
@@ -4176,11 +4178,12 @@ fn t1_6_no_log_line_names_a_checkout() {
 // ---- REVIEW28 P1-1 / P1-2: an approval's BEGIN refused, and its COMMIT that failed after it went in ----
 
 /// REVIEW28 P1-1: the database refused the approval's `BEGIN IMMEDIATE` (a checkpoint holds the
-/// write slot): nothing ran, so the drive the approval took from the pool goes back under a new
-/// slot and the provider's retry hands it out. Read as "the transaction did not commit" (maybe
-/// applied) the drive was kept: a pool drive nobody held, counted as sold quota for ever.
+/// write slot): nothing ran, so the drive the approval picked is in its slot still and the
+/// provider's retry hands it out. Read as "the transaction did not commit" (maybe applied) the
+/// drive that had been taken was kept: a pool drive nobody held, counted as sold quota for ever
+/// (ARCH28 RF24: the slot is taken by the transaction that failed, so nothing is given back).
 #[test]
-fn p1_1_an_approval_whose_begin_failed_gives_its_drive_back() {
+fn p1_1_an_approval_whose_begin_failed_leaves_its_drive_in_the_pool() {
     let (svc, db) = sqlite_server();
     let secret = checkout_row(&db, "pending", false);
     pool_slot(&db);
@@ -4196,15 +4199,11 @@ fn p1_1_an_approval_whose_begin_failed_gives_its_drive_back() {
     db.assert_spent();
     assert_eq!(status_of(&db).as_deref(), Some("pending"));
     assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
-    assert_eq!(
-        db.count("from drive_pool"),
-        1,
-        "the drive is back in the pool"
-    );
+    assert_eq!(db.count("from drive_pool"), 1, "the drive is in the pool");
     assert_eq!(
         db.count("from drive_pool where slot = 'p_1'"),
-        0,
-        "under a new slot"
+        1,
+        "in the slot it was in"
     );
     // the provider's retry
     let r = deliver(T0 + 60);
@@ -4320,4 +4319,73 @@ fn t2_3_a_third_country_payer_with_a_german_id_is_still_refused_when_the_operato
     assert!(!sqls(&sent)
         .iter()
         .any(|s| s.starts_with("insert into checkouts")));
+}
+
+// ---- ARCH28 RF24: an approval, cut at every request -----------------------------------------------
+
+/// What an approval keeps whole in every state it can be left in: ready slots plus handoffs are
+/// the one slot there was (a drive taken and nowhere makes 0, a drive handed out and still ready
+/// makes 2), and the checkout's status, its handoff and its sale are one fact.
+fn approval_holds(db: &crate::sqlite_db::Sqlite) -> Result<(), String> {
+    let slots = db.count("from drive_pool");
+    let handoffs = db.count("from signup_handoff where checkout_id = 'ck_routes'");
+    let approved = db.count("from checkouts where id = 'ck_routes' and status = 'approved'");
+    let sales = db.count("from payment_events where checkout_id = 'ck_routes' and kind = 'paid'");
+    if slots + handoffs != 1 {
+        return Err(format!(
+            "ready slots {slots} + handoffs {handoffs} are not the 1 slot there was: a drive was taken and is nowhere, or handed out and still ready"
+        ));
+    }
+    if approved != handoffs || sales != handoffs {
+        return Err(format!(
+            "the approval is half written: {approved} approved, {handoffs} handoff(s), {sales} sale(s)"
+        ));
+    }
+    Ok(())
+}
+
+/// REVIEW28 X-AR1-9, ARCH28 RF24 (the conservation law of AR1-3): the approval of a checkout of a
+/// pool drive, cut at every one of its requests three ways (the database fails it, its answer is
+/// lost, it never arrives), leaves the pool and the handoffs adding up - ready slots plus drives
+/// named by a handoff are the slots there were - and the provider's redelivery reaches the end the
+/// clean run reached: one handoff, one sale, no slot. Before, the slot was deleted by a request of
+/// its own, ahead of the approval's transaction: a cut after it (a request that never arrived, an
+/// invocation cut, a BEGIN refused) left a drive taken and nowhere.
+#[test]
+fn x_ar1_9_an_approval_cut_at_every_request_conserves_its_slot_and_its_handoff() {
+    use crate::cuts::every_cut;
+    use crate::sqlite_db::Sqlite;
+    let approve = |_: &Sqlite, svc: &Service<Sqlite>| -> Result<(), String> {
+        ready(crate::payments::approve_noted(
+            svc,
+            "ck_routes",
+            None,
+            true,
+            T0,
+            None,
+        ))
+        .map_err(|e| crate::error_code(&e))
+    };
+    let ran = every_cut(
+        "approve_noted",
+        || {
+            let (svc, db) = sqlite_server();
+            checkout_row(&db, "pending", false);
+            pool_slot(&db);
+            (db, svc)
+        },
+        approve,
+        approve,
+        |db, _| approval_holds(db),
+        |db, _| {
+            format!(
+                "slots {} handoffs {} approved {} sales {}",
+                db.count("from drive_pool"),
+                db.count("from signup_handoff"),
+                db.count("from checkouts where id = 'ck_routes' and status = 'approved'"),
+                db.count("from payment_events where kind = 'paid'")
+            )
+        },
+    );
+    assert!(ran.requests >= 5, "{ran:?}");
 }

@@ -1064,11 +1064,12 @@ fn k2_16_a_voucher_whose_answer_was_lost_gives_no_drive_back_to_the_pool() {
 }
 
 /// REVIEW28 P1-1, a voucher's sign-up: the database refused the transaction's `BEGIN IMMEDIATE`.
-/// Nothing ran, the voucher is unspent and the drive it took goes back to the pool (a pool drive
-/// nobody holds is counted as sold for ever); the app's retry spends the voucher once and gets the
-/// drive. Before, the refusal read as "did it apply?" and the drive stayed taken.
+/// Nothing ran, the voucher is unspent and the drive it picked is in its slot still (a pool drive
+/// nobody holds is counted as sold for ever; ARCH28 RF24: the slot is taken by the transaction
+/// that was refused, so nothing is given back); the app's retry spends the voucher once and gets
+/// the drive. Before, the refusal read as "did it apply?" and the drive stayed taken.
 #[test]
-fn p1_1_a_voucher_whose_begin_failed_gives_its_drive_back() {
+fn p1_1_a_voucher_whose_begin_failed_leaves_its_drive_in_the_pool() {
     let (svc, db) = signup_pool();
     let code = month_voucher(&db, Some("100GB"));
     db.refuse_begin_once("insert into idempotent_answers");
@@ -1076,7 +1077,11 @@ fn p1_1_a_voucher_whose_begin_failed_gives_its_drive_back() {
     assert_eq!(r.status, 503, "{}", body_of(&r));
     db.assert_spent();
     assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
-    assert_eq!(db.count("from drive_pool"), 1, "the drive is back");
+    assert_eq!(
+        db.count("from drive_pool where slot = 'p_1'"),
+        1,
+        "the drive is in its slot"
+    );
     let r = ask(&svc, signup_with(&code), T + 60);
     let body = body_of(&r);
     assert_eq!(r.status, 201, "the retry: {body}");

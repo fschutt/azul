@@ -288,6 +288,24 @@ impl Once {
         kept: &Kept,
         now: i64,
     ) -> Result<Committed, Response> {
+        self.commit_why(svc, before, guard, after, kept, now)
+            .await
+            .map(|(done, _)| done)
+    }
+
+    /// [`Once::commit`], and for a transaction a check refused ([`Committed::GuardFailed`]) what
+    /// the check said: a caller whose `before` holds more than one check (the pool slot's claim
+    /// and the voucher's spend, ARCH28 RF24) tells them apart by it - a slot taken meanwhile is
+    /// picked again, a voucher spent meanwhile is refused. `None` for every other end.
+    pub(crate) async fn commit_why<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        before: impl Into<Tx>,
+        guard: Guard,
+        after: Vec<Stmt>,
+        kept: &Kept,
+        now: i64,
+    ) -> Result<(Committed, Option<String>), Response> {
         let before: Tx = before.into();
         let master = svc.current_master().await?;
         let answer = serde_json::to_string(kept)
@@ -335,45 +353,28 @@ impl Once {
                     .filter(|(i, _)| *i != 0 && *i != n + 1)
                     .map(|(_, r)| r)
                     .collect();
-                Ok(Committed::Written(own))
+                Ok((Committed::Written(own), None))
             }
-            Err(TxError::Refused(_)) => Ok(Committed::GuardFailed),
+            Err(TxError::Refused(why)) => Ok((Committed::GuardFailed, Some(why))),
             Err(TxError::Failed(HranaError::Stmt(msg, _)))
                 if StmtKind::of_message(&msg) == StmtKind::Unique
                     && msg.contains("idempotent_answers") =>
             {
                 match self.kept(svc, now).await? {
-                    Some(kept) => Ok(Committed::Repeat(kept)),
+                    Some(kept) => Ok((Committed::Repeat(kept), None)),
                     None => Err(Response::error(503, "try_again", "try the request again")),
                 }
             }
             // ARCH27 K2-16: the answer was lost and the writes may have gone in. The kept
             // answer is written in the same transaction, so finding this request's own says they
             // did: answered as a repeat. Not found, it is unknown (they may still land): the
-            // caller compensates nothing ([`outcome_unknown`]).
+            // caller compensates nothing (and, since the pool slot is taken by the commit itself,
+            // there is nothing to compensate: ARCH28 RF13 step 3, RF24).
             Err(TxError::Failed(e)) if e.may_have_applied() => match self.lookup(svc, now).await {
-                Ok(Some(found)) if found == *kept => Ok(Committed::Repeat(found)),
-                _ => Err(unknown(db_err(e))),
+                Ok(Some(found)) if found == *kept => Ok((Committed::Repeat(found), None)),
+                _ => Err(db_err(e)),
             },
             Err(TxError::Failed(e)) => Err(db_err(e)),
         }
     }
-}
-
-/// The header a response carries when the writes it answers for may have gone in although they
-/// failed (an answer lost on the way, ARCH27 K2-16): a caller undoes nothing on such an error.
-const OUTCOME_HEADER: &str = "x-azlin-outcome";
-
-/// `r` marked as an error whose writes may have gone in.
-fn unknown(mut r: Response) -> Response {
-    r.headers.push((OUTCOME_HEADER.into(), "unknown".into()));
-    r
-}
-
-/// Whether the error `r` may have left its writes in ([`unknown`]): no compensation then (a
-/// drive given back to the pool, an id forgotten) - it could hand out what was handed out.
-pub(crate) fn outcome_unknown(r: &Response) -> bool {
-    r.headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case(OUTCOME_HEADER) && v == "unknown")
 }

@@ -325,3 +325,89 @@ fn share_create_survives_a_cut_at_every_request() {
     );
     assert!(ran.requests >= 5, "{ran:?}");
 }
+
+// ---- a voucher's new drive (ARCH28 RF24) ------------------------------------------------------
+
+/// What a voucher's sign-up keeps whole in every state it can be left in: the drive in its slot,
+/// the voucher unspent, the period as it was and no answer kept - or the slot taken, the voucher
+/// spent, the period moved and the answer kept, which names the drive. Ready slots plus the drives
+/// a kept answer names are the one slot there was.
+fn signup_state(db: &Sqlite, initial: &str) -> Result<(), String> {
+    let slots = db.count("from drive_pool");
+    let named = db.count("from idempotent_answers");
+    let spent = db.count("from vouchers where redeemed = 1");
+    let moved = drive_period(db).as_deref() != Some(initial);
+    if slots + named != 1 {
+        return Err(format!(
+            "ready slots {slots} + drives named by a kept answer {named} are not the 1 slot there was: a drive was taken and is nowhere, or handed out and still ready"
+        ));
+    }
+    if spent != named || moved != (named == 1) {
+        return Err(format!(
+            "the voucher's spend, the drive's period and the kept answer are not one: spent {spent}, period moved {moved}, answers {named}"
+        ));
+    }
+    Ok(())
+}
+
+/// REVIEW28 X-AR1-9, ARCH28 RF24: a voucher that makes a new drive, cut at every one of its
+/// requests three ways, leaves the pool and the answers adding up, and the app's retry with its
+/// key reaches the end the clean run reached: one slot taken, the voucher spent once, one answer.
+/// Before, the slot was deleted by a request of its own, ahead of the transaction that spends the
+/// voucher: a cut after it left a drive taken and nowhere, or - given back on a wrong guess - a
+/// drive in the pool that a kept answer had handed out.
+#[test]
+fn x_ar1_9_a_voucher_s_new_drive_survives_a_cut_at_every_request() {
+    let initial = crate::pool::pool_period_until(T.div_euclid(86_400)).to_string();
+    let ran = every_cut(
+        "redeem_voucher",
+        || {
+            let (svc, db) = signup_pool();
+            let code = month_voucher(&db, Some("100GB"));
+            (db, (svc, code))
+        },
+        |_, (svc, code)| done(&ask(svc, signup_with(code), T)),
+        |_, (svc, code)| done(&ask(svc, signup_with(code), T + 60)),
+        |db, _| signup_state(db, &initial),
+        |db, _| {
+            format!(
+                "slots {} answers {} spent {}",
+                db.count("from drive_pool"),
+                db.count("from idempotent_answers"),
+                db.count("from vouchers where redeemed = 1")
+            )
+        },
+    );
+    assert!(ran.requests >= 5, "{ran:?}");
+}
+
+/// REVIEW28 X-AR3-NA2, ARCH28 RF13 step 3: an answer of the token server carries no header that
+/// says a compensation may not run. A voucher's commit that never arrived answered 503 with
+/// `x-azlin-outcome: unknown` for a caller that gave the drive back unless it read it - and nobody
+/// outside read it. Now nothing is taken before the commit, so nothing needs saying: the drive is
+/// in its slot, the voucher unspent, and the app's retry gets the drive.
+#[test]
+fn x_ar3_na2_a_voucher_whose_commit_never_arrived_answers_without_an_outcome_header() {
+    let (svc, db) = signup_pool();
+    let code = month_voucher(&db, Some("100GB"));
+    db.drop_request_once("insert into idempotent_answers");
+    let r = ask(&svc, signup_with(&code), T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    db.assert_spent();
+    assert!(
+        !r.headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-azlin-outcome")),
+        "a header says what only the server's own code once read: {:?}",
+        r.headers
+    );
+    assert_eq!(
+        db.count("from drive_pool where slot = 'p_1'"),
+        1,
+        "nothing was taken, so nothing is given back"
+    );
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
+    let r = ask(&svc, signup_with(&code), T + 60);
+    assert_eq!(r.status, 201, "the retry: {}", body_of(&r));
+    assert_eq!(body_of(&r)["drive"]["id"], "d_x");
+}

@@ -10,25 +10,31 @@
 //!   and its first token sealed under a key only the token server has ([`pool_key`], derived from the
 //!   token master of generation `gen`), the slot id bound as associated data. Slots get random row ids,
 //!   so neither their order nor anything in a slot says which drive it holds.
-//! - **Approval** takes a slot of the tier at random (`delete` of exactly one row: two approvals never
-//!   get one drive), opens it and seals the signup to the claim key (CLAIM CONTRACT v1). The drive
-//!   stays `pool` until its first credential refresh, so a drive handed out and one still waiting look
-//!   alike; the refresh is the drive's first use either way.
+//! - **Approval** picks a slot of the tier at random ([`pick`]: it reads and opens, it writes
+//!   nothing), seals the signup to the claim key (CLAIM CONTRACT v1) and takes the slot as the FIRST
+//!   statement of the transaction that hands the drive out ([`Picked::claim`]: a `delete` of exactly
+//!   one row, so two approvals never get one drive). The slot and the handoff are one fact: a refused
+//!   transaction, a refused `BEGIN`, a lost answer or an invocation cut at any request leaves the slot
+//!   where it was or the drive handed out, never a drive that was taken and is nowhere - which is why
+//!   nothing is ever given back (REVIEW28 X-AR1-9, P1-1, P1-2; ARCH28 RF24). The drive stays `pool`
+//!   until its first credential refresh, so a drive handed out and one still waiting look alike; the
+//!   refresh is the drive's first use either way.
 //! - **Retirement**: a slot older than [`POOL_MAX_AGE_DAYS`] is never handed out (its free month would
 //!   be short); its drive turns `retired`, its bucket is marked deleted and purged with the deleted
-//!   ones.
-//! - **An empty pool** at approval provisions on the spot (logged: the pool should be refilled more
-//!   often); that drive is new on that day, which is what the pool exists to avoid.
+//!   ones - the slot, the drive and the bucket in one transaction (REVIEW28 X-AR1-8).
+//! - **An empty pool** at approval - or one none of whose slots this server can open - provisions on
+//!   the spot (logged: the pool should be refilled more often); that drive is new on that day, which
+//!   is what the pool exists to avoid.
 
 use azlin_proto::control::Bucket;
-use azlin_proto::hrana::{HttpPost, Stmt};
+use azlin_proto::hrana::{ColumnError, HttpPost, Rows, Stmt, Tx, TxError};
 use azlin_proto::master::MasterKey;
-use azlin_proto::rowsig::FamilyRow;
-use azlin_proto::{args, claim, rowsig};
+use azlin_proto::rowsig::{BucketWrite, FamilyRow};
+use azlin_proto::{args, claim, rowsig, Secret};
 use serde_json::json;
 
 use crate::drives::{self, Drive};
-use crate::{db_err, log_err, tiers, token_hash, Response, Service};
+use crate::{db_err, log_err, row_err, tiers, token_hash, tx_err, Response, Service};
 
 /// Refill a tier's pool when fewer slots than this are ready.
 pub const POOL_LOW: usize = 2;
@@ -108,24 +114,33 @@ pub fn random_rowid() -> i64 {
     (i64::from_be_bytes(b) & i64::MAX).max(1)
 }
 
-/// A ready slot.
+/// A slot of the pool, as `select slot, gen, sealed ...` has it.
 struct Slot {
     slot: String,
     gen: u32,
     sealed: String,
 }
 
-/// The slots `select slot, gen, sealed ...` answered.
-fn slots_of(rows: Option<&azlin_proto::hrana::Rows>) -> Vec<Slot> {
-    let mut out = Vec::new();
-    for r in rows.into_iter().flat_map(|r| r.iter()) {
-        out.push(Slot {
-            slot: r.str("slot"),
-            gen: r.i64("gen") as u32,
-            sealed: r.str("sealed"),
-        });
-    }
-    out
+/// The slots `select slot, gen, sealed ...` answered. A row that does not read is an error, never
+/// a slot of generation 0 that no master opens (REVIEW28 X-AR3-N7, ARCH28 RF14 step 6).
+fn slots_of(rows: &Rows) -> Result<Vec<Slot>, Response> {
+    rows.iter()
+        .map(|r| {
+            let gen = r.int("gen").map_err(row_err)?;
+            let gen = u32::try_from(gen).map_err(|_| {
+                row_err(ColumnError::Type {
+                    col: "gen".to_string(),
+                    want: "a generation number",
+                    found: "a number out of range",
+                })
+            })?;
+            Ok(Slot {
+                slot: r.text("slot").map_err(row_err)?,
+                gen,
+                sealed: r.text("sealed").map_err(row_err)?,
+            })
+        })
+        .collect()
 }
 
 /// The first day whose slots are still handed out.
@@ -139,55 +154,97 @@ fn key_of(masters: &[MasterKey], gen: u32) -> Option<[u8; 32]> {
     masters.iter().find(|m| m.gen == gen).map(pool_key)
 }
 
-/// Takes a ready drive of `tier` for a paid checkout: a slot chosen at random and deleted (exactly
-/// one row: no second approval gets that drive); an empty pool provisions on the spot. `(drive,
-/// its first token)`.
-pub async fn take<H: HttpPost>(
-    svc: &Service<H>,
-    tier: &str,
-    now: i64,
-) -> Result<(Drive, String), Response> {
+/// The statement that takes a slot - the only one that does: [`Picked::claim`] makes it the first
+/// statement of the transaction that hands the drive out, and [`retire`] the first of the one that
+/// retires it. A slot is the single-use ticket of a pre-made drive; deleted in a request of its own,
+/// outside the transaction that used the drive, it needed a compensation that could never be made
+/// complete (a refused `BEGIN` read as "may have applied", a failed `COMMIT` as "undone", an
+/// invocation cut between the two left no error to compensate on): REVIEW28 X-AR1-9, ARCH28 RF24.
+const DELETE_SLOT: &str = "delete from drive_pool where slot = ?";
+
+/// What the transaction that claims a slot is refused with when the slot was taken meanwhile (by
+/// another approval, a voucher or [`retire`]): nothing of it was written, and the caller picks again.
+pub const SLOT_TAKEN: &str = "the pool slot was taken meanwhile";
+
+/// How many times an approval or a voucher picks again after it lost the race for a slot.
+pub const PICKS_MAX: usize = 3;
+
+/// A drive picked from the pool for a paid checkout or a voucher, not yet taken: the slot it sits in
+/// is private, so the only way to use the drive is to put [`Picked::claim`] first in the
+/// transaction that hands it out. Not `Clone`: one pick is one claim.
+#[derive(Debug)]
+pub struct Picked {
+    /// The drive, as its row says now.
+    pub drive: Drive,
+    /// The drive's first token (the owner's family at generation 0); it goes into the sealed signup
+    /// and nowhere else.
+    pub token: Secret<String>,
+    slot: String,
+}
+
+impl Picked {
+    /// Takes the slot as the next statement of `tx`, which must be the FIRST of its transaction: a
+    /// slot already taken (another approval, a voucher, a retirement, an older server's
+    /// autocommit delete) refuses the commit with [`SLOT_TAKEN`] and nothing is written, so the
+    /// caller picks again. Whatever else the transaction does follows it, and a transaction that
+    /// does not commit leaves the slot where it was.
+    pub fn claim(&self, tx: &mut Tx) {
+        tx.cas(Stmt::new(DELETE_SLOT, args![self.slot.clone()]), SLOT_TAKEN);
+    }
+}
+
+/// Picks a ready drive of `tier` for a paid checkout or a voucher: a slot chosen at random and
+/// opened. It WRITES NOTHING - the slot is taken by the transaction that uses the drive
+/// ([`Picked::claim`]) - so every way that transaction can end (refused, cut, its answer lost)
+/// leaves the pool and the handoffs as they add up: ready slots plus drives named by a handoff are
+/// the slots there were. An empty pool, or one none of whose slots this server can open, provisions
+/// on the spot (D37 degraded); a slot whose drive is gone is passed over.
+pub async fn pick<H: HttpPost>(svc: &Service<H>, tier: &str, now: i64) -> Result<Picked, Response> {
     let masters = svc.verifying_masters(now).await?;
     for round in 0..2 {
-        let stmts = [
-            Stmt::new(crate::schema_table("drive_pool"), vec![]),
-            Stmt::new(
-                "select slot, gen, sealed from drive_pool where tier = ? and day >= ?",
-                args![tier, oldest_ready_day(now)],
-            ),
-        ];
-        let rows = svc.db.execute_many(&stmts).await.map_err(db_err)?;
-        let slots = slots_of(rows.get(1));
-        if slots.is_empty() {
-            if round == 0 {
-                // D37 degraded: a drive made on the day of its approval
-                log_err(&format!(
-                    "drive pool {tier}: empty at an approval; provisioning now (refill it sooner)"
-                ));
-                provision(svc, tier, POOL_TARGET, now).await?;
-            }
-            continue;
-        }
+        let sql = "select slot, gen, sealed from drive_pool where tier = ? and day >= ?";
+        let rows = svc
+            .db
+            .query(sql, args![tier, oldest_ready_day(now)])
+            .await
+            .map_err(db_err)?;
+        let slots = slots_of(&rows)?;
         // a random slot: which one says nothing about the checkout
-        let start = random_rowid() as usize % slots.len();
+        let start = random_rowid() as usize % slots.len().max(1);
         for i in 0..slots.len() {
             let s = &slots[(start + i) % slots.len()];
-            let sql = "delete from drive_pool where slot = ?";
-            let taken = svc
-                .db
-                .execute(sql, args![s.slot.clone()])
-                .await
-                .map_err(db_err)?;
-            if taken != 1 {
-                continue; // another approval took it
-            }
-            let key = key_of(&masters, s.gen).ok_or_else(|| format!("no master of gen {}", s.gen));
-            match key.and_then(|k| open_slot(&k, &s.slot, &s.sealed)) {
-                Ok((id, token)) => return Ok((drives::load_drive(svc, &id).await?, token)),
-                Err(why) => log_err(&format!(
-                    "drive pool {tier}: a slot does not open ({why}); its drive stays unused"
+            let opened = match key_of(&masters, s.gen) {
+                Some(key) => open_slot(&key, &s.slot, &s.sealed),
+                None => Err(format!("no master of gen {}", s.gen)),
+            };
+            let (id, token) = match opened {
+                Ok(found) => found,
+                Err(why) => {
+                    log_err(&format!(
+                        "drive pool {tier}: a slot does not open ({why}); it is left as it is"
+                    ));
+                    continue;
+                }
+            };
+            match drives::find_drive(svc, &id).await? {
+                Some(drive) => {
+                    return Ok(Picked {
+                        drive,
+                        token: token.into(),
+                        slot: s.slot.clone(),
+                    })
+                }
+                None => log_err(&format!(
+                    "drive pool {tier}: a slot names a drive that is gone; it is left as it is"
                 )),
             }
+        }
+        if round == 0 {
+            // D37 degraded: a drive made on the day of its approval
+            log_err(&format!(
+                "drive pool {tier}: nothing ready at an approval; provisioning now (refill it sooner)"
+            ));
+            provision(svc, tier, POOL_TARGET, now).await?;
         }
     }
     Err(Response::error(
@@ -214,10 +271,9 @@ pub async fn provision<H: HttpPost>(
     let day = now.div_euclid(86_400);
     let at = day * 86_400;
     let until = pool_period_until(day);
-    let mut stmts = vec![
-        Stmt::new(crate::schema_table("drive_pool"), vec![]),
-        Stmt::new(crate::schema_table("drive_claims"), vec![]),
-    ];
+    // no `create table` in a purchase's way: a database `schema apply` has not reached is behind
+    // the code (503 and a page from the tick), REVIEW28 X-AR3-N6
+    let mut stmts = Vec::new();
     for _ in 0..n {
         let id = azlin_proto::random_id("d_");
         let bucket = format!("d-{}", &id[2..]);
@@ -271,70 +327,72 @@ pub async fn provision<H: HttpPost>(
     Ok(n)
 }
 
-/// Puts a drive taken for an approval that then failed back into the pool under a new slot, on
-/// the day it was provisioned (so it still retires in time).
-pub async fn give_back<H: HttpPost>(svc: &Service<H>, drive: &Drive, token: &str, now: i64) {
-    let master = match svc.current_master().await {
-        Ok(m) => m,
-        Err(_) => return log_err("drive pool: a taken drive could not go back (no master)"),
-    };
-    let made = drive
-        .period_until
-        .map(|p| p.div_euclid(86_400) - POOL_MAX_AGE_DAYS.to_i64() - 1 - FREE_DAYS.to_i64())
-        .unwrap_or(now.div_euclid(86_400));
-    let slot = azlin_proto::random_id("p_");
-    let sealed = seal_slot(&pool_key(&master), &slot, &drive.id, token);
-    let sql = "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(?,?,?,?,?,?)";
-    let row = args![
-        random_rowid(),
-        slot,
-        drive.tier.clone(),
-        master.gen,
-        sealed,
-        made
-    ];
-    if let Err(e) = svc.db.execute(sql, row).await {
-        log_err(&format!("drive pool: a taken drive could not go back: {e}"));
+/// Held while this server refills its pools, one refill at a time: it ends when the refill does
+/// - also when it panics or the future is dropped mid-await (a Worker invocation cut, the host's
+/// timeout), which a flag set and cleared by hand around the awaits did not survive: the pools of
+/// that server were never refilled again (REVIEW28 X-AR1-17, ARCH28 AR1-4's guard).
+struct Running<'a>(&'a std::sync::Mutex<crate::State>);
+
+impl<'a> Running<'a> {
+    /// The guard, or none while another refill of this server runs.
+    fn begin(state: &'a std::sync::Mutex<crate::State>) -> Option<Running<'a>> {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.pool_refilling {
+            return None;
+        }
+        st.pool_refilling = true;
+        Some(Running(state))
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut st = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        st.pool_refilling = false;
     }
 }
 
 /// Keeps every tier's pool ready (from `tick`): retires the slots past [`POOL_MAX_AGE_DAYS`], then
 /// refills each tier with fewer than [`POOL_LOW`] ready slots to [`POOL_TARGET`]. One refill at a
-/// time per server.
+/// time per server ([`Running`]).
 pub async fn ensure_pools<H: HttpPost>(svc: &Service<H>, now: i64) {
-    {
-        let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.pool_refilling {
-            return;
-        }
-        st.pool_refilling = true;
-    }
+    let Some(_running) = Running::begin(&svc.state) else {
+        return;
+    };
     if let Err(e) = refill(svc, now).await {
         log_err(&format!("pool: {}", String::from_utf8_lossy(&e.body)));
     }
-    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-    st.pool_refilling = false;
 }
 
 async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     retire(svc, now).await?;
-    let stmts = [
-        Stmt::new(crate::schema_table("drive_pool"), vec![]),
-        Stmt::new(
-            "select tier, count(*) as n from drive_pool where day >= ? group by tier",
-            args![oldest_ready_day(now)],
-        ),
-    ];
-    let rows = svc.db.execute_many(&stmts).await.map_err(db_err)?;
-    let counts = rows.get(1).cloned().unwrap_or_default();
+    let sql = "select tier, count(*) as n from drive_pool where day >= ? group by tier";
+    // no `create table` in the tick's way either: the tick says a schema that is behind (REVIEW28
+    // X-AR3-N6)
+    let rows = svc
+        .db
+        .query(sql, args![oldest_ready_day(now)])
+        .await
+        .map_err(db_err)?;
+    // what is ready per tier, every row read as what it is
+    let mut counts: Vec<(String, i64)> = Vec::new();
+    for r in rows.iter() {
+        counts.push((
+            r.text("tier").map_err(row_err)?,
+            r.int("n").map_err(row_err)?,
+        ));
+    }
     // the tiers new customers can buy: those of the active signed ladder
     let view = tiers::view(svc, now).await;
     let Some(ladder) = view.active(now) else {
         return Ok(());
     };
     for t in &ladder.tiers {
-        let row = counts.iter().find(|r| r.str("tier") == t.id);
-        let ready = row.map(|r| r.i64("n").max(0) as usize).unwrap_or(0);
+        // collapse-ok: a tier with no row has no slot ready, which is what its count is
+        let ready = counts
+            .iter()
+            .find(|(tier, _)| *tier == t.id)
+            .map_or(0, |(_, n)| usize::try_from(*n).unwrap_or(0));
         if ready < POOL_LOW {
             provision(svc, &t.id, POOL_TARGET - ready, now).await?;
         }
@@ -342,48 +400,100 @@ async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
     Ok(())
 }
 
+/// How many aged slots one [`retire`] looks at: the rest wait for the next tick.
+const RETIRE_BATCH: i64 = 20;
+
+/// Why a retirement is refused when its drive is no pool drive any more.
+const NOT_POOL: &str = "the drive is no pool drive any more";
+
 /// Slots past [`POOL_MAX_AGE_DAYS`] are never handed out: their drives turn `retired` and their
-/// buckets are marked deleted (a day's start), so the nodes purge them with the deleted ones.
+/// buckets are marked deleted (a day's start), so the nodes purge them with the deleted ones. Each
+/// slot is one transaction - the slot taken, the drive retired, the bucket marked - so a failure
+/// strands neither a pool drive that is counted as sold nor a bucket that is never purged
+/// (REVIEW28 X-AR1-8). A slot this server cannot open is left as it is: it names the drive, and
+/// a server that holds its master retires it properly; deleting it here would lose the only
+/// pointer to the drive.
 async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let stmts = [
-        Stmt::new(crate::schema_table("drive_pool"), vec![]),
-        Stmt::new(
-            "select slot, gen, sealed from drive_pool where day < ?",
-            args![oldest_ready_day(now)],
-        ),
-    ];
-    let rows = svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    let sql = "select slot, gen, sealed from drive_pool where day < ? order by day limit ?";
+    let rows = svc
+        .db
+        .query(sql, args![oldest_ready_day(now), RETIRE_BATCH])
+        .await
+        .map_err(db_err)?;
+    let aged = slots_of(&rows)?;
+    if aged.is_empty() {
+        return Ok(());
+    }
     let at = azlin_proto::time::day_start(now);
     let masters = svc.verifying_masters(now).await?;
-    for s in slots_of(rows.get(1)) {
-        let sql = "delete from drive_pool where slot = ?";
-        let gone = svc
-            .db
-            .execute(sql, args![s.slot.clone()])
-            .await
-            .map_err(db_err)?;
-        let key = key_of(&masters, s.gen);
-        let opened = key.and_then(|k| open_slot(&k, &s.slot, &s.sealed).ok());
-        let (1, Some((id, _))) = (gone, opened) else {
-            continue; // taken meanwhile, or its master is gone: the drive stays unused
+    let mut left = 0usize;
+    for s in aged {
+        let opened = key_of(&masters, s.gen).and_then(|k| open_slot(&k, &s.slot, &s.sealed).ok());
+        let Some((id, _)) = opened else {
+            left += 1;
+            continue;
         };
-        let sql =
-            "update drives set status = 'retired', deleted_at = ? where id = ? and status = 'pool'";
-        let retired = svc
-            .db
-            .execute(sql, args![at, id.clone()])
+        // the bucket a pool drive was made with is named after it (`provision`)
+        let Some(bucket) = azlin_proto::control::drive_bucket(&id) else {
+            left += 1;
+            continue;
+        };
+        retire_one(svc, &s.slot, &id, &bucket, at).await?;
+    }
+    if left > 0 {
+        log_err(&format!(
+            "drive pool: {left} aged slot(s) do not open here; left for a server that holds their master"
+        ));
+    }
+    Ok(())
+}
+
+/// One aged slot, retired in one transaction: the slot taken (a `cas`: an approval, a voucher or
+/// another server's retirement that took it first refuses the whole), the drive retired while it is
+/// still a pool drive, and the bucket's deletion mark, signed, with them.
+async fn retire_one<H: HttpPost>(
+    svc: &Service<H>,
+    slot: &str,
+    id: &str,
+    bucket: &str,
+    at: i64,
+) -> Result<(), Response> {
+    let mut tx = Tx::new();
+    tx.cas(Stmt::new(DELETE_SLOT, args![slot]), SLOT_TAKEN);
+    tx.cas(
+        Stmt::new(
+            "update drives set status = 'retired', deleted_at = ? where id = ? and status = 'pool'",
+            args![at, id],
+        ),
+        NOT_POOL,
+    );
+    let written = drives::change_bucket_with(svc, bucket, &tx, |b, _| b.deleted_at = Some(at));
+    match written.await? {
+        BucketWrite::Written { .. } => Ok(()),
+        // no bucket row to mark (it is the slot and the drive that make a pool drive): the rest
+        // of the retirement still goes in
+        BucketWrite::NoBucket => match svc.db.commit(&tx).await {
+            Ok(_) => Ok(()),
+            Err(TxError::Refused(why)) => retire_refused(svc, slot, &why).await,
+            Err(e @ TxError::Failed(_)) => Err(tx_err(e)),
+        },
+        BucketWrite::Refused(why) => retire_refused(svc, slot, &why).await,
+    }
+}
+
+/// A retirement a check of its transaction refused: nothing of it was written. A slot taken
+/// meanwhile is its taker's. A drive that is no pool drive any more (it was handed out) has a slot
+/// nobody can use: that goes alone, and the drive is left as it is.
+async fn retire_refused<H: HttpPost>(
+    svc: &Service<H>,
+    slot: &str,
+    why: &str,
+) -> Result<(), Response> {
+    if why == NOT_POOL {
+        svc.db
+            .execute(DELETE_SLOT, args![slot])
             .await
             .map_err(db_err)?;
-        if retired == 1 {
-            let rows = svc
-                .db
-                .query("select bucket from drives where id = ?", args![id])
-                .await
-                .map_err(db_err)?;
-            if let Some(bucket) = rows.first().map(|r| r.str("bucket")) {
-                drives::change_bucket(svc, &bucket, |b, _| b.deleted_at = Some(at)).await?;
-            }
-        }
     }
     Ok(())
 }

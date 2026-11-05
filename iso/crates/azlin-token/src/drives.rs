@@ -78,6 +78,18 @@ pub struct Drive {
 }
 
 pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
+    find_drive(svc, id)
+        .await?
+        .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))
+}
+
+/// [`load_drive`] where a drive that is not there is `None` and not an error: the caller that
+/// walks a list (the pool's slots) passes over a drive that is gone and stops at one that does not
+/// read or at a database that does not answer.
+pub(crate) async fn find_drive<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+) -> Result<Option<Drive>, Response> {
     let r = svc
         .db
         .query(
@@ -86,9 +98,9 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
         )
         .await
         .map_err(db_err)?;
-    let row = r
-        .first()
-        .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
+    let Some(row) = r.first() else {
+        return Ok(None);
+    };
     // the bucket is the drive's by name (`d_<x>` -> `d-<x>`, the only naming the token server
     // uses): a row a Turso writer pointed at another drive's bucket opens nothing (RCONTROL17 RC5)
     let bucket = row.text("bucket").map_err(row_err)?;
@@ -101,7 +113,7 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
     }
     // the columns the schema says are not null are read as what they are: a drive whose status or
     // quota does not read is an error, never an empty status or a quota of 0 (REVIEW28 X-AR3-N7)
-    Ok(Drive {
+    Ok(Some(Drive {
         id: row.text("id").map_err(row_err)?,
         bucket,
         // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one; null without
@@ -118,7 +130,7 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
         period_until: row.opt_i64("period_until"),
         lockdown_pending_until: row.opt_i64("lockdown_pending_until"),
         ban: crate::ban::ban_of(&row, id, &svc.config().masters()),
-    })
+    }))
 }
 
 /// Changes a bucket row, signed by the current generation (AZLINSEC17 fix 5): nodes refuse a
@@ -162,7 +174,7 @@ pub(crate) fn still_unpaid(id: &str) -> Check {
 
 /// Why a long-lived key's insert is refused when its block got a new box key after the key was
 /// sealed (a `block rekey`).
-const KEY_RESEALED: &str = "the block's box key changed meanwhile";
+pub(crate) const KEY_RESEALED: &str = "the block's box key changed meanwhile";
 
 /// The insert of the long-lived key `fields` (signed `sig`), sealed to `box_pubkey` of block
 /// `block_id`, as a transaction (RF5): it holds only while the block's box key is still that one
@@ -1166,6 +1178,33 @@ pub async fn signup_response<H: HttpPost>(
     drive_token: &str,
     now: i64,
 ) -> Result<J, Response> {
+    let (out, key) = signup_response_tx(svc, drive, name, member, drive_token, now).await?;
+    // today's AzDrive (before C5): its long-lived key goes in before the answer goes out
+    if !key.is_empty() {
+        match svc.db.commit(&key).await {
+            Ok(_) => {}
+            Err(azlin_proto::hrana::TxError::Refused(_)) => {
+                return Err(Response::error(503, "try_again", KEY_RESEALED))
+            }
+            Err(azlin_proto::hrana::TxError::Failed(e)) => return Err(db_err(e)),
+        }
+    }
+    Ok(out)
+}
+
+/// [`signup_response`] with the long-lived key's insert planned and not run (`long_lived`, off in
+/// every deployed environment): the key's transaction comes back beside the answer, empty when this
+/// server hands out Azlin's own tokens, for a caller whose own transaction it joins
+/// ([`Tx::merge`]). An approval's or a voucher's does: a key written before the transaction that may
+/// be refused would be a key for a drive nobody was given (ARCH28 RF24).
+pub(crate) async fn signup_response_tx<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    name: &str,
+    member: &str,
+    drive_token: &str,
+    now: i64,
+) -> Result<(J, Tx), Response> {
     let cfg = svc.config();
     // the endpoint clients go to and the box key long-lived secrets are sealed to: a block row a
     // master signed (RCONTROL17 RC1, RC5)
@@ -1193,6 +1232,7 @@ pub async fn signup_response<H: HttpPost>(
         .as_ref()
         .map(|m| json!({"cluster": m.cluster, "epoch": m.epoch, "hash": m.hash}));
     let master = svc.current_master().await?;
+    let mut key = Tx::new();
     let (auth, credentials) = if cfg.long_lived {
         // Today's AzDrive (before C5): a long-lived key, shown once (§10.1).
         let akid = format!(
@@ -1214,14 +1254,7 @@ pub async fn signup_response<H: HttpPost>(
             secret_sealed: &sealed,
         };
         let sig = master.sign_access_key(&fields);
-        let tx = sealed_key_insert(&fields, &sig, block.id, &block.box_pubkey);
-        match svc.db.commit(&tx).await {
-            Ok(_) => {}
-            Err(azlin_proto::hrana::TxError::Refused(_)) => {
-                return Err(Response::error(503, "try_again", KEY_RESEALED))
-            }
-            Err(azlin_proto::hrana::TxError::Failed(e)) => return Err(db_err(e)),
-        }
+        key = sealed_key_insert(&fields, &sig, block.id, &block.box_pubkey);
         (
             json!({"type": "keyring"}),
             json!({"access_key_id": akid, "secret_access_key": secret}),
@@ -1264,7 +1297,7 @@ pub async fn signup_response<H: HttpPost>(
     let notices =
         crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
     out["notices"] = crate::policy::notices_json(&notices);
-    Ok(out)
+    Ok((out, key))
 }
 
 /// Why the drive takes no writes, as the refresh and the status name it (`read_only_reason`):

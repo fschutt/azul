@@ -1002,100 +1002,110 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     // no drive.
     let renewal = row.opt_str("renews");
     let tokens_only = row.opt_i64("tokens_only") == Some(1);
-    // The drive side: a drive of the pool, made before this checkout existed (D37). The app learns
-    // about it only by opening the sealed signup with the key it made for this checkout; the
-    // plaintext never rests anywhere. Its first credentials start at the approval's 6-hour slot.
-    let taken = if renewal.is_some() || tokens_only {
-        None
-    } else {
-        Some(pool::take(svc, &row.str("tier"), now).await?)
-    };
-    let mut signup = match &taken {
-        Some((drive, token)) => {
-            let first = pool::first_credentials_at(now);
-            let signup =
-                drives::signup_response(svc, drive, "Azlin Storage", "owner", token, first);
-            match signup.await {
-                Ok(s) => s,
-                Err(e) => {
-                    pool::give_back(svc, drive, token, now).await;
-                    return Err(e);
-                }
-            }
-        }
-        None => json!({"renewal_of": renewal, "grant": "period_tokens", "tier": row.str("tier")}),
-    };
+    let tier = row.str("tier");
     // the key the app's period tokens are issued against, sealed with the drive (AZLINSEC17 F24)
     let (issue_key, issue_hash) = new_issue_key();
     let months = row.i64("months");
     // a monthly plan's key stays with the app for the months each payment adds
     let recurring = row.opt_i64("recurring") == Some(1);
-    signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring});
-    // each computer that opens it claims a token family of its own (CASHBAN17)
-    if let Some((_, token)) = &taken {
-        signup["claim"] = pool::claim_fields(token);
-    }
-    let plain =
-        serde_json::to_vec(&signup).map_err(|e| Response::error(500, "internal", e.to_string()))?;
-    let sealed = claim::seal(&claim_key, id, &plain)
-        .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let handoff_day = now.div_euclid(86_400);
-    let mut stmts = Tx::new();
-    stmts
-        .extend(note)
-        .push(Stmt::new(
-            "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
-            args![id, sealed.clone(), handoff_day],
-        ))
-        .push(approval)
-        .check(Check::Changed(1), APPROVED_MEANWHILE)
-        .extend(paid)
-        .push(Stmt::new(
-            "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
-            args![issue_hash, id],
-        ));
-    // no `alter table` and no `drop table` in an approval's way: a database whose columns or
-    // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
-    // X-AR3-N6
-    let done = svc.db.commit(&stmts).await;
-    match done {
-        Ok(_) => Ok(()),
-        // another approval of this checkout came first (its handoff row exists, or its status
-        // moved; or another delivery of the same event, its note there): this one's drive goes
-        // back to the pool - nothing of this try was written - and nothing about it is logged
-        // next to the checkout
-        Err(TxError::Refused(_)) => {
-            if let Some((drive, token)) = &taken {
-                pool::give_back(svc, drive, token, now).await;
+    // Nothing is taken before the transaction below: the drive is picked (it writes nothing), and
+    // the transaction's FIRST statement takes its slot (ARCH28 RF24). Every end of that
+    // transaction - refused, cut, its answer lost - leaves the slot where it was or the drive
+    // handed out by the handoff row it wrote: nothing is given back, and nothing is guessed
+    // about an answer that was lost. A slot taken meanwhile refuses the whole, with nothing
+    // written, and the next pick is another drive.
+    for _ in 0..pool::PICKS_MAX {
+        // The drive side: a drive of the pool, made before this checkout existed (D37). The app
+        // learns about it only by opening the sealed signup with the key it made for this
+        // checkout; the plaintext never rests anywhere. Its first credentials start at the
+        // approval's 6-hour slot.
+        let picked = if renewal.is_some() || tokens_only {
+            None
+        } else {
+            Some(pool::pick(svc, &tier, now).await?)
+        };
+        let (mut signup, key) = match &picked {
+            Some(p) => {
+                let first = pool::first_credentials_at(now);
+                let token = p.token.expose();
+                drives::signup_response_tx(svc, &p.drive, "Azlin Storage", "owner", token, first)
+                    .await?
             }
-            log_err("approve: a second approval of one checkout; the first one stands");
-            Ok(())
+            None => (
+                json!({"renewal_of": renewal, "grant": "period_tokens", "tier": tier}),
+                Tx::new(),
+            ),
+        };
+        signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring});
+        // each computer that opens it claims a token family of its own (CASHBAN17)
+        if let Some(p) = &picked {
+            signup["claim"] = pool::claim_fields(p.token.expose());
         }
-        Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => {
-            if let Some((drive, token)) = &taken {
-                pool::give_back(svc, drive, token, now).await;
-            }
-            log_err("approve: a second approval of one checkout; the first one stands");
-            Ok(())
+        let plain = serde_json::to_vec(&signup)
+            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let sealed = claim::seal(&claim_key, id, &plain)
+            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let mut stmts = Tx::new();
+        if let Some(p) = &picked {
+            p.claim(&mut stmts);
         }
-        // ARCH27 K2-16: the answer was lost and the approval may have gone in, handing the drive
-        // out: this try's handoff (its sealed bytes are its own) says whether it did; never back
-        // to the pool on a guess - a pool drive nobody holds costs little, one handed out twice
-        // is two customers on one drive
-        Err(TxError::Failed(e)) if e.may_have_applied() => {
-            let ours = "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
-            match svc.db.query(ours, args![id, sealed]).await {
-                Ok(rows) if !rows.is_empty() => Ok(()),
-                _ => Err(db_err(e)),
+        stmts
+            .extend(note.clone())
+            .push(Stmt::new(
+                "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
+                args![id, sealed.clone(), handoff_day],
+            ))
+            .push(approval.clone())
+            .check(Check::Changed(1), APPROVED_MEANWHILE)
+            .extend(paid.clone())
+            .push(Stmt::new(
+                "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
+                args![issue_hash.clone(), id],
+            ))
+            // today's AzDrive's long-lived key (off in every deployed environment): with the
+            // handoff or not at all
+            .merge(key);
+        // no `alter table` and no `drop table` in an approval's way: a database whose columns or
+        // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
+        // X-AR3-N6
+        match svc.db.commit(&stmts).await {
+            Ok(_) => return Ok(()),
+            // another approval or a voucher took the slot between the pick and this commit
+            Err(TxError::Refused(why)) if why == pool::SLOT_TAKEN => continue,
+            // another approval of this checkout came first (its status moved): nothing of this
+            // try was written, its slot is where it was, and nothing about it is logged next to
+            // the checkout
+            Err(TxError::Refused(why)) if why == APPROVED_MEANWHILE => {
+                log_err("approve: a second approval of one checkout; the first one stands");
+                return Ok(());
             }
-        }
-        Err(TxError::Failed(e)) => {
-            if let Some((drive, token)) = &taken {
-                pool::give_back(svc, drive, token, now).await;
+            // anything else a check refuses (the block's box key changed under a long-lived key):
+            // nothing was written, the provider sends it again
+            Err(e @ TxError::Refused(_)) => return Err(tx_err(e)),
+            // its handoff row exists, or another delivery of the same event came first, its note
+            // there: the same
+            Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => {
+                log_err("approve: a second approval of one checkout; the first one stands");
+                return Ok(());
             }
-            Err(db_err(e))
+            // ARCH27 K2-16: the answer was lost and the approval may have gone in, handing the
+            // drive out: this try's handoff (its sealed bytes are its own) says whether it did.
+            // Not found, it did not (yet) and the slot is where it was or the provider's retry
+            // finds the checkout approved; a guess either way would be two customers on one drive
+            Err(TxError::Failed(e)) if e.may_have_applied() => {
+                let ours =
+                    "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
+                return match svc.db.query(ours, args![id, sealed]).await {
+                    Ok(rows) if !rows.is_empty() => Ok(()),
+                    _ => Err(db_err(e)),
+                };
+            }
+            Err(TxError::Failed(e)) => return Err(db_err(e)),
         }
     }
+    // three picks in a row were taken before the commit: the provider sends the event again
+    Err(Response::error(503, "try_again", "try the request again"))
 }
 
 /// A payment its provider confirms for a checkout whose reversal arrived first (a refund's or a
@@ -1934,73 +1944,84 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 return Err(tier_unavailable(why));
             }
             // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
-            // redemption must not date the drive either
-            let (mut drive, token) = pool::take(svc, &t.id, now).await?;
-            // the voucher spent, the drive's period and the answer kept in one transaction: a
-            // failure spends nothing, a voucher spent meanwhile adds nothing; the answer keeps
-            // only the drive and its family, rotated on a repeat
-            let until = drive
-                .period_until
-                .unwrap_or(0)
-                .saturating_add(days.secs().to_i64());
-            let spend: Vec<Stmt> = hash
-                .iter()
-                .map(|h| {
-                    Stmt::new(
-                        "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0",
-                        args![h.clone()],
-                    )
-                })
-                .collect();
-            let guard = if spend.is_empty() {
-                Guard::Always
-            } else {
-                Guard::Changed
-            };
-            let period = vec![Stmt::new(
-                "update drives set period_until = ? where id = ?",
-                args![until, drive.id.clone()],
-            )];
-            let generation = token
-                .split('.')
-                .nth(1)
-                .and_then(|g| g.parse::<i64>().ok())
-                .unwrap_or(0);
-            let kept = Kept::Family {
-                family: drives::family_in(&token).unwrap_or_default().to_string(),
-                generation,
-                status: 201,
-                body: json!({ "drive": drive.id }),
-            };
-            // nothing written: the drive goes back to the pool - never on a guess (ARCH27 K2-16):
-            // not when the repeat found is this try's own write, nor when the writes may have
-            // gone in
-            match once.commit(svc, spend, guard, period, &kept, now).await {
-                Ok(Committed::Written(_)) => {}
-                Ok(Committed::Repeat(found)) => {
-                    if found != kept {
-                        pool::give_back(svc, &drive, &token, now).await;
+            // redemption must not date the drive either. The drive is PICKED here and taken by
+            // the transaction below, whose first statement is its slot's claim (ARCH28 RF24):
+            // every end of that transaction - refused, cut, its answer lost - leaves the voucher
+            // unspent and the drive in the pool, or the voucher spent and the drive named by the
+            // kept answer. Nothing is given back. A slot taken meanwhile refuses the whole, with
+            // nothing written, and the next pick is another drive.
+            for _ in 0..pool::PICKS_MAX {
+                let picked = pool::pick(svc, &t.id, now).await?;
+                let mut drive = picked.drive.clone();
+                let token = picked.token.expose().clone();
+                // the drive's period as the row says: a pool drive always has one
+                let Some(period_from) = drive.period_until else {
+                    log_err("voucher: a pool drive without a period; nothing is spent on it");
+                    let why = "a record of the account database does not read";
+                    return Err(Response::error(500, "internal", why));
+                };
+                let until = period_from.saturating_add(days.secs().to_i64());
+                // the voucher spent, the drive's period and the answer kept in one transaction: a
+                // failure spends nothing, a voucher spent meanwhile adds nothing; the answer
+                // keeps only the drive and its family, rotated on a repeat
+                let spend: Vec<Stmt> = hash
+                    .iter()
+                    .map(|h| {
+                        Stmt::new(
+                            "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0",
+                            args![h.clone()],
+                        )
+                    })
+                    .collect();
+                let guard = if spend.is_empty() {
+                    Guard::Always
+                } else {
+                    Guard::Changed
+                };
+                let period = vec![Stmt::new(
+                    "update drives set period_until = ? where id = ?",
+                    args![until, drive.id.clone()],
+                )];
+                let generation = token
+                    .split('.')
+                    .nth(1)
+                    .and_then(|g| g.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let kept = Kept::Family {
+                    family: drives::family_in(&token).unwrap_or_default().to_string(),
+                    generation,
+                    status: 201,
+                    body: json!({ "drive": drive.id }),
+                };
+                // the slot first, then the spend its guard follows
+                let mut before = Tx::new();
+                picked.claim(&mut before);
+                before.extend(spend);
+                match once
+                    .commit_why(svc, before, guard, period, &kept, now)
+                    .await?
+                {
+                    (Committed::Written(_), _) => {}
+                    // the same request came first: its drive, whichever this try picked stays in
+                    // the pool
+                    (Committed::Repeat(found), _) => {
+                        return drives::signup_again(svc, &once, found, now).await;
                     }
-                    return drives::signup_again(svc, &once, found, now).await;
+                    // another approval or voucher took the slot between the pick and the commit
+                    (Committed::GuardFailed, Some(why)) if why == pool::SLOT_TAKEN => continue,
+                    // the voucher was spent meanwhile
+                    (Committed::GuardFailed, _) => return Err(voucher_invalid()),
                 }
-                Ok(Committed::GuardFailed) => {
-                    pool::give_back(svc, &drive, &token, now).await;
-                    return Err(voucher_invalid());
-                }
-                Err(e) => {
-                    if !crate::idempotent::outcome_unknown(&e) {
-                        pool::give_back(svc, &drive, &token, now).await;
-                    }
-                    return Err(e);
-                }
+                drive.period_until = Some(until);
+                let first = pool::first_credentials_at(now);
+                let signup =
+                    drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
+                let mut signup = signup.await?;
+                signup["claim"] = pool::claim_fields(&token);
+                return Ok(Response::json(201, signup));
             }
-            drive.period_until = Some(until);
-            let first = pool::first_credentials_at(now);
-            let signup =
-                drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
-            let mut signup = signup.await?;
-            signup["claim"] = pool::claim_fields(&token);
-            Ok(Response::json(201, signup))
+            // three picks in a row were taken before the commit: the app asks again
+            Err(Response::error(503, "try_again", "try the request again"))
         }
     }
 }
@@ -2080,10 +2101,11 @@ mod tests {
         );
     }
 
-    /// K2-16 (TESTREVIEW27): a checkout's approval whose commit answer was lost (the handoff was
-    /// written, the answer never came back) keeps its pool drive out of the pool; before the fix
-    /// every error gave it back, and a drive sealed to this customer could be handed out again. A
-    /// transaction the database refused gives the drive back exactly once.
+    /// K2-16 (TESTREVIEW27), ARCH28 RF24: a checkout's approval whose commit answer was lost (the
+    /// handoff was written, the answer never came back) keeps its pool drive out of the pool - its
+    /// slot was taken by the same transaction - where before the fix every error gave it back and a
+    /// drive sealed to this customer could be handed out again. A transaction the database refused
+    /// takes nothing: no slot taken, none inserted, nothing to give back.
     #[test]
     fn an_approval_whose_commit_answer_was_lost_keeps_its_pool_drive_taken() {
         use crate::drives::pending_tests::rows;
@@ -2126,6 +2148,12 @@ mod tests {
             "setup: the commit landed (the fault fired): {applied:#?}"
         );
         assert!(
+            applied
+                .iter()
+                .any(|s| s.starts_with("delete from drive_pool where slot")),
+            "RF24: the slot was taken by the commit that landed: {applied:#?}"
+        );
+        assert!(
             !applied.iter().any(|s| s.contains("insert into drive_pool")),
             "K2-16: a drive whose commit may have landed went back to the pool: {applied:#?}"
         );
@@ -2136,13 +2164,9 @@ mod tests {
             !applied.iter().any(|s| s.contains("into signup_handoff")),
             "setup: nothing of the transaction was written: {applied:#?}"
         );
-        assert_eq!(
-            applied
-                .iter()
-                .filter(|s| s.contains("insert into drive_pool"))
-                .count(),
-            1,
-            "a drive no write took goes back once: {applied:#?}"
+        assert!(
+            !applied.iter().any(|s| s.contains("drive_pool")),
+            "RF24: a refused transaction takes no slot and gives none back: {applied:#?}"
         );
     }
 
