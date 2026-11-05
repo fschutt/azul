@@ -2,7 +2,10 @@
 
 use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
 
-use super::{live_refusal, var, Env, DEV, LIVE, LIVE_REFUSED, LIVE_SECRET_PREFIX, TRIAL};
+use super::{
+    describe, live_refusal, live_refused, var, Class, Env, DEV, FAMILIES, LIVE, LIVE_SECRET_PREFIX,
+    TRIAL, VARS,
+};
 
 #[test]
 fn k10_env_a_name_is_its_kind_and_any_other_name_is_a_trial() {
@@ -56,6 +59,11 @@ fn k10_env_a_production_name_other_than_live_is_refused() {
     }
 }
 
+/// Whether the registry knows `name`, or the family it is built on.
+fn registered(name: &str) -> bool {
+    describe(name).is_some()
+}
+
 fn io() -> crate::Io {
     crate::Io::new(std::io::sink(), std::io::sink())
 }
@@ -64,7 +72,7 @@ fn io() -> crate::Io {
 /// reader never hands one to live.
 #[test]
 fn k10_2_3_4_6_a_live_run_refuses_every_stand_in_variable_and_never_reads_one() {
-    for name in LIVE_REFUSED {
+    for name in live_refused() {
         let (_run, _in) = crate::ctx::begin(io().with_var(name, "http://x.test"));
         assert_eq!(var(Env::Trial, name).as_deref(), Some("http://x.test"));
         assert_eq!(var(Env::Dev, name).as_deref(), Some("http://x.test"));
@@ -319,4 +327,129 @@ fn k10_the_env_gate_finds_each_comparison_and_nothing_else() {
     let needles = compares();
     assert_eq!(needles.len(), 3 * 15 + 4 * 3 + 1);
     azlin_proto::pins::gate::self_test(&needles);
+}
+
+// ---- the registry (REVIEW28 X-AR4-23) -----------------------------------------------------------------
+
+/// The 13 names the hand-kept list held before the registry are all still refused, and no more:
+/// the two folder variables the review named are classified as locations and taken by live, with
+/// the reason in the table.
+#[test]
+fn x_ar4_23_the_old_thirteen_stay_refused_and_the_folder_variables_are_locations() {
+    let refused: Vec<&str> = live_refused().collect();
+    for name in [
+        "AZLIN_TURSO_URL",
+        "AZLIN_TURSO_TOKEN",
+        "AZLIN_TURSO_PLATFORM_API",
+        "AZLIN_PROVIDER_API",
+        "AZLIN_PROVIDER_FIXTURES",
+        "AZLIN_DOMAIN",
+        "AZLIN_ADOPT_ROWS",
+        "AZLIN_DISCORD_WEBHOOK",
+        "AZLIN_ALERT_WEBHOOK",
+        "AZLIN_HEALTHCHECKS_PING",
+        "AZLIN_ALERT_SECOND",
+        "AZLIN_OFFSITE_USER",
+        "AZLIN_OFFSITE_PASSWORD",
+    ] {
+        assert!(refused.contains(&name), "{name} is not refused in live");
+    }
+    assert_eq!(refused.len(), 13, "{refused:?}");
+    for name in ["AZLIN_CONFIG_DIR", "AZLIN_SECRETS_REPO"] {
+        let row = describe(name).expect(name);
+        assert_eq!(row.class, Class::Location, "{name}");
+        assert!(!row.refused_in_live, "{name}");
+    }
+    // a live run names what a refusal is about
+    let (_run, _in) = crate::ctx::begin(io().with_var("AZLIN_PROVIDER_API", "http://x.test"));
+    let m = live_refusal(Env::Live).expect("refused");
+    assert!(m.contains("AZLIN_PROVIDER_API (redirect: "), "{m}");
+    assert_eq!(var(Env::Live, "AZLIN_PROVIDER_API"), None);
+    assert_eq!(
+        var(Env::Trial, "AZLIN_PROVIDER_API").as_deref(),
+        Some("http://x.test")
+    );
+}
+
+/// Each variable once; a redirect is refused in live; a name is the shape of one.
+#[test]
+fn x_ar4_23_the_registry_has_no_repeat_and_every_redirect_is_refused_in_live() {
+    let mut seen = std::collections::BTreeSet::new();
+    for v in VARS.iter().chain(FAMILIES) {
+        assert!(seen.insert(v.name), "{} twice", v.name);
+        assert!(
+            v.name.starts_with("AZLIN_")
+                || v.name.starts_with("AZCTL_")
+                || v.name.starts_with("AZ_"),
+            "{}",
+            v.name
+        );
+        assert!(
+            v.name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'),
+            "{}",
+            v.name
+        );
+        if v.class == Class::Redirect {
+            assert!(v.refused_in_live, "{}: a redirect live takes", v.name);
+        }
+        assert!(!v.why.is_empty(), "{}: no reason", v.name);
+    }
+    assert!(
+        registered("AZLIN_SECRET_TRIAL_TOKEN_MASTER"),
+        "a family member"
+    );
+    assert!(!registered("AZLIN_UNHEARD_OF"));
+}
+
+/// Every variable literal of azctl's code is in the registry: a name that is not fails here until
+/// someone says what it is (a redirect, a secret, a setting, a test's), so none re-points a live run
+/// unclassified. The scan reads the lexer's code (comments and test items left out).
+#[test]
+fn every_env_literal_is_registered() {
+    let literals = |code: &str| -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, line) in code.lines().enumerate() {
+            let mut rest = line;
+            while let Some(at) = ["\"AZLIN_", "\"AZCTL_", "\"AZ_"]
+                .iter()
+                .filter_map(|p| rest.find(p))
+                .min()
+            {
+                let start = at + 1;
+                let Some(len) = rest[start..].find('"') else {
+                    break;
+                };
+                let name = &rest[start..start + len];
+                let shaped = name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                if shaped && !registered(name) {
+                    out.push(i + 1);
+                }
+                rest = &rest[start + len + 1..];
+            }
+        }
+        out
+    };
+    Gate {
+        name: "an environment variable named in azctl's code that the registry does not know",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 120,
+        }],
+        needles: vec![Needle::spanning(
+            "an unregistered environment variable",
+            literals,
+            &["    let v = ctx::var(\"AZLIN_NOT_IN_THE_REGISTRY\");".to_string()],
+            &[
+                "    let v = ctx::var(\"AZLIN_TURSO_URL\");".to_string(),
+                "    let v = ctx::var(\"AZLIN_SECRET_TRIAL_X\");".to_string(),
+                "    let word = \"AZ_not_a_variable\";".to_string(),
+            ],
+        )],
+        allows: &[],
+    }
+    .run();
 }
