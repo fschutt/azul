@@ -420,7 +420,8 @@ code is 3 when something is to do (the kernel behind or end of life, a CVE hit, 
 ```
 
 `kernel_latest` is null when kernel.org did not answer (then `notes` says so); `kernel_sha256` is
-the tarball's hash from kernel.org's signed sums, only when `kernel_update` is true. An input
+always null (it was the hash from kernel.org's sums file, which no maintainer signs; `build bump-kernel`
+writes the SHA-256 of the tarball whose maintainer signature verified). An input
 whose source did not answer has `latest` null and counts as current. `notes` are sentences for
 the operator (a source that failed, "series 7.2 is end of life: ... move to the next series").
 

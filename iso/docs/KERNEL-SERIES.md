@@ -62,7 +62,9 @@ A future target with very new hardware would be the reason to reconsider.
 ## Recommendation
 
 Move to 6.18 longterm in its own unit, before 7.2 is marked end of life: change the kernel pin
-(`azctl build bump-kernel 6.18.<latest>`: given a version it fetches that series' signed sums
-from kernel.org's `v6.x` directory and rewrites every copy of the pin), build all three targets, fix any fragment line the build
+(`azctl build bump-kernel 6.18.<latest>`: given a version it fetches that release's tarball and its
+detached maintainer signature from kernel.org's `v6.x` directory, checks the signature with `gpgv` against the
+keys in `iso/kernel/keys/` (Greg Kroah-Hartman's; a release another maintainer signed needs that key added to
+`KERNEL_SIGNERS` first) and rewrites every copy of the pin with the SHA-256 of the tarball that verified), build all three targets, fix any fragment line the build
 names, and run the boot round above. `kernel_latest` then follows 6.18.y, which is what a server
 image wants.
