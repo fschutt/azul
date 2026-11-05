@@ -271,6 +271,13 @@ fn remove(path: &Path) -> io::Result<()> {
 
 /// Syncs a directory's entries (a create, a rename or an unlink in it) to the disk.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if fail_dir_sync_here(dir) {
+        return Err(io::Error::other(format!(
+            "injected: the sync of {} failed",
+            dir.display()
+        )));
+    }
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
@@ -292,20 +299,38 @@ fn put_in_place(tmp: &Path, to: &Path) -> io::Result<()> {
 /// directories of both: a power cut after it can neither bring the old name back nor lose the new
 /// file while the node went on as if it were there (R36).
 pub fn rename_synced(from: &Path, to: &Path) -> io::Result<()> {
+    rename_synced_reporting(from, to).map_err(|failed| failed.error)
+}
+
+/// [`rename_synced`] failed: the error, and whether the rename itself had happened. A directory
+/// sync that fails after a rename that worked leaves `to` holding the new file, which a caller
+/// that undoes its work must know (REVIEW28 B7-12: it counted such a file as not replaced).
+#[derive(Debug)]
+pub struct RenameFailed {
+    /// The rename took effect: `to` is the new file, and only a directory sync failed.
+    pub renamed: bool,
+    pub error: io::Error,
+}
+
+/// [`rename_synced`], the failure saying whether the rename happened.
+pub fn rename_synced_reporting(from: &Path, to: &Path) -> Result<(), RenameFailed> {
     #[cfg(test)]
     if fail_rename_here(to) {
-        return Err(io::Error::other(format!(
-            "injected: the rename to {} failed",
-            to.display()
-        )));
+        return Err(RenameFailed {
+            renamed: false,
+            error: io::Error::other(format!("injected: the rename to {} failed", to.display())),
+        });
     }
-    rename(from, to)?;
+    rename(from, to).map_err(|error| RenameFailed {
+        renamed: false,
+        error,
+    })?;
     let (a, b) = (parent_of(from), parent_of(to));
-    sync_dir(b)?;
-    if a != b {
-        sync_dir(a)?;
-    }
-    Ok(())
+    let synced = sync_dir(b).and_then(|()| if a != b { sync_dir(a) } else { Ok(()) });
+    synced.map_err(|error| RenameFailed {
+        renamed: true,
+        error,
+    })
 }
 
 /// Tests: the paths whose next rename (`RENAMES`) or next write of its new file (`STAGES`) fails,
@@ -352,6 +377,37 @@ pub(crate) fn stage_fault_waits(path: &Path) -> bool {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .contains(path)
+}
+
+/// Tests: the directories whose next sync fails, each once (an ESP whose FAT does not flush).
+#[cfg(test)]
+static DIR_SYNCS: Mutex<std::collections::BTreeSet<PathBuf>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// Tests: the next sync of `dir` fails.
+#[cfg(test)]
+pub(crate) fn fail_next_dir_sync(dir: &Path) {
+    DIR_SYNCS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(dir.to_path_buf());
+}
+
+/// Tests: whether the directory-sync fault set for `dir` is still waiting (it did not fire).
+#[cfg(test)]
+pub(crate) fn dir_sync_fault_waits(dir: &Path) -> bool {
+    DIR_SYNCS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(dir)
+}
+
+#[cfg(test)]
+fn fail_dir_sync_here(dir: &Path) -> bool {
+    DIR_SYNCS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(dir)
 }
 
 #[cfg(test)]
@@ -408,11 +464,15 @@ pub fn replace_all(files: &[(&DurableFile, &[u8])]) -> Result<(), PartlyReplaced
         }
     }
     for (i, (tmp, (file, _))) in staged.iter().zip(files).enumerate() {
-        if let Err(error) = rename_synced(tmp, &file.path) {
+        if let Err(failed) = rename_synced_reporting(tmp, &file.path) {
             for t in staged.iter().skip(i) {
                 let _ = std::fs::remove_file(t);
             }
-            return Err(PartlyReplaced { renamed: i, error });
+            // a rename that took effect and whose directory sync failed holds the new bytes too
+            return Err(PartlyReplaced {
+                renamed: i + usize::from(failed.renamed),
+                error: failed.error,
+            });
         }
     }
     Ok(())

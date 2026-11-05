@@ -228,6 +228,51 @@ fn k3_7_a_failed_rename_says_how_many_targets_were_replaced() {
     assert!(!staging_left(d.path()), "a staged file stayed");
 }
 
+/// REVIEW28 B7-12: a rename that took effect and whose directory sync then failed (an ESP whose
+/// FAT does not flush) left the file holding the NEW bytes, but `replace_all` counted it as not
+/// replaced (`renamed: i`), so the caller's undo skipped it: node.toml kept the new admin hash on
+/// one ESP and the old on the others, and the next boot refused AzCtl. The count includes it now,
+/// and `rename_synced_reporting` says which of the two had happened.
+#[test]
+fn b7_12_a_rename_whose_directory_sync_failed_is_counted_as_replaced() {
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let a = DurableFile::new(da.path().join("node.toml"));
+    let b = DurableFile::new(db.path().join("node.toml"));
+    std::fs::write(a.path(), b"old").unwrap();
+    std::fs::write(b.path(), b"old").unwrap();
+    fail_next_dir_sync(da.path());
+    let e = replace_all(&[(&a, b"new".as_slice()), (&b, b"new".as_slice())])
+        .expect_err("the first directory does not sync");
+    assert!(!dir_sync_fault_waits(da.path()), "the fault never fired");
+    assert_eq!(
+        std::fs::read(a.path()).unwrap(),
+        b"new",
+        "the rename happened"
+    );
+    assert_eq!(
+        std::fs::read(b.path()).unwrap(),
+        b"old",
+        "the second was not touched"
+    );
+    assert_eq!(e.renamed, 1, "{e}: the first file holds the new bytes");
+    assert!(!staging_left(da.path()) && !staging_left(db.path()));
+    // the reporting form says it for one rename
+    let from = da.path().join("x.new");
+    std::fs::write(&from, b"x").unwrap();
+    let to = da.path().join("x");
+    fail_next_dir_sync(da.path());
+    let f = rename_synced_reporting(&from, &to).expect_err("the directory does not sync");
+    assert!(f.renamed && to.exists() && !from.exists());
+    // a rename that failed says it did not happen
+    let from = da.path().join("y.new");
+    std::fs::write(&from, b"y").unwrap();
+    let to = da.path().join("y");
+    fail_next_rename(&to);
+    let f = rename_synced_reporting(&from, &to).expect_err("the rename fails");
+    assert!(!f.renamed && from.exists() && !to.exists());
+}
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Fact {
     settled_epoch: Option<u64>,
