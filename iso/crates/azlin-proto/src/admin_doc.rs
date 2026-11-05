@@ -1734,3 +1734,128 @@ impl BurnInAnswer {
 pub struct BurnInAborting {
     pub aborting: String,
 }
+
+// ---------------------------------------------------------------------------------------------
+// the bodies of the POST routes (RF27, class K22)
+// ---------------------------------------------------------------------------------------------
+//
+// Eight routes of the node's admin API parsed `serde_json::Value` by hand and read a body that did
+// not parse as the defaults: `{"bucket": 5}` was the bucket "" and `{"vswitch": ...}` without its
+// key REMOVED the vSwitch (REVIEW28 B2-11). A body here is a type: what it does not have is a
+// 400, a field that is not there is an error and never a default, and only [`Patch`] says
+// "leave it as it is". azctl sends these types too, so a field one side renames does not compile
+// on the other. A newer azctl's extra key is passed over by a shipped node (the `strict-docs`
+// feature and the tests refuse it, as for the documents above).
+
+/// A change to one setting of a request: leave it, set it, or clear it. ABSENCE NEVER MEANS CLEAR:
+/// a body that does not name the field leaves it alone, and only an explicit `null` clears it.
+/// Read a field of this type with `#[serde(default)]`, written with `skip_serializing_if =
+/// "Patch::is_unchanged"`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Patch<T> {
+    /// The key is not in the body.
+    #[default]
+    Unchanged,
+    /// The key has a value.
+    Set(T),
+    /// The key is `null`.
+    Clear,
+}
+
+impl<T> Patch<T> {
+    /// Whether the body does not name the field.
+    pub fn is_unchanged(&self) -> bool {
+        matches!(self, Patch::Unchanged)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+    /// Only called for a key that is in the body (an absent one takes `Default`): `null` clears.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Option::<T>::deserialize(d)? {
+            Some(v) => Patch::Set(v),
+            None => Patch::Clear,
+        })
+    }
+}
+
+impl<T: Serialize> Serialize for Patch<T> {
+    /// `Unchanged` is never written (`skip_serializing_if`): writing it as `null` would turn "leave
+    /// it" into "clear it", so a field without the skip fails here.
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Patch::Unchanged => Err(serde::ser::Error::custom(
+                "a Patch::Unchanged field needs skip_serializing_if = \"Patch::is_unchanged\"",
+            )),
+            Patch::Set(v) => v.serialize(s),
+            Patch::Clear => s.serialize_none(),
+        }
+    }
+}
+
+/// `POST /admin/vswitch`: `{"vswitch": {..}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`
+/// removes it. A body that names no `vswitch` is [`Patch::Unchanged`], and the route answers 400
+/// (it used to remove the section: B2-11).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct VswitchRequest {
+    #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
+    pub vswitch: Patch<crate::node_toml::Vswitch>,
+}
+
+/// `POST /admin/purge-moved`: the old copy of a moved bucket is purged through Raft by the
+/// block's leader; `early` purges before the move's grace has passed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PurgeMovedRequest {
+    pub bucket: String,
+    #[serde(default)]
+    pub early: bool,
+}
+
+/// `POST /admin/purge-archived`: the live copy of a locked bucket whose files were exported to
+/// offline storage and read back there is purged by the block's leader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PurgeArchivedRequest {
+    pub bucket: String,
+}
+
+/// `POST /admin/cold-export`: the cold bundles are exported now; `all` includes what is not due.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ColdExportRequest {
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// `POST /admin/offsite/repair` and `POST /admin/offsite/locate`: one object of the copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct KeyRequest {
+    pub bucket: String,
+    pub key: String,
+}
+
+/// `POST /admin/disks/evacuate`: the data disk with this label is emptied onto the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct EvacuateRequest {
+    pub label: String,
+}
+
+/// `POST /admin/admin-token`: the SHA-256 (hex) of the admin token the node takes from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct AdminTokenRequest {
+    pub sha256: String,
+}
+
+/// `POST /admin/admin-token/renew`: the token master's signature over the new token's hash
+/// ([`crate::admin_token::Renewal`]), for a node whose token expired or was lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct RenewRequest {
+    pub renewal: crate::admin_token::Renewal,
+    pub sha256: String,
+}

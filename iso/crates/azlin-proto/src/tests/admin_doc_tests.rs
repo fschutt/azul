@@ -674,3 +674,120 @@ fn rf34_a_report_from_before_reads_and_a_kind_from_after_is_not_whole() {
     let back: RestoreState = serde_json::from_value(serde_json::to_value(&st).unwrap()).unwrap();
     assert_eq!(back, st);
 }
+
+// ---- RF27 (ARCH28, class K22): the bodies of the POST routes are types ----------------------------
+
+/// `Patch`: a key that is not there leaves the setting, `null` clears it, a value sets it; and a
+/// field written without its skip refuses to serialise `Unchanged`, never turning it into a clear.
+#[test]
+fn rf27_absence_never_means_clear() {
+    let none: VswitchRequest = serde_json::from_value(json!({})).unwrap();
+    assert!(
+        none.vswitch.is_unchanged(),
+        "{none:?}: B2-11 read this as a removal"
+    );
+    let clear: VswitchRequest = serde_json::from_value(json!({"vswitch": null})).unwrap();
+    assert_eq!(clear.vswitch, Patch::Clear);
+    let set: VswitchRequest = serde_json::from_value(
+        json!({"vswitch": {"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400}}),
+    )
+    .unwrap();
+    match &set.vswitch {
+        Patch::Set(v) => assert_eq!((v.vlan_id, v.mtu), (4000, 1400)),
+        other => panic!("{other:?}"),
+    }
+    // the three round trip as they were read; the unchanged one writes no key at all
+    for (req, wire) in [
+        (none, json!({})),
+        (clear, json!({"vswitch": null})),
+        (
+            set,
+            json!({"vswitch": {"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400, "iface": null}}),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&req).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<VswitchRequest>(wire).unwrap(), req);
+    }
+    // a malformed section is an error, not a removal
+    assert!(serde_json::from_value::<VswitchRequest>(json!({"vswitch": 5})).is_err());
+    assert!(serde_json::from_value::<VswitchRequest>(json!({"vlan": 5})).is_err());
+    // a Patch field without the skip cannot write Unchanged
+    #[derive(serde::Serialize)]
+    struct Careless {
+        a: Patch<u8>,
+    }
+    let err = serde_json::to_string(&Careless {
+        a: Patch::Unchanged,
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("skip_serializing_if"), "{err}");
+}
+
+/// The bodies azctl sends today read as the types, and a body that is not the type is an error and
+/// never the defaults: `{"bucket": 5}` was the bucket "".
+#[test]
+fn rf27_the_post_bodies_read_as_their_types_and_no_other() {
+    let moved: PurgeMovedRequest =
+        serde_json::from_value(json!({"bucket": "d-a", "early": true})).unwrap();
+    assert_eq!((moved.bucket.as_str(), moved.early), ("d-a", true));
+    let moved: PurgeMovedRequest = serde_json::from_value(json!({"bucket": "d-a"})).unwrap();
+    assert!(!moved.early, "early is the one optional flag");
+    let archived: PurgeArchivedRequest = serde_json::from_value(json!({"bucket": "d-a"})).unwrap();
+    assert_eq!(archived.bucket, "d-a");
+    assert!(
+        !serde_json::from_value::<ColdExportRequest>(json!({}))
+            .unwrap()
+            .all
+    );
+    assert!(
+        serde_json::from_value::<ColdExportRequest>(json!({"all": true}))
+            .unwrap()
+            .all
+    );
+    let key: KeyRequest = serde_json::from_value(json!({"bucket": "d-a", "key": "k/1"})).unwrap();
+    assert_eq!((key.bucket.as_str(), key.key.as_str()), ("d-a", "k/1"));
+    let evac: EvacuateRequest = serde_json::from_value(json!({"label": "azlin-data3"})).unwrap();
+    assert_eq!(evac.label, "azlin-data3");
+    let tok: AdminTokenRequest = serde_json::from_value(json!({"sha256": "ab12"})).unwrap();
+    assert_eq!(tok.sha256, "ab12");
+    let renew: RenewRequest = serde_json::from_value(
+        json!({"renewal": {"at": 1_700_000_000, "sig": "c2ln"}, "sha256": "ab12"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (renew.renewal.at, renew.sha256.as_str()),
+        (1_700_000_000, "ab12")
+    );
+    for (what, bad) in [
+        ("a number for a bucket", json!({"bucket": 5})),
+        ("no bucket at all", json!({"early": true})),
+        (
+            "a misspelt flag (denied under test)",
+            json!({"bucket": "d-a", "erly": true}),
+        ),
+        ("an empty body", json!(null)),
+    ] {
+        assert!(
+            serde_json::from_value::<PurgeMovedRequest>(bad.clone()).is_err(),
+            "{what}: {bad} was taken"
+        );
+    }
+    assert!(serde_json::from_value::<KeyRequest>(json!({"bucket": "d-a"})).is_err());
+    assert!(serde_json::from_value::<EvacuateRequest>(json!({})).is_err());
+    assert!(serde_json::from_value::<RenewRequest>(json!({"sha256": "ab12"})).is_err());
+    // what azctl writes is what the node reads
+    for req in [
+        serde_json::to_value(&PurgeMovedRequest {
+            bucket: "d-a".into(),
+            early: false,
+        })
+        .unwrap(),
+        serde_json::to_value(&KeyRequest {
+            bucket: "d-a".into(),
+            key: "k".into(),
+        })
+        .unwrap(),
+    ] {
+        assert!(req.get("bucket").is_some());
+    }
+}
