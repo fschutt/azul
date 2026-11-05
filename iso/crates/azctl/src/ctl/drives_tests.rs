@@ -75,3 +75,146 @@ fn the_drive_s_log_names_the_operator() {
     assert!(who.len() > 4, "{who}");
     assert!(!who.contains(' '), "{who}");
 }
+
+/// REVIEW28 C6-9: a listing of the share manifests that failed read as "none", and the ban went on
+/// without their link blocks; it could not be repeated either ("banned already").
+#[test]
+fn c6_9_a_failed_listing_refuses_the_ban() {
+    let failed = || Err(anyhow::anyhow!("listing .azlin/shares/: HTTP 503"));
+    let why = share_blocks("d-x", failed(), false)
+        .expect_err("a failed listing stops the ban")
+        .to_string();
+    assert!(
+        why.contains("could not be listed") && why.contains("--without-share-blocks"),
+        "{why}"
+    );
+    assert!(why.contains("nothing was changed"), "{why}");
+    assert!(why.contains("HTTP 503"), "the cause is named: {why}");
+    // the operator's explicit choice
+    let (manifests, _) = share_blocks("d-x", failed(), true).expect("banned without blocks");
+    assert!(manifests.is_empty());
+    // a listing that worked: the manifests among the keys, and whether the listing is whole
+    let keys = s(&[
+        "data/ab/x",
+        ".azlin/shares/00ff.azs",
+        ".azlin/shares/notes.txt",
+    ]);
+    let (manifests, complete) = share_blocks("d-x", Ok((keys.clone(), true)), false).unwrap();
+    assert_eq!(manifests, s(&[".azlin/shares/00ff.azs"]));
+    assert!(complete);
+    let (_, complete) = share_blocks("d-x", Ok((keys, false)), false).unwrap();
+    assert!(!complete, "a listing cut at its cap says so");
+}
+
+/// REVIEW28 C6-9: "{hours} hours to migrate" count from the moment the ban is written, not from
+/// when the plan was shown.
+#[test]
+fn c6_9_the_grace_is_counted_from_the_confirmation() {
+    assert_eq!(grace_end(1_000_000, 48), 1_000_000 + 48 * 3600);
+    assert_eq!(
+        grace_end(1_000_000, 0),
+        1_000_000,
+        "0 hours: it locks at once"
+    );
+    assert_eq!(grace_end(i64::MAX - 5, 720), i64::MAX, "no overflow");
+}
+
+/// REVIEW28 C6-9, through `ban` itself: a drive whose share manifests cannot be listed is not
+/// banned, and `--without-share-blocks` goes on to the plan.
+#[test]
+fn c6_9_a_ban_whose_share_manifests_cannot_be_listed_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [4; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        // a drive whose block has no address: the listing cannot be made
+        let insert = "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
+                      values('d-x', 'd-x-bucket', 1, '1TB', 1000000000000, 0)";
+        ctl.client.execute(insert, vec![]).await.unwrap();
+        let refused = ban(&ctl, "d-x", "abuse", 24, false, true, false)
+            .await
+            .err()
+            .expect("a failed listing stops the ban");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("could not be listed") && said.contains("--without-share-blocks"),
+            "{said}"
+        );
+        let rows = ctl
+            .client
+            .query("select ban_until from drives where id = 'd-x'", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.first().and_then(|r| r.opt_i64("ban_until")),
+            None,
+            "nothing was changed"
+        );
+        // the operator's explicit choice goes on to the plan
+        let plan = ban(&ctl, "d-x", "abuse", 24, true, true, true)
+            .await
+            .expect("planned without share blocks");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("--without-share-blocks")),
+            "{:?}",
+            plan.warnings
+        );
+        assert_eq!(plan.details["share_manifests"], 0);
+    });
+}
+
+/// REVIEW28 C6-10: a listing stops at its cap and says so.
+#[test]
+fn c6_10_a_listing_stops_at_its_cap() {
+    let page = |n: usize, from: usize| -> Vec<String> {
+        (from..from + n)
+            .map(|i| format!(".azlin/shares/{i:05}.azs"))
+            .collect()
+    };
+    let mut keys = Vec::new();
+    assert_eq!(take_page(&mut keys, page(1000, 0), 2500), Taken::Room);
+    assert_eq!(take_page(&mut keys, page(1000, 1000), 2500), Taken::Room);
+    assert_eq!(keys.len(), 2000);
+    assert_eq!(
+        take_page(&mut keys, page(1000, 2000), 2500),
+        Taken::Cut,
+        "500 of the page's 1000 fit"
+    );
+    assert_eq!(keys.len(), 2500, "never more than the cap");
+    assert_eq!(
+        keys.last().map(String::as_str),
+        Some(".azlin/shares/02499.azs")
+    );
+    // a page that fills the cap exactly is full, not cut: only a further page tells more is there
+    let mut exact = Vec::new();
+    assert_eq!(take_page(&mut exact, page(10, 0), 10), Taken::Full);
+    assert_eq!(take_page(&mut exact, page(1, 10), 10), Taken::Cut);
+    assert_eq!(exact.len(), 10);
+}
+
+/// REVIEW28 C6-10: a ban of a drive with tens of thousands of manifests does not send one
+/// request with a statement for each of them.
+#[test]
+fn c6_10_the_blocks_beyond_the_transactions_size_follow_in_batches() {
+    let blocks: Vec<u32> = (0..501).collect();
+    let (first, rest) = block_batches(&blocks, 200);
+    assert_eq!(first.len(), 200);
+    assert_eq!(
+        rest.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![200, 101]
+    );
+    let again: Vec<u32> = first.iter().chain(rest.iter().flatten()).copied().collect();
+    assert_eq!(again, blocks, "every block once, in order");
+    let (few, none) = block_batches(&blocks[..3], 200);
+    assert_eq!(
+        (few.len(), none.len()),
+        (3, 0),
+        "a small ban is one transaction"
+    );
+    let (nothing, nowhere) = block_batches::<u32>(&[], 200);
+    assert!(nothing.is_empty() && nowhere.is_empty());
+    assert!(BAN_TX_BLOCKS >= 1);
+}

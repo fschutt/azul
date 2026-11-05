@@ -28,6 +28,17 @@ pub const MAX_KEYS: usize = 1000;
 /// What a link block of `delete-objects` gives as its reason (an unban lifts none of them).
 pub const REMOVED_PREFIX: &str = "removed: ";
 
+/// The most share manifests one ban reads from a drive's shares folder. A customer writes manifests
+/// with the drive's own credentials and the token server's cap of 64 shares does not apply to them,
+/// so a listing without a bound could read a drive's folder for hours (REVIEW28 C6-10).
+pub const MANIFESTS_MAX: usize = 20_000;
+
+/// The most link blocks that go into the ban's own transaction; the others follow in batches of
+/// this size once the ban stands. One Hrana request with a statement per manifest could be refused
+/// for its size, and the drive that most needs the ban would be the one that cannot get it
+/// (REVIEW28 C6-10).
+pub const BAN_TX_BLOCKS: usize = 200;
+
 /// A grace in hours: 0 (it locks at once) to `azlin_token::tban::MAX_GRACE_HOURS`.
 pub fn grace_ok(hours: i64) -> Result<i64, String> {
     if (0..=tban::MAX_GRACE_HOURS).contains(&hours) {
@@ -217,12 +228,39 @@ fn s3(ctl: &Ctl, f: &DriveFacts, perms: Perms) -> anyhow::Result<S3Client> {
     Ok(S3Client::new(&f.endpoint, &f.bucket, &c))
 }
 
-/// Every key under `prefix` in the client's bucket.
+/// What [`take_page`] did with a page of a listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// All of it fit and the cap is not reached: the next page may be read.
+    Room,
+    /// All of it fit and the cap is reached exactly.
+    Full,
+    /// Keys of the page were left out: the cap is passed.
+    Cut,
+}
+
+/// Adds the keys of one `page` to `keys`, up to `max` in all (REVIEW28 C6-10).
+pub fn take_page(keys: &mut Vec<String>, page: Vec<String>, max: usize) -> Taken {
+    let room = max.saturating_sub(keys.len());
+    let cut = page.len() > room;
+    keys.extend(page.into_iter().take(room));
+    if cut {
+        Taken::Cut
+    } else if keys.len() >= max {
+        Taken::Full
+    } else {
+        Taken::Room
+    }
+}
+
+/// The keys under `prefix` in the client's bucket, at most `max`, and whether that is all of
+/// them (`false`: the listing stopped at the cap, more keys are there).
 async fn list_prefix(
     http: &reqwest::Client,
     client: &S3Client,
     prefix: &str,
-) -> anyhow::Result<Vec<String>> {
+    max: usize,
+) -> anyhow::Result<(Vec<String>, bool)> {
     let mut keys = Vec::new();
     let mut token: Option<String> = None;
     loop {
@@ -230,12 +268,56 @@ async fn list_prefix(
         let (status, _, body) = testing::send(http, r).await?;
         anyhow::ensure!(status == 200, "listing {prefix}: HTTP {status}");
         let l = parse_list_v2(&String::from_utf8_lossy(&body));
-        keys.extend(l.contents.into_iter().map(|o| o.key));
         token = l.next_token.filter(|_| l.is_truncated);
-        if token.is_none() {
-            return Ok(keys);
+        let taken = take_page(
+            &mut keys,
+            l.contents.into_iter().map(|o| o.key).collect(),
+            max,
+        );
+        match (&token, taken) {
+            (None, taken) => return Ok((keys, taken != Taken::Cut)),
+            (Some(_), Taken::Room) => {}
+            (Some(_), _) => return Ok((keys, false)),
         }
     }
+}
+
+/// The share manifests whose links a ban blocks, from the listing of the drive's shares folder. A
+/// listing that failed stops the ban unless `without` (`--without-share-blocks`) was asked for:
+/// a ban that read "no manifests" from an error left every share the token server serves open for
+/// the whole grace, and could not be repeated (REVIEW28 C6-9). The second value is false when the
+/// listing stopped at [`MANIFESTS_MAX`].
+pub fn share_blocks(
+    drive: &str,
+    listed: anyhow::Result<(Vec<String>, bool)>,
+    without: bool,
+) -> anyhow::Result<(Vec<String>, bool)> {
+    match listed {
+        _ if without => Ok((Vec::new(), true)),
+        Ok((keys, complete)) => Ok((manifests_in(&keys), complete)),
+        Err(e) => {
+            let why = format!(
+                "the share manifests of drive {drive} could not be listed ({e:#}): nothing was changed; run it again, or --without-share-blocks to ban without blocking them"
+            );
+            Err(out::err(out::FAILED, why))
+        }
+    }
+}
+
+/// The end of a grace of `hours` that the operator confirmed at `confirmed_at`: the customer has
+/// the hours the app promised from the moment the ban is written, not from when the plan was
+/// shown (REVIEW28 C6-9).
+pub fn grace_end(confirmed_at: i64, hours: i64) -> i64 {
+    confirmed_at.saturating_add(hours.saturating_mul(3600))
+}
+
+/// `blocks` split in the part that goes into the ban's own transaction (at most `tx_max`) and
+/// the batches of the same size that follow it.
+pub fn block_batches<T: Clone>(blocks: &[T], tx_max: usize) -> (Vec<T>, Vec<Vec<T>>) {
+    let tx_max = tx_max.max(1);
+    let first = blocks.len().min(tx_max);
+    let rest = blocks[first..].chunks(tx_max).map(<[T]>::to_vec).collect();
+    (blocks[..first].to_vec(), rest)
 }
 
 async fn count(ctl: &Ctl, sql: &str, bucket: &str) -> anyhow::Result<i64> {
@@ -251,12 +333,15 @@ fn when(t: i64) -> String {
     azlin_proto::time::rfc3339(t)
 }
 
-/// `drives ban <drive> --reason .. --grace <hours>`.
+/// `drives ban <drive> --reason .. --grace <hours> [--without-share-blocks]`. The grace counts
+/// from the confirmation. The drive's share manifests are listed first; a listing that fails stops
+/// the ban unless `without_share_blocks` says to ban without blocking them (REVIEW28 C6-9).
 pub async fn ban(
     ctl: &Ctl,
     drive: &str,
     reason: &str,
     grace_hours: i64,
+    without_share_blocks: bool,
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
@@ -270,22 +355,26 @@ pub async fn ban(
         );
         return Err(out::err(out::REFUSED, why));
     }
-    let t = now();
-    let until = t + hours * 3600;
+    // the end the plan shows; the one written counts from the confirmation
+    let until = grace_end(now(), hours);
     // the share manifests, listed before the ban cuts every credential (this one too)
     let http = http();
-    let listed = match s3(ctl, &f, Perms::Ro) {
-        Ok(client) => list_prefix(&http, &client, share::SHARES_PREFIX).await,
-        Err(e) => Err(e),
+    let listed = if without_share_blocks {
+        Ok((Vec::new(), true))
+    } else {
+        match s3(ctl, &f, Perms::Ro) {
+            Ok(client) => list_prefix(&http, &client, share::SHARES_PREFIX, MANIFESTS_MAX).await,
+            Err(e) => Err(e),
+        }
     };
-    let manifests = listed.as_ref().map(|k| manifests_in(k)).unwrap_or_default();
+    let (manifests, complete) = share_blocks(drive, listed, without_share_blocks)?;
     let open_links =
         "select count(*) as n from public_links where bucket = ? and revoked_at is null";
     let links = count(ctl, open_links, &f.bucket).await?;
     let open_keys = "select count(*) as n from access_keys where bucket = ? and revoked_at is null";
     let keys = count(ctl, open_keys, &f.bucket).await?;
     let summary = format!(
-        "Ban drive {drive}: it reads for {hours} h, until {}, then locks",
+        "Ban drive {drive}: it reads for {hours} h from the confirmation, until about {}, then locks",
         when(until)
     );
     let mut a = Action::new("drives ban", dry_run, summary);
@@ -308,9 +397,14 @@ pub async fn ban(
         "at {}: no credentials at all; the bucket is marked deleted and purged 30 days later (the cancelled drives' rule, D48); `drives unban` brings it back before then",
         when(until)
     ));
-    if let Err(e) = &listed {
+    if without_share_blocks {
+        a.warnings.push(
+            "--without-share-blocks: the share manifests are not blocked; presigned shares stop with the credentials anyway, a share served by the token server would stay".into(),
+        );
+    }
+    if !complete {
         a.warnings.push(format!(
-            "the share manifests could not be listed ({e}): presigned shares stop with the credentials anyway; a share served by the token server would stay"
+            "the listing stopped at {MANIFESTS_MAX} share manifests: the others are not blocked"
         ));
     }
     a.details = json!({
@@ -326,11 +420,20 @@ pub async fn ban(
     if dry_run {
         return Ok(a);
     }
-    let question = format!("ban drive {drive} ({hours} h to migrate)?");
+    // the plan's warnings are not shown to a run without --dry-run: the question says them
+    let caveat = if without_share_blocks {
+        "; its share manifests are NOT blocked".to_string()
+    } else if !complete {
+        format!("; only the first {MANIFESTS_MAX} share manifests are blocked")
+    } else {
+        String::new()
+    };
+    let question = format!("ban drive {drive} ({hours} h to migrate{caveat})?");
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let master = ctl.token_master()?;
     let by = operator();
     let t = now();
+    let until = grace_end(t, hours);
     // the share manifests' link blocks go in the ban's own transaction (ARCH27 K3-2): no ban
     // without them, and none of them without the ban
     let blocked = format!("{}{reason}", tban::LINK_BLOCK_PREFIX);
@@ -350,6 +453,7 @@ pub async fn ban(
             azlin_proto::rowsig::link_block_insert(&master, &l)
         })
         .collect();
+    let (in_the_ban, later) = block_batches(&blocks, BAN_TX_BLOCKS);
     tban::ban_drive(
         &ctl.client,
         &master,
@@ -359,11 +463,26 @@ pub async fn ban(
         until,
         &by,
         t,
-        &blocks,
+        &in_the_ban,
     )
     .await?;
     ctl.log_done("ctl", "drives-ban", Some(drive)).await;
-    a.finish(json!({"ban_until": when(until), "share_manifests_blocked": manifests.len()}));
+    // the blocks beyond the transaction's size, in batches: the ban stands whatever happens to them
+    let mut pending = later.iter().map(Vec::len).sum::<usize>();
+    for batch in &later {
+        if let Err(e) = ctl.client.transaction(batch).await {
+            a.warnings.push(format!(
+                "the ban stands, but {pending} share manifest(s) are not blocked yet ({e}): `azctl drives delete-objects {drive} --share <link>` blocks a reported share's objects"
+            ));
+            break;
+        }
+        pending -= batch.len();
+    }
+    a.finish(json!({
+        "ban_until": when(until),
+        "share_manifests_blocked": manifests.len() - pending,
+        "share_manifests_pending": pending,
+    }));
     Ok(a)
 }
 

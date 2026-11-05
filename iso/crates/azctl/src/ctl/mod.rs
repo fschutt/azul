@@ -1847,9 +1847,13 @@ pub enum DrivesCmd {
         /// Shown to the user: one line, up to 300 characters.
         #[arg(long)]
         reason: String,
-        /// Hours the drive still reads (0: it locks at once; at most 720).
+        /// Hours the drive still reads (0: it locks at once; at most 720), counted from the
+        /// confirmation.
         #[arg(long)]
         grace: i64,
+        /// Ban although the drive's share manifests could not be listed: they are not blocked.
+        #[arg(long)]
+        without_share_blocks: bool,
         /// Show the plan; change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -8505,10 +8509,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     drive,
                     reason,
                     grace,
+                    without_share_blocks,
                     dry_run,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    drives::ban(&ctl, &drive, &reason, grace, yes, dry_run).await?
+                    let blocks = without_share_blocks;
+                    drives::ban(&ctl, &drive, &reason, grace, blocks, yes, dry_run).await?
                 }
                 DrivesCmd::Unban { drive, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
