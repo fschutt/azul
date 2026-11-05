@@ -49,7 +49,11 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     let read = ready(svc.db.query("select * from nodes where id = 1", vec![])).expect("the row");
     let row = read.first().expect("a row");
     assert!(
-        rowsig::node_signed(&[m.clone()], &rows::row_node(row), &rows::row_sig(row)),
+        rowsig::node_signed(
+            std::slice::from_ref(&m),
+            &rows::row_node(row),
+            &rows::row_sig(row)
+        ),
         "the row verifies at its new version"
     );
     // a check of the transaction that does not hold: nothing written, and the reason said
