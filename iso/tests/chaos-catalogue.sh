@@ -74,7 +74,7 @@ for entry in $names; do
   AZLIN_DEV_STATE=$STATE "$AZCTL" dev down >/dev/null 2>&1
   result=$(grep -E '^result:' "$OUT/$sc.log" | tail -1)
   # the run itself fails a check that did not run unless its reason is an allowed one (mode (a)
-  # is not built, VM mode, ...: proof::ALLOWED_UNRUN) and says each allowed one; a failed run is a
+  # is not built, VM mode, ...: the closed list proof::Unrun) and says each allowed one; a failed run is a
   # failure whatever its checks name (a FAIL naming the features it needs counted as pending,
   # and the round stayed green: ARCH27 K13)
   if [ "$code" = 0 ] && [[ $result == "result: ok"* ]]; then
