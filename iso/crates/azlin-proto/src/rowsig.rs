@@ -1036,7 +1036,6 @@ pub async fn update_node<H: HttpPost>(
     now: i64,
     change: impl Fn(&mut Node),
 ) -> Result<bool, HranaError> {
-    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, profile = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from nodes where id = ?", args![id])
@@ -1047,8 +1046,22 @@ pub async fn update_node<H: HttpPost>(
         let (mut n, version) = (row_node(r), r.i64("version"));
         change(&mut n);
         let next = now.max(version + 1);
-        let sig = master.sign_row(&node_msg(&n, next));
-        let values = args![
+        let update = node_update(master, &n, id, version, next);
+        if db.execute(&update.sql, update.args).await? == 1 {
+            return Ok(true);
+        }
+    }
+    Err(conflict(&format!("node {id}")))
+}
+
+/// The statement that writes `n` over the `nodes` row `id` at `version`, signed at `next`: it
+/// changes the row only while the row is still at `version` (compare-and-swap).
+fn node_update(master: &MasterKey, n: &Node, id: i64, version: i64, next: i64) -> Stmt {
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, profile = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
+    let sig = master.sign_row(&node_msg(n, next));
+    Stmt::new(
+        sql,
+        args![
             n.block_id,
             n.slot,
             n.name.clone(),
@@ -1066,9 +1079,54 @@ pub async fn update_node<H: HttpPost>(
             sig,
             id,
             version
-        ];
-        if db.execute(sql, values).await? == 1 {
-            return Ok(true);
+        ],
+    )
+}
+
+/// What [`update_node_with`] did.
+#[derive(Debug)]
+pub enum NodeWrite {
+    /// Written: the node row as signed.
+    Written(Node),
+    /// No such node: nothing written.
+    NoNode,
+    /// A check of the transaction did not hold: nothing written. The check's reason.
+    Refused(String),
+}
+
+/// [`update_node`] in one transaction with `with` (RF23): its statements and checks first, then
+/// the row's compare-and-swap, so the node changes only together with them and only while every
+/// check holds - a conditional clear (the rollout's timeout clears `desired_release` only while
+/// the row still names the version it rolled out: a [`Check::Exists`] in `with`), or the lease of
+/// a node replace held when the row is written (a check on `leases`). A row a concurrent writer
+/// changed meanwhile is read and changed again, up to [`CAS_TRIES`] times; a check of `with` that
+/// does not hold is [`NodeWrite::Refused`] and nothing of the transaction is written.
+pub async fn update_node_with<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: i64,
+    now: i64,
+    with: &Tx,
+    change: impl Fn(&mut Node),
+) -> Result<NodeWrite, HranaError> {
+    let mine = format!("node {id}: changed by another writer");
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from nodes where id = ?", args![id])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(NodeWrite::NoNode);
+        };
+        let (mut n, version) = (row_node(r), r.i64("version"));
+        change(&mut n);
+        let next = now.max(version + 1);
+        let mut tx = with.clone();
+        tx.cas(node_update(master, &n, id, version, next), mine.clone());
+        match db.commit(&tx).await {
+            Ok(_) => return Ok(NodeWrite::Written(n)),
+            Err(TxError::Refused(why)) if why == mine => continue,
+            Err(TxError::Refused(why)) => return Ok(NodeWrite::Refused(why)),
+            Err(TxError::Failed(e)) => return Err(e),
         }
     }
     Err(conflict(&format!("node {id}")))

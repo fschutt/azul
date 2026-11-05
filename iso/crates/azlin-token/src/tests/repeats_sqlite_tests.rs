@@ -22,6 +22,10 @@ use crate::sqlite_db::Sqlite;
 use crate::tests::{post, ready};
 use crate::{Request, Response, Service};
 
+/// The cut matrix over the lifecycles below (RF16).
+#[path = "cuts_tests.rs"]
+mod cuts_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

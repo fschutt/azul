@@ -406,6 +406,16 @@ impl Tx {
         self
     }
 
+    /// `other`'s steps, writes and checks, appended in their order: transactions that were
+    /// planned apart (a sign-up's token family, a sealed key's insert and its box-key check, a
+    /// ban's cut) compose into one that commits whole or not at all (RF23). A check keeps the
+    /// reason it was given and still reads `changes()` of the write right before it, which is
+    /// the same write after the merge.
+    pub fn merge(&mut self, other: Tx) -> &mut Tx {
+        self.steps.extend(other.steps);
+        self
+    }
+
     /// Whether it writes nothing.
     pub fn is_empty(&self) -> bool {
         !self.steps.iter().any(|s| matches!(s, Step::Write(_)))
@@ -417,6 +427,24 @@ impl Tx {
             .iter()
             .filter(|s| matches!(s, Step::Write(_)))
             .count()
+    }
+}
+
+/// Statements with no check between them, in order: the form the callers that plan a list of
+/// writes hand to an API that takes a [`Tx`] (`Once::commit`'s prefix).
+impl From<Vec<Stmt>> for Tx {
+    fn from(stmts: Vec<Stmt>) -> Tx {
+        let mut tx = Tx::new();
+        tx.extend(stmts);
+        tx
+    }
+}
+
+impl<const N: usize> From<[Stmt; N]> for Tx {
+    fn from(stmts: [Stmt; N]) -> Tx {
+        let mut tx = Tx::new();
+        tx.extend(stmts);
+        tx
     }
 }
 
@@ -1181,6 +1209,57 @@ mod tests {
         let sent = c.http().sent.lock().unwrap().clone();
         let steps = &sent[0]["requests"][0]["batch"]["steps"];
         assert_eq!(steps[0]["stmt"]["sql"], "BEGIN IMMEDIATE", "{steps}");
+    }
+
+    /// RF23 (AR1-2): `Tx::merge` appends the other transaction's steps - writes and checks - in
+    /// their order, so what was planned apart commits as one; statements convert into a `Tx`
+    /// with no check between them.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn rf23_merge_appends_the_steps_of_the_other_transaction_in_order() {
+        let mut first = Tx::new();
+        first.push(Stmt::new("insert into a(x) values(1)", vec![]));
+        let mut second = Tx::new();
+        second
+            .cas(Stmt::new("update b set y = 2", vec![]), "b changed")
+            .push(Stmt::new("insert into c(z) values(3)", vec![]));
+        let second_writes = second.len();
+        first.merge(second);
+        assert_eq!(
+            first.len(),
+            1 + second_writes,
+            "writes count across a merge"
+        );
+        let c = Client::new(Bodies::default(), "http://127.0.0.1:8080", None);
+        let _ = ready(c.commit(&first));
+        let sent = c.http().sent.lock().unwrap().clone();
+        let steps = sent[0]["requests"][0]["batch"]["steps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let sqls: Vec<&str> = steps
+            .iter()
+            .map(|s| s["stmt"]["sql"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(sqls.len(), 7, "{sqls:#?}");
+        assert_eq!(sqls[0], "BEGIN IMMEDIATE");
+        assert_eq!(sqls[1], "insert into a(x) values(1)");
+        assert_eq!(sqls[2], "update b set y = 2");
+        assert!(
+            sqls[3].starts_with("select json(case when changes() = ?"),
+            "the compare-and-set's check stays right behind its write: {}",
+            sqls[3]
+        );
+        assert_eq!(sqls[4], "insert into c(z) values(3)");
+        assert_eq!((sqls[5], sqls[6]), ("COMMIT", "ROLLBACK"));
+        let listed: Tx = vec![
+            Stmt::new("insert into a(x) values(1)", vec![]),
+            Stmt::new("insert into b(y) values(2)", vec![]),
+        ]
+        .into();
+        assert_eq!(listed.len(), 2);
+        let arrayed = Tx::from([Stmt::new("select 1", vec![])]);
+        assert_eq!(arrayed.len(), 1);
     }
 
     /// TESTREVIEW27 (hrana.rs:830): the step conditions are what make the batch one transaction.

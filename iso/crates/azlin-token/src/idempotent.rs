@@ -275,17 +275,22 @@ impl Once {
     /// Writes `before`, the kept answer `kept` (only as `guard` allows) and `after` in one
     /// transaction. The same request written meanwhile answers [`Committed::Repeat`].
     ///
+    /// `before` is a [`Tx`] - the request's own statements and the checks that belong between
+    /// them (RF23: the claim of a pool slot is its first step) - or a list of statements, which
+    /// is a `Tx` with no check. The rows of [`Committed::Written`] are those of its writes.
+    ///
     /// The guard is a check of the transaction (`hrana::Check`, RF5): one that does not hold
     /// writes nothing ([`Committed::GuardFailed`]).
     pub(crate) async fn commit<H: HttpPost>(
         &self,
         svc: &Service<H>,
-        before: Vec<Stmt>,
+        before: impl Into<Tx>,
         guard: Guard,
         after: Vec<Stmt>,
         kept: &Kept,
         now: i64,
     ) -> Result<Committed, Response> {
+        let before: Tx = before.into();
         let master = svc.current_master().await?;
         let answer = serde_json::to_string(kept)
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
@@ -304,13 +309,14 @@ impl Once {
                 day
             ],
         );
+        // the writes of the request's own steps: a check has no row to give back
         let n = before.len();
         let mut tx = Tx::new();
         tx.push(Stmt::new(crate::schema_table("idempotent_answers"), vec![]));
         if let Guard::First(c) = &guard {
             tx.check(c.clone(), "the guard of the request");
         }
-        tx.extend(before);
+        tx.merge(before);
         match guard {
             Guard::Always | Guard::First(_) => {}
             Guard::Changed => {

@@ -1699,6 +1699,14 @@ pub(crate) mod races_sqlite_tests;
 mod repeats_sqlite_tests;
 
 #[cfg(test)]
+#[path = "tests/cuts.rs"]
+pub(crate) mod cuts;
+
+#[cfg(test)]
+#[path = "tests/rf23_tests.rs"]
+mod rf23_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;

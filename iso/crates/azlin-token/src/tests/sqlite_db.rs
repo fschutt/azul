@@ -45,6 +45,32 @@ pub(crate) struct Sqlite {
     /// reported failed ("disk I/O error"): the ROLLBACK that follows finds no transaction to end,
     /// as when the engine fails after it committed (REVIEW28 P1-2).
     commit_lies: Arc<Mutex<Vec<String>>>,
+    /// How many requests (Hrana pipelines, one POST each) the database was sent, every one of
+    /// them: the ordinal of the cut matrix ([`Sqlite::cut_request`]).
+    requests: Arc<Mutex<usize>>,
+    /// The request, by its ordinal, that is cut as `How` says (once): RF16's cut matrix.
+    cut: Arc<Mutex<Option<(usize, How)>>>,
+    /// The cuts that fired, in order: a matrix that cut nothing proves nothing.
+    fired: Arc<Mutex<Vec<How>>>,
+}
+
+/// How a request of an operation is cut by [`Sqlite::cut_request`] (RF16, AR1-8): the three
+/// things a network and a database do to a request, one at every request of an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum How {
+    /// The request reaches the database, whose last statement fails as a database fails: a
+    /// transaction is rolled back whole, and the independent statements of a pipeline before the
+    /// failed one stay written.
+    Fails,
+    /// The request is run and committed, its answer never arrives.
+    AnswerLost,
+    /// The request never reaches the database.
+    NeverArrives,
+}
+
+impl How {
+    /// Every way, for the matrix.
+    pub(crate) const ALL: [How; 3] = [How::Fails, How::AnswerLost, How::NeverArrives];
 }
 
 impl Sqlite {
@@ -61,7 +87,27 @@ impl Sqlite {
             transport: Arc::default(),
             begin_refused: Arc::default(),
             commit_lies: Arc::default(),
+            requests: Arc::default(),
+            cut: Arc::default(),
+            fired: Arc::default(),
         }
+    }
+
+    /// How many requests the database was sent since it was made.
+    pub(crate) fn requests(&self) -> usize {
+        *self.requests.lock().unwrap()
+    }
+
+    /// The `n`-th request from now on (from 1) is cut as `how` says, once (RF16): the matrix runs
+    /// an operation once clean to count its requests and then once per request and way.
+    pub(crate) fn cut_request(&self, n: usize, how: How) {
+        let at = self.requests() + n;
+        *self.cut.lock().unwrap() = Some((at, how));
+    }
+
+    /// The cuts that fired since the database was made, in order.
+    pub(crate) fn fired(&self) -> Vec<How> {
+        self.fired.lock().unwrap().clone()
     }
 
     /// The first batch with a statement containing `needle` is refused at its `BEGIN IMMEDIATE`
@@ -322,8 +368,9 @@ impl Sqlite {
         }))
     }
 
-    /// A batch: each step only when its condition holds, as sqld runs it.
-    fn batch(&self, conn: &rusqlite::Connection, steps: &[J]) -> J {
+    /// A batch: each step only when its condition holds, as sqld runs it. `fail_step`: the step
+    /// that fails as a database fails it instead of running (the cut matrix).
+    fn batch(&self, conn: &rusqlite::Connection, steps: &[J], fail_step: Option<usize>) -> J {
         // the queued one-off scenarios whose needle one of this batch's statements contains
         let sqls: Vec<&str> = steps
             .iter()
@@ -349,12 +396,18 @@ impl Sqlite {
         let lies = take(&self.commit_lies);
         let mut results: Vec<J> = Vec::with_capacity(steps.len());
         let mut errors: Vec<J> = Vec::with_capacity(steps.len());
-        for step in steps {
+        for (at, step) in steps.iter().enumerate() {
             let runs = match step.get("condition") {
                 None | Some(J::Null) => true,
                 Some(c) => holds(c, &results, &errors),
             };
-            let (result, error) = if runs {
+            let (result, error) = if runs && fail_step == Some(at) {
+                self.sent
+                    .lock()
+                    .unwrap()
+                    .push(step["stmt"]["sql"].as_str().unwrap_or_default().to_string());
+                (J::Null, injected())
+            } else if runs {
                 match self.execute(conn, &step["stmt"]) {
                     Ok(r) => (r, J::Null),
                     Err(e) => (J::Null, e),
@@ -378,7 +431,10 @@ impl Sqlite {
         json!({ "step_results": results, "step_errors": errors })
     }
 
-    fn pipeline(&self, body: &[u8]) -> J {
+    /// The pipeline `body` run. `fail_last`: its last statement - the last of its last request,
+    /// a batch's last step before COMMIT - fails as a database fails it instead of running (the
+    /// cut matrix, [`How::Fails`]).
+    fn pipeline(&self, body: &[u8], fail_last: bool) -> J {
         let v: J = serde_json::from_slice(body).unwrap_or_default();
         let conn = self.conn.lock().unwrap();
         // another writer's statements first, when this request sends what they wait for
@@ -395,14 +451,26 @@ impl Sqlite {
                 .unwrap_or_else(|e| panic!("the interleaved writer's {sql}: {e}"));
         }
         let mut results = Vec::new();
-        for r in v["requests"].as_array().cloned().unwrap_or_default() {
+        let requests = v["requests"].as_array().cloned().unwrap_or_default();
+        let last = requests
+            .iter()
+            .rposition(|r| matches!(r["type"].as_str(), Some("execute") | Some("batch")));
+        for (at, r) in requests.into_iter().enumerate() {
+            let cut = fail_last && last == Some(at);
             let answer = match r["type"].as_str() {
+                Some("execute") if cut => {
+                    let sql = r["stmt"]["sql"].as_str().unwrap_or_default();
+                    self.sent.lock().unwrap().push(sql.to_string());
+                    Err(injected())
+                }
                 Some("execute") => self
                     .execute(&conn, &r["stmt"])
                     .map(|result| json!({"type": "execute", "result": result})),
                 Some("batch") => {
                     let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
-                    Ok(json!({"type": "batch", "result": self.batch(&conn, &steps)}))
+                    // BEGIN, the statements, COMMIT, ROLLBACK: the last statement is three from the end
+                    let fail_step = cut.then(|| steps.len().saturating_sub(3));
+                    Ok(json!({"type": "batch", "result": self.batch(&conn, &steps, fail_step)}))
                 }
                 _ => Ok(json!({"type": "close"})),
             };
@@ -417,6 +485,11 @@ impl Sqlite {
         }
         json!({ "results": results })
     }
+}
+
+/// The error of a statement a cut makes the database fail.
+fn injected() -> J {
+    json!({"message": "injected: the database failed this statement"})
 }
 
 /// Whether the batch condition `c` holds after the steps answered so far.
@@ -485,6 +558,37 @@ impl HttpPost for Sqlite {
         _bearer: Option<&'a str>,
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        // the ordinal of this request, and the matrix's cut when it is due
+        let ordinal = {
+            let mut n = self.requests.lock().unwrap();
+            *n += 1;
+            *n
+        };
+        let cut_by_ordinal = {
+            let mut cut = self.cut.lock().unwrap();
+            match *cut {
+                Some((at, how)) if at == ordinal => {
+                    *cut = None;
+                    self.fired.lock().unwrap().push(how);
+                    Some(how)
+                }
+                _ => None,
+            }
+        };
+        match cut_by_ordinal {
+            Some(How::NeverArrives) => {
+                return Box::pin(async { Err("injected: the request never arrived".to_string()) })
+            }
+            Some(How::AnswerLost) => {
+                let _ran = self.pipeline(&body, false);
+                return Box::pin(async { Err("injected: the answer was lost".to_string()) });
+            }
+            Some(How::Fails) => {
+                let answer = serde_json::to_vec(&self.pipeline(&body, true)).unwrap_or_default();
+                return Box::pin(async move { Ok((200, answer)) });
+            }
+            None => {}
+        }
         let cut = {
             let text = String::from_utf8_lossy(&body);
             let mut list = self.transport.lock().unwrap();
@@ -496,12 +600,12 @@ impl HttpPost for Sqlite {
                 return Box::pin(async { Err("injected: the request never arrived".to_string()) })
             }
             Some(true) => {
-                let _ran = self.pipeline(&body);
+                let _ran = self.pipeline(&body, false);
                 return Box::pin(async { Err("injected: the answer was lost".to_string()) });
             }
             None => {}
         }
-        let answer = serde_json::to_vec(&self.pipeline(&body)).unwrap_or_default();
+        let answer = serde_json::to_vec(&self.pipeline(&body, false)).unwrap_or_default();
         Box::pin(async move { Ok((200, answer)) })
     }
 }
