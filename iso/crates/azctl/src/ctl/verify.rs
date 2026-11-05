@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use azlin_proto::s3req::S3Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
 
@@ -27,6 +27,89 @@ pub struct Report {
     pub secs: f64,
     /// Nothing lost, wrong, unreadable or mismatched.
     pub ok: bool,
+}
+
+/// The `rollout_log` action of a verify run's audit row.
+pub const AUDIT_ACTION: &str = "verify";
+
+/// The version of [`AuditRow`].
+pub const AUDIT_V: u32 = 1;
+
+/// What a verify run leaves in `rollout_log` (`detail`, JSON): the numbers the trial report reads
+/// instead of matching text. The text row said "0 wrong, 0 unreadable, 0 missing" and left out
+/// the size and ETag mismatches, so a run that found those read as clean, and it carried neither
+/// the `--limit` nor the records, so a run that read three objects did too (REVIEW28 C6-7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditRow {
+    pub v: u32,
+    pub bucket: String,
+    pub objects: u64,
+    pub wrong: u64,
+    pub unreadable: u64,
+    pub missing: u64,
+    pub size: u64,
+    pub etag: u64,
+    /// How many objects were compared with recorded hashes (0: a run without `--records`, which
+    /// cannot find wrong bytes, only a size or ETag that disagrees).
+    pub records: u64,
+    /// The run stopped at `--limit`: it did not read the bucket.
+    pub limited: bool,
+    /// The run's own verdict ([`Report::ok`]).
+    pub ok: bool,
+}
+
+impl AuditRow {
+    /// The row of `rep`; `limited`: the run stopped at its `--limit`.
+    #[must_use]
+    pub fn of(rep: &Report, limited: bool) -> AuditRow {
+        AuditRow {
+            v: AUDIT_V,
+            bucket: rep.bucket.clone(),
+            objects: rep.objects,
+            wrong: rep.wrong_bytes.len() as u64,
+            unreadable: rep.unreadable.len() as u64,
+            missing: rep.missing_from_bucket.len() as u64,
+            size: rep.size_mismatch.len() as u64,
+            etag: rep.etag_mismatch.len() as u64,
+            records: rep.verified_against_records,
+            limited,
+            ok: rep.ok,
+        }
+    }
+
+    /// Anything lost, wrong, unreadable or mismatched.
+    #[must_use]
+    pub fn has_findings(&self) -> bool {
+        self.wrong + self.unreadable + self.missing + self.size + self.etag > 0
+    }
+
+    /// A run over the whole bucket that read at least one object and found nothing: the only
+    /// kind that is evidence of a clean bucket.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.ok && !self.has_findings() && self.objects > 0 && !self.limited
+    }
+}
+
+/// The audit row's `detail` for `rep`.
+#[must_use]
+pub fn audit_detail(rep: &Report, limited: bool) -> String {
+    let r = AuditRow::of(rep, limited);
+    serde_json::json!({
+        "v": r.v, "bucket": r.bucket, "objects": r.objects, "wrong": r.wrong,
+        "unreadable": r.unreadable, "missing": r.missing, "size": r.size, "etag": r.etag,
+        "records": r.records, "limited": r.limited, "ok": r.ok,
+    })
+    .to_string()
+}
+
+/// The audit row in `detail`; none for a row an older azctl wrote (text) or one of another
+/// version: it cannot say what the size and ETag checks found.
+#[must_use]
+pub fn read_audit(detail: &str) -> Option<AuditRow> {
+    serde_json::from_str::<AuditRow>(detail)
+        .ok()
+        .filter(|r| r.v == AUDIT_V)
 }
 
 pub struct VerifyOpts {
@@ -83,6 +166,8 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
     };
     let mut seen: Vec<String> = Vec::new();
     let mut token: Option<String> = None;
+    // the run ended at its --limit, with objects left unread
+    let mut limited = false;
     'outer: loop {
         let (st, _, body) = super::testing::send(
             &http,
@@ -93,6 +178,7 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
         for obj in &page.contents {
             if o.limit.map(|l| rep.objects >= l).unwrap_or(false) {
+                limited = true;
                 break 'outer;
             }
             rep.objects += 1;
@@ -169,19 +255,8 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         && rep.size_mismatch.is_empty()
         && rep.etag_mismatch.is_empty()
         && rep.missing_from_bucket.is_empty();
-    ctl.log_done(
-        "ctl",
-        "verify",
-        Some(&format!(
-            "{}: {} objects, {} wrong, {} unreadable, {} missing",
-            o.bucket,
-            rep.objects,
-            rep.wrong_bytes.len(),
-            rep.unreadable.len(),
-            rep.missing_from_bucket.len()
-        )),
-    )
-    .await;
+    ctl.log_done("ctl", AUDIT_ACTION, Some(&audit_detail(&rep, limited)))
+        .await;
     Ok(rep)
 }
 

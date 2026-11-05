@@ -4031,14 +4031,7 @@ async fn live_guard_unless(
 async fn record_suite(action: &str, what: &str, code: i32) {
     let Ok(d) = dev::load_dev() else { return };
     let _ = dev::dev_ctl(&d)
-        .rollout_log(
-            "ctl",
-            action,
-            Some(&format!(
-                "{what}: {}",
-                if code == 0 { "ok" } else { "FAILED" }
-            )),
-        )
+        .rollout_log("ctl", action, Some(&trial::suite_detail(what, code)))
         .await;
 }
 
@@ -5412,9 +5405,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     .rollout_log(
                         "ctl",
                         "test-differential",
-                        Some(&format!(
-                            "{ops} ops seed {seed}: {}",
-                            if code == 0 { "ok" } else { "FAILED" }
+                        Some(&trial::suite_detail(
+                            &format!("{ops} ops seed {seed}"),
+                            code,
                         )),
                     )
                     .await;

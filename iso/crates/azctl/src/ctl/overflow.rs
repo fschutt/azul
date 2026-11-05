@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use azlin_proto::creds::Perms;
 use azlin_proto::s3req::S3Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::config::{confirm, CtlConfig};
@@ -349,6 +349,66 @@ pub struct DrillDoc {
     pub detail: String,
 }
 
+/// The `rollout_log` action of a drill's audit row.
+pub const DRILL_ACTION: &str = "overflow-drill";
+
+/// The version of [`DrillRow`].
+pub const DRILL_V: u32 = 1;
+
+/// What a drill leaves in `rollout_log` (`detail`, JSON): the trial report reads `ok` from it. The
+/// text row said `FAILED: ...` for a drill that failed and the report ticked on any row at all
+/// (REVIEW28 X-AR3-NE7).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DrillRow {
+    pub v: u32,
+    pub block: String,
+    pub ok: bool,
+    pub objects: u64,
+    pub bytes: u64,
+    pub detail: String,
+}
+
+/// The audit row's `detail` for `doc`.
+#[must_use]
+pub fn drill_audit(doc: &DrillDoc) -> String {
+    json!({
+        "v": DRILL_V, "block": doc.block, "ok": doc.ok, "objects": doc.objects,
+        "bytes": doc.bytes, "detail": doc.detail,
+    })
+    .to_string()
+}
+
+/// The drill in `detail`: the JSON row, else a text row: the one an older azctl wrote
+/// (`<block>: ok: ...` or `<block>: FAILED: ...`) or the one the `azctl test overflow` suite writes
+/// (`<what>: <n> checks failed`, passed when it is 0); none for anything else.
+#[must_use]
+pub fn read_drill(detail: &str) -> Option<DrillRow> {
+    if let Ok(row) = serde_json::from_str::<DrillRow>(detail) {
+        return (row.v == DRILL_V).then_some(row);
+    }
+    let (block, rest) = detail.split_once(": ")?;
+    let failed_checks = rest
+        .strip_suffix(" checks failed")
+        .and_then(|n| n.parse::<u64>().ok());
+    let ok = if rest.starts_with("ok: ") {
+        true
+    } else if rest.starts_with("FAILED: ") {
+        false
+    } else if let Some(n) = failed_checks {
+        n == 0
+    } else {
+        return None;
+    };
+    Some(DrillRow {
+        v: 0,
+        block: block.to_string(),
+        ok,
+        objects: 0,
+        bytes: 0,
+        detail: rest.to_string(),
+    })
+}
+
 /// Writes, reads and deletes `objects` test objects through the overflow block; the outcome goes to
 /// `rollout_log` either way so the trial report sees failures too.
 pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
@@ -477,13 +537,7 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
         ),
         Err(e) => format!("FAILED: {e}"),
     };
-    ctl.log_done(
-        "ctl",
-        "overflow-drill",
-        Some(&format!("{}: {detail}", block.name)),
-    )
-    .await;
-    Ok(DrillDoc {
+    let doc = DrillDoc {
         block: block.name.clone(),
         ok: result.is_ok(),
         objects: o.objects,
@@ -491,7 +545,10 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
         write_secs: result.as_ref().ok().map(|(w, _)| *w),
         read_secs: result.as_ref().ok().map(|(_, r)| *r),
         detail,
-    })
+    };
+    ctl.log_done("ctl", DRILL_ACTION, Some(&drill_audit(&doc)))
+        .await;
+    Ok(doc)
 }
 
 pub fn drill_text(d: &DrillDoc) -> String {
