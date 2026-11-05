@@ -78,6 +78,7 @@ pub mod scrub;
 pub mod secret;
 #[cfg(feature = "shares")]
 pub mod shamir;
+pub mod shape;
 pub mod shard;
 pub mod share;
 pub mod sigv4;
