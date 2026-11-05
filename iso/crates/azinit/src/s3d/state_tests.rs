@@ -352,6 +352,21 @@ fn rf12_the_state_registry_is_one_table_and_each_row_states_its_carry() {
         .filter(|f| f.carry() == Carry::Highest)
         .collect();
     assert_eq!(highest, vec![StateFile::ReleaseFloor]);
+    // the memory of signed rows is merged over every copy (REVIEW28 B1-1); the pins (dev builds
+    // only) stay with the set
+    let merged: Vec<StateFile> = StateFile::ALL
+        .into_iter()
+        .filter(|f| f.carry() == Carry::Merge)
+        .collect();
+    assert_eq!(
+        merged,
+        vec![
+            StateFile::ControlSticky,
+            StateFile::MasterGenerations,
+            StateFile::ClusterMap,
+            StateFile::MapKeys
+        ]
+    );
     let mut names: Vec<&str> = StateFile::ALL.iter().map(|f| f.name()).collect();
     names.sort_unstable();
     names.dedup();
@@ -582,3 +597,321 @@ fn round2_a_home_flipping_back_merges_the_older_copy_s_revocations() {
 }
 
 const STICKY: &str = crate::s3d::control::STICKY_FILE;
+
+// ---- REVIEW28 B1-1: the node's memory of signed rows is merged, not replaced ----------------------
+
+/// The generation rows of `gens`, as the node writes them (`master-generations.json`, and the map
+/// keys' `map-keys.json`).
+fn rows(gens: &[u32]) -> Vec<u8> {
+    let rows: Vec<azlin_proto::master::GenerationRow> = gens
+        .iter()
+        .map(|g| azlin_proto::master::GenerationRow {
+            gen: *g,
+            pubkey: format!("key of {g}"),
+            vouched_by: None,
+            vouch: None,
+            activated_at: 10,
+        })
+        .collect();
+    serde_json::to_vec_pretty(&rows).unwrap()
+}
+
+/// The generations a rows file in `dir` holds.
+fn gens_in(dir: &Path, f: StateFile) -> Option<Vec<u32>> {
+    let bytes = std::fs::read(dir.join(f.name())).ok()?;
+    let rows: Vec<azlin_proto::master::GenerationRow> = serde_json::from_slice(&bytes).unwrap();
+    Some(rows.iter().map(|r| r.gen).collect())
+}
+
+/// A map file of `cluster` at `epoch`, stamped with where it came from.
+fn map_file(cluster: &str, epoch: u64, from: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "v": 1,
+        "memory": { "cluster": cluster, "epoch": epoch, "hash": format!("h{epoch}") },
+        "row": { "from": from },
+    }))
+    .unwrap()
+}
+
+fn map_from(dir: &Path) -> Option<String> {
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join(StateFile::ClusterMap.name())).ok()?)
+            .ok()?;
+    Some(v["row"]["from"].as_str()?.to_string())
+}
+
+/// The home flipped to a data disk (the SSD did not mount at one boot), which relearned from
+/// Turso, and flipped back: the newer set won whole and replaced the SSD's generations, map and
+/// map keys with what the data disk had relearned, or removed them where the data disk had none.
+/// A Turso restored from an old export would then be believed. The memory files are merged.
+#[test]
+fn round3_a_home_flipping_back_keeps_the_older_copy_s_generations() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(
+        ssd.path().join(StateFile::MasterGenerations.name()),
+        rows(&[1]),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::MasterGenerations.name()),
+        rows(&[2]),
+    )
+    .unwrap();
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(s.took_from.as_deref(), Some(d1.path()));
+    assert_eq!(
+        gens_in(ssd.path(), StateFile::MasterGenerations),
+        Some(vec![1, 2]),
+        "the SSD's generation from before the flip was dropped"
+    );
+    assert!(s.merged.contains(&StateFile::MasterGenerations));
+    assert_eq!(gens_in(d1.path(), StateFile::MasterGenerations), None);
+    // the data disk holds none: the SSD's file is not removed
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(
+        ssd.path().join(StateFile::MasterGenerations.name()),
+        rows(&[1]),
+    )
+    .unwrap();
+    std::fs::write(ssd.path().join(StateFile::MapKeys.name()), rows(&[5])).unwrap();
+    put(
+        d1.path(),
+        StateFile::EventsUnsent,
+        "whatever the newer set holds",
+    );
+    let s = settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(300),
+    );
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(
+        gens_in(ssd.path(), StateFile::MasterGenerations),
+        Some(vec![1]),
+        "the newer set held none, and the SSD's file was removed"
+    );
+    assert_eq!(gens_in(ssd.path(), StateFile::MapKeys), Some(vec![5]));
+}
+
+#[test]
+fn round3_a_home_flipping_back_keeps_the_higher_map_epoch() {
+    for (on_ssd, on_d1, winner) in [(9, 7, "ssd"), (7, 9, "d1"), (8, 8, "d1")] {
+        let ssd = tempfile::tempdir().unwrap();
+        let d1 = tempfile::tempdir().unwrap();
+        mark(ssd.path(), 100);
+        mark(d1.path(), 200);
+        std::fs::write(
+            ssd.path().join(StateFile::ClusterMap.name()),
+            map_file("eu1", on_ssd, "ssd"),
+        )
+        .unwrap();
+        std::fs::write(
+            d1.path().join(StateFile::ClusterMap.name()),
+            map_file("eu1", on_d1, "d1"),
+        )
+        .unwrap();
+        let s = settle(
+            &StateHome::at(ssd.path()),
+            &[d1.path().to_path_buf()],
+            UnixSecs::new(300),
+        );
+        assert_eq!(s.problems, Vec::<String>::new());
+        assert_eq!(
+            map_from(ssd.path()).as_deref(),
+            Some(winner),
+            "ssd epoch {on_ssd}, d1 epoch {on_d1}: the lower epoch won"
+        );
+    }
+    // the memory of another cluster than the first copy's is not this node's
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(
+        ssd.path().join(StateFile::ClusterMap.name()),
+        map_file("eu1", 3, "ssd"),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::ClusterMap.name()),
+        map_file("other", 99, "d1"),
+    )
+    .unwrap();
+    settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(300),
+    );
+    assert_eq!(
+        map_from(ssd.path()).as_deref(),
+        Some("d1"),
+        "the taken set's copy is the first, and the other cluster's epoch is not compared"
+    );
+}
+
+#[test]
+fn round3_a_home_flipping_back_unites_the_map_key_rows() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(ssd.path().join(StateFile::MapKeys.name()), rows(&[1, 3])).unwrap();
+    std::fs::write(d1.path().join(StateFile::MapKeys.name()), rows(&[2, 3])).unwrap();
+    let s = settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(300),
+    );
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(
+        gens_in(ssd.path(), StateFile::MapKeys),
+        Some(vec![1, 2, 3]),
+        "one row per generation, all of them"
+    );
+}
+
+/// The home that is the newest keeps its set, and an older copy on a data disk is merged in
+/// before it is removed.
+#[test]
+fn round3_an_older_sets_memory_is_merged_before_it_is_removed() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 300);
+    mark(d1.path(), 200);
+    std::fs::write(
+        ssd.path().join(StateFile::MasterGenerations.name()),
+        rows(&[2]),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::MasterGenerations.name()),
+        rows(&[1]),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::ClusterMap.name()),
+        map_file("eu1", 5, "d1"),
+    )
+    .unwrap();
+    let s = settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(400),
+    );
+    assert_eq!(s.took_from, None);
+    assert_eq!(
+        gens_in(ssd.path(), StateFile::MasterGenerations),
+        Some(vec![1, 2])
+    );
+    assert_eq!(
+        map_from(ssd.path()).as_deref(),
+        Some("d1"),
+        "the home had no map: the older copy's is kept"
+    );
+    assert_eq!(gens_in(d1.path(), StateFile::MasterGenerations), None);
+    assert_eq!(map_from(d1.path()), None);
+}
+
+/// A copy of a memory file that does not decode: the sticky file's stops the move (its test is
+/// above); another file's is left out of the merge and said, and the rest of the memory is kept.
+/// When it is the only copy it is carried as it was.
+#[test]
+fn round3_a_torn_copy_is_left_out_of_the_merge_and_the_good_one_is_kept() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(
+        ssd.path().join(StateFile::MasterGenerations.name()),
+        rows(&[1]),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::MasterGenerations.name()),
+        b"{torn",
+    )
+    .unwrap();
+    let s = settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(300),
+    );
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(
+        gens_in(ssd.path(), StateFile::MasterGenerations),
+        Some(vec![1]),
+        "the torn copy replaced the good one"
+    );
+    assert_eq!(s.left_out, vec![StateFile::MasterGenerations]);
+    // the only copy is torn: carried as it was (a start that cannot read it says so)
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(d1.path(), 200);
+    std::fs::write(
+        d1.path().join(StateFile::ClusterMap.name()),
+        b"ClusterMap of d1",
+    )
+    .unwrap();
+    let s = settle(
+        &StateHome::at(ssd.path()),
+        &[d1.path().to_path_buf()],
+        UnixSecs::new(300),
+    );
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(
+        std::fs::read(ssd.path().join(StateFile::ClusterMap.name())).unwrap(),
+        b"ClusterMap of d1"
+    );
+}
+
+/// A crash at any step is redone by the next start, and a start that has nothing to merge writes
+/// nothing: settling twice changes nothing.
+#[test]
+fn round3_settling_twice_changes_nothing() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(
+        ssd.path().join(StateFile::MasterGenerations.name()),
+        rows(&[1]),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::MasterGenerations.name()),
+        rows(&[2]),
+    )
+    .unwrap();
+    std::fs::write(
+        d1.path().join(StateFile::ClusterMap.name()),
+        map_file("eu1", 4, "d1"),
+    )
+    .unwrap();
+    put(d1.path(), StateFile::ControlSticky, "k1");
+    let home = StateHome::at(ssd.path());
+    let dirs = vec![d1.path().to_path_buf()];
+    let first = settle(&home, &dirs, UnixSecs::new(300));
+    assert_eq!(first.problems, Vec::<String>::new());
+    let before: Vec<Option<Vec<u8>>> = StateFile::ALL
+        .iter()
+        .map(|f| std::fs::read(home.file(*f)).ok())
+        .collect();
+    let again = settle(&home, &dirs, UnixSecs::new(400));
+    assert_eq!(again.problems, Vec::<String>::new());
+    assert_eq!(again.carried, Vec::<StateFile>::new());
+    assert_eq!(again.merged, Vec::<StateFile>::new());
+    assert_eq!(again.removed, Vec::<std::path::PathBuf>::new());
+    let after: Vec<Option<Vec<u8>>> = StateFile::ALL
+        .iter()
+        .map(|f| std::fs::read(home.file(*f)).ok())
+        .collect();
+    assert_eq!(before, after, "a second settle changed a file");
+}

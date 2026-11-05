@@ -9,8 +9,11 @@
 //! Each home carries a marker ([`MARKER`]) with the time it became the node's home. At start
 //! [`settle`] takes the set of the newest home the disks show, as a whole, and moves it: the copies
 //! left behind are removed, so the events a previous home did not send are not sent again at
-//! every start, and an older set never wins over a newer one (K4-12). Only the release floor stays
-//! everywhere: every copy counts and the highest wins ([`super::raise_floor_from`]).
+//! every start, and an older set never wins over a newer one (K4-12). The node's memory of signed
+//! rows (the sticky file, the generations and map keys it trusted, the newest map) is merged over
+//! every copy ([`Carry::Merge`]): a set that wins whole must not drop what an older copy
+//! remembered. Only the release floor stays everywhere: every copy counts and the highest wins
+//! ([`super::raise_floor_from`]).
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +35,13 @@ pub enum Carry {
     Move,
     /// Every copy counts and the highest wins: copied when the home lacks one, the copies stay.
     Highest,
+    /// A memory that only grows (signed rows seen, the newest map epoch, the keys and generations
+    /// trusted): on a home move the newest home's copy and every other copy are merged into the
+    /// home's file ([`StateFile::merge`]) before any copy is replaced or removed; the other
+    /// disks' copies are removed afterwards, as `Move`'s are. A home that flipped to a disk
+    /// that relearned from Turso and flipped back must not replace the SSD's memory with it: a
+    /// Turso restored from an old export would then be believed (REVIEW28 B1-1).
+    Merge,
 }
 
 /// The registry is one table (`registry!` below): each row a file of the node's state, its name
@@ -72,17 +82,17 @@ registry! {
     /// The control tables' cache.
     ControlCache => super::CONTROL_CACHE_FILE, Move;
     /// The signed rows' revocations and highest versions (K1-2: it was not carried before RF3).
-    ControlSticky => super::control::STICKY_FILE, Move;
+    ControlSticky => super::control::STICKY_FILE, Merge;
     /// The token-master generations pinned on first use.
     MasterPins => super::control::PINS_FILE, Move;
     /// The generation rows this node trusted.
-    MasterGenerations => super::control::REMEMBERED_FILE, Move;
+    MasterGenerations => super::control::REMEMBERED_FILE, Merge;
     /// The newest verified cluster map.
-    ClusterMap => super::map::MAP_FILE, Move;
+    ClusterMap => super::map::MAP_FILE, Merge;
     /// The map keys pinned on first use.
     MapPins => super::map::MAP_PINS_FILE, Move;
     /// The map-key rows trusted before.
-    MapKeys => super::map::MAP_KEYS_FILE, Move;
+    MapKeys => super::map::MAP_KEYS_FILE, Merge;
     /// The highest release this node ran: every copy counts, the highest wins (R01).
     ReleaseFloor => super::release_floor::FILE, Highest;
     /// The PG engine's own state (the repair pause, what must survive a restart).
@@ -109,6 +119,96 @@ registry! {
     FrozenGenerations => super::status::FROZEN_FILE, Move;
     /// The releases handed over to init, while the control row asks for them.
     Handovers => super::upgrade::HANDOVER_FILE, Move;
+}
+
+impl StateFile {
+    /// The bytes a home keeps of this file's `copies` (the first wins a tie; none for a file that
+    /// is not a [`Carry::Merge`] one). A copy that does not decode is an error when `strict`
+    /// (the sticky file: a copy that does not read stops the move); otherwise it is left out,
+    /// and when no copy decodes the result is none (the bytes stay as carried: a start that
+    /// cannot read them says so).
+    pub fn merge(self, copies: &[Vec<u8>], strict: bool) -> Result<Option<Vec<u8>>, String> {
+        fn decoded<T: serde::de::DeserializeOwned>(
+            name: &str,
+            copies: &[Vec<u8>],
+            strict: bool,
+        ) -> Result<Vec<T>, String> {
+            let mut out = Vec::new();
+            for c in copies {
+                match serde_json::from_slice::<T>(c) {
+                    Ok(v) => out.push(v),
+                    Err(e) if strict => return Err(format!("{name}: does not decode: {e}")),
+                    Err(_) => {}
+                }
+            }
+            Ok(out)
+        }
+        match self {
+            StateFile::ControlSticky => {
+                let all = decoded::<azlin_proto::rowsig::Sticky>(self.name(), copies, strict)?;
+                let mut it = all.into_iter();
+                let Some(mut merged) = it.next() else {
+                    return Ok(None);
+                };
+                for c in it {
+                    merged.merge_older(&c);
+                }
+                serde_json::to_vec(&merged)
+                    .map(Some)
+                    .map_err(|e| format!("{}: {e}", self.name()))
+            }
+            StateFile::MasterGenerations | StateFile::MapKeys => {
+                let all = decoded::<Vec<azlin_proto::master::GenerationRow>>(
+                    self.name(),
+                    copies,
+                    strict,
+                )?;
+                let mut it = all.into_iter();
+                let Some(mut merged) = it.next() else {
+                    return Ok(None);
+                };
+                for c in it {
+                    merged = azlin_proto::master::merge_remembered(&merged, &c);
+                }
+                serde_json::to_vec_pretty(&merged)
+                    .map(Some)
+                    .map_err(|e| format!("{}: {e}", self.name()))
+            }
+            StateFile::ClusterMap => {
+                // the copy of the highest epoch, the first on a tie; the memory of another
+                // cluster than the first copy's is not this node's
+                #[derive(serde::Deserialize)]
+                struct Head {
+                    memory: Memory,
+                }
+                #[derive(serde::Deserialize)]
+                struct Memory {
+                    cluster: String,
+                    epoch: u64,
+                }
+                let mut best: Option<(u64, &Vec<u8>)> = None;
+                let mut cluster: Option<String> = None;
+                for c in copies {
+                    let head = match serde_json::from_slice::<Head>(c) {
+                        Ok(h) => h,
+                        Err(e) if strict => {
+                            return Err(format!("{}: does not decode: {e}", self.name()))
+                        }
+                        Err(_) => continue,
+                    };
+                    let first = cluster.get_or_insert_with(|| head.memory.cluster.clone());
+                    if *first != head.memory.cluster {
+                        continue;
+                    }
+                    if best.is_none_or(|(e, _)| head.memory.epoch > e) {
+                        best = Some((head.memory.epoch, c));
+                    }
+                }
+                Ok(best.map(|(_, bytes)| bytes.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 /// The node's state home ([`super::state_home`]).
@@ -162,6 +262,12 @@ pub struct Settled {
     pub took_from: Option<PathBuf>,
     /// The files carried into the home.
     pub carried: Vec<StateFile>,
+    /// The memory files whose copies were merged into a file that differs from the one carried
+    /// or kept ([`Carry::Merge`]).
+    pub merged: Vec<StateFile>,
+    /// The memory files a copy of which did not decode and was left out of the merge (the
+    /// sticky file's stops the move instead).
+    pub left_out: Vec<StateFile>,
     /// Copies left behind elsewhere that were removed.
     pub removed: Vec<PathBuf>,
     /// What failed; with a problem nothing is removed anywhere, and the next start tries again.
@@ -190,35 +296,23 @@ fn remove_staging_left(home: &StateHome, s: &mut Settled) {
     }
 }
 
-/// The sticky file at `path`: none when there is none, an error when it does not read (its copy is
-/// then kept where it is: a problem stops every removal).
-fn read_sticky(path: &Path) -> Result<Option<azlin_proto::rowsig::Sticky>, String> {
-    match crate::util::safe_fs::read_regular(path, CARRY_MAX) {
-        Ok(b) => serde_json::from_slice(&b)
-            .map(Some)
-            .map_err(|e| format!("{}: does not decode: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+/// Every copy of the memory files ([`Carry::Merge`]) in `dir`, read before anything moves: a file
+/// that is not there is none, one that cannot be read is a problem (its copy is then kept where
+/// it is: a problem stops every removal).
+fn read_memories(dir: &Path, s: &mut Settled) -> Vec<(StateFile, Vec<u8>)> {
+    let mut out = Vec::new();
+    for f in StateFile::ALL
+        .into_iter()
+        .filter(|f| f.carry() == Carry::Merge)
+    {
+        let path = dir.join(f.name());
+        match crate::util::safe_fs::read_regular(&path, CARRY_MAX) {
+            Ok(b) => out.push((f, b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => s.problems.push(format!("{}: {e}", path.display())),
+        }
     }
-}
-
-/// Merges every copy in `copies` into the home's sticky file (the newest, after the carry): the
-/// revocations, revoked keys and link blocks of each, the highest version of each row
-/// ([`azlin_proto::rowsig::Sticky::merge_older`]). Written only when something was added.
-fn merge_stickies(home: &StateHome, copies: &[azlin_proto::rowsig::Sticky]) -> Result<(), String> {
-    let path = home.file(StateFile::ControlSticky);
-    let mut merged = read_sticky(&path)?.unwrap_or_default();
-    let before = merged.clone();
-    for c in copies {
-        merged.merge_older(c);
-    }
-    if merged == before {
-        return Ok(());
-    }
-    serde_json::to_vec(&merged)
-        .map_err(std::io::Error::other)
-        .and_then(|b| DurableFile::secret(&path).replace_creating_dirs(&b))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    out
 }
 
 /// Copies `from` into the home's `f` (a durable replace, mode 0600).
@@ -227,6 +321,74 @@ fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> 
     crate::util::safe_fs::read_regular(from, CARRY_MAX)
         .and_then(|b| to.replace_creating_dirs(&b))
         .map_err(|e| format!("{} -> {}: {e}", from.display(), to.path().display()))
+}
+
+/// Merges every copy of each memory file ([`Carry::Merge`]) into the home's file: the taken
+/// home's copy first (it wins a tie), then the home's own, then the other disks'. Written (durably,
+/// mode 0600) only when it differs from what the home holds now, so settling twice changes nothing.
+/// The sticky file's copy that does not decode is a problem; another file's is left out (a start
+/// that cannot read what it keeps says so, as it did before).
+fn merge_memories(
+    home: &StateHome,
+    take: Option<&Path>,
+    memories: &[(PathBuf, Vec<(StateFile, Vec<u8>)>)],
+    s: &mut Settled,
+) {
+    for f in StateFile::ALL
+        .into_iter()
+        .filter(|f| f.carry() == Carry::Merge)
+    {
+        let copy_in = |dir: &Path| {
+            memories
+                .iter()
+                .find(|(d, _)| d == dir)
+                .and_then(|(_, files)| files.iter().find(|(g, _)| *g == f))
+                .map(|(_, bytes)| bytes.clone())
+        };
+        let mut copies: Vec<Vec<u8>> = Vec::new();
+        copies.extend(take.and_then(copy_in));
+        copies.extend(copy_in(home.dir()));
+        for (d, _) in memories.iter().filter(|(d, _)| d != home.dir()) {
+            if Some(d.as_path()) != take {
+                copies.extend(copy_in(d));
+            }
+        }
+        if copies.is_empty() {
+            continue;
+        }
+        let strict = f == StateFile::ControlSticky;
+        let merged = match f.merge(&copies, strict) {
+            Ok(Some(m)) => m,
+            Ok(None) => continue,
+            Err(why) => {
+                s.problems.push(why);
+                return;
+            }
+        };
+        // a copy that did not decode is said, with the file
+        if !strict
+            && copies.iter().any(|c| {
+                f.merge(std::slice::from_ref(c), false)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            })
+        {
+            s.left_out.push(f);
+        }
+        let path = home.file(f);
+        let now = crate::util::safe_fs::read_regular(&path, CARRY_MAX).ok();
+        if now.as_deref() == Some(merged.as_slice()) {
+            continue;
+        }
+        match DurableFile::secret(&path).replace_creating_dirs(&merged) {
+            Ok(()) => s.merged.push(f),
+            Err(e) => {
+                s.problems.push(format!("{}: {e}", path.display()));
+                return;
+            }
+        }
+    }
 }
 
 /// Settles the node's state into `home` at start, from the data disks `dirs` (the home may be one
@@ -262,19 +424,12 @@ pub fn settle(
         return s;
     }
     remove_staging_left(home, &mut s);
-    // every copy of the node's memory of signed rows, the home's own before anything moves: merged
-    // into the home's below, so a set winning whole never drops another copy's revocations
-    let stickies: Vec<azlin_proto::rowsig::Sticky> = std::iter::once(home.dir())
+    // every copy of the node's memory of signed rows, the generations and map keys it trusted
+    // and the newest map, before anything moves: merged into the home's below, so a set winning
+    // whole never drops what another copy remembered (the home's own first, then each disk's)
+    let memories: Vec<(PathBuf, Vec<(StateFile, Vec<u8>)>)> = std::iter::once(home.dir())
         .chain(others.iter().copied())
-        .filter_map(
-            |d| match read_sticky(&d.join(StateFile::ControlSticky.name())) {
-                Ok(found) => found,
-                Err(why) => {
-                    s.problems.push(why);
-                    None
-                }
-            },
-        )
+        .map(|d| (d.to_path_buf(), read_memories(d, &mut s)))
         .collect();
     if !s.problems.is_empty() {
         // a copy that does not read: nothing moves over it, nothing is removed
@@ -298,7 +453,7 @@ pub fn settle(
                         Ok(()) => s.carried.push(f),
                         Err(e) => s.problems.push(e),
                     },
-                    (false, Carry::Move) => {
+                    (false, Carry::Move | Carry::Merge) => {
                         if let Err(e) = DurableFile::new(home.file(f)).remove() {
                             s.problems.push(format!("{}: {e}", home.file(f).display()));
                         }
@@ -348,10 +503,8 @@ pub fn settle(
             }
         }
     }
-    if s.problems.is_empty() && !stickies.is_empty() {
-        if let Err(why) = merge_stickies(home, &stickies) {
-            s.problems.push(why);
-        }
+    if s.problems.is_empty() {
+        merge_memories(home, take, &memories, &mut s);
     }
     if !s.problems.is_empty() {
         return s;
@@ -368,7 +521,7 @@ pub fn settle(
     for d in &others {
         let files = StateFile::ALL
             .into_iter()
-            .filter(|f| f.carry() == Carry::Move)
+            .filter(|f| matches!(f.carry(), Carry::Move | Carry::Merge))
             .map(|f| d.join(f.name()))
             .chain(std::iter::once(d.join(MARKER)));
         for p in files {
