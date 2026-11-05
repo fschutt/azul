@@ -291,9 +291,15 @@ pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
 pub const DEV_META_SSD_ENV: &str = "AZLIN_DEV_META_SSD";
 
 /// Where the state lives: the local settings' folder (the CLI: `$AZLIN_DEV_STATE`), else the
-/// checkout's `iso/dev/state`, else `~/.local/share/azlin/dev` (`localcfg::discover`).
+/// checkout's `iso/dev/state`, else `~/.local/share/azlin/dev` (`localcfg::discover`). When no
+/// folder can be found: a path nothing can be read from or created under, never `.` (REVIEW28
+/// X-AR4-22). What creates or removes the folder ([`up`], [`down`], the kernel test) asks
+/// [`super::statedir::StateDir::locate`] itself and stops with its error.
 pub fn state_dir() -> PathBuf {
-    super::localrun::path(crate::localcfg::Tool::StateDir).unwrap_or_else(|_| PathBuf::from("."))
+    // collapse-ok: a reader of a folder nobody found reads nothing; creating or removing it
+    // locates it with the error
+    super::statedir::StateDir::locate()
+        .map_or_else(|_| super::statedir::nowhere(), |d| d.path().to_path_buf())
 }
 
 /// The repository root (the directory holding `iso/Cargo.toml`), found from the current dir or the binary.
@@ -921,8 +927,9 @@ async fn up_inner(
         super::vm::qemu_ready(&t)?;
         Some(t)
     };
-    let dir = state_dir();
-    std::fs::create_dir_all(&dir)?;
+    let state = super::statedir::StateDir::locate()?;
+    state.make()?;
+    let dir = state.path().to_path_buf();
     if dev_json_path().exists() {
         say!(
             "dev environment already up ({}); run `azctl dev down` first",
@@ -941,9 +948,9 @@ async fn up_inner(
             "wiping the previous environment's state in {}",
             dir.display()
         );
-        for sub in ["sqld", "nodes", "token", "lb", "config"] {
-            let _ = std::fs::remove_dir_all(dir.join(sub));
-        }
+        // only a folder this stack made: the state folder is never `.`, the home folder or a
+        // folder of other things (REVIEW28 C2-21)
+        state.wipeable()?.wipe_previous();
         // a process that runs keeps its pid file and its log (the stack's mock host, started
         // before this; a stray, which `dev down` can then still stop)
         let live: Vec<String> = std::fs::read_dir(&dir)?
@@ -2564,11 +2571,24 @@ fn keep_logs(root: &Path, dir: &Path, to: &Path) {
 }
 
 pub async fn down(wipe: bool) -> anyhow::Result<()> {
-    let dir = state_dir();
+    // no folder found: nothing runs here to stop, and a wipe has nothing it may delete (it used to
+    // delete `.`, REVIEW28 C2-21)
+    let state = match super::statedir::StateDir::locate() {
+        Ok(s) => s,
+        Err(e) if wipe => return Err(e),
+        Err(_) => {
+            say!("nothing to stop");
+            return Ok(());
+        }
+    };
+    let dir = state.path().to_path_buf();
     if !dir.exists() {
         say!("nothing to stop");
         return Ok(());
     }
+    // the proof before anything stops: a folder that is no state folder is refused with the
+    // environment still running, and it is checked while dev.json and plan.json are there
+    let proof = if wipe { Some(state.wipeable()?) } else { None };
     if let Ok(dev) = load_dev() {
         for nd in &dev.nodes {
             say!("{}: stopping", nd.name);
@@ -2605,12 +2625,12 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(dir.join(super::stack::PLAN_FILE));
     super::stack::clear_marker(&dir);
     super::devenv::clear_marker();
-    if wipe {
+    if let Some(proof) = proof {
         // a test harness keeps the env's logs past the wipe (`AZLIN_KEEP_LOGS=<dir>`)
         if let Ok(keep) = crate::ctx::var("AZLIN_KEEP_LOGS") {
             keep_logs(&dir, &dir, Path::new(&keep));
         }
-        std::fs::remove_dir_all(&dir)?;
+        proof.wipe()?;
         say!("stopped and wiped {}", dir.display());
     } else {
         say!(

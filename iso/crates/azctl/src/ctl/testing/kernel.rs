@@ -132,9 +132,18 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
 
 pub async fn boot_test(target: Target, keep: bool) -> Suite {
     let mut suite = Suite::new(&format!("kernel/{}", target.name()));
-    let dir = super::super::dev::state_dir()
-        .join("kernel-test")
-        .join(target.name());
+    // under the located state folder, a full path: with none found there is nothing to remove or
+    // make (REVIEW28 X-AR4-22: it removed `./kernel-test`)
+    let state = match super::super::statedir::StateDir::locate() {
+        Ok(s) => s,
+        Err(e) => {
+            suite
+                .run_text("state dir", || async { Err(format!("{e:#}")) })
+                .await;
+            return suite;
+        }
+    };
+    let dir = state.path().join("kernel-test").join(target.name());
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         suite
