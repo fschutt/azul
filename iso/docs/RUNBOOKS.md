@@ -670,10 +670,14 @@ Before it is needed (once, and in the drill):
 During the outage:
 ```sh
 azctl token --listen 127.0.0.1:8081 --state /var/lib/azlin-token \
-  --control-url libsql://<db>.turso.io --control-token "$(cat token-server.control_token)" \
-  --token-master token-master.txt --issuer-keys issuer-keys.json --webhook-secret webhook-secret.txt \
+  --control-url libsql://<db>.turso.io --control-token /etc/azlin/token-server.control_token \
+  --token-master /etc/azlin/token-master.txt --issuer-keys /etc/azlin/issuer-keys.json \
+  --webhook-secret /etc/azlin/webhook-secret.txt \
   --map-key <anchor> --cluster eu1 --base-url https://token.<failover domain>
 ```
+A secret switch takes a file name (use absolute paths: the working directory of a service is not
+yours) or the value itself. A name that is not a readable file stops the server; it is never taken
+as the secret. `--webhook-secret` takes 24 characters at least.
 Then point the token server's name at the VM at the second DNS provider. Devices find it only where
 their token URL resolves there (AzDrive keeps one token URL per drive: that half is AzDrive's). When
 Cloudflare is back: stop the VM's server first, then move the name back; the Worker's hourly upkeep
