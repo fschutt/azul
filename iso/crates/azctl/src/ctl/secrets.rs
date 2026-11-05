@@ -479,6 +479,27 @@ pub fn yaml_set(text: &str, key: &str, value: &str) -> String {
 }
 
 pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
+    put(cfg, path, |_| Some(value.to_string())).map(|_| ())
+}
+
+/// [`set`] unless `path` holds a value already: true when it was set, false when a value was
+/// there and nothing was changed. The file is read after the store was brought up to date, so a
+/// value another computer set meanwhile is never written over (`paysetup::cash_key`: a new key
+/// would make every open activation code worthless).
+pub fn set_if_absent(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<bool> {
+    put(cfg, path, |current| match current {
+        Some(v) if !v.trim().is_empty() => None,
+        _ => Some(value.to_string()),
+    })
+}
+
+/// Changes the secret `path` to what `decide` makes of the value the (up to date) file holds now;
+/// true when it wrote, false when `decide` kept what was there.
+fn put(
+    cfg: &CtlConfig,
+    path: &str,
+    decide: impl FnOnce(Option<&str>) -> Option<String>,
+) -> anyhow::Result<bool> {
     let repo = repo(cfg, true)?;
     let (file, key) = path
         .rsplit_once('.')
@@ -489,6 +510,9 @@ pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
     } else {
         String::new()
     };
+    let Some(value) = decide(yaml_get(&plain, key).as_deref()) else {
+        return Ok(false);
+    };
     // an environment's first secret makes its folder (CHAOSBLOCK28 cli: `providers add` in dev
     // failed with "secrets/dev/provider-dedicated.yaml.age: No such file or directory")
     if let Some(dir) = p.parent() {
@@ -496,9 +520,10 @@ pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
     }
     replace(
         &p,
-        &encrypt(&repo, yaml_set(&plain, key, value).as_bytes())?,
+        &encrypt(&repo, yaml_set(&plain, key, &value).as_bytes())?,
     )?;
-    commit_and_push(cfg, &repo, &format!("secrets: set {path}"))
+    commit_and_push(cfg, &repo, &format!("secrets: set {path}"))?;
+    Ok(true)
 }
 
 /// Sets each of `values` (`file.key`, value) in `env`'s files of the secrets store where its
@@ -2555,5 +2580,34 @@ mod tests {
             super::super::out::NOT_CONFIGURED
         );
         assert!(format!("{e:#}").contains("secrets init"), "{e:#}");
+    }
+
+    /// REVIEW28 C6-20: `secrets::set` wrote over a value another computer had set meanwhile (the
+    /// local clone was behind and `set` pulls); `set_if_absent` reads the file after the pull and
+    /// writes only where nothing is stored.
+    #[test]
+    fn c6_20_set_if_absent_writes_only_where_nothing_is_stored() {
+        use super::super::keychain::tests::{run_with, Counting};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("secrets init --local");
+        let path = "trial/token-server.cash_key";
+        // the template holds the key empty: that is nothing stored
+        assert_eq!(get(&cfg, path).unwrap(), "");
+        assert!(set_if_absent(&cfg, path, "first").unwrap());
+        assert_eq!(get(&cfg, path).unwrap(), "first");
+        assert!(
+            !set_if_absent(&cfg, path, "second").unwrap(),
+            "C6-20: a stored value was written over"
+        );
+        assert_eq!(get(&cfg, path).unwrap(), "first");
+        // a file or a folder that is not there yet is made
+        assert!(set_if_absent(&cfg, "fresh/provider-x.user", "suite").unwrap());
+        assert_eq!(get(&cfg, "fresh/provider-x.user").unwrap(), "suite");
+        // set still replaces
+        set(&cfg, path, "third").unwrap();
+        assert_eq!(get(&cfg, path).unwrap(), "third");
     }
 }

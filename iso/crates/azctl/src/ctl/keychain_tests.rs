@@ -46,6 +46,11 @@ impl Counting {
         self.locked.store(locked, Ordering::SeqCst);
     }
 
+    /// The next `n` reads fail with [`LOCKED`], then it answers (a prompt cancelled once).
+    pub(crate) fn fail_next_reads(&self, n: usize) {
+        self.fail_next.store(n, Ordering::SeqCst);
+    }
+
     /// What is stored as `name`, looked at without a read that counts or fails.
     pub(crate) fn held(&self, name: &str) -> Option<String> {
         self.items.lock().unwrap().get(name).cloned()

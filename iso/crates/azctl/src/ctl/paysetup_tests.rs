@@ -295,3 +295,84 @@ async fn the_webhook_test_verdict_matches_the_token_servers_answer() {
         );
     }
 }
+
+/// REVIEW28 C6-20: `workers::stored_file` read `None` for a secrets store that did not open, a
+/// file that was not there and a file that did not decrypt alike, and `cash_key` took `None` for
+/// "no cash key stored": it made a new one and stored it. When the first decryption failed (a
+/// cancelled keychain prompt) and the second, inside `secrets::set`, worked, the stored key was
+/// written over, and every activation code issued under it stopped verifying.
+#[test]
+fn c6_20_a_cash_key_is_not_made_when_the_stored_file_cannot_be_read() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    let path = "trial/token-server.cash_key";
+    secrets::set(&cfg, path, "the-key-of-the-open-codes").expect("secrets set");
+
+    // one prompt cancelled: the first decryption fails, the second would work
+    store.fail_next_reads(1);
+    let e = cash_key(&cfg, "trial")
+        .expect_err("C6-20: a stored file that did not open was taken for no cash key");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains(LOCKED),
+        "the keychain's reason is the error's: {said}"
+    );
+    assert_eq!(super::super::out::kind_of(&e), out::FAILED, "{said}");
+    assert_eq!(
+        secrets::get(&cfg, path).unwrap(),
+        "the-key-of-the-open-codes",
+        "C6-20: the stored cash key was written over"
+    );
+
+    // it opens: a key that is stored stays (the refusal), and none stored makes one
+    let e = cash_key(&cfg, "trial").expect_err("a cash key is stored");
+    assert_eq!(super::super::out::kind_of(&e), out::REFUSED);
+    secrets::set(&cfg, path, "").unwrap();
+    cash_key(&cfg, "trial").expect("no key stored: one is made");
+    assert_ne!(secrets::get(&cfg, path).unwrap(), "");
+}
+
+/// C6-20: the payments setup says its secrets show as not stored because the stored file could not
+/// be read, not because they are missing.
+#[test]
+fn c6_20_the_payments_doc_says_when_the_stored_file_could_not_be_read() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    secrets::set(
+        &cfg,
+        "trial/token-server.provider_stripe_webhook_secret",
+        "whsec_1",
+    )
+    .unwrap();
+    secrets::set(&cfg, "trial/token-server.cash_key", "k").unwrap();
+    let d = doc(&cfg, "trial");
+    assert_eq!(d.problem, None);
+    assert!(d.cash_key);
+    let stripe = d.providers.iter().find(|p| p.id == "stripe").unwrap();
+    assert!(stripe
+        .secrets
+        .iter()
+        .any(|s| s.what == "webhook_secret" && s.stored));
+
+    store.lock_up(true);
+    let d = doc(&cfg, "trial");
+    let why = d.problem.clone().expect("the doc says why");
+    assert!(why.contains(LOCKED), "{why}");
+    assert!(!d.cash_key, "nothing was read");
+    // the JSON of a doc without a problem has none (the field is added, not always there)
+    store.lock_up(false);
+    let json = serde_json::to_value(doc(&cfg, "trial")).unwrap();
+    assert!(json.get("problem").is_none(), "{json}");
+    let json = serde_json::to_value(&d).unwrap();
+    assert!(json.get("problem").is_some(), "{json}");
+}

@@ -310,3 +310,88 @@ fn n14_the_status_page_is_answered_from_the_edge_cache_before_turso_is_read() {
     assert!(get < db && db < put, "cache, then Turso, then the cache");
     assert!(fetch.contains("max-age=60"), "the cache keeps it a minute");
 }
+
+/// REVIEW28 C6-20: a store that is not there, a file that is not there, a file that did not open
+/// and a file that did are four states, in three answers: `cash_key` made a new key for the third.
+#[test]
+fn c6_20_a_stored_file_is_absent_failed_or_found() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let mut cfg = CtlConfig::default();
+    assert_eq!(
+        stored_file(&cfg, "trial", "token-server"),
+        Read::Absent,
+        "no secrets store: nothing is stored"
+    );
+    secrets::init(&mut cfg, true).expect("secrets init");
+    assert_eq!(
+        stored_file(&cfg, "nowhere", "token-server"),
+        Read::Absent,
+        "a store with no such file"
+    );
+    secrets::set(&cfg, "trial/token-server.webhook_secret", "whsec_1").unwrap();
+    match stored_file(&cfg, "trial", "token-server") {
+        Read::Found(t) => assert!(t.contains("whsec_1"), "{t}"),
+        other => panic!("the file that opens: {other:?}"),
+    }
+    store.lock_up(true);
+    match stored_file(&cfg, "trial", "token-server") {
+        Read::Failed(why) => assert!(why.contains(LOCKED), "{why}"),
+        other => panic!("C6-20: a file whose key could not be read: {other:?}"),
+    }
+    store.lock_up(false);
+    let repo = secrets::repo(&cfg, false).unwrap();
+    std::fs::write(
+        repo.join("trial").join("watcher.yaml.age"),
+        "not an age file",
+    )
+    .unwrap();
+    assert!(
+        matches!(stored_file(&cfg, "trial", "watcher"), Read::Failed(_)),
+        "a file that is no age file did not open"
+    );
+    assert_eq!(stored_text(&Read::Found("x".to_string())), Some("x"));
+    assert_eq!(stored_text(&Read::Absent), None);
+    assert_eq!(stored_text(&Read::Failed("why".to_string())), None);
+}
+
+/// C6-20: the Worker rows say why their secrets show as not stored when the stored file could
+/// not be read, and a push does not go on with a plan made of nothing.
+#[tokio::test]
+async fn c6_20_a_worker_row_and_a_push_say_the_stored_file_could_not_be_read() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let io =
+        run_with(&store, dir.path()).with_var("AZLIN_SECRET_TRIAL_CLOUDFLARE_ACCOUNT_ID", "acc1");
+    let (_run, _entered) = crate::ctx::begin(io);
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    secrets::set(&cfg, "trial/token-server.webhook_secret", "whsec_1").unwrap();
+    store.lock_up(true);
+    let doc = status(&cfg, "trial").await;
+    let row = doc
+        .worker(Worker::TokenServer)
+        .expect("the token server row");
+    let why = row.problem.as_deref().expect("the row says why");
+    assert!(why.contains(LOCKED), "{why}");
+    let e = push_secrets(&cfg, "trial", Worker::TokenServer, true)
+        .await
+        .expect_err("a plan made of an unread file");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(super::super::out::kind_of(&e), out::FAILED);
+    store.lock_up(false);
+    let doc = status(&cfg, "trial").await;
+    let row = doc.worker(Worker::TokenServer).expect("the row");
+    assert!(
+        row.problem.as_deref().is_none_or(|p| !p.contains(LOCKED)),
+        "{:?}",
+        row.problem
+    );
+    assert!(row
+        .secrets
+        .iter()
+        .any(|r| r.var == "WEBHOOK_SECRET" && r.stored));
+}

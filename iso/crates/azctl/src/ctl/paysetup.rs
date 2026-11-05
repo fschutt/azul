@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::config::CtlConfig;
+use super::keychain::Read;
 use super::out::{self, Action};
 use super::workers::{self, Worker};
 
@@ -201,6 +202,10 @@ pub struct PaymentsDoc {
     /// Cash by post: the activation codes' key and the postal address are stored.
     pub cash_key: bool,
     pub cash_mail_to: bool,
+    /// Why the token server's stored file could not be read, when it could not: its secrets show
+    /// as not stored then because nothing was read, not because they are missing (C6-20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 impl PaymentsDoc {
@@ -268,40 +273,58 @@ pub fn doc(cfg: &CtlConfig, env: &str) -> PaymentsDoc {
     let vars = workers::config_of(cfg, env, Worker::TokenServer)
         .map(|c| c.vars)
         .unwrap_or_default();
-    let stored = workers::stored_file(cfg, env, "token-server");
+    let read = workers::stored_file(cfg, env, "token-server");
+    let problem = read
+        .failure()
+        .map(|why| format!("the stored secrets of {env} could not be read: {why}"));
+    let stored = workers::stored_text(&read);
     let base = base_url(cfg, env, &vars);
     let has = |key: &str| {
         stored
-            .as_deref()
             .and_then(|t| super::secrets::yaml_get(t, key))
             .is_some_and(|v| !v.trim().is_empty())
     };
     PaymentsDoc {
         env: env.to_string(),
         local,
-        providers: setups(stored.as_deref(), &vars, base.as_deref()),
+        providers: setups(stored, &vars, base.as_deref()),
         base_url: base,
         cash_key: has("cash_key"),
         cash_mail_to: has("cash_mail_to"),
+        problem,
     }
 }
 
 /// Makes the cash-by-post codes' key and stores it as the token server's secret; a key stored
-/// before stays (a new one would make every open activation code worthless).
+/// before stays (a new one would make every open activation code worthless), and so does one that
+/// could not be read: a file that did not open is no file without the key (C6-20).
 pub fn cash_key(cfg: &CtlConfig, env: &str) -> anyhow::Result<Action> {
-    let stored = workers::stored_file(cfg, env, "token-server");
-    if stored
-        .as_deref()
-        .and_then(|t| super::secrets::yaml_get(t, "cash_key"))
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        return Err(out::err(
+    let refused = || {
+        out::err(
             out::REFUSED,
             "a cash key is stored already: a new one would make every open activation code worthless",
-        ));
+        )
+    };
+    match workers::stored_file(cfg, env, "token-server") {
+        Read::Failed(why) => {
+            return Err(out::err(
+                out::FAILED,
+                format!("the stored secrets of {env} could not be read ({why}): no key was made, the stored one is untouched"),
+            ))
+        }
+        Read::Found(t)
+            if super::secrets::yaml_get(&t, "cash_key").is_some_and(|v| !v.trim().is_empty()) =>
+        {
+            return Err(refused())
+        }
+        Read::Found(_) | Read::Absent => {}
     }
     let key = azlin_proto::b64(&azlin_proto::keys::Seed::generate().0);
-    super::secrets::set(cfg, &format!("{env}/token-server.cash_key"), &key)?;
+    // the store is brought up to date and the file read again under it: a key another computer set
+    // meanwhile (this clone was behind) stays
+    if !super::secrets::set_if_absent(cfg, &format!("{env}/token-server.cash_key"), &key)? {
+        return Err(refused());
+    }
     let mut a = Action::new(
         "golive cash-key",
         false,

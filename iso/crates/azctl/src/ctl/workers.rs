@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::CtlConfig;
+use super::keychain::Read;
 use super::out::{self, Action};
 use super::providers::{cloudflare, Api};
 use super::secrets;
@@ -475,13 +476,44 @@ impl WorkersDoc {
     }
 }
 
-/// The plain text of the secrets store's file `<env>/<file>.yaml`, opened once.
-pub(super) fn stored_file(cfg: &CtlConfig, env: &str, file: &str) -> Option<String> {
-    let repo = secrets::repo(cfg, false).ok()?;
-    let data = std::fs::read(repo.join(env).join(format!("{file}.yaml.age"))).ok()?;
-    secrets::decrypt(&data)
-        .ok()
-        .map(|p| String::from_utf8_lossy(&p).to_string())
+/// The plain text of the secrets store's file `<env>/<file>.yaml`, opened once: [`Read::Absent`]
+/// when there is no store or no such file; [`Read::Failed`] when the file is there and did not open
+/// (the store, the read, the identity, the decryption). Not stored and not read are two states
+/// (C6-20: `cash_key` made a new key where the stored one only failed to decrypt).
+pub(super) fn stored_file(cfg: &CtlConfig, env: &str, file: &str) -> Read<String> {
+    let repo = match secrets::repo(cfg, false) {
+        Ok(r) => r,
+        // no secrets store is set up at all: nothing is stored in it
+        Err(e) if out::kind_of(&e) == out::NOT_CONFIGURED => return Read::Absent,
+        Err(e) => return Read::Failed(format!("{e:#}")),
+    };
+    let path = repo.join(env).join(format!("{file}.yaml.age"));
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
+        Err(e) => return Read::Failed(format!("{}: {e}", path.display())),
+    };
+    match secrets::decrypt(&data) {
+        Ok(p) => Read::Found(String::from_utf8_lossy(&p).to_string()),
+        Err(e) => Read::Failed(format!("{}: {e:#}", path.display())),
+    }
+}
+
+/// The text of a stored file that was read; none for one that is not there and for one that could
+/// not be read (the caller shows [`Read::failure`] beside it).
+pub(super) fn stored_text(r: &Read<String>) -> Option<&str> {
+    match r {
+        Read::Found(t) => Some(t.as_str()),
+        Read::Absent | Read::Failed(_) => None,
+    }
+}
+
+/// Adds `msg` to the problem a row or a page already has.
+pub(super) fn add_problem(slot: &mut Option<String>, msg: String) {
+    *slot = Some(match slot.take() {
+        Some(p) => format!("{p}; {msg}"),
+        None => msg,
+    });
 }
 
 /// The secret rows of `worker`: which keys the stored file has a value for, which names
@@ -602,7 +634,15 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
         } else if doc.cloudflare && s.problem.is_none() {
             s.problem = Some("Cloudflare did not list the Workers".to_string());
         }
-        s.secrets = secret_rows(w, stored.as_deref(), at_cf.as_deref());
+        // a stored file that did not open is no file with nothing in it: its rows say not stored
+        // only because nothing was read, and the row says so
+        if let Some(why) = stored.failure() {
+            add_problem(
+                &mut s.problem,
+                format!("the stored secrets of {env} could not be read: {why}"),
+            );
+        }
+        s.secrets = secret_rows(w, stored_text(&stored), at_cf.as_deref());
         doc.workers.push(s);
     }
     doc
@@ -653,7 +693,13 @@ pub async fn push_secrets(
     let acct = need_account(cfg, env)?;
     let c = config_for_change(cfg, env, worker)?;
     let stored = stored_file(cfg, env, worker.target().file);
-    let rows = secret_rows(worker, stored.as_deref(), None);
+    if let Some(why) = stored.failure() {
+        return Err(out::err(
+            out::FAILED,
+            format!("the stored secrets of {env} could not be read ({why}): nothing was sent"),
+        ));
+    }
+    let rows = secret_rows(worker, stored_text(&stored), None);
     let mut a = Action::new(
         "golive worker push",
         dry_run,
