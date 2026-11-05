@@ -313,3 +313,104 @@ async fn the_image_build_is_started_on_the_default_branch_with_the_tag_as_its_in
         "no workflow file name"
     );
 }
+
+// ---- REVIEW28 C2-15: an artifact is held to its size and a ZIP to a ratio ---------------------------
+
+/// A run's artifact whose download is longer than GitHub lists it is refused, as soon as it is seen
+/// to be (its `content-length`, or the bytes that arrive), and nothing stays in the staging folder.
+/// The download wrote chunks to disk without a cap: a hostile run's artifact filled the disk before
+/// any check ran.
+#[tokio::test]
+async fn c2_15_a_download_longer_than_the_listed_size_is_refused_and_leaves_nothing() {
+    let server = StubServer::start(|r: &Seen| match r.path.as_str() {
+        "/repos/acme/azul-apps/actions/artifacts/9/zip" => {
+            // 2 MiB: more than the 10 bytes GitHub lists and the megabyte of slack
+            Reply::bytes(200, vec![7u8; 2 * 1024 * 1024])
+        }
+        _ => Reply::text(404, ""),
+    });
+    let artifact = Artifact {
+        id: 9,
+        name: "image-x".into(),
+        expired: false,
+        size_in_bytes: Some(10),
+    };
+    assert_eq!(artifact.download_cap(), 10 + 1024 * 1024);
+    let stage = tempfile::tempdir().unwrap();
+    let e = client(&server.base)
+        .download_artifact(&artifact, stage.path())
+        .await
+        .expect_err("longer than listed");
+    let text = format!("{e:#}");
+    assert!(text.contains("longer than the"), "{text}");
+    let left: Vec<_> = std::fs::read_dir(stage.path()).unwrap().flatten().collect();
+    assert!(left.is_empty(), "the partial ZIP stays: {left:?}");
+}
+
+/// The cap is the listed size and a little more, never more than the absolute one, and without a
+/// listed size the absolute one.
+#[test]
+fn c2_15_the_download_cap_is_the_listed_size_and_never_past_the_absolute_one() {
+    let a = |n: Option<u64>| Artifact {
+        id: 1,
+        name: "x".into(),
+        expired: false,
+        size_in_bytes: n,
+    };
+    assert_eq!(a(None).download_cap(), DOWNLOAD_MAX);
+    assert_eq!(a(Some(0)).download_cap(), 1024 * 1024);
+    assert_eq!(a(Some(u64::MAX)).download_cap(), DOWNLOAD_MAX);
+}
+
+/// A ZIP that unpacks to far more than itself is refused before a byte is written: 8 MiB of zeros
+/// deflate to a few kilobytes.
+#[test]
+fn c2_15_a_zip_bomb_is_refused_by_its_ratio_before_anything_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let zip_path = dir.path().join("bomb.zip");
+    let mut out = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut out);
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("zeros", deflated).unwrap();
+        w.write_all(&vec![0u8; 8 * 1024 * 1024]).unwrap();
+        w.finish().unwrap();
+    }
+    let bytes = out.into_inner();
+    assert!(
+        (bytes.len() as u64) * UNZIP_RATIO + 1024 * 1024 < 8 * 1024 * 1024,
+        "the test's ZIP must be a bomb by the ratio: {} bytes",
+        bytes.len()
+    );
+    std::fs::write(&zip_path, &bytes).unwrap();
+    let e = unzip(&zip_path, &stage).expect_err("a bomb");
+    assert!(
+        format!("{e:#}").contains("refused, nothing was unpacked"),
+        "{e:#}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&stage).unwrap().count(),
+        0,
+        "nothing of a refused ZIP is written"
+    );
+}
+
+/// The members of a ZIP that add up to more than the absolute cap are refused, by the sizes it
+/// declares; a ZIP within both caps unpacks.
+#[test]
+fn c2_15_members_that_add_up_past_the_cap_are_refused_and_a_zip_within_it_unpacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let zip_path = dir.path().join("two.zip");
+    std::fs::write(&zip_path, zip_of(&[("a", &[1u8; 600]), ("b", &[2u8; 600])])).unwrap();
+    let e = unzip_capped(&zip_path, &stage, 1000, 20).expect_err("1200 bytes past a cap of 1000");
+    assert!(format!("{e:#}").contains("more than"), "{e:#}");
+    assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
+    let ok = unzip_capped(&zip_path, &stage, 2000, 20).unwrap();
+    assert_eq!(ok.len(), 2);
+    assert_eq!(std::fs::read(stage.join("b")).unwrap(), vec![2u8; 600]);
+}

@@ -30,6 +30,23 @@ const API_VERSION: &str = "2022-11-28";
 /// How long an artifact's download may take: a disk image is hundreds of megabytes.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
+/// The most bytes an artifact's download may be, when GitHub does not say how long it is (it
+/// holds a kernel, an ISO and a disk image: some hundred megabytes). REVIEW28 C2-15.
+pub const DOWNLOAD_MAX: u64 = 4 * 1024 * 1024 * 1024;
+
+/// What a download may exceed the size GitHub lists for the artifact by.
+const DOWNLOAD_SLACK: u64 = 1024 * 1024;
+
+/// The most bytes the members of an artifact's ZIP may add up to.
+pub const UNZIP_MAX: u64 = 8 * 1024 * 1024 * 1024;
+
+/// How many times its own size a ZIP may unpack to: its members are compressed images and short
+/// texts, a ratio past this is a bomb. A member stored whole is 1.
+pub const UNZIP_RATIO: u64 = 20;
+
+/// What an unpacking may exceed the ratio by (a ZIP of small texts).
+const UNZIP_SLACK: u64 = 1024 * 1024;
+
 /// One repository on GitHub, with the token that reads it.
 pub struct GitHub {
     /// The API's address ([`API`]; a stand-in server in the tests).
@@ -48,6 +65,19 @@ pub struct Artifact {
     /// GitHub deleted its files (they are kept for a limited time).
     #[serde(default)]
     pub expired: bool,
+    /// The size of its ZIP as GitHub lists it: what a download is held to.
+    #[serde(default)]
+    pub size_in_bytes: Option<u64>,
+}
+
+impl Artifact {
+    /// The most bytes a download of this artifact may be: the size GitHub lists and a little more,
+    /// else [`DOWNLOAD_MAX`], and never more than that.
+    pub fn download_cap(&self) -> u64 {
+        self.size_in_bytes
+            .map_or(DOWNLOAD_MAX, |l| l.saturating_add(DOWNLOAD_SLACK))
+            .min(DOWNLOAD_MAX)
+    }
 }
 
 #[derive(Deserialize)]
@@ -430,7 +460,7 @@ impl GitHub {
         }
         std::fs::create_dir_all(to)?;
         let zip_path = to.join(format!(".artifact-{}.zip", artifact.id));
-        let fetched = save_body(&mut r, &zip_path, &what)
+        let fetched = save_body(&mut r, &zip_path, &what, artifact.download_cap())
             .await
             .and_then(|()| unzip(&zip_path, to));
         let _ = std::fs::remove_file(&zip_path);
@@ -438,14 +468,37 @@ impl GitHub {
     }
 }
 
-/// Writes the body of `r` (`what`, for an error) to the file `path` as it arrives.
-async fn save_body(r: &mut reqwest::Response, path: &Path, what: &str) -> anyhow::Result<()> {
+/// Writes the body of `r` (`what`, for an error) to the file `path` as it arrives, at most `cap`
+/// bytes of it: an answer that is longer (or says it is) is refused, and the file is the caller's
+/// to remove (REVIEW28 C2-15: a hostile run's artifact filled the disk before any check ran).
+async fn save_body(
+    r: &mut reqwest::Response,
+    path: &Path,
+    what: &str,
+    cap: u64,
+) -> anyhow::Result<()> {
+    let too_long = || {
+        out::err(
+            out::REFUSED,
+            format!(
+                "{what} is longer than the {cap} bytes it may be: refused, nothing was unpacked"
+            ),
+        )
+    };
+    if r.content_length().is_some_and(|n| n > cap) {
+        return Err(too_long());
+    }
     let mut file = std::fs::File::create(path)?;
+    let mut got: u64 = 0;
     while let Some(chunk) = r
         .chunk()
         .await
         .map_err(|e| anyhow::anyhow!("the download of {what} broke off: {e}"))?
     {
+        got = got.saturating_add(chunk.len() as u64);
+        if got > cap {
+            return Err(too_long());
+        }
         file.write_all(&chunk)?;
     }
     file.flush()?;
@@ -454,12 +507,32 @@ async fn save_body(r: &mut reqwest::Response, path: &Path, what: &str) -> anyhow
 
 /// Unpacks the ZIP at `zip_path` into the folder `to`. Every member's name is checked before a
 /// byte is written: one that would land outside `to` (`../x`, an absolute path) or a link is
-/// refused, and then nothing is unpacked.
+/// refused, and then nothing is unpacked. So is a ZIP whose members add up to more than
+/// [`UNZIP_MAX`] or to more than [`UNZIP_RATIO`] times its own size (a bomb), by the sizes it
+/// declares before and by the bytes that arrive as each member is written.
 pub fn unzip(zip_path: &Path, to: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    unzip_capped(zip_path, to, UNZIP_MAX, UNZIP_RATIO)
+}
+
+/// [`unzip`] with the caps given.
+pub fn unzip_capped(
+    zip_path: &Path,
+    to: &Path,
+    max_total: u64,
+    max_ratio: u64,
+) -> anyhow::Result<Vec<PathBuf>> {
     let file = std::fs::File::open(zip_path)?;
+    let zip_len = file.metadata()?.len();
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| anyhow::anyhow!("{} is no ZIP file that reads: {e}", zip_path.display()))?;
+    // what the members may add up to: the absolute cap, or the ratio over the ZIP's own size
+    let budget = max_total.min(
+        zip_len
+            .saturating_mul(max_ratio)
+            .saturating_add(UNZIP_SLACK),
+    );
     let mut members = Vec::new();
+    let mut declared: u64 = 0;
     for i in 0..archive.len() {
         let m = archive.by_index(i)?;
         let name = m.name()?.into_owned();
@@ -472,20 +545,49 @@ pub fn unzip(zip_path: &Path, to: &Path) -> anyhow::Result<Vec<PathBuf>> {
                 to.display()
             )
         })?;
+        declared = declared.saturating_add(m.size());
+        if declared > budget {
+            anyhow::bail!(
+                "the artifact unpacks to more than {budget} bytes ({max_ratio} times its own {zip_len}, at most {max_total}): refused, nothing was unpacked"
+            );
+        }
         if !m.is_dir() {
             members.push((i, rel));
         }
     }
-    let mut written = Vec::new();
-    for (i, rel) in members {
-        let mut m = archive.by_index(i)?;
-        let dest = to.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut total: u64 = 0;
+    let unpacked = (|| -> anyhow::Result<()> {
+        for (i, rel) in members {
+            let mut m = archive.by_index(i)?;
+            let dest = to.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::fs::File::create(&dest)?;
+            written.push(dest);
+            // what the member really holds, whatever its header said: one byte past the budget
+            // is the end of it
+            let room = budget.saturating_sub(total);
+            let copied = std::io::copy(
+                &mut std::io::Read::take(&mut m, room.saturating_add(1)),
+                &mut out,
+            )?;
+            total = total.saturating_add(copied);
+            if copied > room {
+                anyhow::bail!(
+                    "a member of the artifact unpacks to more than the {budget} bytes it may add up to: refused"
+                );
+            }
         }
-        let mut out = std::fs::File::create(&dest)?;
-        std::io::copy(&mut m, &mut out)?;
-        written.push(dest);
+        Ok(())
+    })();
+    if let Err(e) = unpacked {
+        // nothing of a refused ZIP stays
+        for f in &written {
+            let _ = std::fs::remove_file(f);
+        }
+        return Err(e);
     }
     Ok(written)
 }
