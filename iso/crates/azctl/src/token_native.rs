@@ -123,20 +123,12 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--control-token" => {
-                let v = next()?;
-                o.control_token = Some(
-                    std::fs::read_to_string(&v)
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or(v)
-                        .into(),
-                );
+                o.control_token =
+                    Some(secret_text("--control-token", &next()?, Text::Opaque)?.into());
                 i += 1;
             }
             "--token-master" => {
-                let v = next()?;
-                let s = std::fs::read_to_string(&v)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or(v);
+                let s = secret_text("--token-master", &next()?, Text::Strict)?;
                 o.token_masters = azlin_proto::master::MasterKey::parse_list(&s)
                     .map_err(|e| anyhow::anyhow!("--token-master: {e}"))?;
                 master_set = true;
@@ -147,21 +139,19 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--webhook-secret" => {
-                let v = next()?;
-                let s = std::fs::read_to_string(&v)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or(v);
+                let s = secret_text("--webhook-secret", &next()?, Text::Opaque)?;
                 o.webhook_secret = Some(s).filter(|s| !s.is_empty()).map(Into::into);
                 i += 1;
             }
             "--cash-key" => {
-                o.cash_key = Some(file_or_value(&next()?))
+                o.cash_key = Some(secret_text("--cash-key", &next()?, Text::Opaque)?)
                     .filter(|s| !s.is_empty())
                     .map(Into::into);
                 i += 1;
             }
             "--cash-mail-to" => {
-                o.cash_mail_to = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                o.cash_mail_to = Some(secret_text("--cash-mail-to", &next()?, Text::Strict)?)
+                    .filter(|s| !s.is_empty());
                 i += 1;
             }
             "--issuer-keys" => {
@@ -177,7 +167,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--map-key" => {
-                let v = file_or_value(&next()?);
+                let v = secret_text("--map-key", &next()?, Text::Strict)?;
                 o.map_keys.extend(
                     v.split(',')
                         .map(|k| k.trim().to_string())
@@ -190,9 +180,10 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--acme-account-key" => {
-                o.acme_account_key = Some(file_or_value(&next()?))
-                    .filter(|s| !s.is_empty())
-                    .map(Into::into);
+                o.acme_account_key =
+                    Some(secret_text("--acme-account-key", &next()?, Text::Strict)?)
+                        .filter(|s| !s.is_empty())
+                        .map(Into::into);
                 i += 1;
             }
             "--acme-directory" => {
@@ -212,7 +203,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             "--challenge-token" => {
-                o.challenge_token = Some(file_or_value(&next()?))
+                o.challenge_token = Some(secret_text("--challenge-token", &next()?, Text::Opaque)?)
                     .filter(|s| !s.is_empty())
                     .map(Into::into);
                 i += 1;
@@ -257,33 +248,33 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 let (id, value) = v.split_once('=').ok_or_else(|| {
                     anyhow::anyhow!("{flag}: ID=VALUE, e.g. fake-stripe=sk_test_sandbox")
                 })?;
+                // `Some(text)`: a secret, which may be a file as the other secret switches take
+                // it, and how strictly its own text is parsed later (REVIEW28 C6-1)
                 let (what, secret) = match flag {
-                    "--provider-secret" => ("SECRET_KEY", true),
-                    "--provider-webhook-secret" => ("WEBHOOK_SECRET", true),
-                    "--provider-public" => ("PUBLIC", false),
-                    "--provider-api" => ("API", false),
+                    "--provider-secret" => ("SECRET_KEY", Some(Text::Opaque)),
+                    "--provider-webhook-secret" => ("WEBHOOK_SECRET", Some(Text::Opaque)),
+                    "--provider-public" => ("PUBLIC", None),
+                    "--provider-api" => ("API", None),
                     // the methods switched on at the provider, a comma list (stripe=card,ideal,blik)
-                    "--provider-methods" => ("METHODS", false),
+                    "--provider-methods" => ("METHODS", None),
                     // dLocal signs with its login and sends a second key with every request
-                    "--provider-login" => ("LOGIN", false),
-                    "--provider-trans-key" => ("TRANS_KEY", true),
+                    "--provider-login" => ("LOGIN", None),
+                    "--provider-trans-key" => ("TRANS_KEY", Some(Text::Opaque)),
                     // seconds one call to the provider may take (default 20)
-                    "--provider-timeout" => ("TIMEOUT_SECS", false),
+                    "--provider-timeout" => ("TIMEOUT_SECS", None),
                     // the hosts of its live payment pages (pay.dlocal.com,*.ebanxpay.com)
-                    "--provider-page-hosts" => ("PAGE_HOSTS", false),
+                    "--provider-page-hosts" => ("PAGE_HOSTS", None),
                     // EBANX: our JWS key (a PKCS#8 file) and the id EBANX gave it, and the key
                     // its notifications are signed with (an SPKI file) with its fingerprint
-                    "--provider-jws-key" => ("JWS_KEY", true),
-                    "--provider-jws-kid" => ("JWS_KID", false),
-                    "--provider-notify-key" => ("NOTIFY_KEY", true),
-                    "--provider-notify-fingerprint" => ("NOTIFY_FINGERPRINT", false),
-                    _ => ("FIELDS_PAGE", false),
+                    "--provider-jws-key" => ("JWS_KEY", Some(Text::Strict)),
+                    "--provider-jws-kid" => ("JWS_KID", None),
+                    "--provider-notify-key" => ("NOTIFY_KEY", Some(Text::Strict)),
+                    "--provider-notify-fingerprint" => ("NOTIFY_FINGERPRINT", None),
+                    _ => ("FIELDS_PAGE", None),
                 };
-                // a secret may be a file, as the other secret switches take it
-                let value = if secret {
-                    file_or_value(value)
-                } else {
-                    value.trim().to_string()
+                let value = match secret {
+                    Some(text) => secret_text(flag, value, text)?,
+                    None => value.trim().to_string(),
                 };
                 let name = azlin_token::providers::env_name(id.trim());
                 o.provider_env.insert(
@@ -312,6 +303,14 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
     }
     anyhow::ensure!(master_set, "--token-master is required");
     anyhow::ensure!(!o.control_url.is_empty(), "--control-url is required");
+    // a stray name that slipped past `secret_text` is shorter than any key; a provider's own
+    // webhook secrets carry no floor here (the dev stack's Stripe stand-in is `whsec_sandbox`)
+    if let Some(secret) = &o.webhook_secret {
+        anyhow::ensure!(
+            secret.expose().chars().count() >= WEBHOOK_SECRET_MIN_CHARS,
+            "--webhook-secret: at least {WEBHOOK_SECRET_MIN_CHARS} characters (the dev stack makes 49)"
+        );
+    }
     Ok(o)
 }
 
@@ -338,11 +337,47 @@ fn providers(
         .map_err(|e| anyhow::anyhow!("payment providers: {e}"))
 }
 
-/// A switch's value: the file it names (trimmed), else the value itself.
-fn file_or_value(v: &str) -> String {
-    std::fs::read_to_string(v)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| v.trim().to_string())
+/// How strictly a secret's own text is parsed later. `Opaque` has no shape of its own, so a value
+/// that looks like a path is refused; `Strict` is parsed by its consumer (base64 keys hold '/',
+/// PEM and JSON hold newlines and quotes), which fails closed on a path string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Text {
+    Opaque,
+    Strict,
+}
+
+/// The fewest characters `--webhook-secret` takes: the dev stack makes 49, a provider's console
+/// 32 or more. A name or a typo is shorter than a key (REVIEW28 C6-1).
+const WEBHOOK_SECRET_MIN_CHARS: usize = 24;
+
+/// A secret switch's value: the file it names (trimmed), else the value itself. A name that is a
+/// file but cannot be read, or that is no file and is shaped like a path, stops the server: the
+/// path string is never the secret (REVIEW28 C6-1). The error names the flag and the name given,
+/// never the text of a file.
+fn secret_text(flag: &str, v: &str, text: Text) -> anyhow::Result<String> {
+    match std::fs::read_to_string(v) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(e) if std::path::Path::new(v).exists() => {
+            anyhow::bail!("{flag}: {v} cannot be read: {e}")
+        }
+        Err(_) if text == Text::Opaque && path_shaped(v) => anyhow::bail!(
+            "{flag}: {v} names no file (a value must not look like a path: give the file or the value)"
+        ),
+        Err(_) => Ok(v.trim().to_string()),
+    }
+}
+
+/// Whether `v` reads as a file name and not as a key: a separator, a leading '.' or '~', or the
+/// ending of a file that holds a secret.
+fn path_shaped(v: &str) -> bool {
+    let lower = v.to_ascii_lowercase();
+    v.contains(['/', '\\'])
+        || v.starts_with(['.', '~'])
+        || [
+            ".txt", ".key", ".pem", ".json", ".jwt", ".secret", ".token", ".yaml", ".env",
+        ]
+        .iter()
+        .any(|ending| lower.ends_with(ending))
 }
 
 /// The renewal of the nodes' certificates (`azlin_token::renew`) from the switches: none when
@@ -620,10 +655,9 @@ pub fn ensure_keys_file(
         new.push(id);
     }
     if let Some(f) = file {
-        if let Some(dir) = f.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(f, serde_json::to_string(&keys)?)?;
+        // private keys: created 0600 and replaced whole, never default-mode and truncated in
+        // place, so a crash leaves the old file or the new one (REVIEW28 C6-18)
+        crate::ctl::config::write_private(f, serde_json::to_string(&keys)?.as_bytes())?;
     }
     Ok((keys, new))
 }
@@ -743,6 +777,9 @@ mod tests {
         assert_eq!(gens, vec![1, 0]);
     }
 
+    /// A webhook secret as the dev stack makes one: `whsec_` and 43 characters.
+    const WHSEC: &str = "whsec_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+
     #[test]
     fn the_webhook_secret_switch_takes_a_file_or_the_value() {
         let o = parse(&args(&[])).expect("parses");
@@ -750,14 +787,218 @@ mod tests {
             o.webhook_secret, None,
             "none given: every webhook is refused"
         );
-        let o = parse(&args(&["--webhook-secret", "whsec_value"])).expect("parses");
+        let o = parse(&args(&["--webhook-secret", WHSEC])).expect("parses");
         let shown = |o: &Opts| o.webhook_secret.as_ref().map(|s| s.expose_owned());
-        assert_eq!(shown(&o).as_deref(), Some("whsec_value"));
+        assert_eq!(shown(&o).as_deref(), Some(WHSEC));
         let dir = tempfile::tempdir().expect("tmp");
         let f = dir.path().join("token-webhook-secret");
-        std::fs::write(&f, "whsec_file\n").expect("write");
+        std::fs::write(&f, format!("{WHSEC}_file\n")).expect("write");
         let o = parse(&args(&["--webhook-secret", f.to_str().expect("utf-8")])).expect("parses");
-        assert_eq!(shown(&o).as_deref(), Some("whsec_file"), "trimmed");
+        assert_eq!(
+            shown(&o).as_deref(),
+            Some(format!("{WHSEC}_file").as_str()),
+            "trimmed"
+        );
+    }
+
+    /// REVIEW28 C6-1: a name that is no readable file used to be the secret itself, so a webhook
+    /// secret typed as `webhook-secret.txt` (the runbook's own command line, run from another
+    /// folder) was the HMAC key of `POST /v1/webhook/provider` and anybody who read this source
+    /// could sign a `paid` event for a pending checkout.
+    #[test]
+    fn c6_1_a_webhook_secret_that_names_no_readable_file_stops_the_server() {
+        for v in [
+            "webhook-secret.txt",
+            "./webhook-secret",
+            "/var/lib/azlin/webhook-secret",
+            "secrets/webhook.key",
+        ] {
+            let err = parse(&args(&["--webhook-secret", v]))
+                .err()
+                .unwrap_or_else(|| panic!("{v} was taken as the secret"));
+            let said = err.to_string();
+            assert!(said.contains("--webhook-secret"), "{said}");
+        }
+    }
+
+    #[test]
+    fn c6_1_an_unreadable_secret_file_is_an_error_not_the_secret() {
+        let dir = tempfile::tempdir().expect("tmp");
+        // a folder is something that exists and cannot be read as a file, as root too
+        let folder = dir.path().join("webhook");
+        std::fs::create_dir(&folder).expect("mkdir");
+        let err = parse(&args(&[
+            "--webhook-secret",
+            folder.to_str().expect("utf-8"),
+        ]))
+        .err()
+        .expect("a folder is no secret");
+        assert!(err.to_string().contains("cannot be read"), "{err}");
+        // the same for every switch that takes a secret
+        for flag in ["--control-token", "--cash-key", "--challenge-token"] {
+            let said = parse(&args(&[flag, folder.to_str().expect("utf-8")]))
+                .err()
+                .unwrap_or_else(|| panic!("{flag}: a folder was taken as the secret"))
+                .to_string();
+            assert!(
+                said.contains(flag) && said.contains("cannot be read"),
+                "{said}"
+            );
+        }
+        // a file the user has no right to read (not for root, which reads it)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f = dir.path().join("token-webhook-secret");
+            std::fs::write(&f, format!("{WHSEC}\n")).expect("write");
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            if std::fs::read_to_string(&f).is_err() {
+                let err = parse(&args(&["--webhook-secret", f.to_str().expect("utf-8")]))
+                    .err()
+                    .expect("an unreadable file is no secret");
+                assert!(err.to_string().contains("cannot be read"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn c6_1_a_short_webhook_secret_is_refused() {
+        for short in ["secret", "whsec_0123456789abcdefghi"] {
+            // 6 and 25 characters: only the first is short
+            let parsed = parse(&args(&["--webhook-secret", short]));
+            assert_eq!(
+                parsed.is_err(),
+                short.len() < WEBHOOK_SECRET_MIN_CHARS,
+                "{short}"
+            );
+        }
+        let twenty_three = "x".repeat(WEBHOOK_SECRET_MIN_CHARS - 1);
+        let err = parse(&args(&["--webhook-secret", &twenty_three]))
+            .err()
+            .expect("one short of the floor");
+        assert!(err.to_string().contains("at least 24 characters"), "{err}");
+        let enough = "x".repeat(WEBHOOK_SECRET_MIN_CHARS);
+        assert!(parse(&args(&["--webhook-secret", &enough])).is_ok());
+    }
+
+    #[test]
+    fn c6_1_the_provider_and_cash_switches_refuse_a_path_that_is_no_file() {
+        let refused = |extra: &[&str], flag: &str| {
+            let said = parse(&args(extra))
+                .err()
+                .unwrap_or_else(|| panic!("{flag}: a path string was taken as the secret"))
+                .to_string();
+            assert!(said.contains(flag), "{said}");
+        };
+        refused(
+            &[
+                "--provider",
+                "gocardless:test",
+                "--provider-secret",
+                "gocardless=sandbox_x",
+                "--provider-webhook-secret",
+                "gocardless=./gc.txt",
+            ],
+            "--provider-webhook-secret",
+        );
+        refused(
+            &["--provider-secret", "stripe=secrets/stripe.key"],
+            "--provider-secret",
+        );
+        refused(
+            &["--provider-trans-key", "dlocal=trans-key.txt"],
+            "--provider-trans-key",
+        );
+        refused(&["--cash-key", "./cash.key"], "--cash-key");
+        refused(&["--challenge-token", "./zone.token"], "--challenge-token");
+        refused(
+            &["--control-token", "token-server.control_token.txt"],
+            "--control-token",
+        );
+    }
+
+    /// The value form is documented (PAYMENTS-SETUP: the Stripe CLI's `whsec_` on the command line)
+    /// and a base64 key holds '/': neither is a path.
+    #[test]
+    fn c6_1_the_value_form_still_works() {
+        let shown = |o: &Opts| o.webhook_secret.as_ref().map(|s| s.expose_owned());
+        let o = parse(&args(&["--webhook-secret", WHSEC])).expect("a whsec_ value");
+        assert_eq!(shown(&o).as_deref(), Some(WHSEC));
+        // a provider's rolled secret is "new,old", two values and no path
+        let o = parse(&args(&[
+            "--provider-webhook-secret",
+            "stripe=whsec_new,whsec_old",
+        ]))
+        .expect("a rolled secret");
+        assert_eq!(
+            o.provider_env
+                .get("PROVIDER_STRIPE_WEBHOOK_SECRET")
+                .map(|s| s.expose().as_str()),
+            Some("whsec_new,whsec_old")
+        );
+        // a token master of 0xff bytes is "////...": a key, not a path
+        let slashes = azlin_proto::b64(&[0xff; 32]);
+        assert!(slashes.contains('/'), "{slashes}");
+        let mut a = args(&[]);
+        a[1] = slashes;
+        let o = parse(&a).expect("a base64 key holding '/'");
+        assert_eq!(o.token_masters.len(), 1);
+        // a JWT has dots in it
+        let jwt = "eyJhbGciOiJFZERTQSJ9.eyJhIjoiYiJ9.c2lnbmF0dXJl";
+        let o = parse(&args(&["--control-token", jwt])).expect("a JWT");
+        assert_eq!(
+            o.control_token.as_ref().map(|t| t.expose().as_str()),
+            Some(jwt)
+        );
+    }
+
+    #[test]
+    fn c6_1_an_empty_secret_file_is_no_secret() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("token-webhook-secret");
+        std::fs::write(&f, "\n").expect("write");
+        let o = parse(&args(&["--webhook-secret", f.to_str().expect("utf-8")])).expect("parses");
+        assert_eq!(
+            o.webhook_secret, None,
+            "empty: the server refuses every webhook"
+        );
+    }
+
+    /// REVIEW28 C6-18: the file of the issuer PRIVATE keys was created with the umask's mode and
+    /// rewritten in place.
+    #[cfg(unix)]
+    #[test]
+    fn c6_18_the_issuer_key_file_is_private_and_replaced_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("state").join("issuer-keys.json");
+        let tiers = vec![azlin_token::tiers::known_tier_ids()[0].clone()];
+        ensure_keys_file(Some(&f), &tiers, 2031).expect("made");
+        let mode =
+            |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(&f), 0o600, "created private");
+        // an older file with the default mode is replaced by a private one
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let more = vec![azlin_token::tiers::known_tier_ids()[0].clone()];
+        ensure_keys_file(Some(&f), &more, 2032).expect("extended");
+        assert_eq!(mode(&f), 0o600, "rewritten private");
+        let kept: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(&f).expect("read")).expect("JSON");
+        assert_eq!(
+            kept.len(),
+            2,
+            "the earlier year's key stays: {:?}",
+            kept.keys()
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(f.parent().expect("dir"))
+            .expect("ls")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            leftovers.len(),
+            1,
+            "no half-written copy stays: {leftovers:?}"
+        );
     }
 
     #[test]

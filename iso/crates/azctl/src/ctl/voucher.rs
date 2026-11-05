@@ -150,16 +150,20 @@ pub async fn issue(ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Issued> {
     if let Some(w) = ctl.log_done("ctl", "voucher-issue", Some(&detail)).await {
         warnings.push(w);
     }
+    // the PDF holds live bearer codes: created 0600 and replaced whole, never default-mode and
+    // truncated in place (REVIEW28 C6-18)
     let pdf = match (&o.pdf, rendered) {
-        (Some(p), Some(bytes)) => match std::fs::write(p, bytes) {
-            Ok(()) => Some(p.clone()),
-            Err(e) => {
-                warnings.push(format!(
+        (Some(p), Some(bytes)) => {
+            match super::config::write_private(std::path::Path::new(p), &bytes) {
+                Ok(()) => Some(p.clone()),
+                Err(e) => {
+                    warnings.push(format!(
                     "the PDF {p} was not written ({e}): the codes shown here are their only copy"
                 ));
-                None
+                    None
+                }
             }
-        },
+        }
         _ => None,
     };
     Ok(Issued {
@@ -301,5 +305,36 @@ mod tests {
             assert!(text.contains(c.as_str()));
         }
         assert!(text.trim_end().ends_with("%%EOF"));
+    }
+
+    /// REVIEW28 C6-18: the PDF holds the live bearer codes (shown only once) and was written with
+    /// the umask's mode, truncated in place. It is private from its first byte now.
+    #[cfg(unix)]
+    #[test]
+    fn c6_18_the_voucher_pdf_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("vouchers.pdf");
+        let given = pdf.display().to_string();
+        std::fs::write(&pdf, b"an older file with the default mode").unwrap();
+        std::fs::set_permissions(&pdf, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let opts = IssueOpts {
+                tier: Some("1TB".into()),
+                months: 12,
+                value_cents: 0,
+                count: 2,
+                channel: "test".into(),
+                pdf: Some(given.clone()),
+            };
+            let issued = issue(&ctl, opts).await.unwrap();
+            assert_eq!(issued.pdf, Some(given), "{:?}", issued.warnings);
+            assert_eq!(issued.codes.len(), 2);
+        });
+        let mode = std::fs::metadata(&pdf).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the codes' file is the owner's alone");
+        let text = std::fs::read(&pdf).unwrap();
+        assert!(text.starts_with(b"%PDF-1.4"), "replaced whole");
     }
 }
