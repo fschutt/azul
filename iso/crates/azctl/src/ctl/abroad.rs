@@ -157,7 +157,7 @@ pub fn jurisdictions_doc(
 }
 
 /// The table: `finance.toml`'s file, else the built-in one.
-fn load_table(cfg: &JurisdictionsConfig) -> anyhow::Result<(Table, String)> {
+pub(crate) fn load_table(cfg: &JurisdictionsConfig) -> anyhow::Result<(Table, String)> {
     let Some(path) = &cfg.path else {
         let table = jurisdictions::embedded().ok_or_else(|| {
             out::err(

@@ -118,3 +118,58 @@ fn without_a_table_file_the_built_in_one_is_read() {
     assert_eq!(source, "built into azlin-tax");
     assert!(table.blocked("RU"));
 }
+
+/// The stub with the United Kingdom's rate at `percent` (its row is the third; the others stay).
+fn stub_with_gb_at(percent: &str) -> String {
+    let (head, tail) = STUB.split_once("code = \"GB\"").expect("the GB row");
+    let tail = tail.replacen(
+        "rate_percent = 20.0",
+        &format!("rate_percent = {percent}"),
+        1,
+    );
+    format!("{head}code = \"GB\"{tail}")
+}
+
+/// REVIEW28 C6-TS5: the branch of a rate that is no whole per mille (7.25 % is 72.5), which the
+/// stub's GB at 20 % never reached: no per-mille registration is offered, and the text says why.
+#[test]
+fn c6_ts5_a_rate_that_is_not_a_whole_per_mille_cannot_be_registered_yet() {
+    let table = jurisdictions::parse(&stub_with_gb_at("7.25")).expect("the stub");
+    let fx = Fx::default();
+    let doc = jurisdictions_doc(
+        &table,
+        "stub",
+        &[],
+        &BTreeMap::new(),
+        (&fx, "finance.toml"),
+        d("2026-10-15"),
+        Some("gb"),
+    );
+    assert_eq!(
+        doc.checkout_rate_permille, None,
+        "7.25 % is not a whole per mille"
+    );
+    assert_eq!(doc.checkout_rate_percent.as_deref(), Some("7.25"));
+    let text = jurisdictions_text(&doc);
+    assert!(
+        text.contains("its rate of 7.25 % is not a whole per mille"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("finance settings --register GB:"),
+        "no registration is offered: {text}"
+    );
+    // the whole per mille next to it still offers one
+    let whole = jurisdictions::parse(&stub_with_gb_at("7.3")).expect("the stub");
+    let doc = jurisdictions_doc(
+        &whole,
+        "stub",
+        &[],
+        &BTreeMap::new(),
+        (&fx, "finance.toml"),
+        d("2026-10-15"),
+        Some("gb"),
+    );
+    assert_eq!(doc.checkout_rate_permille, Some(73));
+    assert!(jurisdictions_text(&doc).contains("finance settings --register GB:73"));
+}

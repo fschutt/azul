@@ -1451,12 +1451,42 @@ pub fn euros_arg(s: &str) -> anyhow::Result<Cents> {
 
 // ---- the read commands -------------------------------------------------------------------------
 
+/// The entries the amounts due of `summary` and `deadlines` are computed over: the view the
+/// returns themselves are declared in (a sale in another currency at the law's rate), so the
+/// amount shown is the one `finance ustva`, `oss` and `filed` give. A deadline row over the
+/// journal's settled euros showed an OSS amount that differed from the one to transfer. When the
+/// ECB's rates cannot be read, the journal as it is and a note saying so (REVIEW28 C6-16).
+pub fn amounts_entries(
+    view: anyhow::Result<azlin_tax::fx::VatView>,
+    raw: &[Entry],
+) -> (Vec<Entry>, Vec<String>) {
+    match view {
+        Ok(v) => {
+            let notes = v.missing.iter().map(|m| format!("missing rate: {m}")).collect();
+            (v.entries, notes)
+        }
+        Err(e) => (
+            raw.to_vec(),
+            vec![format!(
+                "the amounts due are computed from the euros the providers settled: the exchange rates the returns use could not be read ({e:#})"
+            )],
+        ),
+    }
+}
+
 /// `finance summary [--year Y]`.
 pub async fn summary(ctl: &Ctl, year: Option<i64>) -> anyhow::Result<SummaryDoc> {
     let b = books(ctl).await?;
     let year = year.unwrap_or_else(|| b.today.year());
     let (e, s, f) = (&b.entries, &b.settings, &b.filings);
-    Ok(summary_doc(e, year, b.today, &b.cfg, s, f))
+    let mut doc = summary_doc(e, year, b.today, &b.cfg, s, f);
+    let (amounts, notes) = amounts_entries(vat_view_for(e, b.today).await, e);
+    doc.deadlines = deadline_rows(b.today, &b.cfg, s, &amounts, f)
+        .into_iter()
+        .take(6)
+        .collect();
+    doc.notes.extend(notes);
+    Ok(doc)
 }
 
 /// `finance ustva <period> [--input-vat EUR] [--special-prepayment EUR]`.
@@ -1660,7 +1690,10 @@ pub async fn rates_cmd(ctl: &Ctl, check: bool) -> anyhow::Result<RatesDoc> {
 pub async fn deadlines_cmd(ctl: &Ctl) -> anyhow::Result<DeadlinesDoc> {
     let b = books(ctl).await?;
     let (e, s, f) = (&b.entries, &b.settings, &b.filings);
-    Ok(deadlines_doc(b.today, &b.cfg, s, e, f))
+    let (amounts, notes) = amounts_entries(vat_view_for(e, b.today).await, e);
+    let mut doc = deadlines_doc(b.today, &b.cfg, s, &amounts, f);
+    doc.notes.extend(notes);
+    Ok(doc)
 }
 
 /// Every server of the providers that price theirs, as costs (the recorded fixtures in dev); the
@@ -2025,6 +2058,66 @@ pub fn settings_changes(a: &SettingsArgs) -> anyhow::Result<Vec<(String, String)
     Ok(out)
 }
 
+/// `rate` per mille as a percentage with one decimal (`200` is `20.0`).
+fn per_mille_text(rate: u32) -> String {
+    format!("{}.{}", rate / 10, rate % 10)
+}
+
+/// What the registrations of `a` (`CC:rate`) say against the jurisdictions table: a rate that is
+/// not the table's, a table rate that is no whole per mille, a jurisdiction the table lacks.
+/// `GB:20` for `GB:200` made the checkout charge 2 % VAT to every buyer from then on, and the
+/// confirm question said only "change the tax settings?" (REVIEW28 C6-15). A registration at 0
+/// ends it and is not compared.
+pub fn register_warnings(table: &azlin_tax::jurisdictions::Table, a: &SettingsArgs) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in &a.register {
+        // settings_changes refused what does not parse
+        let Some((code, rate)) = r.split_once(':') else {
+            continue;
+        };
+        let (Some(c), Ok(rate)) = (Country::parse(code), rate.trim().parse::<u32>()) else {
+            continue;
+        };
+        if rate == 0 {
+            continue;
+        }
+        let code = c.to_string();
+        let Some(j) = table.get(&code) else {
+            out.push(format!(
+                "{code} is not in the jurisdictions table: {code}:{rate} is not checked (`finance jurisdictions`)"
+            ));
+            continue;
+        };
+        match azlin_tax::jurisdictions::checkout_rate_permille(j) {
+            Some(want) if want == rate => {}
+            Some(want) => out.push(format!(
+                "{code}:{rate} charges {} % at checkout, the jurisdictions table says {} % ({code}:{want}; `finance jurisdictions --code {code}`)",
+                per_mille_text(rate),
+                per_mille_text(want)
+            )),
+            None => out.push(format!(
+                "the table's rate for {code} is {} %, not a whole per mille: the checkout cannot charge it exactly, and {code}:{rate} ({} %) is not it",
+                azlin_tax::jurisdictions::checkout_rate(j).percent_text(),
+                per_mille_text(rate)
+            )),
+        }
+    }
+    out
+}
+
+/// The question a settings change asks: the register warnings in it, because a run without
+/// `--dry-run` does not show the plan's warnings.
+pub fn settings_question(register_warnings: &[String]) -> String {
+    if register_warnings.is_empty() {
+        "change the tax settings?".to_string()
+    } else {
+        format!(
+            "change the tax settings? ({})",
+            register_warnings.join("; ")
+        )
+    }
+}
+
 /// `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC]`.
 pub async fn set_settings(
     ctl: &Ctl,
@@ -2049,6 +2142,17 @@ pub async fn set_settings(
                 .into(),
         );
     }
+    // a registered rate is compared with the jurisdictions table's own
+    let mut register_notes = Vec::new();
+    if !a.register.is_empty() {
+        match load_config().and_then(|cfg| super::abroad::load_table(&cfg.jurisdictions)) {
+            Ok((table, _)) => register_notes.extend(register_warnings(&table, a)),
+            Err(e) => register_notes.push(format!(
+                "the jurisdictions table could not be read ({e:#}): the registered rates are not checked"
+            )),
+        }
+    }
+    act.warnings.extend(register_notes.iter().cloned());
     let map: BTreeMap<&str, &str> = changes
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -2057,7 +2161,7 @@ pub async fn set_settings(
     if dry_run {
         return Ok(act);
     }
-    let sure = config::confirm("change the tax settings?", yes)?;
+    let sure = config::confirm(&settings_question(&register_notes), yes)?;
     anyhow::ensure!(sure, "cancelled");
     azlin_token::tax::ensure_tables(&ctl.client).await?;
     let day = Day::from_unix(now()).0;

@@ -637,6 +637,175 @@ fn the_default_costs_hold_no_tax_advisor() {
     assert_eq!(c.compliance_yearly_cents, 0);
 }
 
+/// REVIEW28 C6-TS7: the test above holds two words against the names; a default that is wrong in
+/// another way (a cost that is no zero, a fifth item, an item renamed) passed it. The defaults are
+/// pinned whole: the four items of the services the operator pays, each at nothing until the
+/// operator enters what it costs, no per-TB cost, the servers read from the providers.
+#[test]
+fn c6_ts7_the_default_costs_are_the_four_services_at_nothing() {
+    let c = CostConfig::default();
+    let items: Vec<(&str, Cents)> = c
+        .items
+        .iter()
+        .map(|i| (i.name.as_str(), i.monthly_cents))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("Cloudflare", 0),
+            ("Turso", 0),
+            ("Object storage", 0),
+            ("Domains", 0)
+        ]
+    );
+    assert_eq!(c.per_tb_month_cents, 0);
+    assert_eq!(c.compliance_yearly_cents, 0);
+    assert!(
+        c.providers,
+        "the servers' prices are read from the providers"
+    );
+    assert!(c.cloud_types.is_empty());
+    // the document of the defaults adds up to nothing
+    let doc = costs_doc(&FinanceConfig::default(), Ok(Vec::new()));
+    assert_eq!(doc.monthly_cents, 0);
+    assert_eq!(doc.items.len(), 4);
+}
+
+/// REVIEW28 C6-15: `--register GB:20` (2 %) for `GB:200` made the checkout charge 2 % VAT to
+/// every buyer from then on; nothing compared the rate with the jurisdictions table's own.
+#[test]
+fn c6_15_a_registered_rate_is_compared_with_the_jurisdictions_table() {
+    const STUB: &str = include_str!("../../../azlin-tax/src/tests/data/jurisdictions_stub.toml");
+    let table = azlin_tax::jurisdictions::parse(STUB).expect("the stub");
+    let args = |regs: &[&str]| SettingsArgs {
+        register: regs.iter().map(|r| (*r).to_string()).collect(),
+        ..SettingsArgs::default()
+    };
+    assert!(
+        register_warnings(&table, &args(&["GB:200"])).is_empty(),
+        "the table's own rate"
+    );
+    let typo = register_warnings(&table, &args(&["GB:20"]));
+    assert_eq!(typo.len(), 1, "{typo:?}");
+    for part in ["GB:20", "2.0 %", "20.0 %", "GB:200"] {
+        assert!(typo[0].contains(part), "{part}: {}", typo[0]);
+    }
+    assert!(
+        register_warnings(&table, &args(&["GB:0"])).is_empty(),
+        "0 ends a registration, nothing to compare"
+    );
+    let unknown = register_warnings(&table, &args(&["BR:150"]));
+    assert!(
+        unknown
+            .iter()
+            .any(|w| w.contains("BR is not in the jurisdictions table")),
+        "{unknown:?}"
+    );
+    // a table rate that is no whole per mille: no per-mille registration charges it exactly
+    let (head, tail) = STUB.split_once("code = \"GB\"").expect("GB");
+    let tail = tail.replacen("rate_percent = 20.0", "rate_percent = 7.25", 1);
+    let table =
+        azlin_tax::jurisdictions::parse(&format!("{head}code = \"GB\"{tail}")).expect("table");
+    let w = register_warnings(&table, &args(&["GB:73"]));
+    assert!(
+        w.iter()
+            .any(|w| w.contains("7.25 %") && w.contains("not a whole per mille")),
+        "{w:?}"
+    );
+}
+
+/// The CLI shows no plan before the question, so the question carries the warnings.
+#[test]
+fn c6_15_the_question_of_a_settings_change_carries_the_register_warnings() {
+    assert_eq!(settings_question(&[]), "change the tax settings?");
+    let q = settings_question(&["GB:20 charges 2.0 %".to_string(), "x".to_string()]);
+    assert!(
+        q.starts_with("change the tax settings? (GB:20 charges 2.0 %"),
+        "{q}"
+    );
+    assert!(q.ends_with("; x)"), "{q}");
+}
+
+/// REVIEW28 C6-15 through `finance settings`' own entry point: the plan of a registration whose
+/// rate is not the table's carries the warning (the run asks with it in its question).
+#[test]
+fn c6_15_the_plan_of_a_settings_change_warns_of_a_rate_off_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let a = SettingsArgs {
+            register: vec!["GB:20".to_string()],
+            ..SettingsArgs::default()
+        };
+        let plan = set_settings(&ctl, &a, false, true).await.unwrap();
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("GB:20")),
+            "{:?}",
+            plan.warnings
+        );
+        // the right rate warns of nothing
+        let table = azlin_tax::jurisdictions::embedded().expect("the built-in table");
+        let want = table
+            .get("GB")
+            .and_then(azlin_tax::jurisdictions::checkout_rate_permille);
+        if let Some(want) = want {
+            let a = SettingsArgs {
+                register: vec![format!("GB:{want}")],
+                ..SettingsArgs::default()
+            };
+            let plan = set_settings(&ctl, &a, false, true).await.unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        }
+    });
+}
+
+/// REVIEW28 C6-16: `finance deadlines` and `summary` computed the amount due over the journal's
+/// settled euros, while `ustva`, `oss` and `filed` declare a sale in another currency at the law's
+/// rate: the OSS amount to transfer and the amount the deadline named differed.
+#[test]
+fn c6_16_the_deadlines_amounts_are_computed_over_the_converted_entries() {
+    let raw = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
+    let view = azlin_tax::fx::vat_view(
+        &raw,
+        &ecb("<Cube><Cube time='2026-12-31'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>"),
+    );
+    let (amounts, notes) = amounts_entries(Ok(view.clone()), &raw);
+    assert!(notes.is_empty(), "{notes:?}");
+    let cfg = FinanceConfig::default();
+    let s = settings(&[("oss_since", "2026-01-01")]);
+    let oss_amount = |entries: &[Entry]| {
+        deadline_rows(d("2026-10-25"), &cfg, &s, entries, &[])
+            .into_iter()
+            .find(|r| r.filing == "oss" && r.period == "2026-Q4")
+            .and_then(|r| r.amount_cents)
+    };
+    let q4 = Quarter::parse("2026-Q4").expect("a quarter");
+    let to_transfer = oss_doc(&view.entries, q4, &[], None).ret.total_vat_cents;
+    assert_eq!(
+        oss_amount(&amounts),
+        Some(to_transfer),
+        "what `finance oss` says"
+    );
+    assert_ne!(
+        oss_amount(&raw),
+        Some(to_transfer),
+        "the journal's settled euros give another amount"
+    );
+    // rates that cannot be read: the journal as it is, and the note says so
+    let (same, notes) = amounts_entries(Err(anyhow::anyhow!("ECB: HTTP 503")), &raw);
+    assert_eq!(same, raw);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("could not be read") && n.contains("HTTP 503")),
+        "{notes:?}"
+    );
+    // a missing rate is named
+    let none = azlin_tax::fx::vat_view(&raw, &azlin_tax::fx::EcbDays::default());
+    let (_, notes) = amounts_entries(Ok(none), &raw);
+    assert!(notes.iter().any(|n| n.contains("PLN")), "{notes:?}");
+}
+
 // ---- sales in other currencies in the returns ----
 
 fn zloty_sale(day: &str, zloty: Cents, eur: Cents) -> Entry {
