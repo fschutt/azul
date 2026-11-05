@@ -58,9 +58,11 @@ pub const TAIL_LINES: usize = 40;
 /// pipe; work azctl left behind holding a writer).
 const DRAIN: Duration = Duration::from_secs(1);
 
-/// How long a cancelled command may take to stop before the job ends without it: a command
-/// stops at its next await, and only blocking work that never returns takes longer.
-const CANCEL_GRACE: Duration = Duration::from_secs(5);
+/// How long a cancelled READ may take to stop before the job ends without it: a command stops at
+/// its next await, and only blocking work that never returns takes longer. A change gets no such
+/// grace ([`crate::jobs::grace_of`]): its command may be in the middle of a step, so the job
+/// stays, shown as stopping, until the command ends.
+pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
 /// The stack of the thread azctl runs on: the CLI's main thread has 8 MB, and a command's
 /// future lives on that stack while the runtime drives it.
@@ -808,12 +810,22 @@ impl Running {
     }
 }
 
+/// Whether a job asked to stop at `cancelled_at` is left behind now: only when it has a `grace`
+/// ([`crate::jobs::grace_of`]) and that has passed. A change has none: it is waited for.
+#[must_use]
+pub fn gives_up(cancelled_at: Option<Instant>, grace: Option<Duration>) -> bool {
+    match (cancelled_at, grace) {
+        (Some(at), Some(grace)) => at.elapsed() > grace,
+        _ => false,
+    }
+}
+
 /// Runs `args` on `backend` from start to end: hands the events to `deliver` in batches (at most
 /// every [`BATCH_MS`], `false` back: the window is gone, the job stops), the last batch ending in
 /// [`JobEvent::Done`]. `vars` are the run's own variables (a secret a form hands azctl, never an
 /// argument), `local` the local settings its dev commands take. `terminate` says whether azul
 /// asked the thread to end; `cancel` is set from outside (the window's Cancel) and by this when
-/// the window goes.
+/// the window goes; `grace` is how long a stopped command is waited for ([`gives_up`]).
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
     backend: &Backend,
@@ -823,6 +835,7 @@ pub fn drive(
     vars: Vec<(String, String)>,
     local: Option<azctl::localcfg::LocalConfig>,
     cancel: &Arc<AtomicBool>,
+    grace: Option<Duration>,
     mut deliver: impl FnMut(Vec<JobEvent>) -> bool,
     mut terminate: impl FnMut() -> bool,
 ) {
@@ -901,8 +914,9 @@ pub fn drive(
         }
         let streams_done = ended.0 && ended.1;
         let drained = exited_at.is_some_and(|at| streams_done || at.elapsed() > DRAIN);
-        // a command that does not stop for its cancel is left behind, the job ends
-        let given_up = cancelled_at.is_some_and(|at| at.elapsed() > CANCEL_GRACE);
+        // a read that does not stop for its cancel is left behind, the job ends; a change is
+        // waited for
+        let given_up = gives_up(cancelled_at, grace);
         if drained || given_up {
             break;
         }
@@ -1004,6 +1018,9 @@ pub struct JobInit {
     pub local: Option<azctl::localcfg::LocalConfig>,
     /// Set by the window to cancel the job: the run's own cancel flag.
     pub cancel: Arc<AtomicBool>,
+    /// How long the job is waited for after a cancel ([`crate::jobs::grace_of`]); none: until
+    /// its command ends.
+    pub grace: Option<Duration>,
     /// The window's write-back for every [`JobMsg`].
     pub on_event: WriteBackCallbackType,
 }
@@ -1041,7 +1058,7 @@ fn terminate_asked(receiver: &mut ThreadReceiver) -> bool {
 
 /// The job thread: [`drive`] with azul's sender and receiver.
 pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((id, backend, work, stream, stdin, vars, local, cancel, on_event)) =
+    let Some((id, backend, work, stream, stdin, vars, local, cancel, grace, on_event)) =
         init.downcast_mut::<JobInit>().map(|mut i| {
             (
                 i.id,
@@ -1052,6 +1069,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
                 std::mem::take(&mut i.vars),
                 i.local.take(),
                 i.cancel.clone(),
+                i.grace,
                 i.on_event,
             )
         })
@@ -1066,6 +1084,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
         vars,
         local,
         &cancel,
+        grace,
         |events| deliver(&mut sender, on_event, id, events),
         || terminate_asked(&mut receiver),
     );

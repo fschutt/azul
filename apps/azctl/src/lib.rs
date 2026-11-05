@@ -95,6 +95,7 @@ pub mod golive_drill;
 pub mod golive_payments;
 pub mod golive_vouchers;
 pub mod ids;
+pub mod jobs;
 pub mod l10n;
 pub mod local;
 pub mod localtest;
@@ -145,6 +146,7 @@ use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as ki
 
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
+    jobs::Ending,
     l10n::{t, t_args, t_label, Arg},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
@@ -224,6 +226,9 @@ pub const SIDEBAR_RATIO: f32 = 0.2;
 
 /// The most `logs --follow` events kept.
 pub const FOLLOW_CAP: usize = 5_000;
+
+/// How many of its last lines a stopped change's outcome repeats.
+pub const STOPPED_SAID: usize = 5;
 
 // ==== State ====
 
@@ -411,6 +416,28 @@ impl Outcome {
             ok: false,
             title: t("azctl-outcome-form"),
             lines: vec![why.to_string()],
+            details: String::new(),
+        }
+    }
+
+    /// A change the window stopped (A1-2): it may have run in part, so the outcome says that,
+    /// and what it said last - for `node provision` the steps it had done.
+    fn stopped(page: Page, label: &str, said: &[String], may_have_run_in_part: bool) -> Self {
+        let mut lines = Vec::new();
+        if may_have_run_in_part {
+            lines.push(t("azctl-outcome-stopped-part"));
+        }
+        let from = said.len().saturating_sub(STOPPED_SAID);
+        lines.extend(
+            said[from..]
+                .iter()
+                .map(|l| t_args("azctl-outcome-said", &[("line", Arg::from(l))])),
+        );
+        Self {
+            page,
+            ok: false,
+            title: t_args("azctl-outcome-stopped", &[("label", Arg::from(label))]),
+            lines,
             details: String::new(),
         }
     }
@@ -1117,6 +1144,8 @@ fn start_work(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpe
                 vars: spec.vars,
                 local: Some(s.local_cfg.clone()),
                 cancel: cancel.clone(),
+                // a stopped read is let go after a few seconds; a change is waited for (A1-2)
+                grace: jobs::grace_of(spec.purpose.effect()),
                 on_event: on_job as WriteBackCallbackType,
             }),
             app.clone(),
@@ -1470,14 +1499,17 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
         return;
     };
     let job = s.jobs.remove(at);
-    let exit = if done.cancelled {
-        "cancelled".to_string()
-    } else {
+    // one decision for how it ended: a stop that came after the command had ended by itself
+    // (an order that went through) is a finished job, never "cancelled" (A1-4)
+    let ending = Ending::of(&done, job.purpose.effect());
+    let exit = if ending.has_answer() {
         done.exit.map_or_else(|| "killed".to_string(), |c| c.to_string())
+    } else {
+        "cancelled".to_string()
     };
     println!("AZCTL_DONE {id} {exit} {}", job.label);
     let page = job.page;
-    if done.cancelled {
+    if let Ending::Stopped { may_have_run_in_part } = ending {
         match &job.purpose {
             Purpose::Fetch { key } => {
                 if let Some(slot) = s.slots.get_mut(key) {
@@ -1485,11 +1517,19 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }
             }
             Purpose::Follow => s.follow.job = None,
-            _ => {}
+            // a change that was stopped may have run in part: say so, with what it said last,
+            // and read the page again (A1-2)
+            Purpose::Run(_) | Purpose::Submit { .. } => {
+                let said = job.progress.lines();
+                s.outcome = Some(Outcome::stopped(page, &ui::job_name(&job), &said, may_have_run_in_part));
+                fetch_page(app, s, info, page, true);
+            }
+            Purpose::Plan(_) => {}
         }
         s.say(t_args("azctl-notice-cancelled", &[("label", Arg::from(ui::job_name(&job)))]));
         return;
     }
+    let changes = job.purpose.changes();
     let mut parsed = match &done.spawn_error {
         Some(e) => Parsed::Error(Failure {
             kind: azctl::api::kinds::FAILED.to_string(),
@@ -1645,6 +1685,12 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             if let Parsed::Error(f) = parsed {
                 s.follow.error = Some(f);
             }
+        }
+    }
+    // the stop came after the change had ended: it is shown as the change it was, and says so
+    if ending == Ending::StoppedButDone && changes {
+        if let Some(o) = s.outcome.as_mut() {
+            o.lines.push(t("azctl-outcome-cancel-late"));
         }
     }
     // M51: the call's connect rebuilt the local stack's database or migrated a trial or live

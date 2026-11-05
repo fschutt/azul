@@ -4069,3 +4069,9 @@ azctl-lt-stack-meet-tip = Lets AzMeet's participants find each other. It needs t
 azctl-lt-stack-token-worker = Token server as the Worker build
 azctl-lt-stack-token-worker-tip = Runs the token server's Cloudflare build, as in production, instead of AzCtl's own, which starts at once. The Worker build needs the azul-apps checkout and Node.js and takes minutes to build on its first start.
 azctl-lt-stack-note = The built-in database answers the same requests Turso does. Where it differs: it runs SQLite rather than libSQL, it keeps no connection open between requests, and it serves one request at a time.
+
+## The job book: a stop, a quit, a second run (REVIEW28 A1-1 to A1-4)
+azctl-outcome-stopped = Stopped: { $label }
+azctl-outcome-stopped-part = It may have run in part. What it did stays done: check the page.
+azctl-outcome-said = It said: { $line }
+azctl-outcome-cancel-late = Cancel came too late: it finished.
