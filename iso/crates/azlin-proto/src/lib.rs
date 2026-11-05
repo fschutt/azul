@@ -33,6 +33,7 @@ pub mod announce;
 pub mod approval;
 pub mod authority;
 pub mod backup;
+pub mod budget;
 pub mod cadence;
 pub mod claim;
 pub mod control;
@@ -56,6 +57,7 @@ pub mod needle;
 pub mod netops;
 pub mod node_toml;
 pub mod outcome;
+pub mod page;
 pub mod paging;
 pub mod pghealth;
 // the tests' pins (ARCH27 RF12): files of the checkout, never in a build that ships
