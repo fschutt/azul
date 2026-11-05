@@ -17,13 +17,15 @@
 pub mod network;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::raft::{RaftRequest, RaftResponse};
+use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::{BasicNode, Config, Raft, RaftMetrics};
+use serde::{Deserialize, Serialize};
 
 use super::meta::{LogStore, StateMachine};
 
@@ -108,9 +110,11 @@ pub struct RaftNode {
     stopping: AtomicBool,
     /// Whether the full metadata disk was said already (once per spell, as an event).
     full_told: AtomicBool,
-    /// The Raft protocol each member of the group last said it speaks (its ping; none while it
-    /// never answered), and when it was last asked ([`RaftNode::gate`]).
-    spoke: std::sync::Mutex<BTreeMap<u64, (Option<u32>, tokio::time::Instant)>>,
+    /// The Raft protocol each member of the group last said it speaks ([`Words`]), which the
+    /// protocol gate reads ([`RaftNode::gate`]).
+    words: Words,
+    /// How a member is asked which protocol it speaks: its ping; a test's script.
+    asker: std::sync::RwLock<Asker>,
     /// Until when this node grants no vote ([`RaftNode::vote`]): it started without a vote in
     /// its log (a new node, or one that lost both log copies), so it may have voted in a term
     /// already (R37).
@@ -122,8 +126,130 @@ pub struct RaftNode {
 /// (R23).
 const PROPOSE_WAIT: Duration = Duration::from_secs(10);
 
-/// How often a member is asked for its Raft protocol at most ([`RaftNode::gate`]).
-const SPOKE_FOR: Duration = Duration::from_secs(60);
+/// How often every member is asked for its Raft protocol, by every node, leader or not: a node
+/// that becomes the leader already knows what the members said, a member that comes back from an
+/// upgrade is read at its new word within this long ([`protocol_loop`]).
+const SPOKE_EVERY: Duration = Duration::from_secs(15);
+
+/// The kv key of the Raft log's store that keeps [`Words`] across restarts (REVIEW28 B5-1): in
+/// the log, which both log copies carry, so the words need no file of their own.
+const PROTOCOLS_KEY: &str = "member_protocols";
+
+/// How a member is asked which Raft protocol it speaks: its answer; none when it gave none.
+type Asker = Box<dyn Fn(u64) -> BoxFuture<'static, Option<u32>> + Send + Sync>;
+
+/// The ping of the cluster client, the way a node asks.
+fn ping_asker(client: Arc<super::cluster::Client>) -> Asker {
+    Box::new(move |id| {
+        let client = client.clone();
+        Box::pin(async move { client.ping(id).await.ok().map(|p| p.protocol) })
+    })
+}
+
+/// What one member of the group last said it speaks, and the address it said it from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub protocol: u32,
+    pub addr: String,
+}
+
+/// The Raft protocol each member of the group last answered (REVIEW28 B5-1). The gate refuses an
+/// entry a member could not read, and a member nobody heard speaks the base protocol: a leader
+/// that had not heard a member that was down treated it as a base-protocol node for as long as it
+/// was down (hours: a dead server stays a voter until `node replace`), and with it every
+/// protocol 6 and 7 entry stayed off: request ids, paged purges, keep-k marks, the customers'
+/// point-in-time restores. Now a member's word is kept until it says another, learned on every
+/// node and kept across restarts, and a failed ping erases nothing. A member that left the group,
+/// or answers from another address (a replacement took its id), starts unknown again. A member
+/// nobody ever heard stays the base protocol: the gate never opens on a guess.
+pub struct Words {
+    kept: std::sync::Mutex<BTreeMap<u64, Word>>,
+    log: LogStore,
+    /// A round of questions has run and there was a member to ask.
+    asked: AtomicBool,
+    /// One round of questions at a time: the writes that find none asked wait for the one that
+    /// runs, instead of each asking a member that is down (REVIEW28 B1-5).
+    round: tokio::sync::Mutex<()>,
+    /// When a refusal for a member nobody heard was last said (unix seconds).
+    told_at: AtomicI64,
+}
+
+impl Words {
+    /// The words the log's store kept; an unreadable value starts empty (the safe side: base).
+    fn load(log: &LogStore) -> Words {
+        let kept = match log.get_kv(PROTOCOLS_KEY) {
+            Ok(Some(b)) => serde_json::from_slice::<BTreeMap<u64, Word>>(&b).unwrap_or_else(|e| {
+                log::warn!(target: "azlin::raft", "the kept Raft protocols of the members do not read ({e}): they are asked again");
+                BTreeMap::new()
+            }),
+            Ok(None) => BTreeMap::new(),
+            Err(e) => {
+                log::warn!(target: "azlin::raft", "the kept Raft protocols of the members do not read ({e}): they are asked again");
+                BTreeMap::new()
+            }
+        };
+        Words {
+            kept: std::sync::Mutex::new(kept),
+            log: log.clone(),
+            asked: AtomicBool::new(false),
+            round: tokio::sync::Mutex::new(()),
+            told_at: AtomicI64::new(0),
+        }
+    }
+
+    /// `id` answered `said` from `addr`: its word, up or down (an operator's rollback is followed
+    /// by the member's next answer). No answer changes nothing. Whether a word changed.
+    fn learn(&self, id: u64, addr: &str, said: Option<u32>) -> bool {
+        let Some(protocol) = said else {
+            return false;
+        };
+        let word = Word {
+            protocol,
+            addr: addr.to_string(),
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        if kept.get(&id) == Some(&word) {
+            return false;
+        }
+        kept.insert(id, word);
+        true
+    }
+
+    /// What `id` last said, only when it said it from `addr`, the address it has in the
+    /// membership now.
+    pub fn word(&self, id: u64, addr: &str) -> Option<u32> {
+        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        kept.get(&id).filter(|w| w.addr == addr).map(|w| w.protocol)
+    }
+
+    /// Drops the words of ids that left the membership. Whether any went.
+    fn retain(&self, members: &BTreeMap<u64, String>) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        let before = kept.len();
+        kept.retain(|id, _| members.contains_key(id));
+        kept.len() != before
+    }
+
+    fn snapshot(&self) -> BTreeMap<u64, Word> {
+        self.kept.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Writes the words to the log's store, off the runtime's workers. A failure is said and the
+    /// words stay in memory: a restart before the next good write asks again.
+    async fn persist(&self) {
+        let Ok(bytes) = serde_json::to_vec(&self.snapshot()) else {
+            return;
+        };
+        let log = self.log.clone();
+        match tokio::task::spawn_blocking(move || log.set_kv(PROTOCOLS_KEY, &bytes)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                log::warn!(target: "azlin::raft", "the Raft protocols of the members were not kept ({e}): after a restart they are asked again")
+            }
+            Err(e) => log::warn!(target: "azlin::raft", "keeping the Raft protocols: {e}"),
+        }
+    }
+}
 
 /// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
 /// the core keeps stopping, so writes come back within half a minute of the cause going away.
@@ -371,6 +497,8 @@ impl RaftNode {
         let raft = Raft::new(id, config.clone(), net.clone(), log.clone(), sm.clone())
             .await
             .map_err(|e| e.to_string())?;
+        let words = Words::load(&log);
+        let asker = std::sync::RwLock::new(ping_asker(net.client.clone()));
         let node = Arc::new(RaftNode {
             raft: std::sync::RwLock::new(raft),
             id,
@@ -380,11 +508,20 @@ impl RaftNode {
             sm,
             stopping: AtomicBool::new(false),
             full_told: AtomicBool::new(false),
-            spoke: Default::default(),
+            words,
+            asker,
             no_votes_until,
         });
         tokio::spawn(keep_running(Arc::downgrade(&node), first));
+        tokio::spawn(protocol_loop(Arc::downgrade(&node)));
         Ok(node)
+    }
+
+    /// A test's script in place of the ping.
+    #[cfg(test)]
+    pub(crate) fn set_asker(&self, script: impl Fn(u64) -> Option<u32> + Send + Sync + 'static) {
+        *self.asker.write().unwrap_or_else(|p| p.into_inner()) =
+            Box::new(move |id| Box::pin(std::future::ready(script(id))));
     }
 
     /// The running core's openraft handle (the Raft RPCs go straight to it).
@@ -496,9 +633,10 @@ impl RaftNode {
 
     /// OD20, M48: an entry that needs a newer Raft protocol than the base one is logged only
     /// once every node of the group (voters and learners: each one applies it) says it speaks
-    /// it, asked by ping at most once a minute. Until then the write is refused for now (503
-    /// SlowDown); it never reaches a log a member could not read. Entries of the base protocol
-    /// (every one today) pass without asking.
+    /// it. What each member said is kept ([`Words`]) and read here, never asked per write: the
+    /// first call of a process shares one round of questions, every later one pings nothing.
+    /// Until then the write is refused for now (503 SlowDown); it never reaches a log a member
+    /// could not read. Entries of the base protocol (every one today) pass without asking.
     async fn gate(&self, req: &RaftRequest) -> Result<(), String> {
         self.gate_for(req.protocol()).await
     }
@@ -509,42 +647,107 @@ impl RaftNode {
         self.gate_for(need).await.is_ok()
     }
 
+    /// The members as this node's membership has them, each with its address.
+    fn member_addrs(&self) -> BTreeMap<u64, String> {
+        self.metrics()
+            .membership_config
+            .nodes()
+            .map(|(id, n)| (*id, n.addr.clone()))
+            .collect()
+    }
+
+    /// One round of questions: every other member is asked at once (3 s at most), a member that
+    /// answers has its word kept, one that does not keeps the word it had, the words of ids that
+    /// left are dropped. The caller holds the round's lock.
+    async fn ask_round(&self) {
+        let members = self.member_addrs();
+        let others: Vec<(u64, String)> = members
+            .iter()
+            .filter(|(id, _)| **id != self.id)
+            .map(|(id, addr)| (*id, addr.clone()))
+            .collect();
+        // the questions are made under the lock and asked after it is let go
+        let questions: Vec<BoxFuture<'static, Option<u32>>> = {
+            let ask = self.asker.read().unwrap_or_else(|p| p.into_inner());
+            others.iter().map(|(id, _)| (*ask)(*id)).collect()
+        };
+        let answers = futures::future::join_all(questions).await;
+        let mut changed = false;
+        for ((id, addr), said) in others.iter().zip(answers) {
+            changed |= self.words.learn(*id, addr, said);
+        }
+        changed |= self.words.retain(&members);
+        if changed {
+            self.words.persist().await;
+        }
+        if !others.is_empty() {
+            self.words.asked.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A round of questions now, one at a time ([`Words::round`]).
+    async fn ask_members(&self) {
+        let _one = self.words.round.lock().await;
+        self.ask_round().await;
+    }
+
+    /// The first question of a process: callers that find no round asked wait for the one that
+    /// runs, and share its answers.
+    async fn ensure_asked(&self) {
+        if self.words.asked.load(Ordering::SeqCst) {
+            return;
+        }
+        let _one = self.words.round.lock().await;
+        if self.words.asked.load(Ordering::SeqCst) {
+            return;
+        }
+        self.ask_round().await;
+    }
+
     async fn gate_for(&self, need: u32) -> Result<(), String> {
         if need <= azlin_proto::raft::PROTOCOL_BASE {
             return Ok(());
         }
-        let members: Vec<u64> = self
-            .metrics()
-            .membership_config
-            .nodes()
-            .map(|(id, _)| *id)
-            .collect();
-        // a member is asked at most once a minute, answering or not (every write asks, RF4:
-        // a member that is down must not cost each one a ping); its last word counts until it
-        // says otherwise, as no node goes back below a release that raised the protocol (the
-        // release floor, C06)
-        for id in members.iter().copied().filter(|id| *id != self.id) {
-            let asked = self
-                .spoke
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&id)
-                .is_some_and(|(_, at)| at.elapsed() < SPOKE_FOR);
-            if asked {
-                continue;
-            }
-            let said = self.net.client.ping(id).await.ok().map(|p| p.protocol);
-            let mut spoke = self.spoke.lock().unwrap_or_else(|p| p.into_inner());
-            let before = spoke.get(&id).and_then(|(p, _)| *p);
-            spoke.insert(id, (said.or(before), tokio::time::Instant::now()));
-        }
-        let spoke = self.spoke.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        azlin_proto::raft::protocol_gate(need, members, |id| {
+        self.ensure_asked().await;
+        let members = self.member_addrs();
+        let verdict = azlin_proto::raft::protocol_gate(need, members.keys().copied(), |id| {
             if id == self.id {
                 return Some(azlin_proto::raft::PROTOCOL);
             }
-            spoke.get(&id).and_then(|(p, _)| *p)
-        })
+            members.get(&id).and_then(|addr| self.words.word(id, addr))
+        });
+        if verdict.is_err() {
+            self.say_unheard(need, &members);
+        }
+        verdict
+    }
+
+    /// Says, at most once a minute, which members nobody has heard: their entries wait, and the
+    /// refusal text blames an upgrade that may not be missing.
+    fn say_unheard(&self, need: u32, members: &BTreeMap<u64, String>) {
+        let unheard: Vec<u64> = members
+            .iter()
+            .filter(|(id, addr)| **id != self.id && self.words.word(**id, addr).is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        if unheard.is_empty() {
+            return;
+        }
+        let t = crate::util::now();
+        let last = self.words.told_at.load(Ordering::Relaxed);
+        if t.saturating_sub(last) < 60
+            || self
+                .words
+                .told_at
+                .compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        log::warn!(
+            target: "azlin::raft",
+            "node(s) {unheard:?} have not answered a ping since this process started and no earlier answer is kept: entries of protocol {need} wait"
+        );
     }
 
     /// A read-index check at the leader (openraft's `ensure_linearizable`). A read after it sees
@@ -616,6 +819,25 @@ impl RaftNode {
     pub async fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         let _ = self.handle().shutdown().await;
+    }
+}
+
+/// Asks the members which Raft protocol they speak, at once and every [`SPOKE_EVERY`], on every
+/// node whether it leads or not (REVIEW28 B5-1): a follower that wins the election after the
+/// leader's machine died already knows what the others said. Ends when the node is dropped or
+/// shut down.
+async fn protocol_loop(node: std::sync::Weak<RaftNode>) {
+    loop {
+        {
+            let Some(n) = node.upgrade() else {
+                return;
+            };
+            if n.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            n.ask_members().await;
+        }
+        tokio::time::sleep(SPOKE_EVERY).await;
     }
 }
 
@@ -837,6 +1059,182 @@ mod tests {
             );
             assert!(db.object("b", "k3", false).unwrap().is_some());
         }
+        node.shutdown().await;
+    }
+
+    /// Node 1 of a group of `members` on a log and a meta.db in `dir`; the other members have no
+    /// pin, so the real ping fails and the tests script the answers. Returns once the node
+    /// sees the members.
+    async fn group_of(dir: &std::path::Path, members: &[(u64, &str)]) -> Arc<RaftNode> {
+        let log = LogStore::open(&dir.join("raft.db")).unwrap();
+        let sm = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
+        let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm)
+            .await
+            .unwrap();
+        node.initialize(
+            members
+                .iter()
+                .map(|(id, addr)| (*id, BasicNode::new(*addr)))
+                .collect(),
+        )
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while node.member_addrs().len() < members.len() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the node never saw its members"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // the first round of this process (the real ping, which fails) has run
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        node
+    }
+
+    /// REVIEW28 B5-1: a new leader had no word of a member that was down, read it as the base
+    /// protocol, and kept every protocol 6 and 7 entry off for as long as the member was down.
+    /// What a member said is kept: a process that starts later, while the member is silent, still
+    /// knows it.
+    #[tokio::test]
+    async fn review28_b5_1_a_new_process_knows_the_words_the_old_one_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let members = [(1, "127.0.0.1:1"), (2, "127.0.0.1:2")];
+        let node = group_of(dir.path(), &members).await;
+        node.set_asker(|id| (id == 2).then_some(azlin_proto::raft::PROTOCOL));
+        node.ask_members().await;
+        assert!(node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await);
+        node.shutdown().await;
+        drop(node);
+        // the next process over the same files: member 2 answers nothing now
+        let again = group_of(dir.path(), &members).await;
+        again.set_asker(|_| None);
+        assert!(
+            again.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
+            "the word the old process kept"
+        );
+        assert!(again.speaks(azlin_proto::raft::KEEP_K_PROTOCOL).await);
+        again.shutdown().await;
+    }
+
+    /// A word is learned on every node by the rounds of questions, not by the proposals of the
+    /// leader: a follower that wins the election already knows, and a member that stops
+    /// answering keeps the word it had.
+    #[tokio::test]
+    async fn review28_b5_1_a_follower_learns_every_members_word_before_it_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        node.set_asker(|id| (id == 2).then_some(azlin_proto::raft::PROTOCOL));
+        node.ask_members().await;
+        node.set_asker(|_| None);
+        node.ask_members().await;
+        assert!(
+            node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
+            "a failed ping erased the word"
+        );
+        // the member goes back to a release that reads less (an operator's rollback): its next
+        // answer is its word
+        node.set_asker(|_| Some(azlin_proto::raft::PROPOSED_PROTOCOL - 1));
+        node.ask_members().await;
+        assert!(!node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await);
+        node.shutdown().await;
+    }
+
+    /// A member nobody ever heard stays the base protocol, and the refusal says it was not heard.
+    #[tokio::test]
+    async fn review28_b5_1_a_member_nobody_heard_stays_the_base_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (3, "127.0.0.1:3")]).await;
+        node.set_asker(|_| None);
+        node.ask_members().await;
+        assert!(node.speaks(azlin_proto::raft::PROTOCOL_BASE).await);
+        assert!(!node.speaks(azlin_proto::raft::PROTOCOL_BASE + 1).await);
+        let why = node
+            .gate_for(azlin_proto::raft::PROPOSED_PROTOCOL)
+            .await
+            .unwrap_err();
+        assert!(
+            why.contains("node 3 has not said which protocol it speaks"),
+            "{why}"
+        );
+        node.shutdown().await;
+    }
+
+    /// A word belongs to the member that said it, at the address it said it from: one that left
+    /// the group is dropped, and one that answers from another address (a replacement took the
+    /// id) starts unknown again.
+    #[tokio::test]
+    async fn review28_b5_1_a_member_that_left_or_moved_loses_its_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let words = Words::load(&log);
+        assert!(words.learn(2, "10.0.0.2:7000", Some(7)));
+        assert!(!words.learn(2, "10.0.0.2:7000", Some(7)), "nothing new");
+        assert!(
+            !words.learn(2, "10.0.0.2:7000", None),
+            "no answer changes nothing"
+        );
+        assert_eq!(words.word(2, "10.0.0.2:7000"), Some(7));
+        assert_eq!(words.word(2, "10.0.0.9:7000"), None, "another address");
+        assert_eq!(words.word(3, "10.0.0.3:7000"), None, "never heard");
+        // it is kept in the log's store, and read again
+        words.persist().await;
+        let back = Words::load(&log);
+        assert_eq!(back.word(2, "10.0.0.2:7000"), Some(7));
+        // a member that left
+        let members = BTreeMap::from([(1u64, "10.0.0.1:7000".to_string())]);
+        assert!(words.retain(&members));
+        assert_eq!(words.word(2, "10.0.0.2:7000"), None);
+        assert!(!words.retain(&members), "nothing more to drop");
+        // a damaged value starts empty (the safe side)
+        log.set_kv(PROTOCOLS_KEY, b"{not json").unwrap();
+        assert_eq!(Words::load(&log).word(2, "10.0.0.2:7000"), None);
+    }
+
+    /// REVIEW28 B1-5: every write asked each member whose entry had expired, so a member that is
+    /// down cost a burst of writes a 3 s wait each, and the leader a connect per write. Twelve
+    /// writes at once find no round asked: one round runs, they wait for it and share its
+    /// answers; a hundred more ask nobody.
+    #[tokio::test]
+    async fn review28_b5_1_a_burst_of_writes_asks_a_silent_member_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = calls.clone();
+        *node.asker.write().unwrap() = Box::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                None
+            })
+        });
+        // pretend this process has not asked yet
+        node.words.asked.store(false, Ordering::SeqCst);
+        let started = tokio::time::Instant::now();
+        let burst: Vec<_> = (0..12)
+            .map(|_| {
+                let n = node.clone();
+                tokio::spawn(async move { n.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await })
+            })
+            .collect();
+        for b in burst {
+            assert!(!b.await.unwrap(), "member 2 never answered");
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "twelve writes asked the silent member"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the writes waited one after the other: {:?}",
+            started.elapsed()
+        );
+        // after the first round no write asks anybody
+        for _ in 0..100 {
+            let _ = node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         node.shutdown().await;
     }
 

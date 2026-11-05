@@ -659,9 +659,11 @@ pub fn protocol_gate(
     }
     let behind: Vec<String> = members
         .into_iter()
-        .filter_map(|m| {
-            let p = speaks(m).unwrap_or(PROTOCOL_BASE);
-            (p < need).then(|| format!("node {m} speaks {p}"))
+        .filter_map(|m| match speaks(m) {
+            Some(p) if p < need => Some(format!("node {m} speaks {p}")),
+            // a member nobody heard speaks the base protocol, and the text says that is a guess
+            None => Some(format!("node {m} has not said which protocol it speaks")),
+            Some(_) => None,
         })
         .collect();
     if behind.is_empty() {
@@ -1169,8 +1171,15 @@ mod tests {
         };
         assert!(protocol_gate(PROTOCOL_BASE, [1, 2, 3], speaks).is_ok());
         let why = protocol_gate(2, [1, 2, 3], speaks).unwrap_err();
-        assert!(why.contains("node 3 speaks 1"), "{why}");
+        assert!(
+            why.contains("node 3 has not said which protocol it speaks"),
+            "{why}"
+        );
         assert!(!why.contains("node 2"), "{why}");
+        // a member that did answer the base protocol reads as such
+        let base =
+            protocol_gate(2, [1, 4], |m| if m == 4 { Some(1) } else { Some(3) }).unwrap_err();
+        assert!(base.contains("node 4 speaks 1"), "{base}");
         assert!(protocol_gate(2, [1, 2], speaks).is_ok());
         assert!(protocol_gate(3, [1, 2], speaks).is_err());
         // a charged write needs what its inner write needs
