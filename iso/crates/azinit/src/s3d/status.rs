@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use azlin_proto::admin_doc::{
     AdminTokenLife, BlockDisk, DiskFault, FaultRequest, HeartbeatStatus, Layout, NodeAdminStatus,
-    NodeEventDoc, Peer, PurgeMovedRequest, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
+    NodeEventDoc, Peer, PurgeArchivedRequest, PurgeMovedRequest, RaftRole, ReleaseFloor,
+    SignalFailing, StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
@@ -1162,12 +1163,10 @@ async fn route(
             // The live copy of a locked bucket whose files an operator exported to offline
             // storage and read back there, purged through Raft by this block's leader. The
             // archive holds every object: a move, not a deletion.
-            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
-            let bucket = v
-                .get("bucket")
-                .and_then(|b| b.as_str())
-                .unwrap_or("")
-                .to_string();
+            let PurgeArchivedRequest { bucket } = match request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
             if !node.raft.is_leader().await {
                 return reply(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -4105,6 +4104,29 @@ mod tests {
         }
         let newer: PurgeMovedRequest =
             request(br#"{"bucket":"d-x","early":false,"reason":"a newer azctl"}"#).unwrap();
+        assert_eq!(newer.bucket, "d-x");
+    }
+
+    /// REVIEW28 X-AR2-A6, `POST /admin/purge-archived`: the live copy of a locked drive is dropped
+    /// only for a bucket the body names. `{"bucket": ["d-x"]}` or a body that was not JSON read as
+    /// the bucket "" before and was refused for the wrong reason; it is a 400 now.
+    #[test]
+    fn x_ar2_a6_a_purge_archived_body_is_its_typed_request_and_nothing_else() {
+        let ok: PurgeArchivedRequest = request(br#"{"bucket":"d-x"}"#).unwrap();
+        assert_eq!(ok.bucket, "d-x");
+        for bad in [
+            br#"{"bucket": ["d-x"]}"#.as_slice(),
+            br#"{}"#,
+            br#"{"bucket": null}"#,
+            b"\"d-x\"",
+            b"",
+        ] {
+            match request::<PurgeArchivedRequest>(bad) {
+                Err(AdminError::BadRequest(why)) => assert!(!why.is_empty()),
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
+            }
+        }
+        let newer: PurgeArchivedRequest = request(br#"{"bucket":"d-x","verify":true}"#).unwrap();
         assert_eq!(newer.bucket, "d-x");
     }
 
