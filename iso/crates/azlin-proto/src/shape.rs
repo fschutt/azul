@@ -105,6 +105,7 @@ pub const OVERRIDES: &[Override] = &[
     o("iroh-lookup-none", Dim::Transport, Source::Toml("iroh.address_lookup"), "n0", "the local stack keeps its nodes out of n0's DNS and names its own relay"),
     o("firewall-off", Dim::Security, Source::Toml("firewall.enabled"), "on (a release build keeps it on)", "the local stack and the process-mode suites have no netfilter"),
     o("tls-off", Dim::Transport, Source::Toml("tls.enabled"), "on: S3 over TLS with the block's certificate", "the local stack serves plain HTTP on the S3 port"),
+    o("acme-mock-root", Dim::Security, Source::Toml("tls.extra_roots"), "none: only the public roots and the compiled-in ones", "the local stack trusts its mock ACME CA's root, so a node checks its own certificate against it"),
     // ---- s3d's command line and environment ----
     o("arg-fast-raft", Dim::Timing, Source::Arg("--fast-raft"), "the production election timeouts", "short Raft election timeouts so a failover test finishes in seconds (a release binary drops the flag)"),
     o("arg-max-volume-bytes", Dim::Storage, Source::Arg("--max-volume-bytes"), "the production volume size", "small volumes so rotation is reached by a test's few objects (a release binary drops the flag)"),
@@ -149,6 +150,7 @@ fn toml_key_set(node: Option<&NodeToml>, path: &str) -> Option<bool> {
         "iroh.address_lookup" => set(&|n| !n.iroh.n0_lookup()),
         "firewall.enabled" => set(&|n| !n.firewall.enabled),
         "tls.enabled" => set(&|n| !n.tls.enabled),
+        "tls.extra_roots" => set(&|n| !n.tls.extra_roots.is_empty()),
         _ => return None,
     })
 }

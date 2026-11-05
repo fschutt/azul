@@ -1083,7 +1083,10 @@ environment's providers as `providers list` shows them (no keychain needed).
 - `preset`: the preset `dev up --preset` started (`single`, `stage0`, `cluster`; null: nodes and
   layout as given), `store`: `block` or `v1` (stage 0 and the servers added to it; `""` when
   nothing runs), `hotplug`: its VMs take a new disk while they run (`dev disk add`; a preset's VMs
-  do), `disks_per_node`, `vm_memory_mb` (each VM's guest memory: what one more server takes).
+  do), `disks_per_node`, `vm_memory_mb` (each VM's guest memory: what one more server takes),
+  `shape` (only while an environment exists: the ids of the ways it differs from production, from
+  the table `azlin_proto::shape::OVERRIDES` - the node.toml keys the local stack sets, the flags the
+  nodes start with, and the stack's own rows `intervals-dev` and `control-plane-engine`).
 
 ### `dev rebalance [--watch]`
 

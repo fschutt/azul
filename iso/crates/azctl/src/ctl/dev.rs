@@ -220,6 +220,29 @@ fn yes() -> bool {
 }
 
 impl DevJson {
+    /// The ways this environment differs from production, by the ids of
+    /// [`azlin_proto::shape::OVERRIDES`], in the table's order (REVIEW28 X-AR4-9, X-AR4-13): what
+    /// its nodes' node.toml set, the flags and variables the nodes were started with, and the
+    /// stack's own rows - the dev Intervals and the control plane's engine, which no node can
+    /// report. A result obtained here was obtained under these.
+    #[must_use]
+    pub fn shape(&self) -> Vec<&'static str> {
+        use azlin_proto::shape::{Source, OVERRIDES};
+        OVERRIDES
+            .iter()
+            .filter(|o| match o.source {
+                Source::Stack(_) => true,
+                Source::Arg("--fast-raft") => self.fast_raft,
+                Source::Arg(flag) => self.extra_node_args.iter().any(|a| a == flag),
+                Source::Env("AZLIN_DISK_TOTAL") => self.disk_bytes.is_some(),
+                Source::Env(_) | Source::Dev(_) | Source::Toml(_) => {
+                    self.nodes.iter().any(|n| n.shape.iter().any(|s| s == o.id))
+                }
+            })
+            .map(|o| o.id)
+            .collect()
+    }
+
     /// The store the environment runs: the recorded one, else (a dev.json from before the
     /// field) stage 0's shape, one node with a larger layout, is the v1 store.
     pub fn store_kind(&self) -> super::devsim::StoreKind {
@@ -262,6 +285,10 @@ pub struct DevNode {
     /// The proxy listener in front of this node's cluster port (`--fault-proxy`).
     #[serde(default)]
     pub proxy_port: Option<u16>,
+    /// The ids of the rows of [`azlin_proto::shape::OVERRIDES`] this node's node.toml sets
+    /// (REVIEW28 X-AR4-9): the ways it differs from a production node, written when it was made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shape: Vec<String>,
 }
 
 /// How long the dev nodes keep a superseded token-master generation (their node.toml `[dev]
@@ -1588,27 +1615,6 @@ pub async fn register_node(
     let profile = super::vm::Target::native().slug.to_string();
     ctl.node_change(node.id, |row| row.profile = Some(profile.clone()))
         .await?;
-    if spec.vm {
-        // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way out
-        // boots without waiting for one.
-        toml.ntp = vec!["off".into()];
-        // its data disks are QEMU's (no SMART, sparse files on this machine): judged as
-        // process mode's directories, burned in with a sample
-        toml.dev.virtual_disks = true;
-    } else {
-        toml.bind = Some("127.0.0.1".into());
-    }
-    // a local relay (as the host sees it): the nodes register there and stay out of n0's DNS;
-    // VMs reach the host's loopback at the slirp address
-    if let Some(relay) = spec.iroh_relay.clone().filter(|s| !s.is_empty()) {
-        toml.iroh.relays = vec![guest_url(&relay, spec.vm)];
-        toml.iroh.address_lookup = Some("none".into());
-    }
-    // Host processes share one host, so a fixed iroh port would let only the first node bind it;
-    // each VM is its own host and keeps the fleet's fixed port.
-    if !spec.vm {
-        toml.iroh.port = Some(0);
-    }
     // the v1 store's stage 0 when a test asks for it: a directory as the metadata group's SSD
     if !spec.vm && crate::ctx::var(DEV_META_SSD_ENV).is_ok_and(|v| v == "1") {
         let ssd = ndir.join("ssd");
@@ -1618,12 +1624,9 @@ pub async fn register_node(
     // the mock ACME CA's root: the node checks its own certificate against it (TLS stays off in
     // the local stack; /admin/status shows the certificate)
     let root = state_dir().join(super::testing::acme_mock::ROOT_FILE);
-    if let Ok(pem) = std::fs::read_to_string(&root) {
-        toml.tls.extra_roots = vec![pem];
-    }
-    // the local stack's nodes talk to each other and to azctl over QEMU's user network or
-    // loopback: no firewall, the one place it is turned off on purpose
-    toml.firewall.enabled = false;
+    let acme_root = std::fs::read_to_string(&root).ok();
+    apply_stack_overrides(&mut toml, spec.vm, spec.iroh_relay.as_deref(), acme_root);
+    let shape = shape_of(&toml);
     super::config::write_private(&ndir.join("node.toml"), toml.to_toml().as_bytes())?;
     ctl.node_toml_written(&spec.name);
     Ok(DevNode {
@@ -1637,7 +1640,61 @@ pub async fn register_node(
         admin_token: ctl.node_admin_token(&spec.name).unwrap_or_default().into(),
         admin_token_next: None,
         proxy_port: spec.proxy_port,
+        shape,
     })
+}
+
+/// What the local stack changes in a node's node.toml outside `[dev]`: each of these is a row of
+/// [`azlin_proto::shape::OVERRIDES`] (REVIEW28 X-AR4-9), and [`shape_of`] reads back which. `vm`: a
+/// QEMU machine, else a process on this host. `relay`: the local iroh relay as the host sees it;
+/// `acme_root`: the mock ACME CA's root (PEM).
+fn apply_stack_overrides(
+    toml: &mut azlin_proto::node_toml::NodeToml,
+    vm: bool,
+    relay: Option<&str>,
+    acme_root: Option<String>,
+) {
+    if vm {
+        // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way out
+        // boots without waiting for one.
+        toml.ntp = vec!["off".into()];
+        // its data disks are QEMU's (no SMART, sparse files on this machine): judged as
+        // process mode's directories, burned in with a sample
+        toml.dev.virtual_disks = true;
+    } else {
+        toml.bind = Some("127.0.0.1".into());
+    }
+    // a local relay (as the host sees it): the nodes register there and stay out of n0's DNS;
+    // VMs reach the host's loopback at the slirp address
+    if let Some(relay) = relay.filter(|s| !s.is_empty()) {
+        toml.iroh.relays = vec![guest_url(relay, vm)];
+        toml.iroh.address_lookup = Some("none".into());
+    }
+    // Host processes share one host, so a fixed iroh port would let only the first node bind it;
+    // each VM is its own host and keeps the fleet's fixed port.
+    if !vm {
+        toml.iroh.port = Some(0);
+    }
+    if let Some(pem) = acme_root {
+        toml.tls.extra_roots = vec![pem];
+    }
+    // the local stack's nodes talk to each other and to azctl over QEMU's user network or
+    // loopback: no firewall, the one place it is turned off on purpose
+    toml.firewall.enabled = false;
+}
+
+/// The ids of the production overrides `toml` sets, in the table's order. The flags and variables
+/// the node is started with, and the stack's own rows, are [`DevJson::shape`]'s.
+fn shape_of(toml: &azlin_proto::node_toml::NodeToml) -> Vec<String> {
+    use azlin_proto::shape::{active, Probe};
+    active(&Probe {
+        node: toml,
+        args: &[],
+        env: &|_| None,
+    })
+    .into_iter()
+    .map(|o| o.id.to_string())
+    .collect()
 }
 
 /// Adds a block of `nodes` process-mode nodes to the running environment (the overflow block of §7.10
@@ -2772,6 +2829,7 @@ pub fn status_doc(
         hotplug: dev.hotplug,
         disks_per_node: dev.disks_per_node,
         vm_memory_mb: vm_memory_mb(dev.vm_memory_mb, dev.disks_per_node),
+        shape: dev.shape().into_iter().map(String::from).collect(),
     }
 }
 
@@ -2841,6 +2899,11 @@ pub struct DevStatusDoc {
     pub disks_per_node: u32,
     /// VM mode: each VM's guest memory, MB (what one more server would take).
     pub vm_memory_mb: u32,
+    /// The ways the environment differs from production, by the ids of
+    /// [`azlin_proto::shape::OVERRIDES`]: what a result obtained here was obtained under
+    /// (REVIEW28 X-AR4-9, X-AR4-13). Absent when nothing runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shape: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -3150,6 +3213,10 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
 #[cfg(test)]
 #[path = "dev_db_tests.rs"]
 mod db_tests;
+
+#[cfg(test)]
+#[path = "dev_shape_tests.rs"]
+mod shape_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
