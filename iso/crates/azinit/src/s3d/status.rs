@@ -2425,15 +2425,15 @@ fn read_block_stats(
 
 /// The rows of one report: one per block whose buckets the group holds (K1-9: the whole group's
 /// totals went under the leader's block, the others showed nothing, and the series jumped when
-/// leadership moved); the garbage and the S3 window (`window`: requests, errors, p50, p99) are this
-/// leader's own, on its own block's row (`own`) and on no other.
+/// leadership moved); the garbage and the S3 window (`figures`: requests, errors, p50, p99) are
+/// this leader's own, on its own block's row (`own`) and on no other.
 fn block_stats_rows(
     blocks: std::collections::BTreeMap<i64, (u64, u64)>,
     garbage: i64,
     own: i64,
-    window: (u64, u64, u64, u64),
+    figures: (u64, u64, u64, u64),
 ) -> Vec<BlockStatsRow> {
-    let (requests, errors, p50, p99) = window;
+    let (requests, errors, p50, p99) = figures;
     blocks
         .into_iter()
         .map(|(block_id, (bytes, objects))| {
