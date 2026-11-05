@@ -19,9 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    AdminTokenLife, BlockDisk, DiskFault, FaultRequest, HeartbeatStatus, Layout, NodeAdminStatus,
-    NodeEventDoc, Peer, PurgeArchivedRequest, PurgeMovedRequest, RaftRole, ReleaseFloor,
-    SignalFailing, StoreIo,
+    AdminTokenLife, BlockDisk, ColdExportRequest, DiskFault, FaultRequest, HeartbeatStatus, Layout,
+    NodeAdminStatus, NodeEventDoc, Peer, PurgeArchivedRequest, PurgeMovedRequest, RaftRole,
+    ReleaseFloor, SignalFailing, StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
@@ -539,6 +539,17 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
 fn request<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, AdminError> {
     serde_json::from_slice(body)
         .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))
+}
+
+/// `POST /admin/cold-export`'s body: no body at all is `{}` (every field of the request has its
+/// default; a plain `curl -X POST` exports what is due), anything else is the typed request.
+fn cold_export_request(
+    body: &[u8],
+) -> Result<azlin_proto::admin_doc::ColdExportRequest, AdminError> {
+    if body.is_empty() {
+        return Ok(azlin_proto::admin_doc::ColdExportRequest::default());
+    }
+    request(body)
 }
 
 /// The largest image push: the kernel at its cap and its evidence.
@@ -1273,10 +1284,10 @@ async fn route(
                     "text/plain",
                 );
             }
-            let all = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v.get("all").and_then(|a| a.as_bool()))
-                .unwrap_or(false);
+            let ColdExportRequest { all } = match cold_export_request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
             match super::coldexport::export(&node, all).await {
                 Ok(o) => reply(
                     StatusCode::OK,
@@ -4128,6 +4139,33 @@ mod tests {
         }
         let newer: PurgeArchivedRequest = request(br#"{"bucket":"d-x","verify":true}"#).unwrap();
         assert_eq!(newer.bucket, "d-x");
+    }
+
+    /// REVIEW28 X-AR2-A6, `POST /admin/cold-export`: `{"all": true}` includes what is not due, no
+    /// body at all (a plain POST) and `{}` export what is due. A body with `all` of another type, or
+    /// that is not JSON, read as `all: false` before - an operator who asked for everything got
+    /// what was due, and was told it worked; it is a 400 now.
+    #[test]
+    fn x_ar2_a6_a_cold_export_body_is_its_typed_request_and_nothing_else() {
+        let all: ColdExportRequest = request(br#"{"all":true}"#).unwrap();
+        assert!(all.all);
+        let due: ColdExportRequest = request(b"{}").unwrap();
+        assert!(!due.all);
+        for bad in [
+            br#"{"all":"true"}"#.as_slice(),
+            br#"{"all":1}"#,
+            b"[true]",
+            b"all",
+        ] {
+            match request::<ColdExportRequest>(bad) {
+                Err(AdminError::BadRequest(why)) => assert!(!why.is_empty()),
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
+            }
+        }
+        // no body at all is the route's own case: a plain POST exports what is due
+        assert!(!cold_export_request(b"").unwrap().all);
+        assert!(cold_export_request(br#"{"all":true}"#).unwrap().all);
+        assert!(cold_export_request(b"nope").is_err());
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
