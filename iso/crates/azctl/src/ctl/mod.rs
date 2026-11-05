@@ -4083,7 +4083,14 @@ async fn ops_for(cfg: &CtlConfig, env: &str) -> anyhow::Result<ops::Ops> {
 /// here ([`env::Env::parse`]), and a live run with a stand-in variable from the shell refuses
 /// before it does anything ([`env::live_refusal`]).
 fn env_of(cfg: &CtlConfig, env: &Option<String>) -> anyhow::Result<String> {
-    let name = env_name(cfg, env);
+    checked_env(env_name(cfg, env))
+}
+
+/// `name` checked as the run's own environment is ([`env_of`]): a spelling that is no environment
+/// (`Live`, `prod`) is refused, and a live name with a stand-in variable set in the shell too. A
+/// second environment a command names (`backup restore --into-env`) goes through here as well
+/// (REVIEW28 C2-11).
+fn checked_env(name: String) -> anyhow::Result<String> {
     let kind = env::Env::parse(&name).map_err(|m| out::err(out::USAGE, m))?;
     if let Some(m) = env::live_refusal(kind) {
         return Err(out::err(out::USAGE, m));
@@ -6983,6 +6990,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     into_env,
                     force,
                 } => {
+                    let into_env = checked_env(into_env)?;
                     live_guard(&cfg, &into_env, yes).await?;
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;

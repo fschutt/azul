@@ -167,6 +167,67 @@ fn transport_of(pick: Pick) -> Transport {
     }
 }
 
+/// What a call sends as its body.
+enum Payload {
+    None,
+    Json(Value),
+    /// Bytes as they are, with their content type: the Worker upload's multipart form.
+    Raw { content_type: String, bytes: Vec<u8> },
+}
+
+impl Payload {
+    /// The JSON body, when it is one.
+    fn json(&self) -> Option<&Value> {
+        match self {
+            Payload::Json(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// What a dry run says of it after the path.
+    fn said(&self) -> String {
+        match self {
+            Payload::None => String::new(),
+            Payload::Json(b) => format!(" {b}"),
+            Payload::Raw {
+                content_type,
+                bytes,
+            } => format!(" ({} bytes, {content_type})", bytes.len()),
+        }
+    }
+}
+
+/// Whether the stand-in server at `base` runs on this computer: `localhost` or a loopback address.
+pub(crate) fn loopback_base(base: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `base` as a stand-in that may be sent the environment's credentials.
+///
+/// # Errors
+/// It is not on this computer (`usage`); nothing was sent.
+fn stand_in_here(base: &str) -> anyhow::Result<()> {
+    if loopback_base(base) {
+        return Ok(());
+    }
+    Err(out::err(
+        out::USAGE,
+        format!(
+            "AZLIN_PROVIDER_API {base}: a stand-in server gets the environment's provider credentials, so it must be on this computer (http://127.0.0.1:<port>); nothing was sent"
+        ),
+    ))
+}
+
 /// Where a call goes: the stand-in server's `<base>/<endpoint folder><path>` when one is named
 /// (`mock`), else the API itself.
 pub(crate) fn call_url(ep: &Endpoint, mock: Option<&str>, path: &str) -> String {
@@ -300,6 +361,24 @@ impl Api {
         Ok(c)
     }
 
+    /// The credentials a call to `mock` (the stand-in's base; none: the API itself) carries. The
+    /// API needs them. A stand-in gets the environment's when it has them, and only when it runs
+    /// on this computer: one elsewhere would be sent the real tokens of a trial environment, which
+    /// holds real servers, and the run would succeed against it (REVIEW28 C2-11).
+    ///
+    /// # Errors
+    /// A credential the API needs and the secrets store lacks; a stand-in that is not on this
+    /// computer (`usage`).
+    fn creds_for(&self, ep: &Endpoint, mock: Option<&str>) -> anyhow::Result<Creds> {
+        match mock {
+            Some(base) => {
+                stand_in_here(base)?;
+                Ok(self.auth(ep).unwrap_or_default())
+            }
+            None => self.auth(ep),
+        }
+    }
+
     pub async fn call(
         &self,
         ep: &Endpoint,
@@ -307,16 +386,44 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<Value> {
-        let described = describe(ep, method, path, body.as_ref());
+        self.call_with(ep, method, path, body.map_or(Payload::None, Payload::Json))
+            .await
+    }
+
+    /// [`Api::call`] with a body that is not JSON: `bytes` as they are, of `content_type` (the
+    /// Worker upload's multipart form). The transport decides as it does for every call - the
+    /// recordings, a dry run, the stand-in server or the API itself - so a body never goes to the
+    /// API a run was told to keep away from (REVIEW28 C2-11).
+    pub async fn call_raw(
+        &self,
+        ep: &Endpoint,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> anyhow::Result<Value> {
+        let content_type = content_type.to_string();
+        self.call_with(ep, method, path, Payload::Raw { content_type, bytes })
+            .await
+    }
+
+    async fn call_with(
+        &self,
+        ep: &Endpoint,
+        method: &str,
+        path: &str,
+        payload: Payload,
+    ) -> anyhow::Result<Value> {
+        let described = describe(ep, method, path, payload.json());
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(Call {
                 dir: ep.dir.clone(),
                 method: method.into(),
                 path: path.into(),
-                body: body.clone(),
+                body: payload.json().cloned(),
             });
         }
-        let r = self.dispatch(ep, method, path, body).await;
+        let r = self.dispatch(ep, method, path, payload).await;
         if r.is_ok() && method != "GET" && !matches!(self.transport, Transport::DryRun) {
             if let Ok(mut applied) = self.applied.lock() {
                 applied.push(described);
@@ -346,20 +453,16 @@ impl Api {
         ep: &Endpoint,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        payload: Payload,
     ) -> anyhow::Result<Value> {
         match &self.transport {
             Transport::DryRun => {
                 if method == "GET" {
                     if let Some(reads) = &self.reads {
-                        return self.send(reads, ep, method, path, body).await;
+                        return self.send(reads, ep, method, path, payload).await;
                     }
                 }
-                say!(
-                    "[dry-run] {method} {}{path}{}",
-                    ep.base,
-                    body.as_ref().map(|b| format!(" {b}")).unwrap_or_default()
-                );
+                say!("[dry-run] {method} {}{path}{}", ep.base, payload.said());
                 Ok(self.fixture(ep, method, path).unwrap_or_else(|| json!({})))
             }
             Transport::Fixtures { .. } => self.fixture(ep, method, path).ok_or_else(|| {
@@ -368,7 +471,7 @@ impl Api {
                     self.fixtures_dir().join(&ep.dir).display()
                 )
             }),
-            live_or_mock => self.send(live_or_mock, ep, method, path, body).await,
+            live_or_mock => self.send(live_or_mock, ep, method, path, payload).await,
         }
     }
 
@@ -381,18 +484,14 @@ impl Api {
         ep: &Endpoint,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        payload: Payload,
     ) -> anyhow::Result<Value> {
         let (http, mock) = match transport {
             Transport::Live { http } => (http, None),
             Transport::Mock { base, http } => (http, Some(base.as_str())),
             _ => anyhow::bail!("{method} {path}: not a sending transport"),
         };
-        // A stand-in server gets the environment's credentials when it has them.
-        let creds = match mock {
-            Some(_) => self.auth(ep).unwrap_or_default(),
-            None => self.auth(ep)?,
-        };
+        let creds = self.creds_for(ep, mock)?;
         let url = call_url(ep, mock, path);
         let verb = reqwest::Method::from_bytes(method.as_bytes())?;
         let mut attempt = 0u32;
@@ -408,12 +507,23 @@ impl Api {
             if let Some((name, t)) = &creds.header {
                 req = req.header(name.as_str(), t.expose().as_str());
             }
-            if let Some(b) = &body {
-                req = if ep.form {
-                    req.form(&flatten_form(b))
-                } else {
-                    req.json(b)
-                };
+            match &payload {
+                Payload::None => {}
+                Payload::Json(b) => {
+                    req = if ep.form {
+                        req.form(&flatten_form(b))
+                    } else {
+                        req.json(b)
+                    };
+                }
+                Payload::Raw {
+                    content_type,
+                    bytes,
+                } => {
+                    req = req
+                        .header("content-type", content_type.as_str())
+                        .body(bytes.clone());
+                }
             }
             let r = match req.send().await {
                 Ok(r) => r,
@@ -609,16 +719,15 @@ impl Api {
                     Transport::Mock { base, .. } => Some(base.as_str()),
                     _ => None,
                 };
-                let creds = match self.auth(ep) {
+                let creds = match self.creds_for(ep, mock) {
                     Ok(creds) => creds,
-                    Err(e) if mock.is_none() => {
+                    Err(e) => {
                         return Probe {
                             status: None,
                             body: Value::Null,
                             error: Some(format!("{e:#}")),
                         }
                     }
-                    Err(_) => Creds::default(),
                 };
                 // a probe answers within 15 s whatever the client's own timeout is
                 let mut req = http
@@ -1771,6 +1880,10 @@ mod pager_tests;
 #[cfg(test)]
 #[path = "providers_lb_tests.rs"]
 mod lb_tests;
+
+#[cfg(test)]
+#[path = "providers_standin_tests.rs"]
+mod standin_tests;
 
 #[cfg(test)]
 mod tests {

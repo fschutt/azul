@@ -547,3 +547,57 @@ fn restore_refuses_a_file_changed_since_its_plan() {
             .expect_err("not an export");
     assert!(!f.message.contains("changed since its plan"), "{f:?}");
 }
+
+/// REVIEW28 C2-11 (a): `backup restore --into-env` takes the environment's name through the rule
+/// `--env` has. `Live`, `LIVE`, `prod` and `live-eu` were trials to the live guard (no question, no
+/// audit row), and the restore went on to connect them, with the shell's `AZLIN_TURSO_URL` when one
+/// was set. Now each is a usage error before any file is read, and `live` itself refuses a stand-in
+/// variable of the shell before it asks anything.
+#[test]
+fn c2_11_a_restore_target_is_an_environment_name_the_rule_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = isolated(dir.path());
+    let restore = |into: &str, vars: &[(String, String)]| {
+        run(
+            &[
+                "--json",
+                "--yes",
+                "backup",
+                "restore",
+                "--from",
+                "/nowhere/export.azlb",
+                "--into-env",
+                into,
+                "--force",
+            ],
+            vars,
+        )
+    };
+    for into in ["Live", "LIVE", "prod", "live-eu"] {
+        let (code, out, err) = restore(into, &vars);
+        let doc = document(&out);
+        assert_eq!(code, 2, "{into}: {doc} {err}");
+        assert_eq!(doc["error"]["kind"], "usage", "{into}: {doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(into)),
+            "{into}: {doc}"
+        );
+    }
+    let mut stand_in = vars.clone();
+    stand_in.push((
+        "AZLIN_TURSO_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    ));
+    let (code, out, err) = restore("live", &stand_in);
+    let doc = document(&out);
+    assert_eq!(code, 2, "{doc} {err}");
+    assert_eq!(doc["error"]["kind"], "usage", "{doc}");
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("AZLIN_TURSO_URL")),
+        "{doc}"
+    );
+}

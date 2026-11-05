@@ -271,27 +271,161 @@ fn the_rate_limits_are_each_environments_own_and_go_up_with_the_worker() {
     assert_eq!(classes, TOKEN_RATE_LIMITS);
 }
 
-/// ARCH27 C44 (M51): the Workers read the control database without the schema check, on purpose
-/// (an older one keeps running while a rollout moves through it), so the order is what keeps a
-/// Worker from reading a database older than it: azctl brings the database to its schema (or
-/// refuses a newer one) before it uploads the Worker of the same build.
+/// A build of a Worker that can be uploaded: its main module and one more file.
+fn a_bundle(dir: &Path) -> PathBuf {
+    let b = dir.join("bundle");
+    std::fs::create_dir_all(b.join("worker")).unwrap();
+    std::fs::write(b.join("worker/shim.mjs"), b"import '../index.js';").unwrap();
+    std::fs::write(b.join("index.js"), b"export {}").unwrap();
+    b
+}
+
+/// A Cloudflare that takes every call, and the variables of a trial run whose provider API it is,
+/// with the account and the token.
+fn stand_in_cloudflare() -> (
+    super::super::stub_http::StubServer,
+    Vec<(&'static str, String)>,
+) {
+    use super::super::stub_http::{Reply, StubServer};
+    let server = StubServer::start(|_| {
+        Reply::json(200, json!({ "success": true, "errors": [], "result": {} }))
+    });
+    let vars = vec![
+        ("AZLIN_PROVIDER_API", server.base.clone()),
+        (
+            "AZLIN_SECRET_TRIAL_CLOUDFLARE_TOKEN",
+            "cf-token".to_string(),
+        ),
+        (
+            "AZLIN_SECRET_TRIAL_CLOUDFLARE_ACCOUNT_ID",
+            "acc1".to_string(),
+        ),
+    ];
+    (server, vars)
+}
+
+/// ARCH27 C44 (M51), REVIEW28 C2-TS1: the Workers read the control database without the schema
+/// check, on purpose (an older one keeps running while a rollout moves through it), so the order
+/// is what keeps a Worker from reading a database older than it: azctl brings the database to its
+/// schema (or refuses a newer one) before it uploads the Worker of the same build. Deployed
+/// against a database a newer build made, nothing reaches Cloudflare; against one at this build's
+/// schema the upload is the first thing that does. (The test read the positions of three strings
+/// in `deploy`'s source and passed when the gate's result was dropped.)
 #[test]
 fn c44_a_worker_goes_up_only_after_the_control_database_has_this_builds_schema() {
-    let src = include_str!("workers.rs");
-    let body = src
-        .split("pub async fn deploy(")
-        .nth(1)
-        .and_then(|b| b.split("\n}\n").next())
-        .expect("deploy");
-    let connect = body
-        .find("Ctl::connect(cfg, env)")
-        .expect("deploy connects");
-    let gate = body
-        .find("schema::gate(&ctl)")
-        .expect("deploy gates the schema");
-    let upload = body.find("upload(cfg, env").expect("deploy uploads");
-    let plan = body.find("if dry_run {").expect("the plan returns first");
-    assert!(plan < connect && connect < gate && gate < upload);
+    use super::super::schema::VERSION;
+    let (cloudflare, vars) = stand_in_cloudflare();
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = a_bundle(dir.path());
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.turso_url", &ctl.url).unwrap();
+        let admitted = crate::ctl::command_spec::admitted_for_test();
+
+        // a database a newer build made: refused, and nothing was sent anywhere
+        ctl.client
+            .execute(
+                "update schema_meta set version = ?",
+                azlin_proto::args![VERSION + 1],
+            )
+            .await
+            .unwrap();
+        let e = deploy(
+            &admitted,
+            &cfg,
+            "trial",
+            Worker::TokenServer,
+            Some(bundle.clone()),
+            false,
+        )
+        .await
+        .expect_err("C44: a Worker was deployed against a database newer than the build");
+        assert!(format!("{e:#}").contains("newer"), "{e:#}");
+        assert!(
+            cloudflare.seen().is_empty(),
+            "C44: the Worker went up before the schema was checked: {:?}",
+            cloudflare.seen()
+        );
+
+        // at this build's schema: the upload comes first, then the schedule and the address
+        ctl.client
+            .execute(
+                "update schema_meta set version = ?",
+                azlin_proto::args![VERSION],
+            )
+            .await
+            .unwrap();
+        let done = deploy(
+            &admitted,
+            &cfg,
+            "trial",
+            Worker::TokenServer,
+            Some(bundle.clone()),
+            false,
+        )
+        .await
+        .expect("a database at this build's schema");
+        assert_eq!(done.result["script"], "azlin-token-trial");
+        let seen = cloudflare.seen();
+        assert!(
+            seen.len() >= 3,
+            "the upload, the schedule, the address: {seen:?}"
+        );
+        assert_eq!(seen[0].method, "PUT");
+        assert_eq!(
+            seen[0].path, "/cloudflare/accounts/acc1/workers/scripts/azlin-token-trial",
+            "the upload is the first thing that reaches Cloudflare"
+        );
+        assert!(
+            seen[0]
+                .header("content-type")
+                .is_some_and(|c| c.starts_with("multipart/form-data; boundary=azctl-")),
+            "{:?}",
+            seen[0].headers
+        );
+        assert_eq!(seen[0].header("authorization"), Some("Bearer cf-token"));
+        assert!(
+            String::from_utf8_lossy(&seen[0].body).contains("worker/shim.mjs"),
+            "the build's modules are the body"
+        );
+    });
+}
+
+/// REVIEW28 C2-11 (c): `workers::upload` built its own URL and client, so the recordings
+/// (`AZLIN_PROVIDER_FIXTURES`) answered the schedule and address calls of a deploy while the bundle
+/// went to the API (or the stand-in) the shell named. Now the upload is a call of the same `Api`:
+/// under recordings with none for it, the deploy stops there and nothing is sent.
+#[test]
+fn c2_11_a_deploy_under_recordings_uploads_nothing() {
+    let (cloudflare, mut vars) = stand_in_cloudflare();
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = a_bundle(dir.path());
+    let recordings = dir.path().join("recordings");
+    std::fs::create_dir_all(&recordings).unwrap();
+    vars.push(("AZLIN_PROVIDER_FIXTURES", recordings.display().to_string()));
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.turso_url", &ctl.url).unwrap();
+        let admitted = crate::ctl::command_spec::admitted_for_test();
+        let e = deploy(
+            &admitted,
+            &cfg,
+            "trial",
+            Worker::TokenServer,
+            Some(bundle),
+            false,
+        )
+        .await
+        .expect_err("no recording of the upload");
+        assert!(format!("{e:#}").contains("no fixture for PUT"), "{e:#}");
+        assert!(
+            cloudflare.seen().is_empty(),
+            "C2-11: the bundle was uploaded to the API under recordings: {:?}",
+            cloudflare.seen()
+        );
+    });
 }
 
 /// ENTERPRISE27 n14: the public status page read Turso on every hit; its cache-control does not

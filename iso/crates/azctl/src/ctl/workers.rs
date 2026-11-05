@@ -842,9 +842,11 @@ pub async fn deploy(
     // one: update first)
     let ctl = super::control::Ctl::connect(cfg, env)?;
     super::schema::gate(&ctl).await?;
-    upload(cfg, env, &acct, &c, &modules, &build).await?;
-    say!("{}: uploaded build {build}", c.script);
+    // one transport for the upload and the calls after it: the recordings, a stand-in or
+    // Cloudflare (REVIEW28 C2-11), and what was done before a failure lists the upload too
     let api = Api::new(cfg.clone(), env.to_string(), false);
+    upload(&api, &acct, &c, &modules, &build).await?;
+    say!("{}: uploaded build {build}", c.script);
     let base = format!("/accounts/{acct}/workers/scripts/{}", c.script);
     let crons: Vec<Value> = c.crons.iter().map(|x| json!({ "cron": x })).collect();
     api.call(
@@ -901,50 +903,28 @@ pub fn missing_rate_limits(worker: Worker, c: &WorkerConfig) -> Vec<&'static str
         .collect()
 }
 
-/// The script upload itself: a multipart PUT (the provider calls speak JSON only).
+/// The script upload itself: a multipart PUT (the provider calls speak JSON only) through `api`,
+/// so the transport the run was given decides where it goes and with what credentials.
 async fn upload(
-    cfg: &CtlConfig,
-    env: &str,
+    api: &Api,
     acct: &str,
     c: &WorkerConfig,
     modules: &[Module],
     build: &str,
 ) -> anyhow::Result<()> {
-    let token = secrets::provider(cfg, env, "cloudflare", "token").ok_or_else(|| {
-        out::err(
-            out::NOT_CONFIGURED,
-            format!("Cloudflare's token is not in the secrets store ({env}/cloudflare.token)"),
-        )
-    })?;
     let path = format!("/accounts/{acct}/workers/scripts/{}", c.script);
-    // live never uploads to a stand-in from the shell (K10-2)
-    let mock = super::env::var(super::env::Env::of(env), "AZLIN_PROVIDER_API")
-        .filter(|m| !m.trim().is_empty());
-    let url = super::providers::call_url(&cloudflare(), mock.as_deref(), &path);
     let boundary = format!("azctl-{build}");
     let body = multipart(&boundary, &metadata(c, build), modules);
-    let r = super::testing::http_client()
-        .put(&url)
-        .bearer_auth(token)
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await?;
-    let st = r.status();
-    let v = super::providers::body_value(
-        &azinit::util::http::bytes_capped(r, azinit::util::http::ANSWER_MAX).await?,
-    );
-    if matches!(st.as_u16(), 401 | 403) {
-        return Err(out::err(
-            out::DENIED,
-            format!("the upload of {}: {st} {v}", c.script),
-        ));
-    }
-    anyhow::ensure!(st.is_success(), "the upload of {}: {st} {v}", c.script);
-    Ok(())
+    api.call_raw(
+        &cloudflare(),
+        "PUT",
+        &path,
+        &format!("multipart/form-data; boundary={boundary}"),
+        body,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.context(format!("the upload of {}", c.script)))
 }
 
 #[cfg(test)]
