@@ -485,3 +485,94 @@ fn the_activation_fields_are_the_statements_image_lines_in_order() {
     assert_eq!(f[5].1, ImageManifest::sha256_of(&bytes));
     assert_eq!(f[7].1, "1800000000");
 }
+
+/// ARCH28 AR3-2 / REVIEW28 C1-12: `endpoint_key` read the pairing key with `keychain::get`, which
+/// says none for a keychain that could not be read (locked, a cancelled prompt): it made a new
+/// key and stored it over the one there, and every paired phone dialled a public half this
+/// computer no longer had. A keychain that cannot say stops the call with its reason; a stored
+/// value that does not read as a key is kept as it is, never replaced.
+#[test]
+fn c1_12_the_pairing_key_is_never_replaced_when_the_keychain_cannot_say_what_it_holds() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::keychain::KeyStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    // the keychain holds none: the key is made on first use
+    let key = endpoint_key().expect("the first use makes the key");
+    let held = store.held(ENDPOINT_KEY).expect("the key is stored");
+    let writes = store.writes();
+
+    store.lock_up(true);
+    let e = endpoint_key().expect_err(
+        "C1-12: a keychain that could not be read was taken for one without a pairing key",
+    );
+    let said = format!("{e:#}");
+    assert!(said.contains(LOCKED), "{said}");
+    assert_eq!(
+        super::super::out::kind_of(&e),
+        super::super::out::FAILED,
+        "{said}"
+    );
+    assert_eq!(
+        store.held(ENDPOINT_KEY).as_deref(),
+        Some(held.as_str()),
+        "C1-12: the pairing key was written over"
+    );
+    assert_eq!(store.writes(), writes);
+
+    store.lock_up(false);
+    assert_eq!(endpoint_key().unwrap(), key, "still the first key");
+
+    // a value that is no key is the owner's to look at, not ours to replace
+    store.set(ENDPOINT_KEY, "not a key").unwrap();
+    let writes = store.writes();
+    let e = endpoint_key().expect_err("a stored value that does not read as a key");
+    assert!(format!("{e:#}").contains("nothing was changed"), "{e:#}");
+    assert_eq!(store.held(ENDPOINT_KEY).as_deref(), Some("not a key"));
+    assert_eq!(store.writes(), writes);
+}
+
+/// C1-12, `keep_paired`: the paired phones read as an empty list when the keychain could not be
+/// read (or the value did not parse), and the list written back held the new phone alone.
+#[test]
+fn c1_12_a_pairing_joins_the_stored_ones_or_is_refused_never_replacing_them() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::keychain::KeyStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    keep_paired(paired_phone(7, "Phone")).unwrap();
+    keep_paired(paired_phone(9, "iPad")).unwrap();
+    let held = store.held(PHONES).expect("the pairings are stored");
+    let writes = store.writes();
+
+    store.lock_up(true);
+    let r = keep_paired(paired_phone(11, "New phone"));
+    let e =
+        r.expect_err("C1-12: the stored pairings read as none, and the new phone replaced them");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(
+        store.held(PHONES).as_deref(),
+        Some(held.as_str()),
+        "C1-12: the pairings were written over"
+    );
+    assert_eq!(store.writes(), writes);
+    // forgetting one reads the list too: refused, not "it was not paired"
+    let e = forget(&paired_phone(7, "Phone").record.device_id)
+        .expect_err("a list that cannot be read has no phone to forget");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+
+    store.lock_up(false);
+    keep_paired(paired_phone(11, "New phone")).unwrap();
+    assert_eq!(paired().len(), 3, "the new phone joined the two");
+
+    // a stored list that does not parse is kept as it is
+    store.set(PHONES, "{not json").unwrap();
+    let writes = store.writes();
+    let e = keep_paired(paired_phone(13, "Another"))
+        .expect_err("a list that does not read is no empty list");
+    assert!(format!("{e:#}").contains("nothing was changed"), "{e:#}");
+    assert_eq!(store.held(PHONES).as_deref(), Some("{not json"));
+    assert_eq!(store.writes(), writes);
+}

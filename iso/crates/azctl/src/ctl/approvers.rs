@@ -30,6 +30,7 @@ use azlin_proto::args;
 use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
+use super::keychain::Read;
 use super::out;
 use super::relkey::Passphrase;
 
@@ -191,18 +192,32 @@ pub enum ApproverOutcome {
 
 // ---- this computer and its paired phones (the keychain) ----------------------------------------
 
-/// This computer's iroh key, made on first use.
+/// This computer's iroh key, made on first use: when, and only when, the keychain says it holds
+/// none.
+///
+/// # Errors
+/// A keychain that could not be read: it is no keychain without a key, and a new one over the
+/// stored would leave every paired phone dialling a key this computer no longer has (C1-12). A
+/// stored value that does not read as a key is kept as it is.
 pub fn endpoint_key() -> anyhow::Result<Secret32> {
-    if let Some(k) =
-        super::keychain::get(ENDPOINT_KEY).and_then(|v| Secret32::from_b64url(v.trim()))
-    {
-        return Ok(k);
+    match super::keychain::read(ENDPOINT_KEY) {
+        Read::Found(v) => Secret32::from_b64url(v.trim()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "this computer's pairing key in the keychain does not read as a key: it is kept as it is, nothing was changed"
+            )
+        }),
+        Read::Absent => {
+            let k = Secret32::random();
+            super::keychain::set(ENDPOINT_KEY, &k.to_b64url()).map_err(|e| {
+                anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}")
+            })?;
+            Ok(k)
+        }
+        Read::Failed(why) => Err(super::keychain::not_read(
+            "this computer's pairing key",
+            &why,
+        )),
     }
-    let k = Secret32::random();
-    super::keychain::set(ENDPOINT_KEY, &k.to_b64url()).map_err(|e| {
-        anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}")
-    })?;
-    Ok(k)
 }
 
 /// The endpoint id of `key`: the Ed25519 public key iroh derives from it.
@@ -217,8 +232,10 @@ pub fn device_id_of(key: &Secret32) -> String {
     azlin_pair::device::device_id(&endpoint_id_of(key))
 }
 
-/// The name the phones show for this computer.
+/// The name the phones show for this computer. A keychain that cannot be read (said) shows the
+/// default one: a name is a label, and nothing is made or written from it.
 pub fn this_name() -> String {
+    // policy: a label; the default shows when the keychain says nothing
     super::keychain::get(NAME)
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
@@ -235,11 +252,32 @@ fn this_platform() -> Platform {
     }
 }
 
-/// The phones paired with this computer.
+/// The phones paired with this computer: none when the keychain holds none.
+///
+/// # Errors
+/// A keychain that could not be read, or a stored list that does not parse. Either is no empty
+/// list: a pairing added to it would be written over the phones that are stored (C1-12).
+pub fn read_paired() -> anyhow::Result<Vec<PairedPhone>> {
+    match super::keychain::read(PHONES) {
+        Read::Found(s) => serde_json::from_str(&s).map_err(|e| {
+            anyhow::anyhow!(
+                "the paired phones in the keychain do not read ({e}): they are kept as they are, nothing was changed"
+            )
+        }),
+        Read::Absent => Ok(Vec::new()),
+        Read::Failed(why) => Err(super::keychain::not_read("the paired phones", &why)),
+    }
+}
+
+/// [`read_paired`] for a lookup that goes no further than telling a person: none when they could
+/// not be read, and said. Whatever changes the list, or asks the phones, reads it with
+/// [`read_paired`].
 pub fn paired() -> Vec<PairedPhone> {
-    super::keychain::get(PHONES)
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    // policy: a display; keep_paired, forget and the asker read with read_paired, which refuses
+    read_paired().unwrap_or_else(|e| {
+        errln!("warning: {e:#}");
+        Vec::new()
+    })
 }
 
 fn save_paired(phones: &[PairedPhone]) -> anyhow::Result<()> {
@@ -249,7 +287,7 @@ fn save_paired(phones: &[PairedPhone]) -> anyhow::Result<()> {
 
 /// Keeps `phone`, in place of an earlier pairing of the same device.
 pub fn keep_paired(phone: PairedPhone) -> anyhow::Result<()> {
-    let mut all = paired();
+    let mut all = read_paired()?;
     all.retain(|p| p.record.device_id != phone.record.device_id);
     all.push(phone);
     save_paired(&all)
@@ -258,7 +296,7 @@ pub fn keep_paired(phone: PairedPhone) -> anyhow::Result<()> {
 /// Forgets the pairing of `device_id`: this computer no longer lets it in. Whether it approves
 /// is the approver list's matter (`approvers remove`). False when it was not paired.
 pub fn forget(device_id: &str) -> anyhow::Result<bool> {
-    let mut all = paired();
+    let mut all = read_paired()?;
     let n = all.len();
     all.retain(|p| p.record.device_id != device_id);
     if all.len() == n {
@@ -615,7 +653,7 @@ pub async fn approvers(ctl: &Ctl) -> anyhow::Result<ApproversDoc> {
     Ok(view(
         &rows,
         &super::release::trusted_pubkeys(),
-        &paired(),
+        &read_paired()?,
         (device_id_of(&key), this_name()),
     ))
 }
@@ -716,6 +754,7 @@ pub async fn change(
         Some(&format!("list {}", plan.seq)),
     )
     .await;
+    // policy: after the list is stored; the flags only decorate the answer
     let phones = paired();
     Ok(ApproverOutcome::Done(ApproverChange {
         seq: plan.seq,
@@ -742,8 +781,8 @@ pub enum ApproverOp {
 impl ApproverOp {
     /// The edit, the paired phones' records looked up.
     pub fn edit(&self) -> anyhow::Result<ApproverEdit> {
-        let record = |id: &str| {
-            paired()
+        let record = |id: &str| -> anyhow::Result<DeviceRecord> {
+            read_paired()?
                 .into_iter()
                 .find(|p| p.record.device_id == id)
                 .map(|p| p.record)
@@ -922,7 +961,7 @@ impl Asker {
     pub fn load() -> anyhow::Result<Asker> {
         Ok(Asker {
             key: endpoint_key()?,
-            phones: paired(),
+            phones: read_paired()?,
             name: this_name(),
         })
     }
