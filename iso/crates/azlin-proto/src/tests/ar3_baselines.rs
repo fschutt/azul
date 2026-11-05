@@ -775,13 +775,12 @@ pub const DECISION_READS: &[Allow] = &[
     ),
 ];
 
-/// CFG_TEST_CUTS: 7 hits in 7 places
+/// CFG_TEST_CUTS: 6 hits in 6 places
 pub const CFG_TEST_CUTS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/ci_gates_tests.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
     Allow::exactly("iso/crates/azctl/src/ctl/review_tests.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/mod.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/s3tests.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
-    Allow::exactly("iso/crates/azinit/src/s3d/outcome_gate_tests.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
     Allow::exactly("iso/crates/azinit/src/s3d/status.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
     Allow::exactly("iso/crates/azinit/src/util/logging.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
 ];
