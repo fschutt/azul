@@ -372,9 +372,18 @@ pub fn copy_passes(status: &OffsiteStatus) -> (bool, String) {
     let error = status.last_error.as_deref().filter(|e| !e.is_empty());
     // versions the copier set aside are not in the copy, however small its lag (REVIEW28 B4-3)
     if let (None, Some(n)) = (error, status.unreadable.filter(|n| *n > 0)) {
+        let since = status
+            .unreadable_since
+            .map(|t| {
+                format!(
+                    " (the oldest since {})",
+                    azlin_proto::time::rfc3339(t.get())
+                )
+            })
+            .unwrap_or_default();
         return (
             false,
-            format!("{n} version(s) are set aside: the copy lacks them"),
+            format!("{n} version(s) are set aside: the copy lacks them{since}"),
         );
     }
     match (lag, error) {

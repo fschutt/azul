@@ -117,6 +117,38 @@ fn b4_3_a_copy_that_lacks_set_aside_versions_does_not_pass() {
     assert!(why.contains("2 version(s) are set aside"), "{why}");
 }
 
+/// REVIEW28 X-AR3-NC1: the go-live drill's copy step passed on a lag under a minute and no error,
+/// and read nothing of the versions the copier set aside (B4-3); with the copy's lag at zero, a
+/// copy that lacks versions is still no copy that passes, and the step says since when.
+#[test]
+fn x_ar3_nc1_the_drill_does_not_pass_over_versions_the_copy_lacks() {
+    let copy = |unreadable: Option<u64>, since: Option<i64>| OffsiteStatus {
+        lag_secs: azlin_proto::units::Secs::from_i64(0),
+        unreadable,
+        unreadable_since: since.map(azlin_proto::units::UnixSecs::new),
+        ..Default::default()
+    };
+    assert!(copy_passes(&copy(None, None)).0);
+    assert!(copy_passes(&copy(Some(0), None)).0);
+    let (ok, why) = copy_passes(&copy(Some(1), None));
+    assert!(!ok && why.contains("1 version(s) are set aside"), "{why}");
+    let (ok, why) = copy_passes(&copy(Some(4), Some(1_790_000_000)));
+    assert!(!ok);
+    assert!(
+        why.contains("4 version(s)")
+            && why.contains(&format!(
+                "since {}",
+                azlin_proto::time::rfc3339(1_790_000_000)
+            )),
+        "{why}"
+    );
+    // an error of the round is the reason, as before
+    let mut errored = copy(Some(4), None);
+    errored.last_error = Some("502 from the box".into());
+    let (ok, why) = copy_passes(&errored);
+    assert!(!ok && why.contains("502 from the box"), "{why}");
+}
+
 #[test]
 fn a_restore_passes_when_done_with_nothing_failed_and_every_object_written() {
     let done = |done: u64, total: u64, failed: &[&str]| {
