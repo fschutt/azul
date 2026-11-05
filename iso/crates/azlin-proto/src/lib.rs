@@ -48,6 +48,7 @@ pub mod hwcheck;
 pub mod image;
 pub mod ingest;
 pub mod inventory;
+pub mod kernel_needs;
 pub mod keys;
 pub mod ladder;
 pub mod lease;
