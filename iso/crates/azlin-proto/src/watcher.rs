@@ -138,8 +138,12 @@ pub fn paged_event_kinds() -> Vec<&'static str> {
     EventKind::of_class(EventClass::Paged)
 }
 
-/// The newest event of each [`paged_event_kinds`] kind per node since `?`, and the kinds paged at
-/// error level only (the metadata disk's `disk_full`; a data disk's is a warning, no page).
+/// The newest event of each [`paged_event_kinds`] kind per node in the window `? < at <= ?`, and the
+/// kinds paged at error level only (the metadata disk's `disk_full`; a data disk's is a warning, no
+/// page). A node stamps its events with its own clock: one stamped later than now plus the clock-ahead
+/// bound is from a node whose clock runs ahead, and would keep its page open for the skew and a day
+/// beyond the fault, as it kept the S3 samples ([`S3_SQL`], REVIEW28 B2-7). The node whose clock it is
+/// has the `time-sync` page.
 pub fn events_sql() -> String {
     let quoted = |ks: Vec<&str>| {
         ks.iter()
@@ -148,7 +152,7 @@ pub fn events_sql() -> String {
             .join(", ")
     };
     format!(
-        "select node_id, kind, max(at) as at from node_events where (kind in ({}) or (kind in ({}) and level = 'error')) and at > ? group by node_id, kind",
+        "select node_id, kind, max(at) as at from node_events where (kind in ({}) or (kind in ({}) and level = 'error')) and at > ? and at <= ? group by node_id, kind",
         quoted(paged_event_kinds()),
         quoted(EventKind::of_class(EventClass::PagedAtError))
     )
@@ -281,7 +285,10 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
     let events = rows_or_none(
         db,
         &events_sql(),
-        args![now - alerts::EVENT_WINDOW_SECS.to_i64()],
+        args![
+            now - alerts::EVENT_WINDOW_SECS.to_i64(),
+            now + alerts::CLOCK_AHEAD_SECS.to_i64()
+        ],
         &mut missing,
     )
     .await?;

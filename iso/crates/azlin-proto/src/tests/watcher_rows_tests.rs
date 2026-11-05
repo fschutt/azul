@@ -253,6 +253,82 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
     );
 }
 
+/// A control database that records the requests it gets and answers every statement with no rows.
+struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl HttpPost for Recorder {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        let text = String::from_utf8_lossy(&body).into_owned();
+        let statements = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v["requests"].as_array().map(Vec::len))
+            .unwrap_or(1)
+            .saturating_sub(1);
+        if let Ok(mut seen) = self.0.lock() {
+            seen.push(text);
+        }
+        let ok = serde_json::json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}});
+        let mut results = vec![ok; statements];
+        results.push(serde_json::json!({"type": "ok", "response": {"type": "close"}}));
+        let answer = serde_json::to_vec(&serde_json::json!({ "results": results }))
+            .map_err(|e| e.to_string())
+            .map(|bytes| (200u16, bytes));
+        Box::pin(async move { answer })
+    }
+}
+
+/// Polls `f` to its end; the double's futures are ready at once.
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..1000 {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+    panic!("the future did not end");
+}
+
+/// REVIEW28 B2-7: a node stamps its events with its own clock, and the watcher read them with no
+/// upper bound (`at > ?` alone): a node whose clock ran ahead kept a paged event "recent" for the skew
+/// and a day beyond the fault. The read carries the same bound as the S3 samples (`now` plus the
+/// clock-ahead bound), through the watcher's own read, and its window is both ends.
+#[test]
+fn events_sql_ignores_a_row_stamped_past_the_clock_ahead_bound() {
+    let sql = events_sql();
+    assert!(sql.contains("at > ? and at <= ?"), "{sql}");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let client = crate::hrana::Client::new(Recorder(seen.clone()), "libsql://db.example", None);
+    let read = block_on(read_health_tables(&client, NOW));
+    assert!(read.is_ok(), "the double answers every statement");
+    let requests = seen.lock().unwrap().clone();
+    let events: Vec<&String> = requests
+        .iter()
+        .filter(|r| r.contains("from node_events") && r.contains("kind in ("))
+        .collect();
+    assert_eq!(
+        events.len(),
+        1,
+        "one read of the paged events: {requests:?}"
+    );
+    let back = NOW - alerts::EVENT_WINDOW_SECS.to_i64();
+    let ahead = NOW + alerts::CLOCK_AHEAD_SECS.to_i64();
+    for end in [back, ahead] {
+        assert!(
+            events[0].contains(&end.to_string()),
+            "{end} is not an argument of the read: {}",
+            events[0]
+        );
+    }
+}
+
 /// DURABLE27 round 2: a node's `disks_missing` event (the map names its disks and none mounts)
 /// reaches its facts and opens its page; the watcher's query reads that kind.
 #[test]
