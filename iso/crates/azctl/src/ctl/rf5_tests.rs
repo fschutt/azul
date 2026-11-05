@@ -541,43 +541,72 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
 }
 
 /// RF5's leases: one holder at a time; a second run is refused while the first holds it, takes
-/// it once the first released it, and takes a crashed run's once its time is up.
+/// it once the first released it, and takes a crashed run's once its time is up. The end of a
+/// lease is the database's clock's (REVIEW28 P1-4): no instant is passed, and a run that
+/// crashed is planted as it leaves its lease - ended by the database's own clock.
 #[test]
 fn rf5_a_lease_has_one_holder_until_it_is_released_or_ends() {
     use azlin_proto::lease::{self, Taken};
     with_db(|ctl| async move {
         ctl.apply_schema().await.unwrap();
         let db = &ctl.client;
-        let first = match lease::take(db, "bucket-move:d-x", "run-1", 600, 1_000)
+        let db_now = || async {
+            let rows = db
+                .query("select cast(strftime('%s','now') as integer) as t", vec![])
+                .await
+                .unwrap();
+            rows.first().map(|r| r.i64("t")).unwrap()
+        };
+        let first = match lease::take(db, "bucket-move:d-x", "run-1", 600)
             .await
             .unwrap()
         {
             Taken::Ours(l) => l,
             other => panic!("{other:?}"),
         };
-        let second = lease::take(db, "bucket-move:d-x", "run-2", 600, 1_100)
+        // a second run is refused while the first holds it, and told until when - on the
+        // database's clock, 600 s from the moment it was taken
+        let before = db_now().await;
+        match lease::take(db, "bucket-move:d-x", "run-2", 600)
             .await
-            .unwrap();
-        assert_eq!(
-            second,
-            Taken::Held {
-                holder: "run-1".into(),
-                until: 1_600
+            .unwrap()
+        {
+            Taken::Held { holder, until } => {
+                assert_eq!(holder, "run-1");
+                assert!(
+                    (before + 590..=before + 610).contains(&until),
+                    "until {until}, the database's clock {before}"
+                );
             }
-        );
+            other => panic!("{other:?}"),
+        }
         // the holder renews and stays the holder; a check of its own holds, a stranger's not
-        assert!(first.renew(db, 600, 1_500).await.unwrap());
+        assert!(first.renew(db, 600).await.unwrap());
         let mut tx = Tx::new();
-        tx.check(first.held(1_550), "held");
+        tx.check(first.held(), "held");
         db.commit(&tx).await.unwrap();
         first.release(db).await.unwrap();
-        let run2 = match lease::take(db, "bucket-move:d-x", "run-2", 600, 1_200)
+        let run2 = match lease::take(db, "bucket-move:d-x", "run-2", 600)
             .await
             .unwrap()
         {
             Taken::Ours(l) => l,
             other => panic!("{other:?}"),
         };
+        // a taken lease is stamped by the database: taken now, 600 s long
+        let stamps = db
+            .query(
+                "select taken_at, until from leases where name = 'bucket-move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let (taken_at, until) = stamps
+            .first()
+            .map(|r| (r.i64("taken_at"), r.i64("until")))
+            .unwrap();
+        assert_eq!(until - taken_at, 600);
+        assert!((taken_at - db_now().await).abs() <= 2, "{taken_at}");
         // TESTREVIEW27 rf5_tests.rs:583: the checks below are of run-2's lease, the one that
         // crashed (run-1's was released before, so its refusal proved nothing about an end)
         let commits = |check: azlin_proto::hrana::Check| async move {
@@ -585,40 +614,35 @@ fn rf5_a_lease_has_one_holder_until_it_is_released_or_ends() {
             tx.check(check, "held");
             db.commit(&tx).await
         };
-        // run-2 crashed: its lease holds to its last second (1 800), then ends
-        assert!(commits(run2.held(1_800)).await.is_ok(), "held at its end");
-        assert!(
-            matches!(commits(run2.held(1_801)).await, Err(TxError::Refused(_))),
-            "an ended lease no one took over yet still refuses its writes"
-        );
-        // run-3 takes it once it ended, not before and not at its last second
-        let early = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_700)
+        // run-2 crashed with its lease running: it holds, and run-3 is refused
+        assert!(commits(run2.held()).await.is_ok(), "held while it runs");
+        let early = lease::take(db, "bucket-move:d-x", "run-3", 600)
             .await
             .unwrap();
         assert!(matches!(early, Taken::Held { .. }), "{early:?}");
-        let at_end = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_800)
-            .await
-            .unwrap();
-        assert_eq!(
-            at_end,
-            Taken::Held {
-                holder: "run-2".into(),
-                until: 1_800
-            }
+        // its time is up on the database's clock: its writes are refused though no one took the
+        // lease over yet
+        db.execute(
+            "update leases set until = cast(strftime('%s','now') as integer) - 1 where name = 'bucket-move:d-x'",
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(commits(run2.held()).await, Err(TxError::Refused(_))),
+            "an ended lease no one took over yet still refuses its writes"
         );
-        let late = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_801)
+        // run-3 takes it once it ended
+        let late = lease::take(db, "bucket-move:d-x", "run-3", 600)
             .await
             .unwrap();
         assert!(matches!(late, Taken::Ours(_)), "{late:?}");
         // the crashed run's writes under its lease are refused now, and its renewal fails
         assert!(matches!(
-            commits(run2.held(1_801)).await,
+            commits(run2.held()).await,
             Err(TxError::Refused(_))
         ));
-        assert!(
-            !run2.renew(db, 600, 1_802).await.unwrap(),
-            "run-2 renews no more"
-        );
+        assert!(!run2.renew(db, 600).await.unwrap(), "run-2 renews no more");
     });
 }
 
@@ -1261,7 +1285,7 @@ fn rotate_pushes_before_activating_and_a_second_rotation_is_refused() {
         let rotate = || super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false);
         let new_rows = "master_generations where gen = 1";
         // another run holds the lease
-        let other = match lease::take(&ctl.client, "token-master", "another-run", 600, now())
+        let other = match lease::take(&ctl.client, "token-master", "another-run", 600)
             .await
             .unwrap()
         {
@@ -1291,7 +1315,7 @@ fn rotate_pushes_before_activating_and_a_second_rotation_is_refused() {
             "the keychain keeps generation 0"
         );
         // and its lease is free for the next run
-        let next = lease::take(&ctl.client, "token-master", "next-run", 600, now())
+        let next = lease::take(&ctl.client, "token-master", "next-run", 600)
             .await
             .unwrap();
         assert!(matches!(next, Taken::Ours(_)), "{next:?}");

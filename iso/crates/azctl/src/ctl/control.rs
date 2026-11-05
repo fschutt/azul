@@ -155,7 +155,7 @@ impl HeldLease {
         let renewal = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(every).await;
-                match l.renew(&d, ttl, now()).await {
+                match l.renew(&d, ttl).await {
                     Ok(true) => {}
                     // another run took it after it ended: this run's writes stop
                     Ok(false) => {
@@ -182,7 +182,7 @@ impl HeldLease {
 
     /// The check that it is still held, for a write of the operation's transaction.
     pub fn held(&self) -> Check {
-        self.lease.held(now())
+        self.lease.held()
     }
 
     /// Gives it up.
@@ -1459,7 +1459,7 @@ impl Ctl {
     pub async fn take_lease(&self, name: &str, ttl: i64) -> anyhow::Result<HeldLease> {
         use azlin_proto::lease;
         let holder = lease::holder(&super::drives::operator());
-        match lease::take(&self.client, name, &holder, ttl, now()).await? {
+        match lease::take(&self.client, name, &holder, ttl).await? {
             lease::Taken::Ours(l) => Ok(HeldLease::keep(l, self.client.clone(), ttl)),
             lease::Taken::Held { holder, until } => Err(super::out::err(
                 super::out::REFUSED,

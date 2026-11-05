@@ -625,9 +625,10 @@ fn a_read_only_drive_paid_while_the_tick_ran_keeps_its_bucket_writable() {
 fn a_tick_while_another_isolate_ticks_does_nothing() {
     let (svc, db) = sqlite_service();
     seed_drive(&db, "active", T - 20 * DAY, T);
+    // the lease runs for five minutes more by the database's own clock (REVIEW28 P1-4)
+    let now = azlin_proto::control::DB_NOW_SQL;
     db.exec(&format!(
-        "insert into leases(name, holder, until, taken_at) values('token-tick', 'another isolate', {}, {T})",
-        T + 300
+        "insert into leases(name, holder, until, taken_at) values('token-tick', 'another isolate', {now} + 300, {now})"
     ));
     ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
     let status = || db.column("select status from drives where id = 'd_x'")[0].clone();
@@ -649,21 +650,24 @@ fn a_tick_while_another_isolate_ticks_does_nothing() {
 
 /// TESTREVIEW27 (guards_sqlite_tests.rs:420): an isolate that died holding the tick's lease
 /// holds it only until the lease's end: the next tick after that takes it over and does its
-/// work - here the account policy's step to read-only - and gives it back. One at its end still
-/// waits.
+/// work - here the account policy's step to read-only - and gives it back. The end is the
+/// database's clock's (REVIEW28 P1-4): planted as a dead isolate leaves it.
 #[test]
 fn a_tick_takes_over_the_lease_of_an_isolate_that_died_holding_it() {
     let (svc, db) = sqlite_service();
     seed_drive(&db, "active", T - 20 * DAY, T);
-    let until = T + 300;
+    let now = azlin_proto::control::DB_NOW_SQL;
     db.exec(&format!(
-        "insert into leases(name, holder, until, taken_at) values('token-tick', 'a dead isolate', {until}, {T})"
+        "insert into leases(name, holder, until, taken_at) values('token-tick', 'a dead isolate', {now} + 300, {now})"
     ));
     let status = || db.column("select status from drives where id = 'd_x'")[0].clone();
-    ready(svc.tick(until - 1, &crate::SchedulerToken::scheduler()));
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
     assert_eq!(status().as_deref(), Some("active"), "its lease still runs");
     assert_eq!(db.count("from leases where holder = 'a dead isolate'"), 1);
-    ready(svc.tick(until + 1, &crate::SchedulerToken::scheduler()));
+    db.exec(&format!(
+        "update leases set until = {now} - 1 where name = 'token-tick'"
+    ));
+    ready(svc.tick(T + 60, &crate::SchedulerToken::scheduler()));
     assert_eq!(
         status().as_deref(),
         Some("read_only"),

@@ -1216,9 +1216,7 @@ impl<H: HttpPost> Service<H> {
         // not reached it) ticks unguarded, as before.
         let holder = azlin_proto::lease::holder("token-tick");
         let lease =
-            match azlin_proto::lease::take(&self.db, TICK_LEASE, &holder, TICK_LEASE_SECS, now)
-                .await
-            {
+            match azlin_proto::lease::take(&self.db, TICK_LEASE, &holder, TICK_LEASE_SECS).await {
                 Ok(azlin_proto::lease::Taken::Ours(l)) => Some(l),
                 Ok(azlin_proto::lease::Taken::Held { .. }) => return,
                 Err(e) => {
