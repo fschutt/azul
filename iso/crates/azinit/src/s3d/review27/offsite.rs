@@ -368,6 +368,11 @@ impl Mem {
 }
 
 impl Source for Mem {
+    // these tests are about the copier's other rules; a purge leaves their copy at once
+    async fn purge_policy(&self) -> (azlin_proto::units::Secs, bool) {
+        (azlin_proto::units::Secs::ZERO, false)
+    }
+
     async fn versions_after(
         &self,
         after: &VersionCursor,
@@ -592,6 +597,11 @@ impl Source for Renumbered {
             .take(limit)
             .cloned()
             .collect())
+    }
+
+    // these tests pin the purge log's numbering, not the grace: their purges leave at once
+    async fn purge_policy(&self) -> (azlin_proto::units::Secs, bool) {
+        self.mem.purge_policy().await
     }
 
     async fn snapshot(&self) -> Option<VerifiedSnapshot> {

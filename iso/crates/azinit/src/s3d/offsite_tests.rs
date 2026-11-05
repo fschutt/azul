@@ -401,6 +401,9 @@ struct Mem {
     aborts: Mutex<u32>,
     /// Each body written in parts: its key and whether its completion was absent-only.
     in_parts: Mutex<Vec<(String, bool)>>,
+    /// What [`Source::purge_policy`] answers: how long a purge stays in the copy, and a hold.
+    /// None leave the copy at once, the rule of every test that is not about the grace.
+    purge_policy: Mutex<(Secs, bool)>,
 }
 
 impl Mem {
@@ -418,6 +421,7 @@ impl Mem {
             pending: Mutex::new(BTreeMap::new()),
             aborts: Mutex::new(0),
             in_parts: Mutex::new(Vec::new()),
+            purge_policy: Mutex::new((Secs::ZERO, false)),
         }
     }
 
@@ -506,6 +510,15 @@ impl Source for Mem {
             .map_err(|e| e.to_string())
     }
 
+    async fn purge_policy(&self) -> (Secs, bool) {
+        *self.purge_policy.lock().unwrap()
+    }
+
+    async fn purges_waiting(&self, seq: i64) -> u64 {
+        let max = self.db.lock().unwrap().purges_max_seq().unwrap();
+        u64::try_from(max.saturating_sub(seq)).unwrap_or(0)
+    }
+
     async fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
         self.snapshot.lock().unwrap().clone()
     }
@@ -578,14 +591,27 @@ async fn the_copier_copies_every_committed_version_in_order_and_drops_purged_one
         (side.bucket.as_str(), side.key.as_str(), side.version),
         ("b", "a", v2)
     );
-    // the retention purges the overwritten version: the copy drops it only now
+    // the retention purges the overwritten version: the copy keeps it for the grace period
+    // (REVIEW28 B4-5) and drops it only once that has passed
+    *src.purge_policy.lock().unwrap() = (PURGE_GRACE, false);
     src.apply(RaftRequest::Retention {
         at: 10_000,
         uploads_before: 0,
         cold_before: 0,
         purge: vec![("b".into(), 9_000)],
     });
-    round(&src, &c, &mut st, 10_001).await.unwrap();
+    let early = round(&src, &c, &mut st, 10_000 + 3_600).await.unwrap();
+    assert_eq!(early.purged, 0, "a purge an hour old stays in the copy");
+    assert!(
+        c.get(&object_path("b", "a", v1), None, ByteSize::mib(1))
+            .await
+            .unwrap()
+            .is_some(),
+        "the purged version is still in the copy"
+    );
+    round(&src, &c, &mut st, 10_000 + PURGE_GRACE.to_i64() + 1)
+        .await
+        .unwrap();
     assert_eq!(
         c.get(&object_path("b", "a", v1), None, ByteSize::mib(1))
             .await
@@ -599,6 +625,75 @@ async fn the_copier_copies_every_committed_version_in_order_and_drops_purged_one
         .is_some());
     assert!(dav.lock().unwrap().files.contains_key("/copy/cursor.json"));
     assert_eq!(st.lag.get(), 0);
+}
+
+/// REVIEW28 B4-5: a hold keeps every purge in the copy whatever its age (the operator saw a purge
+/// that was not meant), and lifting it lets them go; and the grace is a policy of the node, not
+/// of the round: a grace of zero is the old behaviour.
+#[tokio::test]
+async fn b4_5_a_hold_keeps_every_purge_in_the_copy_whatever_the_age() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let v1 = src.put("a", b"first", 100);
+    src.put("a", b"second", 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    src.apply(RaftRequest::Retention {
+        at: 10_000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![("b".into(), 9_000)],
+    });
+    // a year later, held: nothing leaves the copy
+    *src.purge_policy.lock().unwrap() = (PURGE_GRACE, true);
+    let year = 10_000 + 365 * 86_400;
+    let held = round(&src, &c, &mut st, year).await.unwrap();
+    assert_eq!(held.purged, 0);
+    assert_eq!(Source::purges_waiting(&src, st.purge_seq).await, 1);
+    assert!(c
+        .get(&object_path("b", "a", v1), None, ByteSize::mib(1))
+        .await
+        .unwrap()
+        .is_some());
+    // the hold lifted, the grace long past: it goes
+    *src.purge_policy.lock().unwrap() = (PURGE_GRACE, false);
+    let freed = round(&src, &c, &mut st, year + 1).await.unwrap();
+    assert_eq!(freed.purged, 1);
+    assert_eq!(Source::purges_waiting(&src, st.purge_seq).await, 0);
+    assert_eq!(
+        c.get(&object_path("b", "a", v1), None, ByteSize::mib(1))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// The notice for a burst of purges: none within the limit or when it is off; the text names the
+/// count, the grace in days and the way to stop it, and no key or bucket.
+#[test]
+fn b4_5_a_burst_of_purges_is_noticed() {
+    let grace = PURGE_GRACE;
+    assert_eq!(purge_burst_notice(10_000, PURGE_BURST, grace), None);
+    assert_eq!(purge_burst_notice(5_000_000, 0, grace), None, "off");
+    let text = purge_burst_notice(10_001, PURGE_BURST, grace).expect("over the limit");
+    assert!(
+        text.contains("10001 purged versions")
+            && text.contains("14 days")
+            && text.contains(PURGE_HOLD_KEY),
+        "{text}"
+    );
+}
+
+/// A node_config grace past 20 days is held to 20: the purge log keeps 30 days of rows, and a
+/// copier that waits longer than that would never see them.
+#[test]
+fn b4_5_the_grace_stays_inside_the_purge_log() {
+    assert!(PURGE_GRACE < PURGE_GRACE_MAX);
+    assert!(
+        PURGE_GRACE_MAX.get() < crate::s3d::meta::db::PURGE_LOG_SECS.get(),
+        "the grace and the log's age"
+    );
 }
 
 #[tokio::test]

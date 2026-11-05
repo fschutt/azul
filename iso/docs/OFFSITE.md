@@ -123,8 +123,20 @@ The server(s) node_config `turso_export_nodes` names export the control database
 | What | Kept |
 |---|---|
 | object versions | every version the server keeps: a version leaves the copy only once the server's own retention purged it, so the copy outlives a mistaken or malicious delete as long as the retention does |
+| purged versions | 14 days more: the copier deletes a version from the copy 14 days after the server purged it (node_config `offsite_purge_grace_secs`, at most 20 days, 0 is at once), so a purge nobody meant (a retention setting, a ban lifted too late, a stale control state) can still be stopped. The data the server erased therefore leaves the copy up to 14 days later than it left the server; say so wherever the erasure is promised |
 | metadata snapshots | the newest 48 (hourly) |
 | Turso exports (`backups/`, and the schedule's folder) | `envs.<env>.backup_keep_days` days, 30 by default; the newest always stays, and another environment's exports and other files are never touched |
+
+A purge that was not meant: stop the copy's deletions first, then look (`azctl offsite status`
+shows "purges waiting N (held)"); the copy still has every version.
+
+```sh
+azctl node-config offsite_purge_hold true           # no purge is applied to the copy until the row goes
+azctl node-config offsite_purge_burst 5000          # how many waiting purges are said as an event (10000 by default, 0 is off)
+```
+
+The hold also applies by itself while the server's clock sync fails: a clock that runs ahead
+would age every purge past its grace.
 
 ```sh
 azctl config set envs.trial.backup_keep_days 90     # days the older exports stay, 1 or more

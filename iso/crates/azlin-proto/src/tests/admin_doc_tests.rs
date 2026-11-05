@@ -147,6 +147,8 @@ fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
         copied_bytes: Some(crate::units::ByteSize::new(3000)),
         snapshot_index: Some(40),
         unreadable: Some(0),
+        purges_waiting: Some(12_000),
+        purge_hold: Some(true),
         updated_at: Some(UnixSecs::new(1_700_000_000)),
         audit: Some(OffsiteAudit {
             running: false,

@@ -477,6 +477,15 @@ pub struct OffsiteStatus {
     pub snapshot_index: Option<u64>,
     /// Versions the copier set aside because their bytes did not read; each round tries them.
     pub unreadable: Option<u64>,
+    /// Purged versions that still wait to leave the copy: the server's purge log past the
+    /// copier's place in it. The copy keeps a purged version for a grace period (14 days) before
+    /// it forgets it (REVIEW28 B4-5); a wrong purge is stopped by a hold.
+    #[serde(default)]
+    pub purges_waiting: Option<u64>,
+    /// The copier applies no purge to the copy now: the operator's hold, or this server's clock
+    /// sync fails (a clock that runs ahead would age every purge past its grace).
+    #[serde(default)]
+    pub purge_hold: Option<bool>,
     /// When the copier's last round ended.
     pub updated_at: Option<UnixSecs>,
     /// The audit of the copy.

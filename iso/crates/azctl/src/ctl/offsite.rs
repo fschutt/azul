@@ -417,14 +417,24 @@ pub fn status_text(v: &OffsiteStatus) -> String {
     fn show<T: std::fmt::Display>(x: &Option<T>) -> String {
         x.as_ref().map_or_else(|| "-".to_string(), T::to_string)
     }
+    // purged versions that wait to leave the copy (it keeps them a while: REVIEW28 B4-5)
+    let purges = match (v.purges_waiting.filter(|n| *n > 0), v.purge_hold) {
+        (Some(n), Some(true)) => {
+            format!("purges waiting {n} (held: none is applied to the copy)\n")
+        }
+        (Some(n), _) => format!("purges waiting {n}\n"),
+        (None, Some(true)) => "purges held: none is applied to the copy\n".to_string(),
+        (None, _) => String::new(),
+    };
     format!(
-        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}restore {}\n",
+        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}{}restore {}\n",
         show(&v.target),
         show(&v.lag_secs.map(azlin_proto::units::Secs::get)),
         show(&v.copied_objects),
         show(&v.copied_bytes.map(azlin_proto::units::ByteSize::get)),
         show(&v.snapshot_index),
         show(&v.last_error),
+        purges,
         audit_text(v.audit.as_ref()),
         restore_text(&v.restore)
     )
@@ -589,6 +599,25 @@ mod tests {
             !t.contains("objects/a/1.obj"),
             "a gap written again is closed: {t}"
         );
+    }
+
+    /// REVIEW28 B4-5: `offsite status` says how many purged versions still wait to leave the
+    /// copy, and that a hold keeps them all.
+    #[test]
+    fn the_status_says_how_many_purges_wait_and_whether_they_are_held() {
+        let st = |waiting: Option<u64>, hold: Option<bool>| {
+            status_text(&OffsiteStatus {
+                purges_waiting: waiting,
+                purge_hold: hold,
+                ..Default::default()
+            })
+        };
+        assert!(!st(None, None).contains("purges"));
+        assert!(!st(Some(0), Some(false)).contains("purges"));
+        assert!(st(Some(12_000), Some(false)).contains("purges waiting 12000\n"));
+        let held = st(Some(12_000), Some(true));
+        assert!(held.contains("purges waiting 12000 (held"), "{held}");
+        assert!(st(None, Some(true)).contains("purges held"));
     }
 
     #[test]

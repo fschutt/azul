@@ -1781,6 +1781,14 @@ impl MetaDb {
     }
 
     /// Purged versions after the purge log position `after`, oldest first.
+    /// The place of the newest row of the purge log: 0 when it is empty. How far the copier is
+    /// behind it is this less the copier's own place (REVIEW28 B4-5).
+    pub fn purges_max_seq(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("select coalesce(max(seq), 0) from purges", [], |r| r.get(0))?)
+    }
+
     pub fn purges_after(&self, after: i64, limit: usize) -> Result<Vec<PurgeRow>> {
         let mut st = self.conn.prepare(
             "select seq, bucket, key, version, at from purges where seq > ?1 order by seq limit ?2",

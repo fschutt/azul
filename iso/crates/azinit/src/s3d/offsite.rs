@@ -175,6 +175,31 @@ const ROUND_TIME: Duration = Duration::from_secs(20);
 /// node_config's key for the lag that raises `offsite_lag` (seconds; [`LAG_ALERT`] when
 /// unset). Tests set it low to see the alert within minutes.
 pub const LAG_ALERT_KEY: &str = "offsite_lag_alert_secs";
+/// How long a purged version stays in the copy after the server purged it (REVIEW28 B4-5). The
+/// copier used to delete it within the hour, so a wrong purge (a bucket's retention wrapped, a
+/// ban lifted too late, a stale control state) was gone from the copy before anyone could look,
+/// and the copy was all that was left. The server's purge log keeps its rows for 30 days, so the
+/// grace stays below that ([`PURGE_GRACE_MAX`]): a copier that is down for longer than the
+/// difference misses purges, a leak in the safe direction. Erasure reaches the copy this much
+/// later (node_config [`PURGE_GRACE_KEY`] changes it per environment; 0 is at once).
+pub const PURGE_GRACE: Secs = Secs::new(14 * 86_400);
+/// The longest a node_config row may make the grace.
+pub const PURGE_GRACE_MAX: Secs = Secs::new(20 * 86_400);
+const _: () = assert!(
+    PURGE_GRACE_MAX.get() < super::meta::db::PURGE_LOG_SECS.get(),
+    "the purge log keeps its rows longer than the grace"
+);
+/// node_config: the grace in seconds (0: purges leave the copy at once; clamped to
+/// [`PURGE_GRACE_MAX`]).
+pub const PURGE_GRACE_KEY: &str = "offsite_purge_grace_secs";
+/// node_config `true`: no purge is applied to the copy until the row is removed (an operator who
+/// sees a purge that was not meant stops the copy's deletions before the grace ends).
+pub const PURGE_HOLD_KEY: &str = "offsite_purge_hold";
+/// node_config: how many purged versions may wait to leave the copy before the node says so (an
+/// hourly error event); 0 turns the notice off.
+pub const PURGE_BURST_KEY: &str = "offsite_purge_burst";
+/// The default of [`PURGE_BURST_KEY`]: a drive of a few thousand versions is a normal cancellation.
+pub const PURGE_BURST: u64 = 10_000;
 /// The pause between rounds when the copy is caught up, and after an error. The copy's lag is
 /// the window a disaster loses, and a round with nothing new costs one local query, so it looks
 /// often.
@@ -1553,6 +1578,15 @@ pub trait Source: Send + Sync {
         seq: i64,
         limit: usize,
     ) -> impl std::future::Future<Output = Result<Vec<PurgeRow>, String>> + Send;
+    /// How long a purged version stays in the copy and whether the copier holds every purge
+    /// back now ([`PURGE_GRACE`], [`PURGE_HOLD_KEY`]).
+    fn purge_policy(&self) -> impl std::future::Future<Output = (Secs, bool)> + Send {
+        async { (PURGE_GRACE, false) }
+    }
+    /// How many purges follow `seq` in the log: the versions that wait to leave the copy.
+    fn purges_waiting(&self, _seq: i64) -> impl std::future::Future<Output = u64> + Send {
+        async { 0 }
+    }
     /// The newest snapshot whose bytes match their hash (hashing it: off the runtime's workers).
     fn snapshot(&self) -> impl std::future::Future<Output = Option<VerifiedSnapshot>> + Send;
     /// The newest snapshot's index without hashing it: a round hashes only a new one.
@@ -1604,6 +1638,25 @@ impl Source for Node {
         self.sm
             .read(move |db| db.purges_after(seq, limit).map_err(|e| e.to_string()))
             .await
+    }
+
+    async fn purge_policy(&self) -> (Secs, bool) {
+        let st = self.control.get();
+        let grace = st
+            .config(PURGE_GRACE_KEY)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(PURGE_GRACE, |s| Secs::new(s.min(PURGE_GRACE_MAX.get())));
+        // a clock that may run ahead ages every purge past its grace: the retention loop's own rule
+        let held = st.config(PURGE_HOLD_KEY).is_some_and(|v| v == "true")
+            || super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some();
+        (grace, held)
+    }
+
+    async fn purges_waiting(&self, seq: i64) -> u64 {
+        self.sm
+            .read(move |db| db.purges_max_seq().map_err(|e| e.to_string()))
+            .await
+            .map_or(0, |max| u64::try_from(max.saturating_sub(seq)).unwrap_or(0))
     }
 
     async fn snapshot(&self) -> Option<VerifiedSnapshot> {
@@ -1871,7 +1924,12 @@ pub async fn round_within<S: Source + ?Sized>(
         }
         p
     };
-    for p in purges {
+    // a purge leaves the copy once its grace has passed, never before (REVIEW28 B4-5): the rows
+    // are in the order of the log, so the first one not due yet ends this round's purges, and a
+    // hold ends them all
+    let (grace, hold) = src.purge_policy().await;
+    let due = now.saturating_sub(grace.to_i64());
+    for p in purges.into_iter().take_while(|p| !hold && p.at <= due) {
         let path = object_path(&p.bucket, &p.key, p.version);
         dav.delete(&path).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&path)).await.map_err(dav_err)?;
@@ -2338,6 +2396,19 @@ async fn missing_loop(node: Arc<Node>) {
     }
 }
 
+/// What the node says when many purged versions wait to leave the copy (REVIEW28 B4-5): none
+/// while `waiting` is within `limit` (0 turns it off). The text names no key and no bucket.
+pub fn purge_burst_notice(waiting: u64, limit: u64, grace: Secs) -> Option<String> {
+    (limit > 0 && waiting > limit).then(|| {
+        format!(
+            "{waiting} purged versions wait to leave the off-site copy (it keeps them {} days \
+             more); if this purge was not meant, stop the copy's deletions now: \
+             `azctl node-config {PURGE_HOLD_KEY} true`",
+            grace.get() / 86_400
+        )
+    })
+}
+
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
 /// once until the copier recovers) and is tried again after a pause; a lag above node_config's
 /// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
@@ -2359,6 +2430,7 @@ pub async fn copier_loop(node: Arc<Node>) {
     let mut started: Option<i64> = None;
     let mut said = String::new();
     let mut lag_said = 0i64;
+    let mut burst_said = 0i64;
     let mut pause = IDLE;
     loop {
         tokio::time::sleep(pause).await;
@@ -2476,6 +2548,23 @@ pub async fn copier_loop(node: Arc<Node>) {
             );
             lag_said = t;
         }
+        // many purges waiting to leave the copy: an event, at most once an hour (not a key in it)
+        if keep && t.saturating_sub(burst_said) >= 3600 {
+            let limit = node
+                .control
+                .get()
+                .config(PURGE_BURST_KEY)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(PURGE_BURST);
+            if limit > 0 {
+                let waiting = Source::purges_waiting(&*node, state.purge_seq).await;
+                let grace = Source::purge_policy(&*node).await.0;
+                if let Some(text) = purge_burst_notice(waiting, limit, grace) {
+                    crate::event!(log::Level::Error, "offsite_error", "{text}");
+                    burst_said = t;
+                }
+            }
+        }
         if keep {
             save_local(&node, &state);
         }
@@ -2552,6 +2641,13 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         Some(c) => (Some(live_lag(node, c, now()).await), waiting(node, c).await),
         None => (None, None),
     };
+    let (purges_waiting, purge_hold) = match copy.as_ref() {
+        Some(c) => (
+            Some(Source::purges_waiting(node, c.purge_seq).await),
+            Some(Source::purge_policy(node).await.1),
+        ),
+        None => (None, None),
+    };
     OffsiteStatus {
         target: node.cfg.offsite.url.as_deref().map(shown_url),
         lag_secs,
@@ -2561,6 +2657,8 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         copied_bytes: copy.as_ref().map(|c| c.copied_bytes),
         snapshot_index: copy.as_ref().and_then(|c| c.snapshot_index),
         unreadable: copy.as_ref().map(|c| c.unreadable.len() as u64),
+        purges_waiting,
+        purge_hold,
         updated_at: copy.as_ref().map(|c| UnixSecs::new(c.updated_at)),
         audit: copy.as_ref().map(|c| audit::status(&c.audit)),
         restore,
