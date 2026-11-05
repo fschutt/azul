@@ -455,3 +455,85 @@ fn c6_ts4_cash_activate_posts_the_signed_paid_event() {
         assert_eq!(done.result["status"], tcash::AWAITING);
     });
 }
+
+// ---- cash reject through every cut (REVIEW28 C6-8; RF16) -----------------------------------------
+
+use super::super::testing::cuts::{every_cut, in_world, Rig};
+
+/// A cash checkout waiting for its money, and the code of its letter.
+struct Letter {
+    ctl: Ctl,
+    id: String,
+    code: String,
+}
+
+async fn letter_world(rig: &Rig) -> Letter {
+    dev_state_with_the_cash_key(&dev::state_dir());
+    let ctl = Ctl::with_token(&rig.url, None, "trial");
+    let id = checkout_id();
+    seed_cash_checkout(&ctl, &id).await;
+    let code = code(&id, 1188);
+    Letter { ctl, id, code }
+}
+
+async fn reject_the_letter(_: &Rig, w: &Letter) -> Result<(), String> {
+    reject(
+        &w.ctl,
+        &CtlConfig::default(),
+        "dev",
+        &w.code,
+        "the envelope was empty",
+        true,
+        false,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// The operator rejects it again after an answer that never came: a checkout rejected already is
+/// refused, which is the end the first run reached.
+async fn reject_the_letter_again(rig: &Rig, w: &Letter) -> Result<(), String> {
+    match reject_the_letter(rig, w).await {
+        Err(e) if e.contains("rejected already") => Ok(()),
+        other => other,
+    }
+}
+
+/// Rejected with its reason, or waiting with none: never one without the other.
+async fn status_and_reason_agree(_: &Rig, w: &Letter) -> Result<(), String> {
+    let status = status_in_db(&w.ctl, &w.id).await;
+    let reasons = reasons_of(&w.ctl, &w.id).await.len();
+    match (status.as_str(), reasons) {
+        ("rejected", 1) | ("awaiting_cash", 0) => Ok(()),
+        (s, n) => Err(format!(
+            "the checkout is {s} and has {n} reason(s) on record"
+        )),
+    }
+}
+
+async fn status_and_reasons(_: &Rig, w: &Letter) -> String {
+    format!(
+        "{}, {} reason(s)",
+        status_in_db(&w.ctl, &w.id).await,
+        reasons_of(&w.ctl, &w.id).await.len()
+    )
+}
+
+/// C6-8 through every request: the checkout and the reason that explains it are written together
+/// or not at all, and a run again ends with both.
+#[test]
+fn c6_8_a_rejection_is_whole_after_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "cash_reject",
+            letter_world,
+            reject_the_letter,
+            reject_the_letter_again,
+            status_and_reason_agree,
+            status_and_reasons,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}

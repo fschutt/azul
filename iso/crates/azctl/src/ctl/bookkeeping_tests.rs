@@ -902,3 +902,235 @@ fn c6_4_the_transfer_ticket_is_read_from_the_answer_when_it_has_one() {
     );
     assert_eq!(transfer_ticket("<TransferTicket>never closed"), None);
 }
+
+// ---- the books' writes through every cut (REVIEW28 C6-3, C6-4, C6-19; RF16) --------------------
+//
+// Each operation is run once clean to count its requests and then once per request and per way a
+// request is cut (the database fails it, its answer is lost, it never arrives); after every cut
+// what must hold is checked, the operation is asked again as the operator would ask it, and what
+// it counts must be what the clean run left. `every_cut` names the request when one breaks it.
+
+use super::super::testing::cuts::{every_cut, in_world, Rig};
+
+/// What the books' cut tests share: a stand-in database with its schema and the finance settings.
+struct World {
+    ctl: Ctl,
+    /// The stand-in transfer to ELSTER (the submission's test only).
+    via: std::sync::Arc<Sent>,
+    /// What the operation said last (the submission's test only).
+    said: std::sync::Mutex<String>,
+}
+
+/// A fresh stand-in with the schema, the company that may file, and a provision for the closing
+/// costs (so a year-end has a booking to post).
+async fn books_world(rig: &Rig) -> World {
+    let ctl = Ctl::with_token(&rig.url, None, "trial");
+    ctl.apply_schema().await.unwrap();
+    let settings = finance::config_path();
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        "[company]\nname = \"Azlin UG\"\ntax_number = \"2181508150123\"\nmanufacturer_id = \"12345\"\nclosing_costs_cents = 5000\n",
+    )
+    .unwrap();
+    World {
+        ctl,
+        via: Sent::answering("<Antwort><TransferTicket>T-9</TransferTicket></Antwort>"),
+        said: std::sync::Mutex::new(String::new()),
+    }
+}
+
+/// The chain verifies; the rows of each kind, as text.
+async fn journal_state(ctl: &Ctl) -> Result<(i64, i64, i64), String> {
+    let records = load_records(ctl).await.map_err(|e| format!("{e:#}"))?;
+    books::verify(&records).map_err(|e| format!("the chain does not verify: {e:?}"))?;
+    let of = |kind: &str| records.iter().filter(|r| r.kind == kind).count() as i64;
+    Ok((
+        of(books::kind::INVOICE),
+        of(books::kind::MANUAL),
+        of(books::kind::CLOSING),
+    ))
+}
+
+async fn post_the_year(_: &Rig, w: &World) -> Result<(), String> {
+    yearend_post(&w.ctl, "trial", Some(2025), true, false)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The operator asks again: a year that is closed answers "closed already", which is the end the
+/// first run reached.
+async fn post_the_year_again(rig: &Rig, w: &World) -> Result<(), String> {
+    match post_the_year(rig, w).await {
+        Err(e) if e.contains("closed already") => Ok(()),
+        other => other,
+    }
+}
+
+/// The closing bookings come with the closing record or not at all.
+async fn year_is_whole(_: &Rig, w: &World) -> Result<(), String> {
+    match journal_state(&w.ctl).await? {
+        (_, manual, 0) if manual > 0 => Err(format!(
+            "{manual} closing booking(s) and no closing record: a half-closed year"
+        )),
+        (_, 0, closing) if closing > 0 => Err("a closing record without its bookings".into()),
+        _ => Ok(()),
+    }
+}
+
+async fn year_counts(_: &Rig, w: &World) -> String {
+    match journal_state(&w.ctl).await {
+        Ok((_, manual, closing)) => format!("{manual} bookings, {closing} closing record"),
+        Err(e) => format!("unread: {e}"),
+    }
+}
+
+/// C6-3 through every request: the year-end is whole or absent after any cut, a run again closes
+/// it once, and the books hold what the clean run wrote.
+#[test]
+fn c6_3_the_year_end_survives_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "finance_yearend_post",
+            books_world,
+            post_the_year,
+            post_the_year_again,
+            year_is_whole,
+            year_counts,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}
+
+async fn add_the_invoice(_: &Rig, w: &World) -> Result<(), String> {
+    invoice_add(&w.ctl, &invoice_args("WS-1001"), true, false)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The operator types it again after an answer that never came: an invoice recorded already is
+/// refused, which is the end the first run reached.
+async fn add_the_invoice_again(rig: &Rig, w: &World) -> Result<(), String> {
+    match add_the_invoice(rig, w).await {
+        Err(e) if e.contains("recorded already") => Ok(()),
+        other => other,
+    }
+}
+
+async fn invoice_is_once(_: &Rig, w: &World) -> Result<(), String> {
+    match journal_state(&w.ctl).await? {
+        (n, _, _) if n > 1 => Err(format!("the same invoice is {n} records")),
+        _ => Ok(()),
+    }
+}
+
+async fn invoice_counts(_: &Rig, w: &World) -> String {
+    match journal_state(&w.ctl).await {
+        Ok((invoices, _, _)) => format!("{invoices} invoice record(s)"),
+        Err(e) => format!("unread: {e}"),
+    }
+}
+
+/// C6-19 through every request: an append whose answer was lost is the ambiguous append of the
+/// finding; typed again, the invoice is one record, never two.
+#[test]
+fn c6_19_an_invoice_is_one_record_after_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "finance_invoice_add",
+            books_world,
+            add_the_invoice,
+            add_the_invoice_again,
+            invoice_is_once,
+            invoice_counts,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}
+
+async fn send_the_return(_: &Rig, w: &World) -> Result<(), String> {
+    let done = submit_via(&w.ctl, &october(), false, false, &w.via).await;
+    let said = done
+        .as_ref()
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    *w.said.lock().unwrap() = said.clone();
+    done.map(|_| ()).map_err(|_| said)
+}
+
+/// The operator's way after each answer: nothing went out, so send it; it went out and the books
+/// lack it, so run what the error says (`finance filed ustva .. --reference <ticket>`); it is
+/// recorded, so there is nothing to do.
+async fn send_or_record_the_return(rig: &Rig, w: &World) -> Result<(), String> {
+    let sent = w.via.sent.lock().unwrap().len();
+    let rows = finance::load_filings(&w.ctl)
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .len();
+    match (sent, rows) {
+        (0, _) => send_the_return(rig, w).await,
+        (_, 0) => {
+            let args = finance::FiledArgs {
+                kind: "ustva".into(),
+                period: "2025-10".into(),
+                reference: Some("T-9".into()),
+                ..finance::FiledArgs::default()
+            };
+            finance::filed(&w.ctl, "trial", &args, true, false)
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A return that went out is in the books or the error said SENT; it is never in the books twice.
+async fn sent_return_is_known(_: &Rig, w: &World) -> Result<(), String> {
+    let sent = w.via.sent.lock().unwrap().len();
+    let rows = finance::load_filings(&w.ctl)
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .len();
+    let said = w.said.lock().unwrap().clone();
+    match (sent, rows) {
+        (_, n) if n > 1 => Err(format!("{n} filings of one return")),
+        (s, _) if s > 1 => Err(format!("the return was sent {s} times")),
+        (1, 0) if !said.starts_with("SENT") => Err(format!(
+            "it went out, the books lack it and the error does not say so: {said:?}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+async fn sent_and_recorded(_: &Rig, w: &World) -> String {
+    let sent = w.via.sent.lock().unwrap().len();
+    let rows = finance::load_filings(&w.ctl)
+        .await
+        .map_or(-1, |r| r.len() as i64);
+    format!("{sent} sent, {rows} filing(s)")
+}
+
+/// C6-4 through every request: the return is sent once, and after any cut the books hold it or the
+/// error said SENT with the command that records it; the operator's way ends with one transfer and
+/// one filing.
+#[test]
+fn c6_4_a_return_is_sent_once_and_recorded_once_after_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "finance_submit",
+            books_world,
+            send_the_return,
+            send_or_record_the_return,
+            sent_return_is_known,
+            sent_and_recorded,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}

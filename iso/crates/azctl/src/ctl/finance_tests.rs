@@ -1319,3 +1319,137 @@ fn c6_4_record_filed_writes_the_same_filing_once() {
         assert_eq!(filed_rows(&ctl).await.len(), 2);
     });
 }
+
+// ---- a filing through every cut (REVIEW28 C6-2, C6-4; RF16) --------------------------------------
+
+use super::super::testing::cuts::{every_cut, in_world, Rig};
+
+async fn filing_world(rig: &Rig) -> Ctl {
+    let ctl = Ctl::with_token(&rig.url, None, "trial");
+    ctl.apply_schema().await.unwrap();
+    ctl
+}
+
+async fn file_october(_: &Rig, ctl: &Ctl) -> Result<(), String> {
+    let a = FiledArgs {
+        reference: Some("T-1".into()),
+        ..args_for("ustva", "2025-10")
+    };
+    filed(ctl, "trial", &a, true, false)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The operator records it again after an answer that never came: a period recorded already is
+/// refused, which is the end the first run reached.
+async fn file_october_again(rig: &Rig, ctl: &Ctl) -> Result<(), String> {
+    match file_october(rig, ctl).await {
+        Err(e) if e.contains("recorded already") => Ok(()),
+        other => other,
+    }
+}
+
+async fn one_row_at_most(_: &Rig, ctl: &Ctl) -> Result<(), String> {
+    let rows = load_filings(ctl).await.map_err(|e| format!("{e:#}"))?;
+    if rows.len() > 1 {
+        return Err(format!("{} rows of one return", rows.len()));
+    }
+    Ok(())
+}
+
+async fn rows_and_payment(_: &Rig, ctl: &Ctl) -> String {
+    match load_filings(ctl).await {
+        Ok(rows) => format!(
+            "{} row(s), paid {:?}",
+            rows.len(),
+            rows.last().and_then(|r| r.paid_day.clone())
+        ),
+        Err(e) => format!("unread: {e:#}"),
+    }
+}
+
+/// C6-2/C6-4 through every request: a return recorded after a lost answer is one row.
+#[test]
+fn c6_2_recording_a_return_is_one_row_after_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "finance_filed_insert",
+            filing_world,
+            file_october,
+            file_october_again,
+            one_row_at_most,
+            rows_and_payment,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}
+
+/// October is recorded; its payment day is added.
+async fn filed_world(rig: &Rig) -> Ctl {
+    let ctl = filing_world(rig).await;
+    file_october(rig, &ctl).await.unwrap();
+    ctl
+}
+
+async fn add_the_payment_day(_: &Rig, ctl: &Ctl) -> Result<(), String> {
+    let a = FiledArgs {
+        paid: Some("2025-11-10".into()),
+        ..args_for("ustva", "2025-10")
+    };
+    filed(ctl, "trial", &a, true, false)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Asked again: refused as recorded already is the end of the first run, but only when the payment
+/// day is there.
+async fn add_the_payment_day_again(rig: &Rig, ctl: &Ctl) -> Result<(), String> {
+    match add_the_payment_day(rig, ctl).await {
+        Err(e) if e.contains("recorded already") => {
+            let rows = load_filings(ctl).await.map_err(|e| format!("{e:#}"))?;
+            match rows.last().and_then(|r| r.paid_day.as_deref()) {
+                Some("2025-11-10") => Ok(()),
+                other => Err(format!(
+                    "refused as recorded, with the payment day {other:?}"
+                )),
+            }
+        }
+        other => other,
+    }
+}
+
+/// One row, whatever was cut; its reference and its payment day are as they were or as asked.
+async fn the_row_is_whole(_: &Rig, ctl: &Ctl) -> Result<(), String> {
+    let rows = load_filings(ctl).await.map_err(|e| format!("{e:#}"))?;
+    let [row] = rows.as_slice() else {
+        return Err(format!("{} rows, expected the one filed", rows.len()));
+    };
+    if row.reference.as_deref() != Some("T-1") {
+        return Err(format!("the reference is {:?}", row.reference));
+    }
+    match row.paid_day.as_deref() {
+        None | Some("2025-11-10") => Ok(()),
+        other => Err(format!("a payment day nobody gave: {other:?}")),
+    }
+}
+
+/// C6-2 through every request: adding the payment day changes the one row, never adds a second,
+/// whatever is cut.
+#[test]
+fn c6_2_adding_the_payment_day_changes_the_one_row_after_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "finance_filed_payment_day",
+            filed_world,
+            add_the_payment_day,
+            add_the_payment_day_again,
+            the_row_is_whole,
+            rows_and_payment,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}

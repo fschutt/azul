@@ -789,3 +789,93 @@ fn c6_ts4_refund_refuses_what_it_must_before_it_asks_a_provider() {
         }
     });
 }
+
+// ---- a refund whose answer is lost, through every cut (REVIEW28 C6-5; RF16) ---------------------
+
+use super::super::testing::cuts::{every_cut, in_world, Rig};
+
+/// A control database, a provider that never answers and one that does.
+struct Asks {
+    ctl: Ctl,
+    lossy: Scripted,
+    healthy: Scripted,
+}
+
+async fn refund_world(rig: &Rig) -> Asks {
+    let ctl = Ctl::with_token(&rig.url, None, "trial");
+    ctl.apply_schema().await.unwrap();
+    let answers = |one: Result<(u16, &'static str), &'static str>| vec![one; 6];
+    Asks {
+        ctl,
+        lossy: Scripted::answering(answers(Err("timed out"))),
+        healthy: Scripted::answering(answers(Ok((200, r#"{"id":"re_1"}"#)))),
+    }
+}
+
+/// The first ask: the provider does not answer, and "the outcome is unknown" is how the run ends.
+async fn ask_into_the_void(_: &Rig, w: &Asks) -> Result<(), String> {
+    match ask_refund(
+        &w.ctl,
+        &stripe_provider(),
+        &w.lossy,
+        &the_checkout(),
+        &the_ask(),
+        false,
+    )
+    .await
+    {
+        Err(e) if format!("{e:#}").contains("outcome of the refund is unknown") => Ok(()),
+        Err(e) => Err(format!("{e:#}")),
+        Ok(()) => Err("a provider that never answers answered".into()),
+    }
+}
+
+/// What the operator does with "the outcome is unknown ... `--retry`": looks at the provider, finds
+/// the refund is not there, and asks again; the provider answers this time.
+async fn ask_again_with_retry(_: &Rig, w: &Asks) -> Result<(), String> {
+    ask_refund(
+        &w.ctl,
+        &stripe_provider(),
+        &w.healthy,
+        &the_checkout(),
+        &the_ask(),
+        true,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// A refund the provider may have made has its request on record: the webhook finds it and books
+/// the refund as the operator's own.
+async fn asked_means_noted(_: &Rig, w: &Asks) -> Result<(), String> {
+    let asked = w.lossy.asked().len() + w.healthy.asked().len();
+    let noted = requests(&w.ctl).await;
+    if asked > 0 && noted != 1 {
+        return Err(format!(
+            "the provider was asked {asked} time(s) and {noted} request(s) are on record"
+        ));
+    }
+    Ok(())
+}
+
+async fn requests_on_record(_: &Rig, w: &Asks) -> String {
+    format!("{} request(s) on record", requests(&w.ctl).await)
+}
+
+/// C6-5 through every request: whatever is cut, once the provider has been asked the request is on
+/// record, and the operator's retry ends with the one request.
+#[test]
+fn c6_5_a_refund_asked_has_its_request_after_every_cut() {
+    in_world(|| async {
+        let ran = every_cut(
+            "payments_refund_ask",
+            refund_world,
+            ask_into_the_void,
+            ask_again_with_retry,
+            asked_means_noted,
+            requests_on_record,
+        )
+        .await;
+        assert!(ran.runs >= 6, "{ran:?}");
+    });
+}
