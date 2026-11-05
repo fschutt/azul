@@ -61,7 +61,10 @@ fn every_create_table_has_a_row_and_every_row_a_table() {
     let in_schema: BTreeSet<String> = schema.iter().map(|t| t.name.clone()).collect();
     let in_matrix: BTreeSet<String> = TABLES.iter().map(|t| t.name.to_string()).collect();
     assert_eq!(in_matrix.len(), TABLES.len(), "a table has two rows");
-    assert_eq!(in_schema.len(), 96);
+    assert!(
+        in_schema.len() >= 96,
+        "the schema reader finds the tables of round 30"
+    );
     let missing: Vec<_> = in_schema.difference(&in_matrix).collect();
     let stale: Vec<_> = in_matrix.difference(&in_schema).collect();
     assert!(

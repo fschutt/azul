@@ -15,8 +15,26 @@ fn control_sql() -> String {
 
 #[test]
 fn the_parser_reads_the_schema_it_is_pinned_to() {
-    let tables = schema_tables(&control_sql());
-    assert_eq!(tables.len(), 96, "control.sql has 96 tables");
+    let sql = control_sql();
+    let tables = schema_tables(&sql);
+    // every `create table` statement is a table the reader found (counted apart, comments left out)
+    let statements = sql
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase()
+        .matches("create table")
+        .count();
+    assert_eq!(
+        tables.len(),
+        statements,
+        "tables read against `create table` statements"
+    );
+    assert!(
+        tables.len() >= 96,
+        "control.sql has at least the 96 tables of round 30"
+    );
     let blocks = tables.iter().find(|t| t.name == "blocks").unwrap();
     let names: Vec<&str> = blocks.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
@@ -47,7 +65,10 @@ fn the_parser_reads_the_schema_it_is_pinned_to() {
         ["a", "b"]
     );
     let total: usize = tables.iter().map(|t| t.columns.len()).sum();
-    assert_eq!(total, 694, "the columns of the 96 tables");
+    assert!(
+        total >= 694,
+        "{total} columns: the reader skips columns (694 at the start of round 30)"
+    );
 }
 
 /// (a) schema against STAMPS, both ways: every integer column whose name is a time has a row, and

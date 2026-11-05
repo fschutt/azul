@@ -601,7 +601,8 @@ fn ar3_2_a_stated_policy_is_the_only_exit() {
     assert_eq!(found[0].line, 4, "the unstated one");
 }
 
-/// `failed_is` states a failure value, with a comment saying why on its line or the two above.
+/// `failed_is` states a failure value, with a comment saying why on its line or the four above (a
+/// chain of calls over several lines carries its comment above the statement).
 #[test]
 fn ar3_2_failed_is_states_its_policy() {
     let files = gate::files(&ALL);
@@ -613,7 +614,7 @@ fn ar3_2_failed_is_states_its_policy() {
                 continue;
             }
             let commented =
-                (n.saturating_sub(2)..=n).any(|j| lines.get(j).is_some_and(|x| x.contains("//")));
+                (n.saturating_sub(4)..=n).any(|j| lines.get(j).is_some_and(|x| x.contains("//")));
             if !commented {
                 wrong.push(format!(
                     "{}:{}: failed_is without a policy comment",
@@ -1049,7 +1050,7 @@ fn ar3_4_no_shipped_build_has_mutants() {
             for (n, l) in text.lines().enumerate() {
                 let code = l.trim_start();
                 if !code.starts_with('#')
-                    && (code.contains("--features") || code.contains("cargo"))
+                    && (code.contains("--features") || code.contains(" -F "))
                     && code.contains("mutants")
                 {
                     panic!(

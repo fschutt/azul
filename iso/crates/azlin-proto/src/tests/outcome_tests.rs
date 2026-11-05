@@ -265,9 +265,8 @@ fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
         );
     }
     // the transaction adds one more case: a check that did not hold wrote nothing and was judged
-    for refused in [TxError::Refused("changed".into())] {
-        assert!(!refused.may_have_applied());
-    }
+    let refused = TxError::Refused("changed".into());
+    assert!(!refused.may_have_applied());
     // the five classes each occur in the table: none is dead
     for f in Failure::ALL {
         assert!(
