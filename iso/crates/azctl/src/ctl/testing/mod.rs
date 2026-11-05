@@ -53,6 +53,11 @@ use serde::Serialize;
 pub enum Outcome {
     Passed,
     Failed,
+    /// A precondition ([`Suite::given`]) that did not hold: the scenario never reached the state
+    /// in which the property it judges could fail, which is the scenario's fault and not the
+    /// product's. It fails the run, and what would have passed after it is skipped (ARCH28 RF15
+    /// step 2).
+    Setup,
     /// Not run here, with why (a VM run cannot edit a node's files).
     Skipped,
     /// Not run yet: the environment lacks what it needs, or a known open bug holds it.
@@ -108,6 +113,10 @@ pub struct Check {
 pub struct Suite {
     pub name: String,
     pub checks: Vec<Check>,
+    /// The first precondition that did not hold ([`Suite::given`]): a check that would pass after
+    /// it is recorded as skipped.
+    #[serde(skip)]
+    setup: Option<String>,
 }
 
 impl Suite {
@@ -115,7 +124,14 @@ impl Suite {
         Suite {
             name: name.into(),
             checks: vec![],
+            setup: None,
         }
+    }
+
+    /// The first precondition of the suite that did not hold, if one did not.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn setup_failed(&self) -> Option<&str> {
+        self.setup.as_deref()
     }
 
     /// Records a check that already ran, on a sentence: the legacy form. An `Ok` is a pass whose
@@ -176,9 +192,22 @@ impl Suite {
         detail: String,
     ) {
         let ms = azlin_proto::units::Millis::from_duration(started.elapsed());
+        // a pass after a precondition that did not hold is no pass: the property could not have
+        // failed there, so it is skipped, never passed (ARCH28 RF15 step 2)
+        let (outcome, basis, detail) = match (&self.setup, outcome) {
+            (Some(given), Outcome::Passed) => (
+                Outcome::Skipped,
+                None,
+                format!(
+                    "skipped: the precondition \"{given}\" did not hold, so this proves nothing"
+                ),
+            ),
+            _ => (outcome, basis, detail),
+        };
         let tag = match outcome {
             Outcome::Passed => "ok  ",
             Outcome::Failed => "FAIL",
+            Outcome::Setup => "SETUP",
             Outcome::Skipped if proof::allowed_unrun(&detail).is_some() => "skip",
             Outcome::Pending if proof::allowed_unrun(&detail).is_some() => "pend",
             Outcome::Skipped => "SKIP",
@@ -229,11 +258,40 @@ impl Suite {
         self.add(name, started, r);
     }
 
-    /// Checks that failed (what a scenario's later steps depend on).
+    /// A precondition: the state in which the property of the checks after it could fail, said
+    /// as a check ("the compaction is still running", "a repair is pending"). It runs like
+    /// [`Suite::run`] and returns whether it held (and no earlier precondition failed); a
+    /// precondition that holds is a pass like any other. One that does not hold is recorded as
+    /// `SETUP` and fails the run: the scenario never reached the state it claims to judge. Nothing after it can pass either - what would have
+    /// passed is recorded as skipped, naming the precondition, which fails the run too - so a
+    /// check cannot pass over a state in which its property could not fail. A scenario returns at
+    /// once on `false`, or goes on to clean up after itself (ARCH28 RF15 step 2).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn given<F, Fut>(&mut self, name: &str, f: F) -> bool
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Evidence, String>>,
+    {
+        let started = Instant::now();
+        match f().await {
+            Ok(e) => {
+                self.add_evidence(name, started, Ok(e));
+                self.setup.is_none()
+            }
+            Err(why) => {
+                self.record(name, started, Outcome::Setup, None, why);
+                self.setup.get_or_insert_with(|| name.to_string());
+                false
+            }
+        }
+    }
+
+    /// Checks that failed, and preconditions that did not hold (what a scenario's later steps
+    /// depend on).
     pub fn failed(&self) -> usize {
         self.checks
             .iter()
-            .filter(|c| c.outcome == Outcome::Failed)
+            .filter(|c| matches!(c.outcome, Outcome::Failed | Outcome::Setup))
             .count()
     }
 
@@ -248,7 +306,7 @@ impl Suite {
 pub fn fails_run(c: &Check) -> bool {
     match c.outcome {
         Outcome::Passed => false,
-        Outcome::Failed => true,
+        Outcome::Failed | Outcome::Setup => true,
         Outcome::Skipped | Outcome::Pending => proof::allowed_unrun(&c.detail).is_none(),
     }
 }
@@ -570,6 +628,74 @@ mod summary_tests {
             ms: azlin_proto::units::Millis::new(1),
         });
         assert_eq!(Tally::of(&[by_hand]).text, 1);
+    }
+
+    /// RF15 step 2 (ARCH28): a precondition that does not hold is SETUP, which fails the run, and
+    /// nothing after it passes: a check that would have passed is skipped by name, never passed
+    /// over a state in which its property could not fail. A failure after it stays a failure.
+    #[tokio::test]
+    async fn rf15_a_precondition_that_does_not_hold_is_setup_and_what_depends_on_it_is_skipped_not_passed(
+    ) {
+        let mut s = Suite::new("given");
+        assert!(
+            s.given("the job is running", || async {
+                Evidence::looked(1, "jobs", "running")
+            })
+            .await
+        );
+        assert_eq!(s.setup_failed(), None);
+        assert!(
+            !s.given("a repair is pending", || async {
+                Evidence::looked(0, "repairs", "pending")
+            })
+            .await
+        );
+        assert_eq!(s.setup_failed(), Some("a repair is pending"));
+        s.run("the repair finishes in time", || async {
+            Evidence::looked(1, "repairs", "done")
+        })
+        .await;
+        s.run_text("every object reads back", || async {
+            Ok("fine".to_string())
+        })
+        .await;
+        s.run_text("a failure stays one", || async {
+            Err("wrong bytes".to_string())
+        })
+        .await;
+        // a precondition that holds after a red one does not make the suite whole again
+        assert!(
+            !s.given("the disks are back", || async {
+                Evidence::looked(12, "disks", "all in")
+            })
+            .await
+        );
+        let seen: Vec<Outcome> = s.checks.iter().map(|c| c.outcome).collect();
+        assert_eq!(
+            seen,
+            vec![
+                Outcome::Passed,
+                Outcome::Setup,
+                Outcome::Skipped,
+                Outcome::Skipped,
+                Outcome::Failed,
+                Outcome::Skipped,
+            ]
+        );
+        assert_eq!(s.checks[1].detail, "nothing observed: no repairs");
+        assert!(
+            s.checks[2]
+                .detail
+                .contains("the precondition \"a repair is pending\" did not hold"),
+            "{}",
+            s.checks[2].detail
+        );
+        // all but the first fail the run; only the setup and the failure count as failed
+        assert_eq!(s.failing(), 5);
+        assert_eq!(s.failed(), 2);
+        assert!(s.checks.iter().skip(1).all(fails_run));
+        // the tally counts the one pass
+        assert_eq!(Tally::of(std::slice::from_ref(&s)).observed, 1);
     }
 
     /// TESTROUND29 big-object-kill (block and store): a 150 MiB PUT to a local stack ended in
