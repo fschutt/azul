@@ -1680,6 +1680,11 @@ fn security_scripts() -> Vec<(String, String)> {
 /// measured against a service that is down proves nothing, and `r-cluster-01` passed against a dead port.
 #[test]
 fn t2_7_every_script_that_expects_a_refusal_first_shows_the_thing_answers() {
+    // the command a line runs: its first word (a comment, a variable or a function name is another word)
+    let calls = |text: &str, cmd: &str| {
+        text.lines()
+            .any(|l| l.split_whitespace().next() == Some(cmd))
+    };
     let mut checked = 0;
     for (rel, text) in security_scripts() {
         if !rel.contains("/r-") {
@@ -1691,12 +1696,11 @@ fn t2_7_every_script_that_expects_a_refusal_first_shows_the_thing_answers() {
             "expect_no_http_answer",
         ]
         .iter()
-        .any(|f| text.lines().any(|l| l.trim_start().starts_with(f)));
+        .any(|f| calls(&text, f));
         if refuses {
             checked += 1;
             assert!(
-                text.lines()
-                    .any(|l| l.trim_start().starts_with("expect_open")),
+                calls(&text, "expect_open"),
                 "{rel} expects refusals and never runs an expect_open control"
             );
         }
