@@ -34,6 +34,10 @@ mod limits_counted_tests;
 #[path = "schema_gap_tests.rs"]
 mod schema_gap_tests;
 
+/// What the refusals say, as the app reads them (T1-7).
+#[path = "refusal_codes_tests.rs"]
+mod refusal_codes_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

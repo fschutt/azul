@@ -308,7 +308,10 @@ What the app must know besides the format:
   `recovery-add:<drive>:<new recovery_pubkey>:<nonce>`) and removing one (`DELETE
   .../recovery_keys/{key_id}`, `recovery-remove:<drive>:<key_id>:<nonce>`) take the drive token AND
   a current key's signature, the `recovery_pubkey` exactly as sent; nonces as for the lockdown,
-  once per drive across all of them.
+  once per drive across all of them. A signature that is none of the drive's current keys answers
+  403 `bad_recovery_signature` there (the drive token was accepted, so a 401 - "the token is gone" -
+  would be wrong); the lockdown, its cancel, the lookup and a locked drive's proof, which no drive
+  token vouches for, answer 401 `unauthorized` as before.
 - **A banned drive** (CONTRACT ban v1): a refresh answering `"status": "banned"` names
   `ban_reason` and `ban_until`: show "due to <ban_reason>, your account has been banned, but you
   have <hours until ban_until> hours to migrate your stuff". Its credentials read only and last an

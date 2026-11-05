@@ -576,7 +576,31 @@ async fn key_consent<H: HttpPost>(
     if have.is_empty() {
         return Ok(None);
     }
-    signed_by(svc, drive, body, what, now).await.map(Some)
+    signed_by(svc, drive, body, what, now)
+        .await
+        .map(Some)
+        .map_err(not_the_token)
+}
+
+/// The code of a recovery signature that is not one of the drive's keys (or whose key no master
+/// verified), answered to a call a drive token already authenticated. Not yet in the contract's
+/// table of codes (azlin-contract `AzlinError`): the app shows it as the refusal of that call.
+pub const BAD_RECOVERY_SIGNATURE: &str = "bad_recovery_signature";
+
+/// A 401 of the signature check, as 403 `bad_recovery_signature`: the call's drive token was
+/// accepted, so it is the call that is refused. The app reads every 401 to a call that carries a
+/// drive token as "the token is gone" and tells the user to sign in to the drive again, which a
+/// mistyped recovery code does not need (REVIEW28 T1-7). The calls that no token vouched for
+/// (the lockdown, its cancel, the lookup, a locked drive's proof) keep their 401.
+fn not_the_token(r: Response) -> Response {
+    if r.status != 401 {
+        return r;
+    }
+    let message = serde_json::from_slice::<J>(&r.body)
+        .ok()
+        .and_then(|v| v["message"].as_str().map(String::from))
+        .unwrap_or_else(|| "bad recovery signature".into());
+    Response::error(403, BAD_RECOVERY_SIGNATURE, message)
 }
 
 /// The `recovery_pubkey` of a request as sent: what its signature covers.
