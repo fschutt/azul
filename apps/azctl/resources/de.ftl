@@ -4097,3 +4097,5 @@ azctl-frame-checked = geprüft { $time } UTC
 
 azctl-notice-plan-other-env = Der Plan für { $label } wurde in einer anderen Umgebung erstellt und wird verworfen.
 azctl-outcome-on-env = In { $env }: { $title }
+
+azctl-notice-still-loading = Das letzte wird noch geladen.

@@ -2528,28 +2528,12 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, actions::issuer_keys(&year));
         }
         Act::ShowReport(id) => {
-            s.report_pick = Some(id);
-            let id = id.to_string();
-            fetch(
-                app,
-                s,
-                info,
-                Fetch::new("report-show", &["reports", "show", id.as_str()]),
-                Page::Customers,
-                false,
-            );
+            let words = id.to_string();
+            if show_detail(app, s, info, "report-show", &["reports", "show", words.as_str()]) {
+                s.report_pick = Some(id);
+            }
         }
-        Act::PlanDecide => {
-            let request = match s.report_pick {
-                Some(id) => actions::reports_decide(
-                    &id.to_string(),
-                    s.forms.get(Field::Decision),
-                    s.forms.decide_block,
-                ),
-                None => Err(t("azctl-form-pick-report")),
-            };
-            plan(app, s, info, request);
-        }
+        Act::PlanDecide => plan(app, s, info, decide_request(s)),
         Act::SubmitReport => match forms::report_add_args(&s.forms) {
             Ok(args) => {
                 let spec = JobSpec {
@@ -2591,26 +2575,12 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::PlanUnblock(link) => plan(app, s, info, actions::link_unblock(&link)),
         Act::ShowPayment(id) => {
-            s.payment_pick = Some(id);
-            let id = id.to_string();
-            fetch(
-                app,
-                s,
-                info,
-                Fetch::new("payment-show", &["payments", "show", id.as_str()]),
-                Page::Customers,
-                false,
-            );
+            let words = id.to_string();
+            if show_detail(app, s, info, "payment-show", &["payments", "show", words.as_str()]) {
+                s.payment_pick = Some(id);
+            }
         }
-        Act::PlanAccept => {
-            let request = match s.payment_pick {
-                Some(id) => {
-                    actions::payments_accept(&id.to_string(), s.forms.get(Field::PaymentNote))
-                }
-                None => Err(t("azctl-form-pick-payment")),
-            };
-            plan(app, s, info, request);
-        }
+        Act::PlanAccept => plan(app, s, info, accept_request(s)),
         Act::FinanceApply => {
             s.filters.finance_month = s.forms.get(Field::FinanceMonth).trim().to_string();
             s.filters.finance_quarter = s.forms.get(Field::FinanceQuarter).trim().to_string();
@@ -2735,13 +2705,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             );
             plan(app, s, info, request);
         }
-        Act::PlanStopMandate => {
-            let request = match s.payment_pick {
-                Some(id) => actions::payments_stop_mandate(&id.to_string()),
-                None => Err(t("azctl-form-pick-payment")),
-            };
-            plan(app, s, info, request);
-        }
+        Act::PlanStopMandate => plan(app, s, info, stop_mandate_request(s)),
         Act::CashShow => {
             let code = s.forms.get(Field::CashCode).trim().to_string();
             if code.is_empty() {
@@ -2789,29 +2753,12 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::ShowAuthority(id) => {
-            s.authority_pick = Some(id);
-            let id = id.to_string();
-            fetch(
-                app,
-                s,
-                info,
-                Fetch::new("authority-show", &["authority", "show", id.as_str()]),
-                Page::Customers,
-                false,
-            );
+            let words = id.to_string();
+            if show_detail(app, s, info, "authority-show", &["authority", "show", words.as_str()]) {
+                s.authority_pick = Some(id);
+            }
         }
-        Act::PlanRespond => {
-            let request = match s.authority_pick {
-                Some(id) => actions::authority_respond(
-                    &id.to_string(),
-                    s.forms.get(Field::RespondDecision),
-                    s.forms.get(Field::RespondProvided),
-                    s.forms.get(Field::RespondNotes),
-                ),
-                None => Err(t("azctl-form-pick-request")),
-            };
-            plan(app, s, info, request);
-        }
+        Act::PlanRespond => plan(app, s, info, respond_request(s)),
         Act::SubmitAuthority => match forms::authority_add_args(&s.forms) {
             Ok(args) => {
                 let spec = JobSpec {
@@ -3277,6 +3224,83 @@ fn provider_set_spec(provider: &str, field: &str, value: &str) -> JobSpec {
         with_env: true,
         stdin: None,
         vars: Vec::new(),
+    }
+}
+
+/// A row of a list was clicked: its detail is fetched into `key`'s slot (the Customers page).
+/// While the detail of another row still loads the click waits: the table would highlight the
+/// new row while the card shows the old one (A1-9). Whether the fetch started.
+fn show_detail(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, args: &[&str]) -> bool {
+    if s.fetching(key) {
+        s.say(t("azctl-notice-still-loading"));
+        return false;
+    }
+    fetch(app, s, info, Fetch::new(key, args), Page::Customers, false);
+    true
+}
+
+/// The report the card shows: the id of the document that arrived. A decision acts on it, never
+/// on the row last clicked, which the card may not show yet (A1-9).
+#[must_use]
+pub fn shown_report(s: &AzCtl) -> Option<i64> {
+    match s.doc("report-show").map(|d| &d.body) {
+        Some(Body::ReportShow(r)) => Some(r.report.id),
+        _ => None,
+    }
+}
+
+/// The payment event the card shows (see [`shown_report`]).
+#[must_use]
+pub fn shown_payment(s: &AzCtl) -> Option<i64> {
+    match s.doc("payment-show").map(|d| &d.body) {
+        Some(Body::PaymentShow(p)) => Some(p.event.id),
+        _ => None,
+    }
+}
+
+/// The authority request the card shows (see [`shown_report`]).
+#[must_use]
+pub fn shown_authority(s: &AzCtl) -> Option<i64> {
+    match s.doc("authority-show").map(|d| &d.body) {
+        Some(Body::AuthorityShow(a)) => Some(a.request.id),
+        _ => None,
+    }
+}
+
+/// `reports decide` for the report on the card.
+fn decide_request(s: &AzCtl) -> Result<ActionRequest, String> {
+    match shown_report(s) {
+        Some(id) => actions::reports_decide(&id.to_string(), s.forms.get(Field::Decision), s.forms.decide_block),
+        None => Err(t("azctl-form-pick-report")),
+    }
+}
+
+/// `payments accept` for the payment event on the card.
+fn accept_request(s: &AzCtl) -> Result<ActionRequest, String> {
+    match shown_payment(s) {
+        Some(id) => actions::payments_accept(&id.to_string(), s.forms.get(Field::PaymentNote)),
+        None => Err(t("azctl-form-pick-payment")),
+    }
+}
+
+/// `payments stop-mandate` for the payment event on the card.
+fn stop_mandate_request(s: &AzCtl) -> Result<ActionRequest, String> {
+    match shown_payment(s) {
+        Some(id) => actions::payments_stop_mandate(&id.to_string()),
+        None => Err(t("azctl-form-pick-payment")),
+    }
+}
+
+/// `authority respond` for the request on the card.
+fn respond_request(s: &AzCtl) -> Result<ActionRequest, String> {
+    match shown_authority(s) {
+        Some(id) => actions::authority_respond(
+            &id.to_string(),
+            s.forms.get(Field::RespondDecision),
+            s.forms.get(Field::RespondProvided),
+            s.forms.get(Field::RespondNotes),
+        ),
+        None => Err(t("azctl-form-pick-request")),
     }
 }
 
@@ -4085,6 +4109,42 @@ mod tests {
         let mut s = windowless();
         s.jobs.push(in_flight(8, spec.purpose.clone(), &args, "dev"));
         assert_eq!(admitted(&mut s, &spec, Some("dev")), None, "one click at a time");
+    }
+
+    fn show_doc(s: &mut AzCtl, key: &str, json: &str) {
+        let Parsed::Doc(doc) = model::parse(json, Some(0)) else {
+            panic!("not a document: {key}")
+        };
+        s.slots.entry(key.to_string()).or_default().doc = Some(doc);
+    }
+
+    /// A1-9: the operator clicked report 3 and then report 9 within the Turso round trip: the
+    /// table highlighted 9, the card showed 3, and Decide planned `reports decide 9` on the pick.
+    /// A decision, a payment's accept or stop and a request's response now act on the document the
+    /// card shows, and a click while a detail loads waits.
+    #[test]
+    fn a1_9_an_action_acts_on_the_document_the_card_shows_not_the_row_last_clicked() {
+        l10n::in_english();
+        let mut s = windowless();
+        s.forms.set(Field::Decision, "copyright: confirmed");
+        // nothing shown yet: nothing to act on, whatever was clicked
+        s.report_pick = Some(9);
+        assert!(decide_request(&s).is_err(), "no report on the card");
+        show_doc(&mut s, "report-show", include_str!("../fixtures/reports-show.json"));
+        assert_eq!(shown_report(&s), Some(1));
+        let request = decide_request(&s).expect("a decision on the shown report");
+        assert_eq!(request.args[..3], words(&["reports", "decide", "1"]), "{:?}", request.args);
+        s.payment_pick = Some(99);
+        show_doc(&mut s, "payment-show", include_str!("../fixtures/payments-show.json"));
+        assert_eq!(shown_payment(&s), Some(7));
+        assert_eq!(accept_request(&s).expect("accept").args[..3], words(&["payments", "accept", "7"]));
+        assert_eq!(stop_mandate_request(&s).expect("stop").args, words(&["payments", "stop-mandate", "7"]));
+        s.authority_pick = Some(99);
+        s.forms.set(Field::RespondDecision, "complied");
+        s.forms.set(Field::RespondProvided, "nothing");
+        show_doc(&mut s, "authority-show", include_str!("../fixtures/authority-show.json"));
+        assert_eq!(shown_authority(&s), Some(1));
+        assert_eq!(respond_request(&s).expect("respond").args[..3], words(&["authority", "respond", "1"]));
     }
 
     /// A1-8: a plan asked on trial and answered after the window moved to live opened a confirm
