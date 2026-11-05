@@ -1753,13 +1753,30 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         !dirs.is_empty(),
         "no data directories (node.toml data_dirs or --data-dir)"
     );
+    let node_id = cfg.node_id;
+    let name = format!("n{node_id}");
+    let dirs = usable_data_dirs(dirs)?;
+    // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
+    let dirs = owner::owned_dirs(dirs, cfg.node_id)?;
+    // process mode's disk size, read once (store::disk_total)
+    store::disk_totals_from_env(&dirs, platform);
+    // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
+    // and the node's own state beside it (the control cache, the trust pins, the release floor,
+    // the node's TLS key, ...), never on whichever data disk happened to mount first
+    let meta_cfg = mounted_meta(&cfg.meta);
+    if let Some(ssd) = meta_cfg.dir.as_deref().filter(|d| !d.trim().is_empty()) {
+        owner::check_meta(std::path::Path::new(ssd), cfg.node_id)?;
+    }
+    let meta_paths = placed::meta_paths(&meta_cfg, &dirs);
+    let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
+    let newcomer = settle_disks(&home, &meta_paths, &dirs)?;
     // The admin port answers from here on (REVIEW28 B7-2): 503 with the step the start is at, on
     // the socket the node serves with later. It used to be bound after the control plane's first
     // poll and unbound again for the heavy work (meta.db's quick check, the snapshots' hashes: a
     // minute and more on a big database), and init's liveness probe killed a start that had no
-    // listener, in a loop. Nothing below reads a disk before the port is up.
-    let node_id = cfg.node_id;
-    let name = format!("n{node_id}");
+    // listener, in a loop. Only the first small reads of the disks (the owner marks, the state
+    // home's marker) come before it, so that an inconsistent start is refused before any port is
+    // opened; everything that takes time comes after.
     let identity = cfg.seed.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
@@ -1776,21 +1793,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let waiting = status::serve_waiting(admin_listener, admin_tls.clone(), dirs.len());
     // a step of the start that lasts past its budget ends the process, as the probe used to
     let watch = StartWatch::begin();
-    let dirs = usable_data_dirs(dirs)?;
-    // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
-    let dirs = owner::owned_dirs(dirs, cfg.node_id)?;
-    // process mode's disk size, read once (store::disk_total)
-    store::disk_totals_from_env(&dirs, platform);
-    // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
-    // and the node's own state beside it (the control cache, the trust pins, the release floor,
-    // the node's TLS key, ...), never on whichever data disk happened to mount first
-    let meta_cfg = mounted_meta(&cfg.meta);
-    if let Some(ssd) = meta_cfg.dir.as_deref().filter(|d| !d.trim().is_empty()) {
-        owner::check_meta(std::path::Path::new(ssd), cfg.node_id)?;
-    }
-    let meta_paths = placed::meta_paths(&meta_cfg, &dirs);
-    let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
-    let newcomer = settle_disks(&home, &meta_paths, &dirs)?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
