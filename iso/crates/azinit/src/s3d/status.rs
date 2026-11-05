@@ -2635,10 +2635,15 @@ impl Beats {
     }
 
     /// How long to sleep before looking at the node again: a second at most (a change of the node
-    /// brings the beat forward), less when the beat is due sooner.
+    /// brings the beat forward), less when the beat is due sooner - to the end of the pace's wait
+    /// while that runs, else to the scheduled moment - and never a spin.
     fn nap(&self, now: Millis) -> Duration {
-        let to_wake = self.wake_at.saturating_sub(now).max(Millis::new(10));
-        Duration::from_secs(1).min(to_wake.to_duration())
+        let wait = if self.pace.ready(now) {
+            self.wake_at.saturating_sub(now)
+        } else {
+            self.pace.wait(now)
+        };
+        Duration::from_secs(1).min(wait.max(Millis::new(10)).to_duration())
     }
 
     /// The beat reached Turso at `now` and showed `shows`.
@@ -3810,6 +3815,10 @@ mod tests {
         let mut beats = Beats::new(Duration::from_secs(30));
         beats.succeeded(Millis::ZERO, serving);
         assert_eq!(beats.nap(Millis::new(100)), Duration::from_secs(1));
+        // an interval shorter than the gap (a test's): the nap is the pace's wait, not a spin
+        let mut quick = Beats::new(Duration::from_millis(500));
+        quick.succeeded(Millis::ZERO, serving);
+        assert_eq!(quick.nap(Millis::new(600)), Duration::from_millis(400));
     }
 
     /// With placed storage a disk fails in the shard store, which the block store never sees:
