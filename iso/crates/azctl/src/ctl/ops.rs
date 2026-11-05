@@ -1269,18 +1269,32 @@ impl Ops {
             return Ok(a);
         }
         let t = now();
-        self.ctl
-            .client
-            .execute(
-                "update reports set status = ?, decided_at = ?, decision = ? where id = ?",
-                args![status, t, decision, id],
-            )
-            .await?;
+        let decided = azlin_proto::hrana::Stmt::new(
+            "update reports set status = ?, decided_at = ?, decision = ? where id = ?",
+            args![status, t, decision, id],
+        );
         if block_link {
-            // signed (AZLINSEC17 fix 5)
-            let ctl = &self.ctl;
-            ctl.link_block_add(&bucket, Some(link_id.as_str()), key, decision, Some(id))
-                .await?;
+            // the block (signed, AZLINSEC17 fix 5) and the decision are one write: the decision
+            // alone dropped the report out of the open list with its link still reachable when
+            // the block then failed (the token master unreadable, a Turso blip; REVIEW28 C1-9).
+            // The signing key is read first, before anything is written.
+            let master = self.ctl.token_master()?;
+            let blocked = rowsig::link_block_insert(
+                &master,
+                &azlin_proto::control::LinkBlock {
+                    id: 0,
+                    bucket: bucket.clone(),
+                    link_id: Some(link_id.clone()),
+                    object_key: key,
+                    reason: decision.to_string(),
+                    report_id: Some(id),
+                    created_at: t,
+                    lifted_at: None,
+                },
+            );
+            self.ctl.client.transaction(&[blocked, decided]).await?;
+        } else {
+            self.ctl.client.execute(&decided.sql, decided.args).await?;
         }
         self.ctl
             .log_done(
@@ -2392,6 +2406,19 @@ pub fn growth_per_day(first: Option<(f64, f64)>, last: Option<(f64, f64)>) -> f6
     }
 }
 
+/// How far ahead a day to order by is dated: a block that grows by a fraction of a byte a day has
+/// no date, and the sum would overflow (`now` plus a century of seconds does not).
+const ORDER_HORIZON: i64 = 36_525 * DAY;
+
+/// The day `days` days after `now`, when that is within [`ORDER_HORIZON`]; none past it, or for a
+/// number that is no time (REVIEW28 C1-13: an idle cluster's growth of a byte over 14 days gave
+/// about 1e15 days, `now + i64::MAX` wrapped, and `capacity` printed an "order by" date in 1677).
+fn order_day(now: i64, days: f64) -> Option<String> {
+    let secs = days * DAY as f64;
+    (secs.is_finite() && (0.0..=ORDER_HORIZON as f64).contains(&secs))
+        .then(|| ymd(now.saturating_add(secs as i64)))
+}
+
 /// One block's capacity: `used` / `total` raw bytes of its nodes, `quota` sold, `per_day` stored
 /// bytes of growth a day, at `now`.
 pub fn capacity_block(
@@ -2428,7 +2455,7 @@ pub fn capacity_block(
         quota_sold_bytes: quota,
         growth_bytes_per_day: per_day,
         order_by: match eta {
-            Some(d) => Some(ymd(now + (d * DAY as f64) as i64)),
+            Some(d) => order_day(now, d),
             None if fill >= CAPACITY_ORDER => Some("now".into()),
             None => None,
         },
@@ -3006,6 +3033,10 @@ mod admin_row_tests {
         assert!(admin_row_trusted(only_old, true, &row, &signed(&next, &row)).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "ops_reports_tests.rs"]
+mod report_decision_tests;
 
 #[cfg(test)]
 mod report_key_tests {

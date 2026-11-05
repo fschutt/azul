@@ -489,6 +489,29 @@ fn the_order_date_is_when_the_fill_reaches_the_order_threshold() {
     assert_eq!(full.order_by.as_deref(), Some("now"));
 }
 
+/// REVIEW28 C1-13: growth of a fraction of a byte a day made the days to the order point about
+/// 1e15; the cast saturated, `now + i64::MAX` overflowed (a panic in a test build, a wrap to a date
+/// in 1677 in a release one). A date past a century is none.
+#[test]
+fn c1_13_a_block_that_grows_by_a_fraction_of_a_byte_a_day_has_no_order_date_and_no_overflow() {
+    let now = 1_759_900_000;
+    let b = block(1, "b1");
+    let total = 3_000_000_000_000_i64;
+    for per_day in [1e-9, 1e-3, 1e-30, f64::MIN_POSITIVE] {
+        let c = ops::capacity_block(&b, 3, 0, total, 0, per_day, now);
+        assert_eq!(c.level, "ok");
+        assert_eq!(c.order_by, None, "{per_day} bytes a day");
+    }
+    // a date within the century is still a date
+    let slow = ops::capacity_block(&b, 3, 0, total, 0, 800_000_000_000.0 / 36_000.0, now);
+    assert_eq!(
+        slow.order_by.as_deref(),
+        Some(azlin_proto::time::ymd(now + 36_000 * 86_400).as_str())
+    );
+    let late = ops::capacity_block(&b, 3, 0, total, 0, 800_000_000_000.0 / 100_000.0, now);
+    assert_eq!(late.order_by, None, "past a hundred years");
+}
+
 #[test]
 fn a_block_at_the_order_threshold_suggests_ordering_servers_for_its_layout() {
     let now = 1_759_900_000;
