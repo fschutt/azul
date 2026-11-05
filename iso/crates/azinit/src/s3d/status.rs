@@ -3393,6 +3393,73 @@ mod tests {
         assert_eq!(stats.requests.load(Ordering::Relaxed), 13);
     }
 
+    /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
+    /// files of its own, the watcher reads them as `UpgradeMark`, the log shipping tests their
+    /// prefixes: three copies of four strings, each side tested with its own literal. Until the writers
+    /// build their text with the type, this holds the sides together: every `set_upgrade(Some(..))` of
+    /// init names one of the type's prefixes (or builds an `UpgradeMark`), each of the four is written
+    /// somewhere, and the log shipping asks for no other prefix.
+    #[test]
+    fn p2_9_init_writes_and_ships_only_the_marks_the_watcher_reads() {
+        use azlin_proto::upgrade_mark::{HANDOVER, PENDING, PROMOTED, ROLLBACK};
+        let known = [PENDING, HANDOVER, ROLLBACK, PROMOTED];
+        let mut written = std::collections::BTreeSet::new();
+        for (file, src) in [
+            ("init/upgrade.rs", include_str!("../init/upgrade.rs")),
+            ("init/mod.rs", include_str!("../init/mod.rs")),
+        ] {
+            for call in src.split("set_upgrade(Some(").skip(1) {
+                let call = call.split(';').next().unwrap_or(call);
+                if let Some(variant) = call.split("UpgradeMark::").nth(1) {
+                    let name: String = variant.chars().take_while(|c| c.is_alphabetic()).collect();
+                    let prefix = match name.as_str() {
+                        "Pending" => PENDING,
+                        "Handover" => HANDOVER,
+                        "Rollback" => ROLLBACK,
+                        "Promoted" => PROMOTED,
+                        other => panic!("{file}: UpgradeMark::{other} is no mark"),
+                    };
+                    written.insert(prefix);
+                    continue;
+                }
+                let text = call.split('"').nth(1).unwrap_or_default();
+                let prefix = known
+                    .iter()
+                    .find(|p| text.starts_with(**p))
+                    .unwrap_or_else(|| {
+                        panic!("{file} writes `{text}`, a mark the watcher does not read")
+                    });
+                written.insert(*prefix);
+            }
+        }
+        assert_eq!(
+            written.into_iter().collect::<Vec<_>>(),
+            {
+                let mut all = known.to_vec();
+                all.sort_unstable();
+                all
+            },
+            "init writes each of the four marks somewhere"
+        );
+        let shipped = include_str!("../init/logship.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or_default();
+        let asked: Vec<&str> = shipped
+            .split("starts_with(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|lit| lit.ends_with(':'))
+            .collect();
+        assert!(!asked.is_empty(), "the log shipping asks for marks");
+        for lit in asked {
+            assert!(
+                known.contains(&lit),
+                "logship asks for `{lit}`, no mark of the watcher's"
+            );
+        }
+    }
+
     #[test]
     fn the_heartbeat_names_the_raft_protocol_the_node_speaks() {
         let s = raft_protocol_stmt(7);

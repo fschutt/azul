@@ -157,7 +157,12 @@ pub fn events_sql() -> String {
 const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
 /// Per node, the newest boot of the window that rolled its own release back: init writes
 /// `rollback:<its own release>` when that release crash-looped.
-const CRASHES_SQL: &str = "select node_id, max(updated_at) as at from node_boot where updated_at > ? and upgrade = 'rollback:' || release group by node_id";
+pub fn crashes_sql() -> String {
+    format!(
+        "select node_id, max(updated_at) as at from node_boot where updated_at > ? and upgrade = '{}' || release group by node_id",
+        crate::upgrade_mark::ROLLBACK
+    )
+}
 /// The pages the alerts look at: the open ones and the recently resolved ones.
 const PAGES_SQL: &str = "select * from pages where resolved_at is null or resolved_at > ?";
 
@@ -312,7 +317,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.boots = rows_or_none(db, BOOTS_SQL, vec![], m).await?;
     t.crashes = rows_or_none(
         db,
-        CRASHES_SQL,
+        &crashes_sql(),
         args![now - alerts::EVENT_WINDOW_SECS.to_i64()],
         m,
     )

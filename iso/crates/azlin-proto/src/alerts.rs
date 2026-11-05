@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::units::Secs;
 
 use crate::paging::{self, BlockHealth, NodeHealth, HEARTBEAT_DOWN_SECS};
+use crate::upgrade_mark::UpgradeMark;
 
 /// How soon someone should look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1437,7 +1438,7 @@ pub struct BootFacts {
     pub phase: String,
     /// The release the boot runs; a `rollback:` of this same release is a crash loop. Never in a notice.
     pub release: String,
-    /// None, or `pending:<v>`, `handover:<v>`, `rollback:<v>`, `promoted:<v>`.
+    /// None, or an [`UpgradeMark`]'s text: `pending:<v>`, `handover:<v>`, `rollback:<v>`, `promoted:<v>`.
     pub upgrade: Option<String>,
     /// Whether this boot set its clock (or runs without SNTP).
     pub clock_ok: bool,
@@ -1807,11 +1808,12 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         explains_silence = within(n.crash_rollback_at, BOOT_STUCK_SECS.to_i64());
     }
     if let Some(b) = &n.boot {
-        let upgrade = b.upgrade.as_deref().unwrap_or("");
+        // init's mark of the boot's update, parsed once (REVIEW28 P2-9)
+        let mark = b.upgrade.as_deref().and_then(UpgradeMark::parse);
         let serving = b.phase == PHASE_SERVING;
         let stopping = b.phase == PHASE_STOPPING;
-        let pending = upgrade.starts_with("pending:");
-        let handover = upgrade.starts_with("handover:");
+        let pending = matches!(mark, Some(UpgradeMark::Pending(_)));
+        let handover = matches!(mark, Some(UpgradeMark::Handover(_)));
         let stuck_update =
             (pending && !serving && lasted(Some(b.started_at), BOOT_STUCK_SECS.to_i64()))
                 || (handover && stopping && lasted(Some(b.updated_at), BOOT_STUCK_SECS.to_i64()));
@@ -1821,11 +1823,15 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         }
         // init writes `rollback:<its own release>` when that release crash-looped (the boot of
         // the crash loop itself), `rollback:<the new one>` when the old slot came up instead
-        let own = upgrade.strip_prefix("rollback:") == Some(b.release.as_str());
+        let rollback = match &mark {
+            Some(UpgradeMark::Rollback(v)) => Some(v.as_str()),
+            _ => None,
+        };
+        let own = rollback == Some(b.release.as_str());
         if crashed && own {
             explains_silence = true;
         }
-        if upgrade.starts_with("rollback:") && !own && !crashed {
+        if rollback.is_some() && !own && !crashed {
             out.push(alert(Class::UpgradeRolledBack));
         }
         if !pending

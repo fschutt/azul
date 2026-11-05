@@ -4,6 +4,7 @@ use super::*;
 use crate::alerts::{Alert, Class, Mark, NodeConditions};
 use crate::creds::epoch_of;
 use crate::hrana::Value;
+use crate::upgrade_mark::UpgradeMark;
 
 const NOW: i64 = 1_791_590_400;
 const HOUR: i64 = 3600;
@@ -155,13 +156,13 @@ fn fixture() -> Tables {
                 boot_row(
                     4,
                     "s3d-started",
-                    Some("pending:v2.0.0-canary"),
+                    Some(&UpgradeMark::Pending("v2.0.0-canary".into()).to_string()),
                     "v2.0.0-canary",
                 ),
                 boot_row(
                     5,
                     "serving",
-                    Some("rollback:v2.0.0-canary"),
+                    Some(&UpgradeMark::Rollback("v2.0.0-canary".into()).to_string()),
                     "v1.0.0-canary",
                 ),
             ],
@@ -414,7 +415,7 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
     assert_eq!(n(1).token_until, Some(NOW + 20 * DAY));
     assert_eq!(
         n(4).boot.as_ref().and_then(|b| b.upgrade.clone()),
-        Some("pending:v2.0.0-canary".to_string())
+        Some(UpgradeMark::Pending("v2.0.0-canary".into()).to_string())
     );
     assert_eq!(
         n(4).boot.as_ref().map(|b| b.phase.as_str()),
@@ -469,7 +470,12 @@ fn a_datacenter_unknown_for_one_node_makes_no_claim_either_way() {
 #[test]
 fn the_newest_boot_of_a_node_is_the_one_that_started_last_when_two_share_their_update_time() {
     let mut t = fixture();
-    let mut older = boot_row(1, "stopping", Some("handover:v2"), "v1");
+    let mut older = boot_row(
+        1,
+        "stopping",
+        Some(&UpgradeMark::Handover("v2".into()).to_string()),
+        "v1",
+    );
     let newer = boot_row(1, "serving", None, "v2");
     if let Some(v) = older.get_mut(2) {
         *v = Value::Integer(NOW - 2 * DAY);

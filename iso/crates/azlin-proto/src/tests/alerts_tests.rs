@@ -20,6 +20,12 @@ const CANARIES: [&str; 6] = [
     "tok_canary",
 ];
 
+/// A boot's `upgrade` text, built with the type that owns it (REVIEW28 P2-9: a renamed prefix breaks
+/// these fixtures and the reader together, not silently both sides).
+fn mark(m: UpgradeMark) -> Option<String> {
+    Some(m.to_string())
+}
+
 fn node(id: i64, block: i64) -> NodeFacts {
     NodeFacts {
         id,
@@ -35,7 +41,7 @@ fn node(id: i64, block: i64) -> NodeFacts {
             updated_at: NOW - 30,
             phase: "serving".into(),
             release: "v1.0.0-canary".into(),
-            upgrade: Some("promoted:v1.0.0-canary".into()),
+            upgrade: mark(UpgradeMark::Promoted("v1.0.0-canary".into())),
             clock_ok: true,
             dropped: 0,
         }),
@@ -325,7 +331,7 @@ fn everything_wrong() -> Facts {
     n3.own_cert_until = Some(NOW + 5 * DAY);
     n3.cert_renewal_failing = true;
     if let Some(b) = n3.boot.as_mut() {
-        b.upgrade = Some("rollback:v2.0.0-canary".into());
+        b.upgrade = mark(UpgradeMark::Rollback("v2.0.0-canary".into()));
     }
     // block 2: an update that hangs, a crash loop, a boot that stopped half way, an expired
     // certificate, every node in one datacenter, no sealed secret
@@ -336,7 +342,7 @@ fn everything_wrong() -> Facts {
     f.blocks.push(b2);
     let mut n4 = node(4, 2);
     if let Some(b) = n4.boot.as_mut() {
-        b.upgrade = Some("pending:v2.0.0-canary".into());
+        b.upgrade = mark(UpgradeMark::Pending("v2.0.0-canary".into()));
         b.phase = "s3d-started".into();
         b.started_at = NOW - HOUR;
     }
@@ -757,7 +763,7 @@ fn p2_14_a_server_that_has_not_reported_yet_is_no_failure_of_its_block() {
 fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_covers_the_silence() {
     let mut f = healthy(2, 1);
     if let Some(b) = f.nodes[0].boot.as_mut() {
-        b.upgrade = Some("pending:v2".into());
+        b.upgrade = mark(UpgradeMark::Pending("v2".into()));
         b.phase = "s3d-started".into();
         b.started_at = NOW - 10 * MIN;
     }
@@ -783,7 +789,7 @@ fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_covers_the_s
 fn a_hand_over_to_an_update_without_a_newer_boot_is_stuck_after_fifteen_minutes() {
     let mut f = healthy(2, 1);
     if let Some(b) = f.nodes[1].boot.as_mut() {
-        b.upgrade = Some("handover:v2".into());
+        b.upgrade = mark(UpgradeMark::Handover("v2".into()));
         b.phase = "stopping".into();
         b.updated_at = NOW - 10 * MIN;
     }
@@ -800,7 +806,7 @@ fn a_hand_over_to_an_update_without_a_newer_boot_is_stuck_after_fifteen_minutes(
 fn a_rollback_to_the_old_release_warns_and_a_crash_loop_rollback_pages_instead() {
     let mut f = healthy(2, 1);
     if let Some(b) = f.nodes[0].boot.as_mut() {
-        b.upgrade = Some("rollback:v2".into());
+        b.upgrade = mark(UpgradeMark::Rollback("v2".into()));
     }
     let alerts = evaluate(&f);
     assert_eq!(alerts, vec![Alert::of_node(Class::UpgradeRolledBack, 1, 1)]);
@@ -810,7 +816,7 @@ fn a_rollback_to_the_old_release_warns_and_a_crash_loop_rollback_pages_instead()
     // the rollback of its own release is the crash loop's boot itself, not an update's
     let mut g = healthy(2, 1);
     if let Some(b) = g.nodes[0].boot.as_mut() {
-        b.upgrade = Some(format!("rollback:{}", b.release));
+        b.upgrade = mark(UpgradeMark::Rollback(b.release.clone()));
     }
     assert!(keys(&g).is_empty(), "its crash_rollback_at says it");
 }
@@ -843,7 +849,7 @@ fn p2_3_a_crash_loop_of_hours_ago_does_not_cover_a_later_silence() {
     // the newest boot is still the crash-looped one: covered for as long as it is the newest
     f.nodes[0].crash_rollback_at = Some(NOW - 4 * HOUR);
     if let Some(b) = f.nodes[0].boot.as_mut() {
-        b.upgrade = Some(format!("rollback:{}", b.release));
+        b.upgrade = mark(UpgradeMark::Rollback(b.release.clone()));
     }
     assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
     // no boot row at all: the 15 minutes alone

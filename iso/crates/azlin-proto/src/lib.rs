@@ -79,6 +79,7 @@ pub mod sigv4;
 pub mod stmts;
 pub mod time;
 pub mod units;
+pub mod upgrade_mark;
 pub mod usage;
 pub mod voucher;
 pub mod watcher;
