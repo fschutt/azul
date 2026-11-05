@@ -844,18 +844,18 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             ))
         }
         Err(reason) => {
-            svc.db
-                .execute(
-                    "update checkouts set status = 'declined' where id = ?",
-                    args![id],
-                )
-                .await
-                .map_err(db_err)?;
+            // the status and the event that says why are one fact, one transaction (REVIEW28
+            // X-AR1-13): a declined checkout without its event, or an event for a checkout that
+            // stayed pending, are two answers to one question
             let day = azlin_proto::time::day_start(now);
             svc.db
-                .execute_many(&[azlin_proto::stmts::payment_without_money(
-                    day, id, "declined", reason,
-                )])
+                .transaction(&[
+                    Stmt::new(
+                        "update checkouts set status = 'declined' where id = ?",
+                        args![id],
+                    ),
+                    azlin_proto::stmts::payment_without_money(day, id, "declined", reason),
+                ])
                 .await
                 .map_err(db_err)?;
             Ok(Response::json(

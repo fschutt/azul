@@ -27,13 +27,16 @@ use azlin_contract::{
     ArchiveWire, DeviceKeyAnswer, DeviceKeyRegistration, RedeemRefusal, RefreshRefusal, Rfc3339,
     ARCHIVE_CHALLENGE_SECS, INSTALMENT_SECS, LOCK_AFTER_SECS,
 };
-use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx};
+use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::json;
 
 use crate::drives::{self, Drive};
 use crate::{db_err, recovery, ApiResult, Request, Response, Service};
+
+/// Why a device key is refused: the drive holds [`drives::DEVICES_MAX`] with it (REVIEW28 T1-4).
+const DEVICE_KEYS_FULL: &str = "the drive holds as many device keys as it may";
 
 /// A drive's status while it is locked and nobody brings it back yet.
 pub const ARCHIVED: &str = "archived";
@@ -728,8 +731,11 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         })?;
     let day = azlin_proto::time::day_start(now);
     let detail = format!("proved by {key_name}");
+    // the proof and its line are one transaction (REVIEW28 X-AR1-14): the line is the drive's
+    // visible history, and a proof recorded without it - or a line for a proof never recorded -
+    // would tell the owner and the operator two different things
     svc.db
-        .execute_many(&[
+        .transaction(&[
             Stmt::new(
                 "update drive_archives set proof_at = ?, proof_key = ? where drive = ? and locked_at = ?",
                 args![day, key_name, id, a.locked_at],
@@ -805,18 +811,6 @@ pub async fn register_device_key<H: HttpPost>(
             },
         ));
     }
-    let count = svc
-        .db
-        .query(
-            "select count(*) as n from device_keys where drive = ?",
-            args![id],
-        )
-        .await
-        .map_err(db_err)?;
-    if count.first().map_or(0, |r| r.i64("n")) >= drives::DEVICES_MAX {
-        let why = "this drive holds as many device keys as it may";
-        return Err(Response::error(409, "too_many_keys", why));
-    }
     let key_id = format!(
         "dk_{}",
         azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_lowercase()
@@ -824,13 +818,28 @@ pub async fn register_device_key<H: HttpPost>(
     let master = svc.current_master().await?;
     let mac = rowsig::row_mac(&master, &device_key_msg(&key_id, id, &family, &pubkey));
     let day = azlin_proto::time::day_start(now);
-    svc.db
-        .execute(
-            "insert into device_keys(id, drive, family, pubkey, created_at, mac) values(?, ?, ?, ?, ?, ?)",
-            args![key_id.clone(), id, family, pubkey, day, mac],
-        )
-        .await
-        .map_err(db_err)?;
+    // the limit counted with the insert (REVIEW28 T1-4): the key just written is one of the
+    // count, so registrations at once never make one key too many
+    let mut tx = Tx::new();
+    tx.push(Stmt::new(
+        "insert into device_keys(id, drive, family, pubkey, created_at, mac) values(?, ?, ?, ?, ?, ?)",
+        args![key_id.clone(), id, family, pubkey, day, mac],
+    ))
+    .check(
+        Check::Exists(
+            "select 1 where (select count(*) from device_keys where drive = ?) <= ?".into(),
+            args![id, drives::DEVICES_MAX],
+        ),
+        DEVICE_KEYS_FULL,
+    );
+    match svc.db.commit(&tx).await {
+        Ok(_) => {}
+        Err(TxError::Refused(why)) if why == DEVICE_KEYS_FULL => {
+            let why = "this drive holds as many device keys as it may";
+            return Err(Response::error(409, "too_many_keys", why));
+        }
+        Err(e) => return Err(crate::tx_err(e)),
+    }
     Ok(Response::answer(201, &DeviceKeyAnswer { key_id }))
 }
 

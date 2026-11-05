@@ -20,7 +20,8 @@
 
 use azlin_proto::control::{ShareGrant, SHARE_MEMBER_PREFIX};
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{Check, Tx};
+use azlin_proto::hrana::{Check, Tx, TxError};
+use azlin_proto::outcome::Read;
 use azlin_proto::rowsig::ShareWrite;
 use azlin_proto::{args, rowsig};
 use serde_json::{json, Value as J};
@@ -35,6 +36,8 @@ const SHARE_ENDED: &str = "the share was ended meanwhile";
 const SHARE_TAKEN: &str = "the share was accepted or ended meanwhile";
 /// Why an accept is refused: the share's cap does not fit what is left of the grantee's quota.
 const QUOTA_TOO_SMALL: &str = "the share does not fit what is left of the drive's quota";
+/// Why a share is refused: the owner gives [`SHARES_MAX`] shares with it (REVIEW28 T1-4).
+const SHARES_FULL: &str = "the drive gives as many shares as it may";
 
 /// Shares one drive gives or receives at most.
 pub const SHARES_MAX: i64 = 64;
@@ -198,17 +201,6 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "a read-write share needs cap_bytes from 1 to {CAP_MAX}"
         )));
     }
-    svc.db
-        .execute(&crate::schema_table("share_grants"), vec![])
-        .await
-        .map_err(db_err)?;
-    let count =
-        "select count(*) as n from share_grants where owner_drive = ? and revoked_at is null";
-    let n = svc.db.query(count, args![id]).await.map_err(db_err)?;
-    if n.first().map_or(0, |r| r.i64("n")) >= SHARES_MAX {
-        let why = format!("a drive gives at most {SHARES_MAX} shares: revoke one first");
-        return Err(Response::error(409, "too_many_shares", why));
-    }
     let g = ShareGrant {
         id: azlin_proto::random_id("s_"),
         bucket: owner.bucket.clone(),
@@ -224,13 +216,33 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     };
     let master = svc.current_master().await?;
     let detail = format!("{} {} to {}", g.perms, g.prefix, g.grantee_drive);
-    svc.db
-        .execute_many(&[
-            rowsig::share_grant_insert(&master, &g),
-            azlin_proto::stmts::lockdown_log(id, now, "share_created", &member, Some(&*detail)),
-        ])
-        .await
-        .map_err(db_err)?;
+    // the grant, its log line and the limit are ONE transaction (REVIEW28 T1-4, X-AR1-12): the
+    // limit is counted with the insert - the grant just written is one of the count - so requests
+    // at once never make one share too many, and a failure leaves neither the grant nor its line
+    let mut tx = Tx::new();
+    tx.push(rowsig::share_grant_insert(&master, &g))
+        .push(azlin_proto::stmts::lockdown_log(
+            id,
+            now,
+            "share_created",
+            &member,
+            Some(&*detail),
+        ))
+        .check(
+            Check::Exists(
+                "select 1 where (select count(*) from share_grants where owner_drive = ? and revoked_at is null) <= ?".into(),
+                args![id, SHARES_MAX],
+            ),
+            SHARES_FULL,
+        );
+    match svc.db.commit(&tx).await {
+        Ok(_) => {}
+        Err(TxError::Refused(why)) if why == SHARES_FULL => {
+            let why = format!("a drive gives at most {SHARES_MAX} shares: revoke one first");
+            return Err(Response::error(409, "too_many_shares", why));
+        }
+        Err(e) => return Err(crate::tx_err(e)),
+    }
     Ok(Response::json(201, json!({ "share": share_json(&g) })))
 }
 

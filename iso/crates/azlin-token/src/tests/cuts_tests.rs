@@ -1,10 +1,10 @@
 //! The cut matrix (RF16, ARCH28-AR1-8, `tests/cuts.rs`) over the token server's lifecycles: the
-//! hand-over and the cancel of a recovery lockdown, a share's accept and end. Each
+//! hand-over and the cancel of a recovery lockdown, a share's creation, accept and end. Each
 //! operation is run clean, then cut at every one of its requests three ways (the database fails
 //! it, its answer is lost, it never arrives) on a fresh world; after the cut, and again after
 //! the redo the caller makes, what the lifecycle promises must hold - the claim on its marker,
 //! its effects and its log in one piece - and the redo must leave what the clean run left.
-//! REVIEW28 T1-3, T1-5, ARCH27 K2-20.
+//! REVIEW28 T1-3, T1-5, ARCH27 K2-20, ARCH28 X-AR1-12.
 //!
 //! A child of `repeats_sqlite_tests`, whose worlds and readers it uses.
 
@@ -265,6 +265,62 @@ fn share_accept_survives_a_cut_at_every_request() {
         |db, (_, sid)| {
             let (state, quota) = (share_accept_state(db, sid).is_ok(), grantee_quota(db));
             format!("whole {state} quota {quota:?}")
+        },
+    );
+    assert!(ran.requests >= 5, "{ran:?}");
+}
+
+/// Every grant has the line that says it was made, and every line a grant.
+fn share_create_state(db: &Sqlite) -> Result<(), String> {
+    let grants = db.count("from share_grants");
+    let lines = db.count("from lockdown_log where drive = 'd_x' and action = 'share_created'");
+    if grants == lines {
+        Ok(())
+    } else {
+        Err(format!(
+            "a share's creation is half written: {grants} grant(s), {lines} log line(s)"
+        ))
+    }
+}
+
+/// REVIEW28 X-AR1-12: the grant and its log line are one transaction. Written as two independent
+/// statements, a cut at the last left a grant without its line - and a 5xx for a share that
+/// existed. The owner's retry is the app's: it looks at what it gave before it gives again.
+#[test]
+fn share_create_survives_a_cut_at_every_request() {
+    let create = |svc: &Service<Sqlite>| {
+        let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "ro"});
+        done(&ask(
+            svc,
+            call("POST", "/v1/drives/d_x/shares", &body.to_string()),
+            T,
+        ))
+    };
+    let given = |svc: &Service<Sqlite>| -> Result<usize, String> {
+        let r = ask(svc, call("GET", "/v1/drives/d_x/shares", ""), T);
+        done(&r)?;
+        Ok(body_of(&r)["given"].as_array().map_or(0, Vec::len))
+    };
+    let ran = every_cut(
+        "share_create",
+        || {
+            let (svc, db) = two_drives();
+            (db, svc)
+        },
+        |_, svc| create(svc),
+        |_, svc| {
+            if given(svc)? == 0 {
+                create(svc)?;
+            }
+            Ok(())
+        },
+        |db, _| share_create_state(db),
+        |db, _| {
+            format!(
+                "grants {} lines {}",
+                db.count("from share_grants"),
+                db.count("from lockdown_log where action = 'share_created'")
+            )
         },
     );
     assert!(ran.requests >= 5, "{ran:?}");

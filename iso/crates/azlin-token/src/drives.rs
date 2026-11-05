@@ -1311,7 +1311,12 @@ pub async fn create_drive<H: HttpPost>(
     if let Some(pk) = recovery_pubkey {
         stmts.extend(recovery::first_key(&master, &id, pk, now));
     }
-    svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    // and its owner's first token family, MAC'd by the current master (AZLINSEC17 F25): the bucket,
+    // the drive, the key and the family are one fact, one transaction (REVIEW28 X-AR1-13) - a
+    // failure between them left a bucket with no drive, or a drive nobody can open
+    let planned = plan_family(&master, &id, "owner", now);
+    stmts.extend(planned.stmts);
+    svc.db.transaction(&stmts).await.map_err(db_err)?;
     let drive = Drive {
         id: id.clone(),
         bucket,
@@ -1325,8 +1330,7 @@ pub async fn create_drive<H: HttpPost>(
         lockdown_pending_until: None,
         ban: None,
     };
-    let token = new_family(svc, &id, "owner", now).await?;
-    Ok((drive, token))
+    Ok((drive, planned.token.expose_owned()))
 }
 
 /// `POST /v1/drives` (dev only): a drive without payment.
@@ -2812,6 +2816,11 @@ async fn end_notice<H: HttpPost>(
 pub const RESTORE_PREFIX_MAX: usize = 1024;
 /// How many restores of one drive may be queued or running at once (RCONTROL17 RC17).
 pub const RESTORES_AT_ONCE: i64 = 3;
+/// The restores of a bucket queued or running now.
+const RESTORES_QUEUED_SQL: &str = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
+/// The same count as a guard of the queueing transaction, after the new restore is in it:
+/// at most [`RESTORES_AT_ONCE`] with the one just queued.
+const RESTORES_LIMIT_SQL: &str = "select 1 where (select count(*) from restore_requests where bucket = ? and status in ('queued', 'running')) <= ?";
 
 /// `POST /v1/drives/{id}/restore {prefix|key, as_of}` (D38): queued for the block's leader, which applies
 /// it through Raft; `GET .../restore/{req}` polls the result.
@@ -2854,25 +2863,28 @@ pub async fn restore<H: HttpPost>(
     if let Some(kept) = once.kept(svc, now).await? {
         return answer_again(svc, id, &once, kept, now).await;
     }
-    let busy = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
-    let queued = match svc.db.query(busy, args![drive.bucket.clone()]).await {
-        Ok(r) => r.first().map(|r| r.i64("n")).unwrap_or(0),
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => 0,
-        Err(e) => return Err(db_err(e)),
+    // The refusal before anything is written: a drive at its limit announces nothing. The limit
+    // proper is counted again inside the insert below (REVIEW28 T1-4): restores sent at once under
+    // different keys all read the count before one of them wrote.
+    let queued = svc
+        .db
+        .query(RESTORES_QUEUED_SQL, args![drive.bucket.clone()])
+        .await
+        .map_err(db_err)?
+        .first()
+        .map_or(0, |r| r.i64("n"));
+    let too_many = || {
+        let why = format!("{RESTORES_AT_ONCE} restores of this drive are queued or running; try again when one is done");
+        Response::error(429, "too_many_restores", why)
     };
     if queued >= RESTORES_AT_ONCE {
-        let why = format!("{RESTORES_AT_ONCE} restores of this drive are queued or running; try again when one is done");
-        return Err(Response::error(429, "too_many_restores", why));
+        return Err(too_many());
     }
     let rid = azlin_proto::random_id("r_");
     // signed (AZLINSEC17 fix 5): the leader applies no request a generation did not sign
     let master = svc.current_master().await?;
     // announced before it is queued: the older index the restore brings back is then taken as
     // this restore by every device, not refused as a rollback (V3)
-    svc.db
-        .execute(&crate::schema_table("restore_announcements"), vec![])
-        .await
-        .map_err(db_err)?;
     azlin_proto::announce::announce(
         &svc.db,
         &master,
@@ -2886,7 +2898,6 @@ pub async fn restore<H: HttpPost>(
     .await
     .map_err(db_err)?;
     let queue = vec![
-        Stmt::new(crate::schema_table("restore_requests"), vec![]),
         rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now),
         azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid)),
     ];
@@ -2895,13 +2906,16 @@ pub async fn restore<H: HttpPost>(
         status: 202,
         body: body.clone(),
     };
-    match once
-        .commit(svc, queue, Guard::Always, vec![], &kept, now)
-        .await?
-    {
+    // the limit counted with the insert: the restore just queued is one of the count, so a
+    // fourth in a race finds four and is refused whole, with its kept answer
+    let limit = Guard::Exists(
+        RESTORES_LIMIT_SQL,
+        args![drive.bucket.clone(), RESTORES_AT_ONCE],
+    );
+    match once.commit(svc, queue, limit, vec![], &kept, now).await? {
         Committed::Written(_) => Ok(Response::json(202, body)),
         Committed::Repeat(kept) => answer_again(svc, id, &once, kept, now).await,
-        Committed::GuardFailed => Err(Response::error(503, "try_again", "try the request again")),
+        Committed::GuardFailed => Err(too_many()),
     }
 }
 

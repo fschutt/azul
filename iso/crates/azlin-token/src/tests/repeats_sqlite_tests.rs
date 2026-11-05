@@ -26,6 +26,10 @@ use crate::{Request, Response, Service};
 #[path = "cuts_tests.rs"]
 mod cuts_tests;
 
+/// Limits counted inside the insert, and facts written as one transaction (REVIEW28 T1-4).
+#[path = "limits_counted_tests.rs"]
+mod limits_counted_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 
