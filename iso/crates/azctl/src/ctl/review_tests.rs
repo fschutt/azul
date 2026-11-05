@@ -426,34 +426,20 @@ fn log_rows_that_fail_a_done_change(src: &str) -> usize {
     n
 }
 
+/// Every file azctl compiles is read, not a list of 19 that left out netops.rs, golive.rs, setup.rs,
+/// servers.rs and audit.rs - and netops.rs held two of the violations (REVIEW28 C2-16). Test items
+/// and comments are left out by the lexer; a file it cannot read fails the gate.
 #[test]
 fn no_command_turns_a_done_change_into_an_error_because_its_log_row_failed() {
-    let sources = [
-        ("mod.rs", include_str!("mod.rs")),
-        ("authority.rs", include_str!("authority.rs")),
-        ("cash.rs", include_str!("cash.rs")),
-        ("cert.rs", include_str!("cert.rs")),
-        ("drives.rs", include_str!("drives.rs")),
-        ("failover.rs", include_str!("failover.rs")),
-        ("finance.rs", include_str!("finance.rs")),
-        ("firewall.rs", include_str!("firewall.rs")),
-        ("fleet.rs", include_str!("fleet.rs")),
-        ("incident.rs", include_str!("incident.rs")),
-        ("node_admin.rs", include_str!("node_admin.rs")),
-        ("ops.rs", include_str!("ops.rs")),
-        ("overflow.rs", include_str!("overflow.rs")),
-        ("payments.rs", include_str!("payments.rs")),
-        ("release.rs", include_str!("release.rs")),
-        ("secrets.rs", include_str!("secrets.rs")),
-        ("sites.rs", include_str!("sites.rs")),
-        ("verify.rs", include_str!("verify.rs")),
-        ("voucher.rs", include_str!("voucher.rs")),
-    ];
-    let failing: Vec<String> = sources
+    let files = azlin_proto::pins::gate::files(&[azlin_proto::pins::gate::Root {
+        dir: "iso/crates/azctl/src",
+        min_files: 120,
+    }]);
+    let failing: Vec<String> = files
         .iter()
-        .filter_map(|(name, src)| {
-            let n = log_rows_that_fail_a_done_change(src);
-            (n > 0).then(|| format!("{name}: {n}"))
+        .filter_map(|f| {
+            let n = log_rows_that_fail_a_done_change(&f.text);
+            (n > 0).then(|| format!("{}: {n}", f.rel))
         })
         .collect();
     assert!(
@@ -464,6 +450,13 @@ fn no_command_turns_a_done_change_into_an_error_because_its_log_row_failed() {
         log_rows_that_fail_a_done_change("ctl.rollout_log(\"ctl\", \"x\", None).await?;"),
         1,
         "the probe finds one"
+    );
+    assert_eq!(
+        log_rows_that_fail_a_done_change(
+            "if let Some(w) = ctl.log_done(\"ctl\", \"x\", None).await { a.warnings.push(w); }"
+        ),
+        0,
+        "log_done is the way"
     );
 }
 
@@ -499,6 +492,16 @@ fn k3_azctl_state_files_are_replaced_whole() {
         ("config.rs", include_str!("config.rs"), 0),
         ("servers.rs", include_str!("servers.rs"), 1),
         ("secrets.rs", include_str!("secrets.rs"), 2),
+        // the copies of a node's node.toml (its seed) that `vswitch set` and `firewall set`
+        // rewrite go through netops::copy_key and config::write_private (REVIEW28 C2-17)
+        ("netops.rs", include_str!("netops.rs"), 0),
+        ("firewall.rs", include_str!("firewall.rs"), 0),
+        // staging files of an import that a re-run rewrites (reproduced.json, manifest.sig,
+        // approvers.json, a downloaded artifact): no state
+        ("image.rs", include_str!("image.rs"), 4),
+        // the kernel's `.part` and its signature (renamed over only after the check) and the pin
+        // rewrites in the source files of a checkout
+        ("inputs.rs", include_str!("inputs.rs"), 4),
         // dev.json, the dev nodes' node.toml (their seeds) and admin.jwt go through
         // write_private; left raw: the port files, the public JWT key, a byte count and
         // relay.toml (no secret, rewritten by the next `dev up`)

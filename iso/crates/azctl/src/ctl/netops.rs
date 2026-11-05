@@ -101,12 +101,19 @@ pub async fn forget(
         anyhow::bail!("not forgotten");
     }
     ctl.node_config_set(&f.key(), &f.value()).await?;
-    ctl.rollout_log(
-        "ctl",
-        "dns-forget",
-        Some(&format!("{} {}", f.key(), f.value())),
-    )
-    .await?;
+    // the signed row is set and the nodes will apply it: a log row that fails is a warning, not the
+    // command's error (a done change that answers with an error is done twice by its re-run;
+    // REVIEW28 C2-16)
+    if let Some(w) = ctl
+        .log_done(
+            "ctl",
+            "dns-forget",
+            Some(&format!("{} {}", f.key(), f.value())),
+        )
+        .await
+    {
+        a.warnings.push(w);
+    }
     a.finish(json!({ "name": f.name, "nodes": f.nodes, "at": f.at }));
     Ok(a)
 }
@@ -662,9 +669,14 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
             }
         }
     }
-    ops.ctl
-        .rollout_log("ctl", "vswitch-set", Some(&a.summary))
-        .await?;
+    // every VLAN and row is written: a log row that fails is a warning (REVIEW28 C2-16)
+    if let Some(w) = ops
+        .ctl
+        .log_done("ctl", "vswitch-set", Some(&a.summary))
+        .await
+    {
+        a.warnings.push(w);
+    }
     a.finish(json!({ "done": done }));
     Ok(a)
 }
@@ -723,8 +735,9 @@ pub fn copy_key(name: &str, key: &str, value: Option<toml::Value>) -> anyhow::Re
         None => azlin_proto::node_toml::remove_key(&text, key),
     }
     .map_err(|e| anyhow::anyhow!(e))?;
-    std::fs::write(&p, out)?;
-    Ok(())
+    // the copy holds the node's seed: private from its first byte and replaced whole, as every
+    // other copy of a node.toml is written (REVIEW28 C2-17: a crash or a full disk tore it)
+    super::config::write_private(&p, out.as_bytes())
 }
 
 /// Until node `n` reports its VLAN up.
@@ -854,6 +867,71 @@ mod tests {
         assert!(e.contains("not a name"), "{e}");
         assert_eq!(find_node(&nodes, "N1").map(|n| n.id), Some(1));
         assert_eq!(find_node(&nodes, "3").map(|n| n.id), Some(3));
+    }
+
+    /// REVIEW28 C2-16: `dns forget` set the signed row and then `?`-ed its log row: a Turso blip
+    /// turned a done forget into an error (the nodes apply it at their next poll) and the re-run did
+    /// it again. The failed log row is a warning now.
+    #[test]
+    fn c2_16_a_forget_whose_log_row_failed_is_still_done_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+        let fail = crate::ctl::faulty_db_tests::fail_from("insert into rollout_log", 0);
+        crate::ctl::faulty_db_tests::with_faulty_db(
+            dir.path(),
+            "trial",
+            &vars,
+            fail,
+            |ctl| async move {
+                ctl.client
+                    .apply_schema(crate::ctl::control::SCHEMA_SQL)
+                    .await
+                    .unwrap();
+                let a = forget(&ctl, "n3.s3.azlin.io", None, true, false, true)
+                    .await
+                    .expect("the forget is done; its log row failed");
+                assert!(a.done, "{a:?}");
+                assert!(!a.warnings.is_empty(), "the failed row is said: {a:?}");
+                let rows = ctl
+                    .client
+                    .query(
+                        "select value from node_config where key = 'dns_forget:n3.s3.azlin.io'",
+                        vec![],
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(rows.len(), 1, "the signed row stands");
+            },
+        );
+    }
+
+    /// REVIEW28 C2-17: azctl's copy of a node's node.toml (it holds the node's seed) was rewritten in
+    /// place with `fs::write` by `vswitch set` and `firewall set`: world-readable for a moment, torn
+    /// by a crash or a full disk. It is written private and whole now.
+    #[cfg(unix)]
+    #[test]
+    fn c2_17_the_copy_of_a_node_toml_is_replaced_private_and_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (_run, _entered) = crate::ctx::begin(
+            crate::Io::new(std::io::sink(), std::io::sink())
+                .with_var("AZLIN_CONFIG_DIR", dir.path()),
+        );
+        let nodes = dir.path().join("nodes");
+        std::fs::create_dir_all(&nodes).unwrap();
+        let p = nodes.join("n3.toml");
+        std::fs::write(&p, "seed = \"s\"\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        copy_key("n3", "note", Some(toml::Value::String("x".into()))).expect("written");
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("seed") && text.contains("note"), "{text}");
+        let left = std::fs::read_dir(&nodes).unwrap().count();
+        assert_eq!(left, 1, "no temporary file stays behind");
+        // no copy: nothing to do
+        copy_key("n9", "note", None).expect("nothing to change");
     }
 
     /// A node's `/admin/status` with nothing but `dns` and `net` set.
