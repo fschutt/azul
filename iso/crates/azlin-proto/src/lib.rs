@@ -56,6 +56,7 @@ pub mod memory;
 pub mod needle;
 pub mod netops;
 pub mod node_toml;
+pub mod order;
 pub mod outcome;
 pub mod page;
 pub mod paging;
