@@ -27,6 +27,7 @@ use azlin_proto::control::MISSING_UNKNOWN;
 use azlin_proto::hrana::Stmt;
 use azlin_proto::master::Pin;
 use azlin_proto::outcome::Read;
+use azlin_proto::retry::{Backoff, Pacer};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
@@ -36,7 +37,7 @@ use serde_json::json;
 use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
-use azlin_proto::units::{ByteSize, Secs, UnixSecs};
+use azlin_proto::units::{ByteSize, Millis, Secs, UnixSecs};
 
 /// Status events: what a long operation does (membership changes, the slot audit, repair,
 /// rebalances, upgrade gates), for `node_events` at level `info`. The heartbeat ships them next
@@ -1924,16 +1925,77 @@ fn block_stats_stmt(row: &BlockStatsRow) -> Stmt {
     )
 }
 
-/// Whether the next heartbeat goes out now: `waited` after the last one, which reported `sent`,
-/// the node now being `now`. Every interval, and at once when what `azctl status` and `map
-/// progress` show of the node changed since the last report.
-fn heartbeat_due(
-    waited: Duration,
-    interval: Duration,
+/// The pace of the heartbeat (REVIEW28 B2-1, ARCH28 RF30 4d): the least time between two beats,
+/// a change of the node included (a tenth of the interval, at least a second: a node whose
+/// readiness flaps sends one beat of six to eight requests per gap, not one a second), and after
+/// failed beats the wait doubles from a second up to the interval, so a control database that
+/// fails at once is not asked again at once for as long as it fails. The shared
+/// [`azlin_proto::retry::Pacer`]: the next loop that needs a pace takes the same type.
+fn beat_pace(interval: Duration) -> Pacer {
+    let gap = Secs::from_duration(interval / 10).max(Secs::new(1));
+    Pacer::new(
+        Backoff::doubling(Duration::from_secs(1), interval, u32::MAX),
+        gap,
+    )
+}
+
+/// When the heartbeat is due, from what the beats before it did. The first beat after a start is
+/// due at once (until a node's first heartbeat `azctl status` shows it down, "heartbeat never");
+/// after a good one the next is due an interval later, or from the gap on when what `azctl
+/// status` and `map progress` show of the node changed since that report reached Turso; after a
+/// failed one it is due when its backoff is over, whatever the node does (the pace is the
+/// [`Pacer`]'s, and a change cannot skip it). Pure: the caller passes `now` (its monotonic clock)
+/// and sleeps, so the whole schedule is tested without a database.
+struct Beats {
+    pace: Pacer,
+    /// When the next beat is due whatever the node shows: an interval after a good beat, the end
+    /// of the backoff after a failed one.
+    wake_at: Millis,
+    interval: Millis,
+    /// What the last report that reached Turso showed of the node.
     sent: Option<Reported>,
-    now: Reported,
-) -> bool {
-    waited >= interval || sent.is_some_and(|s| s != now)
+}
+
+impl Beats {
+    fn new(interval: Duration) -> Beats {
+        Beats {
+            pace: beat_pace(interval),
+            wake_at: Millis::ZERO,
+            interval: Millis::from_duration(interval),
+            sent: None,
+        }
+    }
+
+    /// Whether the beat goes out at `now`, the node showing `shows`.
+    fn due(&self, now: Millis, shows: Reported) -> bool {
+        self.pace.ready(now) && (now >= self.wake_at || self.sent.is_some_and(|s| s != shows))
+    }
+
+    /// How long to sleep before looking at the node again: a second at most (a change of the node
+    /// brings the beat forward), less when the beat is due sooner.
+    fn nap(&self, now: Millis) -> Duration {
+        let to_wake = self.wake_at.saturating_sub(now).max(Millis::new(10));
+        Duration::from_secs(1).min(to_wake.to_duration())
+    }
+
+    /// The beat reached Turso at `now` and showed `shows`.
+    fn succeeded(&mut self, now: Millis, shows: Reported) {
+        self.pace.succeeded(now);
+        self.wake_at = now.saturating_add(self.interval);
+        self.sent = Some(shows);
+    }
+
+    /// The beat did not reach Turso at `now`: the next waits out the backoff.
+    fn failed(&mut self, now: Millis) {
+        self.pace.failed(now);
+        self.wake_at = self.pace.not_before();
+    }
+
+    /// There is no control database to report to yet: look again in a second.
+    fn no_control(&mut self, now: Millis) {
+        let again = Millis::new(1000).min(self.interval);
+        self.wake_at = now.saturating_add(again);
+    }
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
@@ -1953,17 +2015,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     // whether the unread missing count was told already (once per spell, as an event)
     let mut meta_unread_told = false;
     let mut last_role = "";
-    // the first report goes out as soon as the control plane answers, not an interval after the
-    // start: until a node's first heartbeat, `azctl status` shows it down ("heartbeat never")
-    let mut wait = Duration::ZERO;
-    // what the last report that reached Turso showed of the node
-    let mut sent: Option<Reported> = None;
+    // the schedule of the beats ([`Beats`]): the first goes out as soon as the control plane
+    // answers, not an interval after the start; a failed one waits out its backoff
+    let origin = tokio::time::Instant::now();
+    let clock = || Millis::from_duration(origin.elapsed());
+    let mut beats = Beats::new(interval);
     loop {
-        let since = tokio::time::Instant::now();
-        while !heartbeat_due(since.elapsed(), wait, sent, reported(&node)) {
-            tokio::time::sleep(Duration::from_secs(1).min(wait)).await;
+        while !beats.due(clock(), reported(&node)) {
+            tokio::time::sleep(beats.nap(clock())).await;
         }
-        wait = interval;
         let shows = reported(&node);
         let m = node.raft.metrics();
         let role = role_of(&m).as_str();
@@ -1977,7 +2037,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             last_role = role;
         }
         let Some(client) = node.control.client() else {
-            wait = Duration::from_secs(1).min(interval);
+            beats.no_control(clock());
             continue;
         };
         let t = now();
@@ -2158,14 +2218,14 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             last_quota = t;
             stmts.extend(quota_usage_stmts(&node, t).await);
         }
-        if let Err(e) = client.execute_many(&stmts).await {
+        let delivered = client.execute_many(&stmts).await;
+        if let Err(e) = &delivered {
             if failing_since.is_none() {
                 log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e} (events wait in the queue)");
                 failing_since = Some(t);
             }
         } else {
             failing_since = None;
-            sent = Some(shows);
             // the heartbeat on the control database's clock (ARCH27 K8-5, K8-9): first, so its
             // two stamps are a round trip apart; a statement of its own, as on a database
             // without the column the heartbeat above goes through whole
@@ -2270,6 +2330,11 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
         let went_out = send_events(client, &PENDING, node.node_id as i64, budget).await;
         events_this_minute.1 = events_this_minute.1.saturating_add(went_out as u32);
+        // the interval counts from the end of the beat; a failed beat waits out its backoff
+        match delivered {
+            Ok(_) => beats.succeeded(clock(), shows),
+            Err(_) => beats.failed(clock()),
+        }
     }
 }
 
@@ -2961,19 +3026,122 @@ mod tests {
             role: "leader",
             map_epoch: Some(1),
         };
-        assert!(!heartbeat_due(
-            Duration::from_secs(2),
-            i,
-            Some(starting),
-            starting
-        ));
-        assert!(heartbeat_due(
-            Duration::from_secs(2),
-            i,
-            Some(starting),
-            serving
-        ));
-        assert!(heartbeat_due(i, i, Some(serving), serving));
+        let mut beats = Beats::new(i);
+        assert!(
+            beats.due(Millis::ZERO, starting),
+            "the first beat after a start is at once"
+        );
+        // the report reached Turso showing `starting`: nothing changed, so the next is an interval on
+        beats.succeeded(Millis::ZERO, starting);
+        assert!(!beats.due(Millis::new(10_000), starting));
+        assert!(!beats.due(Millis::new(29_999), starting));
+        // the node became ready and took the lead: it goes out from the gap on, no later
+        assert!(
+            beats.due(Millis::new(3_000), serving),
+            "a change is told at once"
+        );
+        assert!(
+            beats.due(Millis::new(30_000), starting),
+            "and every interval"
+        );
+    }
+
+    /// REVIEW28 B2-1: a failed beat is not tried again before its backoff is over, whatever the node
+    /// does. The loop took `sent` from the last beat that REACHED Turso, so a node whose state
+    /// differed from it (a role change, a flapping readiness during an uplink loss) was "due" the
+    /// moment the failure returned, and a database that failed at once was asked at round-trip
+    /// speed for as long as it failed. Through the schedule the loop asks ([`Beats`], the pace of
+    /// the shared `Pacer`): with a released node (30 s) the gap is 3 s and the backoff
+    /// 1, 2, 4 s .. up to the interval, the longer of the two.
+    #[test]
+    fn a_failed_beat_waits_out_its_backoff_whatever_the_node_does() {
+        let i = Duration::from_secs(30);
+        let serving = Reported {
+            ready: true,
+            role: "leader",
+            map_epoch: Some(1),
+        };
+        // the uplink is gone: not ready, a candidate, the same map
+        let isolated = Reported {
+            ready: false,
+            role: "candidate",
+            map_epoch: Some(1),
+        };
+        let mut beats = Beats::new(i);
+        beats.succeeded(Millis::ZERO, serving);
+        // a good beat: the node's change goes out from the gap (3 s) on, not before
+        assert!(!beats.due(Millis::new(1_000), isolated));
+        assert!(!beats.due(Millis::new(2_999), isolated));
+        assert!(beats.due(Millis::new(3_000), isolated));
+        // that beat fails at t = 3 s: whatever the node shows, the wait is over at 6 s (the gap)
+        beats.failed(Millis::new(3_000));
+        for node in [serving, isolated] {
+            assert!(!beats.due(Millis::new(3_000), node), "not at once");
+            assert!(
+                !beats.due(Millis::new(3_900), node),
+                "not within the second"
+            );
+            assert!(!beats.due(Millis::new(5_999), node), "not within the gap");
+            assert!(beats.due(Millis::new(6_000), node), "when the wait is over");
+        }
+        // and again and again: 3 s (the gap holds the first two), 4 s, 8 s, 16 s, then the interval
+        let mut now = 6_000u64;
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            beats.failed(Millis::new(now));
+            let wait = beats.pace.wait(Millis::new(now)).get();
+            assert!(
+                !beats.due(Millis::new(now + wait - 1), isolated),
+                "{waits:?}"
+            );
+            assert!(beats.due(Millis::new(now + wait), isolated), "{waits:?}");
+            waits.push(wait);
+            now += wait;
+        }
+        assert_eq!(
+            waits,
+            [3_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000],
+            "doubling, never longer than the interval (HEARTBEAT_DOWN is four of them)"
+        );
+        // a hundred failures in a row do not overflow anything
+        for _ in 0..100 {
+            beats.failed(Millis::new(now));
+        }
+        assert_eq!(beats.pace.wait(Millis::new(now)).get(), 30_000);
+        // the first beat that reaches Turso forgets the failures
+        beats.succeeded(Millis::new(now + 30_000), isolated);
+        assert_eq!(beats.pace.failures(), 0);
+        assert!(!beats.due(Millis::new(now + 31_000), isolated), "the gap");
+        assert!(
+            beats.due(Millis::new(now + 33_000), serving),
+            "a change after the gap"
+        );
+    }
+
+    /// A node with no control database to report to looks again in a second, and a beat that
+    /// is due is never due before the pacer is ready.
+    #[test]
+    fn a_node_without_a_control_database_looks_again_in_a_second() {
+        let serving = Reported {
+            ready: true,
+            role: "leader",
+            map_epoch: Some(1),
+        };
+        let mut beats = Beats::new(Duration::from_secs(30));
+        assert!(beats.due(Millis::ZERO, serving));
+        beats.no_control(Millis::ZERO);
+        assert!(!beats.due(Millis::new(999), serving));
+        assert!(beats.due(Millis::new(1_000), serving));
+        // a short interval (a dev build): never later than the interval
+        let mut beats = Beats::new(Duration::from_millis(500));
+        beats.no_control(Millis::ZERO);
+        assert!(beats.due(Millis::new(500), serving));
+        // the nap is a second at most, and never a spin
+        let beats = Beats::new(Duration::from_secs(30));
+        assert_eq!(beats.nap(Millis::ZERO), Duration::from_millis(10));
+        let mut beats = Beats::new(Duration::from_secs(30));
+        beats.succeeded(Millis::ZERO, serving);
+        assert_eq!(beats.nap(Millis::new(100)), Duration::from_secs(1));
     }
 
     /// With placed storage a disk fails in the shard store, which the block store never sees:
