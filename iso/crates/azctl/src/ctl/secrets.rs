@@ -1272,7 +1272,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .map(|k| (k.tier.clone(), k.year))
         .collect();
     // the tiers of the signed ladders: each needs an issuer key for the year
-    let tier_ids = super::prices::ladder_tier_ids(ctl, env).await;
+    let tier_ids = super::prices::ladder_tier_ids(ctl, env).await?;
     let tiers: Vec<&str> = tier_ids.iter().map(String::as_str).collect();
     let active = ctl
         .rows(
@@ -1885,7 +1885,7 @@ pub async fn issuer_keys(
         .unwrap_or_default();
     // every tier of the signed ladders (offline: every tier a seed names)
     let tier_ids = match super::control::Ctl::connect(cfg, env) {
-        Ok(ctl) => super::prices::ladder_tier_ids(&ctl, env).await,
+        Ok(ctl) => super::prices::ladder_tier_ids(&ctl, env).await?,
         Err(_) => azlin_token::tiers::known_tier_ids(),
     };
     let tiers: Vec<&str> = tier_ids.iter().map(String::as_str).collect();

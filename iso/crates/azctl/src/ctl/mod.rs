@@ -117,6 +117,9 @@ mod provider_names_tests;
 mod review_tests;
 #[cfg(test)]
 mod secret_sinks_tests;
+// a stand-in database that fails a request on demand, for the money commands' cut tests
+#[cfg(test)]
+pub(crate) mod faulty_db_tests;
 // a stand-in HTTP server for the API clients' tests (GitHub, Cloudflare)
 #[cfg(test)]
 pub(crate) mod stub_http;
@@ -8311,8 +8314,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| {
                         action_text(a, |a| {
                             format!(
-                                "signed price ladder version {} for new customers\n{}",
+                                "signed price ladder version {} for new customers\n{}{}",
                                 a.result["version"],
+                                a.result["issuer_keys"]["error"]
+                                    .as_str()
+                                    .map(|e| format!("ISSUER KEYS NOT MADE: {e}\n"))
+                                    .unwrap_or_default(),
                                 a.result["next"]
                                     .as_str()
                                     .map(|n| format!("next: {n}\n"))

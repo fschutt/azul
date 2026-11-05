@@ -1,0 +1,75 @@
+//! A stand-in database that fails a request on demand: the way a Turso that refuses one statement
+//! of a sequence looks to azctl (ARCH28 RF23 and RF16, the cut tests of the money commands). Test
+//! support, not a test of its own.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use super::control::Ctl;
+use crate::ctx::{self, Io};
+use crate::localdb::{serve_with, Reply, Standin};
+
+/// Decides from a pipeline request's body whether that request fails.
+pub(crate) type Fail = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// `f` with a stand-in database on a port as `env`, served the way
+/// [`super::schema::tests::with_db_vars`] serves it, but with `fail` asked about every pipeline
+/// request first: when it says yes the request is answered with HTTP 500 and the database never
+/// sees it (nothing of it is applied). `vars` stand in for keychain entries
+/// (`AZLIN_SECRET_<ENV>_<NAME>`).
+pub(crate) fn with_faulty_db<F, Fut>(
+    state: &Path,
+    env: &str,
+    vars: &[(&str, String)],
+    fail: Fail,
+    f: F,
+) where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut io = Io::new(std::io::sink(), std::io::sink())
+        .with_var("AZLIN_CONFIG_DIR", state.join("config"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_var("AZLIN_DEV_STATE", state);
+    for (k, v) in vars {
+        io = io.with_var(*k, v.clone());
+    }
+    let (_run, _entered) = ctx::begin(io);
+    azinit::util::install_crypto_provider();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(Standin::open(None, None).unwrap());
+        let handle = move |m: &str, p: &str, a: Option<&str>, body: &[u8]| -> Reply {
+            if p == "/v2/pipeline" && fail(&String::from_utf8_lossy(body)) {
+                return Reply {
+                    status: 500,
+                    content_type: "text/plain; charset=utf-8",
+                    body: b"injected failure".to_vec(),
+                };
+            }
+            db.handle(m, p, a, body)
+        };
+        tokio::spawn(serve_with(listener, Arc::new(handle)));
+        f(Ctl::with_token(
+            &format!("libsql://{addr}?tls=0"),
+            None,
+            env,
+        ))
+        .await;
+    });
+}
+
+/// A [`Fail`] that fails every request whose body holds `needle`, from the `after`th such request
+/// on (0: the first): the first `after` pass, so "the second insert fails" is `("insert into x", 1)`.
+pub(crate) fn fail_from(needle: &'static str, after: usize) -> Fail {
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    Arc::new(move |body: &str| {
+        body.contains(needle) && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= after
+    })
+}

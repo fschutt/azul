@@ -523,3 +523,206 @@ fn prices_show_names_a_capacity_not_reported_yet() {
         show_text(&reported)
     );
 }
+
+// ---- the issuer keys of an applied ladder, the stored rates, the positive path of apply -------
+
+/// The draft `decided`, seeded, and its hash as the plan names it.
+async fn seeded(ctl: &super::control::Ctl) -> (Draft, String) {
+    ctl.apply_schema().await.unwrap();
+    draft_seed(ctl, false, true).await.unwrap();
+    let d = super::prices::draft(ctl, "decided").await.unwrap();
+    let hash = draft_hash(&d);
+    (d, hash)
+}
+
+/// REVIEW28 C6-TS3: the positive path of `prices apply`, which the refusal test never ran: the
+/// right hash signs the draft as version 1 and stores it; with its issuer keys served there is no
+/// key step, and a dev server reads its state itself.
+#[test]
+fn c6_ts3_apply_signs_the_planned_draft_and_stores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (d, hash) = seeded(&ctl).await;
+        let year = azlin_proto::time::parts(azinit::util::now()).0;
+        for tier in &d.ladder.tiers {
+            let insert = "insert into issuer_keys(tier, year, pubkey_pem) values(?, ?, 'pem')";
+            let row = azlin_proto::args![tier.id.clone(), year];
+            ctl.client.execute(insert, row).await.unwrap();
+        }
+        let cfg = super::config::CtlConfig::default();
+        let done = apply(
+            &cfg,
+            &ctl,
+            "dev",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&hash),
+        )
+        .await
+        .expect("the planned draft is applied");
+        assert!(done.done, "{done:?}");
+        assert_eq!(done.result["version"], 1);
+        assert!(done.result["issuer_keys"].is_null(), "{}", done.result);
+        assert!(
+            done.result["next"].is_null(),
+            "a dev server reads its own state"
+        );
+        let n = ctl
+            .client
+            .query("select count(*) as n from price_ladders", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            n.first().map(|r| r.i64("n")),
+            Some(1),
+            "the ladder is stored"
+        );
+        // its tiers are the ones issuer keys are needed for from now on
+        let ids = ladder_tier_ids(&ctl, "dev").await.unwrap();
+        assert_eq!(ids.len(), d.ladder.tiers.len(), "{ids:?}");
+    });
+}
+
+/// REVIEW28 C6-13: the issuer keys of a new tier were made after the ladder was stored, and a
+/// failure there was only a field of the JSON; the text said "signed ... next: push". It is a
+/// warning now, the result names it, and the command to run next is the keys'.
+#[test]
+fn c6_13_a_failed_key_step_is_said_where_the_operator_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    // the dev environment has no token server state here: the key step cannot be made
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (_, hash) = seeded(&ctl).await;
+        let cfg = super::config::CtlConfig::default();
+        let year = azlin_proto::time::parts(azinit::util::now()).0;
+        let done = apply(
+            &cfg,
+            &ctl,
+            "dev",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&hash),
+        )
+        .await
+        .expect("the ladder is signed whatever the key step does");
+        let warned = done
+            .warnings
+            .iter()
+            .any(|w| w.contains("is signed and stored") && w.contains("could not be made"));
+        assert!(warned, "{:?}", done.warnings);
+        assert!(
+            done.result["issuer_keys"]["error"].is_string(),
+            "{}",
+            done.result
+        );
+        assert_eq!(
+            done.result["next"],
+            format!("azctl secrets issuer-keys --year {year}")
+        );
+        let n = ctl
+            .client
+            .query("select count(*) as n from price_ladders", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            n.first().map(|r| r.i64("n")),
+            Some(1),
+            "the ladder stays signed"
+        );
+    });
+}
+
+#[test]
+fn c6_13_what_to_run_after_apply_follows_what_happened() {
+    assert_eq!(
+        next_after_apply(false, true, 2026).as_deref(),
+        Some("azctl secrets issuer-keys --year 2026"),
+        "keys first when they could not be made"
+    );
+    assert_eq!(
+        next_after_apply(false, false, 2026).as_deref(),
+        Some("azctl secrets push token-server")
+    );
+    assert_eq!(
+        next_after_apply(true, false, 2026),
+        None,
+        "a dev server reads its state"
+    );
+    let w = issuer_keys_warning(7, 2026, &["4TB".to_string(), "8TB".to_string()], "no state");
+    for part in ["version 7", "2026", "4TB, 8TB", "no state", "not sold"] {
+        assert!(w.contains(part), "{part}: {w}");
+    }
+}
+
+/// REVIEW28 C6-13: a book that did not read was "nothing signed", so keys were made for the
+/// seeds' tiers only and a tier of a signed ladder stayed without its key.
+#[test]
+fn c6_13_a_book_that_did_not_read_is_an_error_not_the_seeds_tiers() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let broken = Arc::new(AtomicBool::new(false));
+    let flag = broken.clone();
+    let fail: super::faulty_db_tests::Fail = Arc::new(move |body: &str| {
+        flag.load(Ordering::SeqCst) && body.contains("from price_ladders")
+    });
+    let dir = tempfile::tempdir().unwrap();
+    super::faulty_db_tests::with_faulty_db(dir.path(), "trial", &[], fail, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let seeds = ladder_tier_ids(&ctl, "trial")
+            .await
+            .expect("an empty book: the seeds' tiers");
+        assert!(!seeds.is_empty());
+        broken.store(true, Ordering::SeqCst);
+        let err = ladder_tier_ids(&ctl, "trial")
+            .await
+            .err()
+            .expect("a book that did not read is an error");
+        assert!(!format!("{err:#}").is_empty());
+    });
+}
+
+/// REVIEW28 C6-14: `prices rates --reset` was a delete and the inserts as independent statements:
+/// an insert that failed left the stored rates gone and the next signed version frozen at the
+/// built-in ones. One transaction: the stored rates stay.
+#[test]
+fn c6_14_a_reset_whose_store_fails_keeps_the_stored_rates() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let stored = "insert into price_rates(currency, per_eur_micro, date, source, updated_at) \
+                      values('PLN', 4370000, '2026-11-01', 'the operator', 0)";
+        ctl.client.execute(stored, vec![]).await.unwrap();
+        let refuse =
+            "create trigger refuse_chf before insert on price_rates when new.currency = 'CHF' \
+                      begin select raise(abort, 'the database refuses CHF'); end";
+        ctl.client.execute(refuse, vec![]).await.unwrap();
+        let update = RatesUpdate {
+            set: vec!["CHF=0.94".to_string()],
+            reset: true,
+            ..RatesUpdate::default()
+        };
+        let err = rates_update(&ctl, &update, false, true)
+            .await
+            .err()
+            .expect("the franc is refused");
+        assert!(format!("{err:#}").contains("refuses CHF"), "{err:#}");
+        let left = ctl
+            .client
+            .query("select currency from price_rates order by currency", vec![])
+            .await
+            .unwrap();
+        let currencies: Vec<String> = left.iter().map(|r| r.str("currency")).collect();
+        assert_eq!(
+            currencies,
+            ["PLN"],
+            "the reset was undone with the failed store"
+        );
+    });
+}

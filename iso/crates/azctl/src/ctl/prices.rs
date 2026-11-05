@@ -113,16 +113,17 @@ fn by_size(ids: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 /// The tiers issuer keys are needed for: every tier of every signed ladder, else (nothing signed
-/// yet) every tier a seed names. Ascending by size.
-pub async fn ladder_tier_ids(ctl: &Ctl, env: &str) -> Vec<String> {
-    let ids: BTreeSet<String> = match book(ctl, env).await {
-        Ok((b, _)) => b.tier_ids(),
-        Err(_) => BTreeSet::new(),
-    };
+/// yet) every tier a seed names. Ascending by size. A book that could not be read is an error:
+/// read as "nothing signed" it made keys for the seeds' tiers only, and a tier of a signed ladder
+/// stayed without its key, unsold, until the watcher's "no issuer key" problem showed it
+/// (REVIEW28 C6-13).
+pub async fn ladder_tier_ids(ctl: &Ctl, env: &str) -> anyhow::Result<Vec<String>> {
+    let (b, _) = book(ctl, env).await?;
+    let ids: BTreeSet<String> = b.tier_ids();
     if ids.is_empty() {
-        return azlin_token::tiers::known_tier_ids();
+        return Ok(azlin_token::tiers::known_tier_ids());
     }
-    by_size(ids)
+    Ok(by_size(ids))
 }
 
 /// The signed competitor tables, newest first, verified with the operator's key chain.
@@ -1213,7 +1214,9 @@ pub async fn rates_update(
             args![r.currency.clone(), r.per_eur_micro, r.date.clone(), r.source.clone(), at],
         ));
     }
-    ctl.client.execute_many(&stmts).await?;
+    // the reset and the new rates are one transaction: a rate that fails to store must not leave
+    // the others gone, and the next signed version frozen at the built-in ones (REVIEW28 C6-14)
+    ctl.client.transaction(&stmts).await?;
     a.finish(json!({ "stored": new.len(), "reset": u.reset }));
     Ok(a)
 }
@@ -1397,20 +1400,52 @@ pub async fn apply(
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     insert_signed(ctl, "price_ladders", "version", &row).await?;
     let mut keys = Value::Null;
+    let mut keys_failed = false;
     if !p.missing_issuer_keys.is_empty() {
         keys = match super::secrets::issuer_keys(cfg, env, Some(p.year), false).await {
             Ok(k) => json!({ "done": k.done, "summary": k.summary }),
-            Err(e) => json!({ "error": format!("{e:#}") }),
+            Err(e) => {
+                // the ladder is signed and stored, and never changes: the failure is said where
+                // the operator reads, not only as a field of the JSON (REVIEW28 C6-13)
+                keys_failed = true;
+                let why = format!("{e:#}");
+                a.warnings.push(issuer_keys_warning(
+                    row.version,
+                    p.year,
+                    &p.missing_issuer_keys,
+                    &why,
+                ));
+                json!({ "error": why })
+            }
         };
     }
+    let dev = super::env::Env::of(env).is_dev();
     a.finish(json!({
         "version": row.version,
         "hash": row.hash,
         "key_gen": row.key_gen,
         "issuer_keys": keys,
-        "next": (!super::env::Env::of(env).is_dev()).then_some("azctl secrets push token-server"),
+        "next": next_after_apply(dev, keys_failed, p.year),
     }));
     Ok(a)
+}
+
+/// What a signed ladder's missing issuer keys that could not be made mean: the tiers are not sold
+/// until they have theirs (a Worker sells a tier only with its key).
+pub fn issuer_keys_warning(version: u64, year: i64, tiers: &[String], why: &str) -> String {
+    format!(
+        "version {version} is signed and stored, but the issuer keys of {year} for {} could not be made ({why}): those tiers are not sold until they have theirs - `azctl secrets issuer-keys --year {year}`, then `azctl secrets push token-server`",
+        tiers.join(", ")
+    )
+}
+
+/// The command to run after `prices apply`: the keys first when they could not be made, else the
+/// push (a dev server reads its state itself).
+pub fn next_after_apply(dev: bool, keys_failed: bool, year: i64) -> Option<String> {
+    if keys_failed {
+        return Some(format!("azctl secrets issuer-keys --year {year}"));
+    }
+    (!dev).then(|| "azctl secrets push token-server".to_string())
 }
 
 /// Inserts a signed row; an existing key (two operators applying at once) is refused by the
