@@ -331,7 +331,9 @@ pub async fn setup(
         .clone()
         .unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string());
     let resolver = o.resolver.clone().unwrap_or_else(|| DOH.to_string());
-    // the domains: the environment's, and the failover domain once it is on
+    // the domains: the environment's, and the failover domain once it is on. A read that fails
+    // stops the run: `--enable` writes the nodes' `tls_domains` from what is read here, and a
+    // failover domain or a block left out of it ages its certificate out unrenewed (C2-20)
     let mut domains = vec![cfg.domain(env)];
     let failover = ctl
         .client
@@ -339,14 +341,14 @@ pub async fn setup(
             "select value from node_config where key = ?",
             azlin_proto::args![azlin_proto::control::FAILOVER_DOMAIN_KEY],
         )
-        .await
-        .ok()
-        .and_then(|r| r.first().map(|r| r.str("value")))
+        .await?
+        .first()
+        .map(|r| r.str("value"))
         .map(|v| v.trim().trim_end_matches('.').to_ascii_lowercase())
         .filter(|v| azlin_proto::control::valid_domain(v));
     domains.extend(failover);
     // every node's names, as the nodes and the token server compute them
-    let blocks = ctl.blocks().await.unwrap_or_default();
+    let blocks = ctl.blocks().await?;
     let mut names = Vec::new();
     for n in ctl.nodes(None).await? {
         let block = blocks
@@ -406,9 +408,9 @@ pub async fn setup(
             "select value from node_config where key = ?",
             azlin_proto::args![TLS_DOMAINS_KEY],
         )
-        .await
-        .ok()
-        .and_then(|r| r.first().map(|r| r.str("value")));
+        .await?
+        .first()
+        .map(|r| r.str("value"));
     let want = enable_value(&domains);
     let mut enabled = current.as_deref() == Some(want.as_str());
     if switches_on(o.enable, all_ok, enabled, o.dry_run) {

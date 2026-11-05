@@ -238,3 +238,46 @@ fn nothing_switches_the_renewal_on_until_every_record_and_secret_is_there() {
     assert!(!switches_on(false, true, false, false), "not asked");
     assert!(!switches_on(true, true, true, false), "on already");
 }
+
+/// AR3-2 N-4 (`cert_setup.rs:349`) and REVIEW28 C2-20: `cert setup --enable` read the failover
+/// domain with `.ok()` and the blocks with `unwrap_or_default()`, then wrote the nodes'
+/// `tls_domains` from what it read: a read that failed once dropped the failover domain from the
+/// renewal list (or left a block's challenge CNAME out of the checks). A read that fails stops the
+/// run, before the ACME account is touched and before anything is written.
+#[test]
+fn x_ar3_n4_c2_20_cert_setup_stops_when_a_read_it_decides_on_fails() {
+    // each table the run decides on, made a view that does not read (an integer overflow where
+    // the run looks: the column its query uses)
+    for (table, columns) in [
+        (
+            "node_config",
+            "abs(-9223372036854775807 - 1) as key, '' as value",
+        ),
+        ("blocks", "abs(-9223372036854775807 - 1) as id, '' as name"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            for sql in [
+                format!("drop table {table}"),
+                format!("create view {table} as select {columns}"),
+            ] {
+                ctl.client.execute(&sql, vec![]).await.unwrap();
+            }
+            let opts = SetupOpts {
+                zone: Some("challenge.test".to_string()),
+                directory: Some("http://127.0.0.1:1/directory".to_string()),
+                enable: true,
+                ..SetupOpts::default()
+            };
+            let e = setup(&CtlConfig::default(), "trial", &ctl, opts)
+                .await
+                .expect_err("N-4/C2-20: a read that failed was taken for an empty answer");
+            assert!(format!("{e:#}").contains("overflow"), "{table}: {e:#}");
+            assert!(
+                super::super::keychain::get("trial/acme-account").is_none(),
+                "{table}: the ACME account key was made after the failed read"
+            );
+        });
+    }
+}

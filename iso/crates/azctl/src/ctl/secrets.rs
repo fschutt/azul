@@ -1230,7 +1230,9 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
     }
     // what the keychain holds, from the public halves: a status unlocks no key
     let (master, next) = ctl.master_pins();
-    let gens = ctl.generations().await.unwrap_or_default();
+    // a table that is there and does not read stops the status; a database from before the table
+    // has none (`Ctl::generations` says so itself)
+    let gens = ctl.generations().await?;
     let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
     let generations = generation_states(&gens, t, overlap);
     let pending = !super::env::Env::of(env).is_dev() && next.is_some();
@@ -2609,5 +2611,28 @@ mod tests {
         // set still replaces
         set(&cfg, path, "third").unwrap();
         assert_eq!(get(&cfg, path).unwrap(), "third");
+    }
+
+    /// AR3-2 N-4 (`secrets.rs:1195`): `secrets status` took a `master_generations` that did not
+    /// read for "no generations", and showed the chain empty. A table that is there and does not
+    /// read stops the status; only a database from before the table has none.
+    #[test]
+    fn x_ar3_n4_secrets_status_stops_when_master_generations_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            // the table is there and cannot be read (an integer overflow at the first row)
+            for sql in [
+                "drop table master_generations",
+                "create view master_generations as select abs(-9223372036854775807 - 1) as gen",
+            ] {
+                ctl.client.execute(sql, vec![]).await.unwrap();
+            }
+            crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
+            let e = status_doc(&CtlConfig::default(), "trial")
+                .await
+                .expect_err("N-4: the generations that did not read were shown as none");
+            assert!(format!("{e:#}").contains("overflow"), "{e:#}");
+        });
     }
 }
