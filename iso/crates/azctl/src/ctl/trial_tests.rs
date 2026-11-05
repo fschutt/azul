@@ -102,34 +102,292 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
     );
 }
 
-#[test]
-fn the_provisioning_script_requires_a_boot_disk_and_verifies_the_image() {
-    let script = std::fs::read_to_string(
-        super::build::iso_dir()
+// ---- provision-rescue.sh, run whole with its tools faked (REVIEW28 C6-TS2) ---------------------------
+
+/// The rescue system's provisioning script as it runs there, with a folder of recorders in front
+/// of `PATH`: every tool that writes, mounts, fetches or reboots notes its call in a log and does
+/// nothing, `lsblk` and `readlink` answer what a one-disk box would, and a file stands for a
+/// block device (`[ -b f ]` is `[ -f f ]` in the script's bash, through `BASH_ENV`). What the
+/// script does is read from that log, so a `sha256sum -c` in a comment, or a `wget` that nothing
+/// greps for, cannot pass for behaviour.
+struct Rescue {
+    dir: tempfile::TempDir,
+}
+
+/// The tools that change a disk, the boot, or the system: none may run before the image's hash is
+/// checked.
+const WRITERS: [&str; 9] = [
+    "zstd",
+    "dd",
+    "sgdisk",
+    "partprobe",
+    "mkfs.xfs",
+    "wipefs",
+    "mount",
+    "install",
+    "reboot",
+];
+
+/// The tools that would fetch something from the network.
+const FETCHERS: [&str; 7] = ["curl", "wget", "apt-get", "apt", "nc", "ftp", "rsync"];
+
+impl Rescue {
+    fn new() -> Rescue {
+        use std::os::unix::fs::PermissionsExt;
+        let r = Rescue {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let bin = r.dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let tool = |name: &str, body: &str| {
+            let p = bin.join(name);
+            std::fs::write(&p, format!("#!/usr/bin/env bash\n{body}")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // a recorder drains its stdin: it may be the end of a pipe
+        let record = "echo \"$(basename \"$0\") $*\" >> \"$FAKE_LOG\"\ncat > /dev/null\n";
+        for name in [
+            "zstd",
+            "dd",
+            "sgdisk",
+            "partprobe",
+            "mkfs.xfs",
+            "wipefs",
+            "mount",
+            "umount",
+            "mkdir",
+            "install",
+            "sync",
+            "reboot",
+            "sleep",
+            "scp",
+            "ssh",
+        ] {
+            tool(name, record);
+        }
+        for name in FETCHERS {
+            tool(
+                name,
+                "echo \"$(basename \"$0\") $*\" >> \"$FAKE_LOG\"\nexit 1\n",
+            );
+        }
+        // the hash check: what it was asked to check, and the answer the test chose
+        tool(
+            "sha256sum",
+            "echo \"sha256sum $* <$(cat)\" >> \"$FAKE_LOG\"\nexit \"${FAKE_SHA_RC:-0}\"\n",
+        );
+        tool("blkid", "exit 2\n");
+        tool(
+            "lsblk",
+            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\" ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
+        );
+        tool(
+            "readlink",
+            "for a in \"$@\"; do last=\"$a\"; done\necho \"$last\"\n",
+        );
+        // a file is a block device here
+        std::fs::write(
+            r.dir.path().join("env.sh"),
+            "function [ { if builtin [ \"$1\" = \"-b\" ]; then builtin [ -f \"$2\" ]; else builtin [ \"$@\"; fi; }\n",
+        )
+        .unwrap();
+        r
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir.path().join(name).display().to_string()
+    }
+
+    /// Runs the script on a new image, node.toml, boot disk and one data disk (files) with
+    /// `env` added to the environment: (exit status, what it said, the log's lines).
+    fn run(&self, env: &[(&str, &str)]) -> (i32, String, Vec<String>) {
+        use std::process::{Command, Stdio};
+        for f in ["image", "node.toml", "boot", "data1"] {
+            std::fs::write(self.dir.path().join(f), f).unwrap();
+        }
+        let log = self.dir.path().join("calls.log");
+        let _ = std::fs::remove_file(&log);
+        let script = super::build::iso_dir()
             .unwrap()
             .join("image")
-            .join("provision-rescue.sh"),
-    )
-    .unwrap();
+            .join("provision-rescue.sh");
+        let mut cmd = Command::new("bash");
+        cmd.arg(script)
+            .args([
+                self.path("image"),
+                self.path("node.toml"),
+                self.path("data1"),
+            ])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.path("bin")))
+            .env("BASH_ENV", self.path("env.sh"))
+            .env("FAKE_LOG", &log)
+            .env("FAKE_ESP", self.path("esp-part"))
+            .env("FAKE_DATA_PART", self.path("data-part"))
+            .stdin(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("bash");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        (
+            out.status.code().unwrap_or(-1),
+            said,
+            calls.lines().map(String::from).collect(),
+        )
+    }
+
+    /// The environment of a normal run.
+    fn good(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("BOOT_DISK", self.path("boot")),
+            ("IMAGE_SHA256", "ab".repeat(32)),
+        ]
+    }
+}
+
+fn with<'a>(
+    good: &'a [(&'static str, String)],
+    more: &'a [(&'a str, &'a str)],
+) -> Vec<(&'a str, &'a str)> {
+    good.iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .chain(more.iter().copied())
+        .collect()
+}
+
+fn called(log: &[String], tool: &str) -> bool {
+    log.iter()
+        .any(|l| l.split_whitespace().next() == Some(tool))
+}
+
+/// Neither a missing boot disk nor a missing hash is guessed: the script stops, says which, and has
+/// run nothing.
+#[test]
+fn c6_ts2_the_script_stops_without_a_boot_disk_or_the_images_hash_before_anything_runs() {
+    let r = Rescue::new();
+    let sha = "ab".repeat(32);
+    let (code, said, log) = r.run(&[("IMAGE_SHA256", sha.as_str())]);
+    assert_ne!(code, 0, "{said}");
+    assert!(said.contains("BOOT_DISK is required"), "{said}");
+    assert!(log.is_empty(), "nothing ran: {log:?}");
+    let boot = r.path("boot");
+    let (code, said, log) = r.run(&[("BOOT_DISK", boot.as_str())]);
+    assert_ne!(code, 0, "{said}");
+    assert!(said.contains("IMAGE_SHA256 is required"), "{said}");
+    assert!(log.is_empty(), "nothing ran: {log:?}");
+}
+
+/// An image that is not the signed manifest's is not written: the hash is checked first, against
+/// the file and the hash given, and none of the tools that write has run when it fails.
+#[test]
+fn c6_ts2_a_wrong_hash_stops_the_script_before_a_byte_is_written() {
+    let r = Rescue::new();
+    let good = r.good();
+    let (code, said, log) = r.run(&with(&good, &[("FAKE_SHA_RC", "1")]));
+    assert_ne!(code, 0, "{said}");
+    assert!(said.contains("SHA-256"), "{said}");
+    let asked = log
+        .iter()
+        .find(|l| l.starts_with("sha256sum"))
+        .expect("the hash was checked");
     assert!(
-        !script.contains("BOOT_DISK:-/dev/sda"),
-        "no default boot disk"
+        asked.contains("-c")
+            && asked.contains(&format!("{}  {}", "ab".repeat(32), r.path("image"))),
+        "against the file and the hash given: {asked}"
+    );
+    for tool in WRITERS {
+        assert!(
+            !called(&log, tool),
+            "{tool} ran after a wrong hash: {log:?}"
+        );
+    }
+}
+
+/// An image that checks out goes onto the boot disk, then the backup GPT moves to the disk's end,
+/// node.toml goes into the ESP, the data disk gets XFS, and the box reboots - in that order, and
+/// with nothing fetched.
+#[test]
+fn c6_ts2_a_good_image_is_checked_then_written_to_the_boot_disk_and_the_node_reboots() {
+    let r = Rescue::new();
+    let (code, said, log) = r.run(&with(&r.good(), &[]));
+    assert_eq!(code, 0, "{said}\n{log:?}");
+    let at = |prefix: &str| {
+        log.iter()
+            .position(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix:?} in {log:?}"))
+    };
+    let boot = r.path("boot");
+    let (hash, image_to_disk, gpt, toml, xfs, reboot) = (
+        at("sha256sum"),
+        at(&format!("dd of={boot}")),
+        at(&format!("sgdisk -e {boot}")),
+        at(&format!(
+            "install -m 0600 {} /mnt/esp/azlin/node.toml",
+            r.path("node.toml")
+        )),
+        at(&format!(
+            "mkfs.xfs -q -f -L azlin-data0 -m crc=1,finobt=1 {}",
+            r.path("data1")
+        )),
+        at("reboot"),
+    );
+    assert!(hash < image_to_disk, "the hash is checked first: {log:?}");
+    assert!(
+        image_to_disk < gpt && gpt < toml && toml < xfs && xfs < reboot,
+        "{log:?}"
     );
     assert!(
-        script.contains("${BOOT_DISK:?"),
-        "refuses without BOOT_DISK"
+        called(&log, "zstd"),
+        "the image is decompressed onto the disk: {log:?}"
     );
-    assert!(script.contains("sha256sum -c"), "checks IMAGE_SHA256");
+    // the only thing written with dd is the boot disk
+    for l in log.iter().filter(|l| l.starts_with("dd ")) {
+        assert!(l.contains(&format!("of={boot}")), "{l}");
+    }
+    for tool in FETCHERS {
+        assert!(!called(&log, tool), "{tool} was called: {log:?}");
+    }
+    // the rescue system is not asked to copy anything from anywhere
     assert!(
-        script.contains("sgdisk -e"),
-        "the backup GPT moves to the disk's end"
-    );
-    assert!(
-        script.contains("azlin-data0"),
-        "the boot disk's data partition"
+        !called(&log, "scp") && !called(&log, "ssh"),
+        "the script moves no file between machines: {log:?}"
     );
 }
 
+/// `BOOT_DATA=1`: the boot disk's rest becomes GPT partition 3 at the same sector every run
+/// (`node move --keep-data` finds the filesystem where it left it), XFS azlin-data0, and the data
+/// disks are numbered from 1.
+#[test]
+fn c6_ts2_the_boot_disk_s_data_partition_starts_where_it_always_did() {
+    let r = Rescue::new();
+    let (code, said, log) = r.run(&with(&r.good(), &[("BOOT_DATA", "1")]));
+    assert_eq!(code, 0, "{said}\n{log:?}");
+    let boot = r.path("boot");
+    let part = format!("sgdisk -n 3:2097152:0 -t 3:8300 -c 3:azlin-data0 {boot}");
+    assert!(log.contains(&part), "{log:?}");
+    let gpt = log
+        .iter()
+        .position(|l| l == &format!("sgdisk -e {boot}"))
+        .expect("the backup GPT moves");
+    let made = log.iter().position(|l| l == &part).expect("partition 3");
+    assert!(gpt < made, "{log:?}");
+    let on_part = format!(
+        "mkfs.xfs -q -f -L azlin-data0 -m crc=1,finobt=1 {}",
+        r.path("data-part")
+    );
+    let next = format!(
+        "mkfs.xfs -q -f -L azlin-data1 -m crc=1,finobt=1 {}",
+        r.path("data1")
+    );
+    assert!(log.contains(&on_part), "{log:?}");
+    assert!(log.contains(&next), "numbered from 1: {log:?}");
+}
 // ---- TLS of a provisioned node --------------------------------------------------------------------
 
 #[test]
@@ -181,11 +439,11 @@ fn health_is_probed_at_the_nodes_ip_before_dns_names_it() {
 
 // ---- releases and images --------------------------------------------------------------------------
 
-/// A new server is written from the control database's verified copy, carried over SSH: the
-/// rescue system is never handed a URL, and the image is checked there against the signed hash
-/// before a byte is written.
+/// A new server is written from the control database's verified copy, carried over SSH: what the
+/// rescue system is handed is the image's hash and the boot arguments, never a URL (the script's
+/// own run, above, fetches nothing and checks the hash first).
 #[test]
-fn node_provision_never_hands_the_rescue_system_a_url() {
+fn node_provision_hands_the_rescue_system_a_hash_and_no_url() {
     let boot = BootDisk {
         device: "/dev/sda".into(),
         data: true,
@@ -194,18 +452,10 @@ fn node_provision_never_hands_the_rescue_system_a_url() {
     let env = fleet::script_env(&boot, false, "ab12", "console=tty0 console=ttyS1,115200");
     assert!(env.contains("IMAGE_SHA256='ab12'"), "{env}");
     assert!(env.contains("BOOT_ARGS="), "{env}");
-    let script = include_str!("../../../../image/provision-rescue.sh");
     assert!(
-        !script.contains("curl"),
-        "the rescue system fetches nothing"
+        !env.contains("://"),
+        "no URL in what the script is given: {env}"
     );
-    assert!(script.contains("IMAGE_SHA256:?"), "the hash is required");
-    let src = include_str!("fleet.rs");
-    assert!(
-        !src.contains("azlin-releases/current"),
-        "no unpinned fallback URL"
-    );
-    assert!(!src.contains("presign_get"), "no R2 presigning");
 }
 
 // ---- the Cloudflare load balancer ---------------------------------------------------------------
