@@ -224,29 +224,19 @@ fn rf13_a_classified_result_is_sorted_and_only_a_refused_call_licenses_a_compens
     assert!(!lost.may_compensate() && lost.undoable().is_none());
 }
 
-/// RF13 step 2 re-expresses `HranaError` and `TxError` as `Classified`: this is the table it must
-/// agree with, and it agrees today with the bool they answer now (`MayHaveApplied`), for every
-/// variant and every status code, so the move changes no behaviour. (Lane T's step 2 replaces
-/// `planned` with the trait impl and keeps the loop.)
+/// RF13 step 2: `HranaError` and `TxError` are `Classified` (hrana.rs) and the bool they answered
+/// before (`MayHaveApplied`) is that classification: for every variant and every status code the
+/// failure's own answer and `MayHaveApplied` agree, so the move changed no behaviour. (The table
+/// that stood here as `planned` is the trait impl now; hrana.rs's own test pins the failure of each
+/// variant, this one walks every status code.)
 #[test]
-fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
+fn rf13_hrana_answers_what_its_classification_says_for_every_status() {
     use crate::hrana::{HranaError, TxError};
-    fn planned(e: &HranaError) -> Failure {
-        match e {
-            HranaError::Transport(_) | HranaError::Protocol(_) => Failure::NoAnswer,
-            // the statements around the failed one of a pipeline ran on their own (REVIEW28 X-AR3-NA1)
-            HranaError::Partial { .. } => Failure::NoAnswer,
-            HranaError::Http(401 | 403, _) => Failure::Denied,
-            HranaError::Http(408 | 425 | 429, _) => Failure::Busy,
-            HranaError::Http(s, _) if *s >= 500 => Failure::NoAnswer,
-            HranaError::Http(..) => Failure::Rejected,
-            HranaError::Stmt(..) => Failure::Rejected,
-        }
-    }
     let mut errors = vec![
         HranaError::Transport("reset".into()),
         HranaError::Protocol("expected value".into()),
         HranaError::Stmt("UNIQUE constraint failed".into(), "insert".into()),
+        HranaError::Stmt("database is locked".into(), "insert".into()),
         HranaError::Partial {
             at: 1,
             of: 3,
@@ -259,18 +249,23 @@ fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
     errors.extend((100u16..600).map(|s| HranaError::Http(s, String::new())));
     for e in &errors {
         assert_eq!(
-            planned(e).may_have_applied(),
+            e.failure().may_have_applied(),
             e.may_have_applied(),
-            "{e:?}: the planned class disagrees with MayHaveApplied"
+            "{e:?}: the classification disagrees with MayHaveApplied"
         );
+        // the statuses a front answers with when it did not run the statement are never "maybe"
+        if let HranaError::Http(s, _) = e {
+            assert_eq!(e.may_have_applied(), *s >= 500, "{e:?}");
+        }
     }
     // the transaction adds one more case: a check that did not hold wrote nothing and was judged
     let refused = TxError::Refused("changed".into());
     assert!(!refused.may_have_applied());
-    // the five classes each occur in the table: none is dead
+    assert_eq!(refused.failure(), Failure::Rejected);
+    // the classes each occur in the table: none is dead, but NotSent, which comes with PostError
     for f in Failure::ALL {
         assert!(
-            errors.iter().any(|e| planned(e) == f) || f == Failure::NotSent,
+            errors.iter().any(|e| e.failure() == f) || f == Failure::NotSent,
             "{f:?} is never produced by hrana's errors (NotSent comes with PostError)"
         );
     }
