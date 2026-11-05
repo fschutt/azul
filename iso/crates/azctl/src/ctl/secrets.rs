@@ -32,8 +32,21 @@ pub fn clone_dir(cfg: &CtlConfig) -> PathBuf {
         .unwrap_or_else(|| config_dir().join("secrets"))
 }
 
+/// The identity's text in the keychain: none when the keychain holds none.
+///
+/// # Errors
+/// A keychain that could not be read (locked, a cancelled prompt): it is no keychain without an
+/// identity, and a caller that makes one when there is none must not make it then (N-1).
+fn read_identity() -> anyhow::Result<Option<String>> {
+    match keychain::read(IDENTITY_SECRET) {
+        keychain::Read::Found(s) => Ok(Some(s)),
+        keychain::Read::Absent => Ok(None),
+        keychain::Read::Failed(why) => Err(keychain::not_read("the age identity", &why)),
+    }
+}
+
 fn identity() -> anyhow::Result<age::x25519::Identity> {
-    let s = keychain::get(IDENTITY_SECRET).ok_or_else(|| {
+    let s = read_identity()?.ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
             "no age identity in the keychain: run `azctl secrets init`",
@@ -219,19 +232,19 @@ pub struct SecretsInit {
     pub recovery: Option<RecoveryKey>,
 }
 
-/// The identity in the keychain, if there is one.
+/// The identity in the keychain: none when the keychain holds none (and only then is a new one
+/// made).
 ///
 /// # Errors
-/// One that does not read as an age identity.
+/// A keychain that could not be read; one that does not read as an age identity.
 fn stored_identity() -> anyhow::Result<Option<age::x25519::Identity>> {
-    match keychain::get(IDENTITY_SECRET) {
-        Some(s) => s
-            .trim()
-            .parse::<age::x25519::Identity>()
-            .map(Some)
-            .map_err(|e| anyhow::anyhow!("the age identity in the keychain: {e}")),
-        None => Ok(None),
-    }
+    read_identity()?
+        .map(|s| {
+            s.trim()
+                .parse::<age::x25519::Identity>()
+                .map_err(|e| anyhow::anyhow!("the age identity in the keychain: {e}"))
+        })
+        .transpose()
 }
 
 /// `azctl secrets init [--local] --dry-run`: which identity and which repo, nothing made.
@@ -2429,5 +2442,118 @@ mod tests {
             assert_eq!(wrangler_text(worker), Some(on_disk.as_str()), "{worker}");
         }
         assert_eq!(wrangler_text("meet"), None);
+    }
+
+    /// ARCH28 AR3-2 N-1: `secrets init` read the identity with `keychain::get`, which says none
+    /// for a keychain that could not be read (locked, a cancelled prompt). It then made a new age
+    /// identity and stored it over the one there; the repo's files stayed encrypted to the old
+    /// one. A keychain that cannot say stops the init with its reason, and what is stored stays.
+    #[test]
+    fn x_ar3_n1_secrets_init_stops_when_the_keychain_cannot_say_whether_an_identity_is_stored() {
+        use super::super::keychain::tests::{run_with, Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        // the keychain holds none: the init makes one, and hands its recovery key out once
+        let first =
+            init(&mut cfg, true).expect("secrets init on a keychain that holds no identity");
+        assert!(
+            first.recovery.is_some(),
+            "a new identity comes with its recovery key"
+        );
+        let kept = store.held(IDENTITY_SECRET).expect("the identity is stored");
+        let writes = store.writes();
+
+        store.lock_up(true);
+        let again = init(&mut cfg, true);
+        let e = again.expect_err(
+            "N-1: a keychain that could not be read was taken for one without an identity",
+        );
+        let said = format!("{e:#}");
+        assert!(
+            said.contains(LOCKED),
+            "the keychain's reason is the error's: {said}"
+        );
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::FAILED,
+            "the window gets failed, with the reason"
+        );
+        assert_eq!(
+            store.held(IDENTITY_SECRET).as_deref(),
+            Some(kept.as_str()),
+            "N-1: the stored identity was written over"
+        );
+        assert_eq!(store.writes(), writes, "nothing was written");
+
+        // the keychain answers again: it holds the identity, and the init makes no new one
+        store.lock_up(false);
+        let third = init(&mut cfg, true).expect("secrets init on a keychain that holds one");
+        assert!(
+            third.recovery.is_none(),
+            "no new identity, no new recovery key"
+        );
+        assert_eq!(third.public_key, first.public_key);
+        assert_eq!(
+            store.writes(),
+            writes,
+            "the identity was found, not made again"
+        );
+    }
+
+    /// N-1, the plan: it promised "make a new age identity" for a keychain that could not say.
+    #[test]
+    fn x_ar3_n1_the_plan_does_not_promise_a_new_identity_when_the_keychain_cannot_say() {
+        use super::super::keychain::tests::{run_with, Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let cfg = CtlConfig::default();
+        let plan = init_plan(&cfg, true).expect("the plan on a keychain that holds none");
+        assert!(
+            plan.steps[0].contains("make a new age identity"),
+            "{:?}",
+            plan.steps
+        );
+        store.lock_up(true);
+        let e = init_plan(&cfg, true).expect_err(
+            "N-1: the plan said a new identity is made, for a keychain that cannot say",
+        );
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    }
+
+    /// N-1: every read of the identity (decrypting a file) says why when the keychain cannot be
+    /// read, not "run `azctl secrets init`", which is what sends a person into N-1.
+    #[test]
+    fn x_ar3_n1_a_decryption_says_the_keychain_could_not_be_read_not_that_no_identity_is_stored() {
+        use super::super::keychain::tests::{run_with, Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("secrets init");
+        set(&cfg, "trial/cloudflare.token", "a-token").expect("secrets set");
+        store.lock_up(true);
+        let e = get(&cfg, "trial/cloudflare.token").expect_err("the identity cannot be read");
+        let said = format!("{e:#}");
+        assert!(said.contains(LOCKED), "{said}");
+        assert!(!said.contains("secrets init"), "{said}");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::FAILED,
+            "{said}"
+        );
+        store.lock_up(false);
+        assert_eq!(get(&cfg, "trial/cloudflare.token").unwrap(), "a-token");
+        // a keychain that holds no identity at all is the other answer
+        let empty = std::sync::Arc::new(Counting::default());
+        let (_run2, _entered2) = crate::ctx::begin(run_with(&empty, dir.path()));
+        let e = get(&cfg, "trial/cloudflare.token").expect_err("no identity here");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::NOT_CONFIGURED
+        );
+        assert!(format!("{e:#}").contains("secrets init"), "{e:#}");
     }
 }

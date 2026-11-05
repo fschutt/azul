@@ -77,6 +77,41 @@ fn a_second_secrets_init_finds_the_identity_and_has_no_new_key_to_keep() {
     assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
 }
 
+/// ARCH28 AR3-2 N-1, through the call the GUI's go-live window makes: a keychain that cannot say
+/// whether the age identity is there stops `secrets_init`, and the window gets `failed` with the
+/// keychain's reason; no new identity is stored over the one there.
+#[test]
+fn x_ar3_n1_the_window_gets_failed_with_the_keychains_reason_and_no_new_identity() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let first = secrets_init(run_with(&store, dir.path()), Some("trial"), true)
+        .expect("the first init makes the identity");
+    let held = store.held(super::super::secrets::IDENTITY_SECRET);
+    assert!(held.is_some());
+    let writes = store.writes();
+
+    store.lock_up(true);
+    let f = secrets_init(run_with(&store, dir.path()), Some("trial"), true)
+        .expect_err("N-1: a keychain that could not be read was taken for one without an identity");
+    assert_eq!(f.kind, kinds::FAILED, "{f:?}");
+    assert!(
+        f.message.contains(LOCKED),
+        "the reason reaches the window: {f:?}"
+    );
+    assert_eq!(store.held(super::super::secrets::IDENTITY_SECRET), held);
+    assert_eq!(store.writes(), writes);
+    // the plan the window shows first says the same, instead of promising a new identity
+    let f = secrets_init_plan(run_with(&store, dir.path()), Some("trial"), true)
+        .expect_err("the plan on a keychain that cannot say");
+    assert_eq!(f.kind, kinds::FAILED, "{f:?}");
+
+    store.lock_up(false);
+    let again = secrets_init(run_with(&store, dir.path()), Some("trial"), true).expect("again");
+    assert_eq!(again.public_key, first.public_key);
+    assert!(again.recovery.is_none());
+}
+
 #[test]
 fn secrets_init_has_a_plan_that_creates_nothing() {
     use clap::Parser;

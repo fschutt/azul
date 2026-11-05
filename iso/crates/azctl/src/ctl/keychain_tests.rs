@@ -36,9 +36,19 @@ impl Counting {
         self.signing_reads.load(Ordering::SeqCst)
     }
 
+    /// How many stores and removals it took.
+    pub(crate) fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
+    }
+
     /// Every read fails with [`LOCKED`] from now on (`false`: they work again).
     pub(crate) fn lock_up(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    /// What is stored as `name`, looked at without a read that counts or fails.
+    pub(crate) fn held(&self, name: &str) -> Option<String> {
+        self.items.lock().unwrap().get(name).cloned()
     }
 }
 
@@ -94,6 +104,19 @@ fn keyring() -> (Arc<Counting>, Keyring) {
     let store = Arc::new(Counting::default());
     let k = Keyring::new(store.clone());
     (store, k)
+}
+
+/// A run whose key store is `store` and whose configuration lives in `dir`; a stray read of a
+/// keychain lands in an encrypted file there, never in the computer's.
+pub(crate) fn run_with(store: &Arc<Counting>, dir: &std::path::Path) -> crate::Io {
+    let ring = Arc::new(Keyring::new(store.clone()));
+    crate::Io::new(std::io::sink(), std::io::sink())
+        .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+        .with_var("AZLIN_DEV_STATE", dir.join("dev"))
+        .with_var("HOME", dir.join("home"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_keyring(ring)
 }
 
 #[test]
