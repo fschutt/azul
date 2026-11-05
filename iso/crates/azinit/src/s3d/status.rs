@@ -1637,49 +1637,168 @@ async fn admin_tls(
     }
 }
 
-/// The admin port before the control plane answered: every request gets 503 with the reason, and
-/// `/admin/status` lists the data directories, so a booted node is visible. The loop never ends;
-/// the caller aborts the task and binds the port again.
-pub async fn serve_waiting(
+/// Where the start of the node is: the step it is at and since when, on a monotonic clock. The
+/// admin port says it while the node starts (the 503 body, `/admin/status` `reason`), and the
+/// start's budget judges it: a step that lasts past the budget ends the process (REVIEW28 B7-2).
+pub struct StartSteps {
+    current: Mutex<Option<(&'static str, std::time::Instant)>>,
+}
+
+/// The step before any is named: what the first requests of a booting node are told.
+pub const FIRST_START_STEP: &str = "waiting for the control plane";
+
+impl StartSteps {
+    pub const fn new() -> StartSteps {
+        StartSteps {
+            current: Mutex::new(None),
+        }
+    }
+
+    /// The start is at `step` since `now`.
+    pub fn begin(&self, step: &'static str, now: std::time::Instant) {
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((step, now));
+    }
+
+    /// The step the start is at.
+    pub fn current(&self) -> &'static str {
+        self.current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map_or(FIRST_START_STEP, |(step, _)| step)
+    }
+
+    /// The step that has lasted more than `budget` at `now`: per step, so a long `quick_check` of a
+    /// big database is allowed and a start that hangs is not. None before any step is named.
+    pub fn overdue(&self, now: std::time::Instant, budget: Duration) -> Option<&'static str> {
+        let (step, since) = (*self.current.lock().unwrap_or_else(|p| p.into_inner()))?;
+        (start_step_overdue(since, now, budget)).then_some(step)
+    }
+}
+
+impl Default for StartSteps {
+    fn default() -> StartSteps {
+        StartSteps::new()
+    }
+}
+
+/// Whether a step begun at `since` has lasted more than `budget` at `now`.
+pub fn start_step_overdue(
+    since: std::time::Instant,
+    now: std::time::Instant,
+    budget: Duration,
+) -> bool {
+    now.saturating_duration_since(since) > budget
+}
+
+/// The start of this process.
+static START: StartSteps = StartSteps::new();
+
+/// The start is at `step`: logged, told to the admin port's 503, judged by the start's budget.
+pub fn start_step(step: &'static str) {
+    log::info!(target: "azlin::started", "start: {step}");
+    START.begin(step, std::time::Instant::now());
+}
+
+/// The step that has lasted more than `budget`, if one has.
+pub fn start_overdue(budget: Duration) -> Option<&'static str> {
+    START.overdue(std::time::Instant::now(), budget)
+}
+
+/// What the waiting admin port answers: `/admin/status` lists the data directories and the step as
+/// its `reason`, anything else is the step. 503 either way.
+fn waiting_body(path: &str, step: &str, disks: usize) -> String {
+    if path == "/admin/status" {
+        json!({"ready": false, "reason": step, "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
+    } else {
+        format!("{step}\n")
+    }
+}
+
+/// The admin port while the node starts: every request gets 503 with the step the start is at
+/// ([`start_step`]), and `/admin/status` lists the data directories, so a booted node is visible. It
+/// answers from the first moments of the start until [`Waiting::finish`], which hands the very same
+/// listening socket back for [`serve`], so no connection is refused or reset when the node takes
+/// over (REVIEW28 B7-2: the port was unserved while `quick_check` and the snapshot hashes of a big
+/// meta.db ran, and init's liveness probe killed the start for it, in a loop).
+pub struct Waiting {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<tokio::net::TcpListener>>,
+}
+
+impl Waiting {
+    /// Stops answering and returns the listener, bound and not yet accepting for anyone else.
+    pub async fn finish(mut self) -> std::io::Result<tokio::net::TcpListener> {
+        if let Some(stop) = self.stop.take() {
+            // the task may have ended already: then its join says so below
+            let _ = stop.send(());
+        }
+        match self.task.take() {
+            Some(task) => task.await.map_err(std::io::Error::other),
+            None => Err(std::io::Error::other(
+                "the waiting server was finished already",
+            )),
+        }
+    }
+}
+
+impl Drop for Waiting {
+    /// An early `?` out of the start frees the port.
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Starts the waiting admin port on `listener` ([`Waiting`]).
+pub fn serve_waiting(
     listener: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
     disks: usize,
-) -> tokio::net::TcpListener {
-    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
-    loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        };
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
-            drop(stream);
-            continue;
-        };
-        let acceptor = acceptor.clone();
-        tokio::spawn(crate::util::panics::guard(async move {
-            let _permit = permit;
-            let Some(tls) = admin_tls(&acceptor, stream).await else {
-                return;
+) -> Waiting {
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
+        loop {
+            let accepted = tokio::select! {
+                biased;
+                _ = &mut stopped => return listener,
+                accepted = listener.accept() => accepted,
             };
-            let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
-                let body = if req.uri().path() == "/admin/status" {
-                    json!({"ready": false, "reason": "waiting for the control plane", "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
-                } else {
-                    "waiting for the control plane\n".to_string()
+            let Ok((stream, _)) = accepted else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let Ok(permit) = permits.clone().try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(crate::util::panics::guard(async move {
+                let _permit = permit;
+                let Some(tls) = admin_tls(&acceptor, stream).await else {
+                    return;
                 };
-                Ok::<_, std::convert::Infallible>(reply(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    body,
-                    "text/plain",
-                ))
-            });
-            let io = hyper_util::rt::TokioIo::new(tls);
-            let head = Duration::from_secs(ADMIN_HEADER_SECS);
-            // a connection's error is the client's (a reset, a head that never came)
-            if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
-                log::debug!("admin conn while waiting: {e}");
-            }
-        }));
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                    let body = waiting_body(req.uri().path(), START.current(), disks);
+                    Ok::<_, std::convert::Infallible>(reply(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        body,
+                        "text/plain",
+                    ))
+                });
+                let io = hyper_util::rt::TokioIo::new(tls);
+                let head = Duration::from_secs(ADMIN_HEADER_SECS);
+                // a connection's error is the client's (a reset, a head that never came)
+                if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+                    log::debug!("admin conn while waiting: {e}");
+                }
+            }));
+        }
+    });
+    Waiting {
+        stop: Some(stop),
+        task: Some(task),
     }
 }
 
@@ -3448,7 +3567,7 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(serve_waiting(listener, acceptor, 3));
+        let _waiting = serve_waiting(listener, acceptor, 3);
         let pinned = |key: [u8; 32]| {
             reqwest::Client::builder()
                 .use_preconfigured_tls(admin_client_config(key).unwrap())
@@ -4407,6 +4526,118 @@ mod tests {
         );
         flag.store(false, Ordering::SeqCst);
         assert_eq!(begin_preparing(&flag), Ok(()), "once the first is done");
+    }
+
+    /// REVIEW28 B7-2: the admin port was bound after the control plane's first poll and unbound for
+    /// the heavy work of the start (meta.db's quick check, the snapshots' hashes), the waiting server
+    /// aborted and the port rebound with nothing accepting on it; init's liveness probe killed a start
+    /// that had no listener for 60 to 100 seconds, in a loop. The waiting server answers until the node
+    /// takes over, and hands over the very socket it listens on.
+    #[tokio::test]
+    async fn b7_2_the_waiting_server_answers_until_it_hands_its_socket_over() {
+        use super::super::cluster::tls::{
+            admin_client_config, admin_server_config, node_identity, AdminClients,
+        };
+        crate::util::install_crypto_provider();
+        let node = azlin_proto::keys::Seed::generate().identity();
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(
+            admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let waiting = serve_waiting(listener, acceptor, 2);
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(admin_client_config(node.verifying_key().to_bytes()).unwrap())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for look in 0..2 {
+            let r = client
+                .get(format!("https://{addr}/admin/status"))
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("look {look}: the waiting port did not answer: {e:?}"));
+            assert_eq!(r.status().as_u16(), 503, "look {look}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        // the node takes over: the same socket, bound and not closed, accepts for whoever serves next
+        let handed = waiting.finish().await.unwrap();
+        assert_eq!(handed.local_addr().unwrap(), addr);
+        let connecting = tokio::net::TcpStream::connect(addr);
+        let (connected, accepted) = tokio::join!(
+            connecting,
+            tokio::time::timeout(Duration::from_secs(5), handed.accept())
+        );
+        assert!(
+            connected.is_ok(),
+            "a connection made after the hand-over is not refused"
+        );
+        assert!(
+            matches!(accepted, Ok(Ok(_))),
+            "and the handed socket accepts it"
+        );
+    }
+
+    /// The waiting port names the step the start is at: `/admin/status` as its `reason`, anything else
+    /// as its text; the keys of the document are the ones azctl reads.
+    #[test]
+    fn b7_2_the_waiting_answer_names_the_step() {
+        let body = waiting_body("/admin/status", "checking meta.db", 3);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["ready"], false);
+        assert_eq!(v["reason"], "checking meta.db");
+        assert_eq!(v["disks"].as_array().map(Vec::len), Some(3));
+        assert_eq!(v["disks"][0]["label"], "azlin-data0");
+        assert_eq!(
+            waiting_body("/health", "starting Raft", 3),
+            "starting Raft\n"
+        );
+        assert_eq!(
+            waiting_body("/admin/drain", FIRST_START_STEP, 1),
+            "waiting for the control plane\n"
+        );
+    }
+
+    /// REVIEW28 B7-2: with the port answering for the whole start, a start that really hangs is no
+    /// longer killed by the probe's silence; a step that lasts past its budget ends it instead - per
+    /// step, so a long quick_check is allowed and a stuck one is not, and a new step starts the
+    /// clock again.
+    #[test]
+    fn b7_2_a_step_that_lasts_past_its_budget_is_overdue() {
+        let budget = Duration::from_secs(20 * 60);
+        let t0 = std::time::Instant::now();
+        let steps = StartSteps::new();
+        assert_eq!(
+            steps.current(),
+            FIRST_START_STEP,
+            "before any step is named"
+        );
+        assert_eq!(steps.overdue(t0 + budget * 3, budget), None, "none named");
+        steps.begin("checking meta.db", t0);
+        assert_eq!(steps.current(), "checking meta.db");
+        assert_eq!(steps.overdue(t0, budget), None);
+        assert_eq!(
+            steps.overdue(t0 + budget, budget),
+            None,
+            "at the budget it still runs"
+        );
+        assert_eq!(
+            steps.overdue(t0 + budget + Duration::from_secs(1), budget),
+            Some("checking meta.db")
+        );
+        // the next step starts the clock again
+        let t1 = t0 + budget + Duration::from_secs(1);
+        steps.begin("starting Raft", t1);
+        assert_eq!(steps.overdue(t1 + Duration::from_secs(60), budget), None);
+        assert!(start_step_overdue(
+            t0,
+            t0 + budget + Duration::from_millis(1),
+            budget
+        ));
+        assert!(!start_step_overdue(t0, t0, budget));
+        // a clock read before the step began (not a clock that steps back, an Instant cannot) is zero
+        assert!(!start_step_overdue(t1, t0, budget));
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in

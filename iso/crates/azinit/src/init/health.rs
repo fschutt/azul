@@ -148,11 +148,12 @@ mod tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(
             admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
         );
-        let addr = rt.block_on(async {
+        // the handle stays alive for the whole test: dropped, it stops the server
+        let (addr, _waiting) = rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            tokio::spawn(crate::s3d::status::serve_waiting(listener, acceptor, 1));
-            addr
+            let waiting = crate::s3d::status::serve_waiting(listener, acceptor, 1);
+            (addr, waiting)
         });
         let probe = Probe {
             addr,

@@ -1753,6 +1753,29 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         !dirs.is_empty(),
         "no data directories (node.toml data_dirs or --data-dir)"
     );
+    // The admin port answers from here on (REVIEW28 B7-2): 503 with the step the start is at, on
+    // the socket the node serves with later. It used to be bound after the control plane's first
+    // poll and unbound again for the heavy work (meta.db's quick check, the snapshots' hashes: a
+    // minute and more on a big database), and init's liveness probe killed a start that had no
+    // listener, in a loop. Nothing below reads a disk before the port is up.
+    let node_id = cfg.node_id;
+    let name = format!("n{node_id}");
+    let identity = cfg.seed.identity();
+    let (cert, key) = cluster::tls::node_identity(&identity, &name)
+        .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
+    let admin_tls = cluster::tls::admin_server_config(
+        cert.clone(),
+        key.clone_key(),
+        cluster::tls::AdminClients::Anyone,
+    )
+    .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
+    let admin_tls = tokio_rustls::TlsAcceptor::from(admin_tls);
+    let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
+    let admin_listener =
+        tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
+    let waiting = status::serve_waiting(admin_listener, admin_tls.clone(), dirs.len());
+    // a step of the start that lasts past its budget ends the process, as the probe used to
+    let watch = StartWatch::begin();
     let dirs = usable_data_dirs(dirs)?;
     // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
     let dirs = owner::owned_dirs(dirs, cfg.node_id)?;
@@ -1780,8 +1803,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_else(|| azlin_proto::version().to_string());
-    let node_id = cfg.node_id;
-    let name = format!("n{node_id}");
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
     // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
@@ -1857,27 +1878,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     let control = Arc::new(control);
     control.start().await;
-    // the node's certificate from its identity key: the cluster port's mutual TLS and the admin
-    // port's TLS (B01), which azctl pins to the key in this node's signed nodes row
-    let identity = cfg.seed.identity();
-    let (cert, key) = cluster::tls::node_identity(&identity, &name)
-        .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
-    let admin_tls = cluster::tls::admin_server_config(
-        cert.clone(),
-        key.clone_key(),
-        cluster::tls::AdminClients::Anyone,
-    )
-    .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
-    let admin_tls = tokio_rustls::TlsAcceptor::from(admin_tls);
-    // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
-    let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
-    let admin_listener =
-        tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
-    let waiting = tokio::spawn(status::serve_waiting(
-        admin_listener,
-        admin_tls.clone(),
-        dirs.len(),
-    ));
     for i in 0..600 {
         if control.is_loaded() && control.get().my_node.is_some() {
             break;
@@ -1891,11 +1891,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         control.is_loaded() && control.get().my_node.is_some(),
         "control plane never answered: is node {node_id} registered?"
     );
-    waiting.abort();
-    let admin_listener = match waiting.await {
-        Ok(l) => l,
-        Err(_) => tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?,
-    };
 
     // the release floor: what runs now raises it
     let floor_path = home.file(state::StateFile::ReleaseFloor);
@@ -1916,6 +1911,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
 
     // store
+    status::start_step("opening the object store");
     let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
     // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
     let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
@@ -1951,6 +1947,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // (whether this node is a newcomer was read with the disks, before the log exists)
     let meta_dir = meta_paths.dir.clone();
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
+    status::start_step("opening the Raft log");
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
     // an unread purge point is not "never purged": a meta.db behind it would be kept, and an
     // empty start called a restore from the log with the purged entries gone
@@ -1961,6 +1958,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     };
     // the snapshots go to the mirror device too, so a lost SSD comes back from there
     let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
+    status::start_step("checking meta.db");
     let (sm, opened) = meta::StateMachine::open_checked(
         &meta_dir.join("meta.db"),
         &meta_dir.join("snapshots"),
@@ -1976,7 +1974,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         crate::event!(log::Level::Warn, "meta_restored", "{note}");
     }
     // a snapshot damaged or lost on one device comes back from the other's copy
+    status::start_step("checking the snapshots");
     sm.heal_snapshots();
+    status::start_step("starting Raft");
     let raft = RaftNode::start(
         node_id,
         RaftNode::config(a.fast_raft),
@@ -1989,6 +1989,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .await
     .map_err(|e| anyhow::anyhow!("raft: {e}"))?;
 
+    status::start_step("building the node");
     let admin_hash = cfg.admin_token_sha256.clone();
     if admin_hash.is_none() {
         log::warn!("node.toml has no admin_token_sha256: the admin port refuses every request");
@@ -2114,6 +2115,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     #[cfg(feature = "iroh")]
     tokio::spawn(s3_serve_iroh(node.clone()));
+    // the admin port: the waiting server's own socket, no connection refused between the two
+    let admin_listener = waiting.finish().await?;
+    watch.done();
     tokio::spawn(status::serve(node.clone(), admin_listener, admin_tls));
     // a node.toml from before token lifetimes: this start becomes the token's, written once
     // (tried again every 5 minutes while the write fails)
@@ -2603,6 +2607,57 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
         }
         said = Some(decision);
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// How long one step of the start may last before the process ends itself (REVIEW28 B7-2). The
+/// admin port answers 503 for as long as the start runs, so init's liveness probe no longer kills a
+/// start for having no listener; a start that really hangs is ended here instead, step by step, so a
+/// long `quick_check` of a big database is allowed and a stuck one is not.
+const START_STEP_BUDGET: Duration = Duration::from_secs(20 * 60);
+
+/// sysexits' EX_SOFTWARE: a start that hangs is a fault of the release (init counts it toward the
+/// rollback, as any exit before), never "the environment" (EX_TEMPFAIL, 75).
+const EXIT_START_HUNG: i32 = 70;
+
+/// Ends the process when a step of the start lasts past [`START_STEP_BUDGET`]: a thread that looks
+/// every 5 seconds until the start is over ([`StartWatch::done`]) or fails (dropped).
+struct StartWatch(Arc<AtomicBool>);
+
+impl StartWatch {
+    fn begin() -> StartWatch {
+        let over = Arc::new(AtomicBool::new(false));
+        let looking = over.clone();
+        let spawned = std::thread::Builder::new()
+            .name("start-budget".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(5));
+                if looking.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Some(step) = status::start_overdue(START_STEP_BUDGET) {
+                    let said = format!(
+                        "the start has been at \"{step}\" for more than {} minutes: ending the process",
+                        START_STEP_BUDGET.as_secs() / 60
+                    );
+                    log::error!(target: "azlin::started", "{said}");
+                    eprintln!("{said}");
+                    std::process::exit(EXIT_START_HUNG);
+                }
+            });
+        if let Err(e) = spawned {
+            log::error!(target: "azlin::started", "the start's watch did not start ({e}): a start that hangs is not ended");
+        }
+        StartWatch(over)
+    }
+
+    /// The start is over: the watch ends.
+    fn done(self) {}
+}
+
+impl Drop for StartWatch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 

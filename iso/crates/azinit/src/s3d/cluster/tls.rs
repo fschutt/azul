@@ -513,7 +513,8 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(crate::s3d::status::serve_waiting(listener, acceptor, 1));
+        // the handle stays alive for the whole test: dropped, it stops the server
+        let _waiting = crate::s3d::status::serve_waiting(listener, acceptor, 1);
         let probe = |key: [u8; 32]| async move {
             tokio::task::spawn_blocking(move || probe_admin_status(addr, key))
                 .await
