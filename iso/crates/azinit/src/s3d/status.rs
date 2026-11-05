@@ -1182,7 +1182,19 @@ async fn route(
                     "text/plain",
                 );
             }
-            let st = node.control.get();
+            // the rows the purge is judged on are read again first and no older than a purge
+            // allows (LANE-N1-1: the handler read the state of the last poll, whatever its age,
+            // and only `purge_bucket` refreshed it, after the decision)
+            let st = match super::destroy_input(&*node).await {
+                Ok(st) => st,
+                Err(why) => {
+                    return reply(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("purging {bucket}: {why}; tried again\n"),
+                        "text/plain",
+                    )
+                }
+            };
             let switched = st
                 .config(&format!("bucket_move:{bucket}"))
                 .and_then(azlin_proto::control::parse_bucket_move)
@@ -1236,7 +1248,16 @@ async fn route(
                     "text/plain",
                 );
             }
-            let st = node.control.get();
+            let st = match super::destroy_input(&*node).await {
+                Ok(st) => st,
+                Err(why) => {
+                    return reply(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("purging {bucket}: {why}; tried again\n"),
+                        "text/plain",
+                    )
+                }
+            };
             let knob = st.config(&azlin_proto::control::bucket_archive_key(&bucket));
             if let Err(why) = purge_archived_allowed(st.bucket(&bucket), knob) {
                 return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");

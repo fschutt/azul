@@ -2606,8 +2606,54 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
     }
 }
 
+/// What a step of the leader that cannot be taken back needs of the control state (ARCH28 RF18,
+/// REVIEW28 LANE-N1-1 and X-AR1-2): the state is read again just now, the age of what it holds is
+/// judged AFTER that read (a forced poll that finds another running returns without polling), and
+/// only then is the state read. A purge acts on what the rows say (a ban lifted, a longer
+/// retention, a bucket's move) and a change of the Raft voters on the `nodes` rows (a `node
+/// replace`): a leader whose polls failed for days acted on a state from before, and reverted the
+/// replace. `Control::view(Need::Destroy)` is this, in `control.rs`, once B30-N-NODE lands it.
+pub(crate) trait DestroyInput {
+    /// The control state a step reads.
+    type State;
+    /// Reads the control rows again, now.
+    async fn refresh(&self);
+    /// How old the control state is after that.
+    fn age(&self) -> azlin_proto::units::Secs;
+    /// The state itself.
+    fn state(&self) -> Self::State;
+}
+
+impl DestroyInput for Node {
+    type State = Arc<control::Unsealed>;
+
+    async fn refresh(&self) {
+        self.control.refresh_now().await;
+    }
+
+    fn age(&self) -> azlin_proto::units::Secs {
+        repair::control_age(self)
+    }
+
+    fn state(&self) -> Arc<control::Unsealed> {
+        self.control.get()
+    }
+}
+
+/// The control state for a step that cannot be taken back, or why it waits: refreshed first, never
+/// older than [`repair::PURGE_CONTROL_MAX_AGE`] ([`DestroyInput`]).
+pub(crate) async fn destroy_input<S: DestroyInput>(input: &S) -> Result<S::State, String> {
+    input.refresh().await;
+    if let Some(why) = repair::purge_control_refusal(input.age()) {
+        return Err(why);
+    }
+    Ok(input.state())
+}
+
 /// The leader keeps the Raft membership equal to the block's `nodes` rows. `node replace` puts the
-/// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure.
+/// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure. It changes
+/// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
+/// a replace.
 async fn membership_loop(node: Arc<Node>) {
     let every = Duration::from_secs(Intervals::AS_BUILT.membership);
     let mut waiting: Option<String> = None;
@@ -2615,6 +2661,14 @@ async fn membership_loop(node: Arc<Node>) {
         tokio::time::sleep(every).await;
         if !node.raft.is_leader().await {
             waiting = None;
+            continue;
+        }
+        if let Err(why) = destroy_input(&*node).await {
+            let why = format!("the Raft voters stay as they are: {why}");
+            if waiting.as_deref() != Some(why.as_str()) {
+                status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
+                waiting = Some(why);
+            }
             continue;
         }
         let want = members_of(&node.control);
@@ -3490,6 +3544,68 @@ mod tests {
                 CONTROL_URL.map(String::from)
             );
         }
+    }
+
+    /// A control state that records what is asked of it and answers at a given age.
+    struct FakeInput {
+        age: azlin_proto::units::Secs,
+        log: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl DestroyInput for FakeInput {
+        type State = &'static str;
+
+        async fn refresh(&self) {
+            self.log.lock().unwrap().push("refresh");
+        }
+
+        fn age(&self) -> azlin_proto::units::Secs {
+            self.log.lock().unwrap().push("age");
+            self.age
+        }
+
+        fn state(&self) -> &'static str {
+            self.log.lock().unwrap().push("state");
+            "rows"
+        }
+    }
+
+    /// REVIEW28 LANE-N1-1 and X-AR1-2: the two purge handlers read the control state (the bucket's
+    /// move, its archive knob) before `purge_bucket` refreshed it, and the membership loop changed the
+    /// Raft voters from the state of whatever age the last poll left: a leader that Turso did not
+    /// answer for days acted on rows from before (a stale leader reverted a `node replace`). The step
+    /// they take first, `destroy_input`, refreshes, judges the age of what it holds after that, and
+    /// reads the state only when it is fresh.
+    #[tokio::test]
+    async fn lane_n1_1_a_step_that_cannot_be_taken_back_reads_the_state_after_refreshing_it() {
+        use azlin_proto::units::Secs;
+        let input = |age: Secs| FakeInput {
+            age,
+            log: std::sync::Mutex::new(Vec::new()),
+        };
+        let fresh = input(Secs::new(3));
+        assert_eq!(destroy_input(&fresh).await, Ok("rows"));
+        assert_eq!(*fresh.log.lock().unwrap(), ["refresh", "age", "state"]);
+        // at the bound it still acts; past it, it waits and never reads the rows
+        let at_bound = input(repair::PURGE_CONTROL_MAX_AGE);
+        assert_eq!(destroy_input(&at_bound).await, Ok("rows"));
+        let stale = input(repair::PURGE_CONTROL_MAX_AGE.saturating_add(Secs::new(1)));
+        let why = destroy_input(&stale).await.unwrap_err();
+        assert!(
+            why.contains("old") && why.contains("acts on what it says"),
+            "{why}"
+        );
+        assert_eq!(
+            *stale.log.lock().unwrap(),
+            ["refresh", "age"],
+            "the stale state was never read"
+        );
+        let never = input(Secs::new(u64::MAX));
+        assert!(destroy_input(&never)
+            .await
+            .unwrap_err()
+            .contains("never read"));
+        assert_eq!(*never.log.lock().unwrap(), ["refresh", "age"]);
     }
 
     /// REVIEW28 B5-9: the `k` stamped into a `PieceMissing` (and checked by `guard_mark`) came from
