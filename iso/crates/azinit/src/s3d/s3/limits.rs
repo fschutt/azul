@@ -1,8 +1,9 @@
 //! How much one node serves at once, so one client, one key or one drive cannot take all of it:
 //! open connections per node and per client address, requests in flight per access key and per
 //! bucket, requests and bytes per second per bucket, and body-carrying requests (PUT,
-//! UploadPart) per node, sized to its memory, of which one bucket holds a share. Each slot is a
-//! guard that frees itself when dropped, however its request ends.
+//! UploadPart) and GET streams per node, sized to its memory, of which one bucket holds a share
+//! each. Each slot is a guard that frees itself when dropped, however its request ends. A body
+//! that moves slower than a floor is cut ([`Pace`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -450,6 +451,8 @@ pub fn bucket_write_slots(total: usize) -> usize {
 pub struct WriteSlots {
     /// The node's slots.
     node: Arc<tokio::sync::Semaphore>,
+    /// How many there are.
+    total: usize,
     /// One bucket's share.
     per_bucket: usize,
     /// Each bucket's share; a bucket none of whose share is taken may be dropped.
@@ -468,9 +471,20 @@ impl WriteSlots {
     pub fn new(total: usize) -> WriteSlots {
         WriteSlots {
             node: Arc::new(tokio::sync::Semaphore::new(total)),
+            total,
             per_bucket: bucket_write_slots(total),
             by_bucket: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// How many slots the node has.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    /// How many of them nobody holds now.
+    pub fn free(&self) -> usize {
+        self.node.available_permits()
     }
 
     /// A slot for a body for `bucket`, waiting in order behind the bucket's own requests, then
@@ -499,14 +513,17 @@ impl WriteSlots {
 /// ([`write_slots`]), which the memory budget reserves for reads as well (`memory::budget`'s
 /// `reads`); a GET holds one until its body is sent or cut off. Without it every stalled reader
 /// held its chunks, and a few dozen of them on a few keys ran a small server out of memory.
-pub fn reads() -> &'static Arc<tokio::sync::Semaphore> {
-    static READS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+/// Shared by bucket as the uploads are (REVIEW28 B6-1): one bucket holds at most
+/// [`bucket_write_slots`] of them, so four drives' worth of crawling readers no longer take the
+/// whole pool from every other drive.
+pub fn reads() -> &'static WriteSlots {
+    static READS: std::sync::OnceLock<WriteSlots> = std::sync::OnceLock::new();
     READS.get_or_init(|| {
         let n = READ_SLOTS
             .get()
             .copied()
             .unwrap_or_else(|| write_slots(mem_total()));
-        Arc::new(tokio::sync::Semaphore::new(n.max(1)))
+        WriteSlots::new(n.max(1))
     })
 }
 
@@ -519,16 +536,73 @@ pub fn set_read_slots(n: usize) {
     let _ = READ_SLOTS.set(n);
 }
 
-/// One of `reads`' permits, waiting at most `wait` for one ([`reads`] for a GET's body): none
-/// when the node's bound stays full that long (the GET is told SlowDown). The permit goes back
-/// when the body holding it ends, is cut off or is dropped.
-pub async fn read_permit(
-    reads: &Arc<tokio::sync::Semaphore>,
+/// A GET stream's slot for `bucket` out of `slots` ([`reads`] for a GET's body), waiting at most
+/// `wait` for it (its bucket's share first, then the node's): none when either stays full that
+/// long (the GET is told SlowDown). The slot goes back when the body holding it ends, is cut off
+/// or is dropped.
+pub async fn read_slot(
+    slots: &WriteSlots,
+    bucket: &str,
     wait: std::time::Duration,
-) -> Option<tokio::sync::OwnedSemaphorePermit> {
-    match tokio::time::timeout(wait, reads.clone().acquire_owned()).await {
-        Ok(Ok(permit)) => Some(permit),
+) -> Option<WriteSlot> {
+    match tokio::time::timeout(wait, slots.acquire(bucket)).await {
+        Ok(Some(slot)) => Some(slot),
         _ => None,
+    }
+}
+
+/// The slowest a client may read a GET while the node's read streams are short (REVIEW28 B6-1).
+pub const READ_FLOOR: azlin_proto::units::Throughput =
+    azlin_proto::units::Throughput::kib_per_sec(64);
+
+/// The slowest a client may send a PUT or an UploadPart body: 64 kbit/s. A slot is scarcer than
+/// a stream, so this one holds always, not only under pressure.
+pub const BODY_FLOOR: azlin_proto::units::Throughput =
+    azlin_proto::units::Throughput::kib_per_sec(8);
+
+/// How long a body is watched before its rate is judged against a floor; the first window is the
+/// grace a slow start has.
+pub const FLOOR_WINDOW: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
+
+/// A body's rate against a floor, judged once per window (REVIEW28 B6-1). The idle limits cut a
+/// body that stops; they let one through that sends a frame a minute, 1 KB/s, for a day, and four
+/// such readers held every slot a node has. The next window starts when one is judged.
+#[derive(Debug, Clone)]
+pub struct Pace {
+    window: azlin_proto::units::Secs,
+    floor: azlin_proto::units::Throughput,
+    since: tokio::time::Instant,
+    bytes: u64,
+}
+
+impl Pace {
+    pub fn new(
+        window: azlin_proto::units::Secs,
+        floor: azlin_proto::units::Throughput,
+        now: tokio::time::Instant,
+    ) -> Pace {
+        Pace {
+            window,
+            floor,
+            since: now,
+            bytes: 0,
+        }
+    }
+
+    /// `n` more bytes passed at `now`. False when a window has ended with fewer bytes than the
+    /// floor allows for its length; the next window starts either way.
+    pub fn took(&mut self, n: usize, now: tokio::time::Instant) -> bool {
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        let elapsed = now.saturating_duration_since(self.since);
+        if elapsed < self.window.to_duration() {
+            return true;
+        }
+        let ok = self.bytes >= self.floor.get().saturating_mul(elapsed.as_secs());
+        self.since = now;
+        self.bytes = 0;
+        ok
     }
 }
 
@@ -543,43 +617,100 @@ mod tests {
     use super::*;
 
     /// TESTREVIEW27 (limits.rs:501, R24): the node's GET bound through the wait a GET makes
-    /// (`read_permit`, what `read_slot` calls): with the bound full, a GET waits its time and
-    /// gets none (SlowDown), and the permit of a stalled body comes back when the body is
-    /// dropped, after which the next GET gets one at once. The node's bound is its write slots,
-    /// at least one.
+    /// (`read_slot`, what the front's `read_slot` calls): with the bound full, a GET waits its
+    /// time and gets none (SlowDown), and the slot of a stalled body comes back when the body is
+    /// dropped, after which the next GET gets one at once. The node's bound is its write slots, at
+    /// least one.
     #[tokio::test(start_paused = true)]
     async fn r24_gets_past_the_node_read_bound_get_slowdown_and_permits_return() {
         use std::time::Duration;
-        let bound = Arc::new(tokio::sync::Semaphore::new(2));
+        let bound = Arc::new(WriteSlots::new(2));
         let wait = Duration::from_secs(10);
-        let a = read_permit(&bound, wait).await.expect("first");
-        let stalled_body = read_permit(&bound, wait).await.expect("second");
+        let a = read_slot(&bound, "d-a", wait).await.expect("first");
+        let stalled_body = read_slot(&bound, "d-a", wait).await.expect("second");
         let started = tokio::time::Instant::now();
-        assert!(read_permit(&bound, wait).await.is_none(), "past the bound");
+        assert!(
+            read_slot(&bound, "d-a", wait).await.is_none(),
+            "past the bound"
+        );
         assert!(started.elapsed() >= wait, "it waited its time first");
-        // the stalled reader is cut off: its body, and its permit, go
+        // the stalled reader is cut off: its body, and its slot, go
         drop(stalled_body);
         let started = tokio::time::Instant::now();
-        let c = read_permit(&bound, wait)
+        let c = read_slot(&bound, "d-a", wait)
             .await
-            .expect("the permit came back");
+            .expect("the slot came back");
         assert!(started.elapsed() < Duration::from_secs(1));
         // a GET waiting when one ends gets it
         let waiting = tokio::spawn({
             let bound = bound.clone();
-            async move { read_permit(&bound, wait).await.is_some() }
+            async move { read_slot(&bound, "d-a", wait).await.is_some() }
         });
         tokio::time::sleep(Duration::from_secs(3)).await;
         drop(a);
-        assert!(
-            waiting.await.unwrap(),
-            "a waiting GET took the freed permit"
-        );
+        assert!(waiting.await.unwrap(), "a waiting GET took the freed slot");
         drop(c);
         assert!(
             write_slots(mem_total()) >= 1,
             "the node's bound takes at least one"
         );
+    }
+
+    /// REVIEW28 B6-1: the node's read streams were one flat pool, so one drive's crawling readers
+    /// (four keys of one address, 256 permits) took all of them and every other drive's GET was
+    /// told SlowDown for as long as they crawled. A bucket holds its share of the node's read
+    /// streams, as it holds its share of the uploads (M23), and another still gets one.
+    #[tokio::test(start_paused = true)]
+    async fn one_bucket_holds_at_most_its_share_of_the_node_s_read_streams() {
+        use std::time::Duration;
+        let reads = WriteSlots::new(8);
+        let wait = Duration::from_secs(10);
+        let mut held = Vec::new();
+        for _ in 0..bucket_write_slots(8) {
+            held.push(read_slot(&reads, "d-a", wait).await.expect("its share"));
+        }
+        let started = tokio::time::Instant::now();
+        assert!(
+            read_slot(&reads, "d-a", wait).await.is_none(),
+            "a fifth stream of one drive is refused"
+        );
+        assert!(started.elapsed() >= wait, "after waiting its time");
+        let other =
+            tokio::time::timeout(Duration::from_millis(50), read_slot(&reads, "d-b", wait)).await;
+        assert!(
+            matches!(other, Ok(Some(_))),
+            "another drive's still gets one"
+        );
+        drop(held.pop());
+        assert!(
+            read_slot(&reads, "d-a", wait).await.is_some(),
+            "a finished stream frees its drive's share"
+        );
+        assert_eq!(reads.total(), 8);
+    }
+
+    /// REVIEW28 B6-1: the floor is judged once per window and the first window is the grace. 1 KiB
+    /// every 59 s against 8 KiB/s is not judged at 59 s and is cut at the second piece (118 s);
+    /// 480 KiB every 30 s is never cut; a window that moved exactly the floor is not cut.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_crawls_is_cut_at_the_end_of_its_window_and_one_that_flows_is_not() {
+        use std::time::Duration;
+        let now = tokio::time::Instant::now;
+        let mut crawl = Pace::new(FLOOR_WINDOW, BODY_FLOOR, now());
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(crawl.took(1024, now()), "inside the first window");
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(!crawl.took(1024, now()), "118 s and 2 KiB: under 8 KiB/s");
+        let mut flow = Pace::new(FLOOR_WINDOW, BODY_FLOOR, now());
+        for n in 0..20 {
+            tokio::time::advance(Duration::from_secs(30)).await;
+            assert!(flow.took(480 * 1024, now()), "piece {n}");
+        }
+        let mut exact = Pace::new(FLOOR_WINDOW, BODY_FLOOR, now());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(exact.took(60 * 8 * 1024, now()), "exactly the floor");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(!exact.took(60 * 8 * 1024 - 1, now()), "one byte under it");
     }
 
     /// The iroh path is the same public S3 endpoint as TCP: one peer (its endpoint id) has the

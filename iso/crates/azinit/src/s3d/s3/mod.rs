@@ -312,7 +312,15 @@ impl AzlinS3 {
             .map(|b| b.boxed())
             .unwrap_or_else(|| futures::stream::empty().boxed());
         let mapped = inner.map(|r| r.map_err(body_error));
-        idle_limited(mapped, BODY_IDLE_SECS.to_duration())
+        // idle for a minute ends the body; so does a body slower than 8 KiB/s over a minute
+        // (REVIEW28 B6-1): a slot is scarcer than a stream. XML bodies (DeleteObjects,
+        // CompleteMultipartUpload) are read by s3s and keep s3s' own limits.
+        let pace = limits::Pace::new(
+            limits::FLOOR_WINDOW,
+            limits::BODY_FLOOR,
+            tokio::time::Instant::now(),
+        );
+        limited(mapped, BODY_IDLE_SECS.to_duration(), Some(pace))
     }
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
@@ -449,12 +457,19 @@ impl AzlinS3 {
         }
     }
 
-    /// One of the node's GET streams ([`limits::reads`], REVIEW27 R24), waiting up to
-    /// [`READ_WAIT_SECS`] for one; then `SlowDown`.
-    async fn read_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
+    /// One of the node's GET streams ([`limits::reads`], REVIEW27 R24) for `bucket`, out of its
+    /// share of them (REVIEW28 B6-1), waiting up to [`READ_WAIT_SECS`] for one; then `SlowDown`.
+    /// The operator's moves and archive runs are not held to a drive's share, as everywhere else
+    /// in the front.
+    async fn read_slot(&self, cx: &Ctx, bucket: &str) -> S3Result<limits::WriteSlot> {
         let wait = READ_WAIT_SECS.to_duration();
-        match limits::read_permit(limits::reads(), wait).await {
-            Some(permit) => Ok(permit),
+        let share = if cx.caller.operator() {
+            "(operator)"
+        } else {
+            bucket
+        };
+        match limits::read_slot(limits::reads(), share, wait).await {
+            Some(slot) => Ok(slot),
             None => Err(self.azlin(
                 cx,
                 AzlinError::Unavailable,
@@ -663,6 +678,7 @@ pub const READ_WAIT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::n
 pub const BODY_IDLE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 
 /// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`.
+#[cfg(test)]
 pub(crate) fn idle_limited<S>(
     s: S,
     idle: std::time::Duration,
@@ -670,10 +686,33 @@ pub(crate) fn idle_limited<S>(
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
 {
-    futures::stream::unfold(Some(s), move |state| async move {
-        let mut s = state?;
+    limited(s, idle, None)
+}
+
+/// [`idle_limited`], and with a `pace` also ended by a [`NodeError::BodyTimeout`] when the body
+/// moves less than the pace's floor over a window (REVIEW28 B6-1).
+pub(crate) fn limited<S>(
+    s: S,
+    idle: std::time::Duration,
+    pace: Option<limits::Pace>,
+) -> futures::stream::BoxStream<'static, Result<Bytes, NodeError>>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
+{
+    futures::stream::unfold(Some((s, pace)), move |state| async move {
+        let (mut s, mut pace) = state?;
         match tokio::time::timeout(idle, s.next()).await {
-            Ok(Some(item)) => Some((item, Some(s))),
+            Ok(Some(item)) => {
+                let slow = match (&item, pace.as_mut()) {
+                    (Ok(b), Some(p)) => !p.took(b.len(), tokio::time::Instant::now()),
+                    _ => false,
+                };
+                if slow {
+                    // the error ends the stream, as an idle body's does
+                    return Some((Err(NodeError::BodyTimeout), None));
+                }
+                Some((item, Some((s, pace))))
+            }
             Ok(None) => None,
             // the error ends the stream: nothing more is read from this body
             Err(_) => Some((Err(NodeError::BodyTimeout), None)),
@@ -1158,7 +1197,7 @@ impl S3 for AzlinS3 {
                     }
                 };
                 // one of the node's read streams, held until the body is sent or cut off (R24)
-                let read = self.read_slot(&cx).await?;
+                let read = self.read_slot(&cx, &input.bucket).await?;
                 let mut rx = datapath::read_stream(
                     self.node.clone(),
                     meta.chunks.clone(),
@@ -1181,6 +1220,13 @@ impl S3 for AzlinS3 {
                         rx,
                         _slot: slot,
                         _read: read,
+                        pace: limits::Pace::new(
+                            limits::FLOOR_WINDOW,
+                            limits::READ_FLOOR,
+                            tokio::time::Instant::now(),
+                        ),
+                        pool: limits::reads(),
+                        cut: false,
                     },
                     cx.meter(&input.bucket),
                 ))
@@ -2280,7 +2326,13 @@ struct RecvStream {
     /// The key's request slot: held until the body is sent, never read.
     _slot: Option<limits::KeySlot>,
     /// One of the node's read streams ([`limits::reads`]): held as long, never read.
-    _read: tokio::sync::OwnedSemaphorePermit,
+    _read: limits::WriteSlot,
+    /// How fast the client takes the pieces.
+    pace: limits::Pace,
+    /// The pool `_read` is from, to see whether the node's read streams are short.
+    pool: &'static limits::WriteSlots,
+    /// Cut for reading too slowly: the body is over.
+    cut: bool,
 }
 
 impl futures::Stream for RecvStream {
@@ -2289,9 +2341,27 @@ impl futures::Stream for RecvStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        if let Some(b) = self.first.take() {
-            return std::task::Poll::Ready(Some(Ok(b)));
+        use std::task::Poll;
+        if self.cut {
+            return Poll::Ready(None);
         }
-        self.rx.poll_recv(cx)
+        let piece = match self.first.take() {
+            Some(b) => b,
+            None => match self.rx.poll_recv(cx) {
+                Poll::Ready(Some(Ok(b))) => b,
+                other => return other,
+            },
+        };
+        // A client that takes a frame a minute holds a read stream for a day (REVIEW28 B6-1).
+        // Judged once a window, and only while the node's read streams are short (an eighth or
+        // fewer free): an idle node never cuts a slow reader. The client retries a range.
+        let slow = !self.pace.took(piece.len(), tokio::time::Instant::now());
+        if slow && self.pool.free() <= self.pool.total() / 8 {
+            self.cut = true;
+            return Poll::Ready(Some(Err(NodeError::Body(
+                "the client reads too slowly while the node's read streams are short".into(),
+            ))));
+        }
+        Poll::Ready(Some(Ok(piece)))
     }
 }

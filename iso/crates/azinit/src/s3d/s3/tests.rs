@@ -150,6 +150,107 @@ async fn a_body_that_sends_nothing_for_the_idle_time_ends_with_a_timeout() {
     assert_eq!(got.len(), 3);
 }
 
+/// REVIEW28 B6-1: the idle limit lets a body through that sends a byte a minute, for a day, and
+/// four such uploads held every write slot of a node. One that moves under 8 KiB/s over a window is
+/// cut at the end of it; one that flows is not; a body without a pace is cut by idleness only.
+#[tokio::test(start_paused = true)]
+async fn a_request_body_that_crawls_is_cut_while_one_that_flows_is_not() {
+    use std::time::Duration;
+    let every = |secs: u64, len: usize| {
+        futures::stream::unfold(0u32, move |n| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            Some((Ok::<Bytes, NodeError>(Bytes::from(vec![b'x'; len])), n + 1))
+        })
+        .boxed()
+    };
+    let pace = || {
+        limits::Pace::new(
+            limits::FLOOR_WINDOW,
+            limits::BODY_FLOOR,
+            tokio::time::Instant::now(),
+        )
+    };
+    // a byte every 59 s: the idle limit (60 s per piece) never fires, the floor does
+    let mut crawl = limited(every(59, 1), Duration::from_secs(60), Some(pace()));
+    assert!(matches!(crawl.next().await, Some(Ok(_))), "the grace");
+    let second = crawl.next().await;
+    assert!(
+        matches!(second, Some(Err(NodeError::BodyTimeout))),
+        "{second:?}"
+    );
+    assert!(crawl.next().await.is_none(), "a cut body stays cut");
+    // 480 KiB every 30 s is twice the floor: never cut
+    let mut flow = limited(every(30, 480 * 1024), Duration::from_secs(60), Some(pace()));
+    for n in 0..10 {
+        assert!(matches!(flow.next().await, Some(Ok(_))), "piece {n}");
+    }
+    // without a pace the crawl goes on, as it did
+    let mut old = limited(every(59, 1), Duration::from_secs(60), None);
+    for n in 0..5 {
+        assert!(matches!(old.next().await, Some(Ok(_))), "piece {n}");
+    }
+}
+
+/// REVIEW28 B6-1: a GET whose client takes a 64 KiB piece every 50 s is cut at the end of its first
+/// window while the node's read streams are short, and not while the node has one free.
+#[tokio::test(start_paused = true)]
+async fn a_slow_reader_is_cut_only_while_the_node_s_read_streams_are_short() {
+    use std::time::Duration;
+    let pool: &'static limits::WriteSlots = Box::leak(Box::new(limits::WriteSlots::new(2)));
+    for other_holds_one in [true, false] {
+        let mine = pool.acquire("d-a").await.expect("a slot");
+        let other = if other_holds_one {
+            pool.acquire("d-b").await
+        } else {
+            None
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut body = RecvStream {
+            first: None,
+            rx,
+            _slot: None,
+            _read: mine,
+            pace: limits::Pace::new(
+                limits::FLOOR_WINDOW,
+                limits::READ_FLOOR,
+                tokio::time::Instant::now(),
+            ),
+            pool,
+            cut: false,
+        };
+        let mut cut_at = None;
+        for n in 1..=4u32 {
+            tokio::time::sleep(Duration::from_secs(50)).await;
+            tx.send(Ok(Bytes::from(vec![0u8; 64 * 1024])))
+                .await
+                .unwrap();
+            match body.next().await {
+                Some(Ok(_)) => {}
+                Some(Err(_)) => {
+                    cut_at = Some(n);
+                    break;
+                }
+                None => panic!("the body ended at piece {n}"),
+            }
+        }
+        if other_holds_one {
+            assert_eq!(
+                cut_at,
+                Some(2),
+                "pool full: cut at the first piece after the window (100 s)"
+            );
+            assert!(body.next().await.is_none(), "a cut body stays cut");
+        } else {
+            assert_eq!(
+                cut_at, None,
+                "a free read stream: a slow reader is left alone"
+            );
+        }
+        drop(body);
+        drop(other);
+    }
+}
+
 #[tokio::test]
 async fn a_body_read_to_its_end_can_be_drained_again() {
     // a PUT reads the body to its end, its last chunk's write fails (the node is cut off), and
