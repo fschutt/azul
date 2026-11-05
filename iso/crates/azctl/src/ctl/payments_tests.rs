@@ -288,3 +288,178 @@ fn an_expired_checkout_with_money_keeps_its_books() {
         "the retention ran: a checkout without money went"
     );
 }
+
+// ---- through the database: the stop of a mandate, the cut lists -------------------------------
+
+/// One checkout of the mandate `MD1` and `events` (`id`, `kind`, `action`), in a fresh stand-in.
+async fn seed_mandate(ctl: &Ctl, events: &[(i64, &str, Option<&str>)]) {
+    ctl.apply_schema().await.unwrap();
+    let checkout = "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, mandate_ref, currency, provider) \
+                    values('ck_1', '100GB', 'sepa_debit', 1, 499, 'approved', 0, 'MD1', 'EUR', 'gocardless')";
+    ctl.client.execute(checkout, vec![]).await.unwrap();
+    let insert = "insert into payment_events(id, at, checkout_id, kind, amount_cents, action) \
+                  values(?, 86400, 'ck_1', ?, 499, ?)";
+    for (id, kind, action) in events {
+        let row = args![*id, *kind, action.map(String::from)];
+        ctl.client.execute(insert, row).await.unwrap();
+    }
+}
+
+async fn action_of(ctl: &Ctl, id: i64) -> Option<String> {
+    let rows = ctl
+        .client
+        .query("select action from payment_events where id = ?", args![id])
+        .await
+        .unwrap();
+    rows.first().and_then(|r| r.opt_str("action"))
+}
+
+/// REVIEW28 C6-11: `stop-mandate` wrote its action over whatever the event held, so an
+/// "accepted; <note>" decision (or the webhook's own stop) was lost with no trace but the audit row.
+/// The stop goes on an event without a decision; the decision stays.
+#[test]
+fn c6_11_a_stop_never_overwrites_a_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let accepted = format!("{ACCEPTED}; the first one");
+        seed_mandate(
+            &ctl,
+            &[
+                (1, "paid", None),
+                (2, "sepa_return", Some(accepted.as_str())),
+            ],
+        )
+        .await;
+        let plan = stop_mandate(&ctl, 2, true, true).await.unwrap();
+        assert_eq!(plan.details["carrier"], 1, "{:?}", plan.details);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("carries a decision")),
+            "{:?}",
+            plan.warnings
+        );
+        assert_eq!(action_of(&ctl, 1).await, None, "a plan changes nothing");
+        let done = stop_mandate(&ctl, 2, true, false).await.unwrap();
+        assert_eq!(done.result["carrier"], 1);
+        assert_eq!(action_of(&ctl, 2).await.as_deref(), Some(accepted.as_str()));
+        assert_eq!(action_of(&ctl, 1).await.as_deref(), Some(STOP_MANDATE));
+        let shown = show_doc(&ctl, 2).await.unwrap();
+        assert!(
+            shown.mandate.is_some_and(|m| m.stopped),
+            "the mandate reads stopped"
+        );
+    });
+}
+
+/// The event the operator names carries the stop when it has no decision on it.
+#[test]
+fn c6_11_the_named_open_event_carries_the_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seed_mandate(&ctl, &[(1, "paid", None), (2, "sepa_return", None)]).await;
+        stop_mandate(&ctl, 2, true, false).await.unwrap();
+        assert_eq!(action_of(&ctl, 2).await.as_deref(), Some(STOP_MANDATE));
+        assert_eq!(
+            action_of(&ctl, 1).await,
+            None,
+            "the paid event stays as it was"
+        );
+    });
+}
+
+/// No event left without a decision: refused, nothing overwritten.
+#[test]
+fn c6_11_a_mandate_whose_events_all_carry_a_decision_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let accepted = format!("{ACCEPTED}; only one");
+        seed_mandate(&ctl, &[(1, "sepa_return", Some(accepted.as_str()))]).await;
+        let refused = stop_mandate(&ctl, 1, true, false)
+            .await
+            .err()
+            .expect("refused");
+        let said = format!("{refused:#}");
+        assert!(said.contains("no event left"), "{said}");
+        assert_eq!(action_of(&ctl, 1).await.as_deref(), Some(accepted.as_str()));
+    });
+}
+
+/// REVIEW28 C6-12: a window of more than 500 events was cut at 500 with no word, and the counts
+/// of the summary were those of the rows kept.
+#[test]
+fn c6_12_a_list_cut_at_its_limit_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let day = azlin_proto::time::day_start(now());
+        let many = |n: usize| {
+            format!(
+                "with recursive n(i) as (select 1 union all select i + 1 from n where i < {n}) \
+                 insert into payment_events(at, checkout_id, kind, amount_cents) \
+                 select ?, 'ck_x', 'paid', 100 from n"
+            )
+        };
+        let days = azlin_proto::units::Days::new(90);
+        ctl.client
+            .execute(&many(LIST_MAX + 1), args![day])
+            .await
+            .unwrap();
+        let cut = list_doc(&ctl, true, None, days).await.unwrap();
+        assert!(cut.truncated);
+        assert_eq!(
+            (cut.events.len(), cut.total),
+            (LIST_MAX, LIST_MAX as i64 + 1)
+        );
+        let text = list_text(&cut);
+        assert!(text.contains("showing the newest 500 of 501"), "{text}");
+        // exactly the limit is not a cut
+        ctl.client
+            .execute("delete from payment_events where id = 1", vec![])
+            .await
+            .unwrap();
+        let whole = list_doc(&ctl, true, None, days).await.unwrap();
+        assert!(!whole.truncated);
+        assert_eq!(
+            (whole.events.len(), whole.total),
+            (LIST_MAX, LIST_MAX as i64)
+        );
+        assert!(!list_text(&whole).contains("showing the newest"));
+    });
+}
+
+/// REVIEW28 C6-12: `payments unsettled` kept the first 500 and said nothing of the others.
+#[test]
+fn c6_12_the_unsettled_list_cut_at_its_limit_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let n = LIST_MAX + 1;
+        let events = format!(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < {n}) \
+             insert into payment_events(at, checkout_id, kind, amount_cents) \
+             select 86400, 'ck_x', 'paid', 100 from n"
+        );
+        ctl.client.execute(&events, vec![]).await.unwrap();
+        let fx = "insert into payment_fx(event_id, currency, charged_cents) \
+                  select id, 'PLN', 2150 from payment_events";
+        ctl.client.execute(fx, vec![]).await.unwrap();
+        let doc = unsettled_doc(&ctl).await.unwrap();
+        assert!(doc.truncated);
+        assert_eq!((doc.events.len(), doc.total), (LIST_MAX, n as i64));
+        assert_eq!(
+            doc.events.first().map(|e| e.id),
+            Some(1),
+            "the oldest first"
+        );
+        let text = unsettled_text(&doc);
+        assert!(text.contains("showing the oldest 500 of 501"), "{text}");
+    });
+}
+
+#[test]
+fn c6_12_cut_keeps_the_first_rows_and_says_whether_it_dropped_any() {
+    assert_eq!(cut(vec![1, 2, 3], 3), (vec![1, 2, 3], false));
+    assert_eq!(cut(vec![1, 2, 3, 4], 3), (vec![1, 2, 3], true));
+    assert_eq!(cut(Vec::<u8>::new(), 3), (vec![], false));
+}

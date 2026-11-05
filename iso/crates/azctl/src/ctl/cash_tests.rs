@@ -172,3 +172,52 @@ fn a_rejection_reason_is_plain_and_short() {
     assert!(reason_ok(&"x".repeat(300)).is_ok());
     assert!(reason_ok("line one\nline two").is_err());
 }
+
+/// REVIEW28 C6-12: `cash list` ordered by age and cut at 500 kept the OLDEST - the checkouts that
+/// had expired - and hid the newest waiting ones and their sum. It keeps the newest, says so, and
+/// adds the sum of every checkout that can still arrive.
+#[test]
+fn c6_12_the_cash_list_keeps_the_newest_and_the_whole_sum() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let t = now();
+        // 400 that can still arrive, 101 that waited past their 60 days
+        let insert = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 501) \
+                      insert into checkouts(id, tier, method, months, amount_cents, status, created_at) \
+                      select 'ck_' || i, '100GB', 'cash', 12, 1188, 'awaiting_cash', \
+                      case when i <= 400 then ? - i * 100 else ? - 7776000 - i end from n";
+        ctl.client.execute(insert, args![t, t]).await.unwrap();
+        let doc = list(&ctl).await.unwrap();
+        assert!(doc.truncated);
+        assert_eq!(doc.total, 501);
+        assert_eq!(
+            doc.waiting.len(),
+            400,
+            "every checkout that can still arrive is shown"
+        );
+        assert_eq!(
+            doc.expired.len(),
+            100,
+            "the oldest expired one is the one left out"
+        );
+        assert_eq!(doc.waiting_cents, 400 * 1188);
+        assert!(
+            doc.waiting
+                .first()
+                .is_some_and(|w| w.created_at < doc.waiting.last().unwrap().created_at),
+            "shown the oldest first, as before"
+        );
+        let text = list_text(&doc);
+        assert!(text.contains("showing the newest 500 of 501"), "{text}");
+        // not cut: nothing said, and the sum is the shown rows'
+        ctl.client
+            .execute("delete from checkouts where id = 'ck_501'", vec![])
+            .await
+            .unwrap();
+        let whole = list(&ctl).await.unwrap();
+        assert!(!whole.truncated);
+        assert_eq!(whole.total, 500);
+        assert_eq!(whole.waiting_cents, 400 * 1188);
+    });
+}

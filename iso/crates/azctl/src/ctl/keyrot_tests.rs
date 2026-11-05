@@ -218,8 +218,10 @@ fn k8_13_a_reversal_in_zloty_is_shown_and_summed_in_zloty_not_as_euros() {
         all: true,
         kind: None,
         days: azlin_proto::units::Days::new(90),
+        total: events.len() as i64,
         events,
         summary: s,
+        truncated: false,
     };
     let text = payments::list_text(&doc);
     assert!(

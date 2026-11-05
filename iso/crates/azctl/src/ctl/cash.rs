@@ -254,17 +254,26 @@ fn token_url(cfg: &CtlConfig, env: &str) -> Option<String> {
         .filter(|u| !u.is_empty())
 }
 
-/// The cash checkouts still waiting for their money (the expired ones among them by
-/// [`status_now`]), the oldest first.
-pub const CASH_LIST_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where method = 'cash' and status = 'awaiting_cash' order by created_at limit 500";
+/// The newest cash checkouts still waiting for their money (the expired ones among them by
+/// [`status_now`]), one more than is shown. The newest, because the oldest are the ones that
+/// expired: a list cut from the old end hid the checkouts that can still arrive (REVIEW28 C6-12).
+pub const CASH_LIST_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where method = 'cash' and status = 'awaiting_cash' order by created_at desc limit 501";
+
+/// How many cash checkouts wait in all, and the sum of the prices of those that can still arrive
+/// (not past their [`tcash::EXPIRES_SECS`]): what the cut list cannot add up itself.
+pub const CASH_TOTAL_SQL: &str = "select count(*) as n, coalesce(sum(case when created_at + ? > ? then amount_cents else 0 end), 0) as waiting_cents from checkouts where method = 'cash' and status = 'awaiting_cash'";
 
 /// `payments cash list`: what may still arrive by post, and what expired waiting.
 #[derive(Debug, Clone, Serialize)]
 pub struct CashListDoc {
     pub waiting: Vec<CashWaiting>,
     pub expired: Vec<CashWaiting>,
-    /// The sum of the waiting ones' prices.
+    /// The sum of the waiting ones' prices (all of them, also when the list was cut).
     pub waiting_cents: i64,
+    /// How many cash checkouts wait for their money in all.
+    pub total: i64,
+    /// More than [`super::payments::LIST_MAX`] wait: the newest are shown.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -285,6 +294,8 @@ pub fn cash_list(facts: Vec<CheckoutFacts>, now: i64) -> CashListDoc {
         waiting: Vec::new(),
         expired: Vec::new(),
         waiting_cents: 0,
+        total: facts.len() as i64,
+        truncated: false,
     };
     for f in facts {
         let status = status_now(&f, now);
@@ -310,7 +321,23 @@ pub fn cash_list(facts: Vec<CheckoutFacts>, now: i64) -> CashListDoc {
 /// `azctl payments cash list`.
 pub async fn list(ctl: &Ctl) -> anyhow::Result<CashListDoc> {
     let rows = ctl.client.query(CASH_LIST_SQL, vec![]).await?;
-    Ok(cash_list(rows.iter().map(facts_of).collect(), now()))
+    let max = super::payments::LIST_MAX;
+    let (mut found, truncated) = super::payments::cut(rows.iter().map(facts_of).collect(), max);
+    // the newest window, shown the oldest first as before
+    found.reverse();
+    let t = now();
+    let mut doc = cash_list(found, t);
+    if truncated {
+        let args = args![tcash::EXPIRES_SECS.to_i64(), t];
+        let rows = ctl.client.query(CASH_TOTAL_SQL, args).await?;
+        let r = rows.first().ok_or_else(|| {
+            anyhow::anyhow!("the count of the waiting cash checkouts answered no row")
+        })?;
+        doc.total = r.i64("n");
+        doc.waiting_cents = r.i64("waiting_cents");
+        doc.truncated = true;
+    }
+    Ok(doc)
 }
 
 pub fn list_text(d: &CashListDoc) -> String {
@@ -320,6 +347,13 @@ pub fn list_text(d: &CashListDoc) -> String {
         euros(d.waiting_cents),
         d.expired.len()
     );
+    if d.truncated {
+        out.push_str(&format!(
+            "showing the newest {} of {}: the sum covers every checkout that can still arrive\n",
+            d.waiting.len() + d.expired.len(),
+            d.total
+        ));
+    }
     for w in d.waiting.iter().chain(d.expired.iter()) {
         out.push_str(&format!(
             "  {}  {} x {} months  {}  made {}  {}\n",

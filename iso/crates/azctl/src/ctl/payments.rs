@@ -54,6 +54,17 @@ pub struct Summary {
     pub reversed: Vec<Money>,
 }
 
+/// The most rows `payments list` and `payments unsettled` show. More are counted and said, never
+/// cut without a word (REVIEW28 C6-12).
+pub const LIST_MAX: usize = 500;
+
+/// `rows` cut to `max`, and whether anything was left out.
+pub fn cut<T>(mut rows: Vec<T>, max: usize) -> (Vec<T>, bool) {
+    let cut = rows.len() > max;
+    rows.truncate(max);
+    (rows, cut)
+}
+
 /// `payments list`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ListDoc {
@@ -61,7 +72,12 @@ pub struct ListDoc {
     pub kind: Option<String>,
     pub days: azlin_proto::units::Days,
     pub events: Vec<EventRow>,
+    /// The counts over the `events` shown.
     pub summary: Summary,
+    /// How many events the window holds: more than `events` when the list was cut.
+    pub total: i64,
+    /// The window held more than [`LIST_MAX`] events: the newest are shown.
+    pub truncated: bool,
 }
 
 /// The checkout of an event (the payment side's own record, kept 10 years for tax).
@@ -222,14 +238,25 @@ pub async fn list_doc(
         (None, true) => "",
         (None, false) => " and pe.kind in ('sepa_return', 'chargeback', 'refund')",
     };
-    // the id orders the events of one day
-    let sql =
-        format!("{EVENT_SQL} where pe.at >= ?{filter} order by pe.at desc, pe.id desc limit 500");
+    // the id orders the events of one day; one more than is shown tells that there are more
+    let sql = format!(
+        "{EVENT_SQL} where pe.at >= ?{filter} order by pe.at desc, pe.id desc limit {}",
+        LIST_MAX + 1
+    );
     let rows = match kind {
         Some(k) => ctl.client.query(&sql, args![since, k]).await?,
         None => ctl.client.query(&sql, args![since]).await?,
     };
-    let mut events: Vec<EventRow> = rows.iter().map(event_of).collect();
+    let (mut events, truncated) = cut(rows.iter().map(event_of).collect(), LIST_MAX);
+    let total = if truncated {
+        let sql = format!("select count(*) as n from payment_events pe where pe.at >= ?{filter}");
+        match kind {
+            Some(k) => count(ctl, &sql, args![since, k]).await?,
+            None => count(ctl, &sql, args![since]).await?,
+        }
+    } else {
+        events.len() as i64
+    };
     sort_events(&mut events);
     let summary = summary(&events);
     Ok(ListDoc {
@@ -238,6 +265,8 @@ pub async fn list_doc(
         days,
         events,
         summary,
+        total,
+        truncated,
     })
 }
 
@@ -469,6 +498,23 @@ pub async fn accept(
     Ok(a)
 }
 
+/// The event that carries a mandate's stop: the named one while it has no decision on it, else the
+/// newest event of the mandate that has none. A stop written over "accepted; <note>" lost the
+/// decision record (REVIEW28 C6-11); none free is a refusal, not an overwrite.
+pub fn stop_carrier(named: &EventRow, newest_free: Option<i64>) -> Result<i64, String> {
+    if named.action.as_deref().is_none_or(|a| a.trim().is_empty()) {
+        return Ok(named.id);
+    }
+    newest_free.ok_or_else(|| {
+        "every event of the mandate carries a decision already: there is no event left to hold the stop (`payments show` lists them)".to_string()
+    })
+}
+
+/// The newest event of `mandate`'s checkouts that has no decision on it.
+const FREE_EVENT_SQL: &str =
+    "select pe.id from payment_events pe join checkouts c on c.id = pe.checkout_id \
+    where c.mandate_ref = ? and (pe.action is null or pe.action = '') order by pe.id desc limit 1";
+
 /// `payments stop-mandate <id>`: no more period tokens for the event's mandate (§18.2).
 pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
     let doc = show_doc(ctl, id).await?;
@@ -487,14 +533,28 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
         return Err(out::err(out::REFUSED, why));
     }
     let tokens = doc.checkout.as_ref().map(|c| c.tokens_issued).unwrap_or(0);
+    let free = ctl
+        .client
+        .query(FREE_EVENT_SQL, args![m.reference.clone()])
+        .await?
+        .first()
+        .map(|r| r.i64("id"));
+    let carrier = stop_carrier(e, free).map_err(|why| out::err(out::REFUSED, why))?;
     let summary = format!(
         "Stop period tokens for mandate {} ({} reversal(s), {} checkout(s))",
         m.reference, m.reversals, m.checkouts
     );
     let mut a = Action::new("payments stop-mandate", dry_run, summary);
     a.destructive = true;
-    a.steps
-        .push(format!("record \"{STOP_MANDATE}\" on payment event #{id}"));
+    a.steps.push(format!(
+        "record \"{STOP_MANDATE}\" on payment event #{carrier}"
+    ));
+    if carrier != id {
+        a.warnings.push(format!(
+            "event #{id} carries a decision already (\"{}\"): the stop goes on the mandate's newest event without one, #{carrier}",
+            e.action.as_deref().unwrap_or_default()
+        ));
+    }
     a.steps.push(format!(
         "the token server refuses period tokens for every checkout of mandate {} from now on (POST /v1/tokens/issue answers 409 mandate_stopped)",
         m.reference
@@ -510,6 +570,7 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
     }
     a.details = json!({
         "id": id,
+        "carrier": carrier,
         "checkout_id": e.checkout_id,
         "mandate_ref": m.reference,
         "checkouts": m.checkouts,
@@ -520,16 +581,24 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
     }
     let question = format!("stop period tokens for mandate {}?", m.reference);
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    ctl.client
+    // only onto an event that still has no decision: one made meanwhile (a GUI accept) stays
+    let n = ctl
+        .client
         .execute(
-            "update payment_events set action = ? where id = ?",
-            args![STOP_MANDATE, id],
+            "update payment_events set action = ? where id = ? and (action is null or action = '')",
+            args![STOP_MANDATE, carrier],
         )
         .await?;
-    let detail = format!("#{id} mandate {}", m.reference);
+    if n == 0 {
+        return Err(out::err(
+            out::REFUSED,
+            format!("payment event {carrier} was handled meanwhile: `payments show {id}` again"),
+        ));
+    }
+    let detail = format!("#{carrier} mandate {}", m.reference);
     ctl.log_done("ctl", "payments-stop-mandate", Some(&detail))
         .await;
-    a.finish(json!({"action": STOP_MANDATE, "mandate_ref": m.reference}));
+    a.finish(json!({"action": STOP_MANDATE, "mandate_ref": m.reference, "carrier": carrier}));
     Ok(a)
 }
 
@@ -591,17 +660,24 @@ pub struct UnsettledRow {
 pub struct UnsettledDoc {
     pub events: Vec<UnsettledRow>,
     pub notes: Vec<String>,
+    /// How many events wait for their euros: more than `events` when the list was cut.
+    pub total: i64,
+    /// More than [`LIST_MAX`] wait: the oldest are shown.
+    pub truncated: bool,
 }
 
+/// The events waiting for their euros, the oldest first; one row more than shown.
 const UNSETTLED_SQL: &str = "select e.id, e.at, e.kind, e.checkout_id, c.provider, f.currency, f.charged_cents \
     from payment_fx f join payment_events e on e.id = f.event_id left join checkouts c on c.id = e.checkout_id \
-    where f.eur_cents is null order by e.id limit 500";
+    where f.eur_cents is null order by e.id limit 501";
+
+const UNSETTLED_COUNT_SQL: &str = "select count(*) as n from payment_fx where eur_cents is null";
 
 /// `payments unsettled`: the payments and reversals in another currency still waiting for their
 /// euros; the books post them when they are known.
 pub async fn unsettled_doc(ctl: &Ctl) -> anyhow::Result<UnsettledDoc> {
     let rows = ctl.client.query(UNSETTLED_SQL, vec![]).await?;
-    let events = rows
+    let all: Vec<UnsettledRow> = rows
         .iter()
         .map(|r| UnsettledRow {
             id: r.i64("id"),
@@ -613,17 +689,35 @@ pub async fn unsettled_doc(ctl: &Ctl) -> anyhow::Result<UnsettledDoc> {
             charged_cents: r.i64("charged_cents"),
         })
         .collect();
+    let (events, truncated) = cut(all, LIST_MAX);
+    let total = if truncated {
+        count(ctl, UNSETTLED_COUNT_SQL, vec![]).await?
+    } else {
+        events.len() as i64
+    };
     let notes = vec![
         "Stripe and GoCardless tell the euros themselves (a balance transaction, a payout's exchange); dLocal and EBANX in their settlement reports: import a report with `azctl payments import-settlement <ebanx|dlocal> <file>`, or enter one with `azctl payments settle <id> --eur <amount>`.".into(),
         "The books post such a payment when its euros are known; one still unsettled after 14 days is reported by the tax run.".into(),
     ];
-    Ok(UnsettledDoc { events, notes })
+    Ok(UnsettledDoc {
+        events,
+        notes,
+        total,
+        truncated,
+    })
 }
 
 pub fn unsettled_text(doc: &UnsettledDoc) -> String {
     let mut out = String::new();
     if doc.events.is_empty() {
         out.push_str("Every payment in another currency has its euros.\n");
+    }
+    if doc.truncated {
+        out.push_str(&format!(
+            "showing the oldest {} of {} waiting: settle these, then list again\n",
+            doc.events.len(),
+            doc.total
+        ));
     }
     for e in &doc.events {
         out.push_str(&format!(
@@ -733,6 +827,13 @@ pub fn list_text(doc: &ListDoc) -> String {
         s.open,
         s.reversals,
     );
+    if doc.truncated {
+        out.push_str(&format!(
+            "showing the newest {} of {}: the counts above cover these only (narrow it with --days or --kind)\n",
+            doc.events.len(),
+            doc.total
+        ));
+    }
     for e in &doc.events {
         let state = if e.open {
             "OPEN".to_string()
