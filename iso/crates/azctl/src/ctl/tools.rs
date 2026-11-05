@@ -543,7 +543,7 @@ impl Ran {
 /// `d` in words: `90 s`, `30 min`.
 fn span(d: Duration) -> String {
     let s = d.as_secs();
-    if s >= 120 && s % 60 == 0 {
+    if s >= 120 && s.is_multiple_of(60) {
         format!("{} min", s / 60)
     } else {
         format!("{s} s")

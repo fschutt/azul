@@ -899,7 +899,7 @@ mod tests {
         assert!(!kept.warnings.join("\n").contains("--lock-out"));
         let anyone = set_plan(&nodes, true, Some(&[]), false).unwrap();
         assert!(!anyone.warnings.join("\n").contains("--lock-out"));
-        assert_eq!(SetOpts::default().lock_out, false);
+        assert!(!SetOpts::default().lock_out);
     }
 
     #[test]
