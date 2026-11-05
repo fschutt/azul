@@ -727,3 +727,72 @@ fn c6_5_a_done_refund_is_noted_once() {
         assert_eq!(http.asked()[0].0, "https://api.stripe.test/v1/refunds");
     });
 }
+
+// ---- payments refund itself, up to the provider (REVIEW28 C6-TS4) --------------------------------
+
+/// `payments refund` reads the event and its checkout and refuses, before it asks a provider for
+/// anything, what is no payment, was not paid through a provider, or asks for an amount that is
+/// nothing or more than was paid.
+#[test]
+fn c6_ts4_refund_refuses_what_it_must_before_it_asks_a_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for (id, provider) in [
+            ("ck_card", Some("stripe")),
+            ("ck_cash", Some("cash")),
+            ("ck_old", None),
+        ] {
+            let sql = "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, provider) \
+                       values(?, '100GB', 'card', 1, 499, 'approved', 0, 'EUR', ?)";
+            ctl.client.execute(sql, args![id, provider]).await.unwrap();
+        }
+        for (id, checkout, kind) in [
+            (1i64, "ck_card", "paid"),
+            (2, "ck_cash", "paid"),
+            (3, "ck_card", "refund"),
+            (4, "ck_old", "paid"),
+        ] {
+            let sql = "insert into payment_events(id, at, checkout_id, kind, amount_cents) values(?, 86400, ?, ?, 499)";
+            ctl.client
+                .execute(sql, args![id, checkout, kind])
+                .await
+                .unwrap();
+        }
+        let cfg = config::CtlConfig::default();
+        let refused = |id: i64, amount: Option<&'static str>| {
+            let (cfg, ctl) = (&cfg, &ctl);
+            async move {
+                refund(cfg, ctl, "trial", id, None, amount, false, true, true)
+                    .await
+                    .err()
+                    .map(|e| (out::kind_of(&e), format!("{e:#}")))
+            }
+        };
+        let (kind, said) = refused(99, None).await.expect("no such event");
+        assert_eq!(kind, out::NOT_FOUND, "{said}");
+        let (kind, said) = refused(3, None).await.expect("a refund is no payment");
+        assert!(
+            kind == out::REFUSED && said.contains("only a payment is refunded"),
+            "{said}"
+        );
+        for id in [2, 4] {
+            let (kind, said) = refused(id, None).await.expect("not through a provider");
+            assert!(
+                kind == out::REFUSED && said.contains("not paid through a provider"),
+                "{id}: {said}"
+            );
+        }
+        for (amount, part) in [
+            ("0", "more than nothing"),
+            ("9.99", "at most EUR 4.99"),
+            ("abc", "not an amount in EUR"),
+        ] {
+            let (kind, said) = refused(1, Some(amount)).await.expect("an amount off");
+            assert!(
+                kind == out::REFUSED && said.contains(part),
+                "{amount}: {said}"
+            );
+        }
+    });
+}

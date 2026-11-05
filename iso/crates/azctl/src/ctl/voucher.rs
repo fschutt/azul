@@ -307,6 +307,56 @@ mod tests {
         assert!(text.trim_end().ends_with("%%EOF"));
     }
 
+    /// `voucher issue` stores the hashes of the codes and never a code, all of them or none (a
+    /// voucher in Turso whose code nobody saw is worth money to no one), and refuses a voucher
+    /// worth nothing (REVIEW28 C6-TS4).
+    #[test]
+    fn c6_ts4_issue_stores_hashes_only_and_all_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let opts = |count: u32| IssueOpts {
+                tier: Some("1TB".into()),
+                months: 12,
+                value_cents: 0,
+                count,
+                channel: "cash".into(),
+                pdf: None,
+            };
+            let issued = issue(&ctl, opts(3)).await.unwrap();
+            assert_eq!(issued.codes.len(), 3);
+            let listed = list(&ctl).await.unwrap();
+            assert_eq!(listed.summary.issued, 3);
+            for c in &issued.codes {
+                let normalized = voucher::normalize(c).expect("a code that checks");
+                let hash = voucher::hash(&normalized);
+                assert!(
+                    listed.vouchers.iter().any(|v| v.code_hash == hash),
+                    "the hash of {c} is stored"
+                );
+                assert!(
+                    listed.vouchers.iter().all(|v| v.code_hash != *c),
+                    "never the code"
+                );
+            }
+            // a voucher worth nothing is refused before anything is written
+            let nothing = IssueOpts {
+                months: 0,
+                value_cents: 0,
+                ..opts(1)
+            };
+            assert!(issue(&ctl, nothing).await.is_err());
+            // a later insert of the batch fails: none of the batch is stored
+            let refuse = "create trigger refuse_third before insert on vouchers \
+                          when (select count(*) from vouchers) >= 4 \
+                          begin select raise(abort, 'the third is refused'); end";
+            ctl.client.execute(refuse, vec![]).await.unwrap();
+            let failed = issue(&ctl, opts(3)).await.err().expect("a failed batch");
+            assert!(format!("{failed:#}").contains("refused"), "{failed:#}");
+            assert_eq!(list(&ctl).await.unwrap().summary.issued, 3, "all or none");
+        });
+    }
+
     /// REVIEW28 C6-18: the PDF holds the live bearer codes (shown only once) and was written with
     /// the umask's mode, truncated in place. It is private from its first byte now.
     #[cfg(unix)]

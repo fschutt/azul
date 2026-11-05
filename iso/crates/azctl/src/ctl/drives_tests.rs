@@ -218,3 +218,131 @@ fn c6_10_the_blocks_beyond_the_transactions_size_follow_in_batches() {
     assert!(nothing.is_empty() && nowhere.is_empty());
     assert!(BAN_TX_BLOCKS >= 1);
 }
+
+// ---- a ban and its lifting, through the database (REVIEW28 C6-TS4) -------------------------------
+
+/// `drives ban` writes the ban of the drive and its signed bucket, revokes what the drive had open
+/// and writes the drive's log; `drives unban` lifts it; a ban is refused while one stands.
+#[test]
+fn c6_ts4_a_ban_is_written_and_lifted() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [4; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, _) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x-bucket",
+            &block,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let insert = format!(
+            "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
+             values('d-x', 'd-x-bucket', {}, '1TB', 1000000000000, 0)",
+            block.id
+        );
+        ctl.client.execute(&insert, vec![]).await.unwrap();
+        let link = "insert into public_links(id, bucket, object_key, created_at) values('l1', 'd-x-bucket', 'k', 1)";
+        ctl.client.execute(link, vec![]).await.unwrap();
+        let t = now();
+        // the plan changes nothing
+        let plan = ban(&ctl, "d-x", "abuse", 24, true, true, true)
+            .await
+            .unwrap();
+        assert!(plan.dry_run && !plan.done, "{plan:?}");
+        assert_eq!(drive_ban_until(&ctl).await, None);
+        // the run
+        let done = ban(&ctl, "d-x", "abuse", 24, true, true, false)
+            .await
+            .expect("banned");
+        assert!(done.done, "{done:?}");
+        let until = drive_ban_until(&ctl).await.expect("the drive is banned");
+        assert!(
+            (t + 24 * 3600..=now() + 24 * 3600).contains(&until),
+            "24 hours from the confirmation: {until} from {t}"
+        );
+        let bucket = ctl
+            .client
+            .query(
+                "select ban_until from buckets where name = 'd-x-bucket'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            bucket.first().and_then(|r| r.opt_i64("ban_until")),
+            Some(until),
+            "the nodes read the bucket's ban"
+        );
+        let open = ctl
+            .client
+            .query(
+                "select count(*) as n from public_links where bucket = 'd-x-bucket' and revoked_at is null",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.first().map(|r| r.i64("n")), Some(0), "its links stop");
+        let cut = ctl
+            .client
+            .query(
+                "select count(*) as n from revocations where drive = 'd-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            cut.first().map(|r| r.i64("n")),
+            Some(1),
+            "every credential issued before now is cut off"
+        );
+        let log = log_actions(&ctl).await;
+        assert!(log.contains(&"ban".to_string()), "{log:?}");
+        // banned already: refused, nothing moves
+        let again = ban(&ctl, "d-x", "abuse", 48, true, true, false)
+            .await
+            .err()
+            .expect("banned already");
+        assert!(format!("{again:#}").contains("banned already"), "{again:#}");
+        assert_eq!(drive_ban_until(&ctl).await, Some(until));
+        // the ban is lifted
+        let lifted = unban(&ctl, "d-x", true, false).await.expect("unbanned");
+        assert!(lifted.done, "{lifted:?}");
+        assert_eq!(drive_ban_until(&ctl).await, None);
+        let log = log_actions(&ctl).await;
+        assert!(log.contains(&"unban".to_string()), "{log:?}");
+        let nothing = unban(&ctl, "d-x", true, false)
+            .await
+            .err()
+            .expect("not banned");
+        assert!(format!("{nothing:#}").contains("not banned"), "{nothing:#}");
+    });
+}
+
+async fn drive_ban_until(ctl: &Ctl) -> Option<i64> {
+    let rows = ctl
+        .client
+        .query("select ban_until from drives where id = 'd-x'", vec![])
+        .await
+        .unwrap();
+    rows.first().and_then(|r| r.opt_i64("ban_until"))
+}
+
+async fn log_actions(ctl: &Ctl) -> Vec<String> {
+    let rows = ctl
+        .client
+        .query(
+            "select action from lockdown_log where drive = 'd-x' order by id",
+            vec![],
+        )
+        .await
+        .unwrap();
+    rows.iter().map(|r| r.str("action")).collect()
+}

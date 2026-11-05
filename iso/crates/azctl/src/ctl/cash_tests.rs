@@ -360,3 +360,103 @@ fn c6_8_a_plan_and_a_refused_reject_write_nothing() {
         assert!(reasons_of(&ctl, &id).await.is_empty());
     });
 }
+
+// ---- cash activate, through the token server's webhook (REVIEW28 C6-TS4) -----------------------
+
+use super::super::stub_http::{Reply, StubServer};
+
+/// `activate` posts ONE `paid` event of the checkout to the token server's provider webhook,
+/// signed with the webhook secret, and only when the code checks out and the money arrived; the
+/// plan posts nothing; a refusal of the server is an error; a checkout that is not approved
+/// afterwards is said.
+#[test]
+fn c6_ts4_cash_activate_posts_the_signed_paid_event() {
+    let dir = tempfile::tempdir().unwrap();
+    dev_state_with_the_cash_key(dir.path());
+    std::fs::write(
+        dir.path().join(dev::WEBHOOK_SECRET_FILE),
+        "whsec_cash_test_secret\n",
+    )
+    .unwrap();
+    let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = refuse.clone();
+    let server = StubServer::start(move |_| {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            Reply::text(500, "the token server is down")
+        } else {
+            Reply::json(200, json!({ "ok": true }))
+        }
+    });
+    let dev_json = dev::DevJson {
+        token_url: server.base.clone(),
+        ..dev::DevJson::default()
+    };
+    std::fs::write(
+        dir.path().join("dev.json"),
+        serde_json::to_vec(&dev_json).unwrap(),
+    )
+    .unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        seed_cash_checkout(&ctl, &id).await;
+        let letter = code(&id, 1188);
+        let cfg = CtlConfig::default();
+        // less than the price, without --accept-short: refused, nothing posted
+        let short = activate(&ctl, &cfg, "dev", &letter, 500, false, true, false)
+            .await
+            .err()
+            .expect("short");
+        assert!(format!("{short:#}").contains("--accept-short"), "{short:#}");
+        // the plan posts nothing either
+        let plan = activate(&ctl, &cfg, "dev", &letter, 1188, false, true, true)
+            .await
+            .expect("a plan");
+        assert!(plan.dry_run && !plan.done);
+        assert!(server.seen().is_empty(), "{:?}", server.seen());
+        // the token server refuses: an error that says what it answered
+        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        let down = activate(&ctl, &cfg, "dev", &letter, 1188, false, true, false)
+            .await
+            .err()
+            .expect("the server answered 500");
+        assert!(format!("{down:#}").contains("answered 500"), "{down:#}");
+        assert_eq!(out::kind_of(&down), out::FAILED);
+        refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+        // the run: one signed paid event for this checkout
+        let before = server.seen().len();
+        let done = activate(&ctl, &cfg, "dev", &letter, 1188, false, true, false)
+            .await
+            .expect("activated");
+        assert!(done.done, "{done:?}");
+        let seen = server.seen();
+        assert_eq!(seen.len(), before + 1, "one more post");
+        let post = seen.last().unwrap();
+        assert_eq!(
+            (post.method.as_str(), post.path.as_str()),
+            ("POST", "/v1/webhook/provider")
+        );
+        let signature = post
+            .header(&azlin_token::payments::SIGNATURE_HEADER.to_ascii_lowercase())
+            .expect("signed");
+        assert!(
+            azlin_token::payments::webhook_signature_ok(
+                Some("whsec_cash_test_secret"),
+                &post.body,
+                Some(signature)
+            ),
+            "the webhook secret signed it"
+        );
+        let event = post.json();
+        assert_eq!(event["event"], "paid");
+        assert_eq!(event["checkout_id"], id.as_str());
+        assert_eq!(event["amount_cents"], 1188);
+        assert_eq!(event["method"], tcash::METHOD);
+        // the stand-in server approves nothing: the checkout is still waiting, and that is said
+        assert!(
+            done.warnings.iter().any(|w| w.contains("not approved")),
+            "{:?}",
+            done.warnings
+        );
+        assert_eq!(done.result["status"], tcash::AWAITING);
+    });
+}
