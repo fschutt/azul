@@ -851,6 +851,80 @@ async fn a_failed_open_is_ended_and_its_late_apply_holds_nothing() {
     assert_eq!(tries.get(), 6);
 }
 
+/// REVIEW28 B3-8: `write_body` ended the session after ANY error of its open, including "no majority:
+/// no leader" and the leader's refusals, where nothing was logged: every refusal during an election
+/// spawned a task of up to six retries for a session that never opened, and each landed an abort, an
+/// orphan row and a request row once a leader was back. Only an open whose answer was lost
+/// (MaybeApplied) is ended; through the function `write_body` calls, with a proposer that fails.
+#[tokio::test]
+async fn b3_8_a_refused_open_ends_no_session() {
+    use std::cell::RefCell;
+    let ended: RefCell<Vec<[u8; 16]>> = RefCell::new(Vec::new());
+    for (error, ends) in [
+        (
+            NodeError::Unavailable("no majority: no leader".into()),
+            false,
+        ),
+        (
+            NodeError::Unavailable("an entry over its limit".into()),
+            false,
+        ),
+        (NodeError::Internal("a full metadata disk".into()), false),
+        (NodeError::TooLarge, false),
+        (NodeError::QuotaExceeded, false),
+        (
+            NodeError::MaybeApplied("the leader did not answer".into()),
+            true,
+        ),
+    ] {
+        ended.borrow_mut().clear();
+        let text = error.to_string();
+        let r = open_session(std::future::ready(Err(error)), [7; 16], |s| {
+            ended.borrow_mut().push(s)
+        })
+        .await;
+        assert!(r.is_err(), "{text}");
+        assert_eq!(
+            ended.borrow().len(),
+            usize::from(ends),
+            "{text}: a refused open ended a session that never opened"
+        );
+    }
+    // an open that went through ends nothing, and a quota refusal is the quota's answer
+    ended.borrow_mut().clear();
+    let ok = open_session(std::future::ready(Ok(RaftResponse::Ok)), [7; 16], |s| {
+        ended.borrow_mut().push(s)
+    })
+    .await;
+    assert!(ok.is_ok() && ended.borrow().is_empty());
+    let full = open_session(
+        std::future::ready(Ok(RaftResponse::QuotaExceeded)),
+        [7; 16],
+        |_| panic!("a refused quota ends nothing"),
+    )
+    .await;
+    assert!(matches!(full, Err(NodeError::QuotaExceeded)));
+}
+
+/// REVIEW28 B3-8: the background endings are bounded: the 65th waits for none, it is left to expire
+/// with its session; one that finished frees its place.
+#[test]
+fn b3_8_open_ends_are_bounded() {
+    let ends = OpenEnds::new(OPEN_ENDS_MAX);
+    let held: Vec<_> = (0..OPEN_ENDS_MAX)
+        .map(|n| {
+            ends.try_start()
+                .unwrap_or_else(|| panic!("ending {n} has a place"))
+        })
+        .collect();
+    assert!(ends.try_start().is_none(), "the {}th", OPEN_ENDS_MAX + 1);
+    drop(held);
+    assert!(
+        ends.try_start().is_some(),
+        "a finished ending frees its place"
+    );
+}
+
 /// K4-7 through write_body's own first step (test review 4): before the start decided the placed
 /// storage, a write is refused with 503 (`Unavailable`) and goes nowhere; once decided without
 /// placed storage it takes the block path.

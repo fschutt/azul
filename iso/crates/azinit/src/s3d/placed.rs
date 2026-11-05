@@ -645,6 +645,68 @@ async fn abort_session(node: &Node, session: [u8; 16]) {
 /// How often an open whose answer did not come is tried to be ended ([`end_unknown_open`]).
 const END_TRIES: u32 = 6;
 
+/// How many sessions are ended in the background at once (REVIEW28 B3-8). Each is a task that
+/// proposes an abort up to [`END_TRIES`] times over about two minutes; past the bound an open that
+/// may still apply is left to expire with its session (7 days, and its chunk ids reach the garbage
+/// collection then), as the event says. A leader that refuses everything during an election, or
+/// is overloaded, no longer makes a queue of retries of its own.
+const OPEN_ENDS_MAX: usize = 64;
+
+/// The permits for those background endings: one per task, taken before it is spawned.
+pub(crate) struct OpenEnds(tokio::sync::Semaphore);
+
+impl OpenEnds {
+    pub(crate) const fn new(max: usize) -> OpenEnds {
+        OpenEnds(tokio::sync::Semaphore::const_new(max))
+    }
+
+    /// A permit for one more ending, or none at the bound.
+    pub(crate) fn try_start(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        // collapse-ok: the semaphore is never closed, so an error here is only "no permit left"
+        self.0.try_acquire().ok()
+    }
+}
+
+/// The endings in flight in this process.
+static OPEN_ENDS: OpenEnds = OpenEnds::new(OPEN_ENDS_MAX);
+
+/// The answer of a placed write's SessionOpen (`opened`, the proposal): `Ok` when the session is
+/// open. An open whose answer was lost may still apply (a forward's answer that never came): `end`
+/// takes the session to end it in the background, and it stays ended should it apply later (K2-1).
+/// Any other error says nothing was logged, and there is no session to end (REVIEW28 B3-8). The
+/// seam `write_body`'s tests drive.
+pub(crate) async fn open_session<F>(
+    opened: F,
+    session: [u8; 16],
+    end: impl FnOnce([u8; 16]),
+) -> Result<(), NodeError>
+where
+    F: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+{
+    match opened.await {
+        Ok(RaftResponse::Ok) => Ok(()),
+        Ok(RaftResponse::QuotaExceeded) => Err(NodeError::QuotaExceeded),
+        Ok(other) => Err(NodeError::Internal(format!(
+            "opening an upload session: {other:?}"
+        ))),
+        Err(e) => {
+            if open_error_may_apply(&e) {
+                end(session);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Whether the answer of an open that failed (`e`) means the open may still apply, so that the
+/// session must be ended: a proposal that was logged and whose answer did not come
+/// ([`NodeError::MaybeApplied`]). Every other error says nothing was logged - no leader, a refusal, the
+/// protocol gate, a full metadata disk - and a session that never opened needs no ending
+/// (REVIEW28 B3-8, ARCH28 RF13 step 4: abort only on `NoAnswer`).
+pub(crate) fn open_error_may_apply(e: &NodeError) -> bool {
+    azlin_proto::outcome::Classified::failure(e).may_have_applied()
+}
+
 /// Ends session `session`, whose open answered with an error that may still apply (K2-1):
 /// otherwise it applies after the 503 and holds up to 5 GiB of the drive's quota for the 7 days
 /// of a session. Its abort is proposed in the background until it is answered, at most
@@ -652,8 +714,19 @@ const END_TRIES: u32 = 6;
 /// whether it opened or not, so an open that applies after it is refused and holds nothing;
 /// before that an abort that finds no session is tried again, which finds a late open.
 fn end_unknown_open(node: &Node, session: [u8; 16]) {
+    let Some(permit) = OPEN_ENDS.try_start() else {
+        crate::event!(
+            log::Level::Warn,
+            "ingest",
+            "session {}: {OPEN_ENDS_MAX} sessions are being ended already; its open answered with an error and, if it opened, it holds its bytes until it expires in {} days",
+            azlin_proto::hex(&session),
+            SESSION_SECS.to_i64() / 86_400
+        );
+        return;
+    };
     let node = node.self_arc();
     tokio::spawn(async move {
+        let _permit = permit;
         let propose = |req: RaftRequest| {
             let node = node.clone();
             async move { node.propose(req).await }
@@ -690,16 +763,20 @@ where
     S: FnMut() -> SF,
     SF: std::future::Future<Output = bool>,
 {
-    let mut wait = Duration::from_secs(2);
-    for _ in 0..tries {
+    // 2 s, 4 s .. up to a minute: the node's shared schedule
+    let backoff = azlin_proto::retry::Backoff::doubling(
+        Duration::from_secs(2),
+        Duration::from_secs(60),
+        tries,
+    );
+    for n in 0..tries {
         let req = RaftRequest::SessionAbort { session, at: 0 };
         match propose(req).await {
             Ok(RaftResponse::Ok) => return true,
             Ok(RaftResponse::NoSuchSession) if speaks().await => return true,
             _ => {}
         }
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(Duration::from_secs(60));
+        tokio::time::sleep(backoff.after_failures(n)).await;
     }
     false
 }
@@ -799,21 +876,12 @@ where
     azlin_proto::random_bytes(&mut nonce);
     let limit = session_chunk_limit(declared, max_size);
     let open = session_open(bucket, replaces, declared, max_size, quota, session, nonce);
-    match node.propose(super::s3::charged(share, open)).await {
-        Ok(RaftResponse::Ok) => {}
-        Ok(RaftResponse::QuotaExceeded) => return Err(NodeError::QuotaExceeded),
-        Ok(other) => {
-            return Err(NodeError::Internal(format!(
-                "opening an upload session: {other:?}"
-            )))
-        }
-        // the open may still apply (it missed the leader's wait, or a forward's answer was
-        // lost): it is ended now, and it stays ended should it apply later (K2-1)
-        Err(e) => {
-            end_unknown_open(node, session);
-            return Err(e);
-        }
-    }
+    open_session(
+        node.propose(super::s3::charged(share, open)),
+        session,
+        |s| end_unknown_open(node, s),
+    )
+    .await?;
     // each chunk takes the newest map the node has: a body that spans a new epoch writes its
     // later chunks under it
     match ingest::write_body(

@@ -222,7 +222,34 @@ pub enum NodeError {
 
 impl azlin_proto::outcome::MayHaveApplied for NodeError {
     fn may_have_applied(&self) -> bool {
-        matches!(self, NodeError::MaybeApplied(_))
+        azlin_proto::outcome::Classified::failure(self).may_have_applied()
+    }
+}
+
+/// What an error of the node's own operations says about the call that ended in it (RF13): the
+/// proposal that was logged but whose answer did not come is the one `NoAnswer`, and a caller that
+/// undoes or ends something on an error asks `failure()`, not the variant. Nothing here is
+/// `Rejected` for an internal fault: a node error is never a licence to drop a payload.
+impl azlin_proto::outcome::Classified for NodeError {
+    fn failure(&self) -> azlin_proto::outcome::Failure {
+        use azlin_proto::outcome::Failure;
+        match self {
+            // no leader, too few peers, throttled, a refused proposal: nothing was logged
+            NodeError::Unavailable(_) => Failure::Busy,
+            // the request itself or its limits judged the payload
+            NodeError::TooLarge
+            | NodeError::Body(_)
+            | NodeError::BodyTimeout
+            | NodeError::QuotaExceeded => Failure::Rejected,
+            // the node's own fault: a person looks
+            NodeError::Integrity
+            | NodeError::Store(_)
+            | NodeError::Internal(_)
+            | NodeError::PieceMissing
+            | NodeError::PieceCorrupt => Failure::Denied,
+            // logged, and the answer did not come: it may still apply
+            NodeError::MaybeApplied(_) => Failure::NoAnswer,
+        }
     }
 }
 
