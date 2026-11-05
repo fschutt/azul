@@ -85,3 +85,32 @@ fn a1_5_the_repair_cell_of_a_node_that_could_not_say_is_unknown_not_nothing() {
     assert_eq!(repair_of(12, unknown), Repair::Pieces(12), "what is known is shown");
     assert_eq!(repair_of(unknown, 3), Repair::Unknown, "a count that could not be read hides nothing known");
 }
+
+/// A1-7: the header's "12 s ago" was worked out when the window was built and nothing rebuilds an
+/// idle window, so it stayed on screen for hours; the header names the time of the fetch and no
+/// age. A check the person started (it is never fetched by a refresh) names its own time.
+#[test]
+fn a1_7_the_head_names_the_fetch_time_and_no_age_and_a_check_its_own_time() {
+    crate::l10n::in_english();
+    let mut s = crate::tests::windowless();
+    s.page = Page::Overview;
+    let main = main_slot(s.page, &s).expect("the Overview's main slot");
+    let morning = 1_700_000_000_i64;
+    s.slots.entry(main.clone()).or_default().fetched_at = Some(morning + 6 * 3_600);
+    s.slots.entry("health-check".to_string()).or_default().fetched_at = Some(morning);
+    let head = fetched_words(&s, Some(main.as_str())).expect("the head's words");
+    assert_eq!(head, format!("fetched {} UTC", format::utc_time(morning + 6 * 3_600)));
+    assert!(!head.contains("ago"), "{head}");
+    // the verdict of the morning has its own time, not the page's
+    assert_eq!(
+        checked_words(&s, "health-check"),
+        Some(format!("checked {} UTC", format::utc_time(morning)))
+    );
+    assert_eq!(checked_words(&s, "speed"), None, "a check never run has no time");
+    // a fetch on its way says so after the time
+    s.slots.entry(main.clone()).or_default().running = Some(9);
+    assert_eq!(
+        fetched_words(&s, Some(main.as_str())),
+        Some(format!("fetched {} UTC; fetching again…", format::utc_time(morning + 6 * 3_600)))
+    );
+}

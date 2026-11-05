@@ -94,7 +94,7 @@ azctl-env-source-fallback = default
 
 ## Every page's frame: the title row, what shows before the data, the banners
 azctl-frame-refresh = Refresh
-azctl-frame-fetched = fetched { $time } UTC, { $ago }
+azctl-frame-fetched = fetched { $time } UTC
 azctl-frame-fetched-again = { $fetched }; fetching again…
 azctl-frame-fetching = fetching…
 azctl-frame-not-fetched = not fetched yet
@@ -4094,3 +4094,5 @@ azctl-quit-go = Quit
 azctl-quit-warn = Quitting cannot be undone.
 
 azctl-job-providers-set = Switch the DNS provider's API
+
+azctl-frame-checked = checked { $time } UTC

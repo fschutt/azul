@@ -69,24 +69,30 @@ fn main_slot(page: Page, s: &AzCtl) -> Option<String> {
     page.fetches(&s.filters).into_iter().next().map(|f| f.key)
 }
 
-/// "fetched 05:06:40 UTC, 12 s ago", "fetching…": when the page's data came, or that it is on
-/// its way; nothing before any came (a header says no "no data").
+/// "fetched 05:06:40 UTC", "fetching…": when the page's data came, or that it is on its way;
+/// nothing before any came (a header says no "no data"). The time is the one fact that stays
+/// true: a relative "12 s ago" was worked out when the window was built, and nothing rebuilds an
+/// idle window, so it stayed on screen for hours (A1-7).
 fn fetched_words(s: &AzCtl, key: Option<&str>) -> Option<String> {
     let slot = s.slots.get(key?)?;
-    let when = slot.fetched_at.map(|at| {
-        t_args(
-            "azctl-frame-fetched",
-            &[
-                ("time", Arg::from(format::utc_time(at))),
-                ("ago", Arg::from(format::ago(at, format::now()))),
-            ],
-        )
-    });
+    let when = slot
+        .fetched_at
+        .map(|at| t_args("azctl-frame-fetched", &[("time", Arg::from(format::utc_time(at)))]));
     match (slot.running.is_some(), when) {
         (true, Some(w)) => Some(t_args("azctl-frame-fetched-again", &[("fetched", Arg::from(w))])),
         (true, None) => Some(t("azctl-frame-fetching")),
         (false, w) => w,
     }
+}
+
+/// "checked 15:00:03 UTC": when the result of the check in slot `key` arrived. A check the
+/// operator starts (Is everything OK?, the network checks, the speed and self-test) is never
+/// fetched by a refresh, so the page header's time says nothing about it: a green verdict from
+/// the morning stood under a header that read "3 s ago" (A1-7). None before any result came.
+#[must_use]
+pub fn checked_words(s: &AzCtl, key: &str) -> Option<String> {
+    let at = s.slots.get(key)?.fetched_at?;
+    Some(t_args("azctl-frame-checked", &[("time", Arg::from(format::utc_time(at)))]))
 }
 
 /// The page's head: its title, when its data came, Refresh.
@@ -2692,6 +2698,9 @@ fn network_checks(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
     let mut net = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NET));
     if let Some(Body::Net(n)) = slot(s, app, "net", "azctl-network-net-slot", &mut net).map(|d| &d.body) {
+        if let Some(when) = checked_words(s, "net") {
+            net.add_child(quiet(when));
+        }
         net_tables(&mut net, n, app);
         col.add_child(card_with(
             "azctl-network-result",
@@ -2728,6 +2737,9 @@ fn network_speed(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
     let mut sp = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SPEED));
     if let Some(Body::Speed(sd)) = slot(s, app, "speed", "azctl-network-speed-slot", &mut sp).map(|d| &d.body) {
+        if let Some(when) = checked_words(s, "speed") {
+            sp.add_child(quiet(when));
+        }
         speed_table(&mut sp, sd, app);
         col.add_child(card(
             &t_args("azctl-network-throughput", &[("bucket", Arg::from(&sd.bucket))]),
@@ -2960,6 +2972,9 @@ fn selftest(s: &AzCtl, app: &RefAny) -> Dom {
     ));
     let mut st = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SELFTEST));
     if let Some(Body::SelfTest(t)) = slot(s, app, "selftest", "azctl-selftest-slot", &mut st).map(|d| &d.body) {
+        if let Some(when) = checked_words(s, "selftest") {
+            st.add_child(quiet(when));
+        }
         selftest_targets(&mut st, t, app);
         col.add_child(card_with(
             "azctl-selftest-result",

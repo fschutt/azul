@@ -3587,6 +3587,21 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     }
 }
 
+/// The window came back into focus (the person returns to a window left open): what its page
+/// shows and has not fetched for a while is fetched again, by the rule that showing the page
+/// follows ([`pages::STALE_SECS`]). A check the person started is not run again. It rebuilds
+/// nothing by itself - a rebuild while the person types disturbs a field - the answers do.
+extern "C" fn on_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let handle = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let page = s.page;
+    fetch_page(&handle, s, &mut info, page, false);
+    Update::DoNothing
+}
+
 /// Mod+1 .. Mod+9 the first nine pages, Mod+0 the tenth.
 fn digit(key: VirtualKeyCode) -> Option<usize> {
     Some(match key {
@@ -3707,8 +3722,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .body()
         .with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
-            app,
+            app.clone(),
             on_key,
+        )
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::WindowFocusReceived),
+            app,
+            on_focus,
         )
 }
 
@@ -3819,7 +3839,7 @@ mod tests {
     use crate::jobs::EscapeDoes;
 
     /// A window's state without a window: no kit (a placeholder), nothing fetched, no job.
-    fn windowless() -> AzCtl {
+    pub(crate) fn windowless() -> AzCtl {
         let local_cfg = localtest::load(None);
         AzCtl {
             kit: RefAny::new(()),
