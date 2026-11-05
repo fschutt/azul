@@ -698,22 +698,25 @@ pub fn parse_class(id: &str) -> Result<Class, String> {
 async fn rows_or_none(ctl: &Ctl, sql: &str, args: Vec<HValue>) -> anyhow::Result<Rows> {
     match ctl.client.query(sql, args).await {
         Ok(r) => Ok(r),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => Ok(Rows::default()),
+        Err(e) if e.is_schema_gap() => Ok(Rows::default()),
         Err(e) => Err(e.into()),
     }
 }
 
 /// A Turso error, with the way out when the alert tables or columns are missing.
 fn schema_hint(e: HranaError) -> anyhow::Error {
-    match e {
-        HranaError::Stmt(msg, _) if msg.contains("no such") || msg.contains("no column") => {
-            out::err(
-                out::NOT_CONFIGURED,
-                format!("{msg}: the alert tables are missing (`azctl schema apply`)"),
-            )
-        }
-        e => e.into(),
+    if !e.is_schema_gap() {
+        return e.into();
     }
+    // the engine's own words for what is missing, without the statement it ran
+    let why = match e.through_partial() {
+        HranaError::Stmt(msg, _) => msg.clone(),
+        other => other.to_string(),
+    };
+    out::err(
+        out::NOT_CONFIGURED,
+        format!("{why}: the alert tables are missing (`azctl schema apply`)"),
+    )
 }
 
 /// `azctl alerts list [--days N]`.

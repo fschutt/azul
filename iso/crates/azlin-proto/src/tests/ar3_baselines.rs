@@ -8,12 +8,6 @@ use crate::pins::gate::Allow;
 /// CLASSIFIER: 48 hits in 35 places
 pub const CLASSIFIER: &[Allow] = &[
     Allow::exactly(
-        "iso/crates/azctl/src/ctl/alerts.rs",
-        "a statement failure classified by its message",
-        2,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
         "iso/crates/azctl/src/ctl/archive.rs",
         "a statement failure classified by its message",
         1,

@@ -340,6 +340,14 @@ async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> 
     Ok((blocks, rows))
 }
 
+/// Whether `e` says the database lacks a table or a column: its schema is behind the code. The
+/// database layer classifies the statement ([`azlin_proto::hrana::StmtKind`]); the English is not
+/// searched (REVIEW28 X-AR3-NA3).
+fn is_schema_gap(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<azlin_proto::hrana::HranaError>()
+        .is_some_and(azlin_proto::hrana::HranaError::is_schema_gap)
+}
+
 /// Every block's `tls_domain_certs` chain for `domain` (none: no row; a database before the
 /// table: none at all).
 async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, String)>> {
@@ -351,7 +359,7 @@ async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, Str
         .await
     {
         Ok(rows) => rows,
-        Err(e) if e.to_string().contains("no such table") => {
+        Err(e) if is_schema_gap(&e) => {
             say!("tls_domain_certs does not exist yet: `azctl schema apply`");
             Vec::new()
         }
@@ -529,7 +537,7 @@ async fn own_domains(ctl: &Ctl) -> anyhow::Result<Vec<String>> {
             .first()
             .map(|r| parse_domains(&r.str("value")))
             .unwrap_or_default()),
-        Err(e) if e.to_string().contains("no such") => Ok(Vec::new()),
+        Err(e) if e.is_schema_gap() => Ok(Vec::new()),
         Err(e) => Err(e.into()),
     }
 }
@@ -544,7 +552,7 @@ async fn served(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<i64>> {
 /// The nodes' own certificates and orders as Turso holds them now.
 pub async fn current_nodes(ctl: &Ctl) -> anyhow::Result<Vec<NodeCertState>> {
     let nodes = ctl.nodes(None).await?;
-    let missing = |e: &azlin_proto::hrana::HranaError| e.to_string().contains("no such");
+    let missing = azlin_proto::hrana::HranaError::is_schema_gap;
     let certs: Vec<(i64, i64)> = match ctl
         .client
         .query("select node_id, not_after from tls_node_certs", vec![])

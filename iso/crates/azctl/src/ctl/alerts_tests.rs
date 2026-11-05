@@ -268,3 +268,59 @@ fn alert_silence_add_list_and_expire_parse() {
     assert_eq!(silence_ends_at("90d", NOW), Ok(NOW + 90 * 86_400));
     assert!(silence_ends_at("91d", NOW).is_err(), "the cap");
 }
+
+// ---- the schema gap is the database layer's word, not a search of its English (X-AR3-NA3) ----------
+
+/// A database before the alert tables: the list reads as none, the hint names the way out, and any
+/// other statement error stays what it is.
+#[test]
+fn x_ar3_na3_a_missing_alert_table_is_known_by_its_kind_not_its_wording() {
+    use azlin_proto::hrana::HranaError;
+    let gap = |msg: &str| HranaError::Stmt(msg.to_string(), "select".into());
+    for msg in [
+        "no such table: pages",
+        "SQLite error: no such column: resolved_at",
+        "table pages has no column named delivered_at",
+    ] {
+        assert!(gap(msg).is_schema_gap(), "{msg}");
+        let hint = schema_hint(gap(msg));
+        assert_eq!(out::kind_of(&hint), out::NOT_CONFIGURED, "{msg}");
+        let said = format!("{hint:#}");
+        assert!(
+            said.contains(msg) && said.contains("azctl schema apply"),
+            "{said}"
+        );
+    }
+    for msg in ["near \"selct\": syntax error", "database is locked"] {
+        assert!(!gap(msg).is_schema_gap(), "{msg}");
+        assert_eq!(
+            out::kind_of(&schema_hint(gap(msg))),
+            out::FAILED,
+            "{msg}: an error that is no gap stays an error"
+        );
+    }
+    // a pipeline whose failed statement lacks the table
+    let partial = HranaError::Partial {
+        at: 1,
+        of: 3,
+        cause: Box::new(gap("no such table: alert_mutes")),
+    };
+    assert!(schema_hint(partial).to_string().contains("alert tables"));
+}
+
+/// `rows_or_none` against a real (stand-in) database: a table that is not there reads as none, a
+/// statement that is wrong is an error.
+#[test]
+fn x_ar3_na3_rows_or_none_reads_a_missing_table_as_none_and_a_wrong_statement_as_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let none = rows_or_none(&ctl, "select id from alert_mutes_no_such_table", vec![])
+            .await
+            .expect("a table that is not there");
+        assert!(none.is_empty());
+        let e = rows_or_none(&ctl, "selct 1", vec![])
+            .await
+            .expect_err("a statement that does not parse");
+        assert!(!format!("{e:#}").is_empty());
+    });
+}
