@@ -1104,12 +1104,8 @@ fn t2_2_the_fuzz_manifest_pins_nothing_the_workspace_pins_differently() {
 /// The files that the fuzz targets include by `#[path]` and that are known to use `crate::` or
 /// `super::` still, each with its owner: the fuzz crate has no `crate::s3d`, so such a file does not
 /// compile there (E0432). The list only goes down; a row whose file is clean fails, so it is deleted.
-const CRATE_PATHS_PENDING: &[(&str, &str)] = &[(
-    "iso/crates/azinit/src/init/parse.rs",
-    "azinit's init::parse re-exports crate::s3d::health::next_data_label (line 382), which the fuzz crate's init_parse \
-     target cannot resolve: B30-N-INIT removes the re-export and the tests import it themselves (the three-compile-errors \
-     row of REVIEW28's T2 slice)",
-)];
+/// Empty since init::parse lost its `crate::s3d` re-export (REVIEW28 T2-N1).
+const CRATE_PATHS_PENDING: &[(&str, &str)] = &[];
 
 /// The code of `src` a module of another crate would see: line comments out, everything from the first
 /// `#[cfg(test)]` on out (the tests of such a file are its own crate's).

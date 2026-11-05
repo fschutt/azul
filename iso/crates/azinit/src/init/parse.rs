@@ -378,9 +378,6 @@ pub fn is_blank(head: &[u8]) -> bool {
     head.len() >= BLANK_HEAD && head.iter().take(BLANK_HEAD).all(|b| *b == 0)
 }
 
-/// The label a new data disk gets (s3d picks it for its format request, init checks it).
-pub use crate::s3d::health::next_data_label;
-
 /// A whole disk's kernel name: `sd<letters>`, `vd<letters>` or `nvme<n>n<n>`; never a partition
 /// (`sda1`, `nvme0n1p1`) or a path.
 pub fn whole_disk_name(name: &str) -> bool {
@@ -507,6 +504,26 @@ pub fn s3d_level(line: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::s3d::health::next_data_label;
+
+    /// REVIEW28 T2-N1: the fuzz target `init_parse` includes this file by `#[path]` as a module
+    /// of the fuzz crate, where `crate::s3d` does not exist; a re-export of s3d's
+    /// `next_data_label` here (added 10-17) made the target fail with E0432 for weeks. Outside its
+    /// tests the file names no `crate::` or `super::` path (its tests import what they need).
+    #[test]
+    fn t2_n1_the_file_the_fuzz_target_includes_uses_no_crate_path() {
+        let src = include_str!("parse.rs");
+        let code: String = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let before_tests = code.split("#[cfg(test)]").next().unwrap_or("");
+        assert!(
+            !before_tests.contains("crate::") && !before_tests.contains("super::"),
+            "parse.rs is included by the fuzz crate: std and azlin_proto only"
+        );
+    }
 
     /// xorshift64*: the property tests' inputs, the same on every run.
     struct Rng(u64);
