@@ -486,6 +486,43 @@ fn k11_a_database_address_with_its_token_never_reaches_ctl_toml() {
     assert_eq!(cfg.env_config("trial").turso_url.as_deref(), Some(plain));
 }
 
+/// REVIEW28 C6-17: a GitHub token in the user part of an address (`https://ghp_..@github.com/..`)
+/// has no colon, so it passed for a name and went into ctl.toml. A web address with any user part
+/// is refused; an ssh address keeps its user name (`git@host` is how a repository is reached), and
+/// so does an address with none.
+#[test]
+fn c6_17_a_token_in_the_user_part_of_a_web_address_is_refused_and_an_ssh_user_is_not() {
+    use super::super::config::url_carries_secret;
+    for bad in [
+        "https://ghp_0123456789abcdef0123456789abcdef0123@github.com/acme/secrets.git",
+        "http://token@git.example.org/acme/secrets.git",
+        "HTTPS://ghp_xxx@github.com/acme/secrets.git",
+        "https://user:pass@github.com/acme/secrets.git",
+        "ssh://git:hunter2@github.com/acme/secrets.git",
+    ] {
+        assert!(url_carries_secret(bad), "{bad}");
+    }
+    for ok in [
+        "https://github.com/acme/secrets.git",
+        "ssh://git@github.com/acme/secrets.git",
+        "git@github.com:acme/secrets.git",
+        "/home/me/secrets",
+        "libsql://azlin-trial-acme.turso.io?tls=1",
+    ] {
+        assert!(!url_carries_secret(ok), "{ok}");
+    }
+    let mut cfg = CtlConfig::default();
+    let e = cfg
+        .set(
+            "secrets.repo",
+            "https://ghp_0123456789abcdef0123456789abcdef0123@github.com/acme/secrets.git",
+        )
+        .expect_err("refused");
+    assert!(!format!("{e:#}").contains("ghp_"), "{e:#}");
+    cfg.set("secrets.repo", "ssh://git@github.com/acme/secrets.git")
+        .expect("an ssh user is a name");
+}
+
 /// TESTREVIEW27 (setup_mapkey_tests.rs:34): this computer's key is the database's only when the
 /// row of its generation holds its public half - the same generation with another key (made on
 /// another computer, or a row changed) is not; no anchor or no such row says nothing.

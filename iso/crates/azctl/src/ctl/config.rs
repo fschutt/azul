@@ -385,19 +385,21 @@ pub fn hour_minute(v: &str) -> Option<(u8, u8)> {
     (h < 24 && m < 60).then_some((h, m))
 }
 
-/// Whether `url` carries a credential: a password before its host (`user:pass@host`), or a value
-/// the scrubber takes for a secret (`?authToken=..`, `token=`, `password=`, a JWT). Such an
-/// address must not be kept in ctl.toml, a plain file (ARCH27 K11).
+/// Whether `url` carries a credential: a password before its host (`user:pass@host`), any user
+/// part of a web address (`https://ghp_xxx@github.com/..`: a token goes there, REVIEW28 C6-17),
+/// or a value the scrubber takes for a secret (`?authToken=..`, `token=`, `password=`, a JWT).
+/// Such an address must not be kept in ctl.toml, a plain file (ARCH27 K11). The user of an `ssh://`
+/// address (`git@host`) is a name, not a credential.
 #[must_use]
 pub fn url_carries_secret(url: &str) -> bool {
     let url = url.trim();
-    if let Some((_, rest)) = url.split_once("://") {
+    if let Some((scheme, rest)) = url.split_once("://") {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if authority
-            .rsplit_once('@')
-            .is_some_and(|(user, _)| user.contains(':'))
-        {
-            return true;
+        if let Some((userinfo, _)) = authority.rsplit_once('@') {
+            let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+            if userinfo.contains(':') || (web && !userinfo.is_empty()) {
+                return true;
+            }
         }
     }
     azlin_proto::scrub::scrub_secrets(url) != url
