@@ -281,8 +281,9 @@ fn boundary_files() -> Vec<Code> {
 /// RF27: the admin port's requests are the types of `azlin_proto::admin_doc`. A request body parsed
 /// by hand into a `serde_json::Value`, or with its failure turned into the defaults, is a request the
 /// caller can make mean anything. The eight bodies of the audit (`purge-moved`, `purge-archived`,
-/// `cold-export`, `offsite/repair`, `offsite/locate`, `disks/evacuate`, both `admin-token` bodies)
-/// and the vSwitch are typed; what is left is listed with its reason and only goes down.
+/// `cold-export`, `offsite/repair`, `offsite/locate`, `disks/evacuate`, both `admin-token` bodies),
+/// the vSwitch and the firewall are typed; what is left is listed with its reason and only goes
+/// down.
 #[test]
 fn boundary_no_request_body_is_read_by_hand() {
     let needles = vec![Needle::spanning(
@@ -314,12 +315,6 @@ fn boundary_no_request_body_is_read_by_hand() {
             "a request body read by hand",
             3,
             "RF27 follow-up: image_push's head, allow_downgrade and master_keys are not among the eight; a typed request each",
-        ),
-        Allow::exactly(
-            "iso/crates/azinit/src/s3d/netops.rs",
-            "a request body read by hand",
-            1,
-            "RF27 follow-up: set_firewall's body goes through firewall_change(&Value); a FirewallRequest type",
         ),
     ];
     let wrong = gate::judge(&found, &allows);

@@ -1895,7 +1895,7 @@ routes! {
     Logs = "GET" "/admin/logs";
     /// `POST /admin/admin-token`: a rotation, or a renewal the token master signed ([`AdminTokenRequest`], [`RenewRequest`]).
     AdminToken = "POST" "/admin/admin-token";
-    /// `POST /admin/firewall`: node.toml's `[firewall]`.
+    /// `POST /admin/firewall`: node.toml's `[firewall]` ([`FirewallRequest`]).
     Firewall = "POST" "/admin/firewall";
     /// `POST /admin/vswitch`: node.toml's `[vswitch]` ([`VswitchRequest`]).
     Vswitch = "POST" "/admin/vswitch";
@@ -2001,6 +2001,21 @@ impl Route {
 pub struct VswitchRequest {
     #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
     pub vswitch: Patch<crate::node_toml::Vswitch>,
+}
+
+/// `POST /admin/firewall`: node.toml's `[firewall]` changed. `enabled` is needed (a firewall is
+/// neither on nor off by omission); `admin_from` replaces the ranges the admin port is open to
+/// (absent or `null` keeps the node's own; read as [`crate::netops::AdminFrom`] for the node's
+/// build); `lock_out` says the operator means a list that holds no range with the address of the
+/// request (`azctl firewall set --lock-out`; the GUI never sends it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct FirewallRequest {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_from: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_out: bool,
 }
 
 /// `POST /admin/purge-moved`: the old copy of a moved bucket is purged through Raft by the

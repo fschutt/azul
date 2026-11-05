@@ -310,31 +310,152 @@ pub fn parse_cidr4(s: &str) -> Option<(std::net::Ipv4Addr, u8)> {
         None => (s, 32),
     };
     let ip: std::net::Ipv4Addr = ip.parse().ok()?;
-    let mask = u32::MAX
-        .checked_shl(32u32.saturating_sub(u32::from(len)))
-        .unwrap_or(0);
-    Some((std::net::Ipv4Addr::from(u32::from(ip) & mask), len))
+    Some((std::net::Ipv4Addr::from(u32::from(ip) & mask_of(len)), len))
 }
 
-/// An `admin_from` list for node.toml's `[firewall]` (`azctl firewall set --admin-from`,
-/// `POST /admin/firewall`): every entry an IPv4 range, at most [`MAX_ADMIN_FROM`], written as
-/// `network/len` without repeats. Empty entries are skipped, so an empty list opens the admin
-/// port to anyone (its token still guards it).
-pub fn admin_from(list: &[String]) -> Result<Vec<String>, String> {
-    let mut out: Vec<String> = Vec::new();
-    for entry in list.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let (net, len) = parse_cidr4(entry)
-            .ok_or_else(|| format!("{entry:?} is no IPv4 range (a.b.c.d or a.b.c.d/len)"))?;
-        let range = format!("{net}/{len}");
-        if !out.contains(&range) {
-            out.push(range);
+/// The mask of a prefix length (`/0` holds everything, `/32` one address).
+fn mask_of(len: u8) -> u32 {
+    u32::MAX
+        .checked_shl(32u32.saturating_sub(u32::from(len)))
+        .unwrap_or(0)
+}
+
+/// Which build an `admin_from` list is read for (ARCH28 RF21, AR4-1 step 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    /// A release build opens the admin port only to a named list that holds less than half of IPv4:
+    /// the empty list (anyone) and a list of half the internet or more are refused.
+    Release,
+    /// A dev build takes the empty list too (anyone; the admin token still guards the port).
+    Dev,
+}
+
+impl Build {
+    /// The build a binary is: `dev` is its dev feature.
+    #[must_use]
+    pub const fn of(dev: bool) -> Build {
+        if dev {
+            Build::Dev
+        } else {
+            Build::Release
         }
     }
-    if out.len() > MAX_ADMIN_FROM {
-        let n = out.len();
-        return Err(format!("{n} ranges: at most {MAX_ADMIN_FROM}"));
+}
+
+/// Why a list is no `admin_from` for the build it was read for. The words are the ones init, s3d
+/// and azctl print.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A release build: an empty list opens the admin port to anyone.
+    Empty,
+    /// A release build: the list holds half of IPv4 or more ([`covers_half`]); init would clear it
+    /// and nobody would reach the admin port until the rescue system rewrote node.toml.
+    CoversHalf,
+    /// An entry that is no IPv4 range: a name, an IPv6 address, a length over 32.
+    NotIpv4(String),
+    /// More than [`MAX_ADMIN_FROM`] ranges (the number, repeats dropped).
+    TooMany(usize),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Empty => f.write_str(
+                "a release build opens the admin port only to admin_from ranges: an empty list is refused",
+            ),
+            Refusal::CoversHalf => f.write_str(
+                "a release build opens the admin port to none of half the internet or more: name the operator's own ranges",
+            ),
+            Refusal::NotIpv4(entry) => {
+                write!(f, "{entry:?} is no IPv4 range (a.b.c.d or a.b.c.d/len)")
+            }
+            Refusal::TooMany(n) => write!(f, "{n} ranges: at most {MAX_ADMIN_FROM}"),
+        }
     }
-    Ok(out)
+}
+
+impl std::error::Error for Refusal {}
+
+/// The `admin_from` list of a node's `[firewall]` (ARCH28 RF21, AR4-1 step 6): the IPv4 ranges its
+/// admin port is open to, read by one rule for init's plan, s3d's `POST /admin/firewall` and azctl's
+/// `firewall set`, `firewall sync` and `config set`. It has no other constructor than
+/// [`AdminFrom::parse`], so a value is a list that was read for a build: every entry an IPv4 range
+/// written as `network/len` without repeats, at most [`MAX_ADMIN_FROM`], and for a release build
+/// non-empty and under half of IPv4.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminFrom {
+    ranges: Vec<(std::net::Ipv4Addr, u8)>,
+}
+
+impl AdminFrom {
+    /// `list` read for `build`. Empty entries are skipped (an empty list opens the admin port to
+    /// anyone: a dev build takes it, a release build does not); a hostname or an IPv6 address is a
+    /// refusal, not a `/32` of something else.
+    pub fn parse(list: &[String], build: Build) -> Result<AdminFrom, Refusal> {
+        let mut ranges: Vec<(std::net::Ipv4Addr, u8)> = Vec::new();
+        for entry in list.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let range = parse_cidr4(entry).ok_or_else(|| Refusal::NotIpv4(entry.to_string()))?;
+            if !ranges.contains(&range) {
+                ranges.push(range);
+            }
+        }
+        if ranges.len() > MAX_ADMIN_FROM {
+            return Err(Refusal::TooMany(ranges.len()));
+        }
+        if build == Build::Release {
+            if ranges.is_empty() {
+                return Err(Refusal::Empty);
+            }
+            if covers_half(&ranges) {
+                return Err(Refusal::CoversHalf);
+            }
+        }
+        Ok(AdminFrom { ranges })
+    }
+
+    /// Whether the list is empty: the admin port is open to anyone (a dev build only).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// Whether the firewall lets `peer` reach the admin port under this list: some range holds it,
+    /// or the list is empty (anyone). An IPv4-mapped IPv6 address counts as the IPv4 address it
+    /// maps; any other IPv6 address is in no range (the lists are IPv4 only, and s3d binds IPv4).
+    #[must_use]
+    pub fn admits(&self, peer: std::net::IpAddr) -> bool {
+        if self.ranges.is_empty() {
+            return true;
+        }
+        let ip = match peer {
+            std::net::IpAddr::V4(a) => a,
+            std::net::IpAddr::V6(a) => match a.to_ipv4_mapped() {
+                Some(a) => a,
+                None => return false,
+            },
+        };
+        self.ranges
+            .iter()
+            .any(|(net, len)| u32::from(ip) & mask_of(*len) == u32::from(*net))
+    }
+
+    /// The ranges as `network/len`, the form node.toml and the firewall rules take.
+    #[must_use]
+    pub fn to_strings(&self) -> Vec<String> {
+        self.ranges
+            .iter()
+            .map(|(net, len)| format!("{net}/{len}"))
+            .collect()
+    }
+}
+
+/// An `admin_from` list for node.toml's `[firewall]` as [`AdminFrom::parse`] reads it for a dev
+/// build, written as `network/len` strings. For the callers that do not hold an [`AdminFrom`] yet;
+/// a release build's rule is `AdminFrom::parse(list, Build::Release)`.
+pub fn admin_from(list: &[String]) -> Result<Vec<String>, String> {
+    AdminFrom::parse(list, Build::Dev)
+        .map(|from| from.to_strings())
+        .map_err(|why| why.to_string())
 }
 
 /// Whether `ranges` (network, prefix length) cover half of IPv4 or more, overlaps counted twice
@@ -348,52 +469,124 @@ pub fn covers_half(ranges: &[(std::net::Ipv4Addr, u8)]) -> bool {
         >= 1 << 31
 }
 
-/// Whether some range of `list` (`network/len`, as [`admin_from`] writes them) holds `peer`. An
-/// IPv4-mapped IPv6 address counts as the IPv4 address it maps; any other IPv6 address is in none
-/// (the lists are IPv4 only). The node uses it to refuse a list that would close its admin port to
-/// the one who sets it (REVIEW28 C2-7).
-#[must_use]
-pub fn admits(list: &[String], peer: std::net::IpAddr) -> bool {
-    let ip = match peer {
-        std::net::IpAddr::V4(a) => a,
-        std::net::IpAddr::V6(a) => match a.to_ipv4_mapped() {
-            Some(a) => a,
-            None => return false,
-        },
-    };
-    list.iter()
-        .filter_map(|c| parse_cidr4(c))
-        .any(|(net, len)| {
-            let mask = u32::MAX
-                .checked_shl(32u32.saturating_sub(u32::from(len)))
-                .unwrap_or(0);
-            u32::from(ip) & mask == u32::from(net)
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::control::{Block, Node};
 
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
     /// REVIEW28 C2-7: which addresses a list lets in. A range holds its hosts and not its
-    /// neighbours; /0 holds everyone; an empty list holds nobody (anyone is the empty list's
-    /// meaning for the firewall, and the caller of `admits` handles it before asking); an IPv4
-    /// address mapped into IPv6 is the IPv4 address, another IPv6 address is in no list.
+    /// neighbours; /0 holds everyone; an empty list (a dev build's "anyone") lets everyone in; an
+    /// IPv4 address mapped into IPv6 is the IPv4 address, another IPv6 address is in no range.
     #[test]
-    fn c2_7_admits_says_whether_a_range_holds_the_caller() {
-        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fn c2_7_an_admin_from_says_whether_it_admits_the_caller() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
-        let office = list(&["198.51.100.0/24", "192.0.2.7/32"]);
-        assert!(admits(&office, ip("198.51.100.77")));
-        assert!(admits(&office, ip("192.0.2.7")));
-        assert!(!admits(&office, ip("198.51.101.1")), "the next /24");
-        assert!(!admits(&office, ip("192.0.2.8")), "the next host of a /32");
-        assert!(admits(&list(&["0.0.0.0/0"]), ip("203.0.113.9")));
-        assert!(!admits(&[], ip("203.0.113.9")));
-        assert!(admits(&office, ip("::ffff:198.51.100.77")), "mapped IPv4");
-        assert!(!admits(&office, ip("2001:db8::1")), "IPv6 is in no list");
-        assert!(!admits(&list(&["not a range"]), ip("198.51.100.77")));
+        let from = |v: &[&str]| AdminFrom::parse(&strings(v), Build::Dev).unwrap();
+        let office = from(&["198.51.100.0/24", "192.0.2.7/32"]);
+        assert!(office.admits(ip("198.51.100.77")));
+        assert!(office.admits(ip("192.0.2.7")));
+        assert!(!office.admits(ip("198.51.101.1")), "the next /24");
+        assert!(!office.admits(ip("192.0.2.8")), "the next host of a /32");
+        assert!(from(&["0.0.0.0/0"]).admits(ip("203.0.113.9")));
+        assert!(from(&[]).admits(ip("203.0.113.9")), "anyone");
+        assert!(from(&[]).admits(ip("2001:db8::1")), "anyone, IPv6 too");
+        assert!(office.admits(ip("::ffff:198.51.100.77")), "mapped IPv4");
+        assert!(!office.admits(ip("2001:db8::1")), "IPv6 is in no range");
+    }
+
+    /// ARCH28 RF21 (AR4-1 step 6): one rule reads an `admin_from` list for init's plan, s3d's
+    /// request and azctl's commands. Every build: ranges as `network/len` without repeats or empty
+    /// entries; a name, an IPv6 address or a length over 32 is a refusal naming the entry (not a
+    /// `/32` of something else); more than MAX_ADMIN_FROM is too many. A release build also refuses
+    /// the empty list (anyone) and a list of half of IPv4 or more; a dev build takes both.
+    #[test]
+    fn rf21_one_rule_reads_an_admin_from_list_for_a_build() {
+        let parse = |v: &[&str], b| AdminFrom::parse(&strings(v), b);
+        let given = ["198.51.100.7", " 192.0.2.77/24 ", "", "192.0.2.0/24"];
+        for build in [Build::Release, Build::Dev] {
+            let got = parse(&given, build).unwrap();
+            assert_eq!(got.to_strings(), ["198.51.100.7/32", "192.0.2.0/24"]);
+            assert!(!got.is_empty());
+            for bad in ["my-office", "2001:db8::/32", "10.0.0.0/33", "198.51.100"] {
+                match parse(&["198.51.100.7", bad], build) {
+                    Err(Refusal::NotIpv4(entry)) => assert_eq!(entry, bad),
+                    other => panic!("{bad} in {build:?}: {other:?}"),
+                }
+            }
+            let many: Vec<String> = (0..=MAX_ADMIN_FROM)
+                .map(|i| format!("10.0.{i}.0/24"))
+                .collect();
+            assert_eq!(
+                AdminFrom::parse(&many, build),
+                Err(Refusal::TooMany(MAX_ADMIN_FROM + 1))
+            );
+            let own: Vec<String> = many[..MAX_ADMIN_FROM].to_vec();
+            assert_eq!(
+                AdminFrom::parse(&own, build).unwrap().to_strings(),
+                own,
+                "the most is taken"
+            );
+        }
+        // anyone: a dev build takes the empty list (and a list of blanks), a release build does not
+        for blank in [&[][..], &["", "  "]] {
+            assert!(parse(blank, Build::Dev).unwrap().is_empty());
+            assert_eq!(parse(blank, Build::Release), Err(Refusal::Empty));
+        }
+        // half of IPv4 or more: a dev build takes it, a release build does not
+        for wide in [
+            &["0.0.0.0/0"][..],
+            &["203.0.113.7/0"],
+            &["128.0.0.0/1"],
+            &["0.0.0.0/1", "128.0.0.0/1"],
+        ] {
+            assert!(parse(wide, Build::Dev).is_ok(), "{wide:?}");
+            assert_eq!(
+                parse(wide, Build::Release),
+                Err(Refusal::CoversHalf),
+                "{wide:?}"
+            );
+        }
+        let own = parse(&["10.0.0.0/8", "198.51.100.7"], Build::Release).unwrap();
+        assert_eq!(own.to_strings(), ["10.0.0.0/8", "198.51.100.7/32"]);
+        // the build of a binary
+        assert_eq!(Build::of(true), Build::Dev);
+        assert_eq!(Build::of(false), Build::Release);
+    }
+
+    /// The words of a refusal are the words every caller prints: what the entry was, what is the
+    /// limit, why a release build refuses the list.
+    #[test]
+    fn rf21_a_refusal_says_what_was_wrong() {
+        assert!(Refusal::Empty.to_string().contains("admin_from"));
+        assert!(Refusal::Empty.to_string().contains("empty list"));
+        assert!(Refusal::CoversHalf
+            .to_string()
+            .contains("half the internet"));
+        let bad = Refusal::NotIpv4("my-office".into()).to_string();
+        assert!(bad.contains("my-office") && bad.contains("IPv4"), "{bad}");
+        let many = Refusal::TooMany(17).to_string();
+        assert!(many.contains("17") && many.contains("at most 16"), "{many}");
+    }
+
+    /// `admin_from()` is the same rule for the callers that hold no `AdminFrom` yet: for a dev build.
+    #[test]
+    fn rf21_admin_from_is_the_dev_rule_written_as_strings() {
+        for list in [
+            &["198.51.100.7", " 192.0.2.77/24 ", "", "192.0.2.0/24"][..],
+            &[],
+            &["0.0.0.0/0"],
+            &["my-office"],
+            &["10.0.0.0/33", "198.51.100.7"],
+        ] {
+            let list = strings(list);
+            let again = AdminFrom::parse(&list, Build::Dev)
+                .map(|from| from.to_strings())
+                .map_err(|why| why.to_string());
+            assert_eq!(admin_from(&list), again, "{list:?}");
+        }
     }
 
     /// REVIEW28 B2-4: a list that covers half of IPv4 or more is no list of the operator's own

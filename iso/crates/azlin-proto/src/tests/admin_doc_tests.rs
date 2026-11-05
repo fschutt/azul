@@ -808,6 +808,69 @@ fn rf27_the_post_bodies_read_as_their_types_and_no_other() {
     }
 }
 
+/// RF27 and RF21: `POST /admin/firewall` has a type. `enabled` is needed; an absent `admin_from` and
+/// a `null` one are the same (the node keeps its own list) and `[]` is the empty one; `lock_out` is
+/// false unless the body says so. A body that is not the type is an error, never the defaults, and
+/// what azctl writes has only the keys that were asked for.
+#[test]
+fn rf21_the_firewall_body_reads_as_its_type_and_no_other() {
+    let on: FirewallRequest = serde_json::from_value(json!({"enabled": true})).unwrap();
+    assert_eq!(
+        (on.enabled, on.admin_from.as_deref(), on.lock_out),
+        (true, None, false)
+    );
+    let null: FirewallRequest =
+        serde_json::from_value(json!({"enabled": true, "admin_from": null})).unwrap();
+    assert_eq!(
+        null, on,
+        "null keeps the node's own list as an absent key does"
+    );
+    let anyone: FirewallRequest =
+        serde_json::from_value(json!({"enabled": true, "admin_from": []})).unwrap();
+    assert_eq!(anyone.admin_from, Some(vec![]));
+    let range: FirewallRequest = serde_json::from_value(
+        json!({"enabled": false, "admin_from": ["198.51.100.7"], "lock_out": true}),
+    )
+    .unwrap();
+    assert!(!range.enabled && range.lock_out);
+    assert_eq!(range.admin_from, Some(vec!["198.51.100.7".to_string()]));
+    for (what, bad) in [
+        ("no enabled", json!({})),
+        ("text for enabled", json!({"enabled": "yes"})),
+        (
+            "text for the list",
+            json!({"enabled": true, "admin_from": "198.51.100.7"}),
+        ),
+        (
+            "a number in the list",
+            json!({"enabled": true, "admin_from": [7]}),
+        ),
+        (
+            "lock_out as text",
+            json!({"enabled": true, "lock_out": "true"}),
+        ),
+        (
+            "a misspelt key (denied under test)",
+            json!({"enabled": true, "admin_form": []}),
+        ),
+        ("an empty body", json!(null)),
+    ] {
+        assert!(
+            serde_json::from_value::<FirewallRequest>(bad.clone()).is_err(),
+            "{what}: {bad} was taken"
+        );
+    }
+    assert_eq!(serde_json::to_value(&on).unwrap(), json!({"enabled": true}));
+    assert_eq!(
+        serde_json::to_value(&anyone).unwrap(),
+        json!({"enabled": true, "admin_from": []})
+    );
+    assert_eq!(
+        serde_json::to_value(&range).unwrap(),
+        json!({"enabled": false, "admin_from": ["198.51.100.7"], "lock_out": true})
+    );
+}
+
 /// RF27 step 4 (REVIEW28 X-AR4-6): the table of the node's admin routes is consistent. Each route has
 /// a method the router knows and a path under the admin prefix, no two routes share a method and a
 /// path (nor a path: a path answers one method), and a route parses back from its own method and

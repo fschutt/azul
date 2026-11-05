@@ -6,7 +6,8 @@
 //!   once, the name's stale answer dropped from the cache and dns-cache.json, a `dns_forget` event;
 //! - under init: the block's peers for the node firewall, init's status of the firewall and the
 //!   vSwitch (events, `/admin/status` `net`), and which peers answer on their vSwitch address;
-//! - `POST /admin/vswitch` ([`set_vswitch`]): node.toml's `[vswitch]` set or removed.
+//! - `POST /admin/vswitch` ([`set_vswitch`]): node.toml's `[vswitch]` set or removed;
+//! - `POST /admin/firewall` ([`set_firewall_from`]): node.toml's `[firewall]` changed.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -14,8 +15,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use azlin_proto::admin_doc::{FirewallState, NetStatus, VlanState};
+use azlin_proto::admin_doc::{FirewallRequest, FirewallState, NetStatus, VlanState};
 use azlin_proto::control::ControlSnapshot;
+use azlin_proto::netops::{AdminFrom, Build};
 use azlin_proto::units::{NodeClock, UnixSecs};
 
 use super::admin::{self, AdminError, ConfigRequest, FirewallChange, VswitchChange};
@@ -272,110 +274,88 @@ pub fn vswitch_change(body: &[u8]) -> Result<VswitchChange, AdminError> {
     }
 }
 
-/// The change `POST /admin/firewall` asks for: `{"enabled": true, "admin_from": ["198.51.100.7/32"]}`.
-/// `enabled` is needed; without `admin_from` the node keeps its own, and an empty list opens the
-/// admin port to anyone (the token still guards it).
-pub fn firewall_change(v: &serde_json::Value) -> Result<FirewallChange, String> {
-    let enabled = v
-        .get("enabled")
-        .and_then(serde_json::Value::as_bool)
-        .ok_or("enabled: true or false")?;
-    let admin_from = match v.get("admin_from") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(items)) => {
-            let mut list = Vec::new();
-            for item in items {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| format!("admin_from: {item} is no range"))?;
-                list.push(s.to_string());
-            }
-            Some(azlin_proto::netops::admin_from(&list)?)
+/// What `POST /admin/firewall` asked for, read once for the build the node is (ARCH28 RF21, RF27):
+/// the change init is asked to make, and the new list as [`AdminFrom`] read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirewallAsk {
+    /// The change to persist for init: `enabled` set, `admin_from` replaced when given.
+    pub change: FirewallChange,
+    /// The new `admin_from` as the one rule read it; none keeps the node's own.
+    from: Option<AdminFrom>,
+    /// The operator means a list that holds no range with the address of the request.
+    lock_out: bool,
+}
+
+impl FirewallAsk {
+    /// Why a list that does not hold the address of the one who sets it is refused: the admin port
+    /// would close to the caller, and only the rescue system would reach the node's settings again
+    /// (REVIEW28 C2-7). None when the request changes no list, when the list admits the caller (the
+    /// empty list admits everyone), when the body says `"lock_out": true` (the operator means it,
+    /// or sets it from an address the node cannot see: behind a proxy, over IPv6), or when the
+    /// caller is not known.
+    #[must_use]
+    pub fn lock_out_refusal(&self, peer: Option<std::net::IpAddr>) -> Option<String> {
+        let (from, peer) = (self.from.as_ref()?, peer?);
+        if self.lock_out || from.admits(peer) {
+            return None;
         }
-        Some(_) => return Err("admin_from: a list of IPv4 ranges".into()),
-    };
-    Ok(FirewallChange {
-        enabled,
-        admin_from,
+        Some(format!(
+            "admin_from holds no range with your address {peer}: the admin port would close to you, and only the rescue system would reach this node's settings again. Add your range, or send \"lock_out\": true (azctl firewall set --lock-out) if that is what you mean"
+        ))
+    }
+}
+
+/// The change `POST /admin/firewall` asks for, from its body, for `build`: the shared
+/// `azlin_proto::admin_doc::FirewallRequest` (`{"enabled": true, "admin_from": ["198.51.100.7/32"]}`).
+/// `enabled` is needed; without `admin_from` the node keeps its own list. A body that is not the
+/// type (no `enabled`, a list of numbers, `"lock_out": "true"`) is a 400, as is a list
+/// [`AdminFrom::parse`] refuses for the build: an entry that is no IPv4 range, too many, and for a
+/// release build the empty list or half of IPv4 (init would clear it and nobody would reach the
+/// admin port until the rescue system rewrote node.toml: REVIEW28 B2-4). A release build keeps the
+/// firewall on (OD6, ENTERPRISE27 n10): a request that turns it off is refused.
+pub fn firewall_ask(body: &[u8], build: Build) -> Result<FirewallAsk, AdminError> {
+    let req: FirewallRequest = serde_json::from_slice(body).map_err(|e| {
+        AdminError::BadRequest(format!(
+            "firewall: {}",
+            azlin_proto::scrub::serde_message(&e.to_string())
+        ))
+    })?;
+    if build == Build::Release && !req.enabled {
+        return Err(AdminError::BadRequest(
+            "a release build keeps the node firewall on: it cannot be turned off".to_string(),
+        ));
+    }
+    let from = req
+        .admin_from
+        .as_deref()
+        .map(|list| AdminFrom::parse(list, build))
+        .transpose()
+        .map_err(|why| AdminError::BadRequest(why.to_string()))?;
+    Ok(FirewallAsk {
+        change: FirewallChange {
+            enabled: req.enabled,
+            admin_from: from.as_ref().map(AdminFrom::to_strings),
+        },
+        from,
+        lock_out: req.lock_out,
     })
 }
 
-/// Why a release build refuses `change` (OD6, ENTERPRISE27 n10): the firewall stays on, and the
-/// admin port is never opened to everyone; none when it may be made.
-pub fn release_refusal(change: &FirewallChange) -> Option<String> {
-    if !change.enabled {
-        return Some(
-            "a release build keeps the node firewall on: it cannot be turned off".to_string(),
-        );
-    }
-    if change.admin_from.as_ref().is_some_and(|l| l.is_empty()) {
-        return Some(
-            "a release build opens the admin port only to admin_from ranges: an empty list is refused"
-                .to_string(),
-        );
-    }
-    // init clears a list that covers half the internet or more, and nobody would reach the admin
-    // port until the rescue system rewrote node.toml (REVIEW28 B2-4)
-    if let Some(list) = &change.admin_from {
-        let ranges: Vec<_> = list
-            .iter()
-            .filter_map(|c| azlin_proto::netops::parse_cidr4(c))
-            .collect();
-        if azlin_proto::netops::covers_half(&ranges) {
-            return Some(
-                "a release build opens the admin port to none of half the internet or more: name the operator's own ranges"
-                    .to_string(),
-            );
-        }
-    }
-    None
-}
-
-/// Why a list that does not hold the address of the one who sets it is refused: the admin port
-/// would close to the caller, and only the rescue system would reach the node's settings again
-/// (REVIEW28 C2-7). None when the request changes no list or sets the empty one (anyone), when it
-/// holds the caller, when the body says `"lock_out": true` (the operator means it, or sets it from
-/// an address the node cannot see: behind a proxy, over IPv6), or when the caller is not known.
-#[must_use]
-pub fn lock_out_refusal(
-    change: &FirewallChange,
-    lock_out: bool,
-    peer: Option<std::net::IpAddr>,
-) -> Option<String> {
-    let (list, peer) = (change.admin_from.as_ref()?, peer?);
-    if lock_out || list.is_empty() || azlin_proto::netops::admits(list, peer) {
-        return None;
-    }
-    Some(format!(
-        "admin_from holds no range with your address {peer}: the admin port would close to you, and only the rescue system would reach this node's settings again. Add your range, or send \"lock_out\": true (azctl firewall set --lock-out) if that is what you mean"
-    ))
-}
-
 /// `POST /admin/firewall` (the admin token checked by the caller): node.toml's `[firewall]`
-/// changed as [`firewall_change`] reads the body. init applies the ruleset or removes it within
+/// changed as [`firewall_ask`] reads the body. init applies the ruleset or removes it within
 /// seconds of writing node.toml, and `/admin/status` `net.firewall` says what it did. A list that
 /// does not hold `peer`, the address the request came from, is refused unless the body says
-/// `"lock_out": true` ([`lock_out_refusal`]).
+/// `"lock_out": true` ([`FirewallAsk::lock_out_refusal`]).
 pub async fn set_firewall_from(
     node: &Node,
     peer: Option<std::net::IpAddr>,
     body: &[u8],
 ) -> Result<serde_json::Value, AdminError> {
-    let v: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
-    let change = firewall_change(&v).map_err(AdminError::BadRequest)?;
-    if !super::dev_build() {
-        if let Some(why) = release_refusal(&change) {
-            return Err(AdminError::BadRequest(why));
-        }
-    }
-    let lock_out = v
-        .get("lock_out")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if let Some(why) = lock_out_refusal(&change, lock_out, peer) {
+    let ask = firewall_ask(body, Build::of(super::dev_build()))?;
+    if let Some(why) = ask.lock_out_refusal(peer) {
         return Err(AdminError::BadRequest(why));
     }
+    let change = ask.change;
     let req = ConfigRequest {
         id: admin::request_id(),
         firewall: Some(change.clone()),
@@ -588,28 +568,57 @@ mod tests {
         assert_eq!(time_sync_failed_since(Some(&older)), None, "an older init");
     }
 
+    /// The firewall request of `POST /admin/firewall` through `firewall_ask`: a body for a build.
+    fn ask(v: serde_json::Value, build: Build) -> Result<FirewallAsk, AdminError> {
+        firewall_ask(v.to_string().as_bytes(), build)
+    }
+
+    /// The words of a 400.
+    fn refused(r: Result<FirewallAsk, AdminError>) -> String {
+        match r {
+            Err(AdminError::BadRequest(why)) => why,
+            other => panic!("the request was taken: {other:?}"),
+        }
+    }
+
     #[test]
     fn a_firewall_request_names_enabled_and_may_name_admin_from_as_ipv4_ranges() {
-        let c = firewall_change(&json!({"enabled": true})).unwrap();
         let kept = FirewallChange {
             enabled: true,
             admin_from: None,
         };
+        let c = ask(json!({"enabled": true}), Build::Dev).unwrap().change;
         assert_eq!(c, kept, "no admin_from: the node keeps its own");
+        let null = ask(json!({"enabled": true, "admin_from": null}), Build::Dev).unwrap();
+        assert_eq!(null.change, kept, "null is no list either");
         let two = json!({"enabled": false, "admin_from": ["198.51.100.7", "192.0.2.0/24"]});
-        let c = firewall_change(&two).unwrap();
+        let c = ask(two, Build::Dev).unwrap().change;
         assert!(!c.enabled);
         let ranges = vec!["198.51.100.7/32".to_string(), "192.0.2.0/24".to_string()];
         assert_eq!(c.admin_from, Some(ranges));
-        let anyone = firewall_change(&json!({"enabled": true, "admin_from": []})).unwrap();
-        assert_eq!(anyone.admin_from, Some(vec![]));
-        assert!(firewall_change(&json!({})).unwrap_err().contains("enabled"));
-        assert!(firewall_change(&json!({"enabled": "yes"})).is_err());
+        let anyone = ask(json!({"enabled": true, "admin_from": []}), Build::Dev).unwrap();
+        assert_eq!(anyone.change.admin_from, Some(vec![]));
+        assert!(refused(ask(json!({}), Build::Dev)).contains("enabled"));
+        assert!(ask(json!({"enabled": "yes"}), Build::Dev).is_err());
         let one = json!({"enabled": true, "admin_from": "198.51.100.7"});
-        assert!(firewall_change(&one).is_err(), "a list");
+        assert!(ask(one, Build::Dev).is_err(), "a list");
         let name = json!({"enabled": true, "admin_from": ["office"]});
-        assert!(firewall_change(&name).unwrap_err().contains("office"));
-        assert!(firewall_change(&json!({"enabled": true, "admin_from": [7]})).is_err());
+        assert!(refused(ask(name, Build::Dev)).contains("office"));
+        let seven = json!({"enabled": true, "admin_from": [7]});
+        assert!(ask(seven, Build::Dev).is_err(), "no number is a range");
+        // lock_out is a boolean when it is there, and not a word
+        let word = json!({"enabled": true, "lock_out": "true"});
+        assert!(ask(word, Build::Dev).is_err());
+        // a body that is no object is a 400, never "turn it on"
+        for not_json in ["", "null", "[]", "enable it"] {
+            assert!(
+                matches!(
+                    firewall_ask(not_json.as_bytes(), Build::Dev),
+                    Err(AdminError::BadRequest(_))
+                ),
+                "{not_json:?}"
+            );
+        }
     }
 
     /// REVIEW28 B2-11: an absent `vswitch` key was read as "remove the vSwitch": `POST
@@ -677,56 +686,71 @@ mod tests {
     #[test]
     fn c2_7_a_list_without_the_callers_address_is_refused_unless_lock_out_says_so() {
         let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
-        let change = |v: serde_json::Value| firewall_change(&v).unwrap();
-        let office = change(json!({"enabled": true, "admin_from": ["198.51.100.0/24"]}));
-        let why = lock_out_refusal(&office, false, ip("203.0.113.9")).expect("locks out");
+        let asked = |v: serde_json::Value| ask(v, Build::Dev).unwrap();
+        let office = asked(json!({"enabled": true, "admin_from": ["198.51.100.0/24"]}));
+        let why = office
+            .lock_out_refusal(ip("203.0.113.9"))
+            .expect("locks out");
         assert!(
             why.contains("203.0.113.9") && why.contains("lock_out"),
             "{why}"
         );
         assert_eq!(
-            lock_out_refusal(&office, false, ip("198.51.100.9")),
+            office.lock_out_refusal(ip("198.51.100.9")),
             None,
             "holds the caller"
         );
+        let meant =
+            asked(json!({"enabled": true, "admin_from": ["198.51.100.0/24"], "lock_out": true}));
         assert_eq!(
-            lock_out_refusal(&office, true, ip("203.0.113.9")),
+            meant.lock_out_refusal(ip("203.0.113.9")),
             None,
             "lock_out says so"
         );
+        assert_eq!(office.lock_out_refusal(None), None, "an unknown caller");
+        let kept = asked(json!({"enabled": true}));
         assert_eq!(
-            lock_out_refusal(&office, false, None),
-            None,
-            "an unknown caller"
-        );
-        let kept = change(json!({"enabled": true}));
-        assert_eq!(
-            lock_out_refusal(&kept, false, ip("203.0.113.9")),
+            kept.lock_out_refusal(ip("203.0.113.9")),
             None,
             "no new list"
         );
-        let anyone = change(json!({"enabled": true, "admin_from": []}));
-        assert_eq!(
-            lock_out_refusal(&anyone, false, ip("203.0.113.9")),
-            None,
-            "anyone"
-        );
-        let v6 = lock_out_refusal(&office, false, ip("2001:db8::7")).expect("IPv6 is in no list");
+        let anyone = asked(json!({"enabled": true, "admin_from": []}));
+        assert_eq!(anyone.lock_out_refusal(ip("203.0.113.9")), None, "anyone");
+        let v6 = office
+            .lock_out_refusal(ip("2001:db8::7"))
+            .expect("IPv6 is in no range");
         assert!(v6.contains("2001:db8::7"), "{v6}");
+        // a release build reads the same list the same way
+        let release = ask(
+            json!({"enabled": true, "admin_from": ["198.51.100.0/24"]}),
+            Build::Release,
+        )
+        .unwrap();
+        assert!(release.lock_out_refusal(ip("203.0.113.9")).is_some());
+        assert_eq!(release.lock_out_refusal(ip("198.51.100.9")), None);
     }
 
     /// A release build takes no request that turns the firewall off or opens the admin port to
-    /// everyone; a range, or the node's own list kept, it takes (OD6, n10).
+    /// everyone; a range, or the node's own list kept, it takes (OD6, n10). A dev build takes both.
     #[test]
     fn a_release_build_refuses_to_turn_the_firewall_off_or_open_the_admin_port() {
-        let change = |v| firewall_change(&v).unwrap();
-        let off = change(json!({"enabled": false}));
-        assert!(release_refusal(&off).unwrap().contains("off"));
-        let anyone = change(json!({"enabled": true, "admin_from": []}));
-        assert!(release_refusal(&anyone).unwrap().contains("admin_from"));
-        let range = change(json!({"enabled": true, "admin_from": ["198.51.100.7"]}));
-        assert_eq!(release_refusal(&range), None);
-        assert_eq!(release_refusal(&change(json!({"enabled": true}))), None);
+        let release = |v| ask(v, Build::Release);
+        let off = refused(release(json!({"enabled": false})));
+        assert!(off.contains("off"), "{off}");
+        let anyone = refused(release(json!({"enabled": true, "admin_from": []})));
+        assert!(anyone.contains("admin_from"), "{anyone}");
+        let range = release(json!({"enabled": true, "admin_from": ["198.51.100.7"]})).unwrap();
+        assert_eq!(
+            range.change.admin_from,
+            Some(vec!["198.51.100.7/32".to_string()])
+        );
+        assert!(
+            release(json!({"enabled": true})).is_ok(),
+            "the node's own list kept"
+        );
+        assert!(ask(json!({"enabled": false}), Build::Dev).is_ok());
+        let anyone = ask(json!({"enabled": true, "admin_from": []}), Build::Dev);
+        assert!(anyone.is_ok(), "a dev build takes anyone");
     }
 
     /// REVIEW28 B2-4: `0.0.0.0/0`, `203.0.113.7/0` and `128.0.0.0/1` passed the refusal, init then
@@ -734,19 +758,24 @@ mod tests {
     /// node.toml. A release build refuses them; a range of the operator's own it takes.
     #[test]
     fn a_release_build_refuses_a_list_that_covers_half_the_internet() {
-        let change = |v| firewall_change(&v).unwrap();
         for list in [
             json!(["0.0.0.0/0"]),
             json!(["203.0.113.7/0"]),
             json!(["128.0.0.0/1"]),
             json!(["0.0.0.0/1", "128.0.0.0/1"]),
         ] {
-            let why = release_refusal(&change(json!({"enabled": true, "admin_from": list})))
-                .unwrap_or_else(|| panic!("{list} was taken"));
+            let body = json!({"enabled": true, "admin_from": list});
+            let why = refused(ask(body.clone(), Build::Release));
             assert!(why.contains("half the internet"), "{why}");
+            assert!(
+                ask(body, Build::Dev).is_ok(),
+                "{list}: a dev build takes it"
+            );
         }
-        let own = change(json!({"enabled": true, "admin_from": ["10.0.0.0/8", "198.51.100.7"]}));
-        assert_eq!(release_refusal(&own), None);
+        let body = json!({"enabled": true, "admin_from": ["10.0.0.0/8", "198.51.100.7"]});
+        let own = ask(body, Build::Release).unwrap();
+        let ranges = vec!["10.0.0.0/8".to_string(), "198.51.100.7/32".to_string()];
+        assert_eq!(own.change.admin_from, Some(ranges));
     }
 
     #[test]
