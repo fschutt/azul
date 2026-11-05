@@ -59,8 +59,8 @@ pub struct AdminAnswer {
     pub body: String,
     /// The token's start and end, from an accepted request's headers.
     pub lifetime: Option<(i64, i64)>,
-    /// A 401 because the token expired (not because it is wrong).
-    pub expired: bool,
+    /// The node refused the token, and why: expired, or wrong (X-AR3-NA4: one reading of the 401).
+    pub refusal: Option<azlin_proto::admin_token::Refusal>,
 }
 
 impl AdminEndpoint {
@@ -130,7 +130,7 @@ impl AdminEndpoint {
             header(at::HEADER_SET_AT).as_deref(),
             header(at::HEADER_EXPIRES_AT).as_deref(),
         );
-        let expired = status == 401 && header(at::HEADER_STATE).as_deref() == Some("expired");
+        let refusal = at::refusal(status, header(at::HEADER_STATE).as_deref());
         let body = azinit::util::http::text_capped(resp, azinit::util::http::ANSWER_MAX)
             .await
             .unwrap_or_default();
@@ -138,7 +138,7 @@ impl AdminEndpoint {
             status,
             body,
             lifetime,
-            expired,
+            refusal,
         })
     }
 }
@@ -337,7 +337,7 @@ impl Ops {
             async move { ep.send(method, path, body, token.as_deref(), timeout).await }
         };
         let mut answer = send(token).await?;
-        if answer.status == 401 && answer.expired {
+        if answer.refusal == Some(azlin_proto::admin_token::Refusal::Expired) {
             super::node_admin::renew_expired(self, n)
                 .await
                 .map_err(|e| {
@@ -351,7 +351,7 @@ impl Ops {
                 n.name
             );
             answer = send(self.admin_token(n)).await?;
-        } else if answer.status == 401 {
+        } else if answer.refusal.is_some() {
             // an interrupted `secrets rotate node-admin`: the node may take the pending token already
             if let Some(p) = super::node_admin::pending_token(&self.env, &n.name) {
                 answer = send(Some(p)).await?;
@@ -2844,12 +2844,13 @@ fn pooled_from(
     }
 }
 
-/// Whether `e` is SQLite's "no such table" (a database from before the table).
+/// Whether `e` is SQLite's "no such table" (a database from before the table), as the database
+/// layer classifies a statement ([`azlin_proto::hrana::StmtKind`]), not by its English.
 fn no_table(e: &anyhow::Error) -> bool {
-    use azlin_proto::hrana::HranaError;
+    use azlin_proto::hrana::{HranaError, StmtKind};
     matches!(
-        e.downcast_ref::<HranaError>(),
-        Some(HranaError::Stmt(msg, _)) if msg.contains("no such table")
+        e.downcast_ref::<HranaError>().and_then(HranaError::kind),
+        Some(StmtKind::NoSuchTable)
     )
 }
 

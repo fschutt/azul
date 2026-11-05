@@ -87,8 +87,6 @@ fn rf12_every_error_kind_azctl_gives_is_one_of_kinds() {
 
 // ---- REVIEW28 C6-6: a run's warnings are printed, and "done" is not claimed for a partial run ----
 
-use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
-
 /// A run begun on its own, so a mark on it reaches no other test.
 fn own_run() -> (std::sync::Arc<crate::ctx::Run>, crate::ctx::Entered) {
     crate::ctx::begin(crate::Io::new(std::io::sink(), std::io::sink()))
@@ -161,32 +159,27 @@ fn c6_6_a_degraded_run_is_not_done_and_exits_1() {
     assert_eq!(serde_json::to_value(&part).unwrap()["degraded"], true);
 }
 
-const DONE_LINE: &str = "format!(\"{}: done";
-
-/// C6-6: `{}: done` was written by 33 closures in `ctl/mod.rs`, so no command could be made to say
-/// anything else for a run that was not whole. It is written in `out::done_line` alone.
+/// X-AR3-NA4: "the credentials were refused" is the database layer's word for a 401 and a 403,
+/// asked of the error; azctl matches no status number itself. Any other answer of the front, and a
+/// failure to connect, keep the kinds they had.
 #[test]
-fn c6_6_the_done_line_is_written_in_one_place() {
-    Gate {
-        name: "the done line of an action",
-        roots: &[Root {
-            dir: "iso/crates/azctl/src",
-            min_files: 100,
-        }],
-        needles: vec![Needle::text(
-            DONE_LINE,
-            &["    format!(\"{}: done\\n\", a.summary)"],
-            &[
-                "    format!(\"{node}: done\\n\")",
-                "    let s = \"{}: done\";",
-            ],
-        )],
-        allows: &[Allow::exactly(
-            "iso/crates/azctl/src/ctl/out.rs",
-            DONE_LINE,
-            2,
-            "out::done_line: whole and in part",
-        )],
+fn x_ar3_na4_only_a_401_or_403_of_the_database_is_denied() {
+    use azlin_proto::hrana::HranaError;
+    for (code, kind) in [
+        (401, DENIED),
+        (403, DENIED),
+        (404, FAILED),
+        (409, FAILED),
+        (429, FAILED),
+        (502, FAILED),
+    ] {
+        let e = anyhow::Error::new(HranaError::Http(code, "x".into()));
+        assert_eq!(classify(&e).kind, kind, "{code}");
     }
-    .run();
+    assert!(HranaError::Http(401, String::new()).refused_credentials());
+    assert!(HranaError::Http(403, String::new()).refused_credentials());
+    assert!(!HranaError::Http(404, String::new()).refused_credentials());
+    assert!(!HranaError::Transport(String::new()).refused_credentials());
+    let down = anyhow::Error::new(HranaError::Transport("connection refused".into()));
+    assert_eq!(classify(&down).kind, UNREACHABLE);
 }

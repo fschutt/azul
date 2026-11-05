@@ -509,6 +509,13 @@ impl HranaError {
         }
     }
 
+    /// Whether the database's front refused the caller's token (401, 403): the one answer that is
+    /// about the credentials, not the payload or the route. A caller that says "credentials
+    /// refused" asks here and matches no status number itself (REVIEW28 X-AR3-NA4).
+    pub fn refused_credentials(&self) -> bool {
+        matches!(self, HranaError::Http(401 | 403, _))
+    }
+
     /// Whether the database lacks a table or a column the statement names: the schema is behind
     /// the code (`azctl schema apply`). Never a reason to read "no rows" in a decision: only a
     /// best-effort read (a list for display, a sweep of what only grows) may go on without it.

@@ -279,7 +279,7 @@ pub fn classify(e: &anyhow::Error) -> Trouble {
         if let Some(h) = cause.downcast_ref::<HranaError>() {
             let kind = match h {
                 HranaError::Transport(_) => UNREACHABLE,
-                HranaError::Http(401 | 403, _) => DENIED,
+                h if h.refused_credentials() => DENIED,
                 _ => return Trouble::of(FAILED),
             };
             let address = match h {

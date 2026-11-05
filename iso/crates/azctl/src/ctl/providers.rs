@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use azlin_proto::outcome::{Classified, Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -554,7 +555,7 @@ impl Api {
             let v = body_value(
                 &azinit::util::http::bytes_capped(r, azinit::util::http::ANSWER_MAX).await?,
             );
-            if matches!(st.as_u16(), 401 | 403) {
+            if Answered(st.as_u16()).failure() == Failure::Denied {
                 return Err(out::err(out::DENIED, format!("{method} {path}: {st} {v}")));
             }
             if st.is_success() {
@@ -644,12 +645,34 @@ pub async fn cf_list(api: &Api, path: &str) -> anyhow::Result<Vec<Value>> {
 /// How many tries a retryable provider call gets.
 const RETRY_TRIES: u32 = 3;
 
+/// A provider's answer by its status, sorted once (RF13; REVIEW28 X-AR3-NA4): the retry rule and
+/// the "credentials refused" error both ask here, where each kept a list of status numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answered(pub u16);
+
+impl Classified for Answered {
+    fn failure(&self) -> Failure {
+        match self.0 {
+            // the token or the account is refused: a person acts
+            401 | 403 => Failure::Denied,
+            // not now: rate limited, or asked too early
+            408 | 425 | 429 => Failure::Busy,
+            // the provider's side, and it may have done it
+            500.. => Failure::NoAnswer,
+            // the rest of the 4xx (and anything below 400, which a caller does not ask about):
+            // the provider judged the request
+            _ => Failure::Rejected,
+        }
+    }
+}
+
 /// Whether a provider call that failed (`status`: its answer; `None`: no answer) is tried again:
 /// only an idempotent one (GET, PUT, DELETE, HEAD), and only when the failure may pass (no
-/// answer, 429, 5xx).
+/// answer, busy, a 5xx).
 pub fn retryable(method: &str, status: Option<u16>) -> bool {
     let idempotent = matches!(method, "GET" | "PUT" | "DELETE" | "HEAD");
-    idempotent && status.is_none_or(|s| s == 429 || (500..=599).contains(&s))
+    idempotent
+        && status.is_none_or(|s| matches!(Answered(s).failure(), Failure::Busy | Failure::NoAnswer))
 }
 
 /// The wait before retry `attempt` (1 = the first retry): the provider's `Retry-After` seconds
@@ -1895,6 +1918,10 @@ mod lb_tests;
 #[cfg(test)]
 #[path = "providers_standin_tests.rs"]
 mod standin_tests;
+
+#[cfg(test)]
+#[path = "providers_answered_tests.rs"]
+mod answered_tests;
 
 #[cfg(test)]
 mod tests {

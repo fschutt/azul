@@ -29,6 +29,30 @@ pub const HEADER_SET_AT: &str = "azlin-admin-token-set-at";
 pub const HEADER_EXPIRES_AT: &str = "azlin-admin-token-expires-at";
 /// The 401's header saying why: `expired`, or `refused` for a missing or wrong token.
 pub const HEADER_STATE: &str = "azlin-admin-token";
+/// [`HEADER_STATE`]'s value for a token past its life.
+pub const STATE_EXPIRED: &str = "expired";
+
+/// Why a node refused the admin token it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The token's life is over: azctl renews it through the token master.
+    Expired,
+    /// The token is wrong or missing (a rotation that was interrupted may have left the pending
+    /// one valid).
+    Wrong,
+}
+
+/// What a node's admin answer says of the token it was sent: its status and its [`HEADER_STATE`]
+/// read together, in this one place (REVIEW28 X-AR3-NA4: three sites of azctl each read the 401).
+/// None: the node did not refuse the token.
+#[must_use]
+pub fn refusal(status: u16, state: Option<&str>) -> Option<Refusal> {
+    match (status, state) {
+        (401, Some(STATE_EXPIRED)) => Some(Refusal::Expired),
+        (401, _) => Some(Refusal::Wrong),
+        _ => None,
+    }
+}
 
 /// Whether azctl should rotate a token that started at `set_at` and ends at `expires_at`: a third
 /// of its life has passed (30 of 90 days), so a node an operator looks at monthly never sees one
@@ -90,6 +114,23 @@ mod tests {
         // a dev node's minute-long token: after 20 s
         assert!(!renewal_due(0, 60, 19));
         assert!(renewal_due(0, 60, 20));
+    }
+
+    #[test]
+    fn x_ar3_na4_an_answer_refuses_the_token_only_with_a_401_and_says_why() {
+        assert_eq!(refusal(401, Some("expired")), Some(Refusal::Expired));
+        assert_eq!(refusal(401, Some("refused")), Some(Refusal::Wrong));
+        assert_eq!(refusal(401, None), Some(Refusal::Wrong));
+        assert_eq!(
+            refusal(401, Some("Expired")),
+            Some(Refusal::Wrong),
+            "the word is exact"
+        );
+        for status in [200, 204, 400, 403, 404, 429, 500, 503] {
+            assert_eq!(refusal(status, Some("expired")), None, "{status}");
+            assert_eq!(refusal(status, None), None, "{status}");
+        }
+        assert_eq!(STATE_EXPIRED, "expired");
     }
 
     #[test]

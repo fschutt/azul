@@ -16,7 +16,8 @@ use crate::ctl::providers::adapter::{
 };
 use crate::ctl::providers::configured::{secrets_file, Configured};
 use crate::ctl::providers::schema::{Capability, FieldSpec, Pager, ProviderType};
-use crate::ctl::providers::{Api, Auth, Credential, Endpoint};
+use crate::ctl::providers::{Answered, Api, Auth, Credential, Endpoint};
+use azlin_proto::outcome::{Classified, Failure};
 
 /// The type: id, label, capabilities, fields.
 pub const TYPE: ProviderType = ProviderType {
@@ -317,14 +318,18 @@ pub fn robot_state(status: Option<u16>, body: &Value) -> (String, Option<bool>) 
             };
             (st.to_string(), on)
         }
-        // no credentials, the API refused us: nothing known about the server
-        Some(401 | 403) | None => ("unknown".into(), None),
-        // K5: Robot down or limiting us says nothing about the server's firewall
-        Some(s @ (429 | 500..=599)) => (format!("unknown ({s})"), None),
-        Some(s) => {
-            let code = body["error"]["code"].as_str().unwrap_or("");
-            (format!("unavailable ({s} {code})"), Some(false))
-        }
+        // no answer
+        None => ("unknown".into(), None),
+        Some(s) => match Answered(s).failure() {
+            // no credentials, the API refused us: nothing known about the server
+            Failure::Denied => ("unknown".into(), None),
+            // K5: Robot down or limiting us says nothing about the server's firewall
+            Failure::Busy | Failure::NoAnswer => (format!("unknown ({s})"), None),
+            Failure::Rejected | Failure::NotSent => {
+                let code = body["error"]["code"].as_str().unwrap_or("");
+                (format!("unavailable ({s} {code})"), Some(false))
+            }
+        },
     }
 }
 

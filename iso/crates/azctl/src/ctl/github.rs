@@ -65,17 +65,17 @@ pub struct Artifact {
     /// GitHub deleted its files (they are kept for a limited time).
     #[serde(default)]
     pub expired: bool,
-    /// The size of its ZIP as GitHub lists it: what a download is held to.
-    #[serde(default)]
-    pub size_in_bytes: Option<u64>,
+    /// The size of its ZIP as GitHub lists it (`size_in_bytes`): what a download is held to.
+    #[serde(default, rename = "size_in_bytes")]
+    pub size: Option<azlin_proto::units::ByteSize>,
 }
 
 impl Artifact {
     /// The most bytes a download of this artifact may be: the size GitHub lists and a little more,
     /// else [`DOWNLOAD_MAX`], and never more than that.
     pub fn download_cap(&self) -> u64 {
-        self.size_in_bytes
-            .map_or(DOWNLOAD_MAX, |l| l.saturating_add(DOWNLOAD_SLACK))
+        self.size
+            .map_or(DOWNLOAD_MAX, |l| l.get().saturating_add(DOWNLOAD_SLACK))
             .min(DOWNLOAD_MAX)
     }
 }

@@ -333,7 +333,7 @@ async fn c2_15_a_download_longer_than_the_listed_size_is_refused_and_leaves_noth
         id: 9,
         name: "image-x".into(),
         expired: false,
-        size_in_bytes: Some(10),
+        size: Some(azlin_proto::units::ByteSize::new(10)),
     };
     assert_eq!(artifact.download_cap(), 10 + 1024 * 1024);
     let stage = tempfile::tempdir().unwrap();
@@ -355,7 +355,7 @@ fn c2_15_the_download_cap_is_the_listed_size_and_never_past_the_absolute_one() {
         id: 1,
         name: "x".into(),
         expired: false,
-        size_in_bytes: n,
+        size: n.map(azlin_proto::units::ByteSize::new),
     };
     assert_eq!(a(None).download_cap(), DOWNLOAD_MAX);
     assert_eq!(a(Some(0)).download_cap(), 1024 * 1024);

@@ -44,24 +44,6 @@ pub const CLASSIFIER: &[Allow] = &[
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(
-        "iso/crates/azctl/src/ctl/ops.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/ops.rs",
-        "a status number decided on",
-        3,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/out.rs",
-        "HranaError::Http(",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
         "iso/crates/azctl/src/ctl/prices.rs",
         "a statement failure classified by its message",
         1,
@@ -166,7 +148,7 @@ pub const CLASSIFIER: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azlin-proto/src/hrana.rs",
         "HranaError::Http(",
-        3,
+        4,
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(
@@ -773,13 +755,21 @@ pub const CFG_TEST_CUTS: &[Allow] = &[
     Allow::exactly("iso/crates/azinit/src/util/logging.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
 ];
 
-/// DONE_FROM_PASSES: 34 hits in 1 places
-pub const DONE_FROM_PASSES: &[Allow] = &[Allow::exactly(
-    "iso/crates/azctl/src/ctl/mod.rs",
-    "a done line made by hand",
-    34,
-    "RF34: the done line is action_text's, with its warnings",
-)];
+/// DONE_FROM_PASSES: 2 hits in 2 places
+pub const DONE_FROM_PASSES: &[Allow] = &[
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/mod.rs",
+        "a done line made by hand",
+        1,
+        "RF34: the per-node line of `secrets rotate node-admin`, not an action's summary",
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/out.rs",
+        "a done line made by hand",
+        1,
+        "RF34: out::done_line, the one place an action's done is written (C6-6)",
+    ),
+];
 
 /// REPORT_EXIT: 2 hits in 1 places
 pub const REPORT_EXIT: &[Allow] = &[Allow::exactly(

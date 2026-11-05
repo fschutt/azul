@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use crate::ctl::providers::adapter::{Adapter, Answer, ApiCheck, DnsCheckDoc, RecordSet, Zone};
 use crate::ctl::providers::configured::{secrets_file, Configured};
 use crate::ctl::providers::schema::{Capability, FieldSpec, Pager, ProviderType};
-use crate::ctl::providers::{page_path, Api, Auth, Credential, Endpoint, Probe};
+use crate::ctl::providers::{page_path, Answered, Api, Auth, Credential, Endpoint, Probe};
+use azlin_proto::outcome::{Classified, Failure};
 
 /// The type: id, label, capabilities, fields.
 pub const TYPE: ProviderType = ProviderType {
@@ -473,7 +474,7 @@ pub fn classify(p: &Probe, zone_id: Option<&str>, domain: &str) -> Answer {
                 zone_found,
             }
         }
-        401 | 403 => Answer::Denied,
+        s if Answered(s).failure() == Failure::Denied => Answer::Denied,
         300..=399 | 404 | 410 => Answer::Gone { status },
         _ => Answer::Error { status },
     }
