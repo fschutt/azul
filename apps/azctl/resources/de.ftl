@@ -2086,7 +2086,6 @@ azctl-network-use-api-tip = Macht diesen DNS-Dienst zu dem, den die Ausweicheint
 azctl-network-api-in-use = In Gebrauch.
 azctl-network-check-api = APIs prüfen
 azctl-network-check-api-tip = Fragt beide APIs, welche das eingerichtete Token beantwortet; ändert nichts.
-azctl-network-api-set = Gesetzt.
 azctl-network-col-api = API
 azctl-network-col-answer = Antwort
 azctl-network-col-asked = Gefragt
@@ -4091,3 +4090,5 @@ azctl-quit-running = { $label } läuft noch. Wenn Sie jetzt beenden, hält es do
 azctl-quit-stay = Offen lassen
 azctl-quit-go = Beenden
 azctl-quit-warn = Beenden lässt sich nicht rückgängig machen.
+
+azctl-job-providers-set = API des DNS-Anbieters wechseln

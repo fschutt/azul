@@ -2088,7 +2088,6 @@ azctl-network-use-api-tip = Makes this DNS service the one the failover records 
 azctl-network-api-in-use = In use.
 azctl-network-check-api = Check APIs
 azctl-network-check-api-tip = Asks both APIs which one answers the configured token; it changes nothing.
-azctl-network-api-set = Set.
 azctl-network-col-api = API
 azctl-network-col-answer = Answer
 azctl-network-col-asked = Asked
@@ -4093,3 +4092,5 @@ azctl-quit-running = { $label } is still running. If you quit now, it stops wher
 azctl-quit-stay = Keep open
 azctl-quit-go = Quit
 azctl-quit-warn = Quitting cannot be undone.
+
+azctl-job-providers-set = Switch the DNS provider's API

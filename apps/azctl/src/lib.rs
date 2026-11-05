@@ -2801,13 +2801,10 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             let args = vec!["dns".to_string(), "check".to_string()];
             run_check(app, s, info, "dns-check", Ok(args), Page::Settings);
         }
+        // a configuration change, not a check: its failure is shown as a failed change, and the
+        // Settings page, whose configuration says which API is in use, is read again after it
         Act::SetProviderField { provider, field, value } => {
-            let args = netops::provider_set_args(&provider, &field, &value);
-            run_check(app, s, info, "dns-api-set", Ok(args), Page::Settings);
-            // the configuration is read again at the next poll, with the API just set
-            if let Some(sl) = s.slots.get_mut("config") {
-                sl.fetched_at = None;
-            }
+            start_job(app, s, info, provider_set_spec(&provider, &field, &value));
         }
         Act::FirewallCheck => {
             let args = vec!["firewall".to_string(), "status".to_string()];
@@ -3204,6 +3201,22 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanUseLocal => plan(app, s, info, Ok(actions::dev_use_local())),
         Act::PlanUseDefault => plan(app, s, info, Ok(actions::dev_use_default())),
         Act::OpenAzDrive => submit(app, s, info, local::open_azdrive_args(), "dev open-azdrive", false),
+    }
+}
+
+/// "Use API": `providers set` on the DNS provider, which decides which API holds the failover
+/// zone. A change - its outcome (done, or why not) shows on Settings and the page is read again
+/// after it - not a check into a slot nothing renders (A1-6).
+fn provider_set_spec(provider: &str, field: &str, value: &str) -> JobSpec {
+    JobSpec {
+        purpose: Purpose::Submit { label: netops::PROVIDERS_SET.to_string() },
+        args: netops::provider_set_args(provider, field, value),
+        page: Page::Settings,
+        label: netops::PROVIDERS_SET.to_string(),
+        long: false,
+        with_env: true,
+        stdin: None,
+        vars: Vec::new(),
     }
 }
 
@@ -3971,6 +3984,25 @@ mod tests {
 
     fn order_request() -> ActionRequest {
         ActionRequest { kind: ActionKind::BlockOrder, args: words(&["block", "order"]) }
+    }
+
+    /// A1-6: "Use API" (`providers set`, which decides which API holds the failover zone) ran as a
+    /// check into a slot nothing renders: a failure was shown nowhere and a success as "Set."
+    /// forever. It is a change now: an outcome banner either way, the page read again, and a
+    /// second click while it runs starts nothing.
+    #[test]
+    fn a1_6_use_api_is_a_change_with_an_outcome_not_a_check() {
+        l10n::in_english();
+        let spec = provider_set_spec("dns1", "api", "cloud");
+        assert_eq!(spec.purpose, Purpose::Submit { label: "providers set".into() });
+        assert_eq!(spec.purpose.effect(), jobs::Effect::Change);
+        let args = ["providers", "set", "dns1", "--set", "api=cloud"];
+        assert_eq!(spec.args, words(&args));
+        assert_eq!(spec.page, Page::Settings);
+        assert_eq!(ui::action_words(&spec.label), "Switch the DNS provider's API", "words, not the command path");
+        let mut s = windowless();
+        s.jobs.push(in_flight(8, spec.purpose.clone(), &args, "dev"));
+        assert_eq!(admitted(&mut s, &spec, Some("dev")), None, "one click at a time");
     }
 
     /// A step of the recovery key, open and not ticked as stored.

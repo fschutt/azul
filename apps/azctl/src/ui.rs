@@ -1253,6 +1253,7 @@ pub fn action_words(label: &str) -> String {
         "alerts unmute" => "azctl-job-alerts-unmute",
         "config set" => "azctl-job-config-set",
         "disk compact --abort" => "azctl-job-disk-compact-abort",
+        "providers set" => "azctl-job-providers-set",
         "image import-ci" => "azctl-job-image-import-ci",
         "image reproduce" => "azctl-job-image-reproduce",
         "image sign" => "azctl-job-image-sign",

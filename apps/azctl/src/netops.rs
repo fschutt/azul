@@ -362,6 +362,9 @@ pub fn forget_request(name: &str, node: &str) -> Result<ActionRequest, String> {
     })
 }
 
+/// The label of the change `providers set` (what the outcome and the status bar call it).
+pub const PROVIDERS_SET: &str = "providers set";
+
 /// `providers set <provider> --set <field>=<value>`: one field of a provider that is no secret.
 #[must_use]
 pub fn provider_set_args(provider: &str, field: &str, value: &str) -> Vec<String> {
@@ -450,9 +453,6 @@ pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         primary("azctl-network-check-api", id::DNS_CHECK_RUN, app, Act::DnsCheck)
     });
     body.add_child(form_row(row));
-    if s.doc("dns-api-set").is_some() {
-        body.add_child(quiet(tr("azctl-network-api-set")));
-    }
     let mut head = Vec::new();
     let mut check = vcol("min-width: 0px;", Vec::new());
     if let Some(Body::DnsCheck(d)) = slot(s, app, "dns-check", "azctl-network-dns-check-slot", &mut check).map(|d| &d.body) {
