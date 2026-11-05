@@ -151,40 +151,298 @@ pub struct RestoreReport {
     /// (information: an older one was taken).
     #[serde(default)]
     pub passed_over: Vec<String>,
+    /// What the restore could not put back or could not verify, by kind and group: the one
+    /// vocabulary for it (RF34; a finding adds an entry here, never a sibling field and never a
+    /// clause of `passes`). `unverified` and `passed_over` above are two kinds of it in the shape
+    /// B4-2 first wrote them in; [`RestoreReport::all_shortfalls`] reads all three.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortfalls: Vec<Shortfall>,
+    /// How many objects could not be written, however many `failed` lists: it keeps the first
+    /// [`FAILED_SHOWN`] ([`RestoreReport::note_failed`]). 0 in a report from before the field;
+    /// [`RestoreReport::failed_count`] reads both.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_total: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The most failed objects a [`RestoreReport`] lists by name; `failed_total` counts them all.
+pub const FAILED_SHOWN: usize = 100;
+/// The most lines a [`Shortfall`] keeps of the things it counts (ids and hashes, never a key).
+pub const SHORTFALL_FIRST: usize = 20;
+/// The most entries a [`RestoreReport`] keeps per restore. Past it a new (kind, group) is counted
+/// in its kind's entry for the whole copy (`group: None`), so the report is bounded however many
+/// groups the copy has.
+pub const SHORTFALL_ENTRIES: usize = 256;
+
+/// What a restore could not put back or could not verify (RF34, class K31): the vocabulary of a
+/// composite result that is whole, degraded or failed. A restore with any kind that
+/// [`blocks_whole`](ShortfallKind::blocks_whole) is not a whole one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortfallKind {
+    /// Objects the restore could not write back (a list of them is `failed`; this counts the ones
+    /// a finding reports by group).
+    ObjectsFailed,
+    /// Objects the copy lists whose files are not in it.
+    ObjectsMissing,
+    /// Versions the copier set aside because their bytes did not read: the copy lacks them.
+    VersionsSetAside,
+    /// A group whose deletions no snapshot of the copy confirms: every deletion since each of its
+    /// objects was copied came back (the operator may accept that, and it is still reported).
+    DeletionsUnverified,
+    /// A snapshot of the copy the restore passed over as damaged or torn, and took an older good
+    /// one: information for the operator, no loss.
+    SnapshotPassedOver,
+    /// The snapshot a group's deletions come from is far older than the copy's last round.
+    SnapshotOlderThanCopy,
+    /// Sidecars (the file beside an object that names it) that could not be read.
+    SidecarUnreadable,
+    /// A kind a newer node wrote and this build does not know: it cannot say what is missing, so
+    /// the restore is not whole.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ShortfallKind {
+    /// Every kind, in the order `passes` names them.
+    pub const ALL: [ShortfallKind; 8] = [
+        ShortfallKind::DeletionsUnverified,
+        ShortfallKind::SnapshotOlderThanCopy,
+        ShortfallKind::ObjectsMissing,
+        ShortfallKind::VersionsSetAside,
+        ShortfallKind::SidecarUnreadable,
+        ShortfallKind::ObjectsFailed,
+        ShortfallKind::Unknown,
+        ShortfallKind::SnapshotPassedOver,
+    ];
+
+    /// Whether a restore with this shortfall is not whole. Only a snapshot passed over for an
+    /// older good one is no loss.
+    #[must_use]
+    pub const fn blocks_whole(self) -> bool {
+        !matches!(self, ShortfallKind::SnapshotPassedOver)
+    }
+
+    /// The name on the wire.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            ShortfallKind::ObjectsFailed => "objects_failed",
+            ShortfallKind::ObjectsMissing => "objects_missing",
+            ShortfallKind::VersionsSetAside => "versions_set_aside",
+            ShortfallKind::DeletionsUnverified => "deletions_unverified",
+            ShortfallKind::SnapshotPassedOver => "snapshot_passed_over",
+            ShortfallKind::SnapshotOlderThanCopy => "snapshot_older_than_copy",
+            ShortfallKind::SidecarUnreadable => "sidecar_unreadable",
+            ShortfallKind::Unknown => "unknown",
+        }
+    }
+
+    /// What its count counts, after the number.
+    #[must_use]
+    pub const fn what(self) -> &'static str {
+        match self {
+            ShortfallKind::ObjectsFailed => "object(s) could not be written back",
+            ShortfallKind::ObjectsMissing => "object(s) the copy lists are not in it",
+            ShortfallKind::VersionsSetAside => {
+                "version(s) the copier set aside are not in the copy"
+            }
+            ShortfallKind::DeletionsUnverified => "group(s) with deletions the copy cannot confirm",
+            ShortfallKind::SnapshotPassedOver => "snapshot(s) passed over for an older one",
+            ShortfallKind::SnapshotOlderThanCopy => {
+                "group(s) took their deletions from a snapshot far older than the copy"
+            }
+            ShortfallKind::SidecarUnreadable => "sidecar(s) could not be read",
+            ShortfallKind::Unknown => "shortfall(s) of a kind this build does not know",
+        }
+    }
+}
+
+/// One kind of shortfall in one group of the copy, with how many and the first few. A restore
+/// writes ONE event per (kind, group) with the count, never one per object, and `first` holds ids
+/// and hashes, never an object key (B4-6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct Shortfall {
+    pub kind: ShortfallKind,
+    /// The group of the copy (a directory of it) the shortfall is in; none: the copy as a whole.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// How many of them (objects, versions, snapshots, sidecars, groups).
+    #[serde(default)]
+    pub count: u64,
+    /// The first [`SHORTFALL_FIRST`] of them, a line each.
+    #[serde(default)]
+    pub first: Vec<String>,
+}
+
+impl Shortfall {
+    /// An entry of `kind` for `group` that counts nothing yet.
+    #[must_use]
+    pub fn new(kind: ShortfallKind, group: Option<&str>) -> Shortfall {
+        Shortfall {
+            kind,
+            group: group.map(str::to_string),
+            count: 0,
+            first: Vec::new(),
+        }
+    }
+
+    /// One more of it; the first [`SHORTFALL_FIRST`] keep their line.
+    pub fn note(&mut self, line: impl Into<String>) {
+        self.count = self.count.saturating_add(1);
+        if self.first.len() < SHORTFALL_FIRST {
+            self.first.push(line.into());
+        }
+    }
+
+    /// One more of `kind` in `group`, in the entry of `list` for that pair (made when there is
+    /// none). Past [`SHORTFALL_ENTRIES`] entries a new group is counted in the kind's entry for
+    /// the whole copy.
+    pub fn record(
+        list: &mut Vec<Shortfall>,
+        kind: ShortfallKind,
+        group: Option<&str>,
+        line: impl Into<String>,
+    ) {
+        let same = |s: &Shortfall, g: Option<&str>| s.kind == kind && s.group.as_deref() == g;
+        let at = match list.iter().position(|s| same(s, group)) {
+            Some(i) => i,
+            None => {
+                let group = if list.len() >= SHORTFALL_ENTRIES {
+                    None
+                } else {
+                    group
+                };
+                match list.iter().position(|s| same(s, group)) {
+                    Some(i) => i,
+                    None => {
+                        list.push(Shortfall::new(kind, group));
+                        list.len() - 1
+                    }
+                }
+            }
+        };
+        if let Some(entry) = list.get_mut(at) {
+            entry.note(line);
+        }
+    }
+
+    /// What an operator reads for the first of it: `group: line`.
+    #[must_use]
+    pub fn lead(&self) -> Option<String> {
+        match (&self.group, self.first.first()) {
+            (Some(g), Some(l)) => Some(format!("{g}: {l}")),
+            (Some(g), None) => Some(g.clone()),
+            (None, Some(l)) => Some(l.clone()),
+            (None, None) => None,
+        }
+    }
+}
+
+/// `n` shortfalls of `kind` in a line: `3 object(s) the copy lists are not in it (the first: ..)`;
+/// none when `all` has no entry of that kind.
+fn shortfall_line(kind: ShortfallKind, all: &[Shortfall]) -> Option<String> {
+    let of: Vec<&Shortfall> = all.iter().filter(|s| s.kind == kind).collect();
+    let first = of.first()?;
+    let n = of.iter().fold(0u64, |a, s| a.saturating_add(s.count));
+    Some(match first.lead() {
+        Some(lead) => format!("{n} {} (the first: {lead})", kind.what()),
+        None => format!("{n} {}", kind.what()),
+    })
+}
+
+/// A legacy line `group: why` as an entry of `kind`.
+fn fold_legacy(list: &mut Vec<Shortfall>, kind: ShortfallKind, line: &str) {
+    match line.split_once(": ") {
+        Some((group, why)) => Shortfall::record(list, kind, Some(group), why),
+        None => Shortfall::record(list, kind, None, line),
+    }
 }
 
 impl RestoreReport {
-    /// See [`RestoreState::passes`].
+    /// See [`RestoreState::passes`]: the ONE exit of the CLI, the drill, the GUI and the
+    /// announcement (RF34). Nothing else reads `failed` or a shortfall to say "whole".
     pub fn passes(&self) -> Result<String, String> {
         let here = self.done.saturating_add(self.kept);
         // a restore of nothing passed over nothing (TESTREVIEW27 drill_tests.rs:98)
         if self.total == 0 {
             return Err("the copy listed no object to restore".into());
         }
-        if let Some(first) = self.unverified.first() {
-            return Err(format!(
-                "{} group(s) with deletions the copy cannot confirm (the first: {first})",
-                self.unverified.len()
-            ));
-        }
-        if self.failed.is_empty() && here == self.total {
-            Ok(format!(
+        let all = self.all_shortfalls();
+        let mut why: Vec<String> = ShortfallKind::ALL
+            .iter()
+            .filter(|k| k.blocks_whole() && **k != ShortfallKind::ObjectsFailed)
+            .filter_map(|k| shortfall_line(*k, &all))
+            .collect();
+        let failed = self.failed_count();
+        if failed == 0 && here == self.total && why.is_empty() {
+            return Ok(format!(
                 "{} of {} objects written back, {} kept as newer",
                 self.done, self.total, self.kept
-            ))
-        } else {
-            Err(format!(
-                "{} of {} objects written back, {} kept as newer, {} failed{}",
+            ));
+        }
+        if failed > 0 || here != self.total {
+            why.push(format!(
+                "{} of {} objects written back, {} kept as newer, {failed} failed{}",
                 self.done,
                 self.total,
                 self.kept,
-                self.failed.len(),
-                self.failed
-                    .first()
+                self.first_failed()
                     .map(|f| format!(" (the first: {f})"))
                     .unwrap_or_default()
-            ))
+            ));
         }
+        Err(why.join("; "))
+    }
+
+    /// Every shortfall of the restore in the one vocabulary: `shortfalls`, and the lines of
+    /// `unverified` (deletions unverified) and `passed_over` (snapshots passed over) as entries.
+    #[must_use]
+    pub fn all_shortfalls(&self) -> Vec<Shortfall> {
+        let mut out = self.shortfalls.clone();
+        for line in &self.unverified {
+            fold_legacy(&mut out, ShortfallKind::DeletionsUnverified, line);
+        }
+        for line in &self.passed_over {
+            fold_legacy(&mut out, ShortfallKind::SnapshotPassedOver, line);
+        }
+        out
+    }
+
+    /// How many objects could not be written: the larger of `failed_total` and the list, and the
+    /// objects shortfalls of that kind count.
+    #[must_use]
+    pub fn failed_count(&self) -> u64 {
+        let listed = u64::try_from(self.failed.len()).unwrap_or(u64::MAX);
+        let by_group = self
+            .shortfalls
+            .iter()
+            .filter(|s| s.kind == ShortfallKind::ObjectsFailed)
+            .fold(0u64, |a, s| a.saturating_add(s.count));
+        self.failed_total.max(listed).saturating_add(by_group)
+    }
+
+    /// An object that could not be written: counted, and listed while fewer than
+    /// [`FAILED_SHOWN`] are (a restore of a million failures is a report of a few kilobytes).
+    pub fn note_failed(&mut self, line: impl Into<String>) {
+        self.failed_total = self.failed_total.saturating_add(1);
+        if self.failed.len() < FAILED_SHOWN {
+            self.failed.push(line.into());
+        }
+    }
+
+    /// The first failed object's line, wherever the report keeps it.
+    fn first_failed(&self) -> Option<String> {
+        self.failed.first().cloned().or_else(|| {
+            self.shortfalls
+                .iter()
+                .find(|s| s.kind == ShortfallKind::ObjectsFailed)
+                .and_then(Shortfall::lead)
+        })
     }
 }
 

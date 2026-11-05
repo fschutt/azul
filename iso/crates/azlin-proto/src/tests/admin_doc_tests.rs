@@ -478,3 +478,197 @@ fn k9_6_the_firewall_and_the_vlan_have_their_own_states() {
     assert!(serde_json::from_value::<VlanState>(json!("on")).is_err());
     assert!(serde_json::from_value::<FirewallState>(json!("up")).is_err());
 }
+
+// ---- RF34 (ARCH28, class K31): a composite result is whole, degraded or failed -----------------
+
+/// The kinds are the enum: every variant is listed once in `ALL` (an exhaustive `match` here, so
+/// a new kind that is not listed does not compile), and a kind's name is its wire name.
+#[test]
+fn rf34_every_shortfall_kind_is_listed_once_and_named_as_on_the_wire() {
+    fn index(k: ShortfallKind) -> usize {
+        match k {
+            ShortfallKind::ObjectsFailed => 0,
+            ShortfallKind::ObjectsMissing => 1,
+            ShortfallKind::VersionsSetAside => 2,
+            ShortfallKind::DeletionsUnverified => 3,
+            ShortfallKind::SnapshotPassedOver => 4,
+            ShortfallKind::SnapshotOlderThanCopy => 5,
+            ShortfallKind::SidecarUnreadable => 6,
+            ShortfallKind::Unknown => 7,
+        }
+    }
+    let mut seen = [0u8; 8];
+    for k in ShortfallKind::ALL {
+        seen[index(k)] += 1;
+        assert_eq!(serde_json::to_value(k).unwrap(), json!(k.name()), "{k:?}");
+        assert!(!k.what().is_empty(), "{k:?}");
+    }
+    assert_eq!(seen, [1; 8], "ALL lists each kind once");
+}
+
+/// `passes()` is the one exit: a restore that wrote every object and failed none is not whole with
+/// any shortfall that loses something, and the line names the kind and the first of it. A snapshot
+/// passed over for an older good one is information.
+#[test]
+fn rf34_a_shortfall_of_any_blocking_kind_makes_the_restore_not_whole() {
+    for kind in ShortfallKind::ALL {
+        let mut r = report(5, 5, 0, &[]);
+        Shortfall::record(
+            &mut r.shortfalls,
+            kind,
+            Some("groups/000001-aa/"),
+            "e3b0c442",
+        );
+        let got = RestoreState::Done(r).passes();
+        if kind == ShortfallKind::ObjectsFailed {
+            // the objects that could not be written are the report's counts line
+            let why = got.unwrap_err();
+            assert!(
+                why.contains("1 failed")
+                    && why.contains("(the first: groups/000001-aa/: e3b0c442)"),
+                "{kind:?}: {why}"
+            );
+        } else if kind.blocks_whole() {
+            let why = got.unwrap_err();
+            assert!(
+                why.contains(kind.what()) && why.contains("groups/000001-aa/: e3b0c442"),
+                "{kind:?}: {why}"
+            );
+        } else {
+            assert!(got.is_ok(), "{kind:?} is information: {got:?}");
+        }
+    }
+    // an entry that counts nothing yet still blocks: it exists because something was found
+    let mut r = report(5, 5, 0, &[]);
+    r.shortfalls
+        .push(Shortfall::new(ShortfallKind::ObjectsMissing, None));
+    assert!(r.passes().is_err());
+}
+
+/// B4-2 wrote two lists; they are two kinds of shortfall, and the line `passes()` says for them is
+/// the one the lists gave.
+#[test]
+fn rf34_the_b4_2_lists_are_two_kinds_of_shortfall() {
+    let mut r = report(5, 5, 0, &[]);
+    r.unverified = vec![
+        "groups/000001-aa/: no snapshot checks".into(),
+        "groups/000002-bb/: no snapshot checks".into(),
+    ];
+    r.passed_over = vec!["root: snap-1.db: no .json beside it".into()];
+    let all = r.all_shortfalls();
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert_eq!(all[0].kind, ShortfallKind::DeletionsUnverified);
+    assert_eq!(all[0].group.as_deref(), Some("groups/000001-aa/"));
+    assert_eq!(all[0].first, vec!["no snapshot checks".to_string()]);
+    assert_eq!(all[2].kind, ShortfallKind::SnapshotPassedOver);
+    assert_eq!(
+        all[2].first,
+        vec!["snap-1.db: no .json beside it".to_string()]
+    );
+    assert_eq!(
+        r.passes().unwrap_err(),
+        "2 group(s) with deletions the copy cannot confirm \
+         (the first: groups/000001-aa/: no snapshot checks)"
+    );
+    // the same restore reported through `shortfalls` says the same
+    let mut now = report(5, 5, 0, &[]);
+    Shortfall::record(
+        &mut now.shortfalls,
+        ShortfallKind::DeletionsUnverified,
+        Some("groups/000001-aa/"),
+        "no snapshot checks",
+    );
+    Shortfall::record(
+        &mut now.shortfalls,
+        ShortfallKind::DeletionsUnverified,
+        Some("groups/000002-bb/"),
+        "no snapshot checks",
+    );
+    assert_eq!(now.passes(), r.passes());
+}
+
+/// K7 (the lane-2 follow-up of RF34): a restore of a million failures is a report of a few
+/// kilobytes, counted whole.
+#[test]
+fn rf34_a_million_failures_serialise_in_bounded_size() {
+    let mut r = report(0, 1_000_000, 0, &[]);
+    for i in 0..1_000_000u32 {
+        r.note_failed(format!("d-a/k{i}: 500"));
+    }
+    assert_eq!(r.failed.len(), FAILED_SHOWN);
+    assert_eq!(r.failed_total, 1_000_000);
+    assert_eq!(r.failed_count(), 1_000_000);
+    let wire = serde_json::to_string(&r).unwrap();
+    assert!(wire.len() < 16 * 1024, "{} bytes", wire.len());
+    let why = r.passes().unwrap_err();
+    assert!(
+        why.contains("1000000 failed") && why.contains("(the first: d-a/k0: 500)"),
+        "{why}"
+    );
+    // a report from before the count has only the list, and counts from it
+    let mut old = report(0, 3, 0, &["d-a/x: 500", "d-a/y: 500"]);
+    assert_eq!(old.failed_total, 0);
+    assert_eq!(old.failed_count(), 2);
+    old.note_failed("d-a/z: 500");
+    assert_eq!(old.failed_count(), 3);
+}
+
+/// A shortfall keeps the first few lines and the whole count; the entries of a big copy stay
+/// bounded and lose nothing from the count.
+#[test]
+fn rf34_a_shortfall_keeps_the_first_lines_and_the_whole_count() {
+    let mut s = Shortfall::new(ShortfallKind::SidecarUnreadable, Some("groups/000001-aa/"));
+    for i in 0..50 {
+        s.note(format!("id{i}"));
+    }
+    assert_eq!(s.count, 50);
+    assert_eq!(s.first.len(), SHORTFALL_FIRST);
+    assert_eq!(s.first[0], "id0");
+    let mut list = Vec::new();
+    for g in 0..10_000 {
+        Shortfall::record(
+            &mut list,
+            ShortfallKind::ObjectsMissing,
+            Some(&format!("groups/{g:06}/")),
+            format!("id{g}"),
+        );
+    }
+    assert!(
+        list.len() <= SHORTFALL_ENTRIES + ShortfallKind::ALL.len(),
+        "{}",
+        list.len()
+    );
+    assert_eq!(list.iter().map(|s| s.count).sum::<u64>(), 10_000);
+    assert!(list.iter().all(|s| s.first.len() <= SHORTFALL_FIRST));
+}
+
+/// A report from a node before the fields reads, an empty report writes neither, and a kind a
+/// newer node wrote is a shortfall this build cannot describe: not whole.
+#[test]
+fn rf34_a_report_from_before_reads_and_a_kind_from_after_is_not_whole() {
+    let mut wire = serde_json::to_value(report(1, 1, 0, &[])).unwrap();
+    assert!(
+        wire.get("shortfalls").is_none() && wire.get("failed_total").is_none(),
+        "an empty report writes neither: {wire}"
+    );
+    let read: RestoreReport = serde_json::from_value(wire.clone()).unwrap();
+    assert!(read.shortfalls.is_empty() && read.failed_total == 0);
+    assert!(read.passes().is_ok());
+    wire["shortfalls"] =
+        json!([{"kind": "from_the_future", "group": null, "count": 2, "first": []}]);
+    let read: RestoreReport = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.shortfalls[0].kind, ShortfallKind::Unknown);
+    assert!(read.passes().is_err());
+    // a done restore with shortfalls reads back as itself, under deny_unknown_fields
+    let mut r = report(2, 2, 0, &[]);
+    Shortfall::record(
+        &mut r.shortfalls,
+        ShortfallKind::VersionsSetAside,
+        None,
+        "d-a/3f2a",
+    );
+    r.note_failed("d-a/k: 500");
+    let st = RestoreState::Done(r);
+    let back: RestoreState = serde_json::from_value(serde_json::to_value(&st).unwrap()).unwrap();
+    assert_eq!(back, st);
+}

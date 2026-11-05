@@ -3725,6 +3725,8 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         writing_ms: Millis::new(writing_ms),
         unverified,
         passed_over,
+        // RF34: `shortfalls` and `failed_total` (B4-3/B4-4 report through them)
+        ..Default::default()
     };
     progress(RestoreState::Done(report.clone()));
     // a restore is what a disaster ends with: it reaches node_events either way
