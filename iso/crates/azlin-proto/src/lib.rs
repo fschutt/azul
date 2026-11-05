@@ -47,6 +47,7 @@ pub mod hrana;
 pub mod hwcheck;
 pub mod image;
 pub mod ingest;
+pub mod interfaces;
 pub mod inventory;
 pub mod kernel_needs;
 pub mod keys;
