@@ -7,8 +7,14 @@
 //!   [`Suite::add`] with a result that may be `Ok`) is the legacy form. Each file counts its calls;
 //!   a new one fails until it is `Suite::run` (with the evidence it looked at), and a count that
 //!   went down must be edited down in the commit that migrated the scenario.
+//! - `rf11_no_harness_observation_defaults_to_empty` (AR6 G4, X-AR3-NE6): an observation that is
+//!   missing must not read as a default (`unwrap_or_default`, a literal in `unwrap_or` / `map_or`,
+//!   `.ok().flatten()`, `Err(_) =>`). The first version knew one spelling and cut each file at its
+//!   first test module; this one reads the lexer's code of every harness file, tells an answer's
+//!   field and a header from any other read, and counts the debt per file and kind (a count that
+//!   only goes down); a site states `// collapse-ok: <why>` to leave it.
 
-use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
+use azlin_proto::pins::gate::{self, Allow, Code, Gate, Hit, Needle, Root};
 use azlin_proto::pins::source::{self, Tok};
 
 /// azctl, where the harness and the few suites outside it are.
@@ -284,4 +290,488 @@ fn ar3_3_the_legacy_needle_counts_run_text_and_add_calls_that_may_pass() {
     // two calls on one line count twice; a call split over lines counts at its method's line
     let src = "fn a() { s.run_text(\"x\", f); s.run_text(\"y\", g); }\nfn b() {\n    s\n        .run_text(\"z\", h)\n        .await;\n}\n";
     assert_eq!(legacy_passes(&gate::code(src)), vec![1, 1, 4]);
+}
+
+// ---- RF11 / AR6 G4: no harness observation defaults ---------------------------------------------
+
+/// The harness: what azctl compiles under `ctl/testing/`.
+const HARNESS: &str = "iso/crates/azctl/src/ctl/testing/";
+
+/// The harness's files as every gate reads them (`pins::gate::files`: comments and test items
+/// blanked by the lexer, so what follows a test module in the middle of a file is read too - the
+/// first version of this gate cut each file at its first `#[cfg(test)]\nmod ` as text, X-AR3-NE1).
+pub(crate) fn harness_files() -> Vec<Code> {
+    let files: Vec<Code> = gate::files(&[AZCTL])
+        .into_iter()
+        .filter(|f| f.rel.starts_with(HARNESS))
+        .collect();
+    assert!(
+        files.len() >= 30,
+        "the gate read the harness: {} files",
+        files.len()
+    );
+    files
+}
+
+/// The start of the receiver chain that ends just before the `.` at `dot`: back over the
+/// identifiers, paths, calls and indexing of one expression, to the token after the delimiter that
+/// opened it (`=`, `,`, `(`, `;`, an operator or a keyword). The same reading as the statement-level
+/// gate `ar3_2_no_decision_read_is_defaulted` has of a chain.
+fn chain_start(t: &[(Tok, usize)], dot: usize) -> usize {
+    let mut depth = 0i32;
+    let mut i = dot;
+    while i > 0 {
+        match &t[i - 1].0 {
+            Tok::Punct(')' | ']' | '}') => depth += 1,
+            Tok::Punct('(' | '[' | '{') => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            Tok::Punct(',' | ';' | '=' | '|' | '&') if depth == 0 => break,
+            Tok::Ident(w)
+                if depth == 0
+                    && matches!(
+                        w.as_str(),
+                        "let"
+                            | "return"
+                            | "in"
+                            | "if"
+                            | "match"
+                            | "while"
+                            | "for"
+                            | "else"
+                            | "move"
+                            | "break"
+                    ) =>
+            {
+                break
+            }
+            _ => {}
+        }
+        i -= 1;
+    }
+    i
+}
+
+/// What a literal default defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    /// A field of a JSON answer read by name (`v["id"].as_str().unwrap_or("")`).
+    Field,
+    /// A response header (`header(&r.1, "etag").unwrap_or("")`).
+    Header,
+    /// Any other read.
+    Other,
+}
+
+/// The accessors of a JSON `Value` a field is read with.
+const FIELD_ACCESSORS: [&str; 7] = [
+    "as_str",
+    "as_u64",
+    "as_i64",
+    "as_bool",
+    "as_f64",
+    "as_array",
+    "as_object",
+];
+
+fn is_literal(t: &Tok) -> bool {
+    match t {
+        Tok::Ident(w) => w.starts_with(|c: char| c.is_ascii_digit()) || w == "false" || w == "true",
+        Tok::Str(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether the call whose `(` is `t[open]` starts with one literal argument: a number, a minus and
+/// a number, `true`, `false` or a string, then `,` or `)`.
+fn first_argument_is_literal(t: &[(Tok, usize)], open: usize) -> bool {
+    let mut k = open + 1;
+    if t.get(k).is_some_and(|x| x.0.is_punct('-')) {
+        k += 1;
+    }
+    t.get(k).is_some_and(|x| is_literal(&x.0))
+        && t.get(k + 1)
+            .is_some_and(|x| x.0.is_punct(',') || x.0.is_punct(')'))
+}
+
+/// Each `.unwrap_or(<literal>)` and `.map_or(<literal>, ..)` of `code`: its line, and what its
+/// receiver chain reads.
+fn literal_defaults(code: &str) -> Vec<(usize, Family)> {
+    let t = tokens(code);
+    let mut out = Vec::new();
+    for i in 1..t.len().saturating_sub(2) {
+        let Some(name) = t[i].0.ident() else { continue };
+        if !(name == "unwrap_or" || name == "map_or")
+            || !t[i - 1].0.is_punct('.')
+            || !t[i + 1].0.is_punct('(')
+            || !first_argument_is_literal(&t, i + 1)
+        {
+            continue;
+        }
+        let start = chain_start(&t, i - 1);
+        let chain: Vec<&str> = t[start..i - 1].iter().filter_map(|x| x.0.ident()).collect();
+        let family = if chain.iter().any(|w| FIELD_ACCESSORS.contains(w)) {
+            Family::Field
+        } else if chain.contains(&"header") {
+            Family::Header
+        } else {
+            Family::Other
+        };
+        out.push((t[i].1, family));
+    }
+    out
+}
+
+fn family_lines(code: &str, want: Family) -> Vec<usize> {
+    literal_defaults(code)
+        .into_iter()
+        .filter(|(_, f)| *f == want)
+        .map(|(line, _)| line)
+        .collect()
+}
+
+fn field_default_lines(code: &str) -> Vec<usize> {
+    family_lines(code, Family::Field)
+}
+
+fn header_default_lines(code: &str) -> Vec<usize> {
+    family_lines(code, Family::Header)
+}
+
+fn literal_default_lines(code: &str) -> Vec<usize> {
+    family_lines(code, Family::Other)
+}
+
+/// `unwrap_or_default`: the spelling the first version of this gate knew.
+fn unwrap_or_default_lines(code: &str) -> Vec<usize> {
+    tokens(code)
+        .into_iter()
+        .filter(|(t, _)| t.is_ident("unwrap_or_default"))
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// `.ok().flatten()`: a failed read and an absent value, both read as none.
+fn ok_flatten_lines(code: &str) -> Vec<usize> {
+    let t = tokens(code);
+    let mut out = Vec::new();
+    for i in 0..t.len().saturating_sub(6) {
+        if t[i].0.is_punct('.')
+            && t[i + 1].0.is_ident("ok")
+            && t[i + 2].0.is_punct('(')
+            && t[i + 3].0.is_punct(')')
+            && t[i + 4].0.is_punct('.')
+            && t[i + 5].0.is_ident("flatten")
+        {
+            out.push(t[i + 1].1);
+        }
+    }
+    out
+}
+
+/// `Err(_) =>`: an arm that takes a failure of any kind as one outcome.
+fn any_error_lines(code: &str) -> Vec<usize> {
+    let t = tokens(code);
+    let mut out = Vec::new();
+    for i in 0..t.len().saturating_sub(5) {
+        if t[i].0.is_ident("Err")
+            && t[i + 1].0.is_punct('(')
+            && t[i + 2].0.is_ident("_")
+            && t[i + 3].0.is_punct(')')
+            && t[i + 4].0.is_punct('=')
+            && t[i + 5].0.is_punct('>')
+        {
+            out.push(t[i].1);
+        }
+    }
+    out
+}
+
+const UNWRAP_OR_DEFAULT: &str = "unwrap_or_default (an observation that defaults to empty)";
+const FIELD_DEFAULT: &str = "an answer's field read by name with a literal default";
+const HEADER_DEFAULT: &str = "a response header read with a literal default";
+const LITERAL_DEFAULT: &str = "another read with a literal default (unwrap_or(0), map_or(-1, ..))";
+const OK_FLATTEN: &str = ".ok().flatten()";
+const ANY_ERROR: &str = "Err(_) => (a failure of any kind is one outcome)";
+
+fn lines(cases: &[&str]) -> Vec<String> {
+    cases.iter().map(|c| c.to_string()).collect()
+}
+
+/// The six spellings of an observation that reads as a default when it is missing, each with its
+/// own planted and clean cases.
+fn defaulting_needles() -> Vec<Needle> {
+    vec![
+        Needle::spanning(
+            UNWRAP_OR_DEFAULT,
+            unwrap_or_default_lines,
+            &lines(&["    let s = std::fs::read_to_string(p).unwrap_or_default();"]),
+            &lines(&[
+                "    let s = std::fs::read_to_string(p).unwrap_or_else(|_| \"?\".into());",
+                "    let unwrap_or_default_calls = 3;",
+            ]),
+        ),
+        Needle::spanning(
+            FIELD_DEFAULT,
+            field_default_lines,
+            &lines(&[
+                "    let n = v[\"count\"].as_u64().unwrap_or(0);",
+                "    let id = v[\"drive\"][\"id\"].as_str().unwrap_or(\"\").to_string();",
+                "    let n = v[\"nodes\"].as_array().map_or(0, Vec::len);",
+                "    let up = v[\"dev\"][\"running\"]\n        .as_bool()\n        .unwrap_or(false);",
+            ]),
+            &lines(&[
+                "    let n = v[\"count\"].as_u64().ok_or(\"no count\")?;",
+                "    let n = other.unwrap_or(0);",
+                "    let n = v[\"count\"].as_u64().unwrap_or(limit);",
+            ]),
+        ),
+        Needle::spanning(
+            HEADER_DEFAULT,
+            header_default_lines,
+            &lines(&[
+                "    let etag = header(&r.1, \"etag\").unwrap_or(\"\").to_string();",
+                "    let etag = super::header(&r.1, \"etag\")\n        .unwrap_or(\"\")\n        .to_string();",
+            ]),
+            &lines(&[
+                "    let etag = header(&r.1, \"etag\").ok_or(\"no etag\")?;",
+                "    let n = other.unwrap_or(0);",
+            ]),
+        ),
+        Needle::spanning(
+            LITERAL_DEFAULT,
+            literal_default_lines,
+            &lines(&[
+                "    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);",
+                "    let code = o.status.code().unwrap_or(-1);",
+                "    let n = rows.first().map_or(-1, |r| r.i64(\"n\"));",
+                "    let on = s.release.as_deref().unwrap_or(\"-\");",
+            ]),
+            &lines(&[
+                "    let n = x.unwrap_or(limit);",
+                "    let v = a[\"x\"].as_u64().unwrap_or(0);",
+                "    let t = header(&r, \"etag\").unwrap_or(\"\");",
+            ]),
+        ),
+        Needle::spanning(
+            OK_FLATTEN,
+            ok_flatten_lines,
+            &lines(&["    let s = f().await.ok().flatten();"]),
+            &lines(&[
+                "    let s = f().await.ok();",
+                "    let s = f().await.flatten();",
+            ]),
+        ),
+        Needle::spanning(
+            ANY_ERROR,
+            any_error_lines,
+            &lines(&["        Err(_) => None,", "        Ok(0) | Err(_) => break,"]),
+            &lines(&[
+                "        Err(e) => return Err(e.to_string()),",
+                "        Ok(_) => {}",
+            ]),
+        ),
+    ]
+}
+
+/// Whether the site says why a missing value may read as a default: its line, or the block of
+/// comment lines just above it, says `// collapse-ok: <why>` (rule 8) or `// policy: <why>` (the
+/// statement-level gate's exit) with a reason. Such a site is judged, and is not debt. Only a
+/// comment of its own counts above, so one statement's note does not cover the next statement.
+fn stated(file: &Code, line: usize) -> bool {
+    let src: Vec<&str> = file.source.lines().collect();
+    let at = |l: usize| l.checked_sub(1).and_then(|i| src.get(i)).copied();
+    let says = |text: &str| {
+        ["// collapse-ok:", "// policy:"].iter().any(|marker| {
+            text.split_once(marker)
+                .is_some_and(|(_, why)| !why.trim().is_empty())
+        })
+    };
+    if at(line).is_some_and(says) {
+        return true;
+    }
+    let mut above = line.saturating_sub(1);
+    while let Some(text) = at(above).filter(|t| t.trim_start().starts_with("//")) {
+        if says(text) {
+            return true;
+        }
+        above -= 1;
+    }
+    false
+}
+
+/// The hits of `needles` over `files`, minus the ones that state their reason at the site.
+fn unstated_hits(files: &[Code], needles: &[Needle]) -> Vec<Hit> {
+    gate::hits(files, needles)
+        .into_iter()
+        .filter(|h| {
+            files
+                .iter()
+                .find(|f| f.rel == h.rel)
+                .is_some_and(|f| !stated(f, h.line))
+        })
+        .collect()
+}
+
+/// What the table's reasons begin with: a judged input, or debt (an observation read with a
+/// default, not judged yet).
+const KINDS: [&str; 2] = ["input:", "debt:"];
+
+/// The shared reason of the literal defaults whose files hold both kinds.
+const OTHER_DEBT: &str = "debt: a count, flag, status or size read with a literal default (a missing one reads 0, -1 or false) beside inputs of the harness itself; the lane that converts the file judges each site, and states an input with `// collapse-ok:`";
+
+/// The debt of the harness, measured with the gate's own needles (2026-11-05): every site of the
+/// six spellings in `ctl/testing/`, per file, with its kind. An `input:` row is judged (the reason
+/// says why a missing value is the right default); a `debt:` row is an observation read with a
+/// default that nobody has judged yet - a lane that converts a file to `Suite::run` and typed
+/// documents lowers its rows in the same commit. A new site fails until it is a row, or states
+/// `// collapse-ok: <why>` at the site.
+const DEFAULT_ALLOWS: &[Allow] = &[
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/acme_mock.rs", UNWRAP_OR_DEFAULT, 1, "input: the mock CA reading a request"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/acme_mock.rs", ANY_ERROR, 1, "input: the mock CA answers a request whose body could not be read with 413"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", FIELD_DEFAULT, 13, "debt: a node's admin documents and the token server's answers read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", HEADER_DEFAULT, 8, "debt: an S3 answer's etag and x-azlin-* headers read by name; an absent one reads empty (B30-ORACLES-A converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", LITERAL_DEFAULT, 15, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", ANY_ERROR, 5, "debt: two timeouts' Elapsed, two leader lookups that failed (read as no victim) and a disk row that failed (read as empty)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_ops.rs", UNWRAP_OR_DEFAULT, 1, "input: the half of the harness's own node.toml text"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_ops.rs", LITERAL_DEFAULT, 4, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1.rs", FIELD_DEFAULT, 9, "debt: a node's admin documents (the map epoch, the progress) read by name; a missing field reads as the default (B30-ORACLES-B moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1.rs", HEADER_DEFAULT, 9, "debt: an S3 answer's etag and x-azlin-error headers read by name; an absent one reads empty (B30-ORACLES-B converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1.rs", LITERAL_DEFAULT, 17, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1.rs", ANY_ERROR, 4, "debt: retry loops that ask again until their deadline, a listing that reads as empty while the node does not answer (its callers wait and say what they saw) and a read that timed out inside a loop"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/ops.rs", UNWRAP_OR_DEFAULT, 2, "input: parsing the harness's own endpoint"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/ops.rs", LITERAL_DEFAULT, 5, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/ops.rs", ANY_ERROR, 5, "debt: a full filler disk ends the write loop, two PUT timeouts, a failed PUT ignored while the node is gone, and a read error that ends a drain"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/review27.rs", UNWRAP_OR_DEFAULT, 1, "input: an environment switch, an input"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/review27.rs", HEADER_DEFAULT, 1, "debt: an S3 answer's etag read by name; an absent one reads empty (B30-ORACLES-B converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/review27.rs", LITERAL_DEFAULT, 3, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/review27.rs", OK_FLATTEN, 1, "debt: a failed read of the lifecycle row reads as none seen (B30-ORACLES-B)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos_v1/review27.rs", ANY_ERROR, 9, "debt: eight timeouts' Elapsed read as `no answer in N s` and a failed PUT in a loop that is not counted as answered"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/cli.rs", FIELD_DEFAULT, 14, "debt: azctl's JSON output and the signup answers read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/cli.rs", LITERAL_DEFAULT, 6, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/cli_dev.rs", FIELD_DEFAULT, 7, "debt: dev's status JSON read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/cli_dev.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/contract.rs", UNWRAP_OR_DEFAULT, 1, "input: an absent list of names (no switches) is the contract's empty list"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/contract.rs", FIELD_DEFAULT, 6, "debt: the contract's offers and methods read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/contract.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/dev_helpers.rs", UNWRAP_OR_DEFAULT, 1, "input: the body of a refusal, only shown"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/dev_helpers.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/differential.rs", HEADER_DEFAULT, 1, "debt: an S3 answer's header read by name; an absent one reads empty (B30-ORACLES-A converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/differential.rs", LITERAL_DEFAULT, 2, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", UNWRAP_OR_DEFAULT, 2, "input: a client's absent session token for a tool's environment"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", FIELD_DEFAULT, 57, "debt: the token server's answers (signup, checkout, share, key) read by name; a missing field reads as the default (B30-ORACLES-B moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", HEADER_DEFAULT, 15, "debt: an S3 answer's etag, content-length and last-modified read by name; an absent one reads empty (B30-ORACLES-B converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e_archive.rs", FIELD_DEFAULT, 7, "debt: the signup and archive answers read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/invariants.rs", HEADER_DEFAULT, 3, "debt: the I4 comparison's content-length, last-modified and etag of each node (all absent reads equal: C3-3) read by name; an absent one reads empty (B30-ORACLES-A converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/invariants.rs", LITERAL_DEFAULT, 8, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/invariants.rs", ANY_ERROR, 1, "debt: a failed request reads as status 0 in a poll"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/isolation.rs", FIELD_DEFAULT, 12, "debt: the signup, share and key answers read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/isolation.rs", HEADER_DEFAULT, 2, "debt: an S3 answer's headers read by name; an absent one reads empty (B30-ORACLES-A converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/kernel.rs", UNWRAP_OR_DEFAULT, 1, "input: the console's lines are only looked for: an unreadable console finds none, which fails"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/kernel.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/load.rs", UNWRAP_OR_DEFAULT, 1, "input: a range of the load's own body"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/load.rs", HEADER_DEFAULT, 4, "debt: the x-azlin-error code of a reply read by name; an absent one reads empty (B30-ORACLES-A converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/load.rs", ANY_ERROR, 1, "input: a timeout's Elapsed is the attempt's transport failure `timeout`"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/money.rs", FIELD_DEFAULT, 9, "debt: the money flow's answers and the books' rows read by name; a missing field reads as the default (B30-ORACLES-B moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/money.rs", LITERAL_DEFAULT, 4, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/purchase.rs", FIELD_DEFAULT, 41, "debt: the purchase flow's answers (checkout, ladder, webhooks, keys) read by name; a missing field reads as the default (B30-ORACLES-B moves the file to typed documents and Suite::run)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/purchase.rs", HEADER_DEFAULT, 1, "debt: an answer's header read by name; an absent one reads empty (B30-ORACLES-B converts the checks to Evidence)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/purchase.rs", LITERAL_DEFAULT, 5, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/s3tests.rs", LITERAL_DEFAULT, 3, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/sim.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/sim_store.rs", UNWRAP_OR_DEFAULT, 3, "input: the simulation's own setup: a server's key (the key map, the strays of a disk the simulation holds), and a slice from at most its length"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/sim_store.rs", LITERAL_DEFAULT, 21, "input: the simulation's own state: a model lookup (a server with no writes yet, a chunk nobody holds, a try count) and a slice of its own hashes read 0, empty or the neutral value by construction"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/soak.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/soak.rs", ANY_ERROR, 1, "input: a node may be down right now; the final pass decides whether the object is lost (said in the code)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/store_view.rs", LITERAL_DEFAULT, 6, OTHER_DEBT),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/store_view.rs", OK_FLATTEN, 1, "debt: a failed read of the held map reads as not usable (B30-ORACLES-A)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/warp.rs", UNWRAP_OR_DEFAULT, 1, "input: a build directory, an input"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/warp.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
+];
+
+#[test]
+fn rf11_no_harness_observation_defaults_to_empty() {
+    let needles = defaulting_needles();
+    gate::self_test(&needles);
+    let files = harness_files();
+    let found = unstated_hits(&files, &needles);
+    let wrong = gate::judge(&found, DEFAULT_ALLOWS);
+    assert!(
+        wrong.is_empty(),
+        "an observation that defaults (make it an error, or state `// collapse-ok: <why>` at the site, or add a row with why): {} finding(s):\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // a row says what kind of site it counts: judged input, or debt
+    for a in DEFAULT_ALLOWS {
+        assert!(
+            KINDS.iter().any(|k| a.why.starts_with(k)),
+            "{}: the reason begins with none of {KINDS:?}: {}",
+            a.file,
+            a.why
+        );
+    }
+}
+
+fn planted_file(src: &str) -> Code {
+    Code {
+        rel: format!("{HARNESS}planted.rs"),
+        path: Default::default(),
+        source: src.into(),
+        text: gate::code(src),
+    }
+}
+
+/// The gate reads tokens of `gate::code`, not a text cut: what follows a test module in the middle
+/// of a file is read, what is inside one or in a comment is not (AR6 G4: "code after a mid-file
+/// `#[cfg(test)] mod` is never read").
+#[test]
+fn rf11_the_gate_reads_the_code_after_a_test_module_and_not_a_comment() {
+    let src = "fn a() {}\n#[cfg(test)]\nmod t {\n    fn b() { let n = x.unwrap_or(0); }\n}\nfn after(v: &Value) {\n    let n = v[\"k\"].as_u64().unwrap_or(0); // x.unwrap_or(0)\n    // let m = w.unwrap_or(1);\n    let m = w.unwrap_or(1);\n}\n";
+    assert_eq!(
+        literal_defaults(&gate::code(src)),
+        vec![(7, Family::Field), (9, Family::Other)]
+    );
+    // the other five spellings after a test module too
+    let src = "#[cfg(test)]\nmod t {}\nfn after() {\n    let a = f().ok().flatten();\n    match g() {\n        Err(_) => 0,\n        Ok(n) => n,\n    }\n    let c = h().unwrap_or_default();\n}\n";
+    let code = gate::code(src);
+    assert_eq!(ok_flatten_lines(&code), vec![4]);
+    assert_eq!(any_error_lines(&code), vec![6]);
+    assert_eq!(unwrap_or_default_lines(&code), vec![9]);
+}
+
+/// The three families tell an answer's field and a header from any other read, by what the chain
+/// of the call reads; a default that is not a literal is none of them.
+#[test]
+fn rf11_a_literal_default_is_told_by_what_it_defaults() {
+    let src = "fn f() {\n    let a = v[\"id\"].as_str().unwrap_or(\"\");\n    let b = header(&r.1, \"etag\").unwrap_or(\"\");\n    let c = rows.first().map_or(-1, |r| r.i64(\"n\"));\n    let d = v[\"n\"].as_u64().unwrap_or(limit);\n    let e = v[\"n\"].as_u64().unwrap_or(0u64);\n    let g = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);\n    let h = x.unwrap_or(\"?\");\n}\n";
+    assert_eq!(
+        literal_defaults(&gate::code(src)),
+        vec![
+            (2, Family::Field),
+            (3, Family::Header),
+            (4, Family::Other),
+            (6, Family::Field),
+            (7, Family::Other),
+            (8, Family::Other),
+        ]
+    );
+}
+
+/// A site that states its reason is judged and is not debt; above it only a comment of its own
+/// counts (a note may take several lines, its marker begins it), so one statement's note does not
+/// cover the next statement, and a marker without a reason says nothing.
+#[test]
+fn rf11_a_site_that_states_its_reason_is_no_debt_and_one_that_does_not_is() {
+    let src = "fn f() {\n    // collapse-ok: a port without a hit entry has not been acted on, which 0 says\n    let a = hits.get(p).copied().unwrap_or(0);\n    let b = hits.get(q).copied().unwrap_or(0); // policy: the same\n    let c = hits.get(r).copied().unwrap_or(0);\n    // collapse-ok:\n    let d = hits.get(s).copied().unwrap_or(0);\n    // collapse-ok: a note that takes\n    // two lines\n    let e = hits.get(t).copied().unwrap_or(0);\n}\n";
+    let found = unstated_hits(&[planted_file(src)], &defaulting_needles());
+    assert_eq!(
+        found.iter().map(|h| h.line).collect::<Vec<_>>(),
+        vec![5, 7],
+        "the unstated one, and the one whose note says nothing: {found:?}"
+    );
 }

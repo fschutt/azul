@@ -509,6 +509,8 @@ pub async fn send_paced(
     let headers: Vec<(String, String)> = resp
         .headers()
         .iter()
+        // collapse-ok: a header value that is not text shows as empty; what a scenario judges is
+        // the status and the body
         .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
     let answer = azinit::util::http::read_capped(resp, azinit::util::http::SUITE_BODY_MAX)
@@ -787,90 +789,12 @@ mod summary_tests {
 #[path = "harness_gates_tests.rs"]
 pub(crate) mod harness_gates_tests;
 
-/// ARCH27 RF1/RF11 acceptance gates over the harness's own sources.
+/// ARCH27 RF1 acceptance gate over the harness's own sources. (RF11's, that no observation defaults
+/// to empty, is `harness_gates_tests::rf11_no_harness_observation_defaults_to_empty`: one reader
+/// of the harness's code, `pins::gate`, for both.)
 #[cfg(test)]
 mod gate_tests {
-    /// Every `.rs` file under ctl/testing, with its text (test-only files left out).
-    fn harness_sources() -> Vec<(String, String)> {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for e in std::fs::read_dir(dir).expect("the harness").flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|x| x == "rs")
-                    && !p.to_string_lossy().ends_with("_tests.rs")
-                {
-                    out.push(p);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl/testing");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
-        files
-            .into_iter()
-            .map(|p| {
-                let name = p
-                    .strip_prefix(&root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .to_string();
-                let text = std::fs::read_to_string(&p).expect("a harness file");
-                // the production code: a test module at the end is cut off
-                let code = text
-                    .find("#[cfg(test)]\nmod ")
-                    .map_or(text.as_str(), |at| &text[..at])
-                    .to_string();
-                (name, code)
-            })
-            .collect()
-    }
-
-    /// ARCH27 RF11: no harness observation defaults to empty. An observation that was missing
-    /// (a field of a node's or the token server's answer, a status that did not come) read as
-    /// "none", and a check for "none" passed over nothing. What is left are inputs and the
-    /// simulation's own state, each named here with why; a new `unwrap_or_default` fails this
-    /// until it is either an error or listed.
-    #[test]
-    fn rf11_no_harness_observation_defaults_to_empty() {
-        const ALLOWED: &[(&str, &str, &str)] = &[
-            ("sim_store.rs", "                .unwrap_or_default();", "a server's key in the simulation's own setup (3 uses: the key map, the strays of a disk the simulation holds)"),
-            ("sim_store.rs", "let rows = self.rows.get(from..).unwrap_or_default();", "a slice from at most its length"),
-            ("chaos_ops.rs", "let half = original.get(..original.len() / 2).unwrap_or_default();", "the half of the harness's own node.toml text"),
-            ("kernel.rs", "let console = || std::fs::read_to_string(dir.join(\"console.log\")).unwrap_or_default();", "the console's lines are only looked for: an unreadable console finds none, which fails"),
-            ("load.rs", "whole.get(s..e).map(<[u8]>::to_vec).unwrap_or_default()", "a range of the load's own body"),
-            ("acme_mock.rs", "                        .unwrap_or_default();", "the mock CA reading a request"),
-            ("contract.rs", "        .unwrap_or_default()", "an absent list of names (no switches) is the contract's empty list"),
-            ("dev_helpers.rs", "let text = r.text().await.unwrap_or_default();", "the body of a refusal, only shown"),
-            ("warp.rs", "let out = out_dir().unwrap_or_default().join(\"warp\");", "a build directory, an input"),
-            ("chaos_v1/ops.rs", "        .unwrap_or_default();", "parsing the harness's own endpoint"),
-            ("chaos_v1/ops.rs", "let addr = rest.split(['/', '?']).next().unwrap_or_default();", "parsing the harness's own endpoint"),
-            ("e2e.rs", "                        .unwrap_or_default(),", "a client's absent session token for a tool's environment (2 uses)"),
-            ("chaos_v1/review27.rs", "let asked = crate::ctx::var(RUN_OPEN_ENV).unwrap_or_default();", "an environment switch, an input"),
-        ];
-        let mut found = Vec::new();
-        for (name, text) in harness_sources() {
-            for line in text.lines() {
-                if line.contains("unwrap_or_default") && !line.trim_start().starts_with("//") {
-                    found.push((name.replace('\\', "/"), line.to_string()));
-                }
-            }
-        }
-        let unlisted: Vec<&(String, String)> = found
-            .iter()
-            .filter(|(f, l)| {
-                !ALLOWED
-                    .iter()
-                    .any(|(af, al, _)| f == af && l.trim() == al.trim())
-            })
-            .collect();
-        assert!(
-            unlisted.is_empty(),
-            "observations that default to empty (make them errors, or list an input with why): {unlisted:#?}"
-        );
-        // the list is no wider than the code: 15 uses
-        assert_eq!(found.len(), 15, "{found:#?}");
-    }
+    use super::harness_gates_tests::harness_files;
 
     /// ARCH27 RF1: the harness reads a node's admin documents through their types
     /// (azlin_proto::admin_doc), never a `Value` by field name: no admin path's answer is parsed
@@ -878,7 +802,8 @@ mod gate_tests {
     #[test]
     fn rf1_no_admin_document_is_read_as_a_value() {
         let mut bad = Vec::new();
-        for (name, text) in harness_sources() {
+        for file in harness_files() {
+            let (name, text) = (&file.rel, &file.text);
             assert!(
                 !text.contains("fn admin_json"),
                 "{name}: admin_json is back"

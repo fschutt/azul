@@ -216,6 +216,8 @@ pub async fn proxy_rules_fired(
         let idle: Vec<u16> = ports
             .iter()
             .copied()
+            // collapse-ok: a port without a hit entry has not been acted on, which is what 0 hits
+            // says: the wait goes on until the deadline and then fails
             .filter(|p| st.hits.get(p).copied().unwrap_or(0) == 0)
             .collect();
         if idle.is_empty() {
