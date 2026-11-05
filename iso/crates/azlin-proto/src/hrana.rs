@@ -454,7 +454,11 @@ pub enum StmtKind {
     DuplicateColumn,
     /// A UNIQUE or PRIMARY KEY constraint: the row is there already.
     Unique,
-    /// Any other statement error: another constraint, a lock, a full disk, a syntax error.
+    /// `database is locked` (SQLITE_BUSY, a checkpoint or another writer holds the write slot) and
+    /// its sibling `database table is locked`: the statement was refused before it looked at its
+    /// rows, so nothing is judged and the same statement may work a moment later (RF13).
+    Busy,
+    /// Any other statement error: another constraint, a full disk, a syntax error.
     Other,
 }
 
@@ -471,6 +475,11 @@ impl StmtKind {
         } else if m.contains("unique constraint failed") || m.contains("primary key must be unique")
         {
             StmtKind::Unique
+        } else if m.contains("database is locked")
+            || m.contains("database table is locked")
+            || m.contains("sqlite_busy")
+        {
+            StmtKind::Busy
         } else {
             StmtKind::Other
         }
@@ -514,12 +523,48 @@ impl HranaError {
 /// others ran, so it may have applied (REVIEW28 X-AR3-NA1).
 impl crate::outcome::MayHaveApplied for HranaError {
     fn may_have_applied(&self) -> bool {
+        crate::outcome::Classified::failure(self).may_have_applied()
+    }
+}
+
+/// The one classifier of the database's failures (RF13, REVIEW28 B2-3): what a failed call says
+/// about the payload and about the far end, from this one exhaustive `match`. `NoAnswer` is the only
+/// failure that may have applied ([`crate::outcome::MayHaveApplied`] is this); `Rejected` is the
+/// only one that may drop a payload (the node's event queue drops a batch only on it).
+///
+/// There is no `NotSent` here yet: `HttpPost` returns a string, so a request that never left and
+/// one that left without an answer both arrive as [`HranaError::Transport`], which is read as
+/// `NoAnswer`, the safe direction (a compensation waits, a payload is kept). The day the transport
+/// says which it was, `Transport` splits and nothing else changes (RF13 step 2, `PostError`).
+///
+/// Deviation from the sketch (AR3-1): only the statuses that say the request itself is wrong
+/// (400, 413, 414, 415, 422) are `Rejected`; any other 4xx (404 from a front that lost its route,
+/// 405, 409, 410) judged nothing about the rows, so it is `Denied` ("a person looks"), never a
+/// reason to drop a payload. A refused token (401, 403) is `Denied`; "not now" (408, 425, 429, a
+/// locked database) is `Busy`.
+impl crate::outcome::Classified for HranaError {
+    fn failure(&self) -> crate::outcome::Failure {
+        use crate::outcome::Failure;
         match self {
-            HranaError::Transport(_) | HranaError::Protocol(_) => true,
-            HranaError::Http(status, _) => *status >= 500,
-            HranaError::Stmt(..) => false,
-            // the statements around the failed one ran on their own (REVIEW28 X-AR3-NA1)
-            HranaError::Partial { .. } => true,
+            HranaError::Transport(_) | HranaError::Protocol(_) | HranaError::Partial { .. } => {
+                Failure::NoAnswer
+            }
+            HranaError::Http(status, _) => match *status {
+                400 | 413 | 414 | 415 | 422 => Failure::Rejected,
+                408 | 425 | 429 => Failure::Busy,
+                500.. => Failure::NoAnswer,
+                // 401 and 403 refused the caller; the rest of the 4xx (and anything below 400, which
+                // `execute` turns into `Protocol` before it gets here) judged nothing about the rows
+                _ => Failure::Denied,
+            },
+            HranaError::Stmt(msg, _) => match StmtKind::of_message(msg) {
+                StmtKind::Busy => Failure::Busy,
+                StmtKind::NoSuchTable
+                | StmtKind::NoSuchColumn
+                | StmtKind::DuplicateColumn
+                | StmtKind::Unique
+                | StmtKind::Other => Failure::Rejected,
+            },
         }
     }
 }
@@ -681,9 +726,17 @@ pub enum TxError {
 /// did not hold wrote nothing; a failure may have written when its request may have.
 impl crate::outcome::MayHaveApplied for TxError {
     fn may_have_applied(&self) -> bool {
+        crate::outcome::Classified::failure(self).may_have_applied()
+    }
+}
+
+/// A check that did not hold judged what the transaction stood on, and wrote nothing
+/// ([`crate::outcome::Failure::Rejected`]); a failure is its request's ([`HranaError`]).
+impl crate::outcome::Classified for TxError {
+    fn failure(&self) -> crate::outcome::Failure {
         match self {
-            TxError::Refused(_) => false,
-            TxError::Failed(e) => crate::outcome::MayHaveApplied::may_have_applied(e),
+            TxError::Refused(_) => crate::outcome::Failure::Rejected,
+            TxError::Failed(e) => crate::outcome::Classified::failure(e),
         }
     }
 }
@@ -1768,7 +1821,9 @@ mod tests {
                 "UNIQUE constraint failed: idempotent_answers.scope, idempotent_answers.key_hash",
                 StmtKind::Unique,
             ),
-            ("database is locked", StmtKind::Other),
+            // RF13: a refused write slot is "not now", told apart from a statement that failed
+            ("SQLite error: database is locked", StmtKind::Busy),
+            ("database table is locked: objects", StmtKind::Busy),
             ("FOREIGN KEY constraint failed", StmtKind::Other),
         ] {
             assert_eq!(StmtKind::of_message(msg), want, "{msg}");
@@ -1784,6 +1839,92 @@ mod tests {
             !HranaError::Stmt("UNIQUE constraint failed: t.x".into(), String::new())
                 .is_schema_gap()
         );
+    }
+
+    /// RF13 (REVIEW28 B2-3): every error of the database sorts into one `Failure` by the one
+    /// `Classified` impl, and `MayHaveApplied` is that sorting (the answers it gave before are
+    /// the third column: no behaviour moved). The event queue drops a batch only on a `Judged`
+    /// (a `Rejected`): a refused token, a quota, a front that fails and an answer that does not
+    /// read are kept for the next beat.
+    #[test]
+    fn rf13_a_database_error_sorts_into_one_failure() {
+        use crate::outcome::{Classified, Failure, Judged, MayHaveApplied, Undoable};
+        let stmt = |m: &str| HranaError::Stmt(m.into(), "insert into node_events".into());
+        let http = |s: u16| HranaError::Http(s, "said".into());
+        let table: Vec<(HranaError, Failure, bool)> = vec![
+            // (the error, its failure, whether `MayHaveApplied` said it may have applied before)
+            (
+                HranaError::Transport("connection reset".into()),
+                Failure::NoAnswer,
+                true,
+            ),
+            (
+                HranaError::Protocol("missing result".into()),
+                Failure::NoAnswer,
+                true,
+            ),
+            (
+                HranaError::Partial {
+                    at: 1,
+                    of: 3,
+                    cause: Box::new(stmt("UNIQUE constraint failed: node_events.id")),
+                },
+                Failure::NoAnswer,
+                true,
+            ),
+            (
+                stmt("UNIQUE constraint failed: t.x"),
+                Failure::Rejected,
+                false,
+            ),
+            (
+                stmt("FOREIGN KEY constraint failed"),
+                Failure::Rejected,
+                false,
+            ),
+            (stmt("no such table: node_events"), Failure::Rejected, false),
+            (
+                stmt("SQLite error: database is locked"),
+                Failure::Busy,
+                false,
+            ),
+            (http(400), Failure::Rejected, false),
+            (http(413), Failure::Rejected, false),
+            (http(422), Failure::Rejected, false),
+            (http(401), Failure::Denied, false),
+            (http(403), Failure::Denied, false),
+            (http(404), Failure::Denied, false),
+            (http(409), Failure::Denied, false),
+            (http(408), Failure::Busy, false),
+            (http(429), Failure::Busy, false),
+            (http(500), Failure::NoAnswer, true),
+            (http(502), Failure::NoAnswer, true),
+            (http(503), Failure::NoAnswer, true),
+            (http(504), Failure::NoAnswer, true),
+        ];
+        for (e, want, applied_before) in table {
+            assert_eq!(e.failure(), want, "{e}");
+            assert_eq!(
+                e.may_have_applied(),
+                applied_before,
+                "{e}: the answer MayHaveApplied gave before"
+            );
+            assert_eq!(e.may_have_applied(), want.may_have_applied(), "{e}");
+            assert_eq!(
+                Judged::of(&e).is_some(),
+                want == Failure::Rejected,
+                "{e}: only a rejection may drop what was sent"
+            );
+            assert_eq!(Undoable::of(&e).is_some(), !applied_before, "{e}");
+        }
+        // a transaction: a check that did not hold judged the request; a failure is its request's
+        let refused = TxError::Refused("changed meanwhile".into());
+        assert_eq!(refused.failure(), Failure::Rejected);
+        assert!(!refused.may_have_applied());
+        let lost = TxError::Failed(HranaError::Transport("timed out".into()));
+        assert_eq!(lost.failure(), Failure::NoAnswer);
+        assert!(lost.may_have_applied());
+        assert_eq!(TxError::Failed(http(429)).failure(), Failure::Busy);
     }
 
     /// REVIEW28 X-AR3-NA5: only an error status is the database front's answer; a redirect (or an
