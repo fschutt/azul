@@ -252,13 +252,12 @@ pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
     drives::not_pending(&drive, &member)?;
     let sql = "select * from share_grants where owner_drive = ? or grantee_drive = ? order by created_at limit 256";
-    let rows = match svc.db.query(sql, args![id, id]).await {
-        Ok(r) => r,
-        // a database before the table: no shares
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            azlin_proto::hrana::Rows::default()
-        }
-        Err(e) => return Err(db_err(e)),
+    // a list for display: a database without the table has no shares to show (it is behind the
+    // code, which the tick says); any other failure is a failure
+    let rows = match azlin_proto::hrana::optional_table(svc.db.query(sql, args![id, id]).await) {
+        Read::Found(r) => r,
+        Read::Absent => azlin_proto::hrana::Rows::default(),
+        Read::Failed(why) => return Err(crate::read_err(&why)),
     };
     let all: Vec<ShareGrant> = rows
         .iter()
@@ -541,13 +540,11 @@ pub async fn received_share_revocations<H: HttpPost>(
     now: i64,
 ) -> Result<Vec<azlin_proto::hrana::Stmt>, azlin_proto::hrana::HranaError> {
     let sql = "select id, owner_drive from share_grants where grantee_drive = ? and accepted_at is not null and revoked_at is null";
-    let rows = match db.query(sql, args![grantee]).await {
-        Ok(r) => r,
-        // a database before the table: no shares
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            azlin_proto::hrana::Rows::default()
-        }
-        Err(e) => return Err(e),
+    // no table, no share was ever made: nothing to revoke (the schema gap is the tick's to say)
+    let rows = match azlin_proto::hrana::optional_table(db.query(sql, args![grantee]).await) {
+        Read::Found(r) => r,
+        Read::Absent => azlin_proto::hrana::Rows::default(),
+        Read::Failed(why) => return Err(azlin_proto::hrana::HranaError::Protocol(why)),
     };
     Ok(rows
         .iter()

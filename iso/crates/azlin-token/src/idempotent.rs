@@ -16,7 +16,7 @@ use azlin_contract::{
     IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER, IDEMPOTENCY_KEY_REUSED,
     IDEMPOTENCY_REQUIRED,
 };
-use azlin_proto::hrana::{Check, HranaError, HttpPost, Rows, Stmt, Tx, TxError, Value};
+use azlin_proto::hrana::{Check, HranaError, HttpPost, Rows, Stmt, StmtKind, Tx, TxError, Value};
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::{args, rowsig};
 use serde::{Deserialize, Serialize};
@@ -226,11 +226,9 @@ impl Once {
             self.caller_hash.as_str(),
             since
         ];
-        let rows = match svc.db.query(sql, which).await {
-            Ok(rows) => rows,
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => return Ok(None),
-            Err(e) => return Err(db_err(e)),
-        };
+        // a database without the table is a database behind the code, not a request without a
+        // kept answer: its repeat would be granted again (REVIEW28 X-AR3-N6)
+        let rows = svc.db.query(sql, which).await.map_err(db_err)?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
@@ -341,7 +339,8 @@ impl Once {
             }
             Err(TxError::Refused(_)) => Ok(Committed::GuardFailed),
             Err(TxError::Failed(HranaError::Stmt(msg, _)))
-                if msg.contains("idempotent_answers") && msg.contains("UNIQUE") =>
+                if StmtKind::of_message(&msg) == StmtKind::Unique
+                    && msg.contains("idempotent_answers") =>
             {
                 match self.kept(svc, now).await? {
                     Some(kept) => Ok(Committed::Repeat(kept)),

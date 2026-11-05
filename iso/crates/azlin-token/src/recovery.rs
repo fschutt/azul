@@ -7,7 +7,7 @@
 //! is listed as [`LEGACY_KEY_ID`]; every key registered since is a `recovery_keys` row.
 
 use azlin_contract::IdempotentScope;
-use azlin_proto::hrana::{Check, HranaError, HttpPost, Row, Stmt, Value};
+use azlin_proto::hrana::{Check, HttpPost, Row, Stmt, Value};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
@@ -80,17 +80,16 @@ fn row_key(r: &Row<'_>) -> RecoveryKey {
     }
 }
 
-/// The `recovery_keys` rows `sql` selects; none before the table exists.
+/// The `recovery_keys` rows `sql` selects. A database without the table is behind the code
+/// (503), not a database without keys: a lockdown would be refused as "no recovery key", the
+/// owner's list would be empty (REVIEW28 X-AR3-N6).
 async fn table_keys<H: HttpPost>(
     svc: &Service<H>,
     sql: &str,
     args: Vec<Value>,
 ) -> Result<Vec<RecoveryKey>, Response> {
-    match svc.db.query(sql, args).await {
-        Ok(rows) => Ok(rows.iter().map(|r| row_key(&r)).collect()),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
-        Err(e) => Err(db_err(e)),
-    }
+    let rows = svc.db.query(sql, args).await.map_err(db_err)?;
+    Ok(rows.iter().map(|r| row_key(&r)).collect())
 }
 
 /// Every recovery key of `drive`: the one from before first (if any), then the others by id.

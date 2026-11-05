@@ -30,6 +30,10 @@ mod cuts_tests;
 #[path = "limits_counted_tests.rs"]
 mod limits_counted_tests;
 
+/// A database behind the code: the guards that read "no rows" from a missing table (X-AR3-N6).
+#[path = "schema_gap_tests.rs"]
+mod schema_gap_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

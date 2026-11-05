@@ -79,6 +79,15 @@ impl Sqlite {
         let conn = rusqlite::Connection::open_in_memory().expect("an in-memory database");
         conn.execute_batch(crate::SCHEMA_SQL).expect("control.sql");
         conn.execute_batch(TAX_SQL).expect("tax.sql");
+        // and the version `azctl schema apply` writes after them (the tick compares it)
+        conn.execute(
+            "insert into schema_meta(id, epoch, version, applied_at) values(1, ?1, ?2, 1)",
+            [
+                azlin_proto::hrana::SCHEMA_EPOCH,
+                azlin_proto::hrana::SCHEMA_VERSION,
+            ],
+        )
+        .expect("schema_meta");
         Sqlite {
             conn: Arc::new(Mutex::new(conn)),
             sent: Arc::default(),

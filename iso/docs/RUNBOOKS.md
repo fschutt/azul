@@ -110,6 +110,13 @@ azctl rollout start <release> --env trial      # signs every existing row first 
                                                # nodes, each anchored once it runs the release
 ```
 
+The database comes first. A token server whose database is behind the schema it expects
+(`schema_meta`) does not read what is not there as "nothing": what it reads from a missing table
+or column answers 503, no payment runs an `alter table`, and its tick (hourly) records `schema
+behind: <epoch>.<version> < <epoch>.<version>` as an error of the token server, which pages as
+`token-server-errors`. `azctl schema apply` is the remedy; the expected version is
+`azlin_proto::hrana::SCHEMA_VERSION`, which azctl's `schema::VERSION` is.
+
 `azctl secrets anchor --all` and `azctl secrets rotate token-master` sign every row again too. A row
 a node refuses is in its events (`row refused: ...`, `azctl logs --node <n>`).
 

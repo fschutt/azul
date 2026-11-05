@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use azlin_proto::args;
-use azlin_proto::hrana::{Client, HranaError, HttpPost};
+use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::master::{self, MasterKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -815,6 +815,8 @@ pub struct State {
     pub owed_tiers: Option<(i64, Vec<String>)>,
     /// The issuer keys (tier, year, public PEM) this isolate wrote to `issuer_keys` already.
     pub published_keys: BTreeSet<(String, i64, String)>,
+    /// When the control database's schema version was last read ([`Service::schema_problems`]).
+    pub last_schema_check: i64,
 }
 
 /// The most entries [`State::webhook_journal`] keeps.
@@ -883,6 +885,9 @@ pub const RATE_MAP_MAX: usize = 10_000;
 
 /// How often [`Service::tick`] runs the [`upkeep`] (the Worker's cron fires every 5 minutes).
 pub const UPKEEP_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
+
+/// How often [`Service::tick`] reads the control database's schema version.
+pub const SCHEMA_CHECK_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 
 impl<H: HttpPost> Service<H> {
     pub fn new(db: Client<H>, cfg: Config) -> Service<H> {
@@ -1030,6 +1035,70 @@ impl<H: HttpPost> Service<H> {
         problems
     }
 
+    /// Whether the control database is at the schema this build expects, read once an hour from
+    /// `schema_meta` (REVIEW28 X-AR3-N6, ARCH28 RF14 step 5): a database behind
+    /// ([`azlin_proto::hrana::SCHEMA_EPOCH`], [`azlin_proto::hrana::SCHEMA_VERSION`]) is a problem
+    /// of the tick - it pages as `token-server:errors` - and every guard that reads what the
+    /// database lacks answers 503; an out-of-order deploy (the database comes first) is loud on
+    /// the first tick, not a guard turned off in silence. A database ahead of the server is said
+    /// too (a server rolled back), and a version that could not be read is not "up to date".
+    pub async fn schema_problems(&self, now: i64) -> Vec<Problem> {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.last_schema_check != 0
+                && now - st.last_schema_check < SCHEMA_CHECK_EVERY_SECS.to_i64()
+            {
+                return Vec::new();
+            }
+            st.last_schema_check = now;
+        }
+        let ours = (
+            azlin_proto::hrana::SCHEMA_EPOCH,
+            azlin_proto::hrana::SCHEMA_VERSION,
+        );
+        let found = match self
+            .db
+            .query("select * from schema_meta where id = 1", vec![])
+            .await
+        {
+            Ok(rows) => match rows.first() {
+                None => None,
+                Some(r) => {
+                    // collapse-ok: epoch 0's table had no epoch column, a row without one is of epoch 0 (azctl's rule)
+                    let epoch = r.opt_i64("epoch").unwrap_or(0);
+                    match r.int("version") {
+                        Ok(version) => Some((epoch, version)),
+                        Err(e) => {
+                            let what = format!("schema: the database's version does not read: {e}");
+                            return vec![Problem::new(EVENT_TICK, what)];
+                        }
+                    }
+                }
+            },
+            // tables from before versions
+            Err(e) if e.kind() == Some(azlin_proto::hrana::StmtKind::NoSuchTable) => None,
+            Err(e) => {
+                let what = format!("schema: the database's version was not read: {e}");
+                return vec![Problem::new(EVENT_TICK, what)];
+            }
+        };
+        let (epoch, version) = found.unwrap_or((0, 0));
+        let said = |word: &str| {
+            let what = format!(
+                "schema {word}: the database is at {epoch}.{version}, this build expects {}.{}",
+                ours.0, ours.1
+            );
+            vec![Problem::new(EVENT_TICK, what)]
+        };
+        match (epoch, version).cmp(&ours) {
+            std::cmp::Ordering::Less => {
+                said("behind (`azctl schema apply`; the database comes first)")
+            }
+            std::cmp::Ordering::Greater => said("ahead (this server is older than its database)"),
+            std::cmp::Ordering::Equal => Vec::new(),
+        }
+    }
+
     /// Writes `problems` as error events of node 0 (RCONTROL17 RC6): the watcher pages on them
     /// (`token-server:errors`), the tick deletes them after [`EVENTS_KEPT_SECS`]. Each is logged
     /// too; when the database is what failed, the log is all there is.
@@ -1053,17 +1122,16 @@ impl<H: HttpPost> Service<H> {
         }
     }
 
-    /// `master_generations`; none in a database from before generations.
+    /// `master_generations`; none while the table is empty (a database before generations). A
+    /// database without the table is behind the code (503) and no database before generations:
+    /// read as one, every row counted, signed or not (REVIEW28 X-AR3-N6).
     pub async fn generation_rows(&self) -> Result<Vec<master::GenerationRow>, Response> {
         let sql = "select * from master_generations order by gen";
-        match self.db.query(sql, vec![]).await {
-            Ok(rows) => Ok(rows
-                .iter()
-                .map(azlin_proto::control::rows::row_generation)
-                .collect()),
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
-            Err(e) => Err(db_err(e)),
-        }
+        let rows = self.db.query(sql, vec![]).await.map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(azlin_proto::control::rows::row_generation)
+            .collect())
     }
 
     /// The masters whose signatures count for this server's own checks of node-trusted rows
@@ -1093,18 +1161,19 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// The master to mint with now: [`pick_master`] over `master_generations` (§4.9). A database
-    /// without the table (before `schema apply`) is a database before generations.
+    /// without the table (before `schema apply`) is behind the code: 503, not a database before
+    /// generations (REVIEW28 X-AR3-N6).
     pub async fn current_master(&self) -> Result<MasterKey, Response> {
         let held = self.config().masters();
         let sql = "select gen, pubkey from master_generations";
-        let rows: Vec<(u32, String)> = match self.db.query(sql, vec![]).await {
-            Ok(r) => r
-                .iter()
-                .map(|r| (r.i64("gen") as u32, r.str("pubkey")))
-                .collect(),
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Vec::new(),
-            Err(e) => return Err(db_err(e)),
-        };
+        let rows: Vec<(u32, String)> = self
+            .db
+            .query(sql, vec![])
+            .await
+            .map_err(db_err)?
+            .iter()
+            .map(|r| (r.i64("gen") as u32, r.str("pubkey")))
+            .collect();
         let picked = pick_master(&held, &rows)
             .ok_or_else(|| Response::error(500, "internal", "no token master"))?;
         if rows.iter().any(|(gen, _)| *gen > picked.gen) {
@@ -1238,6 +1307,8 @@ impl<H: HttpPost> Service<H> {
         // the price view, the capacity gate, the growth and fill alerts (capacity_status)
         problems.extend(tiers::report(self, now).await);
         problems.extend(self.upkeep(now).await);
+        // the database at the schema this build expects, hourly
+        problems.extend(self.schema_problems(now).await);
         // the nodes' certificates, one ACME step per order and tick
         problems.extend(renew::renew(self, now).await);
         // pending provider checkouts read back hourly: a lost webhook only delays a drive
@@ -1597,6 +1668,17 @@ pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
     } else {
         log_err(&format!("db: {e}"));
     }
+    Response::error(
+        503,
+        "unavailable",
+        "the account database is not reachable; try again",
+    )
+}
+
+/// The answer for a best-effort read that failed (a `Read::Failed` of `optional_table`): 503,
+/// logged. The client tries again; the log says why.
+pub fn read_err(why: &str) -> Response {
+    log_err(&format!("db: {why}"));
     Response::error(
         503,
         "unavailable",
@@ -2216,8 +2298,14 @@ mod tests {
         }
     }
 
-    /// A server on `db`.
-    pub(crate) fn service_on(db: Scripted) -> Service<Scripted> {
+    /// A server on `db`: a database at the schema this build expects, unless the script says
+    /// otherwise (`schema_meta`).
+    pub(crate) fn service_on(mut db: Scripted) -> Service<Scripted> {
+        let version: Row = vec![
+            ("epoch", json!(azlin_proto::hrana::SCHEMA_EPOCH)),
+            ("version", json!(azlin_proto::hrana::SCHEMA_VERSION)),
+        ];
+        db.answers.push(("from schema_meta", vec![version]));
         let cfg = service(false).config();
         Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg)
     }

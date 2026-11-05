@@ -36,7 +36,7 @@ use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
 /// beyond control.sql's additive apply; a comment alone when nothing) and its line in [`STEPS`],
 /// then regenerate the pin ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = azlin_proto::hrana::SCHEMA_VERSION;
 
 /// The schema's epoch. Epoch 0 was the lineage of migrations 001..008 (its `schema_meta` had no
 /// epoch column: read as 0); epoch 1 is the squash of 2026-11 (SQUASH28), control.sql its version 1.
@@ -44,7 +44,7 @@ pub const VERSION: i64 = 2;
 /// [`VERSION`] set to 1, schema/migrations and [`STEPS`] emptied (with the tests of their steps),
 /// and the pin regenerated (`UPDATE_PINS=1`, `repin` takes a higher epoch at any version). A
 /// database of an earlier epoch was made before the squash: [`Verdict::BeforeSquash`].
-pub const EPOCH: i64 = 1;
+pub const EPOCH: i64 = azlin_proto::hrana::SCHEMA_EPOCH;
 
 /// The oldest version a database of this epoch can be at, and so where [`STEPS`] start: 1 after a
 /// squash (control.sql is version 1).

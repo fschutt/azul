@@ -7,7 +7,7 @@
 //! verify is no ban: a database writer can neither ban a drive nor change a ban.
 
 use azlin_proto::control::{Bucket, Holds};
-use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx};
+use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, StmtKind, Tx};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, rowsig};
 use serde_json::{json, Value as J};
@@ -113,7 +113,7 @@ async fn add_ban_columns<H: HttpPost>(db: &Client<H>) -> Result<(), HranaError> 
         let sql = format!("alter table {col}");
         match db.execute(&sql, vec![]).await {
             Ok(_) => {}
-            Err(HranaError::Stmt(msg, _)) if msg.contains("duplicate column") => {}
+            Err(e) if e.kind() == Some(StmtKind::DuplicateColumn) => {}
             Err(e) => return Err(e),
         }
     }
@@ -255,12 +255,9 @@ pub async fn unban_drive<H: HttpPost>(
 /// a ban lifted after the query is not acted on, so its bucket is never purged.
 pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null and d.deleted_at is null";
-    let due = match svc.db.query(sql, args![now]).await {
-        Ok(rows) => rows,
-        // a database before the ban columns: nothing is banned
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => return Ok(()),
-        Err(e) => return Err(db_err(e)),
-    };
+    // a database without the ban columns is behind the code: the sweep fails (and the tick says
+    // so) rather than finding nobody to lock (REVIEW28 X-AR3-N6)
+    let due = svc.db.query(sql, args![now]).await.map_err(db_err)?;
     // only a ban a generation that is not retired MAC'd marks a bucket deleted (RCONTROL17 RC3);
     // the answers' refusals (`load_drive`) take any held one: they only take access away
     let held = svc.verifying_masters(now).await?;

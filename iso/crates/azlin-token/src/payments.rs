@@ -6,7 +6,7 @@
 //! bank transfer approves after 5 s; vouchers `AZLIN-TEST-1M` / `AZLIN-TEST-EUR10`; a "fail the next
 //! debit" switch tests the read-only path.
 
-use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, Tx, TxError};
+use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, StmtKind, Tx, TxError};
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::units::Days;
 use azlin_proto::{args, claim, voucher};
@@ -266,14 +266,13 @@ async fn lock_of<H: HttpPost>(
         .to_string();
     let key = renews.get("issue_key").and_then(|k| k.as_str());
     let sql = "select id, tier, status, ladder_version, currency, issue_key_hash, renewed_by from checkouts where id = ? limit 1";
-    let rows = match svc.db.query(sql, args![earlier.clone()]).await {
-        Ok(r) => r,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
-            let why = "this checkout has no price lock: buy at today's price";
-            return Err(Response::error(409, "no_lock", why));
-        }
-        Err(e) => return Err(db_err(e)),
-    };
+    // a database without the lock's columns is behind the code (503), not a checkout without a
+    // lock to offer a different price for (REVIEW28 X-AR3-N6)
+    let rows = svc
+        .db
+        .query(sql, args![earlier.clone()])
+        .await
+        .map_err(db_err)?;
     let row = rows
         .first()
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
@@ -429,13 +428,9 @@ async fn claim_lock<H: HttpPost>(
     id: &str,
 ) -> Result<(), Response> {
     let sql = "update checkouts set renewed_by = ? where id = ? and (renewed_by is null or renewed_by not in (select id from checkouts where status = 'approved'))";
-    let mut taken = svc.db.execute(sql, args![id, earlier]).await;
-    if let Err(HranaError::Stmt(msg, _)) = &taken {
-        if msg.contains("renewed_by") {
-            add_checkouts_column(svc, "renewed_by text").await?;
-            taken = svc.db.execute(sql, args![id, earlier]).await;
-        }
-    }
+    // no `alter table` in a payment's way: a database without the column is behind the code
+    // (503 and a page from the tick), REVIEW28 X-AR3-N6
+    let taken = svc.db.execute(sql, args![id, earlier]).await;
     match taken {
         Ok(1) => Ok(()),
         Ok(_) => {
@@ -616,43 +611,12 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, tokens_only) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only)],
     );
-    match svc.db.execute(&insert.sql, insert.args.clone()).await {
-        Ok(_) => {}
-        // a database `schema apply` has not reached yet: the columns, then once more
-        Err(HranaError::Stmt(msg, _))
-            if [
-                "claim_key",
-                "ladder_version",
-                "currency",
-                "renews",
-                "provider",
-                "recurring",
-                "tokens_only",
-            ]
-            .iter()
-            .any(|c| msg.contains(c)) =>
-        {
-            for column in [
-                "claim_key text",
-                "ladder_version integer",
-                "currency text",
-                "renews text",
-                "provider text",
-                "provider_method text",
-                "provider_session text",
-                "recurring integer not null default 0",
-                "recurring_ended integer",
-                "tokens_only integer not null default 0",
-            ] {
-                add_checkouts_column(svc, column).await?;
-            }
-            svc.db
-                .execute(&insert.sql, insert.args)
-                .await
-                .map_err(db_err)?;
-        }
-        Err(e) => return Err(db_err(e)),
-    }
+    // no `alter table` in a purchase's way: a database `schema apply` has not reached is behind
+    // the code (503 and a page from the tick), REVIEW28 X-AR3-N6
+    svc.db
+        .execute(&insert.sql, insert.args)
+        .await
+        .map_err(db_err)?;
     crate::tax::record_checkout(&svc.db, &id, &vat, now).await?;
     let cfg = svc.config();
     let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
@@ -895,20 +859,6 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
     !key.is_empty() && azlin_proto::ct_eq(issue_key_hash(key).as_bytes(), want.as_bytes())
 }
 
-/// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database):
-/// `column` is its name and type (`renews text`).
-pub(crate) async fn add_checkouts_column<H: HttpPost>(
-    svc: &Service<H>,
-    column: &str,
-) -> Result<(), Response> {
-    let add = format!("alter table checkouts add column {column}");
-    match svc.db.execute(&add, vec![]).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.to_string().contains("duplicate column") => Ok(()),
-        Err(e) => Err(db_err(e)),
-    }
-}
-
 /// Whether `mandate` was stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
 /// drive and no period token for any checkout of it.
 pub async fn mandate_stopped<H: HttpPost>(
@@ -1104,16 +1054,10 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
             args![issue_hash, id],
         ));
-    let mut done = svc.db.commit(&stmts).await;
-    if let Err(TxError::Failed(HranaError::Stmt(msg, _))) = &done {
-        if msg.contains("issue_key_hash") {
-            add_checkouts_column(svc, "issue_key_hash text").await?;
-            done = svc.db.commit(&stmts).await;
-        } else if old_handoff(msg) && !msg.contains("UNIQUE") {
-            migrate_handoff(&svc.db).await.map_err(db_err)?;
-            done = svc.db.commit(&stmts).await;
-        }
-    }
+    // no `alter table` and no `drop table` in an approval's way: a database whose columns or
+    // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
+    // X-AR3-N6
+    let done = svc.db.commit(&stmts).await;
     match done {
         Ok(_) => Ok(()),
         // another approval of this checkout came first (its handoff row exists, or its status
@@ -1127,7 +1071,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             log_err("approve: a second approval of one checkout; the first one stands");
             Ok(())
         }
-        Err(TxError::Failed(HranaError::Stmt(msg, _))) if msg.contains("UNIQUE") => {
+        Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => {
             if let Some((drive, token)) = &taken {
                 pool::give_back(svc, drive, token, now).await;
             }
@@ -1194,12 +1138,6 @@ async fn late_sale<H: HttpPost>(
     }
 }
 
-/// A statement failed because `signup_handoff` is missing or still has its shape from before
-/// CLAIM CONTRACT v1.
-fn old_handoff(msg: &str) -> bool {
-    msg.contains("signup_handoff") || msg.contains("no such column")
-}
-
 /// Makes `signup_handoff` the table of CLAIM CONTRACT v1. The table from before held the drive id
 /// and the PLAINTEXT drive token next to the checkout id (a stored payer-drive link, and a leaked
 /// Turso token stole the drive): it is dropped, not migrated, since none of its drives can be
@@ -1229,11 +1167,8 @@ pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
         .await
     {
         Ok(_) => {}
-        Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
-            if let Err(e) = migrate_handoff(&svc.db).await {
-                log_err(&format!("signup_handoff: {e}"));
-            }
-        }
+        // what only grows, swept: the table of before CLAIM CONTRACT v1 is `schema apply`'s to
+        // drop (`migrate_handoff`), not the tick's
         Err(e) => log_err(&format!("signup_handoff purge: {e}")),
     }
 }
@@ -1244,14 +1179,11 @@ async fn sealed_signup<H: HttpPost>(
     id: &str,
 ) -> Result<Option<String>, Response> {
     let sql = "select sealed from signup_handoff where checkout_id = ?";
-    match svc.db.query(sql, args![id]).await {
-        Ok(rows) => Ok(rows.first().map(|r| r.str("sealed"))),
-        Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
-            migrate_handoff(&svc.db).await.map_err(db_err)?;
-            Ok(None)
-        }
-        Err(e) => Err(db_err(e)),
-    }
+    // a database without the table (or with its shape from before) is behind the code: the poll
+    // of a paid checkout says so (503) instead of an approved checkout with no drive to open
+    // (REVIEW28 X-AR3-N6)
+    let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    Ok(rows.first().map(|r| r.str("sealed")))
 }
 
 /// `GET /v1/checkout/{id}`: the contract's `CheckoutAnswer` - pending | awaiting_cash |
@@ -1263,15 +1195,13 @@ async fn sealed_signup<H: HttpPost>(
 pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     crate::providers::fake::due_approval(svc, id, azlin_proto::units::UnixSecs::new(now)).await?;
     let with_provider = "select status, tier, months, amount_cents, method, created_at, provider, provider_method, recurring, recurring_ended from checkouts where id = ?";
-    let r = match svc.db.query(with_provider, args![id]).await {
-        Ok(r) => r,
-        // a database `schema apply` has not given the provider columns yet: no provider checkouts
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
-            let v1 = "select status, tier, months, amount_cents, method, created_at from checkouts where id = ?";
-            svc.db.query(v1, args![id]).await.map_err(db_err)?
-        }
-        Err(e) => return Err(db_err(e)),
-    };
+    // a database without the provider columns is behind the code: the poll of a provider's
+    // checkout must not answer from the columns it has (REVIEW28 X-AR3-N6)
+    let r = svc
+        .db
+        .query(with_provider, args![id])
+        .await
+        .map_err(db_err)?;
     let row = r
         .first()
         .ok_or_else(|| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;

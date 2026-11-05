@@ -11,7 +11,7 @@
 //! naming nothing of ours is read back once from the provider before it is dropped.
 
 use azlin_proto::args;
-use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt};
+use azlin_proto::hrana::{HttpPost, Row, Stmt};
 use serde_json::{json, Value};
 
 use super::{
@@ -520,11 +520,14 @@ async fn objects_of<H: HttpPost>(
     svc: &Service<H>,
     checkout: &str,
 ) -> Result<Vec<String>, Response> {
-    match svc.db.query(OBJECTS_OF, args![checkout]).await {
-        Ok(rows) => Ok(rows.iter().map(|r| r.str("object_id")).collect()),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
-        Err(e) => Err(db_err(e)),
-    }
+    // a database without the table is behind the code (503), not a checkout with no provider
+    // objects to expire (REVIEW28 X-AR3-N6)
+    let rows = svc
+        .db
+        .query(OBJECTS_OF, args![checkout])
+        .await
+        .map_err(db_err)?;
+    Ok(rows.iter().map(|r| r.str("object_id")).collect())
 }
 
 fn adapter_view(c: &Stored, objects: Vec<String>) -> Checkout {
@@ -1154,11 +1157,11 @@ async fn resolve<H: HttpPost>(
     let sql = format!("{BY_OBJECT} ({marks}) limit 1");
     let mut a = args![provider];
     a.extend(named.into_iter().map(azlin_proto::hrana::Value::from));
-    match svc.db.query(&sql, a).await {
-        Ok(rows) => Ok(rows.first().map(|r| Stored::of(&r))),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(None),
-        Err(e) => Err(db_err(e)),
-    }
+    // a database without the table is behind the code (503, so the provider sends the event
+    // again), not a checkout nobody knows: that answer drops the event for good (REVIEW28
+    // X-AR3-N6)
+    let rows = svc.db.query(&sql, a).await.map_err(db_err)?;
+    Ok(rows.first().map(|r| Stored::of(&r)))
 }
 
 /// Whether a payment event of `kind` with the provider's `key` was recorded for `checkout`.
@@ -1545,21 +1548,9 @@ async fn keep_decline<H: HttpPost>(
     ];
     stmts.extend(then);
     stmts.push(note.clone());
-    match svc.db.transaction(&stmts).await {
-        Ok(_) => Ok(()),
-        // a database `schema apply` has not given the decline columns yet
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
-            for column in [
-                "decline_reason text",
-                "decline_code text",
-                "decline_text text",
-            ] {
-                payments::add_checkouts_column(svc, column).await?;
-            }
-            svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
-        }
-        Err(e) => Err(db_err(e)),
-    }
+    // no `alter table` in a payment's way: a database without the decline columns is behind the
+    // code (503 and a page from the tick), REVIEW28 X-AR3-N6
+    svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
 }
 
 /// Whether the checkout's method is a direct debit (the registry's family): the only kind a
@@ -1791,9 +1782,10 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         return problems;
     }
     let sql = "select * from checkouts where status = 'pending' and provider is not null and provider_session is not null order by created_at limit ?";
+    // a database without the provider columns is behind the code: a problem for the tick's
+    // events, not a reconcile that found nothing to read back (REVIEW28 X-AR3-N6)
     let rows = match svc.db.query(sql, args![RECONCILE_BATCH]).await {
         Ok(r) => r,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => return problems,
         Err(e) => {
             problems.push(format!("reconcile: {e}"));
             return problems;

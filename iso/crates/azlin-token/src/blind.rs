@@ -7,7 +7,7 @@ use azlin_contract::{
     CHANGE_AHEAD_SECS,
 };
 use azlin_proto::args;
-use azlin_proto::hrana::{HranaError, HttpPost, Stmt};
+use azlin_proto::hrana::{HttpPost, Stmt, StmtKind};
 use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
     SecretKey, Sha384, Signature, PSS,
@@ -223,19 +223,14 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         })?
         .to_string();
     let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended from checkouts where id = ?";
-    let r = match svc.db.query(with_plan, args![checkout]).await {
-        Ok(r) => r,
-        // a database before monthly plans: none runs
-        Err(HranaError::Stmt(msg, _)) if msg.contains("recurring") => svc
-            .db
-            .query(
-                "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at from checkouts where id = ?",
-                args![checkout],
-            )
-            .await
-            .map_err(db_err)?,
-        Err(e) => return Err(db_err(e)),
-    };
+    // a database without the plans' columns is behind the code (503), not one where no plan runs:
+    // the months a plan adds with each payment would be issued by the schedule of a prepaid
+    // checkout (REVIEW28 X-AR3-N6)
+    let r = svc
+        .db
+        .query(with_plan, args![checkout])
+        .await
+        .map_err(db_err)?;
     let row = r
         .first()
         .ok_or_else(|| refused(IssueRefusal::NoSuchCheckout, "unknown checkout"))?;
@@ -382,7 +377,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             let why = "another request counted months meanwhile; ask again";
             return Err(refused(IssueRefusal::TryAgain, why));
         }
-        Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+        Err(e) if e.kind() == Some(StmtKind::Unique) => {
             let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? else {
                 return Err(refused(IssueRefusal::TryAgain, "try the request again"));
             };
@@ -420,14 +415,17 @@ async fn earlier_issue<H: HttpPost>(
 ) -> Result<Option<(String, Vec<String>)>, Response> {
     let sql =
         "select key_id, signatures from token_issues where checkout_id = ? and request_hash = ?";
-    match svc.db.query(sql, args![checkout, request]).await {
-        Ok(rows) => Ok(rows.first().map(|r| {
-            let sigs = serde_json::from_str(&r.str("signatures")).unwrap_or_default();
-            (r.str("key_id"), sigs)
-        })),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(None),
-        Err(e) => Err(db_err(e)),
-    }
+    // asked after the issue's own insert met a row of the table: it is there. A database
+    // without it is behind the code (REVIEW28 X-AR3-N6), not a request nobody answered
+    let rows = svc
+        .db
+        .query(sql, args![checkout, request])
+        .await
+        .map_err(db_err)?;
+    Ok(rows.first().map(|r| {
+        let sigs = serde_json::from_str(&r.str("signatures")).unwrap_or_default();
+        (r.str("key_id"), sigs)
+    }))
 }
 
 /// The public key of an issuer this server holds now (none: it makes or loads it on first use).
@@ -470,7 +468,9 @@ pub async fn purge_issues<H: HttpPost>(svc: &Service<H>, now: i64) {
     let before = now.div_euclid(86_400) - ISSUES_KEPT_DAYS.to_i64();
     match svc.db.execute(sql, args![before]).await {
         Ok(_) => {}
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        // what only grows, swept: a database without the table has nothing to sweep (the schema
+        // gap itself is the tick's to say)
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
         Err(e) => crate::log_err(&format!("token issues: {e}")),
     }
 }

@@ -70,36 +70,35 @@ pub struct Archive {
     pub proof_key: Option<String>,
 }
 
-fn row_archive(r: Row<'_>) -> Archive {
-    Archive {
-        drive: r.str("drive"),
-        bucket: r.str("bucket"),
-        locked_at: r.i64("locked_at"),
-        state: r.str("state"),
-        disk_label: r.opt_str("disk_label"),
-        disk_path: r.opt_str("disk_path"),
-        released_at: r.opt_i64("released_at"),
-        proof_at: r.opt_i64("proof_at"),
-        proof_key: r.opt_str("proof_key"),
-    }
+/// A drive's archive row, as the columns say it: one that does not read is an error, not a drive
+/// locked at 1970 with no state (REVIEW28 X-AR3-N7).
+fn row_archive(r: Row<'_>) -> Result<Archive, azlin_proto::hrana::ColumnError> {
+    Ok(Archive {
+        drive: r.text("drive")?,
+        bucket: r.text("bucket")?,
+        locked_at: r.int("locked_at")?,
+        state: r.text("state")?,
+        disk_label: r.opt_text("disk_label")?,
+        disk_path: r.opt_text("disk_path")?,
+        released_at: r.opt_int("released_at")?,
+        proof_at: r.opt_int("proof_at")?,
+        proof_key: r.opt_text("proof_key")?,
+    })
 }
 
-/// Whether a database error only says the table is not there yet (a schema of before).
-fn no_table(e: &HranaError) -> bool {
-    matches!(e, HranaError::Stmt(msg, _) if msg.contains("no such table"))
-}
-
-/// The newest archive of `drive`; none before the table exists.
+/// The newest archive of `drive`; none when it has none. A database without the table is behind
+/// the code (an error), not a drive without an archive: a locked drive's owner would be told no
+/// proof was ever made (REVIEW28 X-AR3-N6).
 pub async fn current<H: HttpPost>(
     db: &Client<H>,
     drive: &str,
 ) -> Result<Option<Archive>, HranaError> {
     let sql = "select * from drive_archives where drive = ? order by locked_at desc limit 1";
-    match db.query(sql, args![drive]).await {
-        Ok(rows) => Ok(rows.first().map(row_archive)),
-        Err(e) if no_table(&e) => Ok(None),
-        Err(e) => Err(e),
-    }
+    let rows = db.query(sql, args![drive]).await?;
+    rows.first()
+        .map(row_archive)
+        .transpose()
+        .map_err(|e| HranaError::Protocol(format!("a drive's archive row does not read: {e}")))
 }
 
 /// Where a locked drive stands, as the apps are told: its state from the drive's status, the
@@ -488,18 +487,14 @@ struct DeviceKey {
 }
 
 /// The device keys of `drive` whose devices are still its devices (their token family not
-/// revoked); none before the table exists.
+/// revoked).
 async fn device_keys<H: HttpPost>(
     svc: &Service<H>,
     drive: &str,
     now: i64,
 ) -> Result<Vec<DeviceKey>, Response> {
     let sql = "select k.id, k.drive, k.family, k.pubkey, k.mac from device_keys k join drive_tokens t on t.family = k.family and t.drive = k.drive where k.drive = ? and t.revoked_at is null order by k.id";
-    let rows = match svc.db.query(sql, args![drive]).await {
-        Ok(rows) => rows,
-        Err(e) if no_table(&e) => return Ok(Vec::new()),
-        Err(e) => return Err(db_err(e)),
-    };
+    let rows = svc.db.query(sql, args![drive]).await.map_err(db_err)?;
     let held = svc.verifying_masters(now).await?;
     Ok(rows
         .iter()

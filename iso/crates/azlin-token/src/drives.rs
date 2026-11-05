@@ -927,20 +927,16 @@ pub async fn signed_config<H: HttpPost>(
     key: &str,
     signers: Option<&[MasterKey]>,
 ) -> Result<Option<String>, Response> {
-    let rows = match svc
+    // a database without the table is behind the code (503), not one without the setting: the
+    // TLS domains to order, the failover domain to name (REVIEW28 X-AR3-N6)
+    let rows = svc
         .db
         .query(
             "select value, version, sig from node_config where key = ?",
             args![key],
         )
         .await
-    {
-        Ok(rows) => rows,
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such") => {
-            return Ok(None)
-        }
-        Err(e) => return Err(db_err(e)),
-    };
+        .map_err(db_err)?;
     let Some(r) = rows.first() else {
         return Ok(None);
     };
@@ -1907,13 +1903,8 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let ticket = body.get("ticket").and_then(|t| t.as_str()).unwrap_or("");
     let unknown = || Response::error(401, "unauthorized", "unknown claim ticket");
     let sql = "select * from drive_claims where drive = ?";
-    let rows = match svc.db.query(sql, args![id]).await {
-        Ok(rows) => rows,
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            return Err(unknown())
-        }
-        Err(e) => return Err(db_err(e)),
-    };
+    // a database without the table is behind the code (503), not a ticket nobody holds
+    let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
     let row = rows.first().ok_or_else(unknown)?;
     let hash = row.str("ticket_hash");
     if ticket.is_empty() || !azlin_proto::ct_eq(token_hash(ticket).as_bytes(), hash.as_bytes()) {
@@ -2558,9 +2549,7 @@ pub(crate) async fn recovery_nonce_once<H: HttpPost>(
     let note = "insert into recovery_nonces(drive, nonce_hash) values(?, ?)";
     match svc.db.execute(note, args![drive, hash]).await {
         Ok(_) => Ok(()),
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
-            Err(nonce_replayed())
-        }
+        Err(e) if e.kind() == Some(azlin_proto::hrana::StmtKind::Unique) => Err(nonce_replayed()),
         Err(e) => Err(db_err(e)),
     }
 }

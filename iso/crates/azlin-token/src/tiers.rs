@@ -198,17 +198,15 @@ pub fn cents_per_month(t: &LadderTier, currency: &str) -> Option<i64> {
     })
 }
 
-/// Rows of `sql`, none from a database that lacks the table (before `schema apply`).
+/// Rows of `sql`. A database that lacks the table is behind the code: the read fails, the view
+/// keeps the last good one or says so in its problems (`refresh`), and nothing is sold on a
+/// ladder nobody could read - not "no rows" from a table that is not there (REVIEW28 X-AR3-N6).
 async fn rows_or_empty<H: HttpPost>(
     svc: &Service<H>,
     sql: &str,
     args: Vec<azlin_proto::hrana::Value>,
 ) -> Result<Rows, HranaError> {
-    match svc.db.query(sql, args).await {
-        Ok(r) => Ok(r),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Rows::default()),
-        Err(e) => Err(e),
-    }
+    svc.db.query(sql, args).await
 }
 
 /// The live drives per tier and their quota (pool drives included: they are counted out by
