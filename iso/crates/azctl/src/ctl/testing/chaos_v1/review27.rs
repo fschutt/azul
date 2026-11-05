@@ -2255,4 +2255,143 @@ mod tests {
             "{why}"
         );
     }
+
+    /// Whether `n` is the name of a scenario of this catalogue: `rNN-` and a word.
+    fn is_scenario_name(n: &str) -> bool {
+        let b = n.as_bytes();
+        b.len() > 4
+            && b[0] == b'r'
+            && b[1].is_ascii_digit()
+            && b[2].is_ascii_digit()
+            && b[3] == b'-'
+            && n[4..]
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    }
+
+    /// The rows of the index (`| R07 | chaos | `test` (what) | fixed by .. |`): the R id, the level,
+    /// the scenarios the test cell names between backticks, and the status. A `|` inside the test
+    /// cell does not split it: the first two cells and the last are the row's.
+    fn index_rows(doc: &str) -> Vec<(String, String, Vec<String>, String)> {
+        doc.lines()
+            .filter_map(|l| {
+                let cells: Vec<&str> = l
+                    .trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(str::trim)
+                    .collect();
+                let id = *cells.first()?;
+                let is_r = id.len() == 3
+                    && id.starts_with('R')
+                    && id[1..].bytes().all(|c| c.is_ascii_digit());
+                if !is_r || cells.len() < 4 {
+                    return None;
+                }
+                let test = cells[2..cells.len() - 1].join("|");
+                // the text between backticks is every second piece
+                let names = test
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|n| is_scenario_name(n))
+                    .map(String::from)
+                    .collect();
+                Some((
+                    id.to_string(),
+                    cells[1].to_string(),
+                    names,
+                    cells[cells.len() - 1].to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The chaos rows whose status does not begin `fixed`: open (a status that is neither is not
+    /// fixed). Each with its scenarios.
+    fn open_chaos_rows(doc: &str) -> Vec<(String, Vec<String>)> {
+        index_rows(doc)
+            .into_iter()
+            .filter(|(_, level, _, status)| {
+                level.contains("chaos") && !status.to_ascii_lowercase().starts_with("fixed")
+            })
+            .map(|(id, _, names, _)| (id, names))
+            .collect()
+    }
+
+    /// AR6 G15: what the index calls open and what `OPEN` parks are the same, both ways. A lane
+    /// that adds a row to `OPEN` turns a scenario's red into "pending: open REVIEW27 finding"
+    /// (allowed, so the run stays green): the index must say its finding is open, in the same
+    /// change, where a reader of the diff sees it; and a finding the index calls open has its
+    /// scenario parked, so it does not fail every run.
+    #[test]
+    fn g15_open_equals_the_open_chaos_rows_of_the_review27_index_both_ways() {
+        let doc = include_str!("../../../../../../docs/REVIEW27-TESTS.md");
+        let rows = index_rows(doc);
+        let ids: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert!(
+            ids.len() >= 46,
+            "the index lists R01 to R46, the reader found {} of them",
+            ids.len()
+        );
+        // every chaos row of the catalogue names its scenario, so the comparison has names
+        assert!(
+            rows.iter()
+                .filter(|r| r.1 == "chaos" && !r.2.is_empty())
+                .count()
+                >= 10,
+            "the reader found the scenarios of the chaos rows"
+        );
+        let open = open_chaos_rows(doc);
+        for (id, names) in &open {
+            assert!(
+                !names.is_empty(),
+                "{id} is an open chaos row that names no rNN- scenario to park"
+            );
+        }
+        let in_index: std::collections::BTreeSet<String> =
+            open.into_iter().flat_map(|(_, names)| names).collect();
+        let parked: std::collections::BTreeSet<String> = OPEN
+            .iter()
+            .chain(super::super::review27_offsite::OPEN)
+            .map(|(name, _)| name.to_string())
+            .collect();
+        let turned_into_pending: Vec<&String> = parked.difference(&in_index).collect();
+        let not_parked: Vec<&String> = in_index.difference(&parked).collect();
+        assert!(
+            turned_into_pending.is_empty(),
+            "parked in OPEN, but the index does not call the finding open: {turned_into_pending:?}"
+        );
+        assert!(
+            not_parked.is_empty(),
+            "the index calls the finding open, but OPEN does not park the scenario: {not_parked:?}"
+        );
+    }
+
+    /// The reader of the index: an open chaos row gives its scenarios, a fixed one (also in other
+    /// case), a row of another level and a heading give none; a bar inside a cell does not split it.
+    #[test]
+    fn g15_the_index_reader_finds_the_open_chaos_rows_and_only_those() {
+        let doc = "| R | level | test | status |\n|---|---|---|---|\n\
+| R01 | chaos | `r01-meta-disk-unmounted` (a note) | open: the group is lost |\n\
+| R02 | integration | `pg::review27::r02_x` | open: shard index |\n\
+| R03 | chaos + azctl | `r03-later-server-leads`, `ctl::control::cluster_keys_tests` | fixed by 78fdf443 |\n\
+| R04 | chaos | `r04-a-b`, `r04-c-d` | half fixed by abc; the rest is open |\n\
+| R05 | chaos | `r05-x` | Fixed by abc |\n\
+| R06 | chaos | `r06-a` (x | y) | open |\n";
+        let open: Vec<(String, Vec<String>)> = open_chaos_rows(doc);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            open,
+            vec![
+                ("R01".to_string(), s(&["r01-meta-disk-unmounted"])),
+                ("R04".to_string(), s(&["r04-a-b", "r04-c-d"])),
+                ("R06".to_string(), s(&["r06-a"])),
+            ]
+        );
+        assert!(is_scenario_name("r45-disk-changes-while-turso-down"));
+        for not in ["three-disks-die", "r4-x", "r45", "r45-", "r45-Up", "R45-up"] {
+            assert!(!is_scenario_name(not), "{not}");
+        }
+    }
 }
