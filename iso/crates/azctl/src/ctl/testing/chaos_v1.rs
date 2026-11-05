@@ -5639,13 +5639,15 @@ async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
-/// The shards on a disk that no later tombstone kills, by their headers.
+/// The shards on a disk that no later tombstone kills, by their headers. A needle marked void holds
+/// no shard (`FLAG_VOID`): the node takes a stray copy out that way, with no tombstone
+/// (`ShardStore::drop_moved`), and the bytes stay in the volume until a compaction.
 fn live_shards(disk_dir: &Path) -> Result<Vec<ShardHeader>, String> {
     let mut live: Vec<ShardHeader> = Vec::new();
     for (_, _, h) in needles(disk_dir)? {
         if h.is_tombstone() {
             live.retain(|l| !(l.chunk == h.chunk && l.pos == h.pos && l.blake3 == h.blake3));
-        } else {
+        } else if !h.is_void() {
             live.push(h);
         }
     }
@@ -9480,6 +9482,63 @@ mod tests {
             at("while PGs wait at 4 of 6") < at("r.cx.load("),
             "the load starts once the order is judged"
         );
+    }
+
+    /// TESTROUND29 stale-disk-returns ("4 shards of the deleted objects still on azlin-data9"): the node
+    /// takes a stray copy off a disk without a tombstone, by marking its needle void; the bytes stay in
+    /// the volume, the shard is gone. `live_shards` counted such a needle as live, for the disk the node
+    /// had emptied of them within seconds. A tombstone kills its shard; a void needle never held one.
+    #[test]
+    fn testround29_a_needle_marked_void_is_no_live_shard() {
+        use azlin_proto::needle::{block_hashes, FLAG_TOMBSTONE};
+        let disk = tempfile::tempdir().unwrap();
+        let dir = shard_volume::shard_dir(disk.path());
+        let mut vol = shard_volume::Volume::create(&dir, 1, 1 << 20, false).unwrap();
+        let payload = vec![9u8; 100];
+        let header = |n: u8| ShardHeader {
+            flags: 0,
+            pos: n,
+            k: 4,
+            m: 2,
+            len: payload.len() as u32,
+            bucket: 1,
+            chunk: [n; 16],
+            chunk_len: 400,
+            epoch: 1,
+            pg: u32::from(n),
+            written_at: 0,
+            blake3: *blake3::hash(&payload).as_bytes(),
+            chunk_blake3: [n; 32],
+        };
+        let mut at = Vec::new();
+        for n in 0..3u8 {
+            let h = header(n);
+            at.push((
+                vol.append(&h, &block_hashes(&payload), &payload).unwrap(),
+                h,
+            ));
+        }
+        // shard 2 is deleted by a tombstone, as the garbage collection deletes
+        let dead = ShardHeader {
+            flags: FLAG_TOMBSTONE,
+            len: 0,
+            chunk_len: 0,
+            chunk_blake3: [0; 32],
+            ..at[2].1.clone()
+        };
+        vol.append(&dead, &[], &[]).unwrap();
+        vol.sync().unwrap();
+        // shard 1 is taken out as a stray: its needle is voided in place
+        let volume = shard_volume::volume_path(&dir, 1);
+        shard_volume::void_needle(&volume, at[1].0, &at[1].1).unwrap();
+        let live: Vec<u8> = live_shards(disk.path())
+            .unwrap()
+            .iter()
+            .map(|h| h.pos)
+            .collect();
+        assert_eq!(live, vec![0], "only shard 0 is live");
+        // all three needles are still in the volume: the oracle reads headers, not the index
+        assert_eq!(needles(disk.path()).unwrap().len(), 4);
     }
 
     /// TESTROUND29 upgrade-in-maintenance ("never seen in maintenance: [3] (seen: {1, 2})"): the other
