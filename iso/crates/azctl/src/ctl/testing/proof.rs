@@ -7,9 +7,12 @@
 use std::time::Duration;
 
 use azlin_proto::admin_doc::DiskFaultState;
+use azlin_proto::errors::AzlinError;
+use azlin_proto::outcome::Evidence;
 
 use super::super::dev::DevNode;
 use super::dev_helpers as dh;
+use super::Reply;
 
 /// The Ok of a check that saw `n` things of `what` (with `detail`); an Err when it saw none: a
 /// check that looked at nothing proves nothing.
@@ -20,6 +23,81 @@ pub fn seen(n: usize, what: &str, detail: impl std::fmt::Display) -> Result<Stri
         ))
     } else {
         Ok(format!("{n} {what}: {detail}"))
+    }
+}
+
+/// What a refusal says: its status AND its code (ARCH28 RF15 step 3, class K30). "Some error"
+/// is not a refusal a check can name: a request that failed for another reason (a typo in the
+/// key, a timeout, a node that is down) is `is_err()` and `!= 200` too, and a check that accepts
+/// it vouches for a refusal that never happened. There is no variant for "any error".
+///
+/// No scenario names a refusal this way yet (B30-ORACLES-A and -B replace the accept-all
+/// refusals), so the library build has no caller; the tests have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Refusal {
+    /// A refusal the contract names: the status and S3 code the contract gives it
+    /// (`AzlinError::s3`), and the code itself in `x-azlin-error`. A HEAD's answer has no body to
+    /// carry the S3 code, so for it the status and the header decide.
+    Azlin(AzlinError),
+    /// A plain S3 refusal: its status and the `<Code>` of its XML body (a HEAD has none: name the
+    /// contract's code with [`Refusal::Azlin`] instead).
+    S3 { status: u16, code: &'static str },
+}
+
+/// The evidence that `r` is the refusal `want`: one refusal looked at, with its status and code.
+/// Any other answer - a success, another status, another code, an answer without a code - is an
+/// `Err` that says what came instead.
+///
+/// # Errors
+///
+/// `r` is not the refusal `want` names.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn expect_refused(r: &Reply, want: Refusal) -> Result<Evidence, String> {
+    let (status, headers, body) = r;
+    let xml = String::from_utf8_lossy(body);
+    let code = azlin_proto::s3req::parse_error(&xml).code;
+    let named = super::header(headers, "x-azlin-error");
+    let said = format!(
+        "{status} {}{}",
+        if code.is_empty() {
+            "(no S3 code)"
+        } else {
+            &code
+        },
+        named.map_or_else(String::new, |n| format!(", x-azlin-error: {n}"))
+    );
+    match want {
+        Refusal::S3 {
+            status: want_status,
+            code: want_code,
+        } => {
+            if *status == want_status && code == want_code {
+                Evidence::looked(1, "refusals", format!("refused {want_status} {want_code}"))
+            } else {
+                Err(format!(
+                    "expected the refusal {want_status} {want_code}, got {said}"
+                ))
+            }
+        }
+        Refusal::Azlin(e) => {
+            let (want_status, want_code) = e.s3();
+            let header = named == Some(e.as_str());
+            // a body, when there is one, carries the contract's S3 code
+            let body_ok = body.is_empty() || code == want_code;
+            if *status == want_status && header && body_ok {
+                Evidence::looked(
+                    1,
+                    "refusals",
+                    format!("refused {want_status} {} ({want_code})", e.as_str()),
+                )
+            } else {
+                Err(format!(
+                    "expected the refusal {} ({want_status} {want_code}), got {said}",
+                    e.as_str()
+                ))
+            }
+        }
     }
 }
 
@@ -163,6 +241,83 @@ mod tests {
     fn rf11_a_check_over_nothing_fails() {
         assert!(seen(0, "samples", "").is_err());
         assert_eq!(seen(2, "samples", "max 3"), Ok("2 samples: max 3".into()));
+    }
+
+    fn reply(status: u16, headers: &[(&str, &str)], body: &str) -> Reply {
+        (
+            status,
+            headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body.as_bytes().to_vec(),
+        )
+    }
+
+    const DENIED: &str =
+        "<Error><Code>AccessDenied</Code><Message>no</Message><RequestId>n1-1</RequestId></Error>";
+
+    /// RF15 step 3 (ARCH28): a refusal is its status AND its code. A success, another status, the
+    /// right status with another code, an answer with no code at all, and a transport-level
+    /// failure that carries a status nobody sent are not the refusal the check names.
+    #[test]
+    fn rf15_a_refusal_is_its_status_and_its_code_and_any_error_is_none() {
+        let want = Refusal::S3 {
+            status: 403,
+            code: "AccessDenied",
+        };
+        let ok = expect_refused(&reply(403, &[], DENIED), want).unwrap();
+        assert_eq!((ok.seen(), ok.of()), (1, "refusals"));
+        assert_eq!(ok.detail(), "refused 403 AccessDenied");
+        for (r, said) in [
+            (reply(200, &[], ""), "got 200 (no S3 code)"),
+            (reply(404, &[], DENIED), "got 404 AccessDenied"),
+            (
+                reply(403, &[], "<Error><Code>SlowDown</Code></Error>"),
+                "got 403 SlowDown",
+            ),
+            (reply(403, &[], ""), "got 403 (no S3 code)"),
+            (reply(502, &[], "bad gateway"), "got 502 (no S3 code)"),
+        ] {
+            let err = expect_refused(&r, want).unwrap_err();
+            assert!(
+                err.starts_with("expected the refusal 403 AccessDenied") && err.ends_with(said),
+                "{err}"
+            );
+        }
+    }
+
+    /// The contract's refusals are named by the contract: its status, its S3 code, and the code in
+    /// `x-azlin-error`. A HEAD has no body, so the header and the status decide; a body that
+    /// carries another S3 code, or a header that names another error, is not the refusal.
+    #[test]
+    fn rf15_a_contract_refusal_needs_its_status_its_header_and_its_body_code() {
+        let e = AzlinError::MapStale;
+        let (status, s3) = e.s3();
+        let body = format!("<Error><Code>{s3}</Code><Message>m</Message></Error>");
+        let named = [("X-Azlin-Error", e.as_str())];
+        // with a body, and a HEAD's without one
+        let with_body = expect_refused(&reply(status, &named, &body), Refusal::Azlin(e)).unwrap();
+        assert_eq!(
+            with_body.detail(),
+            format!("refused {status} {} ({s3})", e.as_str())
+        );
+        assert!(expect_refused(&reply(status, &named, ""), Refusal::Azlin(e)).is_ok());
+        // the header is missing, or names another error, or the status or the body's code differ
+        let other = AzlinError::QuotaExceeded;
+        assert_ne!(other.as_str(), e.as_str());
+        for r in [
+            reply(status, &[], &body),
+            reply(status, &[("x-azlin-error", other.as_str())], &body),
+            reply(200, &named, &body),
+            reply(status, &named, DENIED),
+        ] {
+            let err = expect_refused(&r, Refusal::Azlin(e)).unwrap_err();
+            assert!(
+                err.starts_with(&format!("expected the refusal {}", e.as_str())),
+                "{err}"
+            );
+        }
     }
 
     /// ARCH27 RF11: a check that did not run fails the run unless its reason is allowed by
