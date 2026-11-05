@@ -427,6 +427,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
             allow: floor.allow,
         },
         heartbeat: HeartbeatStatus { signals_failing },
+        shape: node.shape.clone(),
     }
 }
 

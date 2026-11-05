@@ -674,6 +674,13 @@ pub struct NodeAdminStatus {
     /// (ARCH28 AR3-7). A node of an older release has none to show.
     #[serde(default)]
     pub heartbeat: HeartbeatStatus,
+    /// The ids ([`crate::shape::OVERRIDES`]) of the overrides of production this node runs with: a
+    /// `[dev]` knob, a test flag, a variable, a node.toml key the dev stack sets, `intervals-dev` for a
+    /// dev build's loop intervals. A production node reports none; a harness prints them first in
+    /// every suite, and a result is only as good as the shape it was obtained in (ARCH28 RF29,
+    /// REVIEW28 X-AR4-10). A node of an older release has none to show.
+    #[serde(default)]
+    pub shape: Vec<String>,
 }
 
 /// `GET /admin/status` `heartbeat` (ARCH28 AR3-7, REVIEW28 X-AR3-D18): the node's report to the

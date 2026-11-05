@@ -418,6 +418,7 @@ fn full_status() -> NodeAdminStatus {
                 schema_gap: true,
             }],
         },
+        shape: vec!["dev-poll-interval".into(), "intervals-dev".into()],
     }
 }
 

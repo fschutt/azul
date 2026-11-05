@@ -296,6 +296,38 @@ pub(crate) fn mark_layout(layout: Option<Layout>) -> Result<Layout, ProposeError
     })
 }
 
+/// The overrides of production a node runs with (ARCH28 RF29, REVIEW28 X-AR4-10): the ids of the
+/// rows of [`azlin_proto::shape::OVERRIDES`] its node.toml (as this build keeps it), its flags
+/// (`flags`, from [`Args::shape_flags`]) and its environment set, and `intervals-dev` when the loop
+/// intervals are a dev build's: a node that is not in production shape says so, instead of every
+/// result of a suite resting on a shape nobody recorded.
+pub fn node_shape(cfg: &NodeToml, flags: &[String]) -> Vec<String> {
+    node_shape_in(cfg, flags, &|name| {
+        std::env::var(name).ok().filter(|v| !v.is_empty())
+    })
+}
+
+/// [`node_shape`] over an environment `env` of the caller's (a test passes its own).
+fn node_shape_in(
+    cfg: &NodeToml,
+    flags: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let probe = azlin_proto::shape::Probe {
+        node: cfg,
+        args: flags,
+        env,
+    };
+    let mut ids: Vec<String> = azlin_proto::shape::active(&probe)
+        .into_iter()
+        .map(|o| o.id.to_string())
+        .collect();
+    if Intervals::AS_BUILT != Intervals::of(BuildKind::Release) {
+        ids.push("intervals-dev".to_string());
+    }
+    ids
+}
+
 /// Everything one s3d holds, shared by its tasks and requests.
 pub struct Node {
     /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
@@ -408,6 +440,9 @@ pub struct Node {
     pub cache: Arc<memory::cache::ObjectCache>,
     /// Shrinks the object cache when the machine runs short of memory (`memory::pressure::run`).
     pub pressure: memory::pressure::Guard,
+    /// The ids of the overrides of production this node runs with ([`node_shape`]), for
+    /// `/admin/status` `shape`.
+    pub shape: Vec<String>,
 }
 
 impl Node {
@@ -1547,7 +1582,33 @@ pub struct Args {
     pub max_volume_bytes: u64,
 }
 
+impl Args {
+    /// The flags that make a node differ from production, as [`azlin_proto::shape`] reads them:
+    /// `--fast-raft`, and `--max-volume-bytes` when it is not the default.
+    pub fn shape_flags(&self) -> Vec<String> {
+        let mut flags = Vec::new();
+        if self.fast_raft {
+            flags.push("--fast-raft".to_string());
+        }
+        if self.max_volume_bytes != store::DEFAULT_MAX_VOLUME {
+            flags.push("--max-volume-bytes".to_string());
+        }
+        flags
+    }
+}
+
+/// The flags only a dev build takes (REVIEW28 X-AR4-11): a release binary took them as well, so a
+/// node of production could be started with the tests' Raft timing or tiny volumes.
+const TEST_FLAGS: [&str; 2] = ["--fast-raft", "--max-volume-bytes"];
+
+/// The command line as this build takes it ([`BUILD`]).
 fn parse_args(args: &[String]) -> anyhow::Result<Args> {
+    parse_args_for(args, BUILD)
+}
+
+/// The command line as a build of `kind` takes it: a release build refuses [`TEST_FLAGS`] by name
+/// (both halves are tested in one run).
+fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
     let mut out = Args {
         node_toml: PathBuf::from("/boot/azlin/node.toml"),
         data_dirs: vec![],
@@ -1570,6 +1631,9 @@ fn parse_args(args: &[String]) -> anyhow::Result<Args> {
                         .ok_or_else(|| anyhow::anyhow!("--data-dir needs a path"))?,
                 ));
                 i += 1;
+            }
+            flag if kind == BuildKind::Release && TEST_FLAGS.contains(&flag) => {
+                anyhow::bail!("{flag} is a test flag: a release build takes none")
             }
             "--fast-raft" => out.fast_raft = true,
             "--max-volume-bytes" => {
@@ -2094,6 +2158,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         memory: budget,
         cache,
         pressure: memory::pressure::Guard::new(budget.available_floor),
+        shape: node_shape(&cfg, &a.shape_flags()),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -3663,6 +3728,84 @@ mod tests {
             .unwrap_err()
             .contains("never read"));
         assert_eq!(*never.log.lock().unwrap(), ["refresh", "age"]);
+    }
+
+    /// REVIEW28 X-AR4-11: a release binary parsed `--fast-raft` and `--max-volume-bytes` as well, so a
+    /// node of production could be started with the tests' Raft timing or tiny volumes. Both halves
+    /// of the build, in one run: a release refuses them by name and keeps the flags it needs; a dev
+    /// build takes them.
+    #[test]
+    fn x_ar4_11_a_release_binary_takes_no_test_flag() {
+        let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for flags in [vec!["--fast-raft"], vec!["--max-volume-bytes", "4096"]] {
+            let refused = parse_args_for(&words(&flags), BuildKind::Release)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                refused.contains("test flag") && refused.contains(flags[0]),
+                "{flags:?}: {refused:?}"
+            );
+        }
+        let release = parse_args_for(
+            &words(&["--node-toml", "/boot/azlin/node.toml", "--data-dir", "/d1"]),
+            BuildKind::Release,
+        )
+        .unwrap();
+        assert_eq!(release.data_dirs, [PathBuf::from("/d1")]);
+        assert!(!release.fast_raft && release.max_volume_bytes == store::DEFAULT_MAX_VOLUME);
+        assert!(release.shape_flags().is_empty(), "production has none");
+        let dev = parse_args_for(
+            &words(&["--fast-raft", "--max-volume-bytes", "4096"]),
+            BuildKind::Dev,
+        )
+        .unwrap();
+        assert!(dev.fast_raft && dev.max_volume_bytes == 4096);
+        assert_eq!(dev.shape_flags(), ["--fast-raft", "--max-volume-bytes"]);
+        // a flag nobody knows is refused in both
+        for kind in [BuildKind::Release, BuildKind::Dev] {
+            assert!(parse_args_for(&words(&["--turbo"]), kind).is_err());
+        }
+    }
+
+    /// REVIEW28 X-AR4-10 (ARCH28 RF29): the node says which overrides of production it runs with.
+    /// A node as production has it reports none (and `intervals-dev` only in a dev build, whose loop
+    /// intervals are the dev numbers); a flag or a variable it was started with, a dev knob in
+    /// node.toml, is named by its row.
+    #[test]
+    fn x_ar4_10_the_node_reports_the_overrides_it_runs_with() {
+        const SEED: &str = "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let node = |extra: &str| {
+            NodeToml::parse(&format!(
+                "node_id = 1\nseed = \"{SEED}\"\ncontrol_token = \"t\"\n{extra}"
+            ))
+            .unwrap()
+        };
+        let no_env = |_: &str| None;
+        let production = node("[tls]\nenabled = true\n");
+        let said = node_shape_in(&production, &[], &no_env);
+        let dev_intervals = ["intervals-dev".to_string()];
+        let expected: &[String] = if cfg!(feature = "dev") {
+            &dev_intervals
+        } else {
+            &[]
+        };
+        assert_eq!(said, expected, "a node as production has it");
+        // flags, a variable and a dev knob: each named by its row, the table's order kept
+        let env = |name: &str| (name == "AZLIN_DISK_TOTAL").then(|| "1".to_string());
+        let flagged = node_shape_in(
+            &node("[dev]\npoll_interval_secs = 2\n[tls]\nenabled = true\n"),
+            &["--fast-raft".to_string(), "--max-volume-bytes".to_string()],
+            &env,
+        );
+        let mut want = vec!["arg-fast-raft", "arg-max-volume-bytes", "env-disk-total"];
+        want.insert(0, "dev-poll-interval");
+        let said: Vec<&str> = flagged
+            .iter()
+            .map(String::as_str)
+            .filter(|i| *i != "intervals-dev")
+            .collect();
+        assert_eq!(said, want);
     }
 
     /// REVIEW28 B5-9: the `k` stamped into a `PieceMissing` (and checked by `guard_mark`) came from
