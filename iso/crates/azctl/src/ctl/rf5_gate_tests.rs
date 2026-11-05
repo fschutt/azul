@@ -10,6 +10,9 @@
 //! rows on purpose, is an allowance with its reason.
 
 use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
+use azlin_proto::pins::source::Tok;
+
+use crate::ctl::testing::harness_gates_tests::tokens;
 
 /// One rule: the needles that mark such a write, the inserts (`into <table>`) that are such a
 /// write when their statement carries `on conflict` (an upsert replaces a row under another
@@ -467,4 +470,184 @@ fn rf5_gate_finds_the_forms_a_paren_needle_missed() {
             );
         }
     }
+}
+
+// ---- RF23 gate G1 (ARCH28-AR1-2): execute_many is a counted list of independent statements -----
+
+/// `Client::execute_many` runs "each independently (no transaction)": a Hrana pipeline goes on after
+/// a failed statement, so the statements before the failed one stay written. It reads like a batch,
+/// and about 25 of its callers need a transaction (the marker with its effect, a pair of rows, a
+/// state with its log line). The gate counts every call per file, each count with the group its
+/// sites belong to - safe (a batch of one, an ensure-table statement and one, an idempotent pass in
+/// chunks, reads, a heartbeat's rows), independent on purpose, or convert (to one `Tx`: the lane
+/// of its RF23 conversion) - so a new call fails until its count and its reason are written, and a
+/// conversion lowers its file's count in its own commit.
+const EXECUTE_MANY: &str = "execute_many(";
+
+/// A write whose failure is thrown away: `let _ = <expr that calls .execute / .execute_many /
+/// .transaction / .commit>;`. Outside the harness there is none to add (C6-5's undo is the last).
+const DROPPED: &str =
+    "a write whose failure is thrown away (let _ = ..execute, execute_many, transaction, commit)";
+
+/// The lines of the statements `let _ = <expr>;` whose expression calls `.execute(`,
+/// `.execute_many(`, `.transaction(` or `.commit(`.
+fn dropped_writes(code: &str) -> Vec<usize> {
+    let t = tokens(code);
+    let mut out = Vec::new();
+    for i in 0..t.len().saturating_sub(2) {
+        if !(t[i].0.is_ident("let") && t[i + 1].0.is_ident("_") && t[i + 2].0.is_punct('=')) {
+            continue;
+        }
+        let mut depth = 0i32;
+        for j in i + 3..t.len() {
+            match &t[j].0 {
+                Tok::Punct('(' | '[' | '{') => depth += 1,
+                Tok::Punct(')' | ']' | '}') => {
+                    depth -= 1;
+                    if depth < 0 {
+                        break;
+                    }
+                }
+                Tok::Punct(';') if depth == 0 => break,
+                Tok::Punct('.') => {
+                    let call = t.get(j + 1).and_then(|x| x.0.ident());
+                    let open = t.get(j + 2).is_some_and(|x| x.0.is_punct('('));
+                    if open
+                        && matches!(
+                            call,
+                            Some("execute" | "execute_many" | "transaction" | "commit")
+                        )
+                    {
+                        out.push(t[i].1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn g1_needles() -> Vec<Needle> {
+    vec![
+        Needle::text(
+            EXECUTE_MANY,
+            &["    let rows = db.execute_many(&stmts).await?;"],
+            &[
+                "    db.transaction(&stmts).await?;",
+                "    let n = execute_many_count;",
+            ],
+        ),
+        Needle::spanning(
+            DROPPED,
+            dropped_writes,
+            &[
+                "    let _ = ctl.client.execute(undo, args![id]).await;".to_string(),
+                "    let _ = ctl\n        .client\n        .execute_many(&stmts)\n        .await;"
+                    .to_string(),
+                "    let _ = client.transaction(&stmts).await;".to_string(),
+            ],
+            &[
+                "    let _ = std::fs::remove_file(path);".to_string(),
+                "    let r = ctl.client.execute(sql, args![]).await;".to_string(),
+                "    ctl.client.execute(sql, args![]).await?;".to_string(),
+            ],
+        ),
+    ]
+}
+
+/// The backend: the token server, azctl, azlin-proto and the node.
+const G1_ROOTS: [Root; 4] = [
+    Root {
+        dir: "iso/crates/azlin-token/src",
+        min_files: 20,
+    },
+    Root {
+        dir: "iso/crates/azctl/src",
+        min_files: 100,
+    },
+    Root {
+        dir: "iso/crates/azlin-proto/src",
+        min_files: 50,
+    },
+    Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    },
+];
+
+/// Where `execute_many(` stands and where a write's result is dropped, per file, measured with the
+/// gate's own needles (2026-11-05, after the one-Tx conversions of cash reject, the pool slot and
+/// the refund's undo): 75 calls in 32 files and 7 dropped results in 4. Each `why` begins with its
+/// group (safe, independent on purpose, convert); a conversion edits its file's count down in its
+/// own commit.
+const G1_ALLOWS: &[Allow] = &[
+    Allow::exactly("iso/crates/azctl/src/ctl/alerts.rs", EXECUTE_MANY, 5, "safe: a batch of one statement (silence insert, silence expire, the test page); independent on purpose: a mute is its delete and its insert, and a lost insert un-mutes, which pages (fails safe)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/archive.rs", EXECUTE_MANY, 5, "convert: the export's state update with its log line (1194) and the verify's with its log line (1336) are one Tx each (archive state + log pairs); safe: a batch of one log line"),
+    Allow::exactly("iso/crates/azctl/src/ctl/audit.rs", EXECUTE_MANY, 1, "safe: three reads in one pipeline"),
+    Allow::exactly("iso/crates/azctl/src/ctl/control.rs", EXECUTE_MANY, 7, "safe: a batch of one (record_version, a new access key's row) and idempotent passes whose re-run finishes them (the target-column copy, sealing, signing and re-signing in chunks of 100)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the delete-objects log line)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/image.rs", EXECUTE_MANY, 1, "convert: upload_rows (the manifest, its chunks, its signature) are one image: one Tx (image upload)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/incident.rs", EXECUTE_MANY, 1, "convert: the share revocations of an incident revoke, with the steps before it: one Tx (incident revoke)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/payments.rs", EXECUTE_MANY, 1, "safe: the ensure-table statement and the refund request's insert or ignore (the intent, kept on an unknown outcome)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/prices.rs", EXECUTE_MANY, 2, "safe: the ensure-table statement and one insert (the draft; the signed row, refused on an existing version)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/profiles.rs", EXECUTE_MANY, 1, "safe: a batch of one statement"),
+    Allow::exactly("iso/crates/azctl/src/ctl/release.rs", EXECUTE_MANY, 1, "convert: upload_rows, then the verify and the activation of the image: one Tx with image upload (the same family as image.rs)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/schema.rs", EXECUTE_MANY, 1, "safe: `create table if not exists` in chunks of 40 (idempotent)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", EXECUTE_MANY, 1, "safe: the harness forges one signed row"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/image_store.rs", EXECUTE_MANY, 1, "safe: the harness stores one chunk at a time"),
+    Allow::exactly("iso/crates/azinit/src/init/logship.rs", EXECUTE_MANY, 2, "independent on purpose: the shipped log rows and the retention deletes (each row stands alone; the cursor moves only when the batch went through)"),
+    Allow::exactly("iso/crates/azinit/src/s3d/coldexport.rs", EXECUTE_MANY, 2, "convert: the cold bundle's row and its uploaded mark (257): one Tx (coldexport); safe: a batch of one (477)"),
+    Allow::exactly("iso/crates/azinit/src/s3d/compaction.rs", EXECUTE_MANY, 5, "convert: the archive rows and the deletes of a page are one Tx (compaction); one site is a batch of one"),
+    Allow::exactly("iso/crates/azinit/src/s3d/control.rs", EXECUTE_MANY, 1, "safe: the poll's reads in one pipeline"),
+    Allow::exactly("iso/crates/azinit/src/s3d/disklife.rs", EXECUTE_MANY, 2, "independent on purpose: the disk rows of one round (each stands alone, the next round repeats them); safe: a batch of one (the burn-in record)"),
+    Allow::exactly("iso/crates/azinit/src/s3d/status.rs", EXECUTE_MANY, 3, "independent on purpose: one signal statement of the heartbeat (a request of its own: a column an older database lacks fails it alone), the report's rows (each stands alone, the next beat repeats them and a failed report goes back whole) and the queued events (each row once, insert or ignore)"),
+    Allow::exactly("iso/crates/azlin-proto/src/ct.rs", EXECUTE_MANY, 1, "safe: idempotent upserts in chunks of 40"),
+    Allow::exactly("iso/crates/azlin-proto/src/hrana.rs", EXECUTE_MANY, 4, "safe: the definition itself, query's batch of one, and apply_schema's `create table if not exists` and idempotent statements in chunks of 40"),
+    Allow::exactly("iso/crates/azlin-proto/src/rowsig.rs", EXECUTE_MANY, 5, "safe: a batch of one (config_stmt) and the re-signature passes in chunks of 100 (idempotent, a re-run finishes them)"),
+    Allow::exactly("iso/crates/azlin-proto/src/watcher.rs", EXECUTE_MANY, 4, "independent on purpose: the watcher's bookkeeping batches (marks, page updates: a failing batch costs the marks, not the notices); safe: a batch of one (open_stmt)"),
+    Allow::exactly("iso/crates/azlin-token/src/drives.rs", EXECUTE_MANY, 2, "independent on purpose: plan_family's family and member upserts (idempotent) and the token-reuse response (revoke the family, write the revocation, log: every statement must run even if one fails; T1-3 puts the revocation first)"),
+    Allow::exactly("iso/crates/azlin-token/src/lib.rs", EXECUTE_MANY, 3, "independent on purpose: the tick's own rows - the events of its problems, the retention sweeps ('each on its own: a table an older database lacks fails alone') and service_status; a failure is logged or paged and the next tick repeats them"),
+    Allow::exactly("iso/crates/azlin-token/src/payments.rs", EXECUTE_MANY, 3, "safe: an ensure-table statement and one statement (signup_handoff's schema step, webhook_seen's read, webhook_applied's insert or ignore)"),
+    Allow::exactly("iso/crates/azlin-token/src/providers/routes.rs", EXECUTE_MANY, 1, "independent on purpose: the provider_objects links of a checkout (each an insert or ignore)"),
+    Allow::exactly("iso/crates/azlin-token/src/renew.rs", EXECUTE_MANY, 3, "safe: the ACME tables' reads, and two batches of one statement"),
+    Allow::exactly("iso/crates/azlin-token/src/tax.rs", EXECUTE_MANY, 1, "independent on purpose: tax::record_checkout (its evidence insert is or ignore, the checkout update follows)"),
+    Allow::exactly("iso/crates/azlin-token/src/tiers.rs", EXECUTE_MANY, 2, "independent on purpose: the tick's counters (capacity refusals, capacity_status): each row stands alone and the next tick repeats it"),
+    Allow::exactly("iso/crates/azlin-token/src/upkeep.rs", EXECUTE_MANY, 2, "independent on purpose: seal_epochs (each epoch row is its own, a re-run adds the missing ones); safe: the export_tokens ensure-table and the idempotent pass after it"),
+    Allow::exactly("iso/crates/azctl/src/ctl/providers/adapters/suite.rs", DROPPED, 3, "the provider adapters' suite deletes its fixture rows best-effort"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", DROPPED, 1, "the harness cleans up after itself best-effort"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/cli.rs", DROPPED, 2, "the harness cleans up after itself best-effort"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/image_store.rs", DROPPED, 1, "the harness cleans up after itself best-effort"),
+];
+
+/// The groups an allowance's reason names (AR1 1.10).
+const G1_GROUPS: [&str; 3] = ["safe", "independent on purpose", "convert"];
+
+#[test]
+fn ar1_gate_execute_many_is_a_counted_list_of_independent_statements() {
+    Gate {
+        name: "RF23 G1: execute_many",
+        roots: &G1_ROOTS,
+        needles: g1_needles(),
+        allows: G1_ALLOWS,
+    }
+    .run();
+    // an allowance without its group is a count with no reason: a call site nobody judged
+    for a in G1_ALLOWS.iter().filter(|a| a.needle == Some(EXECUTE_MANY)) {
+        assert!(
+            G1_GROUPS.iter().any(|g| a.why.contains(g)),
+            "{}: the reason names none of {G1_GROUPS:?}: {}",
+            a.file,
+            a.why
+        );
+    }
+}
+
+/// The second needle reads a statement, not a line: `let _ =` over a write, also when the call is
+/// split over lines, and not a `let _ =` over something else or a write whose result is used.
+#[test]
+fn ar1_gate_the_dropped_write_needle_finds_a_let_underscore_over_a_write() {
+    let src = "fn a() {\n    let _ = ctl.client.execute(undo, args![x]).await;\n    let _ = std::fs::remove_file(p);\n    let r = ctl.client.execute(sql, args![]).await;\n    let _ = ctl\n        .client\n        .execute_many(&stmts)\n        .await;\n}\n#[cfg(test)]\nmod t {\n    fn b() { let _ = c.execute(s, v); }\n}\n";
+    assert_eq!(dropped_writes(&gate::code(src)), vec![2, 5]);
 }

@@ -785,7 +785,7 @@ mod summary_tests {
 /// ARCH28 RF15 gates over the harness's own sources (the free-text passes that only shrink).
 #[cfg(test)]
 #[path = "harness_gates_tests.rs"]
-mod harness_gates_tests;
+pub(crate) mod harness_gates_tests;
 
 /// ARCH27 RF1/RF11 acceptance gates over the harness's own sources.
 #[cfg(test)]

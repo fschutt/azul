@@ -18,7 +18,7 @@ const AZCTL: Root = Root {
 };
 
 /// The tokens of a file's code with the line each starts on.
-fn tokens(code: &str) -> Vec<(Tok, usize)> {
+pub(crate) fn tokens(code: &str) -> Vec<(Tok, usize)> {
     let (spans, _) = source::lex_spans(code);
     let mut line = 1usize;
     let mut at = 0usize;
