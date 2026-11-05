@@ -19,6 +19,11 @@
 //! - one pipeline at a time: a pipeline runs whole before the next one starts;
 //! - no stored statements, no `describe`, and no usage counts (`rows_read`, `rows_written` are 0).
 //!
+//! For a test that cuts the requests of an operation (RF16, the cut matrix; test builds only):
+//! `CutPlan` numbers the pipelines the stand-in receives and cuts the one a test names - the
+//! database fails it, its answer is lost, or it never arrives (`Cut`) - and `serve_cuts` serves
+//! the stand-in behind it.
+//!
 //! `azctl local-db` serves it as a process of its own (`dev up` starts it for the control plane,
 //! the stack for the apps' database): `--http-listen-addr`, `--db-path` (a folder, its data in
 //! [`DATA_FILE`]) or `--memory`, and `--auth-jwt-key-file`, sqld's own flags.
@@ -69,6 +74,96 @@ impl Reply {
             status,
             content_type: "text/plain; charset=utf-8",
             body: text.as_bytes().to_vec(),
+        }
+    }
+}
+
+/// What a handler answers: a reply, or none at all - the connection is closed with nothing sent,
+/// as when a network or a process dies in the middle of a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Reply(Reply),
+    /// Only a test's cut plan answers this way.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Hangup,
+}
+
+/// What a test does to one request of an operation (ARCH28 RF16, AR1-8): the three things a
+/// network and a database do to a request, and the clean case.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// The stand-in answers.
+    Pass,
+    /// The request reaches the database, whose last statement fails as a database fails: a
+    /// transaction (a batch) is rolled back whole, and the independent statements of a pipeline
+    /// before the failed one stay written.
+    Fail,
+    /// The request is run and its answer never arrives: the connection closes with nothing sent.
+    Lose,
+    /// The request never reaches the database: the connection closes with nothing sent.
+    Drop,
+}
+
+/// The requests of a test, numbered, and the one that is cut. Only a pipeline (`POST /v2/pipeline`)
+/// is a request of an operation: the version probe and the health check are not numbered, and a
+/// `Tx` is one request however many statements it holds.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct CutPlan {
+    state: Mutex<PlanState>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct PlanState {
+    /// The pipelines received since the plan was made.
+    seen: usize,
+    /// The ordinal (from 1) of the request to cut, and how; once.
+    cut: Option<(usize, Cut)>,
+    /// The cuts that fired, in order: a matrix that cut nothing proves nothing.
+    fired: Vec<Cut>,
+}
+
+#[cfg(test)]
+impl CutPlan {
+    pub fn new() -> Arc<CutPlan> {
+        Arc::new(CutPlan::default())
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, PlanState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many pipelines were received since the plan was made.
+    pub fn requests(&self) -> usize {
+        self.state().seen
+    }
+
+    /// The `n`-th request from now on (from 1) is cut as `how` says, once. A cut already waiting
+    /// is replaced.
+    pub fn cut_request(&self, n: usize, how: Cut) {
+        let mut st = self.state();
+        let at = st.seen + n;
+        st.cut = Some((at, how));
+    }
+
+    /// The cuts that fired since the plan was made, in order.
+    pub fn fired(&self) -> Vec<Cut> {
+        self.state().fired.clone()
+    }
+
+    /// Counts one more request and says what is done to it.
+    fn next(&self) -> Cut {
+        let mut st = self.state();
+        st.seen += 1;
+        match st.cut {
+            Some((at, how)) if at == st.seen => {
+                st.cut = None;
+                st.fired.push(how);
+                how
+            }
+            _ => Cut::Pass,
         }
     }
 }
@@ -224,12 +319,39 @@ impl Standin {
             ("GET", "/version") => Reply::text(200, "azctl local-db, a stand-in for Turso"),
             // the version probe of Hrana's clients
             ("GET", "/v2") => Reply::text(200, ""),
-            ("POST", "/v2/pipeline") => self.pipeline_request(authorization, body),
+            ("POST", "/v2/pipeline") => self.pipeline_request(authorization, body, false),
             _ => Reply::text(404, "not found"),
         }
     }
 
-    fn pipeline_request(&self, authorization: Option<&str>, body: &[u8]) -> Reply {
+    /// [`Standin::handle`] behind a `CutPlan`: the request's ordinal decides what is done to it
+    /// (see `Cut`). A request that is no pipeline is answered as it is, and not numbered.
+    #[cfg(test)]
+    pub fn handle_planned(
+        &self,
+        plan: &CutPlan,
+        method: &str,
+        path: &str,
+        authorization: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        let is_pipeline = method == "POST" && path.split('?').next() == Some("/v2/pipeline");
+        if !is_pipeline {
+            return Answer::Reply(self.handle(method, path, authorization, body));
+        }
+        match plan.next() {
+            Cut::Pass => Answer::Reply(self.handle(method, path, authorization, body)),
+            Cut::Fail => Answer::Reply(self.pipeline_request(authorization, body, true)),
+            Cut::Lose => {
+                // applied, and nobody hears of it
+                let _applied = self.handle(method, path, authorization, body);
+                Answer::Hangup
+            }
+            Cut::Drop => Answer::Hangup,
+        }
+    }
+
+    fn pipeline_request(&self, authorization: Option<&str>, body: &[u8], fail_last: bool) -> Reply {
         let (access, grants) = match self.access(authorization) {
             Ok(a) => a,
             Err(why) => return Reply::json(401, &json!({ "error": why })),
@@ -252,7 +374,7 @@ impl Standin {
         let Some(requests) = req.get("requests").and_then(Json::as_array) else {
             return Reply::json(400, &json!({ "error": "a pipeline needs its requests" }));
         };
-        let results = self.pipeline(access, grants, requests);
+        let results = self.pipeline(access, grants, requests, fail_last);
         Reply::json(
             200,
             &json!({ "baton": null, "base_url": null, "results": results }),
@@ -290,8 +412,15 @@ impl Standin {
     }
 
     /// Runs `requests` in order on the connection: one result each. With `grants`, SQLite's
-    /// authorizer holds every statement of the pipeline to them.
-    fn pipeline(&self, access: Access, grants: Option<Grants>, requests: &[Json]) -> Vec<Json> {
+    /// authorizer holds every statement of the pipeline to them. With `fail_last`, the database
+    /// fails the last statement of the pipeline as a failing database does (`Cut::Fail`).
+    fn pipeline(
+        &self,
+        access: Access,
+        grants: Option<Grants>,
+        requests: &[Json],
+        fail_last: bool,
+    ) -> Vec<Json> {
         let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         let held = grants.is_some();
         if let Some(g) = grants {
@@ -312,12 +441,26 @@ impl Standin {
                     .collect();
             }
         }
+        // the last request that carries a statement: the one a failing database fails
+        let doomed = fail_last
+            .then(|| {
+                requests.iter().rposition(|r| {
+                    matches!(
+                        r.get("type").and_then(Json::as_str),
+                        Some("execute" | "batch")
+                    )
+                })
+            })
+            .flatten();
         let out = requests
             .iter()
-            .map(|r| match request(&conn, access, r) {
-                Ok(response) => json!({ "type": "ok", "response": response }),
-                Err(error) => json!({ "type": "error", "error": error }),
-            })
+            .enumerate()
+            .map(
+                |(i, r)| match request(&conn, access, r, doomed == Some(i)) {
+                    Ok(response) => json!({ "type": "ok", "response": response }),
+                    Err(error) => json!({ "type": "error", "error": error }),
+                },
+            )
             .collect();
         if held {
             // the next pipeline's token is its own
@@ -408,13 +551,27 @@ fn sql_error(e: &rusqlite::Error) -> Json {
     json!({ "message": e.to_string(), "code": code })
 }
 
-/// One request of a pipeline: its response, or its error.
-fn request(conn: &rusqlite::Connection, access: Access, r: &Json) -> Result<Json, Json> {
+/// The error of a statement a failing disk fails (`Cut::Fail`): not run.
+fn io_failure() -> Json {
+    json!({ "message": "SQLite error: disk I/O error", "code": "SQLITE_IOERR" })
+}
+
+/// One request of a pipeline: its response, or its error. With `fail`, its statement - a batch's
+/// last one before its COMMIT - is failed instead of run.
+fn request(
+    conn: &rusqlite::Connection,
+    access: Access,
+    r: &Json,
+    fail: bool,
+) -> Result<Json, Json> {
     match r.get("type").and_then(Json::as_str) {
         Some("execute") => {
             let stmt = r
                 .get("stmt")
                 .ok_or_else(|| error("an execute request needs its stmt"))?;
+            if fail {
+                return Err(io_failure());
+            }
             Ok(json!({ "type": "execute", "result": execute(conn, access, stmt)? }))
         }
         Some("batch") => {
@@ -422,7 +579,7 @@ fn request(conn: &rusqlite::Connection, access: Access, r: &Json) -> Result<Json
                 .pointer("/batch/steps")
                 .and_then(Json::as_array)
                 .ok_or_else(|| error("a batch request needs its steps"))?;
-            Ok(json!({ "type": "batch", "result": batch(conn, access, steps) }))
+            Ok(json!({ "type": "batch", "result": batch(conn, access, steps, fail) }))
         }
         Some("sequence") => {
             let sql = r
@@ -537,17 +694,35 @@ fn execute(conn: &rusqlite::Connection, access: Access, stmt: &Json) -> Result<J
     }))
 }
 
+/// The step of a batch a failing database fails: the last one before its COMMIT (a batch of the
+/// Hrana client is `BEGIN`, its statements, `COMMIT`, `ROLLBACK`), else its last.
+fn last_statement(steps: &[Json]) -> Option<usize> {
+    let commit = steps.iter().position(|s| {
+        s.pointer("/stmt/sql")
+            .and_then(Json::as_str)
+            .is_some_and(|sql| sql.trim().eq_ignore_ascii_case("commit"))
+    });
+    match commit {
+        Some(at) => at.checked_sub(1),
+        None => steps.len().checked_sub(1),
+    }
+}
+
 /// The steps of a batch in order, each only when its condition holds: what each answered or why
-/// it failed (both null for a step that did not run).
-fn batch(conn: &rusqlite::Connection, access: Access, steps: &[Json]) -> Json {
+/// it failed (both null for a step that did not run). With `fail_last`, the step
+/// [`last_statement`] names fails instead of running (`Cut::Fail`): the steps after it that
+/// depend on it are skipped, and the batch's ROLLBACK runs.
+fn batch(conn: &rusqlite::Connection, access: Access, steps: &[Json], fail_last: bool) -> Json {
     let mut results: Vec<Json> = Vec::with_capacity(steps.len());
     let mut errors: Vec<Json> = Vec::with_capacity(steps.len());
-    for step in steps {
+    let doomed = fail_last.then(|| last_statement(steps)).flatten();
+    for (i, step) in steps.iter().enumerate() {
         let runs = match step.get("condition") {
             None | Some(Json::Null) => Ok(true),
             Some(c) => condition(conn, c, &results, &errors),
         };
         let (result, err) = match runs {
+            Ok(true) if doomed == Some(i) => (Json::Null, io_failure()),
             Ok(true) => match step.get("stmt") {
                 Some(s) => match execute(conn, access, s) {
                     Ok(r) => (r, Json::Null),
@@ -687,6 +862,45 @@ pub async fn serve_with<H>(listener: tokio::net::TcpListener, handle: Arc<H>) ->
 where
     H: Fn(&str, &str, Option<&str>, &[u8]) -> Reply + Send + Sync + 'static,
 {
+    serve_answers(
+        listener,
+        Arc::new(
+            move |method: &str, path: &str, auth: Option<&str>, body: &[u8]| {
+                Answer::Reply((*handle)(method, path, auth, body))
+            },
+        ),
+    )
+    .await
+}
+
+/// [`serve`] behind a `CutPlan` (RF16): the request a test names is cut, and a request whose
+/// answer is lost or that never arrives gets no reply at all - the connection closes, as when a
+/// network dies.
+#[cfg(test)]
+pub async fn serve_cuts(
+    listener: tokio::net::TcpListener,
+    db: Arc<Standin>,
+    plan: Arc<CutPlan>,
+) -> anyhow::Result<()> {
+    serve_answers(
+        listener,
+        Arc::new(
+            move |method: &str, path: &str, auth: Option<&str>, body: &[u8]| {
+                db.handle_planned(&plan, method, path, auth, body)
+            },
+        ),
+    )
+    .await
+}
+
+/// [`serve_with`] where a handler may also answer nothing ([`Answer::Hangup`]).
+pub async fn serve_answers<H>(
+    listener: tokio::net::TcpListener,
+    handle: Arc<H>,
+) -> anyhow::Result<()>
+where
+    H: Fn(&str, &str, Option<&str>, &[u8]) -> Answer + Send + Sync + 'static,
+{
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
     use hyper::body::Incoming;
@@ -710,13 +924,22 @@ where
                         .collect()
                         .await
                         .map(|b| b.to_bytes().to_vec());
-                    let reply = match body {
+                    let answered = match body {
                         Ok(b) => tokio::task::spawn_blocking(move || {
                             (*db)(&method, &path, auth.as_deref(), &b)
                         })
                         .await
-                        .unwrap_or_else(|e| Reply::text(500, &format!("the request failed: {e}"))),
-                        Err(_) => Reply::text(413, "the request is too large"),
+                        .unwrap_or_else(|e| {
+                            Answer::Reply(Reply::text(500, &format!("the request failed: {e}")))
+                        }),
+                        Err(_) => Answer::Reply(Reply::text(413, "the request is too large")),
+                    };
+                    let Answer::Reply(reply) = answered else {
+                        // no reply: the service fails and the connection is closed unanswered
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionAborted,
+                            "the connection was cut",
+                        ));
                     };
                     let answer = Response::builder()
                         .status(reply.status)
@@ -729,7 +952,7 @@ where
                             *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
                             r
                         });
-                    Ok::<_, std::convert::Infallible>(answer)
+                    Ok::<_, std::io::Error>(answer)
                 }
             });
             if let Err(e) = hyper::server::conn::http1::Builder::new()
@@ -808,3 +1031,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 #[cfg(test)]
 #[path = "localdb_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "localdb_cuts_tests.rs"]
+mod cuts_tests;

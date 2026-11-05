@@ -12,6 +12,8 @@ pub mod chaos_v1;
 pub mod cli;
 pub mod cli_dev;
 pub mod contract;
+#[cfg(test)]
+pub(crate) mod cuts;
 pub mod dev_helpers;
 pub mod differential;
 pub mod e2e;
