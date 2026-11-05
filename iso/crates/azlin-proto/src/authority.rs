@@ -1,0 +1,939 @@
+//! Who may write which table of the control database, how a reader knows a row is genuine, and
+//! what it may decide with it (RF19, class K22). The control database is written by five parties
+//! (the operator, the token server, the watcher, the nodes, the daily exporter) and the only
+//! statement of who may write what was three hand-kept grant lists (`NODE_READS`/`NODE_WRITES` in
+//! azlin-token's upkeep.rs, [`crate::watcher::WATCHER_READS`]/[`crate::watcher::WATCHER_WRITES`],
+//! the export token) plus a pin that derives them from the node's SQL, so the code could only widen
+//! them. Every node token may write all four verbs on 20 tables, and readers decide with unsigned
+//! node-writable rows: `node_status` routes new drives (a block with no report reads fill 0.0 and
+//! wins), `node_boot` suppresses pages, `restore_requests.status` triggers the leader,
+//! `bucket_frozen` authorizes.
+//!
+//! [`TABLES`] is the policy, one row per `create table` of `iso/schema/control.sql`: the verbs each
+//! role holds today, how a reader knows the row is genuine ([`Auth`]), the columns a reader acts on
+//! that the signature does not cover ([`Table::mutable_unsigned`]: the goal is none), and what
+//! readers decide with a row ([`Use`]). Turso enforces grants per table and per verb, never per row
+//! or per column, so the matrix states the residual instead of hiding it: an [`Auth::Advisory`]
+//! table (an unsigned table a node can write) may be read only to alert and to display, and
+//! each exception is an allowance that names its finding ([`ADVISORY_ALLOWS`],
+//! [`UNSIGNED_ACTED_ON`]) and only goes down.
+//!
+//! This is step 1 of RF19: today's reality, no behaviour change. The tests keep it equal to the
+//! hand lists. Step 2 (B30-T-SCHEMA) generates the grants from it ([`permissions`]) and narrows
+//! `restore_requests` for nodes to read and update; `NodeSigned<T>` and the schema batch follow.
+
+use serde_json::{json, Value};
+
+/// Who writes the control database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// azctl, with the operator's full database token.
+    Operator,
+    /// The token server (a Worker), with a full token of its own.
+    TokenServer,
+    /// The watcher (a Worker), with a token for its tables only.
+    Watcher,
+    /// A storage node, with the minted token that reaches the nodes' tables.
+    Node,
+    /// The node that exports the database every day, with a read-only token of all of it.
+    Exporter,
+}
+
+/// A set of verbs on a table: Turso's four, `data_read`, `data_add`, `data_update`, `data_delete`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Verb(u8);
+
+impl Verb {
+    pub const NONE: Verb = Verb(0);
+    pub const READ: Verb = Verb(1);
+    pub const ADD: Verb = Verb(2);
+    pub const UPDATE: Verb = Verb(4);
+    pub const DELETE: Verb = Verb(8);
+    pub const ALL: Verb = Verb(15);
+
+    /// Both sets together.
+    #[must_use]
+    pub const fn with(self, other: Verb) -> Verb {
+        Verb(self.0 | other.0)
+    }
+
+    /// Whether every verb of `other` is in this set.
+    #[must_use]
+    pub const fn has(self, other: Verb) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Whether the set changes data (anything but a read).
+    #[must_use]
+    pub const fn writes(self) -> bool {
+        self.0 & (Verb::ADD.0 | Verb::UPDATE.0 | Verb::DELETE.0) != 0
+    }
+
+    /// Turso's names of the verbs in the set, in the order of its permission bodies.
+    #[must_use]
+    pub fn actions(self) -> Vec<&'static str> {
+        [
+            (Verb::READ, "data_read"),
+            (Verb::ADD, "data_add"),
+            (Verb::UPDATE, "data_update"),
+            (Verb::DELETE, "data_delete"),
+        ]
+        .into_iter()
+        .filter(|(v, _)| self.has(*v))
+        .map(|(_, name)| name)
+        .collect()
+    }
+}
+
+/// How a reader knows a row is genuine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Auth {
+    /// A token-master generation signs the row ([`crate::rowsig`]), with a version inside the
+    /// message when the row can be replayed.
+    MasterSigned,
+    /// A MAC of the token master (the drive side's rows).
+    MasterMac,
+    /// The node's own key signs the row (`NodeSigned<T>`; the four hand copies of that pattern are
+    /// `node_inventory`, `burnin_records`, `disk_states`, `tls_requests`).
+    NodeSigned,
+    /// No signature of its own, but the content is checked against a signed row (`block_keys`: the
+    /// unsealed key must match the signed `blocks.box_pubkey`; `release_blobs`: the chunk hashes
+    /// are in the signed manifest; `images`: the release key's signatures and the phones'
+    /// approvals).
+    BoundBySigned,
+    /// A trigger refuses update and delete (`rollout_log`, `master_generations`,
+    /// `approver_sets`).
+    AppendOnly,
+    /// Only the operator-side roles write it: no node holds a verb that changes it.
+    RoleOnly,
+    /// A node can write any row of it and nothing vouches for the row: whoever may write the table
+    /// may write any row of it.
+    Advisory,
+}
+
+/// What a reader decides with a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Use {
+    /// Whether something is permitted: a write, a key, a restore, a bucket's quota.
+    Authorize,
+    /// Where something goes: which block gets a new drive, which nodes a client is told.
+    Route,
+    /// Whether a notice is not sent: a boot row that explains a silence.
+    Suppress,
+    /// What is charged, credited or sold.
+    Money,
+    /// Whether a page opens.
+    Alert,
+    /// What is shown to a person.
+    Display,
+}
+
+/// One table of the control database.
+#[derive(Debug, Clone, Copy)]
+pub struct Table {
+    pub name: &'static str,
+    /// The verbs each role holds on it today. A role not listed holds none.
+    pub grants: &'static [(Role, Verb)],
+    pub auth: Auth,
+    /// The columns a reader acts on that the signature does not cover. The goal is none.
+    pub mutable_unsigned: &'static [&'static str],
+    pub uses: &'static [Use],
+}
+
+impl Table {
+    /// The verbs `role` holds on the table.
+    #[must_use]
+    pub fn verbs(&self, role: Role) -> Verb {
+        self.grants
+            .iter()
+            .find(|(r, _)| *r == role)
+            .map_or(Verb::NONE, |(_, v)| *v)
+    }
+}
+
+const fn row(
+    name: &'static str,
+    grants: &'static [(Role, Verb)],
+    auth: Auth,
+    mutable_unsigned: &'static [&'static str],
+    uses: &'static [Use],
+) -> Table {
+    Table {
+        name,
+        grants,
+        auth,
+        mutable_unsigned,
+        uses,
+    }
+}
+
+// The operator and the token server hold every verb on every table, the exporter reads every table;
+// what differs is the node's and the watcher's.
+macro_rules! grants {
+    ($node:expr, $watcher:expr) => {
+        &[
+            (Role::Operator, Verb::ALL),
+            (Role::TokenServer, Verb::ALL),
+            (Role::Exporter, Verb::READ),
+            (Role::Node, $node),
+            (Role::Watcher, $watcher),
+        ]
+    };
+}
+
+const GRANTS_NONE_NONE: &[(Role, Verb)] = grants!(Verb::NONE, Verb::NONE);
+const GRANTS_NONE_READ: &[(Role, Verb)] = grants!(Verb::NONE, Verb::READ);
+const GRANTS_NONE_ALL: &[(Role, Verb)] = grants!(Verb::NONE, Verb::ALL);
+const GRANTS_READ_NONE: &[(Role, Verb)] = grants!(Verb::READ, Verb::NONE);
+const GRANTS_READ_READ: &[(Role, Verb)] = grants!(Verb::READ, Verb::READ);
+const GRANTS_ALL_NONE: &[(Role, Verb)] = grants!(Verb::ALL, Verb::NONE);
+const GRANTS_ALL_READ: &[(Role, Verb)] = grants!(Verb::ALL, Verb::READ);
+
+/// The unsigned, node-writable tables that readers decide with beyond alerting and display, and the
+/// finding that ends each (RF19 steps 3 to 6, RF18, RF21). `(table, use, finding)`; the set of
+/// such rows in [`TABLES`] is exactly this list, and it only goes down.
+pub const ADVISORY_ALLOWS: &[(&str, Use, &str)] = &[
+    (
+        "node_status",
+        Use::Route,
+        "X-AR2-A1: pick_block and node_list route on unsigned, unaged reports",
+    ),
+    (
+        "node_boot",
+        Use::Suppress,
+        "X-AR2-A2: an unsigned boot row explains another node's silence",
+    ),
+    (
+        "node_events",
+        Use::Suppress,
+        "X-AR2-A2: an unsigned event row explains another node's silence",
+    ),
+    (
+        "bucket_frozen",
+        Use::Authorize,
+        "B2-6, X-AR2-A9: an unsigned frozen-bytes row authorizes the index quota",
+    ),
+];
+
+/// The tables with a column a reader acts on that no signature covers, and the finding.
+/// `(table, finding)`; exactly the tables of [`TABLES`] whose `mutable_unsigned` is not empty.
+pub const UNSIGNED_ACTED_ON: &[(&str, &str)] = &[
+    ("restore_requests", "X-AR2-A4: a node token can set a signed restore's status to done; the leader decides from the replica (RF18)"),
+    ("drives", "WO-1: status, tier, quota_bytes and period_until decide the unpaid hold and carry no MAC (B30-T-SCHEMA)"),
+];
+
+/// Every table of `iso/schema/control.sql`, with what the roles hold on it today.
+pub const TABLES: &[Table] = &[
+    row(
+        "blocks",
+        GRANTS_READ_READ,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize, Use::Route],
+    ),
+    row(
+        "nodes",
+        GRANTS_READ_READ,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize, Use::Route],
+    ),
+    row(
+        "sites",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Route, Use::Display],
+    ),
+    row(
+        "block_keys",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "buckets",
+        GRANTS_READ_READ,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize, Use::Route],
+    ),
+    row(
+        "block_secrets",
+        GRANTS_READ_READ,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "master_generations",
+        GRANTS_READ_NONE,
+        Auth::AppendOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "revocations",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "access_keys",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "tls_certs",
+        GRANTS_READ_READ,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "tls_domain_certs",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "tls_requests",
+        GRANTS_ALL_NONE,
+        Auth::NodeSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "tls_node_certs",
+        GRANTS_READ_READ,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "acme_orders",
+        GRANTS_NONE_READ,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert],
+    ),
+    row(
+        "node_tokens",
+        GRANTS_READ_READ,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "export_tokens",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "releases",
+        GRANTS_NONE_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "ct_certs",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "ct_state",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert],
+    ),
+    row(
+        "release_blobs",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "hw_profiles",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Route, Use::Display],
+    ),
+    row(
+        "images",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "image_sigs",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "image_profiles",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Route],
+    ),
+    row(
+        "image_approvals",
+        GRANTS_READ_NONE,
+        Auth::BoundBySigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "approver_sets",
+        GRANTS_READ_NONE,
+        Auth::AppendOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "public_links",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize, Use::Display],
+    ),
+    row(
+        "link_blocks",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "reports",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "node_events",
+        GRANTS_ALL_READ,
+        Auth::Advisory,
+        &[],
+        &[Use::Alert, Use::Suppress, Use::Display],
+    ),
+    row(
+        "disk_health",
+        GRANTS_ALL_READ,
+        Auth::Advisory,
+        &[],
+        &[Use::Alert],
+    ),
+    row(
+        "event_rollups",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "stats_rollups",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "block_stats",
+        GRANTS_ALL_READ,
+        Auth::Advisory,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "disk_health_daily",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "event_archives",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "cold_bundles",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "cold_bundle_bodies",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "pages",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "alert_mutes",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Suppress],
+    ),
+    row(
+        "alert_silences",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Suppress],
+    ),
+    row(
+        "alert_marks",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert],
+    ),
+    row(
+        "service_status",
+        GRANTS_NONE_ALL,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "canary_runs",
+        GRANTS_ALL_READ,
+        Auth::Advisory,
+        &[],
+        &[Use::Alert],
+    ),
+    row(
+        "authority_requests",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "payment_events",
+        GRANTS_NONE_READ,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money, Use::Alert],
+    ),
+    row(
+        "payment_fx",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "vouchers",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "schema_meta",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "rollout_log",
+        GRANTS_NONE_NONE,
+        Auth::AppendOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "operator_keys",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "node_status",
+        GRANTS_ALL_READ,
+        Auth::Advisory,
+        &[],
+        &[Use::Route, Use::Alert, Use::Display],
+    ),
+    row(
+        "node_config",
+        GRANTS_READ_READ,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "drives",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &["status", "tier", "quota_bytes", "period_until"],
+        &[Use::Authorize, Use::Money],
+    ),
+    row(
+        "drive_tokens",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "recovery_nonces",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "recovery_keys",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "drive_claims",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "drive_members",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "checkouts",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "refund_requests",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "provider_objects",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "token_issues",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "idempotent_answers",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "drive_pool",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "signup_handoff",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "period_tokens",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "issuer_keys",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "price_ladders",
+        GRANTS_NONE_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "price_changes",
+        GRANTS_NONE_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "competitor_tables",
+        GRANTS_NONE_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "price_drafts",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "price_rates",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "quota_usage",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Alert],
+    ),
+    row(
+        "bucket_frozen",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "capacity_refusals",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "capacity_status",
+        GRANTS_NONE_READ,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Alert, Use::Display],
+    ),
+    row(
+        "client_error_rollups",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "lockdown_log",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "drive_archives",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "device_keys",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "restore_requests",
+        GRANTS_ALL_NONE,
+        Auth::MasterSigned,
+        &["status", "done_at", "objects", "error"],
+        &[Use::Authorize],
+    ),
+    row(
+        "share_grants",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "restore_announcements",
+        GRANTS_NONE_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "token_rate_limits",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "webhook_events",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "leases",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "node_boot",
+        GRANTS_ALL_READ,
+        Auth::Advisory,
+        &[],
+        &[Use::Alert, Use::Suppress, Use::Display],
+    ),
+    row(
+        "node_logs",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "cluster_maps",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize, Use::Route],
+    ),
+    row(
+        "map_keys",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "node_inventory",
+        GRANTS_ALL_NONE,
+        Auth::NodeSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "burnin_records",
+        GRANTS_ALL_NONE,
+        Auth::NodeSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "disk_states",
+        GRANTS_ALL_NONE,
+        Auth::NodeSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "operator_inventory",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+    row(
+        "assets",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Display],
+    ),
+];
+
+/// The table called `name`.
+#[must_use]
+pub fn table(name: &str) -> Option<&'static Table> {
+    TABLES.iter().find(|t| t.name == name)
+}
+
+/// The tables on which `role` holds exactly `verbs`, by name.
+#[must_use]
+pub fn tables_with(role: Role, verbs: Verb) -> Vec<&'static str> {
+    TABLES
+        .iter()
+        .filter(|t| t.verbs(role) == verbs)
+        .map(|t| t.name)
+        .collect()
+}
+
+/// The body of the Turso Platform API call that mints `role`'s database token
+/// (`fine_grained_permissions`: one rule per set of verbs, the tables sorted), generated from
+/// [`TABLES`]; none for the roles whose token is not a restricted one (the operator and the token
+/// server hold the database's full token, the exporter's is minted `read-only`).
+#[must_use]
+pub fn permissions(role: Role) -> Option<Value> {
+    if !matches!(role, Role::Node | Role::Watcher) {
+        return None;
+    }
+    let mut rules = Vec::new();
+    for verbs in [Verb::READ, Verb::ALL] {
+        let mut names = tables_with(role, verbs);
+        names.sort_unstable();
+        if !names.is_empty() {
+            rules.push(json!({"t": names, "a": verbs.actions()}));
+        }
+    }
+    Some(json!({ "fine_grained_permissions": rules }))
+}
+
+#[cfg(test)]
+#[path = "tests/authority_gate_tests.rs"]
+mod tests;
