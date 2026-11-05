@@ -11,7 +11,7 @@
 //! every job: a page's reads fill slots, an answer a screen shows lands in a slot of its own
 //! (`golive-do-*`), a change that touches a real environment is planned and confirmed first. A
 //! secret typed into a form goes to the library as the run's variable, never as an argument, and
-//! the form forgets it as soon as it is handed over.
+//! the form forgets it once the run reported that it was stored.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +29,7 @@ use azul::{
 use crate::{
     actions::{ActionKind, ActionRequest},
     ids,
+    jobs::Taken,
     l10n::{t, t_args, t_label, tr, Arg},
     look,
     model::{Body, Document},
@@ -572,6 +573,11 @@ pub enum Call {
     CashKey,
     /// A secret into the secrets store (`file.key`); its value is the run's variable.
     SecretSet { key: String },
+    /// Several secrets of one file of the store in ONE run (the Cloudflare form's three fields):
+    /// a JSON object of `file.key` to value is the run's variable. `file` is the file they all
+    /// belong to; it only names the run (the keys carry their files), so the window can tell
+    /// that two saves write one file.
+    SecretsSet { file: String },
     Backups,
     BackupNow,
     BackupDrill,
@@ -681,6 +687,7 @@ impl Call {
             (["webhook-test", id], None) => Call::WebhookTest { id: s(id) },
             (["cash-key"], None) => Call::CashKey,
             (["secret-set", key], None) => Call::SecretSet { key: s(key) },
+            (["secrets-set", file], None) => Call::SecretsSet { file: s(file) },
             (["backups"], None) => Call::Backups,
             (["backup-now"], None) => Call::BackupNow,
             (["backup-drill"], None) => Call::BackupDrill,
@@ -749,6 +756,7 @@ impl Call {
             Call::WebhookTest { id } => push(&["webhook-test", id]),
             Call::CashKey => push(&["cash-key"]),
             Call::SecretSet { key } => push(&["secret-set", key]),
+            Call::SecretsSet { file } => push(&["secrets-set", file]),
             Call::Backups => push(&["backups"]),
             Call::BackupNow => push(&["backup-now"]),
             Call::BackupDrill => push(&["backup-drill"]),
@@ -808,6 +816,7 @@ impl Call {
             Call::WebhookTest { .. } => "golive webhook-test",
             Call::CashKey => "golive cash-key",
             Call::SecretSet { .. } => "golive secret-set",
+            Call::SecretsSet { .. } => "golive secrets-set",
             Call::Backups => "golive backups",
             Call::BackupNow => "golive backup-now",
             Call::BackupDrill => "golive backup-drill",
@@ -856,6 +865,7 @@ impl Call {
             Call::WebhookTest { id } => Reply::Webhook(api::golive_webhook_test(io, env, id)?),
             Call::CashKey => Reply::Action(api::golive_cash_key(io, env)?),
             Call::SecretSet { key } => Reply::Action(api::setup_secret_set(io, env, key)?),
+            Call::SecretsSet { .. } => Reply::Action(api::setup_secrets_set(io, env)?),
             Call::Backups => Reply::Backups(api::golive_backups(io, env)?),
             Call::BackupNow => Reply::Export(api::golive_backup_now(io, env)?),
             Call::BackupDrill => Reply::BackupDrill(api::golive_backup_drill(io, env)?),
@@ -970,6 +980,7 @@ pub fn action_words(label: &str) -> Option<String> {
         "golive payments-mode" => "azctl-golive-job-payments-mode",
         "golive payments-public" => "azctl-golive-job-payments-public",
         "golive secret-set" => "azctl-golive-job-secret-set",
+        "golive secrets-set" => "azctl-golive-job-secrets-set",
         "golive backup-schedule" => "azctl-golive-job-backup-schedule",
         "golive backup-restore" => "azctl-golive-job-backup-restore",
         "golive drill-step" => "azctl-golive-job-drill-step",
@@ -1021,8 +1032,15 @@ pub(crate) fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, plan: P
 }
 
 /// Runs a change that needs no confirm (`vars`: a secret for the library, never an argument);
-/// its outcome shows on the page, which is read again after it.
-pub(crate) fn submit(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, call: &Call, vars: Vec<(String, String)>) {
+/// its outcome shows on the page, which is read again after it. The job's id; none when the same
+/// thing is in flight already (the notice says so, nothing started).
+pub(crate) fn submit(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    call: &Call,
+    vars: Vec<(String, String)>,
+) -> Option<u64> {
     let label = call.command().to_string();
     crate::start_job(
         app,
@@ -1039,20 +1057,64 @@ pub(crate) fn submit(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, call:
             stdin: None,
             vars,
         },
-    );
+    )
 }
 
-/// Stores `value` as the secret `key` (`file.key`) of the environment, through the run's
-/// variable; the field it came from is emptied at once.
+/// Stores the text of a field as the secret `key` (`file.key`) of the environment, through the
+/// run's variable. The field keeps its text until the run reports: emptied after a success (AzCtl
+/// keeps no copy), kept after a failure or a refusal to start (A1-3).
 pub(crate) fn store_secret(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, from: GField) {
     let value = s.golive.get(from).trim().to_string();
     if value.is_empty() {
         crate::form_error(s, Page::Setup, &t("azctl-golive-err-secret-empty"));
         return;
     }
-    s.golive.clear(from);
     let call = Call::SecretSet { key: key.to_string() };
-    submit(app, s, info, &call, vec![(azctl::api::SECRET_VAR.to_string(), value)]);
+    if let Some(job) = submit(app, s, info, &call, vec![(azctl::api::SECRET_VAR.to_string(), value)]) {
+        s.held.took(job, vec![Taken::Golive(from)]);
+    }
+}
+
+/// The non-empty fields of `keys` (`file.key`, field) as the JSON object `setup secrets-set`
+/// takes, and the fields it holds the text of.
+#[must_use]
+pub(crate) fn secrets_object(
+    state: &State,
+    keys: &[(&str, GField)],
+) -> (serde_json::Map<String, serde_json::Value>, Vec<GField>) {
+    let mut object = serde_json::Map::new();
+    let mut fields = Vec::new();
+    for (key, from) in keys {
+        let value = state.get(*from).trim();
+        if !value.is_empty() {
+            object.insert((*key).to_string(), serde_json::Value::String(value.to_string()));
+            fields.push(*from);
+        }
+    }
+    (object, fields)
+}
+
+/// Stores the filled fields of `keys` in ONE run (the library writes them one after the other, so
+/// no run races another on the file; before, one job per field read the same encrypted file at
+/// once and the last to replace it kept only its own key). `file` is the file they belong to.
+/// Each field is emptied when the run reports a success; a refused or failed run keeps them all.
+pub(crate) fn store_secrets(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    file: &str,
+    keys: &[(&str, GField)],
+) {
+    let (object, fields) = secrets_object(&s.golive, keys);
+    if object.is_empty() {
+        crate::form_error(s, Page::Setup, &t("azctl-golive-err-secret-empty"));
+        return;
+    }
+    let call = Call::SecretsSet { file: file.to_string() };
+    let vars = vec![(azctl::api::SECRET_VAR.to_string(), serde_json::Value::Object(object).to_string())];
+    if let Some(job) = submit(app, s, info, &call, vars) {
+        s.held.took(job, fields.into_iter().map(Taken::Golive).collect());
+    }
 }
 
 /// A form of a screen that does not check out: why, on the page.

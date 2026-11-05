@@ -49,6 +49,7 @@ fn every_call_reads_back_from_its_words() {
         Call::WebhookTest { id: "stripe".into() },
         Call::CashKey,
         Call::SecretSet { key: "token-server.challenge_zone_token".into() },
+        Call::SecretsSet { file: "cloudflare".into() },
         Call::Backups,
         Call::BackupNow,
         Call::BackupDrill,
@@ -99,6 +100,25 @@ fn words_that_are_no_call_read_as_none() {
 fn a_secret_is_never_one_of_a_calls_words() {
     let c = Call::SecretSet { key: "cloudflare.token".into() };
     assert_eq!(c.args(), vec!["golive", "secret-set", "cloudflare.token"]);
+    let many = Call::SecretsSet { file: "cloudflare".into() };
+    assert_eq!(many.args(), vec!["golive", "secrets-set", "cloudflare"]);
+}
+
+/// A1-3 and X-AR4-31: every call of the screens that writes the secrets store is one thing per
+/// environment for the job book, whichever of them it is.
+#[test]
+fn a1_3_every_secret_write_of_the_screens_is_one_flight() {
+    let flight = |c: &Call| crate::jobs::flight_of_words(&c.args(), Some("trial"));
+    let first = flight(&Call::SecretSet { key: "cloudflare.token".into() });
+    assert_eq!(first, flight(&Call::SecretSet { key: "token-server.provider_stripe_secret_key".into() }));
+    assert_eq!(first, flight(&Call::SecretsSet { file: "cloudflare".into() }));
+    assert_eq!(first, flight(&Call::CashKey));
+    assert_ne!(first, flight(&Call::BackupNow));
+    assert_ne!(first, crate::jobs::flight_of_words(&Call::CashKey.args(), Some("live")));
+    // the Setup page's writes of the same store are the same flight
+    let setup = |c: crate::setup::calls::SetupCall| crate::jobs::flight_of_words(&c.args(), Some("trial"));
+    assert_eq!(first, setup(crate::setup::calls::SetupCall::SecretSet { key: "x.y".into() }));
+    assert_eq!(first, setup(crate::setup::calls::SetupCall::SecretsSet));
 }
 
 #[test]
@@ -141,6 +161,7 @@ fn every_change_and_every_started_call_has_words_of_its_own() {
         Call::PaymentsMode { id: "stripe".into(), mode: None },
         Call::PaymentsPublic { key: String::new() },
         Call::SecretSet { key: "x.y".into() },
+        Call::SecretsSet { file: "x".into() },
         Call::DrillStep { step: DrillStep::Copy, node: None, dry_run: false },
         Call::CashKey,
     ] {

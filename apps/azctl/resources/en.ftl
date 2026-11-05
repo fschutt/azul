@@ -4075,3 +4075,6 @@ azctl-outcome-stopped = Stopped: { $label }
 azctl-outcome-stopped-part = It may have run in part. What it did stays done: check the page.
 azctl-outcome-said = It said: { $line }
 azctl-outcome-cancel-late = Cancel came too late: it finished.
+
+azctl-notice-already-running = { $label } is already running.
+azctl-golive-job-secrets-set = Store secrets

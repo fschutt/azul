@@ -72,3 +72,32 @@ fn a_workers_address_is_a_dns_name_or_blank_for_its_default() {
     assert_eq!(domain_input("Token.Example.org."), Ok("token.example.org".to_string()));
     assert!(domain_input("https://token.example.org").is_err());
 }
+
+/// A1-3: one Save of the Cloudflare form is ONE run for the fields typed (three runs read the
+/// same encrypted file at once and the last to replace it kept only its own key); a field is
+/// named for the run only when it holds text, the values never travel in the run's words, and
+/// the fields it took are the ones to empty once the run reported.
+#[test]
+fn a1_3_the_cloudflare_save_makes_one_object_of_the_filled_fields() {
+    let mut st = golive::State::default();
+    st.set(GField::CfToken, "  tok  ");
+    st.set(GField::CfZone, "z1");
+    let (object, fields) = golive::secrets_object(&st, &CF_KEYS);
+    assert_eq!(object.len(), 2, "{object:?}");
+    assert_eq!(object[CF_TOKEN_KEY], "tok", "trimmed");
+    assert_eq!(object[CF_ZONE_KEY], "z1");
+    assert!(!object.contains_key(CF_ACCOUNT_KEY), "an empty field is not sent");
+    assert_eq!(fields, vec![GField::CfToken, GField::CfZone]);
+    st.set(GField::CfAccount, "acc");
+    let (all, all_fields) = golive::secrets_object(&st, &CF_KEYS);
+    assert_eq!((all.len(), all_fields.len()), (3, 3));
+    let (none, no_fields) = golive::secrets_object(&golive::State::default(), &CF_KEYS);
+    assert!(none.is_empty() && no_fields.is_empty(), "nothing typed, nothing to send");
+    // the run's words name the file; the three keys are keys of that file; no value is a word
+    let call = Call::SecretsSet { file: CF_FILE.to_string() };
+    assert_eq!(call.args(), vec!["golive", "secrets-set", "cloudflare"]);
+    for (key, _) in CF_KEYS {
+        assert!(key.starts_with(&format!("{CF_FILE}.")), "{key}");
+    }
+    assert!(!call.args().join(" ").contains("tok"));
+}

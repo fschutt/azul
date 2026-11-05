@@ -166,7 +166,9 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
             }
         }
         GAct::PaymentsPublic => match public_input(s.golive.get(GField::PayPublic)) {
-            Ok(key) => golive::submit(app, s, info, &Call::PaymentsPublic { key }, Vec::new()),
+            Ok(key) => {
+                golive::submit(app, s, info, &Call::PaymentsPublic { key }, Vec::new());
+            }
             Err(why) => golive::refuse(s, &why),
         },
         GAct::WebhookTest(id) => {

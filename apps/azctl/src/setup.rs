@@ -1000,8 +1000,10 @@ pub fn submit(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, label: &'sta
         stdin: None,
         vars: vars_of(s, label),
     };
-    crate::start_job(app, s, info, spec);
-    forget_secret(s, label);
+    // not started (the same thing runs): the field keeps its text
+    if crate::start_job(app, s, info, spec).is_some() {
+        forget_secret(s, label);
+    }
 }
 
 /// The words of `call` as a change's arguments: without the plan's or the run's switch, which

@@ -4073,3 +4073,6 @@ azctl-outcome-stopped = Angehalten: { $label }
 azctl-outcome-stopped-part = Es kann zum Teil gelaufen sein. Was es getan hat, bleibt getan: prüfen Sie die Seite.
 azctl-outcome-said = Es meldete: { $line }
 azctl-outcome-cancel-late = Abbrechen kam zu spät: Es ist fertig.
+
+azctl-notice-already-running = { $label } läuft schon.
+azctl-golive-job-secrets-set = Geheimnisse speichern

@@ -155,7 +155,9 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
                 Err(why) => golive::refuse(s, &why),
             }
         }
-        GAct::CashKey => golive::submit(app, s, info, &Call::CashKey, Vec::new()),
+        GAct::CashKey => {
+            golive::submit(app, s, info, &Call::CashKey, Vec::new());
+        }
         GAct::CashAddress => match mail_to_json(s.golive.get(GField::CashName), s.golive.get(GField::CashLines)) {
             Ok(json) => {
                 // the token server reads the address like its secrets: from the secrets store

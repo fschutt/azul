@@ -146,7 +146,7 @@ use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as ki
 
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
-    jobs::Ending,
+    jobs::{Admit, Ending, FlightKey, Held, JobBook, Taken},
     l10n::{t, t_args, t_label, Arg},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
@@ -305,6 +305,17 @@ pub struct Job {
     pub long: bool,
     /// A typed call's command path and environment, for the envelope of its answer.
     pub typed: Option<(&'static str, Option<String>)>,
+    /// What it is the same thing as: no other change of this flight runs beside it
+    /// ([`jobs::flight_of`]); none for a fetch and a stream.
+    pub flight: Option<FlightKey>,
+}
+
+impl Job {
+    /// It was asked to stop and has not ended yet.
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 /// A plan waiting for the operator.
@@ -565,6 +576,9 @@ pub struct AzCtl {
     /// Rebuild was asked: once the planned wipe of the local environment ran, it starts again as
     /// the Local page chooses (a declined plan forgets it).
     pub start_after_wipe: bool,
+    /// The fields the running jobs took their text from: emptied when the job reports a success,
+    /// kept when it fails ([`jobs::Held`]).
+    pub held: Held,
 }
 
 impl AzCtl {
@@ -610,6 +624,24 @@ impl AzCtl {
     #[must_use]
     pub fn doc(&self, key: &str) -> Option<&Document> {
         self.slots.get(key).and_then(|s| s.doc.as_ref())
+    }
+
+    /// The jobs in flight as the job book sees them ([`jobs::JobBook`]): what may start beside
+    /// them, what stopping and quitting ask.
+    #[must_use]
+    pub fn book(&self) -> JobBook {
+        JobBook::new(
+            self.jobs
+                .iter()
+                .map(|j| jobs::Entry {
+                    id: j.id,
+                    effect: j.purpose.effect(),
+                    flight: j.flight.clone(),
+                    label: ui::job_name(j),
+                    stopping: j.stopping(),
+                })
+                .collect(),
+        )
     }
 
     /// The running jobs of `page` that show their progress.
@@ -1108,8 +1140,9 @@ struct JobSpec {
     vars: Vec<(String, String)>,
 }
 
-/// Runs `spec` on the linked azctl on a Thread of its own; the job's id.
-fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> u64 {
+/// Runs `spec` on the linked azctl on a Thread of its own; the job's id, or none when the same
+/// thing is in flight already (the notice says so and nothing started).
+fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> Option<u64> {
     let env = if spec.with_env { s.env.clone() } else { None };
     // the commands the library answers typed run as typed calls, the rest as command lines
     let work = match runner::Call::of_args(&spec.args) {
@@ -1119,10 +1152,33 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
     start_work(app, s, info, spec, work)
 }
 
+/// The flight `spec` starts with, or none when it does not start: a change, or the plan of one,
+/// whose flight a change in flight holds waits, and the notice names the one that runs.
+fn admitted(s: &mut AzCtl, spec: &JobSpec, env: Option<&str>) -> Option<Option<FlightKey>> {
+    let flight = jobs::flight_of(&spec.purpose, &spec.args, env);
+    match s.book().admit(flight.as_ref()) {
+        Admit::Go => Some(flight),
+        Admit::Busy(running) => {
+            println!("AZCTL_BUSY {running}");
+            s.say(t_args("azctl-notice-already-running", &[("label", Arg::from(running))]));
+            None
+        }
+    }
+}
+
 /// Runs `work` for `spec` on a Thread of its own (a typed call a page made itself, or what
-/// [`start_job`] made of the spec's arguments); the job's id.
-fn start_work(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec, work: runner::Work) -> u64 {
+/// [`start_job`] made of the spec's arguments); the job's id. Every job starts here, so the one
+/// rule for "the same thing twice" is here: a change, or the plan of one, whose flight a change
+/// holds does not start, and the notice names the one that runs (A1-3, A1-19, X-AR4-31).
+fn start_work(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    spec: JobSpec,
+    work: runner::Work,
+) -> Option<u64> {
     let env = if spec.with_env { s.env.clone() } else { None };
+    let flight = admitted(s, &spec, env.as_deref())?;
     let args = actions::full_args(env.as_deref(), &spec.args);
     let id = s.next_job;
     s.next_job += 1;
@@ -1162,8 +1218,9 @@ fn start_work(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpe
         progress: Tail::new(runner::TAIL_LINES),
         long: spec.long,
         typed,
+        flight,
     });
-    id
+    Some(id)
 }
 
 /// Fetches the slot of `fetch` for `page` (a running fetch of it is left alone).
@@ -1181,8 +1238,9 @@ fn fetch(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, f: Fetch, page: P
         stdin: None,
         vars: Vec::new(),
     };
-    let id = start_job(app, s, info, spec);
-    s.slots.entry(f.key).or_default().begin(id, f.args);
+    if let Some(id) = start_job(app, s, info, spec) {
+        s.slots.entry(f.key).or_default().begin(id, f.args);
+    }
 }
 
 /// Fetches what `page` shows: its stale slots, or with `force` all of them (and its on-demand
@@ -1360,7 +1418,10 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         stdin: None,
         vars: request_vars(s, &c.request),
     };
-    start_job(app, s, info, spec);
+    // not started (the same thing runs): the forms keep what they hold, the plan is dropped
+    if start_job(app, s, info, spec).is_none() {
+        return;
+    }
     if c.request.kind == ActionKind::ServerAdd {
         // handed to the run: AzCtl keeps no copy
         s.forms.clear(Field::SrvIpmiPassword);
@@ -1419,11 +1480,12 @@ fn start_follow(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         stdin: None,
         vars: Vec::new(),
     };
-    let id = start_job(app, s, info, spec);
-    s.follow = Follow {
-        job: Some(id),
-        ..Follow::default()
-    };
+    if let Some(id) = start_job(app, s, info, spec) {
+        s.follow = Follow {
+            job: Some(id),
+            ..Follow::default()
+        };
+    }
 }
 
 /// Stops `logs --follow`.
@@ -1526,6 +1588,8 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
             Purpose::Plan(_) => {}
         }
+        // it did not report: the forms keep the text it took
+        release_held(s, id, false);
         s.say(t_args("azctl-notice-cancelled", &[("label", Arg::from(ui::job_name(&job)))]));
         return;
     }
@@ -1662,7 +1726,8 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                     kept.doc = Some(d.clone());
                 }
             }
-            finish_change(s, page, request.label(), parsed);
+            let ok = finish_change(s, page, request.label(), parsed);
+            release_held(s, id, ok);
             fetch_page(app, s, info, page, true);
         }
         Purpose::Submit { label } => {
@@ -1673,7 +1738,8 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                     kept.doc = Some(d.clone());
                 }
             }
-            let _ = finish_change(s, page, &label, parsed);
+            let ok = finish_change(s, page, &label, parsed);
+            release_held(s, id, ok);
             // a setting changed: the configuration is read again (it says which providers show)
             if label == "config set" {
                 fetch(app, s, info, Fetch::new("config", &["config", "show"]), Page::Settings, false);
@@ -1991,6 +2057,19 @@ extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
         }
     }
     TimerCallbackReturn::continue_unchanged()
+}
+
+/// Job `id` reported (`ok`: it did what it was asked): the fields it took their text from are
+/// emptied after a success - AzCtl keeps no copy of a secret - and kept after a failure, so the
+/// text can be corrected and sent again.
+fn release_held(s: &mut AzCtl, id: u64, ok: bool) {
+    for taken in s.held.reported(id, ok) {
+        match taken {
+            Taken::Form(f) => s.forms.clear(f),
+            Taken::Golive(f) => s.golive.clear(f),
+            Taken::Setup(key) => s.setup.forms.clear(&key),
+        }
+    }
 }
 
 /// The answer of a change (an action's run, a submit) as the page's outcome; whether it ran.
@@ -3346,8 +3425,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         vars: Vec::new(),
     };
     let args = config.args.clone();
-    let id = start_job(&handle, s, &mut info, config);
-    s.slots.entry("config".to_string()).or_default().begin(id, args);
+    if let Some(id) = start_job(&handle, s, &mut info, config) {
+        s.slots.entry("config".to_string()).or_default().begin(id, args);
+    }
     if let Some(env) = s.env.clone() {
         println!("AZCTL_ENV {env} {}", s.env_source.describe());
         let page = s.page;
@@ -3491,6 +3571,7 @@ pub fn start() {
         map: mapedit::EditorState::default(),
         details: std::collections::BTreeSet::new(),
         start_after_wipe: false,
+        held: Held::default(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
@@ -3509,6 +3590,7 @@ mod tests {
     //! The screens, the page keys and the routing's helpers (no window).
 
     use super::*;
+    use crate::golive::GField;
 
     /// A window's state without a window: no kit (a placeholder), nothing fetched, no job.
     fn windowless() -> AzCtl {
@@ -3551,6 +3633,7 @@ mod tests {
             map: mapedit::EditorState::default(),
             details: std::collections::BTreeSet::new(),
             start_after_wipe: false,
+            held: Held::default(),
         }
     }
 
@@ -3585,6 +3668,103 @@ mod tests {
         decline(&mut s);
         assert!(s.jobs.is_empty());
         assert_eq!(s.notice, notice);
+    }
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// A job in flight, without a thread: what the book sees of it.
+    fn in_flight(id: u64, purpose: Purpose, args: &[&str], env: &str) -> Job {
+        Job {
+            id,
+            flight: jobs::flight_of(&purpose, &words(args), Some(env)),
+            purpose,
+            page: Page::Setup,
+            label: args.join(" "),
+            started: std::time::Instant::now(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Tail::new(runner::TAIL_LINES),
+            long: false,
+            typed: None,
+        }
+    }
+
+    fn spec_of(purpose: Purpose, args: &[&str]) -> JobSpec {
+        JobSpec {
+            purpose,
+            args: words(args),
+            page: Page::Setup,
+            label: args.join(" "),
+            long: false,
+            with_env: true,
+            stdin: None,
+            vars: Vec::new(),
+        }
+    }
+
+    /// A1-3 and X-AR4-31 through the function every job starts by: a save of the secrets store
+    /// while one runs starts no job and the notice names the one that runs. Before, `start_work`
+    /// asked nothing and the Cloudflare form's three saves ran side by side on one file.
+    #[test]
+    fn a1_3_a_second_save_of_the_secrets_store_starts_no_job_and_says_what_runs() {
+        l10n::in_english();
+        let mut s = windowless();
+        let first = Purpose::Submit { label: "golive secret-set".into() };
+        s.jobs.push(in_flight(1, first, &["golive", "secret-set", "cloudflare.token"], "dev"));
+        let again = spec_of(
+            Purpose::Submit { label: "golive secrets-set".into() },
+            &["golive", "secrets-set", "cloudflare"],
+        );
+        assert_eq!(admitted(&mut s, &again, Some("dev")), None, "the store is written by one run at a time");
+        assert_eq!(s.notice, "Store a secret is already running.");
+        // another environment is another store; a read of anything goes
+        assert!(admitted(&mut s, &again, Some("trial")).is_some());
+        let read = spec_of(Purpose::Fetch { key: "secrets-status".into() }, &["secrets", "status"]);
+        assert_eq!(admitted(&mut s, &read, Some("dev")), Some(None));
+    }
+
+    /// A1-19: a paid action in flight keeps its Plan and its Run from starting again.
+    #[test]
+    fn a1_19_the_plan_of_an_order_waits_while_the_order_runs() {
+        l10n::in_english();
+        let mut s = windowless();
+        let order = ActionRequest { kind: ActionKind::BlockOrder, args: words(&["block", "order", "--count", "2"]) };
+        s.jobs.push(in_flight(3, Purpose::Run(order.clone()), &["block", "order", "--count", "2", "--yes"], "dev"));
+        let plan = spec_of(Purpose::Plan(order), &["block", "order", "--count", "2", "--dry-run"]);
+        assert_eq!(admitted(&mut s, &plan, Some("dev")), None);
+        assert_eq!(s.notice, "Order servers is already running.");
+    }
+
+    /// A1-3 and A1-16: a field is emptied when the job that took its text reports a success, and
+    /// keeps the text when the job fails or never starts.
+    #[test]
+    fn a1_3_a_field_is_emptied_only_when_its_job_reports_a_success() {
+        let mut s = windowless();
+        s.golive.set(GField::CfToken, "token");
+        s.forms.set(Field::SignPassphrase, "pass");
+        s.setup.forms.set("control.api-token", "api");
+        let all = || {
+            vec![
+                Taken::Golive(GField::CfToken),
+                Taken::Form(Field::SignPassphrase),
+                Taken::Setup("control.api-token".to_string()),
+            ]
+        };
+        s.held.took(5, all());
+        release_held(&mut s, 5, false);
+        assert_eq!(s.golive.get(GField::CfToken), "token", "a failed run keeps the text to correct");
+        assert_eq!(s.forms.get(Field::SignPassphrase), "pass");
+        assert_eq!(s.setup.forms.get("control.api-token"), "api");
+        s.held.took(6, all());
+        release_held(&mut s, 6, true);
+        assert_eq!(s.golive.get(GField::CfToken), "", "AzCtl keeps no copy of what a run used");
+        assert_eq!(s.forms.get(Field::SignPassphrase), "");
+        assert_eq!(s.setup.forms.get("control.api-token"), "");
+        // a job nobody took anything for empties nothing
+        s.golive.set(GField::CfZone, "z");
+        release_held(&mut s, 7, true);
+        assert_eq!(s.golive.get(GField::CfZone), "z");
     }
 
     #[test]

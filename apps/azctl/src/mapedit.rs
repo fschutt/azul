@@ -148,7 +148,7 @@ pub enum MapAct {
 
 /// A typed call into `key`'s slot as a fetch of the Servers page (its answer replaces the
 /// slot's document); the job's id.
-fn run(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, call: Call, long: bool) -> u64 {
+fn run(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, call: Call, long: bool) -> Option<u64> {
     let args = call.args();
     let spec = crate::JobSpec {
         purpose: crate::Purpose::Fetch { key: key.to_string() },
@@ -164,9 +164,9 @@ fn run(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, call: Ca
         call,
         env: s.env.clone(),
     };
-    let id = crate::start_work(app, s, info, spec, work);
+    let id = crate::start_work(app, s, info, spec, work)?;
     s.slots.entry(key.to_string()).or_default().begin(id, args);
-    id
+    Some(id)
 }
 
 /// A change that needs no plan of its own (`label`: its action's name), its outcome on the

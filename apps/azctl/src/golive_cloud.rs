@@ -18,6 +18,16 @@ pub const CF_TOKEN_KEY: &str = "cloudflare.token";
 pub const CF_ACCOUNT_KEY: &str = "cloudflare.account_id";
 pub const CF_ZONE_KEY: &str = "cloudflare.zone_id";
 
+/// The file of the store the three keys belong to (the part of a key before its dot).
+pub const CF_FILE: &str = "cloudflare";
+
+/// Cloudflare's keys with the fields that hold their text: what one Save stores in one run.
+pub const CF_KEYS: [(&str, GField); 3] = [
+    (CF_TOKEN_KEY, GField::CfToken),
+    (CF_ACCOUNT_KEY, GField::CfAccount),
+    (CF_ZONE_KEY, GField::CfZone),
+];
+
 /// What a Worker is called in the window.
 #[must_use]
 pub fn worker_title(w: Worker) -> &'static str {
@@ -108,22 +118,9 @@ extern "C" fn on_bundle(mut data: RefAny, _info: CallbackInfo, result: RefAny) -
 
 pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct) {
     match a {
-        GAct::CloudflareSave => {
-            let mut any = false;
-            for (key, f) in [
-                (CF_TOKEN_KEY, GField::CfToken),
-                (CF_ACCOUNT_KEY, GField::CfAccount),
-                (CF_ZONE_KEY, GField::CfZone),
-            ] {
-                if !s.golive.get(f).trim().is_empty() {
-                    golive::store_secret(app, s, info, key, f);
-                    any = true;
-                }
-            }
-            if !any {
-                golive::refuse(s, &t("azctl-golive-err-secret-empty"));
-            }
-        }
+        // one run for the whole Save: three runs read the same encrypted file at once, and the
+        // last to replace it kept only its own key (A1-3)
+        GAct::CloudflareSave => golive::store_secrets(app, s, info, CF_FILE, &CF_KEYS),
         GAct::PlanWorkerPush(w) => {
             golive::plan(app, s, info, Plan::WorkerPush, &Call::WorkerPush { worker: *w, dry_run: true });
         }

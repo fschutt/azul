@@ -11,9 +11,11 @@
 //! halfway through when it is stopped, so stopping asks, it is waited for, and quitting under it
 //! asks). The rules are here, once.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use crate::{
+    forms::Field,
+    golive::GField,
     runner::{JobDone, CANCEL_GRACE},
     Purpose,
 };
@@ -210,6 +212,48 @@ impl JobBook {
             .rev()
             .find(|e| e.effect == Effect::Change)
             .map(|e| QuitReason::Running(e.label.clone()))
+    }
+}
+
+// ==== what a job took from a form ====
+
+/// A field a running job took its text from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// A field of a page's form.
+    Form(Field),
+    /// A field of a go-live screen.
+    Golive(GField),
+    /// A field of the Setup page, by its key `<screen>.<field>`.
+    Setup(String),
+}
+
+/// The fields the running jobs took their text from. A form keeps what the person typed until the
+/// job reports: a run that failed leaves the text to be corrected and sent again, a run that
+/// worked has used it and the form forgets it - a secret is not kept past that. Before, a field
+/// was emptied when the job started, so a refused or failed save lost the typed text (A1-3, A1-16).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    by_job: BTreeMap<u64, Vec<Taken>>,
+}
+
+impl Held {
+    /// Job `job` runs with the text of `fields`.
+    pub fn took(&mut self, job: u64, fields: Vec<Taken>) {
+        if !fields.is_empty() {
+            self.by_job.insert(job, fields);
+        }
+    }
+
+    /// Job `job` reported; `ok`: it did what it was asked. The fields to empty now: all it took
+    /// after a success, none after a failure (the text stays in the form).
+    pub fn reported(&mut self, job: u64, ok: bool) -> Vec<Taken> {
+        let fields = self.by_job.remove(&job).unwrap_or_default();
+        if ok {
+            fields
+        } else {
+            Vec::new()
+        }
     }
 }
 

@@ -554,3 +554,34 @@ fn escape_closes_the_open_question_before_it_can_stop_a_job() {
     );
     assert_eq!(escape_does(false, false, false, None), EscapeDoes::Nothing);
 }
+
+/// A1-3 and A1-16: the text a job took stays in its form until the job reports; a success empties
+/// it, a failure keeps it, and a report of a job that took nothing empties nothing.
+#[test]
+fn a1_16_what_a_job_took_is_emptied_by_a_success_and_kept_by_a_failure() {
+    let mut held = Held::default();
+    let taken = || {
+        vec![
+            Taken::Golive(GField::CfToken),
+            Taken::Form(Field::SignPassphrase),
+        ]
+    };
+    held.took(1, taken());
+    held.took(2, taken());
+    held.took(3, Vec::new());
+    assert!(
+        held.reported(1, false).is_empty(),
+        "a failed run keeps the text to correct"
+    );
+    assert_eq!(
+        held.reported(2, true),
+        taken(),
+        "a run that worked has used it"
+    );
+    assert!(held.reported(2, true).is_empty(), "reported once");
+    assert!(
+        held.reported(3, true).is_empty(),
+        "nothing taken, nothing to empty"
+    );
+    assert!(held.reported(9, true).is_empty(), "a job nobody knows");
+}

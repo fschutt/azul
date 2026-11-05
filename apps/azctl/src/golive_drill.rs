@@ -153,7 +153,9 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
             };
             match confirmed(*step) {
                 Some(plan) => golive::plan(app, s, info, plan, &Call::DrillStep { step: *step, node, dry_run: true }),
-                None => golive::submit(app, s, info, &Call::DrillStep { step: *step, node, dry_run: false }, Vec::new()),
+                None => {
+                    golive::submit(app, s, info, &Call::DrillStep { step: *step, node, dry_run: false }, Vec::new());
+                }
             }
         }
         GAct::DrillReplaceWizard => {
