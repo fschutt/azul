@@ -377,9 +377,15 @@ async fn c6_20_a_worker_row_and_a_push_say_the_stored_file_could_not_be_read() {
         .expect("the token server row");
     let why = row.problem.as_deref().expect("the row says why");
     assert!(why.contains(LOCKED), "{why}");
-    let e = push_secrets(&cfg, "trial", Worker::TokenServer, true)
-        .await
-        .expect_err("a plan made of an unread file");
+    let e = push_secrets(
+        &crate::ctl::command_spec::admitted_for_test(),
+        &cfg,
+        "trial",
+        Worker::TokenServer,
+        true,
+    )
+    .await
+    .expect_err("a plan made of an unread file");
     assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
     assert_eq!(super::super::out::kind_of(&e), out::FAILED);
     store.lock_up(false);

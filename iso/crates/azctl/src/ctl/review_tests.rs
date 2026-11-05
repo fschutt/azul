@@ -1030,20 +1030,9 @@ fn a_block_whose_secrets_were_not_sealed_says_so_and_how_to_seal_them() {
     assert!(a.contains("block secret-rotate"), "{a}");
 }
 
-#[test]
-fn every_mutating_command_asks_once_more_in_live() {
-    for (start, len) in [
-        ("Cmd::NodeConfig { key, value } =>", 1600),
-        ("DiskCmd::Rebalance { node, dry_run } =>", 200),
-        ("KeyCmd::Revoke { id } =>", 200),
-        ("BucketCmd::Set {", 400),
-        ("SiteCmd::Set {", 400),
-        ("SiteCmd::Undrain { name } =>", 200),
-        ("NodeCmd::SetSite {", 300),
-    ] {
-        assert!(arm(start, len).contains("live_guard"), "{start}");
-    }
-}
+// `every_mutating_command_asks_once_more_in_live` read a window of seven arms of mod.rs by name
+// and passed after a variable was renamed (REVIEW28 C1-TS7); the command table asks for every
+// command that changes something, and `command_spec_tests` walks the clap tree both ways.
 
 #[test]
 fn creds_and_key_create_are_asked_in_live_and_in_the_audit_trail_before_they_exist() {

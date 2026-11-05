@@ -29,6 +29,7 @@ pub mod canary;
 pub mod cash;
 pub mod cert;
 pub mod cert_setup;
+pub mod command_spec;
 pub mod config;
 pub mod connections;
 pub mod control;
@@ -3693,9 +3694,14 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         out::set_env(e);
     }
     // a dev port base out of range, or not the running environment's, is refused before a command
-    // talks to a stack on the wrong ports
+    // talks to a stack on the wrong ports; then the live gate of every command that changes
+    // something, from the command table (RF26): the question and the audit row come before the
+    // arm, not from the arm that remembers them
     let ran = match dev::check_port_base() {
-        Ok(()) => run(cli.cmd, cli.env, cli.yes).await,
+        Ok(()) => match command_spec::admit_cli(&matches, &cli.env, cli.yes).await {
+            Ok(()) => run(cli.cmd, cli.env, cli.yes).await,
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     };
     match ran {
@@ -3960,21 +3966,13 @@ fn node_admin_text(a: &Action) -> String {
 ///
 /// M13: in live the action's row goes into the audit trail before it runs (the operator, its
 /// command); a trail that does not take it stops the action.
+///
+/// The command table asks for every command before its arm runs ([`command_spec::admit_cli`]);
+/// an arm that still calls this finds the run admitted for its environment and asks nothing
+/// again. The arms whose row says `Live::Arm` and the ones that guard another environment
+/// (`backup restore --into-env`) are the callers that remain.
 async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()> {
-    if !env::Env::of(env).is_live() {
-        return Ok(());
-    }
-    if !yes {
-        anyhow::ensure!(
-            config::confirm("this is the LIVE environment; continue?", false)?,
-            "cancelled"
-        );
-    }
-    let what = out::command().unwrap_or_else(|| "a live command".to_string());
-    ctl_for(cfg, env)
-        .await?
-        .audit_first(&format!("live {what}"), None)
-        .await
+    command_spec::guard_live(cfg, env, yes).await
 }
 
 /// Access to a customer's bucket that `ctl` hands out itself (`creds`, `key create`, M13): asked

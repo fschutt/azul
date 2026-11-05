@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::command_spec::Admitted;
 use super::config::CtlConfig;
 use super::keychain::Read;
 use super::out::{self, Action};
@@ -685,6 +686,7 @@ fn need_account(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
 /// `secrets push`: one request each, never printed); the plan names them, never a value, and is
 /// refused before the Worker's first deploy (Cloudflare keeps secrets only for a script it has).
 pub async fn push_secrets(
+    _admitted: &Admitted,
     cfg: &CtlConfig,
     env: &str,
     worker: Worker,
@@ -759,6 +761,7 @@ pub async fn push_secrets(
 /// then its schedule and its addresses. The plan (`dry_run`) names the script, the build, the
 /// settings and the addresses; nothing is sent.
 pub async fn deploy(
+    _admitted: &Admitted,
     cfg: &CtlConfig,
     env: &str,
     worker: Worker,

@@ -181,3 +181,72 @@ fn without_qemu_vm_mode_says_why_in_plain_words() {
     assert!(why.contains("brew install qemu"), "{why}");
     assert!(why.contains("processes"), "process mode still works: {why}");
 }
+
+// ---- REVIEW28 C2-1: a typed change in live is gated as the command line's is ----------------------
+
+/// The window's Deploy, map Apply and Restore ran a typed call that wrote no audit row in live,
+/// where `azctl map apply --yes` writes one first and stops when the trail refuses it (M13). A
+/// `call_mut` in live gets the row before its closure runs: no control database is configured for
+/// live in this run, so the row cannot be written, and the closure never runs.
+#[test]
+fn c2_1_a_typed_change_in_live_stops_when_the_audit_trail_cannot_be_reached_and_never_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let ran = Arc::new(AtomicBool::new(false));
+    let seen = ran.clone();
+    let answer: Result<(), Failure> = call_mut(
+        io,
+        Some("live"),
+        "golive worker deploy",
+        false,
+        move |_, _, _| async move {
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let e = answer.expect_err("the audit row cannot be written");
+    assert!(
+        matches!(e.kind.as_str(), kinds::NOT_CONFIGURED | kinds::REFUSED),
+        "{e:?}"
+    );
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "the change ran without its audit row"
+    );
+}
+
+/// A plan writes no row, and a change in trial needs none: both run the closure and need no
+/// database.
+#[test]
+fn c2_1_a_typed_plan_in_live_and_a_typed_change_in_trial_run_without_an_audit_row() {
+    let dir = tempfile::tempdir().unwrap();
+    for (env, dry_run) in [("live", true), ("trial", false)] {
+        let (io, _, _) = io_in(dir.path());
+        let answer: Result<&str, Failure> = call_mut(
+            io,
+            Some(env),
+            "golive worker deploy",
+            dry_run,
+            |_, _, _| async move { Ok("ran") },
+        );
+        assert_eq!(answer.expect("runs"), "ran", "{env} dry_run {dry_run}");
+    }
+}
+
+/// An action the table does not know does not run, in any environment: a new typed change cannot
+/// skip the question by not being listed.
+#[test]
+fn c2_1_a_typed_change_the_table_does_not_know_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let answer: Result<(), Failure> = call_mut(
+        io,
+        Some("trial"),
+        "golive launch-everything",
+        false,
+        |_, _, _| async move { Ok(()) },
+    );
+    let e = answer.expect_err("no row");
+    assert_eq!(e.kind, kinds::REFUSED, "{e:?}");
+}

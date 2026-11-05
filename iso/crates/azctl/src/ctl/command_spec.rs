@@ -1,0 +1,700 @@
+//! The operator command table (ARCH28 RF26, AR4-3 step 1): one row per command of the clap tree,
+//! saying what the command changes and what the live environment demands of it. "Ask once more in
+//! live and write the audit row first" (M13) was a call placed by hand in about ninety arms of
+//! `run()` (and in none of the typed calls AzCtl makes, REVIEW28 C2-1, C1-10); it is decided here
+//! now, once, before the arm runs ([`admit_cli`]) and before a typed call runs ([`admit_typed`]),
+//! and a command that is not in the table does not run.
+//!
+//! - [`Effect`]: what the command does: reads, changes this computer only, changes the
+//!   environment, destroys something, or spends or books money.
+//! - [`Live`]: what live demands: nothing, the question, or the question and the audit row first.
+//!   [`Live::Arm`] is the few commands that decide by their arguments (`cert setup` only with
+//!   `--enable`, `image gc` only with `--apply`) or write a richer row of their own (`creds`,
+//!   `key create`): their arms ask through [`admit`] or `audited_grant` themselves.
+//! - [`DocKind`]: whether the command answers with an action document, a plan under `--dry-run`.
+//! - [`Flight`]: what a second run of the same thing at once is (the GUI's job book serialises
+//!   changes of one flight).
+//! - the lease a command holds while it runs (`control::take_lease` names it).
+//!
+//! The tests walk the clap tree both ways (`every_leaf_command_has_a_spec`), so a command added
+//! without a row, or a row left behind, fails.
+
+use super::config::{self, CtlConfig};
+use super::env::Env;
+use super::out;
+
+/// What a command does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Reads (and probes, and notifies); nothing an operator manages changes.
+    Read,
+    /// Changes this computer only: its files, its configuration, its keychain, the local stack.
+    Local,
+    /// Changes the environment: the control database, the nodes, a provider, the shared secrets.
+    Change,
+    /// Deletes, wipes or overwrites something that does not come back.
+    Destructive,
+    /// Spends money, books it, or changes what customers pay.
+    Money,
+}
+
+impl Effect {
+    /// Whether the command changes something outside this computer.
+    #[must_use]
+    pub const fn changes(self) -> bool {
+        matches!(self, Effect::Change | Effect::Destructive | Effect::Money)
+    }
+}
+
+/// What the live environment demands of a command that changes something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Live {
+    /// Nothing: a read, or a change of this computer.
+    Never,
+    /// The question, "this is the LIVE environment; continue?": for the commands that bootstrap
+    /// the environment (`schema apply`, `secrets set`), where the audit trail may not exist yet.
+    Ask,
+    /// The question, then the audit row (`live <command>`); no row, no change (M13).
+    AskAndAudit,
+    /// The arm decides (by an argument) or writes its own row: [`admit_cli`] leaves it alone.
+    Arm,
+}
+
+/// Whether the command answers with an action document (`--dry-run` is its plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocKind {
+    Plain,
+    Action,
+}
+
+/// What two runs of a command share when they must not run at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flight {
+    /// Reads and the commands of this computer: any number at once.
+    None,
+    /// The command itself.
+    Command,
+    /// The thing it works on (`"node"`, `"bucket"`, `"secrets"`): one change of a kind at a time.
+    Target(&'static str),
+}
+
+/// One command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// The subcommand path as `out::command()` reports it (`node move`).
+    pub path: &'static str,
+    pub effect: Effect,
+    pub live: Live,
+    pub doc: DocKind,
+    pub flight: Flight,
+    /// The lease the command takes while it runs (the name `Ctl::take_lease` is given, without
+    /// the target): two runs of it cannot both hold it.
+    pub lease: Option<&'static str>,
+}
+
+impl CommandSpec {
+    const fn new(path: &'static str, effect: Effect, live: Live, flight: Flight) -> CommandSpec {
+        CommandSpec {
+            path,
+            effect,
+            live,
+            doc: DocKind::Plain,
+            flight,
+            lease: None,
+        }
+    }
+
+    /// It answers with an action document: its plan is `--dry-run`.
+    const fn plan(self) -> CommandSpec {
+        CommandSpec {
+            doc: DocKind::Action,
+            ..self
+        }
+    }
+
+    /// Its flight.
+    const fn on(self, flight: Flight) -> CommandSpec {
+        CommandSpec { flight, ..self }
+    }
+
+    /// It holds the lease `name` while it runs.
+    const fn lease(self, name: &'static str) -> CommandSpec {
+        CommandSpec {
+            lease: Some(name),
+            ..self
+        }
+    }
+
+    /// Live asks the question and writes no audit row ([`Live::Ask`]).
+    const fn asks(self) -> CommandSpec {
+        CommandSpec {
+            live: Live::Ask,
+            ..self
+        }
+    }
+
+    /// The arm asks itself ([`Live::Arm`]).
+    const fn arm(self) -> CommandSpec {
+        CommandSpec {
+            live: Live::Arm,
+            ..self
+        }
+    }
+}
+
+const fn read(path: &'static str) -> CommandSpec {
+    CommandSpec::new(path, Effect::Read, Live::Never, Flight::None)
+}
+
+const fn local(path: &'static str) -> CommandSpec {
+    CommandSpec::new(path, Effect::Local, Live::Never, Flight::None)
+}
+
+const fn change(path: &'static str) -> CommandSpec {
+    CommandSpec::new(path, Effect::Change, Live::AskAndAudit, Flight::Command)
+}
+
+const fn destructive(path: &'static str) -> CommandSpec {
+    CommandSpec::new(
+        path,
+        Effect::Destructive,
+        Live::AskAndAudit,
+        Flight::Command,
+    )
+}
+
+const fn money(path: &'static str) -> CommandSpec {
+    CommandSpec::new(path, Effect::Money, Live::AskAndAudit, Flight::Command)
+}
+
+const CMD: Flight = Flight::Command;
+const ALERTS: Flight = Flight::Target("alerts");
+const APPROVERS: Flight = Flight::Target("approvers");
+const AUTHORITY: Flight = Flight::Target("authority");
+const BACKUP: Flight = Flight::Target("backup");
+const BLOCK: Flight = Flight::Target("block");
+const BOOKS: Flight = Flight::Target("books");
+const BUCKET: Flight = Flight::Target("bucket");
+const CERT: Flight = Flight::Target("cert");
+const CLOUD: Flight = Flight::Target("cloud");
+const CONFIG: Flight = Flight::Target("config");
+const DISK: Flight = Flight::Target("disk");
+const DRIVE: Flight = Flight::Target("drive");
+const ENV: Flight = Flight::Target("env");
+const IMAGE: Flight = Flight::Target("image");
+const KEY: Flight = Flight::Target("key");
+const LINK: Flight = Flight::Target("link");
+const MAP: Flight = Flight::Target("map");
+const NODE: Flight = Flight::Target("node");
+const OFFSITE: Flight = Flight::Target("offsite");
+const PAYMENT: Flight = Flight::Target("payment");
+const PRICES: Flight = Flight::Target("prices");
+const PROVIDER: Flight = Flight::Target("provider");
+const REPORT: Flight = Flight::Target("report");
+const ROLLOUT: Flight = Flight::Target("rollout");
+const SECRETS: Flight = Flight::Target("secrets");
+const SERVER: Flight = Flight::Target("server");
+const SITE: Flight = Flight::Target("site");
+const VOUCHER: Flight = Flight::Target("voucher");
+
+/// Every command of the clap tree that runs something, in `--help`'s order. A command that decides
+/// by its arguments is the row of the form that changes (`node-config` reads without arguments).
+/// `dev` and `test` commands work on the local environment, which is never live.
+pub const COMMANDS: &[CommandSpec] = &[
+    local("init").on(CMD),
+    read("config show"),
+    local("config set").on(CONFIG),
+    change("schema apply").on(ENV).asks(),
+    change("block create").on(BLOCK),
+    read("block list"),
+    read("block placement"),
+    change("block secret-rotate").on(BLOCK),
+    change("block rekey").on(BLOCK).plan().lease("block-rekey"),
+    change("block remote-set").on(BLOCK),
+    money("block order").on(CMD).plan(),
+    read("node logs"),
+    change("node token renew").on(NODE).plan(),
+    change("node token give").on(NODE).plan(),
+    destructive("node provision")
+        .on(NODE)
+        .plan()
+        .lease("node-provision"),
+    destructive("node move").on(NODE).plan(),
+    change("node set-site").on(NODE),
+    change("node sync-datacenters").on(ENV).plan(),
+    destructive("node reset").on(NODE).plan(),
+    destructive("node rescue").on(NODE).plan(),
+    destructive("node replace")
+        .on(NODE)
+        .plan()
+        .lease("node-replace"),
+    change("node add").on(NODE),
+    read("node list"),
+    change("bucket move").on(BUCKET).lease("bucket-move"),
+    destructive("bucket sweep").on(BUCKET).lease("bucket-move"),
+    change("bucket create").on(BUCKET),
+    read("bucket list"),
+    change("bucket set").on(BUCKET),
+    destructive("bucket delete").on(BUCKET),
+    change("key create").on(BUCKET).arm(),
+    change("key revoke").on(KEY),
+    change("creds").on(BUCKET).arm(),
+    read("dev settings"),
+    local("dev up").plan(),
+    local("dev down").plan(),
+    read("dev status"),
+    read("dev logs"),
+    local("dev node"),
+    local("dev disk add").plan(),
+    local("dev disk evacuate").plan(),
+    read("dev rebalance"),
+    local("dev replace-node"),
+    local("dev add-server"),
+    local("dev add-block"),
+    read("dev keys"),
+    local("dev drive create").plan(),
+    local("dev drive delete").plan(),
+    local("dev use-local").plan(),
+    local("dev use-default").plan(),
+    local("dev restart"),
+    local("dev stack up").plan(),
+    local("dev stack down").plan(),
+    local("dev stack wipe").plan(),
+    read("dev stack status"),
+    local("dev stack restart"),
+    local("dev stack check"),
+    local("dev stack open-azdrive").plan(),
+    local("dev open-azdrive").plan(),
+    local("test purchase"),
+    local("test money"),
+    local("test contract"),
+    local("test e2e"),
+    local("test chaos"),
+    local("test soak"),
+    local("test gui"),
+    local("test differential"),
+    local("test s3tests"),
+    local("test warp"),
+    local("test overflow"),
+    local("test providers"),
+    local("test cli"),
+    local("test client"),
+    local("test kernel"),
+    local("test sim"),
+    local("build"),
+    local("build fetch"),
+    read("build check-inputs"),
+    local("build bump-kernel"),
+    change("revoke").on(DRIVE).plan(),
+    change("node-config").on(ENV).arm(),
+    read("status"),
+    read("logs"),
+    read("report"),
+    read("disks"),
+    change("site create").on(SITE),
+    read("site list"),
+    read("site status"),
+    change("site set").on(SITE),
+    change("site prefer").on(SITE),
+    change("site drain").on(SITE).lease("site-drain"),
+    change("site undrain").on(SITE),
+    read("disk status"),
+    read("disk life"),
+    destructive("disk burnin").on(DISK).plan(),
+    change("disk burnin-abort").on(DISK).plan(),
+    change("disk evacuate").on(DISK).plan(),
+    change("disk rebalance").on(NODE).plan(),
+    change("disk rescan").on(NODE),
+    local("disk add").on(MAP).plan(),
+    local("disk state").on(MAP).plan(),
+    local("disk weight").on(MAP).plan(),
+    local("disk replace").on(MAP).plan(),
+    change("disk compact").on(DISK).plan(),
+    read("map show"),
+    local("map init").on(MAP),
+    local("map rule").on(MAP),
+    local("map dc-add").on(MAP),
+    read("map plan"),
+    change("map apply").on(MAP).plan(),
+    read("map progress"),
+    local("map draft").on(MAP),
+    change("map key init").on(MAP),
+    read("map key show"),
+    change("map key rotate").on(MAP),
+    change("server add").on(SERVER).plan(),
+    read("server status"),
+    change("server confirm").on(MAP).plan(),
+    change("server drain").on(MAP).plan(),
+    change("server remove").on(MAP).plan(),
+    read("server list"),
+    local("server adopt").on(MAP),
+    read("profile list"),
+    change("profile register").on(ENV).plan(),
+    local("profile capture"),
+    read("repair"),
+    change("repair now").on(ENV),
+    change("repair pause").on(ENV),
+    change("repair resume").on(ENV),
+    read("repair status"),
+    read("check"),
+    change("scrub start").on(DISK),
+    read("capacity"),
+    read("connections"),
+    read("net"),
+    read("speed"),
+    read("selftest"),
+    read("reports"),
+    read("reports all"),
+    read("reports show"),
+    change("reports add").on(REPORT),
+    change("reports decide").on(REPORT).plan(),
+    read("payments list"),
+    read("payments show"),
+    money("payments accept").on(PAYMENT).plan(),
+    money("payments stop-mandate").on(PAYMENT).plan(),
+    read("payments cash list"),
+    read("payments cash show"),
+    money("payments cash activate").on(PAYMENT).plan(),
+    change("payments cash reject").on(PAYMENT).plan(),
+    read("payments unsettled"),
+    money("payments refund").on(PAYMENT).plan(),
+    money("payments import-settlement").on(PAYMENT).plan(),
+    money("payments settle").on(PAYMENT).plan(),
+    read("prices show"),
+    read("prices draft list"),
+    read("prices draft show"),
+    change("prices draft seed").on(PRICES).plan(),
+    change("prices draft compute").on(PRICES).plan(),
+    change("prices draft set").on(PRICES).plan(),
+    destructive("prices draft delete").on(PRICES).plan(),
+    read("prices compute"),
+    read("prices plan"),
+    money("prices apply").on(PRICES).plan(),
+    money("prices rates").on(PRICES).plan(),
+    money("prices schedule").on(PRICES).plan(),
+    read("prices competitors show"),
+    change("prices competitors seed").on(PRICES).plan(),
+    change("prices competitors apply").on(PRICES).plan(),
+    local("prices report"),
+    read("drives bans"),
+    destructive("drives ban").on(DRIVE).plan(),
+    change("drives unban").on(DRIVE).plan(),
+    destructive("drives delete-objects").on(DRIVE).plan(),
+    read("archive list"),
+    change("archive export").on(DRIVE).plan(),
+    change("archive verify").on(DRIVE),
+    destructive("archive release-live").on(DRIVE).plan(),
+    change("archive import").on(DRIVE).plan(),
+    read("finance summary"),
+    read("finance ustva"),
+    read("finance oss"),
+    read("finance datev"),
+    read("finance journal"),
+    read("finance evidence"),
+    read("finance rates"),
+    read("finance deadlines"),
+    read("finance costs"),
+    read("finance assets"),
+    money("finance invoice add").on(BOOKS).plan(),
+    money("finance invoice storno").on(BOOKS).plan(),
+    money("finance invoice paid").on(BOOKS).plan(),
+    money("finance book").on(BOOKS).plan(),
+    read("finance ledger"),
+    money("finance yearend").on(BOOKS).plan().arm(),
+    read("finance ebilanz"),
+    read("finance annual"),
+    read("finance deposit"),
+    local("finance export"),
+    read("finance zm"),
+    read("finance jurisdictions"),
+    money("finance submit ustva").on(BOOKS).plan(),
+    money("finance submit ebilanz").on(BOOKS).plan(),
+    read("finance project"),
+    money("finance post").on(BOOKS).plan(),
+    money("finance filed").on(BOOKS).plan(),
+    change("finance settings").on(BOOKS).plan(),
+    read("authority list"),
+    read("authority show"),
+    change("authority add").on(AUTHORITY).plan(),
+    change("authority respond").on(AUTHORITY).plan(),
+    read("audit"),
+    read("trace"),
+    read("locate object"),
+    read("locate chunk"),
+    read("locate disk"),
+    read("watch").plan(),
+    read("alerts list"),
+    change("alerts test").on(ALERTS),
+    change("alerts mute").on(ALERTS),
+    change("alerts unmute").on(ALERTS),
+    read("alerts rules"),
+    change("alerts silence add").on(ALERTS),
+    read("alerts silence list"),
+    change("alerts silence expire").on(ALERTS),
+    local("secrets init").on(SECRETS).plan(),
+    local("secrets edit").on(SECRETS),
+    read("secrets get"),
+    change("secrets set").on(SECRETS).asks(),
+    read("secrets list"),
+    change("secrets push").on(SECRETS).plan(),
+    change("secrets rotate")
+        .on(SECRETS)
+        .plan()
+        .lease("token-master"),
+    change("secrets anchor").on(SECRETS).plan(),
+    change("secrets add-recipient").on(SECRETS),
+    read("secrets status"),
+    change("secrets issuer-keys").on(SECRETS).plan(),
+    read("providers types"),
+    read("providers list"),
+    local("providers add").on(PROVIDER).plan(),
+    local("providers set").on(PROVIDER).plan(),
+    local("providers remove").on(PROVIDER).plan(),
+    read("providers status").plan(),
+    change("lb sync").on(ENV).plan(),
+    change("dns rdns").on(ENV).plan(),
+    change("dns failover enable").on(ENV).plan(),
+    change("dns failover disable").on(ENV).plan(),
+    read("dns failover status"),
+    read("dns check"),
+    read("dns stale"),
+    change("dns forget").on(ENV).plan(),
+    change("vswitch set").on(BLOCK).plan(),
+    read("vswitch status"),
+    change("firewall sync").on(ENV).plan(),
+    read("firewall status"),
+    change("firewall set").on(BLOCK).plan(),
+    change("cert issue").on(CERT).plan(),
+    change("cert renew").on(CERT).plan(),
+    read("cert status"),
+    local("cert schedule").plan(),
+    change("cert import").on(CERT).plan(),
+    change("cert setup").on(CERT).plan().arm(),
+    destructive("cert retire-shared").on(CERT).plan(),
+    local("release prepare"),
+    local("release allow-downgrade"),
+    local("release key new").plan(),
+    local("release key import").plan(),
+    read("release key status"),
+    read("image list"),
+    local("image import-ci"),
+    read("image reproduce"),
+    local("image sign").plan(),
+    change("image upload").on(IMAGE).plan(),
+    change("image verify").on(IMAGE).plan(),
+    change("image activate").on(IMAGE).plan(),
+    change("image push").on(IMAGE).plan(),
+    read("image media"),
+    change("image retire").on(IMAGE).plan(),
+    destructive("image gc").on(IMAGE).arm(),
+    local("pair"),
+    read("pair list"),
+    local("pair forget"),
+    read("approvers"),
+    read("approvers list"),
+    change("approvers add").on(APPROVERS),
+    change("approvers remove").on(APPROVERS),
+    change("approvers replace").on(APPROVERS),
+    local("approvers sign-next"),
+    change("rollout start").on(ROLLOUT).plan().lease("rollout"),
+    change("rollout halt").on(ROLLOUT).plan(),
+    change("rollout resume").on(ROLLOUT).plan(),
+    read("rollout status"),
+    change("rollback").on(ROLLOUT).plan().lease("rollout"),
+    read("incident drive"),
+    read("incident list"),
+    change("link block").on(LINK).plan(),
+    change("link unblock").on(LINK).plan(),
+    read("link list"),
+    money("overflow up").on(BLOCK).plan(),
+    change("overflow drill").on(BLOCK),
+    read("canary"),
+    read("offsite status"),
+    change("offsite repair").on(OFFSITE).plan(),
+    change("offsite restore").on(OFFSITE).lease("restore"),
+    change("offsite announce").on(OFFSITE).plan(),
+    change("backup export").on(BACKUP),
+    local("backup schedule").on(BACKUP).plan(),
+    read("backup drill"),
+    destructive("backup restore").on(BACKUP).lease("restore"),
+    read("verify"),
+    read("trial report"),
+    read("voucher list"),
+    money("voucher issue").on(VOUCHER),
+    local("jwt"),
+];
+
+/// The actions of the GUI's typed calls that have no command of their own (their other
+/// actions are rows of [`COMMANDS`]): named in `api`'s `call_mut` and nowhere in the clap tree.
+pub const TYPED: &[CommandSpec] = &[
+    change("golive worker deploy").on(CLOUD).plan(),
+    change("golive webhook-test").on(CLOUD),
+    change("golive drill").on(ENV).plan(),
+    change("setup ci-build").on(ENV).plan(),
+];
+
+/// The row of the command or typed action `path`.
+#[must_use]
+pub fn spec_of(path: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().chain(TYPED.iter()).find(|c| c.path == path)
+}
+
+// ---- the gate ------------------------------------------------------------------------------------
+
+/// Proof that the live gate of a command was passed (RF26): only [`admit`], [`admit_cli`] and
+/// [`admit_typed`] make one, so a function that takes `&Admitted` cannot be called by code that
+/// skipped the question and the audit row.
+#[derive(Debug)]
+#[must_use]
+pub struct Admitted(());
+
+/// A proof for a test that calls a function which takes one; the gate itself is tested in
+/// `command_spec_tests`.
+#[cfg(test)]
+pub(crate) fn admitted_for_test() -> Admitted {
+    Admitted(())
+}
+
+/// Asks "this is the LIVE environment; continue?" unless `yes` answers it (under `--json` nobody
+/// answers: `needs_confirmation`).
+fn ask_live(yes: bool) -> anyhow::Result<()> {
+    if !yes {
+        anyhow::ensure!(
+            config::confirm("this is the LIVE environment; continue?", false)?,
+            "cancelled"
+        );
+    }
+    Ok(())
+}
+
+/// The audit row of a live action, before it runs: `live <action>`; a trail that does not take it
+/// stops the action (M13).
+async fn audit_live(cfg: &CtlConfig, env: &str, action: &str) -> anyhow::Result<()> {
+    super::ctl_for(cfg, env)
+        .await?
+        .audit_first(&format!("live {action}"), None)
+        .await
+}
+
+/// This run passed the gate for `env`.
+fn note_admitted(env: &str) {
+    if let Ok(mut a) = crate::ctx::current().admitted.lock() {
+        *a = Some(env.to_string());
+    }
+}
+
+/// Whether this run passed the gate for `env` already. A flag that cannot be read says no: the
+/// question is asked again, never skipped.
+fn was_admitted(env: &str) -> bool {
+    crate::ctx::current()
+        .admitted
+        .lock()
+        .is_ok_and(|a| a.as_deref() == Some(env))
+}
+
+/// The gate of the command `spec` on `env`. A read, a change of this computer, a plan (`plan`:
+/// `--dry-run`, nothing is changed) and an environment that is not live pass at once; a change in
+/// live is asked (unless `yes` answers) and, for [`Live::AskAndAudit`] and [`Live::Arm`], its audit
+/// row is written first.
+///
+/// # Errors
+/// The person said no (`cancelled`), nobody can be asked (`needs_confirmation`), or the audit
+/// trail did not take the row (`refused`: nothing was changed).
+pub async fn admit(
+    cfg: &CtlConfig,
+    env: &str,
+    spec: &CommandSpec,
+    yes: bool,
+    plan: bool,
+) -> anyhow::Result<Admitted> {
+    if !spec.effect.changes() || plan || !Env::of(env).is_live() {
+        return Ok(Admitted(()));
+    }
+    match spec.live {
+        Live::Never => {}
+        Live::Ask => ask_live(yes)?,
+        Live::AskAndAudit | Live::Arm => {
+            ask_live(yes)?;
+            audit_live(cfg, env, spec.path).await?;
+        }
+    }
+    note_admitted(env);
+    Ok(Admitted(()))
+}
+
+/// The gate of a typed call (`api`): the window showed the plan and the person confirmed, so
+/// nothing is asked; the audit row is written first, in live, as the command line writes it
+/// (REVIEW28 C2-1: a Deploy, a map Apply, a Restore from the window left no row).
+///
+/// # Errors
+/// `action` has no row in the table, or the audit trail did not take the row.
+pub(super) async fn admit_typed(
+    cfg: &CtlConfig,
+    env: &str,
+    action: &str,
+    plan: bool,
+) -> anyhow::Result<Admitted> {
+    let spec = spec_of(action).ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!(
+                "`{action}` has no row in the command table (ctl/command_spec.rs): it does not run until it says what it changes"
+            ),
+        )
+    })?;
+    admit(cfg, env, spec, true, plan).await
+}
+
+/// Whether the leaf command `matches` names was asked for its plan (`--dry-run`).
+fn plan_asked(matches: &clap::ArgMatches) -> bool {
+    let mut cur = matches;
+    while let Some((_, sub)) = cur.subcommand() {
+        cur = sub;
+    }
+    matches!(cur.try_get_one::<bool>("dry_run"), Ok(Some(true)))
+}
+
+/// The gate of the command line `matches` parsed, before its arm runs (RF26): the table decides
+/// whether live asks and writes the audit row, for every command that changes something, not for
+/// the ones whose arm remembered to. A command with no row does not run.
+///
+/// # Errors
+/// As [`admit`]; or the command has no row.
+pub(super) async fn admit_cli(
+    matches: &clap::ArgMatches,
+    env: &Option<String>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let path = super::command_path(matches);
+    let Some(spec) = spec_of(&path) else {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "`{path}` has no row in the command table (ctl/command_spec.rs): it does not run until it says what it changes"
+            ),
+        ));
+    };
+    if !spec.effect.changes() || spec.live == Live::Arm {
+        return Ok(());
+    }
+    let cfg = CtlConfig::load()?;
+    let env = super::env_of(&cfg, env)?;
+    admit(&cfg, &env, spec, yes, plan_asked(matches))
+        .await
+        .map(|_| ())
+}
+
+/// The old gate of an arm that still guards itself (`live_guard` in `ctl/mod.rs`): nothing when
+/// this run passed the table's gate for `env` already, so the arm does not ask twice.
+pub(super) async fn guard_live(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()> {
+    if !Env::of(env).is_live() || was_admitted(env) {
+        return Ok(());
+    }
+    ask_live(yes)?;
+    let what = out::command().unwrap_or_else(|| "a live command".to_string());
+    audit_live(cfg, env, &what).await
+}
+
+#[cfg(test)]
+#[path = "command_spec_tests.rs"]
+mod tests;

@@ -221,6 +221,9 @@ pub(crate) struct Run {
     pub(crate) emitted: AtomicBool,
     /// The command path and the environment of the run, for the documents' envelope.
     pub(crate) envelope: Mutex<(Option<String>, Option<String>)>,
+    /// The environment whose live gate this run passed (`ctl::command_spec`): an arm that still
+    /// guards itself does not ask a second time.
+    pub(crate) admitted: Mutex<Option<String>>,
     /// The run's HTTP client (`ctl::http`): a client keeps its connections on the runtime that
     /// opened them, so one per run, never shared with a run whose runtime has ended.
     pub(crate) http: OnceLock<reqwest::Client>,
@@ -244,6 +247,7 @@ impl Run {
             json: AtomicBool::new(false),
             emitted: AtomicBool::new(false),
             envelope: Mutex::new((None, None)),
+            admitted: Mutex::new(None),
             http: OnceLock::new(),
         }
     }
