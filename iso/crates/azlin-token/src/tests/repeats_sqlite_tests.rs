@@ -42,6 +42,14 @@ mod refusal_codes_tests;
 #[path = "placement_tests.rs"]
 mod placement_tests;
 
+/// The tick's retention and the account policy, run over rows (T1-TS3, T1-TS4).
+#[path = "retention_rows_tests.rs"]
+mod retention_rows_tests;
+
+/// The router's refusals, as a real database answers them (T1-TS6).
+#[path = "router_refusals_tests.rs"]
+mod router_refusals_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

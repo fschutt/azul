@@ -265,7 +265,7 @@ fn inactivity_forgets_devices_never_drives() {
 fn no_policy_path_deletes_an_active_drive_s_data() {
     // every source file of the crate, listed as the test runs (a new module was missed by the
     // hand-kept list: idempotent.rs and limits.rs; TESTREVIEW27 policy_tests.rs:214), its test
-    // modules cut off
+    // items left out by the lexer
     fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
@@ -279,12 +279,10 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
                     walk(&p, root, out);
                 }
             } else if rel.ends_with(".rs") && !rel.ends_with("_tests.rs") {
+                // the lexer blanks its comments and every `#[cfg(test)]` item wherever it stands
+                // (TR27-R4: a cut at the first test module hid whatever the file said after it)
                 let text = std::fs::read_to_string(&p).unwrap();
-                let code = match text.find("#[cfg(test)]\nmod ") {
-                    Some(at) => text[..at].to_string(),
-                    None => text,
-                };
-                out.push((rel, code));
+                out.push((rel, azlin_proto::pins::source::code(&text)));
             }
         }
     }
