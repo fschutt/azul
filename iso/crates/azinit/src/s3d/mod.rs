@@ -1855,7 +1855,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let admin_listener =
         tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
     let waiting = status::serve_waiting(admin_listener, admin_tls.clone(), dirs.len());
-    // a step of the start that lasts past its budget ends the process, as the probe used to
+    // a step of the start that lasts past its budget ends the process, as the probe used to; the
+    // first step has its budget too (the control plane's first polls)
+    status::start_step(status::FIRST_START_STEP);
     let watch = StartWatch::begin();
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
