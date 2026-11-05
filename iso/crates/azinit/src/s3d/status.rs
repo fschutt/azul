@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use azlin_proto::admin_doc::{
     AdminTokenLife, BlockDisk, DiskFault, FaultRequest, HeartbeatStatus, Layout, NodeAdminStatus,
-    NodeEventDoc, Peer, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
+    NodeEventDoc, Peer, PurgeMovedRequest, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
@@ -527,6 +527,17 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
         error: azlin_proto::scrub::scrub_secrets(&e.to_string()),
     };
     reply(status, json!(body).to_string(), "application/json")
+}
+
+/// A POST body as its typed request (ARCH28 RF27, REVIEW28 X-AR2-A6): the types are in
+/// `azlin_proto::admin_doc`, shared with azctl. A body that does not parse - not JSON, the wrong
+/// shape, a key of the wrong type, a required one missing - is a 400 with serde's words scrubbed,
+/// never "the defaults": `{"bucket": 5}` was the bucket "" and an empty `early` before. A key this
+/// release does not know is tolerated (a newer azctl may send one; `deny_unknown_fields` is for the
+/// tests and `strict-docs` builds only).
+fn request<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, AdminError> {
+    serde_json::from_slice(body)
+        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))
 }
 
 /// The largest image push: the kernel at its cap and its evidence.
@@ -1097,18 +1108,10 @@ async fn route(
         },
         ("POST", "/admin/purge-moved") => {
             // The old copy of a moved bucket, purged through Raft by this block's leader.
-            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
-            let bucket = v
-                .get("bucket")
-                .unwrap_or(&serde_json::Value::Null)
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let early = v
-                .get("early")
-                .unwrap_or(&serde_json::Value::Null)
-                .as_bool()
-                .unwrap_or(false);
+            let PurgeMovedRequest { bucket, early } = match request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
             if !node.raft.is_leader().await {
                 return reply(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -4069,6 +4072,40 @@ mod tests {
         let built = row.stmt(7);
         assert_eq!(built.sql, by_hand.sql);
         assert_eq!(built.args, by_hand.args);
+    }
+
+    /// REVIEW28 X-AR2-A6 (ARCH28 RF27), `POST /admin/purge-moved`: the body is the shared request
+    /// type. `{"bucket": 5}` was the bucket "" with the defaults, a body that was not JSON the same;
+    /// both are a 400 now, and a key this release does not know (a newer azctl's) is tolerated.
+    #[test]
+    fn x_ar2_a6_a_purge_moved_body_is_its_typed_request_and_nothing_else() {
+        let ok: PurgeMovedRequest = request(br#"{"bucket":"d-x","early":true}"#).unwrap();
+        assert_eq!(
+            ok,
+            PurgeMovedRequest {
+                bucket: "d-x".into(),
+                early: true
+            }
+        );
+        let asked: PurgeMovedRequest = request(br#"{"bucket":"d-x"}"#).unwrap();
+        assert!(!asked.early, "early is the default only when it is absent");
+        for bad in [
+            br#"{"bucket": 5}"#.as_slice(),
+            br#"{"early": true}"#,
+            br#"{"bucket":"d-x","early":"yes"}"#,
+            b"[]",
+            b"null",
+            b"",
+            b"not json",
+        ] {
+            match request::<PurgeMovedRequest>(bad) {
+                Err(AdminError::BadRequest(why)) => assert!(!why.is_empty()),
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
+            }
+        }
+        let newer: PurgeMovedRequest =
+            request(br#"{"bucket":"d-x","early":false,"reason":"a newer azctl"}"#).unwrap();
+        assert_eq!(newer.bucket, "d-x");
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
