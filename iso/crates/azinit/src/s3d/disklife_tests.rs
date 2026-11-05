@@ -785,6 +785,62 @@ async fn round2_the_count_and_the_wipe_of_a_disk_holding_the_metadata_group() {
     );
 }
 
+/// REVIEW28 B3-4: `stored_bytes` ended in `_ => 0` for a disk the map serves or drains and the store
+/// has not got open (the node is starting, the index is rebuilding, the disk was detached), so a
+/// draining disk read as empty: `Drained`, and AzCtl advised `azctl disk state N out` for a disk
+/// that still held shards. Some bytes, never none; an `Out` disk stays 0 (its shards are rebuilt
+/// elsewhere, and "safe to remove" needs it), and so does one the map does not list.
+#[tokio::test]
+async fn b3_4_a_draining_disk_the_store_has_not_open_is_not_counted_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("azlin-data7");
+    std::fs::create_dir_all(dir.join("volumes")).unwrap();
+    std::fs::create_dir_all(dir.join("cold")).unwrap();
+    let v1 = crate::s3d::store::Store::open(&[dir.clone()], 1 << 20).unwrap();
+    let life = DiskLife::default();
+    let paths = crate::s3d::placed::MetaPaths {
+        dir: root.path().join("meta"),
+        mirror: None,
+        indexes: None,
+    };
+    // no shard store: the disk is not open in it
+    let side = DiskSide {
+        shards: None,
+        meta_paths: &paths,
+        has_map: true,
+        store: &v1,
+        life: &life,
+    };
+    let d = DataDisk {
+        dir: dir.clone(),
+        ..disk("azlin-data7", "S7", "t7")
+    };
+    for state in [DiskState::Draining, DiskState::In] {
+        let stored = stored_bytes(&side, &d, Some((7, state))).await;
+        assert!(
+            stored > 0,
+            "{state:?}: a disk the store has not open read as empty"
+        );
+    }
+    assert_eq!(stored_bytes(&side, &d, Some((7, DiskState::Out))).await, 0);
+    assert_eq!(
+        stored_bytes(&side, &d, None).await,
+        0,
+        "the map does not list it"
+    );
+    // what the node says of such a draining disk: draining, not drained
+    let stored = stored_bytes(&side, &d, Some((7, DiskState::Draining))).await;
+    let facts = azlin_proto::disklife::LifeFacts {
+        map_state: Some(DiskState::Draining),
+        live: Some(stored),
+        ..Default::default()
+    };
+    assert_eq!(
+        azlin_proto::disklife::lifecycle(&facts),
+        Lifecycle::Draining
+    );
+}
+
 /// K5-9: a health reading that exists but does not read refuses the burn-in's start. Before the
 /// fix `read(..).ok().flatten()` made it "no reading", and the admission skipped its SMR, TRIM,
 /// self-test and predicted-failure refusals.

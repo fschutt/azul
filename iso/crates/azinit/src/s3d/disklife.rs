@@ -840,6 +840,12 @@ async fn stored_bytes(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskS
             })
         }
         (_, None) if !side.has_map => uncounted_volumes(d).await,
+        // the map serves or drains this disk and the store has not got it open (the node is
+        // starting, its index is rebuilding, it was detached): it holds shards that cannot be
+        // counted, which are some, never none (REVIEW28 B3-4: a draining disk read as empty was
+        // `Drained`, and AzCtl advised `disk state out`). An Out disk stays 0: its shards are
+        // rebuilt elsewhere and "safe to remove" needs it.
+        (_, Some((_, DiskState::In | DiskState::Draining))) => 1,
         _ => 0,
     };
     v1.saturating_add(v2)
