@@ -79,6 +79,7 @@ fn what_is_encrypted_follows_the_stores_and_the_keys() {
     };
     let k = KeysState {
         token_master: true,
+        problem: None,
         map_key: None,
         map_key_db: None,
         map_key_same: None,
@@ -190,6 +191,7 @@ fn what_is_encrypted_counts_the_sealed_tokens_and_the_stores_files() {
         block_keys: Some((3, 3)),
         block_secrets: Some((1, 1)),
         local: false,
+        unread: Vec::new(),
     };
     let rows = encryption_checks(&facts);
     let state = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.state);
@@ -251,6 +253,7 @@ fn the_local_environments_database_tokens_are_sealed_by_design() {
         block_keys: Some((2, 2)),
         block_secrets: Some((1, 1)),
         local: true,
+        unread: Vec::new(),
     };
     let state = |f: &SealFacts, id: &str| {
         encryption_checks(f)
@@ -555,4 +558,220 @@ fn c41_the_watcher_gets_a_token_of_its_own_tables() {
     for t in reads.iter().chain(&writes) {
         assert!(schema.contains(t), "{t} is no table of control.sql");
     }
+}
+
+/// ARCH28 AR3-2 N-3: the Setup page's "this computer holds the key" was `keychain::get().is_some()`,
+/// so a keychain that could not be read showed the key as missing and invited `secrets init`
+/// (N-1). A read that failed is the page's own state: the reason, beside the key not shown as held.
+#[test]
+fn x_ar3_n3_the_setup_page_says_the_key_could_not_be_read_not_that_it_is_missing() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::keychain::KeyStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let status = |store: &std::sync::Arc<Counting>| {
+        let io = run_with(store, dir.path()).with_var("AZLIN_TURSO_URL", "http://127.0.0.1:9");
+        crate::ctl::api::setup_status(io, Some("trial")).expect("a status")
+    };
+    // the keychain holds none: missing, and nothing to explain
+    let d = status(&store);
+    assert!(!d.secrets.identity);
+    assert_eq!(d.secrets.problem, None, "missing is not a problem to read");
+    // it holds one
+    let identity = age::x25519::Identity::generate();
+    store
+        .set(
+            super::super::secrets::IDENTITY_SECRET,
+            age::secrecy::ExposeSecret::expose_secret(&identity.to_string()),
+        )
+        .unwrap();
+    let d = status(&store);
+    assert!(d.secrets.identity);
+    assert_eq!(d.secrets.problem, None);
+    // it cannot be read: not held as far as the page knows, and the reason says why
+    store.lock_up(true);
+    let d = status(&store);
+    assert!(!d.secrets.identity);
+    let why = d
+        .secrets
+        .problem
+        .expect("N-3: a keychain that could not be read showed the key as missing, with no reason");
+    assert!(why.contains(LOCKED), "{why}");
+}
+
+/// N-3: the Setup page's connect made the JWT seed and the token master when their public halves
+/// were not found, and a keychain that could not be read finds none. The step stops with the
+/// reason, before it changed anything, in its plan as in its run.
+#[test]
+fn x_ar3_n3_connect_makes_no_seed_or_master_when_the_key_store_cannot_say() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let url = "libsql://127.0.0.1:8080?tls=0";
+    let mut cfg = CtlConfig::default();
+    // the keychain holds none: the step makes both, and the plan said so
+    let plan = connect(&mut cfg, "trial", url, None, true).expect("the plan");
+    assert!(
+        plan.steps.iter().any(|s| s.contains("seed")),
+        "{:?}",
+        plan.steps
+    );
+    assert!(
+        plan.steps.iter().any(|s| s.contains("master")),
+        "{:?}",
+        plan.steps
+    );
+    connect(&mut cfg, "trial", url, Some("a-token"), false).expect("connect");
+    let (seed, master) = (
+        store
+            .held("trial/jwt-seed")
+            .expect("the seed is made when there is none"),
+        store
+            .held("trial/token-master")
+            .expect("the master is made when there is none"),
+    );
+    let writes = store.writes();
+
+    store.lock_up(true);
+    let mut cfg = CtlConfig::default();
+    for dry_run in [true, false] {
+        let r = connect(&mut cfg, "trial", url, Some("a-token"), dry_run);
+        let e = r.expect_err(
+            "N-3: a key store that could not be read was taken for one without a seed or a master",
+        );
+        let said = format!("{e:#}");
+        assert!(said.contains(LOCKED), "dry_run={dry_run}: {said}");
+        assert_eq!(super::super::out::kind_of(&e), out::FAILED, "{said}");
+    }
+    assert_eq!(
+        store.held("trial/jwt-seed").as_deref(),
+        Some(seed.as_str()),
+        "the seed was written over"
+    );
+    assert_eq!(
+        store.held("trial/token-master").as_deref(),
+        Some(master.as_str()),
+        "the master was written over"
+    );
+    assert_eq!(store.writes(), writes, "nothing was written");
+    assert!(
+        cfg.env_config("trial").turso_url.is_none(),
+        "the address was kept although the step stopped"
+    );
+
+    // it answers again: both are there and stay
+    store.lock_up(false);
+    connect(&mut cfg, "trial", url, None, false).expect("connect again");
+    assert_eq!(store.held("trial/jwt-seed").as_deref(), Some(seed.as_str()));
+    assert_eq!(
+        store.held("trial/token-master").as_deref(),
+        Some(master.as_str())
+    );
+    assert_eq!(store.writes(), writes, "found, not made again");
+}
+
+/// N-3: the GitHub token and the token master of the Setup page are read the same way: a key store
+/// that could not be read has a reason beside them, and they are not shown as missing.
+#[test]
+fn x_ar3_n3_the_ci_token_and_the_master_say_could_not_read_not_missing() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::keychain::KeyStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let status = |store: &std::sync::Arc<Counting>| {
+        let io = run_with(store, dir.path()).with_var("AZLIN_TURSO_URL", "http://127.0.0.1:9");
+        crate::ctl::api::setup_status(io, Some("trial")).expect("a status")
+    };
+    let d = status(&store);
+    assert!(!d.ci.token && !d.keys.token_master);
+    assert_eq!(
+        (d.ci.problem, d.keys.problem),
+        (None, None),
+        "missing is not unread"
+    );
+    store
+        .set(super::super::github::TOKEN_SECRET, "ghp_token")
+        .unwrap();
+    store
+        .set(
+            "trial/token-master.pub",
+            "g1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        )
+        .unwrap();
+    let d = status(&store);
+    assert!(d.ci.token && d.keys.token_master, "{d:?}");
+    assert_eq!((d.ci.problem, d.keys.problem), (None, None));
+    store.lock_up(true);
+    let d = status(&store);
+    assert!(!d.ci.token && !d.keys.token_master);
+    for (what, why) in [
+        ("the CI token", d.ci.problem),
+        ("the master", d.keys.problem),
+    ] {
+        let why = why.unwrap_or_else(|| panic!("N-3: {what} showed as missing, with no reason"));
+        assert!(why.contains(LOCKED), "{what}: {why}");
+    }
+}
+
+/// N-3: what the key store could not say is `Unknown` among the encryption checks, not `Open`
+/// (not encrypted, with a button that does something about it).
+#[test]
+fn x_ar3_n3_the_encryption_checks_are_unknown_for_what_the_key_store_could_not_say() {
+    let facts = SealFacts {
+        store_files: (3, 3),
+        recipients: 1,
+        identity: false,
+        control_token: true,
+        token_master: false,
+        offsite: true,
+        node_tokens: Some((2, 2)),
+        block_keys: Some((2, 2)),
+        block_secrets: Some((1, 1)),
+        local: false,
+        unread: Vec::new(),
+    };
+    let state = |f: &SealFacts, id: &str| {
+        encryption_checks(f)
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.state)
+    };
+    assert_eq!(state(&facts, "secrets-store"), Some(Seal::Open));
+    assert_eq!(state(&facts, "token-master"), Some(Seal::Open));
+    let unread = SealFacts {
+        unread: vec!["secrets-store", "token-master"],
+        ..facts
+    };
+    assert_eq!(state(&unread, "secrets-store"), Some(Seal::Unknown));
+    assert_eq!(state(&unread, "token-master"), Some(Seal::Unknown));
+    assert_eq!(
+        state(&unread, "offsite"),
+        Some(Seal::Encrypted),
+        "the rest reads as it did"
+    );
+}
+
+/// N-3, through the call the Encryption page makes: a locked key store makes the secrets-store and
+/// token-master checks unknown.
+#[tokio::test]
+async fn x_ar3_n3_the_encryption_status_is_unknown_when_the_key_store_cannot_be_read() {
+    use super::super::keychain::tests::{run_with, Counting};
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let io = run_with(&store, dir.path()).with_var("AZLIN_TURSO_URL", "http://127.0.0.1:9");
+    let (_run, _entered) = crate::ctx::begin(io);
+    let cfg = CtlConfig::default();
+    let state =
+        |doc: &EncryptionDoc, id: &str| doc.checks.iter().find(|c| c.id == id).map(|c| c.state);
+    let doc = encryption_status(&cfg, "trial").await;
+    assert_eq!(
+        state(&doc, "secrets-store"),
+        Some(Seal::Open),
+        "no identity: not encrypted"
+    );
+    store.lock_up(true);
+    let doc = encryption_status(&cfg, "trial").await;
+    assert_eq!(state(&doc, "secrets-store"), Some(Seal::Unknown));
+    assert_eq!(state(&doc, "token-master"), Some(Seal::Unknown));
 }

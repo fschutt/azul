@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
-use super::keychain;
+use super::keychain::{self, Read};
 use super::out::{self, Action};
 
 /// The run's variable a window hands a secret in (a database token, a Platform API token, a
@@ -111,14 +111,15 @@ pub struct ControlState {
 pub struct SecretsState {
     /// Where it is (a git address or a folder), when one is configured.
     pub repo: Option<String>,
-    /// This computer holds a key that opens it.
+    /// This computer holds a key that opens it. False when the key store could not say too: then
+    /// `problem` has the reason, and the page shows the key as unread, not as missing.
     pub identity: bool,
     /// How many keys its files are encrypted to.
     pub recipients: usize,
     /// The [`KNOWN_SECRETS`] and the providers' secrets ([`provider_secrets`]) that have a value
     /// for the environment.
     pub set: Vec<String>,
-    /// Why it could not be read.
+    /// Why it could not be read: the store, or the key that opens it.
     pub problem: Option<String>,
 }
 
@@ -128,6 +129,10 @@ pub struct SecretsState {
 pub struct KeysState {
     /// The master key the token server signs access with.
     pub token_master: bool,
+    /// Why this computer's key store could not say whether it holds the master, when it could
+    /// not: `token_master` is false then, and that does not mean "missing".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// The cluster-map key's generation on this computer, when there is one.
     pub map_key: Option<u32>,
     /// The newest map-key generation the control database knows; none when it has none or could
@@ -145,6 +150,10 @@ pub struct KeysState {
 pub struct CiState {
     /// A GitHub token is in this computer's key store (`github::TOKEN_SECRET`).
     pub token: bool,
+    /// Why the key store could not say whether it holds the token, when it could not: `token` is
+    /// false then, and that does not mean "missing".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// The repository the build runs in (`owner/name`): the configuration's, else the system's
     /// source folder's GitHub remote.
     pub repo: Option<String>,
@@ -177,8 +186,10 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
     let (control, map_keys) = control_state(cfg, env).await;
     let secrets = secrets_state(cfg, env);
     let anchor = super::map::own_anchor(env);
+    let master = keychain::read_public(&secret_name(env, "token-master"));
     let keys = KeysState {
-        token_master: keychain::public(&secret_name(env, "token-master")).is_some(),
+        token_master: matches!(master, Read::Found(_)),
+        problem: master.failure().map(unread_key_store),
         map_key: anchor.as_ref().map(|p| p.gen),
         map_key_db: map_keys.iter().map(|(g, _)| *g).max(),
         map_key_same: map_key_same(anchor.as_ref(), &map_keys),
@@ -286,10 +297,19 @@ pub fn schema_gap(have: &[(String, String)]) -> (Vec<String>, Vec<String>) {
     (tables, columns)
 }
 
+/// What the Setup page says when this computer's key store could not be read.
+fn unread_key_store(why: &str) -> String {
+    format!("this computer's key store could not be read ({why}): what it holds is not known")
+}
+
 fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
+    // not held and not read are two states of the page (N-3): a key store that could not be read
+    // shows the reason, not "missing", which is what invites `secrets init`
+    let identity = keychain::read(super::secrets::IDENTITY_SECRET);
     let mut s = SecretsState {
         repo: cfg.secrets.repo.clone(),
-        identity: keychain::get(super::secrets::IDENTITY_SECRET).is_some(),
+        identity: matches!(identity, Read::Found(_)),
+        problem: identity.failure().map(unread_key_store),
         ..SecretsState::default()
     };
     if s.repo.is_none() && crate::ctx::var_os(super::secrets::REPO_ENV).is_none() {
@@ -298,7 +318,7 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
     let repo = match super::secrets::repo(cfg, false) {
         Ok(r) => r,
         Err(e) => {
-            s.problem = Some(e.to_string());
+            super::workers::add_problem(&mut s.problem, e.to_string());
             return s;
         }
     };
@@ -347,9 +367,11 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
 
 fn ci_state(cfg: &CtlConfig) -> CiState {
     let source = super::build::iso_dir().ok();
+    // no signing key: reading it asks nobody
+    let token = keychain::read(super::github::TOKEN_SECRET);
     CiState {
-        // no signing key: reading it asks nobody
-        token: keychain::get(super::github::TOKEN_SECRET).is_some_and(|t| !t.trim().is_empty()),
+        token: matches!(&token, Read::Found(t) if !t.trim().is_empty()),
+        problem: token.failure().map(unread_key_store),
         repo: ci_repo(cfg, source.as_deref()),
         workflow: ci_workflow(cfg),
         source: source.map(|p| p.display().to_string()),
@@ -448,14 +470,22 @@ pub fn connect(
         a.warnings
             .push("no token given: the database refuses AzCtl until one is stored".to_string());
     }
-    // existence checks read the public halves: planning or connecting unlocks no signing key
+    // existence checks read the public halves: planning or connecting unlocks no signing key. A
+    // key store that could not be read stops the step: it is no key store without a seed or a
+    // master, and a new one over the stored would orphan what was made under it (N-3)
     let seed = super::fleet::local_sqld(Some(url))
-        && keychain::public(&secret_name(env, "jwt-seed")).is_none();
+        && keychain::holds_none(
+            "the JWT seed",
+            keychain::read_public(&secret_name(env, "jwt-seed")),
+        )?;
     if seed {
         a.steps
             .push("a seed for the local database's tokens".to_string());
     }
-    let master = keychain::public(&secret_name(env, "token-master")).is_none();
+    let master = keychain::holds_none(
+        "the token master",
+        keychain::read_public(&secret_name(env, "token-master")),
+    )?;
     if master {
         a.steps
             .push("a new master key, in this computer's key store".to_string());
@@ -986,6 +1016,9 @@ pub struct SealFacts {
     /// The local environment: its own database takes tokens made from the stack's seed, and its
     /// servers get no Turso tokens.
     pub local: bool,
+    /// The ids of the checks whose input the key store (or the secrets store) could not say:
+    /// each is `Unknown`, not `Open`.
+    pub unread: Vec<&'static str>,
 }
 
 /// The checks of what is encrypted, from `f`.
@@ -1010,6 +1043,14 @@ pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
     };
     let (sealed, files) = f.store_files;
     let store_ok = f.identity && f.recipients > 0 && files > 0 && sealed == files;
+    // what the key store could not say is not yet "not encrypted"
+    let known = |c: EncryptionCheck| {
+        if f.unread.iter().any(|u| *u == c.id) {
+            one(&c.id, Seal::Unknown)
+        } else {
+            c
+        }
+    };
     // the local environment's own database: no stored token, no Turso tokens, nothing to seal
     let (control_token, node_tokens) = if f.local {
         (
@@ -1023,15 +1064,15 @@ pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
         )
     };
     vec![
-        EncryptionCheck {
+        known(EncryptionCheck {
             id: "secrets-store".to_string(),
             state: yes_no(store_ok),
             have: sealed,
             of: files,
-        },
+        }),
         one("key-store", Seal::ByDesign),
         control_token,
-        one("token-master", yes_no(f.token_master)),
+        known(one("token-master", yes_no(f.token_master))),
         node_tokens,
         counted("block-keys", f.block_keys),
         counted("block-secrets", f.block_secrets),
@@ -1093,6 +1134,7 @@ const SEALED_SQL: &str = "select (select count(*) from nodes) as nodes, \
 /// database's backups, the customers' files. Changes nothing, unlocks nothing.
 pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
     let secrets = secrets_state(cfg, env);
+    let master = keychain::read_public(&secret_name(env, "token-master"));
     let now = azinit::util::now();
     let month = now + 30 * 86_400;
     let counts = match super::ctl_for(cfg, env).await {
@@ -1120,12 +1162,21 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
         identity: secrets.identity,
         control_token: cfg.turso_token(env).is_some()
             || super::fleet::local_sqld(cfg.turso_url(env).as_deref()),
-        token_master: keychain::public(&secret_name(env, "token-master")).is_some(),
+        token_master: matches!(master, Read::Found(_)),
         offsite: offsite_set(&secrets),
         node_tokens: counts.map(|(nodes, tokens, _, _, _)| (tokens, nodes)),
         block_keys: counts.map(|(nodes, _, keys, _, _)| (keys, nodes)),
         block_secrets: counts.map(|(_, _, _, blocks, secrets)| (secrets, blocks)),
         local: super::env::Env::of(env).is_dev(),
+        // the secrets store is unread when its key (or the store) could not be read, the master
+        // when its public half could not
+        unread: [
+            ("secrets-store", secrets.problem.is_some()),
+            ("token-master", master.is_failed()),
+        ]
+        .into_iter()
+        .filter_map(|(id, unread)| unread.then_some(id))
+        .collect(),
     };
     EncryptionDoc {
         env: env.to_string(),
