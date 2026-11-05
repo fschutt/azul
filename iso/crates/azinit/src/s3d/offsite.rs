@@ -37,14 +37,15 @@
     )
 )]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    OffsiteStatus, RestoreProgress, RestoreReport, RestoreState, RestoredBucket,
+    OffsiteStatus, RestoreProgress, RestoreReport, RestoreState, RestoredBucket, Shortfall,
+    ShortfallKind,
 };
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
@@ -200,6 +201,13 @@ pub const PURGE_HOLD_KEY: &str = "offsite_purge_hold";
 pub const PURGE_BURST_KEY: &str = "offsite_purge_burst";
 /// The default of [`PURGE_BURST_KEY`]: a drive of a few thousand versions is a normal cancellation.
 pub const PURGE_BURST: u64 = 10_000;
+/// How long a version stays set aside (the target refuses it, or it does not read here) before the
+/// node says the copy lacks it (REVIEW28 B4-3). Set aside, the cursor passes it: the lag stays 0,
+/// the audit skips it, and nothing else told the operator that the copy was incomplete.
+pub const SET_ASIDE_ALERT: Secs = Secs::hours(6);
+/// node_config: the hours-long wait in seconds ([`SET_ASIDE_ALERT`] when unset; 0 turns the
+/// notice off).
+pub const SET_ASIDE_ALERT_KEY: &str = "offsite_unreadable_alert_secs";
 /// The pause between rounds when the copy is caught up, and after an error. The copy's lag is
 /// the window a disaster loses, and a round with nothing new costs one local query, so it looks
 /// often.
@@ -1833,18 +1841,17 @@ pub async fn round_within<S: Source + ?Sized>(
                 Err(CopyFailure::Source(e)) => {
                     if st.unreadable.len() >= MAX_SET_ASIDE {
                         return Err(format!(
-                            "version {} of {}/{} cannot be read ({e}), and {MAX_SET_ASIDE} more wait already",
-                            row.version, row.bucket, row.key
+                            "version {} of bucket {} cannot be read ({e}), and {MAX_SET_ASIDE} more wait already",
+                            row.version, row.bucket
                         ));
                     }
                     crate::event!(
                         log::Level::Error,
                         "offsite_error",
-                        "version {} of {}/{} cannot be read here ({e}): set aside, the copy goes on \
+                        "version {} of bucket {} cannot be read here ({e}): set aside, the copy goes on \
                          and tries it again every round",
                         row.version,
-                        row.bucket,
-                        row.key
+                        row.bucket
                     );
                     st.unreadable.push(SetAside {
                         bucket: row.bucket.clone(),
@@ -1882,11 +1889,10 @@ pub async fn round_within<S: Source + ?Sized>(
                     crate::event!(
                         log::Level::Error,
                         "offsite_error",
-                        "version {} of {}/{}: the target refused it {tries} rounds in a row ({e}): \
+                        "version {} of bucket {}: the target refused it {tries} rounds in a row ({e}): \
                          set aside, the copy goes on and tries it again later",
                         row.version,
-                        row.bucket,
-                        row.key
+                        row.bucket
                     );
                     st.refused = None;
                     st.unreadable.push(SetAside {
@@ -2396,6 +2402,29 @@ async fn missing_loop(node: Arc<Node>) {
     }
 }
 
+/// What the node says when versions have been set aside for `after` or longer (REVIEW28 B4-3):
+/// none while the oldest has waited less. The text names no key and no bucket.
+pub fn unreadable_notice(st: &CopyState, now: UnixSecs, after: Secs) -> Option<String> {
+    let oldest = st.unreadable.iter().min_by_key(|a| a.since)?;
+    let waited = now.get().saturating_sub(oldest.since);
+    if waited < after.to_i64() {
+        return None;
+    }
+    let bytes = st
+        .unreadable
+        .iter()
+        .fold(ByteSize::ZERO, |t, a| t.saturating_add(a.size));
+    let refused = st.unreadable.iter().filter(|a| a.refused).count();
+    Some(format!(
+        "{} version(s) ({} bytes) are set aside and not in the off-site copy, the oldest for {} h; \
+         {refused} of them the target refuses; the first reason: {}",
+        st.unreadable.len(),
+        bytes.get(),
+        waited / 3600,
+        oldest.error.chars().take(200).collect::<String>()
+    ))
+}
+
 /// What the node says when many purged versions wait to leave the copy (REVIEW28 B4-5): none
 /// while `waiting` is within `limit` (0 turns it off). The text names no key and no bucket.
 pub fn purge_burst_notice(waiting: u64, limit: u64, grace: Secs) -> Option<String> {
@@ -2431,6 +2460,7 @@ pub async fn copier_loop(node: Arc<Node>) {
     let mut said = String::new();
     let mut lag_said = 0i64;
     let mut burst_said = 0i64;
+    let mut aside_said = 0i64;
     let mut pause = IDLE;
     loop {
         tokio::time::sleep(pause).await;
@@ -2565,6 +2595,22 @@ pub async fn copier_loop(node: Arc<Node>) {
                 }
             }
         }
+        // versions set aside for hours are not in the copy: an event, at most once an hour
+        // (REVIEW28 B4-3; not a key in it)
+        if keep && t.saturating_sub(aside_said) >= 3600 {
+            let after = node
+                .control
+                .get()
+                .config(SET_ASIDE_ALERT_KEY)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map_or(SET_ASIDE_ALERT, Secs::new);
+            if after.get() > 0 {
+                if let Some(text) = unreadable_notice(&state, UnixSecs::new(t), after) {
+                    crate::event!(log::Level::Error, "offsite_error", "{text}");
+                    aside_said = t;
+                }
+            }
+        }
         if keep {
             save_local(&node, &state);
         }
@@ -2657,6 +2703,18 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         copied_bytes: copy.as_ref().map(|c| c.copied_bytes),
         snapshot_index: copy.as_ref().and_then(|c| c.snapshot_index),
         unreadable: copy.as_ref().map(|c| c.unreadable.len() as u64),
+        unreadable_since: copy
+            .as_ref()
+            .and_then(|c| c.unreadable.iter().map(|a| a.since).min())
+            .map(UnixSecs::new),
+        unreadable_bytes: copy.as_ref().map(|c| {
+            c.unreadable
+                .iter()
+                .fold(ByteSize::ZERO, |t, a| t.saturating_add(a.size))
+        }),
+        refused: copy
+            .as_ref()
+            .map(|c| c.unreadable.iter().filter(|a| a.refused).count() as u64),
         purges_waiting,
         purge_hold,
         updated_at: copy.as_ref().map(|c| UnixSecs::new(c.updated_at)),
@@ -3250,8 +3308,24 @@ async fn good_snapshot(
 /// file.
 struct RestoreGroup {
     generation: u64,
+    /// What a report calls the group: its directory in the copy, `root` for the groups from
+    /// before the ids.
+    name: String,
     dav: DavClient,
     snapshot: Option<(u64, std::path::PathBuf)>,
+    /// What the snapshot's live objects are compared with the copy by (REVIEW28 B4-4); none: no
+    /// comparison (no snapshot, or one too old for it).
+    check: Option<Reconcile>,
+}
+
+/// The terms on which a group's snapshot is compared with the copy (REVIEW28 B4-4).
+struct Reconcile {
+    /// The versions up to this one the copier had copied when the server was lost: the copy's
+    /// cursor, or the snapshot's own index where the copy has no cursor to read. Later ones are
+    /// the copier's lag, not missing.
+    upto: u64,
+    /// The versions the copier set aside: the copy lacks them, and the report says why.
+    set_aside: Vec<SetAside>,
 }
 
 /// The deletions of a group's snapshot applied to `sides`: a version the snapshot has as deleted
@@ -3292,6 +3366,116 @@ async fn apply_tombstones(
     Ok(())
 }
 
+/// The buckets with a live object in the snapshot at `path`.
+async fn live_buckets_of(path: std::path::PathBuf) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        super::meta::db::MetaDb::open_reader(&path)
+            .and_then(|db| db.live_buckets())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// What `g`'s snapshot has live in `bucket` that the copy does not hold, added to `list` as
+/// shortfalls of the group (REVIEW28 B4-4; the restore used to compare survivors with survivors):
+/// a key whose live version, up to the copier's cursor, is neither in `index` (this bucket
+/// directory's newest version of each key over the copy's groups; none: the copy has no directory
+/// for it) at that version or a later one, nor held by a later generation. A version the copier
+/// set aside is a [`ShortfallKind::VersionsSetAside`] and says since when and why, any other is
+/// [`ShortfallKind::ObjectsMissing`]. The lines hold the key's hash and never the key.
+async fn reconcile_bucket(
+    g: &RestoreGroup,
+    bucket: &str,
+    index: Option<&NewestIndex>,
+    list: Vec<Shortfall>,
+) -> Result<Vec<Shortfall>, String> {
+    let (Some((_, path)), Some(check)) = (&g.snapshot, &g.check) else {
+        return Ok(list);
+    };
+    let (path, upto, generation) = (path.clone(), check.upto, g.generation);
+    let (bucket, group) = (bucket.to_string(), g.name.clone());
+    // (key hash, version) of each set-aside version of this bucket: since when, and why
+    let aside: HashMap<(u64, u64), (i64, String)> = check
+        .set_aside
+        .iter()
+        .filter(|a| a.bucket == bucket)
+        .filter_map(|a| {
+            let k = u64::from_str_radix(&key_hash(&a.bucket, &a.key), 16).ok()?;
+            Some((
+                (k, a.version),
+                (a.since, a.error.chars().take(120).collect()),
+            ))
+        })
+        .collect();
+    let newest = index.map(|i| i.db.clone());
+    tokio::task::spawn_blocking(move || -> Result<Vec<Shortfall>, String> {
+        use rusqlite::OptionalExtension;
+        let db = super::meta::db::MetaDb::open_reader(&path).map_err(|e| e.to_string())?;
+        let mut list = list;
+        let mut after = String::new();
+        loop {
+            let page = db
+                .live_keys_page(&bucket, upto, &after, RESTORE_PAGE)
+                .map_err(|e| e.to_string())?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = last.clone();
+            for (key, version) in &page {
+                let k = u64::from_str_radix(&key_hash(&bucket, key), 16)
+                    .map_err(|e| e.to_string())?;
+                let have: Option<(i64, i64)> = match &newest {
+                    Some(conn) => {
+                        let conn = conn.lock().unwrap_or_else(|p| p.into_inner());
+                        conn.prepare_cached("select gen, version from newest where k = ?1")
+                            .and_then(|mut st| {
+                                st.query_row([i64::from_ne_bytes(k.to_ne_bytes())], |r| {
+                                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                                })
+                                .optional()
+                            })
+                            .map_err(|e| e.to_string())?
+                    }
+                    None => None,
+                };
+                let want = (
+                    i64::try_from(generation).unwrap_or(i64::MAX),
+                    i64::try_from(*version).unwrap_or(i64::MAX),
+                );
+                if have.is_some_and(|h| h >= want) {
+                    continue;
+                }
+                match aside.get(&(k, *version)) {
+                    Some((since, error)) => Shortfall::record(
+                        &mut list,
+                        ShortfallKind::VersionsSetAside,
+                        Some(&group),
+                        format!(
+                            "{bucket}: key {k:016x} version {version}: set aside by the copier since {}: {error}",
+                            azlin_proto::time::rfc3339(*since)
+                        ),
+                    ),
+                    None => Shortfall::record(
+                        &mut list,
+                        ShortfallKind::ObjectsMissing,
+                        Some(&group),
+                        format!(
+                            "{bucket}: key {k:016x} version {version}: live in the group's snapshot, not in the copy"
+                        ),
+                    ),
+                }
+            }
+            if page.len() < RESTORE_PAGE {
+                break;
+            }
+        }
+        Ok(list)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Writes `body` to the file `path`, synced. A body that breaks off is the target's fault
 /// ([`FetchErr::Broke`]); a file that cannot be made or written is this server's
 /// ([`FetchErr::Local`]).
@@ -3322,27 +3506,36 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<
             }
         }
     }
-    let (read, unread) = read_sidecars(dav, paths).await?;
+    let (read, mut unread, gone) = read_sidecars(dav, paths).await?;
+    unread.extend(
+        gone.into_iter()
+            .map(|p| format!("{p}: listed by the copy, answered 404")),
+    );
     Ok((read.into_iter().map(|(_, s)| s).collect(), unread))
 }
 
 /// The sidecars at `paths` in `dav`'s copy, each with what came with its path, read
-/// [`RESTORE_PARALLEL`] at once; the ones that could not be read as `path: why`. One no longer
-/// there is passed over.
+/// [`RESTORE_PARALLEL`] at once; the ones that could not be read as `path: why`; and the paths the
+/// copy lists and the provider answers 404 for (REVIEW28 B4-4: they were passed over, and the
+/// report counted what survived).
 async fn read_sidecars<T>(
     dav: &DavClient,
     paths: Vec<(T, String)>,
-) -> Result<(Vec<(T, Sidecar)>, Vec<String>), String> {
+) -> Result<(Vec<(T, Sidecar)>, Vec<String>, Vec<String>), String> {
     let mut reads = futures::stream::iter(paths.into_iter().map(|(tag, path)| async move {
         let got = dav.get_meta(&path, SIDECAR_MAX).await;
         (tag, path, got)
     }))
     .buffered(RESTORE_PARALLEL);
-    let (mut sides, mut unread) = (Vec::new(), Vec::new());
+    let (mut sides, mut unread, mut gone) = (Vec::new(), Vec::new(), Vec::new());
     while let Some((tag, path, got)) = reads.next().await {
         let raw = match got {
             Ok(Some(raw)) => raw,
-            Ok(None) => continue,
+            // listed and not there: an object the copy has no more
+            Ok(None) => {
+                gone.push(path);
+                continue;
+            }
             Err(DavError::Damaged(e)) => {
                 crate::event!(
                     log::Level::Error,
@@ -3366,7 +3559,7 @@ async fn read_sidecars<T>(
             }
         }
     }
-    Ok((sides, unread))
+    Ok((sides, unread, gone))
 }
 
 /// A sidecar's name in the copy, `<version>-<key hash>.json` ([`object_path`]): its version and
@@ -3664,6 +3857,8 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut unverified: Vec<String> = Vec::new();
     let mut passed_over: Vec<String> = Vec::new();
+    // what the restore could not put back or verify, by kind and group (RF34; REVIEW28 B4-4)
+    let mut shortfalls: Vec<Shortfall> = Vec::new();
     for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
         let local = local_dir.join(format!("restore-snapshot-{i}.db"));
@@ -3690,12 +3885,62 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         )?;
         unverified.extend(note);
         let snapshot = pick.index.map(|index| (index, local));
+        // the snapshot's live objects are compared with the copy (REVIEW28 B4-4), unless the
+        // snapshot is so much older than the copy's last round that a key deleted and purged
+        // since would read as missing: a purge leaves the copy PURGE_GRACE after it happened
+        let older = copy
+            .as_ref()
+            .map(|c| c.updated_at)
+            .zip(pick.taken_at.map(UnixSecs::get))
+            .map(|(round, taken)| round.saturating_sub(taken))
+            .filter(|late| *late > PURGE_GRACE.to_i64());
+        let check = match (&snapshot, older) {
+            (None, _) => None,
+            (Some(_), Some(late)) => {
+                Shortfall::record(
+                    &mut shortfalls,
+                    ShortfallKind::SnapshotOlderThanCopy,
+                    Some(group),
+                    format!(
+                        "its snapshot is {} days older than the copy's last round: its live \
+                         objects were not compared with the copy",
+                        late / 86_400
+                    ),
+                );
+                None
+            }
+            (Some((index, _)), None) => Some(Reconcile {
+                upto: copy
+                    .as_ref()
+                    .map_or(*index, |c| c.cursor.version.min(*index)),
+                set_aside: copy
+                    .as_ref()
+                    .map(|c| c.unreadable.clone())
+                    .unwrap_or_default(),
+            }),
+        };
         dirs.extend(listed);
         gs.push(RestoreGroup {
             generation: g.generation,
+            name: group.to_string(),
             dav,
             snapshot,
+            check,
         });
+    }
+    // the buckets each group's snapshot has live objects in, by the directory they have in the
+    // copy (REVIEW28 B4-4)
+    let mut live_dirs: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+    for (gi, g) in gs.iter().enumerate() {
+        let (Some((_, path)), Some(_)) = (&g.snapshot, &g.check) else {
+            continue;
+        };
+        for name in live_buckets_of(path.clone()).await? {
+            live_dirs
+                .entry(format!("{:016x}", bucket_id(&name)))
+                .or_default()
+                .push((gi, name));
+        }
     }
     let of_dirs = dirs.len() as u64;
     let listing_ms = ms_since(listing);
@@ -3744,8 +3989,18 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
                 if paths.is_empty() {
                     continue;
                 }
-                let (read, unread) = read_sidecars(&g.dav, paths).await?;
+                let (read, unread, gone) = read_sidecars(&g.dav, paths).await?;
                 failed.extend(unread);
+                // names the copy lists and the provider answers 404 for: objects it no longer
+                // has (REVIEW28 B4-4); the lines hold a bucket id and a key hash, never a key
+                for path in gone {
+                    Shortfall::record(
+                        &mut shortfalls,
+                        ShortfallKind::ObjectsMissing,
+                        Some(g.name.as_str()),
+                        format!("{path}: listed by the copy, answered 404"),
+                    );
+                }
                 let mut sides: Vec<Sidecar> = read.into_iter().map(|(_, s)| s).collect();
                 apply_tombstones(&g.snapshot, &mut sides).await?;
                 for s in &sides {
@@ -3792,6 +4047,13 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
                 }
             }
         }
+        // what the groups' snapshots have live in this bucket that the copy does not hold
+        // (REVIEW28 B4-4), while its index of the directory is still here
+        for (gi, name) in live_dirs.get(b).into_iter().flatten() {
+            if let Some(g) = gs.get(*gi) {
+                shortfalls = reconcile_bucket(g, name, Some(&index), shortfalls).await?;
+            }
+        }
         progress(counts(
             di as u64 + 1,
             done,
@@ -3800,6 +4062,17 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             kept,
             failed.len(),
         ));
+    }
+    // a bucket the snapshots have live objects in and the copy has no directory for at all
+    for (dir, names) in &live_dirs {
+        if dirs.contains(dir) {
+            continue;
+        }
+        for (gi, name) in names {
+            if let Some(g) = gs.get(*gi) {
+                shortfalls = reconcile_bucket(g, name, None, shortfalls).await?;
+            }
+        }
     }
     let writing_ms = ms_since(writing);
     drop(downloaded);
@@ -3823,11 +4096,28 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         writing_ms: Millis::new(writing_ms),
         unverified,
         passed_over,
-        // RF34: `shortfalls` and `failed_total` (B4-3/B4-4 report through them)
+        shortfalls,
+        // `failed_total` stays 0: `failed` lists every failure here
         ..Default::default()
     };
     progress(RestoreState::Done(report.clone()));
-    // a restore is what a disaster ends with: it reaches node_events either way
+    // a restore is what a disaster ends with: it reaches node_events either way. One event per
+    // kind and group with the count, never one per object and never a key (RF34)
+    let mut short = 0usize;
+    for s in report.shortfalls.iter().filter(|s| s.kind.blocks_whole()) {
+        short += 1;
+        crate::event!(
+            log::Level::Error,
+            "offsite_error",
+            "the off-site restore: {} {}{}",
+            s.count,
+            s.kind.what(),
+            s.group
+                .as_deref()
+                .map(|g| format!(" (group {g})"))
+                .unwrap_or_default()
+        );
+    }
     if unverified_n > 0 {
         // names a group, never a key
         crate::event!(
@@ -3836,16 +4126,16 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             "the off-site restore ended with {unverified_n} group(s) whose deletions are unverified: {}",
             report.unverified.join("; ")
         );
-    } else if failed_n == 0 {
-        super::status::status_event(
-            azlin_proto::events::EventKind::OffsiteRepair,
-            format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy; {kept} keys had a version already and kept it"),
-        );
-    } else {
+    } else if failed_n > 0 {
         crate::event!(
             log::Level::Error,
             "offsite_error",
             "the off-site restore put back {done} of {total} objects; {failed_n} failed (each logged)"
+        );
+    } else if short == 0 {
+        super::status::status_event(
+            azlin_proto::events::EventKind::OffsiteRepair,
+            format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy; {kept} keys had a version already and kept it"),
         );
     }
     Ok(report)

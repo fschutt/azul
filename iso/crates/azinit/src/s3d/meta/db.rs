@@ -1725,6 +1725,39 @@ impl MetaDb {
             .optional()?)
     }
 
+    /// The buckets that hold a live object (the current version of a key): what a snapshot of the
+    /// log says a restore should bring back (REVIEW28 B4-4). Reads only the objects table, so it
+    /// works on any snapshot.
+    pub fn live_buckets(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "select distinct bucket from objects where deleted_at is null order by bucket",
+        )?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Up to `limit` live keys of `bucket` after `after` (from the first when it is empty), in
+    /// key order, each with its live version, among the versions up to `upto`: a restore's
+    /// comparison of a snapshot with the off-site copy, a page at a time (REVIEW28 B4-4). Reads
+    /// only the objects table, so it works on any snapshot.
+    pub fn live_keys_page(
+        &self,
+        bucket: &str,
+        upto: u64,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, u64)>> {
+        let mut st = self.conn.prepare_cached(
+            "select key, version from objects \
+             where bucket = ?1 and deleted_at is null and version <= ?2 and key > ?3 \
+             order by key limit ?4",
+        )?;
+        let rows = st.query_map(params![bucket, sql_u64(upto), after, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// The disks the servers' disk monitors advise draining, as their reports committed them
     /// ([`RaftRequest::DrainAdvice`], R07).
     pub fn drain_advice(&self) -> Read<std::collections::BTreeSet<u32>> {

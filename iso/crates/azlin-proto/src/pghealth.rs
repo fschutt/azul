@@ -572,6 +572,8 @@ pub struct CheckInput {
     pub smart: Vec<SmartFlag>,
     /// How far the off-site copy is behind; none when nothing reports it.
     pub offsite_lag_secs: Option<crate::units::Secs>,
+    /// How many versions the copier set aside, which the copy lacks; none when nothing reports it.
+    pub offsite_unreadable: Option<u64>,
 }
 
 /// The verdict and its reasons.
@@ -1000,6 +1002,19 @@ pub fn assess(input: &CheckInput) -> Assessment {
                 "On one server the off-site copy is required; nothing reported its lag.",
                 "`azctl offsite status`",
             )),
+        }
+    }
+
+    // versions the copier set aside are not in the copy, however small its lag (REVIEW28 B4-3)
+    if input.servers <= 1 {
+        if let Some(n) = input.offsite_unreadable.filter(|n| *n > 0) {
+            rows.push(row(
+                "offsite-set-aside",
+                Level::Amber,
+                format!("{n} object(s) are not in the off-site copy"),
+                "The copier set these versions aside (the target refuses them, or this server cannot read them); a restore would not bring them back.",
+                "`azctl offsite status` says how many and why. A target that refuses big files needs another provider or a raised limit; a version this server cannot read is a lost chunk (`azctl offsite repair`).",
+            ));
         }
     }
 

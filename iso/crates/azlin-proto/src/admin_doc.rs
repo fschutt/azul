@@ -475,8 +475,18 @@ pub struct OffsiteStatus {
     pub copied_bytes: Option<ByteSize>,
     /// The newest Raft snapshot in the copy.
     pub snapshot_index: Option<u64>,
-    /// Versions the copier set aside because their bytes did not read; each round tries them.
+    /// Versions the copier set aside because their bytes did not read here or the target
+    /// refuses them; each round tries them. The copy lacks them (REVIEW28 B4-3).
     pub unreadable: Option<u64>,
+    /// When the oldest of them was first set aside.
+    #[serde(default)]
+    pub unreadable_since: Option<UnixSecs>,
+    /// The bytes they hold.
+    #[serde(default)]
+    pub unreadable_bytes: Option<ByteSize>,
+    /// How many of them the target refuses (the others do not read here).
+    #[serde(default)]
+    pub refused: Option<u64>,
     /// Purged versions that still wait to leave the copy: the server's purge log past the
     /// copier's place in it. The copy keeps a purged version for a grace period (14 days) before
     /// it forgets it (REVIEW28 B4-5); a wrong purge is stopped by a hold.

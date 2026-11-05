@@ -144,6 +144,32 @@ azctl config set envs.trial.backup_at 04:15         # when the scheduled export 
 azctl --env trial backup schedule                   # written again with the new hour
 ```
 
+## What the copy lacks, and who says so
+
+The copier's lag is the age of the oldest version not copied yet. A version it set aside (the
+target refuses it three rounds in a row, as a file-size cap does, or its bytes do not read on this
+server) is passed by the cursor, so the lag stays 0 and the audit skips it, and the copy lacks it.
+Three places say so:
+
+- `azctl offsite status` prints `set aside: N version(s) (bytes) not in the copy, the oldest for H h,
+  R refused by the target`; `azctl check` has an amber row `offsite-set-aside` on one server, and the
+  restore drill's copy step does not pass while any is set aside.
+- Once the oldest has waited 6 hours (node_config `offsite_unreadable_alert_secs`, 0 is off) the
+  copier writes an `offsite_error` event, at most once an hour, with the counts and the first reason
+  and no key. A page for it is not wired yet (an `offsite_unreadable` event kind and alert class are
+  the follow-up).
+- A restore says it again (below).
+
+A restore ends with a report that is whole only when it lacks nothing it could know about. Besides
+the objects written, kept and failed it lists, by kind and group of the copy and with the first few
+of each (a bucket id and a key hash, never a key): deletions no snapshot of the copy confirms
+(`offsite_accept_unverified_deletions` accepts them), a snapshot far older than the copy's last round,
+sidecars the copy lists and the provider answers 404 for, **objects the group's snapshot has live and
+the copy does not hold** (the restore compares the snapshot with the copy, up to the version the
+copier had reached; a bucket directory the provider lost is found the same way), and versions the
+copier set aside. A snapshot more than the purge grace (14 days) older than the copy's last round is
+not compared (a key deleted and purged since would read as missing); the report says so.
+
 ## What the provider sees
 
 The objects' bytes go as the server holds them: the ciphertext the app made. Everything else the

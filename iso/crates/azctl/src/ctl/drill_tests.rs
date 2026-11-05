@@ -101,6 +101,22 @@ fn the_copy_passes_under_a_minute_behind_and_without_an_error() {
     );
 }
 
+/// REVIEW28 B4-3: a copy that is not behind and reports no error but lacks versions the copier set
+/// aside (a target that refuses big files) is not a copy that passes the drill.
+#[test]
+fn b4_3_a_copy_that_lacks_set_aside_versions_does_not_pass() {
+    let copy = |unreadable: Option<u64>| OffsiteStatus {
+        lag_secs: azlin_proto::units::Secs::from_i64(3),
+        unreadable,
+        ..Default::default()
+    };
+    assert!(copy_passes(&copy(None)).0);
+    assert!(copy_passes(&copy(Some(0))).0);
+    let (ok, why) = copy_passes(&copy(Some(2)));
+    assert!(!ok);
+    assert!(why.contains("2 version(s) are set aside"), "{why}");
+}
+
 #[test]
 fn a_restore_passes_when_done_with_nothing_failed_and_every_object_written() {
     let done = |done: u64, total: u64, failed: &[&str]| {

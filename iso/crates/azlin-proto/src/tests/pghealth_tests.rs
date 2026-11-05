@@ -349,6 +349,7 @@ fn input(now: i64) -> CheckInput {
         )],
         smart: Vec::new(),
         offsite_lag_secs: Some(crate::units::Secs::new(120)),
+        offsite_unreadable: None,
     }
 }
 
@@ -437,6 +438,33 @@ fn the_off_site_copy_an_hour_behind_is_red_and_unknown_on_one_server_is_amber() 
     let a = assess(&three);
     assert!(
         a.rows.iter().all(|r| r.id != "offsite"),
+        "three servers need no copy"
+    );
+}
+
+/// REVIEW28 B4-3: versions the copier set aside are not in the copy; the check says so even when
+/// the copy is not behind.
+#[test]
+fn b4_3_versions_the_copier_set_aside_are_an_amber_row_on_one_server() {
+    let mut i = input(NOW);
+    i.offsite_unreadable = Some(0);
+    assert!(
+        assess(&i).rows.iter().all(|r| r.id != "offsite-set-aside"),
+        "none set aside"
+    );
+    i.offsite_unreadable = Some(2);
+    let a = assess(&i);
+    let r = row(&a, "offsite-set-aside");
+    assert_eq!(r.level, Level::Amber);
+    assert!(
+        r.title.contains("2 object(s) are not in the off-site copy"),
+        "{r:?}"
+    );
+    assert_eq!(row(&a, "offsite").level, Level::Green, "the lag is fine");
+    assert_ne!(a.verdict, Level::Green);
+    i.servers = 3;
+    assert!(
+        assess(&i).rows.iter().all(|r| r.id != "offsite-set-aside"),
         "three servers need no copy"
     );
 }

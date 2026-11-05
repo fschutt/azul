@@ -43,6 +43,11 @@ struct Dav {
     /// A GET of this path is answered with this status (a target that fails now and then) while
     /// the count lasts: path -> (status, answers left; `u32::MAX` for good).
     fail_get: BTreeMap<String, (u16, u32)>,
+    /// A PUT of a body larger than this is answered 413 (a provider's file-size cap).
+    max_put: Option<usize>,
+    /// Paths the PROPFIND of their directory lists although the GET answers 404 (a listing ahead
+    /// of the provider's storage).
+    phantom: std::collections::BTreeSet<String>,
 }
 
 /// Takes `dir` and everything in it away, as an operator tidying the target would.
@@ -127,6 +132,9 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
             let par = parent(&path);
             if par != "/" && !d.dirs.contains(&par) {
                 return reply(StatusCode::CONFLICT, vec![]);
+            }
+            if d.max_put.is_some_and(|max| body.len() > max) {
+                return reply(StatusCode::PAYLOAD_TOO_LARGE, vec![]);
             }
             if let Some(quota) = d.quota {
                 let held: usize = d
@@ -223,6 +231,7 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
                 .files
                 .keys()
                 .chain(d.dirs.iter())
+                .chain(d.phantom.iter())
                 .filter(|k| match depth.as_str() {
                     "0" => false,
                     "1" => parent(k) == dir,
@@ -4174,4 +4183,324 @@ async fn chaosstore28_a_restore_picks_the_newest_from_the_names_a_page_at_a_time
     let file = dir.path().join("newest.db");
     drop(index);
     assert!(!file.exists(), "the scratch file stays behind");
+}
+
+// ---- REVIEW28 B4-3 and B4-4: what the copy lacks, said by the copier and by the restore ----------------
+
+/// A version set aside is passed by the cursor: the lag stays 0 and the audit skips it, so nothing
+/// told the operator that the copy was incomplete (REVIEW28 B4-3). Three rounds of a target that
+/// refuses a big file set it aside; the notice comes after six hours and not before, counts the
+/// versions and their bytes, and names no key and no bucket.
+#[tokio::test]
+async fn b4_3_a_version_the_target_refuses_is_noticed_after_six_hours() {
+    let (url, dav) = dav_server().await;
+    dav.lock().unwrap().max_put = Some(4_000);
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("tax-return-2025.pdf", &payload("big", 5_000), 100);
+    src.put("small.txt", &payload("s", 100), 101);
+    let mut st = CopyState::default();
+    for n in 1..TARGET_TRIES {
+        assert!(round(&src, &c, &mut st, 200).await.is_err(), "round {n}");
+    }
+    round(&src, &c, &mut st, 200)
+        .await
+        .expect("the third round sets it aside and goes on");
+    assert_eq!(st.unreadable.len(), 1);
+    assert!(st.unreadable[0].refused);
+    assert_eq!(st.lag.get(), 0, "the cursor passed it: no lag");
+    assert_eq!(st.copied_objects, 1, "the small file after it was copied");
+    let since = st.unreadable[0].since;
+    let at = |after: i64| UnixSecs::new(since + after);
+    assert_eq!(unreadable_notice(&st, at(0), SET_ASIDE_ALERT), None);
+    assert_eq!(unreadable_notice(&st, at(3_600), SET_ASIDE_ALERT), None);
+    assert_eq!(
+        unreadable_notice(&st, at(6 * 3_600 - 1), SET_ASIDE_ALERT),
+        None
+    );
+    let text = unreadable_notice(&st, at(6 * 3_600 + 1), SET_ASIDE_ALERT).expect("six hours");
+    assert!(
+        text.contains("1 version(s) (5000 bytes)") && text.contains("1 of them the target refuses"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("tax-return") && !text.contains("bucket b"),
+        "the notice names a key or a bucket: {text}"
+    );
+    // a notice off (0) is the caller's rule; an empty list says nothing
+    assert_eq!(
+        unreadable_notice(&CopyState::default(), at(100 * 3_600), SET_ASIDE_ALERT),
+        None
+    );
+}
+
+impl Mem {
+    /// [`Mem::put_etag`] into any bucket: a version with the ETag a single-part upload of `body` has.
+    fn put_to(&self, bucket: &str, key: &str, body: &[u8], at: i64) -> u64 {
+        let mut md5 = crate::util::Md5::default();
+        md5.update(body);
+        let r = self.apply(RaftRequest::Put {
+            bucket: bucket.into(),
+            key: key.into(),
+            meta: ObjectMeta {
+                size: azlin_proto::units::ByteSize::new(body.len() as u64),
+                etag: azlin_proto::hex(&md5.finish()),
+                created_at: at,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        });
+        let RaftResponse::Written { version, .. } = r else {
+            panic!("{r:?}")
+        };
+        self.bytes.lock().unwrap().insert(version, body.to_vec());
+        version
+    }
+}
+
+/// The copy's snapshot of `src` as it stands (a vacuumed copy of its meta.db), uploaded as taken at
+/// `at`; its index.
+async fn snapshot_of(src: &Mem, c: &DavClient, dir: &std::path::Path, name: &str, at: i64) -> u64 {
+    let snap = dir.join(name);
+    src.db.lock().unwrap().vacuum_into(&snap).unwrap();
+    let index = *src.index.lock().unwrap();
+    let blake3 = crate::s3d::meta::sm::file_blake3(&snap).unwrap();
+    let verified = VerifiedSnapshot {
+        path: snap,
+        index: Some(index),
+        blake3,
+    };
+    upload_snapshot(c, &verified, at).await.unwrap();
+    index
+}
+
+/// How many shortfalls of `kind` a report counts, in whatever shape it keeps them.
+fn short_of(report: &RestoreReport, kind: ShortfallKind) -> u64 {
+    report
+        .all_shortfalls()
+        .iter()
+        .filter(|s| s.kind == kind)
+        .map(|s| s.count)
+        .sum()
+}
+
+/// A restore of the copy at `c` into a fresh server, with `dir` for its scratch files.
+async fn restore_fresh(c: &DavClient, dir: &std::path::Path) -> (Mem, RestoreReport) {
+    let dst = Mem::new();
+    let report = restore_with(&dst, c, None, RestoreOptions::default(), dir, &|_| {})
+        .await
+        .unwrap();
+    (dst, report)
+}
+
+/// REVIEW28 B4-4 (A): a sidecar the copy's listing names and the provider's GET answers 404 for was
+/// passed over without a word, and the report counted what survived and passed. It is an object the
+/// copy lists and does not have.
+#[tokio::test]
+async fn b4_4_a_sidecar_the_copy_lists_and_answers_404_for_is_a_shortfall() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a.txt", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    dav.lock().unwrap().phantom.insert(format!(
+        "/copy/{}",
+        sidecar_path(&object_path("b", "tax-return-2025.pdf", 5))
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let (_dst, report) = restore_fresh(&c, dir.path()).await;
+    assert_eq!(report.done, 1, "{report:?}");
+    assert_eq!(
+        short_of(&report, ShortfallKind::ObjectsMissing),
+        1,
+        "{report:?}"
+    );
+    let why = report
+        .passes()
+        .expect_err("a restore that lacks an object the copy lists is not whole");
+    assert!(
+        why.contains("object(s) the copy lists are not in it"),
+        "{why}"
+    );
+    assert!(!why.contains("tax-return"), "{why}");
+}
+
+/// REVIEW28 B4-4: the keys a, b and c were copied and the copy's snapshot lists all three live;
+/// the provider lost c's `.json`. The restore compared survivors with survivors (2 of 2, whole);
+/// it now compares the snapshot's live objects with the copy and reports c.
+#[tokio::test]
+async fn b4_4_an_object_whose_sidecar_the_provider_lost_is_reported_missing() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a.txt", &payload("a", 2_000), 100);
+    src.put("b.txt", &payload("b", 2_000), 101);
+    let lost = src.put("tax-return-2025.pdf", &payload("t", 2_000), 102);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    snapshot_of(&src, &c, dir.path(), "snap.db", 300).await;
+    let gone = format!(
+        "/copy/{}",
+        sidecar_path(&object_path("b", "tax-return-2025.pdf", lost))
+    );
+    assert!(dav.lock().unwrap().files.remove(&gone).is_some());
+    let (_dst, report) = restore_fresh(&c, dir.path()).await;
+    assert_eq!(
+        (report.done, report.total),
+        (2, 2),
+        "the restore writes what survived: {report:?}"
+    );
+    assert_eq!(
+        short_of(&report, ShortfallKind::ObjectsMissing),
+        1,
+        "{report:?}"
+    );
+    let why = report
+        .passes()
+        .expect_err("a restore that lacks an object the snapshot has live is not whole");
+    assert!(why.contains("not in it"), "{why}");
+    assert!(why.contains(&format!("version {lost}")), "{why}");
+    assert!(!why.contains("tax-return"), "no key in the report: {why}");
+}
+
+/// REVIEW28 B4-4: k was copied, then overwritten, and the provider lost the newer version's `.json`.
+/// The snapshot after the overwrite has the old version deleted, so the restore brought back
+/// nothing under k and said nothing; the newer version is live in the snapshot and not in the copy.
+#[tokio::test]
+async fn b4_4_a_newer_version_whose_sidecar_is_lost_is_reported_not_restored_stale() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a.txt", &payload("a", 1_500), 100);
+    src.put("k.txt", &payload("k1", 1_000), 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let newer = src.put("k.txt", &payload("k2", 2_000), 300);
+    round(&src, &c, &mut st, 400).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    snapshot_of(&src, &c, dir.path(), "snap.db", 500).await;
+    let gone = format!("/copy/{}", sidecar_path(&object_path("b", "k.txt", newer)));
+    assert!(dav.lock().unwrap().files.remove(&gone).is_some());
+    let (dst, report) = restore_fresh(&c, dir.path()).await;
+    assert_eq!(
+        stored(&dst, "k.txt"),
+        None,
+        "the old version is not put back"
+    );
+    assert_eq!(report.done, 1, "{report:?}");
+    assert_eq!(
+        short_of(&report, ShortfallKind::ObjectsMissing),
+        1,
+        "{report:?}"
+    );
+    assert!(report.passes().is_err());
+}
+
+/// REVIEW28 B4-4 with B4-3: a version the copier set aside (its bytes do not read here) is not in
+/// the copy by construction, and the restore says so by name of the cause, not as a lost file.
+#[tokio::test]
+async fn b4_4_a_version_the_copier_set_aside_is_reported_by_the_restore() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a.txt", &payload("a", 2_000), 100);
+    let bad = src.put("big-video.mp4", &payload("v", 4_000), 101);
+    src.broken.lock().unwrap().insert(bad);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    assert_eq!(st.unreadable.len(), 1, "the setup: it was set aside");
+    let dir = tempfile::tempdir().unwrap();
+    snapshot_of(&src, &c, dir.path(), "snap.db", 300).await;
+    let (_dst, report) = restore_fresh(&c, dir.path()).await;
+    assert_eq!(report.done, 1, "{report:?}");
+    assert_eq!(
+        short_of(&report, ShortfallKind::VersionsSetAside),
+        1,
+        "{report:?}"
+    );
+    assert_eq!(
+        short_of(&report, ShortfallKind::ObjectsMissing),
+        0,
+        "one cause, counted once: {report:?}"
+    );
+    let why = report.passes().expect_err("the copy lacks a version");
+    assert!(why.contains("set aside"), "{why}");
+    let line = report
+        .shortfalls
+        .iter()
+        .find(|s| s.kind == ShortfallKind::VersionsSetAside)
+        .and_then(|s| s.first.first())
+        .expect("a line for it");
+    assert!(line.contains("set aside by the copier since"), "{line}");
+    assert!(!line.contains("big-video"), "{line}");
+}
+
+/// REVIEW28 B4-4: the provider lost the whole directory of a bucket. Nothing in the copy lists it,
+/// and no snapshot comparison caught it: the snapshot has live objects in a bucket the copy has no
+/// directory for.
+#[tokio::test]
+async fn b4_4_a_bucket_directory_the_provider_lost_is_reported() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a.txt", &payload("a", 2_000), 100);
+    src.put_to("c", "x.bin", &payload("x", 1_000), 101);
+    src.put_to("c", "y.bin", &payload("y", 1_000), 102);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    snapshot_of(&src, &c, dir.path(), "snap.db", 300).await;
+    remove_tree(
+        &mut dav.lock().unwrap(),
+        &format!(
+            "/copy/objects/{:016x}/",
+            azlin_proto::ingest::bucket_id("c")
+        ),
+    );
+    let (_dst, report) = restore_fresh(&c, dir.path()).await;
+    assert_eq!(report.done, 1, "bucket b came back: {report:?}");
+    assert_eq!(
+        short_of(&report, ShortfallKind::ObjectsMissing),
+        2,
+        "{report:?}"
+    );
+    assert!(report.passes().is_err());
+}
+
+/// REVIEW28 B4-4: a snapshot more than the purge grace older than the copy's last round is not
+/// compared with the copy (a key deleted and purged since would read as missing); the report says
+/// the comparison did not run.
+#[tokio::test]
+async fn b4_4_a_snapshot_older_than_the_purge_grace_is_not_compared_with_the_copy() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a.txt", &payload("a", 2_000), 100);
+    let lost = src.put("b.txt", &payload("b", 2_000), 101);
+    let mut st = CopyState::default();
+    let late = 100 + PURGE_GRACE.to_i64() + 86_400;
+    round(&src, &c, &mut st, late).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    snapshot_of(&src, &c, dir.path(), "snap.db", 100).await;
+    let gone = format!("/copy/{}", sidecar_path(&object_path("b", "b.txt", lost)));
+    assert!(dav.lock().unwrap().files.remove(&gone).is_some());
+    let (_dst, report) = restore_fresh(&c, dir.path()).await;
+    assert_eq!(
+        short_of(&report, ShortfallKind::ObjectsMissing),
+        0,
+        "not compared: {report:?}"
+    );
+    assert_eq!(
+        short_of(&report, ShortfallKind::SnapshotOlderThanCopy),
+        1,
+        "{report:?}"
+    );
+    assert!(
+        report.passes().is_err(),
+        "an unverified restore is not whole"
+    );
 }

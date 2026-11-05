@@ -412,6 +412,13 @@ pub fn lag_of(docs: &[OffsiteStatus]) -> Option<i64> {
         .map(azlin_proto::units::Secs::to_i64)
 }
 
+/// The versions the copier set aside, from the servers' `/admin/offsite` documents: the most any
+/// one server reports (only the leader copies; one that was the leader keeps its last figure).
+/// None when no server reports it.
+pub fn unreadable_of(docs: &[OffsiteStatus]) -> Option<u64> {
+    docs.iter().filter_map(|d| d.unreadable).max()
+}
+
 /// `offsite status`'s text.
 pub fn status_text(v: &OffsiteStatus) -> String {
     fn show<T: std::fmt::Display>(x: &Option<T>) -> String {
@@ -426,14 +433,37 @@ pub fn status_text(v: &OffsiteStatus) -> String {
         (None, Some(true)) => "purges held: none is applied to the copy\n".to_string(),
         (None, _) => String::new(),
     };
+    // versions the copier set aside: the copy lacks them, however small the lag (REVIEW28 B4-3)
+    let aside = match v.unreadable.filter(|n| *n > 0) {
+        Some(n) => {
+            let bytes = v
+                .unreadable_bytes
+                .map(|b| format!(" ({} bytes)", b.get()))
+                .unwrap_or_default();
+            let age = match (v.updated_at, v.unreadable_since) {
+                (Some(now), Some(since)) => now
+                    .since(since)
+                    .map(|d| format!(", the oldest for {} h", d.get() / 3600))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let refused = v
+                .refused
+                .map(|r| format!(", {r} refused by the target"))
+                .unwrap_or_default();
+            format!("set aside: {n} version(s){bytes} not in the copy{age}{refused}\n")
+        }
+        None => String::new(),
+    };
     format!(
-        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}{}restore {}\n",
+        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}{}{}restore {}\n",
         show(&v.target),
         show(&v.lag_secs.map(azlin_proto::units::Secs::get)),
         show(&v.copied_objects),
         show(&v.copied_bytes.map(azlin_proto::units::ByteSize::get)),
         show(&v.snapshot_index),
         show(&v.last_error),
+        aside,
         purges,
         audit_text(v.audit.as_ref()),
         restore_text(&v.restore)
@@ -466,6 +496,23 @@ pub fn restore_text(r: &RestoreState) -> String {
             }
             for p in &report.passed_over {
                 out.push_str(&format!("\n  passed over: {p}"));
+            }
+            // what it could not put back or verify, by kind and group, with the first of each
+            // (a bucket id and a key hash, never a key; REVIEW28 B4-4)
+            for s in &report.shortfalls {
+                out.push_str(&format!(
+                    "\n  {}: {} {}{}",
+                    s.kind.name(),
+                    s.count,
+                    s.kind.what(),
+                    s.group
+                        .as_deref()
+                        .map(|g| format!(" (group {g})"))
+                        .unwrap_or_default()
+                ));
+                for line in s.first.iter().take(5) {
+                    out.push_str(&format!("\n    {line}"));
+                }
             }
             out
         }
@@ -503,6 +550,74 @@ pub fn audit_text(a: Option<&OffsiteAudit>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REVIEW28 B4-3: `offsite status` says when the copy lacks versions the copier set aside, however
+    /// small the lag is: how many, their bytes, how long the oldest has waited, how many the target
+    /// refuses. Nothing when there are none.
+    #[test]
+    fn b4_3_the_status_says_how_many_versions_are_set_aside_and_for_how_long() {
+        let none = status_text(&OffsiteStatus {
+            unreadable: Some(0),
+            ..Default::default()
+        });
+        assert!(!none.contains("set aside"), "{none}");
+        let some = status_text(&OffsiteStatus {
+            unreadable: Some(3),
+            unreadable_since: Some(azlin_proto::units::UnixSecs::new(1)),
+            ..Default::default()
+        });
+        assert!(some.contains("set aside: 3 version(s)"), "{some}");
+        let full = status_text(&OffsiteStatus {
+            unreadable: Some(3),
+            unreadable_since: Some(azlin_proto::units::UnixSecs::new(1_000)),
+            unreadable_bytes: Some(azlin_proto::units::ByteSize::new(4096)),
+            refused: Some(2),
+            updated_at: Some(azlin_proto::units::UnixSecs::new(1_000 + 5 * 3600 + 10)),
+            ..Default::default()
+        });
+        assert!(
+            full.contains(
+                "set aside: 3 version(s) (4096 bytes) not in the copy, the oldest for 5 h, 2 refused by the target\n"
+            ),
+            "{full}"
+        );
+        let doc = |n: Option<u64>| OffsiteStatus {
+            unreadable: n,
+            ..Default::default()
+        };
+        assert_eq!(
+            unreadable_of(&[doc(None), doc(Some(2)), doc(Some(0))]),
+            Some(2)
+        );
+        assert_eq!(unreadable_of(&[doc(None)]), None, "nobody reports it");
+    }
+
+    /// REVIEW28 B4-4: a restore that lacks objects the copy lists says what and where, by kind and
+    /// group, with the first of each, and is not whole.
+    #[test]
+    fn b4_4_the_restore_text_lists_the_shortfalls_by_kind_and_group() {
+        use azlin_proto::admin_doc::{Shortfall, ShortfallKind};
+        let mut missing = Shortfall::new(ShortfallKind::ObjectsMissing, Some("root"));
+        missing.note(
+            "d-a: key 00ff00ff00ff00ff version 7: live in the group's snapshot, not in the copy",
+        );
+        missing.note(
+            "d-a: key 11ee11ee11ee11ee version 9: live in the group's snapshot, not in the copy",
+        );
+        let report = RestoreReport {
+            done: 5,
+            total: 5,
+            shortfalls: vec![missing],
+            ..Default::default()
+        };
+        let text = restore_text(&RestoreState::Done(report));
+        assert!(text.contains("done, not whole"), "{text}");
+        assert!(
+            text.contains("objects_missing: 2 object(s) the copy lists are not in it (group root)"),
+            "{text}"
+        );
+        assert!(text.contains("key 00ff00ff00ff00ff version 7"), "{text}");
+    }
 
     /// A finished restore names each bucket it wrote and the moment its data is from: what the
     /// announcement tells the devices.

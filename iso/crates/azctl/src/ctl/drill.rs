@@ -370,6 +370,13 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
 pub fn copy_passes(status: &OffsiteStatus) -> (bool, String) {
     let lag = status.lag_secs.map(azlin_proto::units::Secs::to_i64);
     let error = status.last_error.as_deref().filter(|e| !e.is_empty());
+    // versions the copier set aside are not in the copy, however small its lag (REVIEW28 B4-3)
+    if let (None, Some(n)) = (error, status.unreadable.filter(|n| *n > 0)) {
+        return (
+            false,
+            format!("{n} version(s) are set aside: the copy lacks them"),
+        );
+    }
     match (lag, error) {
         (_, Some(e)) => (false, format!("the copy reports an error: {e}")),
         (Some(l), None) if l < 60 => (true, format!("the copy is {l} seconds behind")),

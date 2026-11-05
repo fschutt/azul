@@ -190,6 +190,7 @@ pub async fn check(
         smart,
         offsite_lag_secs: super::offsite::lag_of(&offsite)
             .and_then(azlin_proto::units::Secs::from_i64),
+        offsite_unreadable: super::offsite::unreadable_of(&offsite),
     };
     let a = assess(&input);
     Ok(CheckDoc {
