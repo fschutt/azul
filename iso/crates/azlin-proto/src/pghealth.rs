@@ -570,6 +570,13 @@ pub struct CheckInput {
     /// Each server's configuration check, by server name.
     pub config: Vec<(String, Vec<Row>)>,
     pub smart: Vec<SmartFlag>,
+    /// Why the SMART snapshots could not be read (none: they were). A list that did not read is no
+    /// list of no warnings: the row says it is unverified, never "no SMART warnings" (REVIEW28
+    /// C2-19).
+    pub smart_unread: Option<String>,
+    /// Other things the command could not read (a server's configuration check), each in words:
+    /// what could not be read is unverified, not healthy.
+    pub unread: Vec<String>,
     /// How far the off-site copy is behind; none when nothing reports it.
     pub offsite_lag_secs: Option<crate::units::Secs>,
     /// How many versions the copier set aside, which the copy lacks; none when nothing reports it.
@@ -1030,21 +1037,45 @@ pub fn assess(input: &CheckInput) -> Assessment {
         .map(|f| f.level)
         .max()
         .unwrap_or(Level::Green);
-    rows.push(row(
-        "smart",
-        smart_level,
-        if flagged.is_empty() {
-            "No SMART warnings".to_string()
-        } else {
-            format!("{} disks with SMART warnings", flagged.len())
-        },
-        &if flagged.is_empty() {
-            "The hourly SMART snapshots show no growing defects.".to_string()
-        } else {
-            format!("{}.", some(&flagged))
-        },
-        "`azctl disks`; a disk whose defects grow is drained (`azctl disk state <id> draining`).",
-    ));
+    if let Some(why) = &input.smart_unread {
+        // K5: a list that did not read says nothing: the snapshots may hold a disk that is dying
+        rows.push(row(
+            "smart",
+            Level::Amber.max(smart_level),
+            "SMART snapshots not read".to_string(),
+            &format!("The hourly SMART snapshots could not be read ({why}): their warnings, if any, are unverified, not absent."),
+            "Run the check again; `azctl disks` reads the same snapshots.",
+        ));
+    } else {
+        rows.push(row(
+            "smart",
+            smart_level,
+            if flagged.is_empty() {
+                "No SMART warnings".to_string()
+            } else {
+                format!("{} disks with SMART warnings", flagged.len())
+            },
+            &if flagged.is_empty() {
+                "The hourly SMART snapshots show no growing defects.".to_string()
+            } else {
+                format!("{}.", some(&flagged))
+            },
+            "`azctl disks`; a disk whose defects grow is drained (`azctl disk state <id> draining`).",
+        ));
+    }
+    if !input.unread.is_empty() {
+        rows.push(row(
+            "unread",
+            Level::Amber,
+            format!(
+                "{} thing(s) could not be read: {}",
+                input.unread.len(),
+                some(&input.unread)
+            ),
+            "What the command could not read is unverified, not healthy.",
+            "Run the check again; the line above names what failed.",
+        ));
+    }
 
     // the configuration of each server
     for (server, check) in &input.config {

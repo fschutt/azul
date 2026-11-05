@@ -65,6 +65,16 @@ pub fn acting_server(m: &ClusterMap, pg: u32) -> Option<ServerId> {
     m.disk(*d).map(|k| k.server)
 }
 
+/// The SMART part of the check's input from the read of the disks: the flags, or - when the read
+/// failed - no flags and why. An empty list of flags is a green "No SMART warnings"; a read that
+/// failed must not look like one (REVIEW28 C2-19).
+pub fn smart_input(read: Result<Vec<DiskRow>, String>) -> (Vec<SmartFlag>, Option<String>) {
+    match read {
+        Ok(rows) => (smart_flags(&rows), None),
+        Err(why) => (Vec::new(), Some(why)),
+    }
+}
+
 /// SMART warnings from the newest `disk_health` row of every disk: a failed or unhealthy disk
 /// is red, growing defects, I/O errors and heat amber.
 pub fn smart_flags(rows: &[DiskRow]) -> Vec<SmartFlag> {
@@ -158,20 +168,28 @@ pub async fn check(
             Err(e) => unreachable.push(format!("{} ({e})", n.name)),
         }
     }
+    // what could not be read goes into the verdict as unverified, not into the stderr only
+    // (REVIEW28 C2-19: an empty list of flags read as "No SMART warnings", GREEN)
     let mut config = Vec::new();
+    let mut unread = Vec::new();
     for s in &m.servers {
         match servers::status(&ops.ctl, &ops.env, cluster, s.id).await {
             Ok(doc) => config.push((s.name.clone(), doc.check)),
-            Err(e) => say!("{}: no configuration check: {e}", s.name),
+            Err(e) => {
+                say!("{}: no configuration check: {e}", s.name);
+                unread.push(format!("the configuration check of {} ({e:#})", s.name));
+            }
         }
     }
-    let smart = match ops.disks_doc().await {
-        Ok(d) => smart_flags(&d.disks),
-        Err(e) => {
-            say!("SMART snapshots not read: {e}");
-            Vec::new()
-        }
-    };
+    let read = ops
+        .disks_doc()
+        .await
+        .map(|d| d.disks)
+        .map_err(|e| format!("{e:#}"));
+    if let Err(e) = &read {
+        say!("SMART snapshots not read: {e}");
+    }
+    let (smart, smart_unread) = smart_input(read);
     // the off-site copy's lag: the leader copies, every server says what it knows
     let mut offsite = Vec::new();
     for n in &nodes {
@@ -188,6 +206,8 @@ pub async fn check(
         unreachable,
         config,
         smart,
+        smart_unread,
+        unread,
         offsite_lag_secs: super::offsite::lag_of(&offsite)
             .and_then(azlin_proto::units::Secs::from_i64),
         offsite_unreadable: super::offsite::unreadable_of(&offsite),

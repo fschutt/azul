@@ -19,6 +19,23 @@ fn row(node: &str, disk: &str, state: &str, pending: i64, temp: Option<i64>) -> 
     }
 }
 
+/// REVIEW28 C2-19: the disks read that failed is not an empty list of flags: the check's input
+/// says why, and the verdict is amber about SMART, not the green of "No SMART warnings".
+#[test]
+fn c2_19_a_failed_disks_read_reaches_the_verdict_as_unread_not_as_no_warnings() {
+    let (flags, unread) = smart_input(Err("turso: 500".into()));
+    assert!(flags.is_empty());
+    assert_eq!(unread.as_deref(), Some("turso: 500"));
+    let (flags, unread) = smart_input(Ok(vec![row("s1", "azlin-data3", "failed", 0, None)]));
+    assert_eq!(flags.len(), 1);
+    assert_eq!(unread, None);
+    let (flags, unread) = smart_input(Ok(Vec::new()));
+    assert!(
+        flags.is_empty() && unread.is_none(),
+        "a read that found nothing is a read"
+    );
+}
+
 #[test]
 fn smart_flags_name_what_is_wrong_and_a_failed_disk_is_red() {
     let rows = vec![

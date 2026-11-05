@@ -348,6 +348,8 @@ fn input(now: i64) -> CheckInput {
             }],
         )],
         smart: Vec::new(),
+        smart_unread: None,
+        unread: Vec::new(),
         offsite_lag_secs: Some(crate::units::Secs::new(120)),
         offsite_unreadable: None,
     }
@@ -361,6 +363,53 @@ fn row<'a>(a: &'a Assessment, id: &str) -> &'a Row {
 }
 
 const NOW: i64 = 1_800_000_000;
+
+/// REVIEW28 C2-19: `azctl check` turned a SMART read or a server's configuration check that failed
+/// into an empty list, and an empty list into a green "No SMART warnings": GREEN about things nobody
+/// looked at. What could not be read is amber, with its words, and never green.
+#[test]
+fn c2_19_a_smart_read_that_failed_is_amber_and_never_no_warnings() {
+    let mut i = input(NOW);
+    i.smart_unread = Some("turso: 500".into());
+    let a = assess(&i);
+    assert!(a.verdict >= Level::Amber, "{:?}", a.rows);
+    assert_eq!(row(&a, "smart").level, Level::Amber);
+    assert!(
+        a.rows
+            .iter()
+            .all(|r| !r.title.contains("No SMART warnings")),
+        "{:?}",
+        a.rows
+    );
+    assert!(row(&a, "smart").detail.contains("turso: 500"));
+    // flags that did read keep their level
+    i.smart = vec![SmartFlag {
+        node: "n1".into(),
+        disk: "sda".into(),
+        level: Level::Red,
+        what: "3 pending sectors".into(),
+    }];
+    assert_eq!(row(&assess(&i), "smart").level, Level::Red);
+}
+
+#[test]
+fn c2_19_things_the_command_could_not_read_have_a_row_of_their_own() {
+    let mut i = input(NOW);
+    i.unread = vec!["the configuration check of s2 (500)".into()];
+    let a = assess(&i);
+    assert_eq!(row(&a, "unread").level, Level::Amber);
+    assert!(
+        row(&a, "unread").title.contains("s2"),
+        "{:?}",
+        row(&a, "unread")
+    );
+    assert_eq!(a.verdict, Level::Amber);
+    // nothing unread: no such row, and green as before
+    let a = assess(&input(NOW));
+    assert!(a.rows.iter().all(|r| r.id != "unread"));
+    assert_eq!(row(&a, "smart").title, "No SMART warnings");
+    assert_eq!(a.verdict, Level::Green);
+}
 
 #[test]
 fn a_healthy_stage_zero_server_is_green_with_its_reasons() {
