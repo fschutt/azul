@@ -18,6 +18,7 @@ use super::config::ESP_MOUNT;
 use super::sys;
 use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
+use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 
 use crate::s3d::upgrade::{cmdline_value, DOWNGRADE_FILE, KERNEL_MAX, NEXT_DIR};
 use crate::util::safe_fs;
@@ -636,6 +637,17 @@ fn promoted_age(esp: &Path, slot: &str, now: i64) -> Option<u64> {
 /// The ESP's record of the last rollback: `<unix secs> <from> <to>`.
 const ROLLBACK_FILE: &str = "rollback";
 
+/// How long before `now` the rollback in the record `text` (`<unix secs> <from> <to>`) happened;
+/// none when the record names no time, or a time ahead of this clock: a stamp from the future says
+/// nothing about the age, as [`promoted_age`] reads it (REVIEW28 X-AR2-C8). It was turned into an
+/// age of 0, "rolled back just now", with `.max(0)`, so the quiet period after a rollback
+/// ([`ROLLBACK_QUIET_SECS`]) held for as long as a stamp from a wrong-RTC boot stayed in the
+/// future, and a crash-looping node stayed on its bad slot.
+fn rollback_age(text: &str, now: UnixSecs<NodeClock>) -> Option<Secs> {
+    let at: i64 = text.split_whitespace().next()?.parse().ok()?;
+    now.since(UnixSecs::new(at))
+}
+
 /// Called when s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within
 /// ten minutes). Decides with [`rollback_decision`] and returns how to go down, or None to stay;
 /// the reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to.
@@ -651,12 +663,8 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     let now = crate::util::now();
     let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
         .ok()
-        .and_then(|t| {
-            t.split_whitespace()
-                .next()
-                .and_then(|n| n.parse::<i64>().ok())
-        })
-        .map(|at| now.saturating_sub(at).max(0) as u64);
+        .and_then(|t| rollback_age(&t, UnixSecs::new(now)))
+        .map(Secs::get);
     let other_version = safe_fs::read_regular_string(
         &esp.join(format!("slot-{other}")).join(SLOT_VERSION),
         SMALL_CAP,
@@ -1227,6 +1235,44 @@ mod tests {
             matches!(rollback_decision(&facts), Rollback::Stay(_)),
             "a future promotion stamp switched slots"
         );
+    }
+
+    /// REVIEW28 X-AR2-C8: the record of the last rollback, like the promotion's, has no age when
+    /// its stamp is ahead of this clock. It read as age 0 (`.max(0)`), so the 24 h quiet rule held
+    /// for as long as the stamp stayed in the future and a crash-looping node written during a
+    /// wrong-RTC boot stayed on its bad slot.
+    #[test]
+    fn x_ar2_c8_a_rollback_stamped_in_the_future_has_no_age() {
+        let at = |t: i64| UnixSecs::<NodeClock>::new(t);
+        assert_eq!(
+            rollback_age("1000 b a\n", at(4600)),
+            Some(Secs::new(3600)),
+            "an hour ago"
+        );
+        assert_eq!(rollback_age("4600 b a\n", at(4600)), Some(Secs::ZERO));
+        assert_eq!(
+            rollback_age("5600 b a\n", at(4600)),
+            None,
+            "1000 s ahead of the clock"
+        );
+        assert_eq!(rollback_age("garbage", at(4600)), None);
+        assert_eq!(rollback_age("", at(4600)), None);
+        // through the decision: with a future stamp the crash loop rolls back, with a recent one
+        // (the same stamp read on a clock that has caught up) it stays
+        let facts = |age: Option<Secs>| SlotFacts {
+            last_rollback_age: age.map(Secs::get),
+            ..facts()
+        };
+        assert_eq!(
+            rollback_decision(&facts(rollback_age("5600 b a", at(4600)))),
+            Rollback::SwitchTo("a".into()),
+            "a future stamp held the quiet period"
+        );
+        let Rollback::Stay(why) = rollback_decision(&facts(rollback_age("5600 b a", at(5700))))
+        else {
+            panic!("a rollback 100 s ago was repeated");
+        };
+        assert!(why.contains("rolled back"), "{why}");
     }
 
     /// TESTREVIEW27 (upgrade.rs:1306): a manifest signed with a strange version (a line break, a
