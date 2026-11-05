@@ -6,7 +6,7 @@
 //! not. The customer is never told: the app polls its checkout every day.
 
 use azlin_proto::args;
-use azlin_proto::hrana::Row;
+use azlin_proto::hrana::{Row, Stmt, Tx, TxError};
 use azlin_token::cash as tcash;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -567,18 +567,36 @@ pub async fn reject(
     }
     let question = format!("reject checkout {id}?");
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    let mark = "update checkouts set status = 'rejected' where id = ? and status in ('awaiting_cash', 'expired')";
-    let n = ctl.client.execute(mark, args![id.clone()]).await?;
-    if n == 0 {
-        let why = format!("checkout {id} changed meanwhile: `azctl payments cash show` again");
-        return Err(out::err(out::REFUSED, why));
-    }
-    let day = azlin_proto::time::day_start(now());
-    let event = azlin_proto::stmts::payment_without_money(day, &id, tcash::REJECTED_EVENT, &reason);
-    ctl.client.execute_many(&[event]).await?;
+    mark_rejected(ctl, &id, &reason).await?;
     ctl.log_done("ctl", "payments-cash-reject", Some(&id)).await;
     a.finish(json!({ "status": tcash::REJECTED }));
     Ok(a)
+}
+
+/// Flips the checkout to `rejected` and writes the event that holds the reason as ONE transaction:
+/// the status flip changes the one row the plan read (else nothing is written), and the event
+/// follows it. Two statements left a rejected checkout with no reason on record when the second
+/// failed, and the customer's app showed "rejected" with nothing the operator could find
+/// (REVIEW28 C6-8).
+async fn mark_rejected(ctl: &Ctl, id: &str, reason: &str) -> anyhow::Result<()> {
+    let mark = "update checkouts set status = 'rejected' where id = ? and status in ('awaiting_cash', 'expired')";
+    let day = azlin_proto::time::day_start(now());
+    let mut tx = Tx::new();
+    tx.cas(
+        Stmt::new(mark, args![id]),
+        format!("checkout {id} changed meanwhile: `azctl payments cash show` again"),
+    );
+    tx.push(azlin_proto::stmts::payment_without_money(
+        day,
+        id,
+        tcash::REJECTED_EVENT,
+        reason,
+    ));
+    match ctl.client.commit(&tx).await {
+        Ok(_) => Ok(()),
+        Err(TxError::Refused(why)) => Err(out::err(out::REFUSED, why)),
+        Err(TxError::Failed(e)) => Err(e.into()),
+    }
 }
 
 /// The text a person reads of [`CashDoc`].

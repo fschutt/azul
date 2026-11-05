@@ -221,3 +221,142 @@ fn c6_12_the_cash_list_keeps_the_newest_and_the_whole_sum() {
         assert_eq!(whole.waiting_cents, 400 * 1188);
     });
 }
+
+// ---- through the database: reject is one transaction (REVIEW28 C6-8, C6-TS4) -------------------
+
+/// A dev state folder whose cash key is [`KEY`], as the local stack makes it.
+fn dev_state_with_the_cash_key(dir: &std::path::Path) {
+    std::fs::write(dir.join(dev::CASH_KEY_FILE), "cash-key-for-tests\n").unwrap();
+}
+
+async fn seed_cash_checkout(ctl: &Ctl, id: &str) {
+    ctl.apply_schema().await.unwrap();
+    let sql = "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency) \
+               values(?, '100GB', 'cash', 12, 1188, 'awaiting_cash', ?, 'EUR')";
+    ctl.client.execute(sql, args![id, now()]).await.unwrap();
+}
+
+async fn status_in_db(ctl: &Ctl, id: &str) -> String {
+    let rows = ctl
+        .client
+        .query("select status from checkouts where id = ?", args![id])
+        .await
+        .unwrap();
+    rows.first().map(|r| r.str("status")).unwrap_or_default()
+}
+
+async fn reasons_of(ctl: &Ctl, id: &str) -> Vec<String> {
+    let sql = "select reason from payment_events where checkout_id = ? and kind = ?";
+    let rows = ctl
+        .client
+        .query(sql, args![id, tcash::REJECTED_EVENT])
+        .await
+        .unwrap();
+    rows.iter().map(|r| r.str("reason")).collect()
+}
+
+/// REVIEW28 C6-8: `reject` flipped the checkout to `rejected` and then wrote the event that holds
+/// the reason, as two statements. A failure of the second left a rejected checkout with no reason
+/// on record, and a re-run was refused ("changed meanwhile"). One transaction: both or neither.
+#[test]
+fn c6_8_a_failed_reason_leaves_the_checkout_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    dev_state_with_the_cash_key(dir.path());
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        seed_cash_checkout(&ctl, &id).await;
+        let letter = code(&id, 1188);
+        let refuse = format!(
+            "create trigger refuse_reason before insert on payment_events \
+             when new.kind = '{}' begin select raise(abort, 'the reason is refused'); end",
+            tcash::REJECTED_EVENT
+        );
+        ctl.client.execute(&refuse, vec![]).await.unwrap();
+        let cfg = CtlConfig::default();
+        let failed = reject(
+            &ctl,
+            &cfg,
+            "dev",
+            &letter,
+            "the envelope was empty",
+            true,
+            false,
+        )
+        .await
+        .err()
+        .expect("the event is refused");
+        assert!(format!("{failed:#}").contains("refused"), "{failed:#}");
+        assert_eq!(
+            status_in_db(&ctl, &id).await,
+            tcash::AWAITING,
+            "the checkout was not flipped"
+        );
+        assert!(reasons_of(&ctl, &id).await.is_empty());
+        // the same command, run again, finishes
+        ctl.client
+            .execute("drop trigger refuse_reason", vec![])
+            .await
+            .unwrap();
+        let done = reject(
+            &ctl,
+            &cfg,
+            "dev",
+            &letter,
+            "the envelope was empty",
+            true,
+            false,
+        )
+        .await
+        .expect("a run again rejects it");
+        assert!(done.done, "{done:?}");
+        assert_eq!(status_in_db(&ctl, &id).await, tcash::REJECTED);
+        assert_eq!(
+            reasons_of(&ctl, &id).await,
+            vec!["the envelope was empty".to_string()]
+        );
+        // rejected once: a second reject is refused and writes nothing
+        let again = reject(&ctl, &cfg, "dev", &letter, "again", true, false)
+            .await
+            .err()
+            .expect("rejected already");
+        assert!(
+            format!("{again:#}").contains("rejected already"),
+            "{again:#}"
+        );
+        assert_eq!(reasons_of(&ctl, &id).await.len(), 1);
+    });
+}
+
+/// The plan reads and writes nothing; a code that does not check out is refused before anything is
+/// written.
+#[test]
+fn c6_8_a_plan_and_a_refused_reject_write_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    dev_state_with_the_cash_key(dir.path());
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        seed_cash_checkout(&ctl, &id).await;
+        let cfg = CtlConfig::default();
+        let plan = reject(
+            &ctl,
+            &cfg,
+            "dev",
+            &code(&id, 1188),
+            "not enough",
+            true,
+            true,
+        )
+        .await
+        .expect("a plan");
+        assert!(!plan.done && plan.dry_run, "{plan:?}");
+        // a code of another server's key: its MAC does not check out
+        let other = tcash::activation_code(b"another key", &id, 1188, "EUR").unwrap();
+        let refused = reject(&ctl, &cfg, "dev", &other, "not enough", true, false)
+            .await
+            .err()
+            .expect("the MAC is wrong");
+        assert!(format!("{refused:#}").contains("MAC"), "{refused:#}");
+        assert_eq!(status_in_db(&ctl, &id).await, tcash::AWAITING);
+        assert!(reasons_of(&ctl, &id).await.is_empty());
+    });
+}
