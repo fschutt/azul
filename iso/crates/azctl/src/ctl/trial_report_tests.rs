@@ -28,7 +28,7 @@ fn clean_run() -> String {
 
 /// The producer and the consumer of the verify row agree: what is written is what is read.
 #[test]
-fn the_verify_row_is_read_as_written() {
+fn c6_7_the_verify_row_is_read_as_written() {
     let mut rep = report_of(7, 3);
     rep.etag_mismatch.push("k: etag x != md5".into());
     rep.size_mismatch.push("k: listed 1 got 2".into());
@@ -63,7 +63,7 @@ fn the_verify_row_is_read_as_written() {
 }
 
 #[test]
-fn the_suite_row_is_read_as_written() {
+fn x_ar3_ne7_the_suite_row_is_read_as_written() {
     assert_eq!(suite_passed(&suite_detail("processes", 0)), Some(true));
     assert_eq!(suite_passed(&suite_detail("processes", 1)), Some(false));
     assert_eq!(
@@ -92,7 +92,7 @@ fn drill_doc(ok: bool) -> overflow::DrillDoc {
 }
 
 #[test]
-fn the_drill_row_is_read_as_written_and_the_older_text_rows_still_read() {
+fn x_ar3_ne7_the_drill_row_is_read_as_written_and_the_older_text_rows_still_read() {
     let ok = overflow::read_drill(&overflow::drill_audit(&drill_doc(true))).expect("a row");
     assert!(ok.ok && ok.objects == 20 && ok.block == "overflow");
     let bad = overflow::read_drill(&overflow::drill_audit(&drill_doc(false))).expect("a row");
@@ -126,7 +126,7 @@ fn state_of(verifies: &[String], suites: &[String]) -> State {
 }
 
 #[test]
-fn item1_holds_with_a_clean_whole_bucket_verify_and_a_passed_suite() {
+fn c6_7_item1_holds_with_a_clean_whole_bucket_verify_and_a_passed_suite() {
     let (state, evidence) = verify_item(&[clean_run()], &[suite_detail("processes", 0)]);
     assert_eq!(state, State::Held, "{evidence}");
     assert!(
@@ -138,14 +138,14 @@ fn item1_holds_with_a_clean_whole_bucket_verify_and_a_passed_suite() {
 /// N-E7 (a): `failed_suites == 0` over an empty list ticked the item with no chaos, differential
 /// or e2e run at all.
 #[test]
-fn item1_does_not_tick_with_zero_suite_runs() {
+fn c6_7_item1_does_not_tick_with_zero_suite_runs() {
     let (state, evidence) = verify_item(&[clean_run()], &[]);
     assert_eq!(state, State::NotHeld, "{evidence}");
     assert!(evidence.contains("0 suite runs"), "{evidence}");
 }
 
 #[test]
-fn item1_does_not_tick_without_a_verify_run() {
+fn c6_7_item1_does_not_tick_without_a_verify_run() {
     assert_eq!(
         state_of(&[], &[suite_detail("processes", 0)]),
         State::NotHeld
@@ -155,7 +155,7 @@ fn item1_does_not_tick_without_a_verify_run() {
 /// C6-7: the audit row left out the size and ETag mismatches, so a run that found them read as
 /// "0 wrong, 0 unreadable, 0 missing".
 #[test]
-fn item1_does_not_tick_over_a_size_or_etag_mismatch() {
+fn c6_7_item1_does_not_tick_over_a_size_or_etag_mismatch() {
     let ok_suite = [suite_detail("processes", 0)];
     let mut etag = report_of(120, 0);
     etag.etag_mismatch.push("k: etag x != md5".into());
@@ -173,7 +173,7 @@ fn item1_does_not_tick_over_a_size_or_etag_mismatch() {
 
 /// N-E7 (a): a run over no object, and a run that stopped at its limit, said "0 wrong bytes" too.
 #[test]
-fn item1_does_not_tick_over_a_verify_that_read_nothing_or_stopped_early() {
+fn c6_7_item1_does_not_tick_over_a_verify_that_read_nothing_or_stopped_early() {
     let ok_suite = [suite_detail("processes", 0)];
     let empty = verify::audit_detail(&report_of(0, 0), false);
     let cut = verify::audit_detail(&report_of(3, 0), true);
@@ -190,7 +190,7 @@ fn item1_does_not_tick_over_a_verify_that_read_nothing_or_stopped_early() {
 /// Rows from before the JSON row cannot say what the size and ETag checks found: they are not
 /// evidence of a clean bucket, and one that found something still counts against it.
 #[test]
-fn item1_reads_an_older_text_row_as_unknown_when_it_found_nothing_and_as_bad_when_it_did() {
+fn c6_7_item1_reads_an_older_text_row_as_unknown_when_it_found_nothing_and_as_bad_when_it_did() {
     let ok_suite = [suite_detail("processes", 0)];
     let old_clean = "b1: 40 objects, 0 wrong, 0 unreadable, 0 missing".to_string();
     let old_bad = "b1: 40 objects, 2 wrong, 0 unreadable, 0 missing".to_string();
@@ -217,7 +217,7 @@ fn item1_reads_an_older_text_row_as_unknown_when_it_found_nothing_and_as_bad_whe
 }
 
 #[test]
-fn item1_does_not_tick_over_a_failed_suite_or_one_it_cannot_read() {
+fn c6_7_item1_does_not_tick_over_a_failed_suite_or_one_it_cannot_read() {
     let verifies = [clean_run()];
     assert_eq!(
         state_of(
@@ -236,7 +236,7 @@ fn item1_does_not_tick_over_a_failed_suite_or_one_it_cannot_read() {
 // ---- item 3: the overflow drill ------------------------------------------------------------------
 
 #[test]
-fn item3_holds_on_a_drill_that_went_well() {
+fn x_ar3_ne7_item3_holds_on_a_drill_that_went_well() {
     let rows = [(1_000, overflow::drill_audit(&drill_doc(true)))];
     let (state, evidence) = drill_item(&rows);
     assert_eq!(state, State::Held, "{evidence}");
@@ -244,7 +244,7 @@ fn item3_holds_on_a_drill_that_went_well() {
 
 /// N-E7 (b): any `overflow-drill` row ticked the item, a `FAILED: ...` one too.
 #[test]
-fn item3_does_not_tick_on_a_drill_that_failed_or_a_row_it_cannot_read() {
+fn x_ar3_ne7_item3_does_not_tick_on_a_drill_that_failed_or_a_row_it_cannot_read() {
     let failed = [(1_000, overflow::drill_audit(&drill_doc(false)))];
     let (state, evidence) = drill_item(&failed);
     assert_eq!(state, State::NotHeld, "{evidence}");
@@ -268,7 +268,7 @@ fn item3_does_not_tick_on_a_drill_that_failed_or_a_row_it_cannot_read() {
 /// N-E7 (c): "30 days of heartbeats" was `now - min(node_status.reported_at)`, a row every
 /// heartbeat overwrites: seconds on a healthy fleet. It is the first heartbeat ever recorded.
 #[test]
-fn item6_counts_days_from_the_first_heartbeat_and_wants_no_page() {
+fn x_ar3_ne7_item6_counts_days_from_the_first_heartbeat_and_wants_no_page() {
     let now = 1_800_000_000;
     let none: [(String, i64); 0] = [];
     assert_eq!(daily_item(Some(now - 40 * DAYS), now, &none).0, State::Held);
@@ -396,7 +396,7 @@ fn not_held(doc: &TrialDoc) -> Vec<usize> {
 /// The READY path, which nothing ever ran: a fleet that has everything on record is ready, and the
 /// document says so.
 #[test]
-fn the_report_is_ready_when_every_item_has_its_evidence() {
+fn x_ar3_ne7_the_report_is_ready_when_every_item_has_its_evidence() {
     let doc = run_report(&[], vec![]);
     assert!(doc.ready, "{doc:#?}");
     assert_eq!(doc.items.len(), 6);
@@ -411,7 +411,7 @@ fn the_report_is_ready_when_every_item_has_its_evidence() {
 
 /// Positive controls: the green database loses one kind of row and exactly that item turns red.
 #[test]
-fn each_item_turns_red_when_its_evidence_is_missing() {
+fn x_ar3_ne7_each_item_turns_red_when_its_evidence_is_missing() {
     let cases: [(&'static [&'static str], usize); 8] = [
         (&["verify"], 1),
         (&["suite"], 1),
@@ -435,7 +435,7 @@ fn each_item_turns_red_when_its_evidence_is_missing() {
 
 /// ... and gets the one row that says it went badly.
 #[test]
-fn each_item_turns_red_when_a_row_says_it_went_badly() {
+fn x_ar3_ne7_each_item_turns_red_when_a_row_says_it_went_badly() {
     let mut etag = report_of(120, 0);
     etag.etag_mismatch.push("k: etag x != md5".into());
     etag.ok = false;
@@ -466,7 +466,7 @@ fn each_item_turns_red_when_a_row_says_it_went_badly() {
 
 /// A query that fails is an item nobody could read, not "0 restores done".
 #[test]
-fn an_item_whose_evidence_cannot_be_read_is_unread_and_the_report_is_not_ready() {
+fn x_ar3_ne7_an_item_whose_evidence_cannot_be_read_is_unread_and_the_report_is_not_ready() {
     let doc = run_report(&[], vec![Extra::DropTable("lockdown_log")]);
     assert!(!doc.ready, "{doc:#?}");
     let five = &doc.items[4];
