@@ -1601,6 +1601,11 @@ pub trait Source: Send + Sync {
     fn snapshot_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
         async { self.snapshot().await.and_then(|s| s.index) }
     }
+    /// The live bytes the node holds: the audit's pass budget follows it
+    /// ([`audit::pass_budget`]); 0 (the floor) where the source cannot say.
+    fn stored_bytes(&self) -> impl std::future::Future<Output = ByteSize> + Send {
+        async { ByteSize::ZERO }
+    }
     /// The version's bytes.
     fn read(&self, meta: &ObjectMeta) -> BodyStream;
     /// The metadata group's id from its founding entry; absent for a group from before the ids,
@@ -1678,6 +1683,13 @@ impl Source for Node {
 
     async fn snapshot_index(&self) -> Option<u64> {
         self.sm.snapshot_index()
+    }
+
+    async fn stored_bytes(&self) -> ByteSize {
+        match self.sm.read(|db| db.totals()).await {
+            Read::Found((bytes, _)) => ByteSize::new(bytes),
+            _ => ByteSize::ZERO,
+        }
     }
 
     async fn group_id(&self) -> Read<String> {

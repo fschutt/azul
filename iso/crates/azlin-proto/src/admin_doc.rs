@@ -513,6 +513,10 @@ pub struct OffsiteAudit {
     /// Versions the running pass checked so far.
     pub checked: u64,
     pub last: Option<AuditPass>,
+    /// When the audit last read the whole copy back: a rotation of its read-back reached the end
+    /// (REVIEW28 B4-1). None until the first one.
+    #[serde(default)]
+    pub swept_at: Option<UnixSecs>,
 }
 
 /// One finished audit pass (also the running pass's counts in the copier's state file).
@@ -531,6 +535,10 @@ pub struct AuditPass {
     pub rewritten: u64,
     /// The first gaps (the node lists a bounded number).
     pub gaps: Vec<AuditGap>,
+    /// Big versions with no chunk hashes to check slices of their bytes against: listed by name
+    /// only, not read back.
+    #[serde(default)]
+    pub unverified: u64,
 }
 
 /// One gap the audit found. Paths in the copy carry no keys.

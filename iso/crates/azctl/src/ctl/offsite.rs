@@ -530,14 +530,31 @@ pub fn audit_text(a: Option<&OffsiteAudit>) -> String {
     } else {
         ""
     };
+    // when the audit last read the whole copy back (REVIEW28 B4-1)
+    let swept = a
+        .swept_at
+        .map(|t| {
+            format!(
+                "  the whole copy last read back {}\n",
+                azlin_proto::time::rfc3339(t.get())
+            )
+        })
+        .unwrap_or_default();
     let Some(last) = &a.last else {
-        return format!("audit: no pass finished yet{running}\n");
+        return format!("audit: no pass finished yet{running}\n{swept}");
     };
     let done = azlin_proto::time::rfc3339(last.done_at.get());
     let mut out = format!(
         "audit: last pass {done}{running}: {} versions checked, {} read back ({} bytes), {} gaps found, {} written again\n",
         last.checked, last.read_back, last.read_bytes.get(), last.found, last.rewritten
     );
+    out.push_str(&swept);
+    if last.unverified > 0 {
+        out.push_str(&format!(
+            "  {} big version(s) with no chunk hashes were not read back\n",
+            last.unverified
+        ));
+    }
     for g in last.gaps.iter().filter(|g| !g.rewritten) {
         out.push_str(&format!(
             "  open gap {} (version {}): {:?}\n",

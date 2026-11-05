@@ -156,6 +156,7 @@ fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
         audit: Some(OffsiteAudit {
             running: false,
             checked: 0,
+            swept_at: Some(UnixSecs::new(1_699_000_000)),
             last: Some(AuditPass {
                 started_at: UnixSecs::new(1),
                 done_at: UnixSecs::new(2),
@@ -170,6 +171,7 @@ fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
                     kind: GapKind::Damaged("short".into()),
                     rewritten: true,
                 }],
+                unverified: 2,
             }),
         }),
         restore: RestoreState::Writing(RestoreProgress::default()),

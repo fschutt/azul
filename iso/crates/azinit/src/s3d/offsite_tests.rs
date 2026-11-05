@@ -4504,3 +4504,259 @@ async fn b4_4_a_snapshot_older_than_the_purge_grace_is_not_compared_with_the_cop
         "an unverified restore is not whole"
     );
 }
+
+// ---- REVIEW28 B4-1: the audit's read-back rotates over the whole copy ---------------------------------
+
+impl Mem {
+    /// A live version of `parts` (one chunk each, with the BLAKE3 the chunk has), as a big object is:
+    /// its ETag is a multipart one, so only the chunk hashes check its bytes.
+    fn put_chunked(&self, key: &str, parts: &[Vec<u8>], at: i64) -> u64 {
+        let body: Vec<u8> = parts.concat();
+        let chunks = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                azlin_proto::raft::ChunkRef::placed(
+                    [i as u8 + 1; 16],
+                    p.len() as u32,
+                    *blake3::hash(p).as_bytes(),
+                    1,
+                )
+            })
+            .collect();
+        let r = self.apply(RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: ObjectMeta {
+                size: azlin_proto::units::ByteSize::new(body.len() as u64),
+                etag: format!("x-{}", parts.len()),
+                created_at: at,
+                chunks,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        });
+        let RaftResponse::Written { version, .. } = r else {
+            panic!("{r:?}")
+        };
+        self.bytes.lock().unwrap().insert(version, body);
+        version
+    }
+}
+
+/// Flips one byte of a version's file in the stand-in (rot at the provider).
+fn rot(dav: &Shared, key: &str, version: u64, at: usize) {
+    let path = format!("/copy/{}", object_path("b", key, version));
+    dav.lock().unwrap().files.get_mut(&path).expect("the file")[at] ^= 0x01;
+}
+
+/// The audit read the first 2 GiB of the oldest versions (1 in 100 of them) and nothing after that,
+/// for ever: rot in a newer version stayed unseen, and the documented "each is read about once a
+/// month" was false above 200 GiB. A pass that runs out of budget goes on from there in the next
+/// one. Six 10-byte versions and a 25-byte budget read two a pass; the newest is read in the third.
+#[tokio::test]
+async fn b4_1_the_read_back_budget_rotates_so_the_newest_version_is_read_back() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let mut newest = 0;
+    for (i, k) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+        newest = src.put_md5(k, b"0123456789", 100 + i as i64);
+    }
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    rot(&dav, "f", newest, 3);
+    let plan = audit::Plan {
+        every_secs: 1,
+        sample_one_in: 1,
+        read_budget: 25,
+        ..audit::Plan::default()
+    };
+    let mut found = Vec::new();
+    for pass in 0..4i64 {
+        let s = audit_pass(&src, &c, &mut st, 300 + 100 * pass, &plan).await;
+        assert!(
+            s.read_back <= 2,
+            "pass {pass} read {} back: {s:?}",
+            s.read_back
+        );
+        if pass == 2 {
+            assert!(
+                matches!(
+                    s.gaps.first().map(|g| &g.kind),
+                    Some(audit::GapKind::Damaged(_))
+                ),
+                "{s:?}"
+            );
+        }
+        found.push(s.found);
+    }
+    assert_eq!(
+        found,
+        [0, 0, 1, 0],
+        "found in the pass that reached the newest"
+    );
+    assert!(
+        st.audit.swept_at.is_some(),
+        "the third pass reached the end of the copy: a rotation is complete"
+    );
+}
+
+/// A version bigger than the pass's whole budget is read back all the same: a pass reads at least
+/// one version, so a rotation always moves on. The old test (`0 + size <= budget`) never read it.
+#[tokio::test]
+async fn b4_1_a_version_over_the_budget_is_not_skipped() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let v = src.put_md5("a", b"0123456789", 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    rot(&dav, "a", v, 5);
+    let plan = audit::Plan {
+        every_secs: 1,
+        sample_one_in: 1,
+        read_budget: 5,
+        ..audit::Plan::default()
+    };
+    let s = audit_pass(&src, &c, &mut st, 300, &plan).await;
+    assert_eq!(s.found, 1, "{s:?}");
+}
+
+/// A version over `whole_read_max` is checked by a few of its chunks instead of being skipped (a
+/// 5 TiB object read whole would hold the copier for hours), and a rotten chunk is found; one with
+/// no chunk hashes is said (`unverified`), not read.
+#[tokio::test]
+async fn b4_1_a_big_version_is_checked_by_slices_and_one_without_hashes_is_said() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let parts: Vec<Vec<u8>> = (0..3u8).map(|i| vec![i + 7; 10]).collect();
+    let big = src.put_chunked("big", &parts, 100);
+    let nohash = src.put_md5("plain", b"01234567890123456789", 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let plan = audit::Plan {
+        every_secs: 1,
+        sample_one_in: 1,
+        whole_read_max: ByteSize::new(8),
+        ..audit::Plan::default()
+    };
+    // whole: the slices of 3 chunks are all 3
+    let whole = audit_pass(&src, &c, &mut st, 300, &plan).await;
+    assert_eq!(whole.found, 0, "{whole:?}");
+    assert_eq!(whole.read_back, 1, "the big one by slices: {whole:?}");
+    assert_eq!(whole.read_bytes.get(), 30, "{whole:?}");
+    assert_eq!(whole.unverified, 1, "the one with no hashes: {whole:?}");
+    let _ = nohash;
+    // chunk 2 rots at the provider
+    rot(&dav, "big", big, 25);
+    let s = audit_pass(&src, &c, &mut st, 400, &plan).await;
+    assert_eq!(s.found, 1, "{s:?}");
+    assert!(
+        matches!(&s.gaps[0].kind, audit::GapKind::Damaged(why) if why.contains("chunk 2")),
+        "{s:?}"
+    );
+}
+
+/// The chunks a pass picks of a big version: four consecutive ones (all of a smaller one), and
+/// the passes' seeds come round to every chunk.
+#[test]
+fn b4_1_slices_cover_every_chunk_of_a_big_object_over_passes() {
+    let row = VersionRow {
+        bucket: "b".into(),
+        key: "big".into(),
+        version: 9,
+        size: 10,
+        created_at: 0,
+        deleted_at: None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..40i64 {
+        let picked = audit::slice_indices(seed, &row, 10);
+        assert_eq!(picked.len(), 4, "{picked:?}");
+        let distinct: std::collections::BTreeSet<_> = picked.iter().collect();
+        assert_eq!(distinct.len(), 4, "{picked:?}");
+        assert_eq!(
+            picked,
+            audit::slice_indices(seed, &row, 10),
+            "deterministic"
+        );
+        seen.extend(picked);
+    }
+    assert_eq!(
+        seen.len(),
+        10,
+        "every chunk is picked by some pass: {seen:?}"
+    );
+    assert_eq!(audit::slice_indices(1, &row, 2).len(), 2);
+    assert!(audit::slice_indices(1, &row, 0).is_empty());
+}
+
+/// A deleted or overwritten version waiting for its purge is checked by name only: a restore writes
+/// the newest live one, and these would eat the budget.
+#[tokio::test]
+async fn b4_1_a_version_waiting_for_its_purge_is_checked_by_name_only() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let gone = src.put_md5("gone", b"0123456789", 100);
+    let live = src.put_md5("live", b"0123456789", 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "gone".into(),
+        at: 250,
+        if_match: None,
+    });
+    rot(&dav, "gone", gone, 2);
+    let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
+    assert_eq!((s.checked, s.found, s.read_back), (2, 0, 1), "{s:?}");
+    rot(&dav, "live", live, 2);
+    let s = audit_pass(&src, &c, &mut st, 400, &audit_all()).await;
+    assert_eq!(s.found, 1, "the live one is read back: {s:?}");
+}
+
+/// The pass's budget follows the live bytes: the floor for a small copy, and what reads the whole
+/// copy back in the coverage window for a big one (about 66 GB a pass at 4 TB, every 6 h, 30 days).
+#[test]
+fn b4_1_the_pass_budget_follows_the_stored_bytes() {
+    let plan = audit::Plan::default();
+    assert_eq!(
+        audit::pass_budget(&plan, ByteSize::ZERO).get(),
+        audit::READ_BUDGET
+    );
+    assert_eq!(
+        audit::pass_budget(&plan, ByteSize::gib(100)).get(),
+        audit::READ_BUDGET,
+        "100 GiB: the floor reads it in time"
+    );
+    let big = audit::pass_budget(&plan, ByteSize::tb(4));
+    assert!(
+        (60_000_000_000..70_000_000_000).contains(&big.get()),
+        "{big:?}"
+    );
+    assert!(audit::pass_budget(&plan, ByteSize::MAX).get() > big.get());
+    let fast = audit::Plan {
+        every_secs: 1,
+        ..plan
+    };
+    assert_eq!(
+        audit::pass_budget(&fast, ByteSize::tb(4)).get(),
+        audit::READ_BUDGET
+    );
+}
+
+/// An audit state written before the rotation (or by an older leader) reads with its defaults: the
+/// rotation starts at the first version.
+#[test]
+fn b4_1_an_audit_state_from_before_the_rotation_reads_with_defaults() {
+    let old: audit::AuditState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.read_from, VersionCursor::default());
+    assert_eq!(old.next_from, None);
+    assert_eq!(old.swept_at, None);
+    assert!(old.budget.is_zero());
+}

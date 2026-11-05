@@ -6,9 +6,17 @@
 //!
 //! A pass works in steps of a bounded time between the copier's rounds, so the copy's lag stays
 //! what it was; where it stands is part of [`CopyState`], so a restarted server goes on with it.
+//!
+//! The contract (REVIEW28 B4-1): every live version is read back at least once in
+//! [`COVERAGE`] (node_config [`COVERAGE_KEY`]), as long as the target is reachable. A pass reads
+//! at most its budget ([`pass_budget`]: the floor [`READ_BUDGET`], or what covers the live bytes in
+//! the coverage window); the next pass goes on where this one ran out of budget, and a pass that
+//! reaches the end of the copy completes a rotation ([`AuditState::swept_at`]). A version over
+//! [`WHOLE_READ_MAX`] is checked by a few of its chunks. Versions waiting for their purge (deleted
+//! or overwritten) are checked by name only: a restore writes the newest live one.
 
 use super::*;
-use azlin_proto::units::UnixSecs;
+use azlin_proto::units::{Days, UnixSecs};
 
 /// node_config's key for the time between two passes (seconds; [`AUDIT_SECS`] when unset).
 pub const AUDIT_KEY: &str = "offsite_audit_secs";
@@ -17,10 +25,24 @@ pub const AUDIT_KEY: &str = "offsite_audit_secs";
 pub const SAMPLE_KEY: &str = "offsite_audit_sample";
 /// A pass every six hours: a gap is found within a quarter of a day.
 pub const AUDIT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(6 * 3600);
-/// One version in a hundred is read back per pass, so each is read about once a month.
-pub const SAMPLE_ONE_IN: u64 = 100;
-/// The most bytes one pass reads back: the sample stops there, the listing check goes on.
+/// Every version in the pass's window is read back; the window is what the budget allows, and
+/// the next pass goes on after it. A sample thins the window (the rotation then takes that many
+/// times longer to come round).
+pub const SAMPLE_ONE_IN: u64 = 1;
+/// node_config's key for the days in which every live version is read back once
+/// ([`COVERAGE`] when unset).
+pub const COVERAGE_KEY: &str = "offsite_audit_coverage_days";
+/// Every live version is read back at least once in this long (REVIEW28 B4-1: a pass read about
+/// 2 GiB of the oldest versions of 100, and nothing after that, for ever).
+pub const COVERAGE: Days = Days::new(30);
+/// The floor of the bytes one pass reads back: the read-back stops there, the listing check goes
+/// on, and the next pass goes on after it. A big copy gets more ([`pass_budget`]).
 pub const READ_BUDGET: u64 = 2 << 30;
+/// A version larger than this is checked by [`SLICES`] of its chunks, not read whole: a 2 GiB
+/// read at 100 Mbit/s holds the copier loop about three minutes.
+pub const WHOLE_READ_MAX: ByteSize = ByteSize::mib(256);
+/// The chunks of a big version one pass reads back.
+const SLICES: usize = 4;
 /// The longest one step works before the copier gets its turn again.
 pub const STEP_TIME: Duration = Duration::from_secs(20);
 /// Versions one page of the walk reads from the metadata.
@@ -39,8 +61,12 @@ pub struct Plan {
     pub every_secs: i64,
     /// One version in this many is read back whole (at least 1).
     pub sample_one_in: u64,
-    /// The most bytes a pass reads back.
+    /// The floor of the bytes a pass reads back ([`pass_budget`] may allow more).
     pub read_budget: u64,
+    /// The days in which every live version is read back once.
+    pub coverage: Days,
+    /// A version larger than this is checked by slices.
+    pub whole_read_max: ByteSize,
     /// The longest one step works.
     pub step_time: Duration,
 }
@@ -51,9 +77,29 @@ impl Default for Plan {
             every_secs: AUDIT_SECS.to_i64(),
             sample_one_in: SAMPLE_ONE_IN,
             read_budget: READ_BUDGET,
+            coverage: COVERAGE,
+            whole_read_max: WHOLE_READ_MAX,
             step_time: STEP_TIME,
         }
     }
+}
+
+/// The bytes a pass of `plan` may read back over a copy that holds `stored` live bytes: the floor,
+/// or what reads the whole copy back in the coverage window with one pass every `every_secs`
+/// (doubled: the listing holds versions waiting for their purge, and the figure is an estimate
+/// within 2x). At 4 TB, 6-hourly passes and 30 days that is about 66 GB a pass.
+pub fn pass_budget(plan: &Plan, stored: ByteSize) -> ByteSize {
+    let coverage = u128::from(plan.coverage.secs().get().max(1));
+    let every = u128::from(u64::try_from(plan.every_secs.max(1)).unwrap_or(1));
+    let need = u128::from(stored.get())
+        .saturating_mul(2)
+        .saturating_mul(every)
+        / coverage;
+    ByteSize::new(
+        u64::try_from(need)
+            .unwrap_or(u64::MAX)
+            .max(plan.read_budget),
+    )
 }
 
 impl Plan {
@@ -69,6 +115,9 @@ impl Plan {
         Plan {
             every_secs: num(AUDIT_KEY).unwrap_or(d.every_secs),
             sample_one_in: num(SAMPLE_KEY).map_or(d.sample_one_in, |v| v.unsigned_abs()),
+            coverage: num(COVERAGE_KEY)
+                .and_then(Days::from_i64)
+                .unwrap_or(d.coverage),
             ..d
         }
     }
@@ -90,11 +139,50 @@ pub struct AuditState {
     /// The last finished pass.
     #[serde(default)]
     pub last: Option<Summary>,
+    /// The bytes the running pass may read back: set when it starts ([`pass_budget`]).
+    #[serde(default)]
+    pub budget: ByteSize,
+    /// Where the rotation reads from: versions before it were read back by earlier passes of the
+    /// rotation (REVIEW28 B4-1).
+    #[serde(default)]
+    pub read_from: VersionCursor,
+    /// The version the running pass ran out of budget at: the next pass reads from there. None
+    /// while the pass has budget left, and at the end of a pass that reached the copier's cursor.
+    #[serde(default)]
+    pub next_from: Option<VersionCursor>,
+    /// When a rotation last reached the end of the copy: every live version had been read back
+    /// since the rotation before.
+    #[serde(default)]
+    pub swept_at: Option<UnixSecs>,
 }
 
 /// Whether row `r` comes after the copier's cursor `c`, so the copier has not passed it yet.
 fn after(r: &VersionRow, c: &VersionCursor) -> bool {
     (r.version, r.bucket.as_str(), r.key.as_str()) > (c.version, c.bucket.as_str(), c.key.as_str())
+}
+
+/// Whether row `r` comes before the cursor `c`.
+fn before(r: &VersionRow, c: &VersionCursor) -> bool {
+    (r.version, r.bucket.as_str(), r.key.as_str()) < (c.version, c.bucket.as_str(), c.key.as_str())
+}
+
+/// The chunks of a big version of `n` chunks that the pass seeded `seed` reads back: [`SLICES`]
+/// consecutive ones (wrapping) from a place the seed and the version pick, so the passes of a
+/// rotation come round to every chunk (REVIEW28 B4-1).
+pub fn slice_indices(seed: i64, r: &VersionRow, n: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(&seed.to_le_bytes());
+    h.update(r.bucket.as_bytes());
+    h.update(&[0]);
+    h.update(r.key.as_bytes());
+    h.update(&r.version.to_le_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(h.finalize().as_bytes().get(..8).unwrap_or(&[0u8; 8][..]));
+    let start = usize::try_from(u64::from_le_bytes(first) % (n as u64)).unwrap_or(0);
+    (0..SLICES.min(n)).map(|i| (start + i) % n).collect()
 }
 
 /// Whether the pass seeded `seed` reads version `r` back: a hash, so a pass picks the same
@@ -190,12 +278,15 @@ pub async fn verify_stream(
     Ok(Ok(seen))
 }
 
-/// Reads one version back from the copy: its sidecar must name it, its bytes must be its own.
+/// Reads one version back from the copy: its sidecar must name it, its bytes must be its own. With
+/// `slices` (the pass's seed) only a few of its chunks are read and checked against their BLAKE3
+/// (a version over [`WHOLE_READ_MAX`]).
 async fn read_back(
     dav: &DavClient,
     row: &VersionRow,
     meta: &ObjectMeta,
     path: &str,
+    slices: Option<i64>,
 ) -> Result<Result<u64, GapKind>, String> {
     let side = match dav.get_meta(&sidecar_path(path), SIDECAR_MAX).await {
         Ok(side) => side,
@@ -223,10 +314,68 @@ async fn read_back(
             ))))
         }
     }
+    if let Some(seed) = slices {
+        return read_slices(dav, row, meta, path, seed).await;
+    }
     let Some(body) = dav.get_stream(path, meta.size).await.map_err(dav_err)? else {
         return Ok(Err(GapKind::Missing));
     };
     Ok(verify_stream(body, meta).await?.map_err(GapKind::Damaged))
+}
+
+/// The bytes [`read_slices`] reads of `meta`: the picked chunks' lengths.
+fn slice_cost(seed: i64, row: &VersionRow, meta: &ObjectMeta) -> ByteSize {
+    slice_indices(seed, row, meta.chunks.len())
+        .into_iter()
+        .filter_map(|i| meta.chunks.get(i))
+        .fold(ByteSize::ZERO, |t, c| {
+            t.saturating_add(ByteSize::new(u64::from(c.len)))
+        })
+}
+
+/// Reads the chunks [`slice_indices`] picks of a big version from the copy, each by its range,
+/// and checks each against its BLAKE3, as `repair_chunk` does (REVIEW28 B4-1).
+async fn read_slices(
+    dav: &DavClient,
+    row: &VersionRow,
+    meta: &ObjectMeta,
+    path: &str,
+    seed: i64,
+) -> Result<Result<u64, GapKind>, String> {
+    let mut offsets = Vec::with_capacity(meta.chunks.len());
+    let mut at = 0u64;
+    for c in &meta.chunks {
+        offsets.push(at);
+        at = at.saturating_add(u64::from(c.len));
+    }
+    let mut read = 0u64;
+    for i in slice_indices(seed, row, meta.chunks.len()) {
+        let (Some(c), Some(offset)) = (meta.chunks.get(i), offsets.get(i)) else {
+            continue;
+        };
+        let len = u64::from(c.len);
+        if len == 0 {
+            continue;
+        }
+        let got = dav
+            .get(
+                path,
+                Some((*offset, offset.saturating_add(len - 1))),
+                ByteSize::new(len),
+            )
+            .await
+            .map_err(dav_err)?;
+        let Some(bytes) = got else {
+            return Ok(Err(GapKind::Missing));
+        };
+        if blake3::hash(&bytes).as_bytes() != &c.blake3 {
+            return Ok(Err(GapKind::Damaged(format!(
+                "chunk {i} does not match its BLAKE3"
+            ))));
+        }
+        read = read.saturating_add(len);
+    }
+    Ok(Ok(read))
 }
 
 /// One step of the audit: starts a pass when one is due, checks versions until `plan.step_time`
@@ -256,6 +405,10 @@ pub async fn step<S: Source + ?Sized>(
             started_at: UnixSecs::new(now),
             ..Summary::default()
         };
+        // what this pass may read back: the floor, or what covers the live bytes in the coverage
+        // window (REVIEW28 B4-1)
+        st.audit.budget = pass_budget(plan, src.stored_bytes().await);
+        st.audit.next_from = None;
     }
     let mut found_now: Vec<Gap> = Vec::new();
     let res = walk(src, dav, st, plan, started, &mut found_now).await;
@@ -293,6 +446,15 @@ pub async fn step<S: Source + ?Sized>(
     let mut summary = std::mem::take(&mut st.audit.running);
     summary.done_at = UnixSecs::new(now);
     st.audit.cursor = None;
+    // the rotation: the next pass reads from where this one ran out of budget; a pass that
+    // reached the end of the copy completes the rotation, and the next starts at the first version
+    match st.audit.next_from.take() {
+        Some(from) => st.audit.read_from = from,
+        None => {
+            st.audit.read_from = VersionCursor::default();
+            st.audit.swept_at = Some(UnixSecs::new(now));
+        }
+    }
     st.audit.last = Some(summary.clone());
     Ok(Some(summary))
 }
@@ -377,17 +539,43 @@ async fn check_one<S: Source + ?Sized>(
         None
     };
     let seed = audit.started_at.get();
+    // A version is read back when it is in the rotation's window (from `read_from` until the pass
+    // ran out of budget) and sampled. One waiting for its purge (deleted or overwritten) is
+    // checked by name only: a restore writes the newest live one (REVIEW28 B4-1).
     if gap.is_none()
+        && row.deleted_at.is_none()
+        && !before(row, &st.audit.read_from)
+        && st.audit.next_from.is_none()
         && sampled(seed, row, plan.sample_one_in)
-        && audit.read_bytes.saturating_add(meta.size) <= ByteSize::new(plan.read_budget)
     {
-        match read_back(dav, row, &meta, &path).await? {
-            Ok(n) => {
-                let audit = &mut st.audit.running;
-                audit.read_back = audit.read_back.saturating_add(1);
-                audit.read_bytes = audit.read_bytes.saturating_add(ByteSize::new(n));
+        let big = meta.size > plan.whole_read_max;
+        let hashed = !meta.chunks.is_empty() && meta.chunks.iter().all(|c| c.blake3 != [0u8; 32]);
+        if big && !hashed {
+            // nothing to check its bytes against but the size, and too big to read whole: said
+            let audit = &mut st.audit.running;
+            audit.unverified = audit.unverified.saturating_add(1);
+        } else {
+            let cost = if big {
+                slice_cost(seed, row, &meta)
+            } else {
+                meta.size
+            };
+            let used = st.audit.running.read_bytes;
+            let budget = st.audit.budget.max(ByteSize::new(plan.read_budget));
+            // a pass reads at least one version, however small its budget, so a rotation always
+            // moves on
+            if !used.is_zero() && used.saturating_add(cost) > budget {
+                st.audit.next_from = Some(row.cursor());
+            } else {
+                match read_back(dav, row, &meta, &path, big.then_some(seed)).await? {
+                    Ok(n) => {
+                        let audit = &mut st.audit.running;
+                        audit.read_back = audit.read_back.saturating_add(1);
+                        audit.read_bytes = audit.read_bytes.saturating_add(ByteSize::new(n));
+                    }
+                    Err(kind) => gap = Some(kind),
+                }
             }
-            Err(kind) => gap = Some(kind),
         }
     }
     let Some(kind) = gap else {
@@ -430,5 +618,6 @@ pub fn status(a: &AuditState) -> azlin_proto::admin_doc::OffsiteAudit {
         running: a.cursor.is_some(),
         checked: a.running.checked,
         last: a.last.clone(),
+        swept_at: a.swept_at,
     }
 }

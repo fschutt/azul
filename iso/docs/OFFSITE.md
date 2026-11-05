@@ -160,6 +160,16 @@ Three places say so:
   the follow-up).
 - A restore says it again (below).
 
+The audit (every 6 hours, node_config `offsite_audit_secs`) checks that the copy lists every
+version's file and sidecar and reads versions back against their own hashes. The contract: every
+live version is read back at least once in 30 days (node_config `offsite_audit_coverage_days`), as
+long as the target is reachable. A pass reads at most its budget, 2 GiB or what covers the live bytes
+in that window (about 66 GB a pass at 4 TB); the next pass goes on where it stopped, and `azctl
+offsite status` says when the whole copy was last read back. A version over 256 MiB is checked by
+four of its chunks, one without chunk hashes is counted as not read; versions waiting for their
+purge (deleted or overwritten) are checked by name only. A copy bigger than the bandwidth allows
+needs a longer coverage window.
+
 A restore ends with a report that is whole only when it lacks nothing it could know about. Besides
 the objects written, kept and failed it lists, by kind and group of the copy and with the first few
 of each (a bucket id and a key hash, never a key): deletions no snapshot of the copy confirms
