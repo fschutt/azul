@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use azlin_proto::args;
-use azlin_proto::hrana::HranaError;
+use azlin_proto::hrana::{Check as TxCheck, HranaError, Tx, TxError};
 use azlin_proto::inventory;
 use azlin_tax::annual::{self, CorporateTaxReturn, TradeTaxReturn};
 use azlin_tax::assets::{self, Asset, Disposal, Method};
@@ -254,7 +254,20 @@ pub fn parse_records(records: &[Record]) -> Parsed {
                 Err(e) => p.findings.push(bad("an invoice", e)),
             },
             books::kind::STORNO => match serde_json::from_str::<Storno>(&r.body) {
-                Ok(s) => p.stornos.push((r.day, s)),
+                Ok(s) => {
+                    // `books::invoices` mirrors an invoice once, by the first storno: a second one
+                    // (two writers at once) is shown, not silently dropped (REVIEW28 C6-19)
+                    if p.stornos
+                        .iter()
+                        .any(|(_, first)| first.cancels == s.cancels)
+                    {
+                        p.findings.push(format!(
+                            "record #{} (a storno) cancels invoice #{} again: only the first counts",
+                            r.seq, s.cancels
+                        ));
+                    }
+                    p.stornos.push((r.day, s));
+                }
                 Err(e) => p.findings.push(bad("a storno", e)),
             },
             books::kind::PAYMENT => match serde_json::from_str::<Payment>(&r.body) {
@@ -1285,8 +1298,22 @@ pub async fn deposit_cmd(
 
 // ---- the actions ---------------------------------------------------------------------------------
 
-/// Appends a record to the books journal, sealed after the last one.
-async fn append(ctl: &Ctl, day: Day, kind: &str, body: String) -> anyhow::Result<Record> {
+/// What a writer of the books journal read before it decided: the head's `seq`. The write holds
+/// only while the journal is still at it ([`append_many`]).
+const BOOKS_CHANGED: &str = "the books changed meanwhile: run it again";
+
+/// Appends records `(day, kind, body)` to the books journal, each sealed after the one before it,
+/// as ONE transaction: all of them or none. The head is read once; the transaction holds only
+/// while the journal still ends where it was read (and, with `expect_head`, where the caller's own
+/// read of the books ended), so a second writer's record (a CLI beside the GUI) fails it with
+/// [`BOOKS_CHANGED`] instead of chaining after a head the first writer never saw. A year-end that
+/// wrote its closing bookings as separate appends and failed between them left a half-closed year
+/// that a re-run refused ("closed already") and no command could finish (REVIEW28 C6-3).
+async fn append_many(
+    ctl: &Ctl,
+    items: &[(Day, &str, String)],
+    expect_head: Option<i64>,
+) -> anyhow::Result<Vec<Record>> {
     azlin_token::tax::ensure_tables(&ctl.client).await?;
     let last = ctl
         .client
@@ -1295,22 +1322,35 @@ async fn append(ctl: &Ctl, day: Day, kind: &str, body: String) -> anyhow::Result
             vec![],
         )
         .await?;
-    let (seq, prev) = last
+    let (seq0, mut prev) = last
         .first()
         .map_or((0, GENESIS.to_string()), |r| (r.i64("seq"), r.str("hash")));
-    let draft = Record {
-        seq: 0,
-        day,
-        kind: kind.to_string(),
-        body,
-        prev_hash: String::new(),
-        hash: String::new(),
-    };
-    let rec = books::seal(draft, seq + 1, &prev);
+    if expect_head.is_some_and(|seen| seen != seq0) {
+        return Err(out::err(out::REFUSED, BOOKS_CHANGED));
+    }
     let sql =
         "insert into books_journal(seq, day, kind, body, prev_hash, hash) values(?, ?, ?, ?, ?, ?)";
-    ctl.client
-        .execute(
+    let mut tx = Tx::new();
+    tx.check(
+        TxCheck::Exists(
+            "select 1 where coalesce((select max(seq) from books_journal), 0) = ?".to_string(),
+            args![seq0],
+        ),
+        BOOKS_CHANGED,
+    );
+    let mut records = Vec::with_capacity(items.len());
+    for (i, (day, kind, body)) in items.iter().enumerate() {
+        let draft = Record {
+            seq: 0,
+            day: *day,
+            kind: (*kind).to_string(),
+            body: body.clone(),
+            prev_hash: String::new(),
+            hash: String::new(),
+        };
+        let rec = books::seal(draft, seq0 + 1 + i as i64, &prev);
+        prev = rec.hash.clone();
+        tx.push(azlin_proto::hrana::Stmt::new(
             sql,
             args![
                 rec.seq,
@@ -1320,9 +1360,45 @@ async fn append(ctl: &Ctl, day: Day, kind: &str, body: String) -> anyhow::Result
                 rec.prev_hash.clone(),
                 rec.hash.clone()
             ],
-        )
-        .await?;
-    Ok(rec)
+        ));
+        records.push(rec);
+    }
+    match ctl.client.commit(&tx).await {
+        Ok(_) => Ok(records),
+        Err(TxError::Refused(why)) => Err(out::err(out::REFUSED, why)),
+        Err(TxError::Failed(e)) => Err(e.into()),
+    }
+}
+
+/// Appends a record to the books journal, sealed after the last one.
+async fn append(ctl: &Ctl, day: Day, kind: &str, body: String) -> anyhow::Result<Record> {
+    one(append_many(ctl, &[(day, kind, body)], None).await?)
+}
+
+/// [`append`] that holds only while the journal still ends at `head`, the `seq` the caller's
+/// check (a duplicate invoice, a storno's "cancelled already") read it at.
+async fn append_after(
+    ctl: &Ctl,
+    head: i64,
+    day: Day,
+    kind: &str,
+    body: String,
+) -> anyhow::Result<Record> {
+    one(append_many(ctl, &[(day, kind, body)], Some(head)).await?)
+}
+
+fn one(mut records: Vec<Record>) -> anyhow::Result<Record> {
+    anyhow::ensure!(
+        records.len() == 1,
+        "one record was appended, {} came back",
+        records.len()
+    );
+    Ok(records.remove(0))
+}
+
+/// The `seq` the books journal ends at in `records` (none: 0).
+fn head_of(records: &[Record]) -> i64 {
+    records.last().map_or(0, |r| r.seq)
 }
 
 /// What `finance invoice add` records.
@@ -1393,6 +1469,24 @@ pub fn invoice_from(a: &InvoiceArgs) -> anyhow::Result<Invoice> {
     })
 }
 
+/// The record `seq` of an invoice of the same supplier and number as `inv` that no storno
+/// cancels, compared trimmed and without case: the same invoice typed twice (a retry after an
+/// ambiguous append, or twice by hand) claimed its input VAT twice in Kz 66 (REVIEW28 C6-19). A
+/// cancelled one may be recorded again: that is the correction flow.
+#[must_use]
+pub fn recorded_invoice(parsed: &Parsed, inv: &Invoice) -> Option<i64> {
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    parsed
+        .invoices
+        .iter()
+        .find(|(seq, i)| {
+            same(&i.supplier, &inv.supplier)
+                && same(&i.number, &inv.number)
+                && !parsed.stornos.iter().any(|(_, s)| s.cancels == *seq)
+        })
+        .map(|(seq, _)| *seq)
+}
+
 /// `finance invoice add ...`: records a purchase invoice in the books journal.
 pub async fn invoice_add(
     ctl: &Ctl,
@@ -1401,6 +1495,14 @@ pub async fn invoice_add(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let inv = invoice_from(a)?;
+    let records = load_records(ctl).await?;
+    if let Some(seq) = recorded_invoice(&parse_records(&records), &inv) {
+        let why = format!(
+            "invoice {} of {} is recorded already as #{seq}: a corrected one is recorded after `finance invoice storno {seq}`",
+            inv.number, inv.supplier
+        );
+        return Err(out::err(out::REFUSED, why));
+    }
     let summary = format!(
         "Record {}'s invoice {} of {}: EUR {} net ({})",
         inv.supplier,
@@ -1430,8 +1532,10 @@ pub async fn invoice_add(
     }
     let question = format!("record invoice {} of {}?", inv.number, inv.supplier);
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    let rec = append(
+    // held at the head the duplicate check read: a second writer's record fails it
+    let rec = append_after(
         ctl,
+        head_of(&records),
         inv.day,
         books::kind::INVOICE,
         serde_json::to_string(&inv)?,
@@ -1482,7 +1586,8 @@ pub async fn invoice_storno(
         cancels: seq,
         reason: reason.to_string(),
     })?;
-    let rec = append(ctl, today, books::kind::STORNO, body).await?;
+    // held at the head "cancelled already" was read at: a second storno of it fails
+    let rec = append_after(ctl, head_of(&records), today, books::kind::STORNO, body).await?;
     ctl.log_done("ctl", "finance-storno", Some(&seq.to_string()))
         .await;
     act.finish(json!({ "seq": rec.seq }));
@@ -1675,15 +1780,6 @@ pub async fn yearend_post(
         "cancelled"
     );
     let closing_day = Day::from_ymd(year, 12, 31);
-    for c in &ye.closing {
-        append(
-            ctl,
-            closing_day,
-            books::kind::MANUAL,
-            serde_json::to_string(c)?,
-        )
-        .await?;
-    }
     let digest = {
         use sha2::{Digest, Sha256};
         let d: [u8; 32] = Sha256::digest(figures.as_bytes()).into();
@@ -1695,16 +1791,26 @@ pub async fn yearend_post(
         digest,
         net_income_cents: ye.net_income_cents,
     };
-    let rec = append(
-        ctl,
+    // the closing bookings and the closing record that freezes the year are ONE transaction, the
+    // record last: a failure leaves no booking behind that would make the year look posted, and
+    // a run that failed is simply run again (REVIEW28 C6-3). The books are held at the head the
+    // year-end was computed on.
+    let mut items: Vec<(Day, &str, String)> = Vec::with_capacity(ye.closing.len() + 1);
+    for c in &ye.closing {
+        items.push((closing_day, books::kind::MANUAL, serde_json::to_string(c)?));
+    }
+    items.push((
         closing_day,
         books::kind::CLOSING,
         serde_json::to_string(&closing)?,
-    )
-    .await?;
+    ));
+    let written = append_many(ctl, &items, Some(head_of(&b.records))).await?;
+    let rec = written
+        .last()
+        .ok_or_else(|| anyhow::anyhow!("the closing record was not written"))?;
     ctl.log_done("ctl", "finance-yearend", Some(&year.to_string()))
         .await;
-    act.finish(json!({ "seq": rec.seq }));
+    act.finish(json!({ "seq": rec.seq, "records": written.len() }));
     Ok(act)
 }
 

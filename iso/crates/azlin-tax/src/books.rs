@@ -125,6 +125,9 @@ pub struct Closing {
 /// The invoices in effect: each recorded invoice (by its record's `seq`), paid on the day of its
 /// payment record if there is one, and for each storno a mirror of the cancelled invoice on the
 /// storno's day - so the original stays in its period and the cancellation lands in its own.
+/// An invoice is mirrored once: a second storno of it (two writers at once, the books journal's
+/// head moved between one's check and its append) cancels nothing more, it would have taken the
+/// expense and the input VAT out twice (REVIEW28 C6-19).
 #[must_use]
 pub fn invoices(
     recorded: &[(i64, Invoice)],
@@ -141,7 +144,11 @@ pub fn invoices(
             inv
         })
         .collect();
+    let mut cancelled = std::collections::BTreeSet::new();
     for (day, s) in stornos {
+        if !cancelled.insert(s.cancels) {
+            continue;
+        }
         let Some(original) = out
             .iter()
             .zip(recorded)

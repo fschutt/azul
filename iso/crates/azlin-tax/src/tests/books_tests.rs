@@ -133,3 +133,53 @@ fn a_storno_of_an_unknown_record_is_ignored() {
     );
     assert_eq!(out.len(), 1);
 }
+
+/// REVIEW28 C6-19: two stornos of one invoice (two writers at once) mirrored it twice, both with
+/// the id `storno-7`: the expense and the input VAT went negative twice. An invoice is cancelled
+/// once, by the first storno record.
+#[test]
+fn c6_19_two_stornos_of_one_invoice_mirror_it_once() {
+    let storno = |day: &str, reason: &str| {
+        (
+            d(day),
+            Storno {
+                cancels: 7,
+                reason: reason.into(),
+            },
+        )
+    };
+    let out = invoices(
+        &[(7, rent())],
+        &[
+            storno("2026-11-03", "recorded twice"),
+            storno("2026-11-03", "the same, from the other window"),
+        ],
+        &[],
+    );
+    assert_eq!(out.len(), 2, "the invoice and one mirror: {out:?}");
+    assert_eq!(out[1].net, -51_400);
+    assert_eq!(
+        out[1].note, "recorded twice",
+        "the first storno record stands"
+    );
+    let total: i64 = out.iter().map(|i| i.net).sum();
+    assert_eq!(total, 0, "the invoice and its cancellation net to nothing");
+    // two different invoices cancelled by one storno each are both mirrored
+    let mut other = rent();
+    other.number = "WS-1002".into();
+    let out = invoices(
+        &[(7, rent()), (8, other)],
+        &[
+            storno("2026-11-03", "a"),
+            (
+                d("2026-11-04"),
+                Storno {
+                    cancels: 8,
+                    reason: "b".into(),
+                },
+            ),
+        ],
+        &[],
+    );
+    assert_eq!(out.len(), 4);
+}

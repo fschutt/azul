@@ -312,3 +312,256 @@ fn c6_21_the_export_of_an_unclosed_year_holds_no_computed_closing() {
         );
     });
 }
+
+// ---- the books journal's writes: one transaction, held at the head read ------------------------
+
+/// `finance.toml` of the run with a provision for the closing costs, so a year-end has a closing
+/// booking to post.
+fn closing_costs_config(state: &std::path::Path) {
+    let config = state.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("finance.toml"),
+        "[company]\nclosing_costs_cents = 5000\n",
+    )
+    .unwrap();
+}
+
+async fn books_count(ctl: &Ctl, kind: &str) -> i64 {
+    let rows = ctl
+        .client
+        .query(
+            "select count(*) as n from books_journal where kind = ?",
+            args![kind],
+        )
+        .await
+        .unwrap();
+    rows.first().map_or(-1, |r| r.i64("n"))
+}
+
+/// REVIEW28 C6-3: `finance yearend --post` wrote its closing bookings and then the record that
+/// freezes the year as separate appends. A failure after the first left a `close:` booking: the
+/// year looked posted, the tax provisions were never computed again, and the re-run was refused
+/// ("closed already") with the closing record unwritable. One transaction, the record last.
+#[test]
+fn c6_3_a_failure_between_the_closing_bookings_leaves_no_half_closed_year() {
+    let dir = tempfile::tempdir().unwrap();
+    closing_costs_config(dir.path());
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        // the database refuses the closing record, the last write of the year-end
+        let refuse = "create trigger refuse_closing before insert on books_journal \
+                      when new.kind = 'closing' begin select raise(abort, 'the closing record is refused'); end";
+        ctl.client.execute(refuse, vec![]).await.unwrap();
+        let failed = yearend_post(&ctl, "trial", Some(2025), true, false)
+            .await
+            .err()
+            .expect("the closing record is refused");
+        assert!(format!("{failed:#}").contains("refused"), "{failed:#}");
+        assert_eq!(
+            books_count(&ctl, books::kind::MANUAL).await,
+            0,
+            "no closing booking is left behind"
+        );
+        assert_eq!(books_count(&ctl, books::kind::CLOSING).await, 0);
+        // the same command, run again, finishes the year
+        ctl.client
+            .execute("drop trigger refuse_closing", vec![])
+            .await
+            .unwrap();
+        let done = yearend_post(&ctl, "trial", Some(2025), true, false)
+            .await
+            .expect("a run again closes the year");
+        assert!(done.done, "{done:?}");
+        assert_eq!(books_count(&ctl, books::kind::CLOSING).await, 1);
+        assert!(books_count(&ctl, books::kind::MANUAL).await >= 1);
+        let records = load_records(&ctl).await.unwrap();
+        assert_eq!(
+            books::verify(&records),
+            Ok(records.len()),
+            "the chain holds"
+        );
+        // and a year is closed once
+        let again = yearend_post(&ctl, "trial", Some(2025), true, false)
+            .await
+            .err()
+            .expect("closed already");
+        assert!(format!("{again:#}").contains("closed already"));
+    });
+}
+
+/// Several records in one call chain after each other, and a writer that lost the head is
+/// refused instead of chaining after a head it never saw.
+#[test]
+fn c6_3_append_many_chains_its_records_and_holds_at_the_head_read() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let day = d("2026-10-01");
+        let items = vec![
+            (day, books::kind::MANUAL, r#"{"n":1}"#.to_string()),
+            (day, books::kind::MANUAL, r#"{"n":2}"#.to_string()),
+            (day, books::kind::CLOSING, r#"{"n":3}"#.to_string()),
+        ];
+        let written = append_many(&ctl, &items, None).await.unwrap();
+        assert_eq!(written.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2, 3]);
+        let records = load_records(&ctl).await.unwrap();
+        assert_eq!(books::verify(&records), Ok(3), "one chain");
+        assert_eq!(head_of(&records), 3);
+        // a writer that read the books when they ended at 2 (a second writer came after it)
+        let stale = append_after(&ctl, 2, day, books::kind::MANUAL, "{}".to_string())
+            .await
+            .err()
+            .expect("the head moved");
+        assert!(
+            format!("{stale:#}").contains("changed meanwhile"),
+            "{stale:#}"
+        );
+        assert_eq!(
+            load_records(&ctl).await.unwrap().len(),
+            3,
+            "nothing was written"
+        );
+        // at the head it read, it writes
+        let ok = append_after(&ctl, 3, day, books::kind::MANUAL, "{}".to_string())
+            .await
+            .unwrap();
+        assert_eq!(ok.seq, 4);
+    });
+}
+
+fn invoice_args(number: &str) -> InvoiceArgs {
+    InvoiceArgs {
+        supplier: "Rack Rental B.V.".into(),
+        number: number.into(),
+        day: "2026-10-01".into(),
+        net: "514.00".into(),
+        treatment: Some("reverse-charge-eu".into()),
+        ..InvoiceArgs::default()
+    }
+}
+
+/// REVIEW28 C6-19: `invoice add` never looked at the journal: the same supplier and number typed
+/// twice were two records and both entered Kz 66.
+#[test]
+fn c6_19_invoice_add_refuses_the_same_supplier_and_number() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = invoice_add(&ctl, &invoice_args("WS-1001"), true, false)
+            .await
+            .unwrap();
+        let seq = first.result["seq"].as_i64().expect("its record");
+        // the same invoice again, typed a little differently
+        let mut again = invoice_args(" ws-1001 ");
+        again.supplier = "rack rental b.v.".into();
+        let refused = invoice_add(&ctl, &again, true, false)
+            .await
+            .err()
+            .expect("a duplicate");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("recorded already") && said.contains(&format!("#{seq}")),
+            "{said}"
+        );
+        assert_eq!(books_count(&ctl, books::kind::INVOICE).await, 1);
+        // the plan refuses it too
+        assert!(invoice_add(&ctl, &again, false, true).await.is_err());
+        // another number is another invoice
+        invoice_add(&ctl, &invoice_args("WS-1002"), true, false)
+            .await
+            .unwrap();
+        // once cancelled, the corrected invoice may be recorded under the same number
+        invoice_storno(&ctl, seq, "typed wrong", true, false)
+            .await
+            .unwrap();
+        invoice_add(&ctl, &invoice_args("WS-1001"), true, false)
+            .await
+            .expect("a cancelled invoice may be recorded again");
+        assert_eq!(books_count(&ctl, books::kind::INVOICE).await, 3);
+        // an invoice is cancelled once
+        let twice = invoice_storno(&ctl, seq, "again", true, false)
+            .await
+            .err()
+            .expect("cancelled already");
+        assert!(format!("{twice:#}").contains("cancelled already"));
+        assert_eq!(books_count(&ctl, books::kind::STORNO).await, 1);
+    });
+}
+
+/// REVIEW28 C6-19, the storno half: two stornos of one invoice (two writers at once) are both in the
+/// journal, `books::invoices` mirrors it once, and the second one is a finding, not a silence.
+#[test]
+fn c6_19_a_second_storno_of_one_invoice_is_a_finding() {
+    let inv = serde_json::to_string(&invoice(51_400, Treatment::ReverseChargeEu, "2026-10-01"))
+        .expect("json");
+    let r1 = record(1, books::kind::INVOICE, inv, GENESIS);
+    let r2 = record(
+        2,
+        books::kind::STORNO,
+        r#"{"cancels":1,"reason":"typed wrong"}"#.to_string(),
+        &r1.hash,
+    );
+    let r3 = record(
+        3,
+        books::kind::STORNO,
+        r#"{"cancels":1,"reason":"typed wrong, from the other window"}"#.to_string(),
+        &r2.hash,
+    );
+    let one = parse_records(&[r1.clone(), r2.clone()]);
+    assert!(one.findings.is_empty(), "{:?}", one.findings);
+    let p = parse_records(&[r1, r2, r3]);
+    assert_eq!(p.stornos.len(), 2);
+    assert_eq!(p.findings.len(), 1, "{:?}", p.findings);
+    assert!(
+        p.findings[0].contains("#3") && p.findings[0].contains("invoice #1"),
+        "{:?}",
+        p.findings
+    );
+    let in_effect = books::invoices(&p.invoices, &p.stornos, &p.payments);
+    assert_eq!(in_effect.len(), 2, "the invoice and its one mirror");
+    assert_eq!(in_effect.iter().map(|i| i.net).sum::<Cents>(), 0);
+}
+
+#[test]
+fn c6_19_a_recorded_invoice_is_found_by_supplier_and_number_unless_cancelled() {
+    let inv = |supplier: &str, number: &str| Invoice {
+        supplier: supplier.into(),
+        number: number.into(),
+        ..invoice(51_400, Treatment::ReverseChargeEu, "2026-10-01")
+    };
+    let parsed = Parsed {
+        invoices: vec![
+            (3, inv("Rack Rental B.V.", "WS-1")),
+            (5, inv("Other GmbH", "WS-1")),
+        ],
+        stornos: vec![],
+        ..Parsed::default()
+    };
+    assert_eq!(
+        recorded_invoice(&parsed, &inv("  RACK RENTAL b.v. ", "ws-1")),
+        Some(3)
+    );
+    assert_eq!(
+        recorded_invoice(&parsed, &inv("Other GmbH", "WS-1")),
+        Some(5)
+    );
+    assert_eq!(
+        recorded_invoice(&parsed, &inv("Rack Rental B.V.", "WS-2")),
+        None
+    );
+    let cancelled = Parsed {
+        stornos: vec![(
+            d("2026-11-01"),
+            Storno {
+                cancels: 3,
+                reason: "typed wrong".into(),
+            },
+        )],
+        ..parsed
+    };
+    assert_eq!(
+        recorded_invoice(&cancelled, &inv("Rack Rental B.V.", "WS-1")),
+        None
+    );
+}
