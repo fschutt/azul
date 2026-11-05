@@ -14,6 +14,9 @@
 //!   field and a header from any other read, and counts the debt per file and kind (a count that
 //!   only goes down); a site states `// collapse-ok: <why>` to leave it.
 
+use std::collections::BTreeSet;
+
+use azlin_proto::mutants::{Killer, MUTANTS};
 use azlin_proto::pins::gate::{self, Allow, Code, Gate, Hit, Needle, Root};
 use azlin_proto::pins::source::{self, Tok};
 
@@ -774,4 +777,220 @@ fn rf11_a_site_that_states_its_reason_is_no_debt_and_one_that_does_not_is() {
         vec![5, 7],
         "the unstated one, and the one whose note says nothing: {found:?}"
     );
+}
+
+// ---- X-AR3-NE5: a name in the chaos coverage matrix is not coverage ---------------------------
+
+/// The data cells of `planning/chaos-coverage.md`'s matrix: the tables between its `## The matrix`
+/// and `## REVIEW27's findings` headings, the first column (the class) left out.
+fn matrix_cells(doc: &str) -> Vec<String> {
+    let from = doc.find("## The matrix").expect("the matrix heading");
+    let to = doc
+        .find("## REVIEW27's findings")
+        .expect("the heading after the matrix");
+    let mut cells = Vec::new();
+    for table in doc[from..to].split("\n### ").skip(1) {
+        // the header and the separator are the first two rows
+        for row in table.lines().filter(|l| l.starts_with('|')).skip(2) {
+            cells.extend(
+                row.trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .skip(1)
+                    .map(|c| c.trim().to_string()),
+            );
+        }
+    }
+    cells
+}
+
+/// What the matrix says, counted.
+#[derive(Debug, PartialEq, Eq)]
+struct Coverage {
+    cells: usize,
+    /// `*n/a*`: the class cannot happen to the component.
+    na: usize,
+    /// `*see ...*`: covered under another row.
+    refs: usize,
+    /// A cell that begins `GAP`: no test yet.
+    gap: usize,
+    /// Every other cell: it names a scenario or a test.
+    named: usize,
+    /// Named cells that name a scenario with a killer (`Killer::Chaos`).
+    killed: usize,
+    /// The daggers: scenarios the review found unable to fail.
+    daggers: usize,
+}
+
+/// A word of a cell: a scenario or test name.
+fn words(cell: &str) -> impl Iterator<Item = &str> {
+    cell.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .filter(|w| !w.is_empty())
+}
+
+fn coverage(doc: &str, killed_by: &BTreeSet<&str>) -> Coverage {
+    let mut c = Coverage {
+        cells: 0,
+        na: 0,
+        refs: 0,
+        gap: 0,
+        named: 0,
+        killed: 0,
+        daggers: 0,
+    };
+    for cell in matrix_cells(doc) {
+        c.cells += 1;
+        c.daggers += cell.matches('†').count();
+        if cell.starts_with("*n/a*") {
+            c.na += 1;
+        } else if cell.starts_with("*see ") {
+            c.refs += 1;
+        } else if cell.starts_with("GAP") {
+            c.gap += 1;
+        } else {
+            c.named += 1;
+            if words(&cell).any(|w| killed_by.contains(w)) {
+                c.killed += 1;
+            }
+        }
+    }
+    c
+}
+
+/// The scenarios with a dagger in the matrix (`disk-latency-tail†`).
+fn dagger_names(doc: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for cell in matrix_cells(doc) {
+        for (at, _) in cell.match_indices('†') {
+            let before = &cell[..at];
+            let start = before
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+                .map_or(0, |i| {
+                    i + before[i..].chars().next().map_or(1, char::len_utf8)
+                });
+            out.insert(before[start..].to_string());
+        }
+    }
+    out
+}
+
+/// The rows of the table that lists the daggers: the scenario and the finding that makes it unable
+/// to fail.
+fn dagger_rows(doc: &str) -> Vec<(String, String)> {
+    let from = doc
+        .find("## What a name proves")
+        .expect("the section about names");
+    let to = doc[from..].find("\n### ").map_or(doc.len(), |i| from + i);
+    doc[from..to]
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            let c: Vec<&str> = l
+                .trim()
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect();
+            (c[0].trim_matches('`').to_string(), c[1].to_string())
+        })
+        .collect()
+}
+
+/// The sentence the doc carries about its own tables.
+fn coverage_sentence(c: &Coverage) -> String {
+    format!(
+        "Counted from the tables: {} cells, {} *n/a*, {} cross-references, {} GAP, {} name a scenario or a test; {} of those have a killer; {} name a scenario the review found unable to fail (†).",
+        c.cells, c.na, c.refs, c.gap, c.named, c.killed, c.daggers
+    )
+}
+
+/// The counting and the readers, on a planted matrix.
+#[test]
+fn chaos_coverage_readers_count_the_kinds_of_cell_and_find_the_daggers() {
+    let doc = "intro †\n\n## The matrix\n\n### One\n\n| class | a | b |\n|---|---|---|\n| c1 | store x†, y | *n/a* |\n| c2 | GAP (nothing) | *see webhooks* |\n| c3 | store z; GAP: part | sec s |\n\n### Two\n\n| class | a |\n|---|---|\n| c4 | store w† |\n\n## REVIEW27's findings\n\n| not | matrix |\n|---|---|\n| x | store q |\n\n## What a name proves\n\n| scenario | finding | what |\n|---|---|---|\n| `x` | C4-9 | cannot see |\n| `w` | C4-8 | cannot see |\n\n### Before\n\n| `late` | row | after |\n";
+    let killed: BTreeSet<&str> = ["z"].into();
+    assert_eq!(
+        coverage(doc, &killed),
+        Coverage {
+            cells: 7,
+            na: 1,
+            refs: 1,
+            gap: 1,
+            named: 4,
+            killed: 1,
+            daggers: 2
+        }
+    );
+    let names: Vec<String> = dagger_names(doc).into_iter().collect();
+    assert_eq!(names, ["w", "x"]);
+    assert_eq!(
+        dagger_rows(doc),
+        [
+            ("x".to_string(), "C4-9".to_string()),
+            ("w".to_string(), "C4-8".to_string())
+        ]
+    );
+    assert!(coverage_sentence(&coverage(doc, &killed))
+        .starts_with("Counted from the tables: 7 cells, 1 *n/a*,"));
+}
+
+/// X-AR3-NE5: the matrix of `planning/chaos-coverage.md` counted "cells that name a test" as
+/// covered (134, then 143), and four of the scenarios it names cannot fail (C4-1 to C4-4; the
+/// verifier's tables and the TESTROUND29 logs show it). A name is not a proof: the doc says how
+/// many cells name a scenario or a test and how many of those have a killer (a `Killer::Chaos`
+/// row of the mutation registry: none yet), marks the named scenarios that cannot fail, and this
+/// test keeps all of it true - the counts are the tables', every dagger is a scenario of the store
+/// catalogue whose finding the register still calls open, and a dagger of a fixed finding goes.
+#[test]
+fn chaos_coverage_counts_are_the_tables_and_a_dagger_is_a_finding_still_open() {
+    let doc = std::fs::read_to_string(gate::repo().join("planning/chaos-coverage.md"))
+        .expect("planning/chaos-coverage.md");
+    let killed: BTreeSet<&str> = MUTANTS
+        .iter()
+        .flat_map(|m| m.killers.iter())
+        .filter_map(|k| match k {
+            Killer::Chaos(scenario) => Some(*scenario),
+            _ => None,
+        })
+        .collect();
+    let c = coverage(&doc, &killed);
+    assert_eq!(c.cells, c.na + c.refs + c.gap + c.named, "{c:?}");
+    assert!(c.cells > 250, "the reader found the matrix: {c:?}");
+    let sentence = coverage_sentence(&c);
+    assert!(
+        doc.contains(&sentence),
+        "the sentence in \"What a name proves\" is not what the tables say; it reads:\n{sentence}"
+    );
+    // the daggers: in the matrix and in the table are the same scenarios
+    let marked = dagger_names(&doc);
+    let rows = dagger_rows(&doc);
+    let listed: BTreeSet<String> = rows.iter().map(|r| r.0.clone()).collect();
+    assert_eq!(
+        marked, listed,
+        "a dagger in the matrix and a row of the table"
+    );
+    assert_eq!(c.daggers, rows.len(), "one dagger for each scenario");
+    for (scenario, finding) in &rows {
+        assert!(
+            crate::ctl::testing::chaos_v1::find(scenario).is_some(),
+            "{scenario} is not in the store catalogue"
+        );
+        // the register is not part of every checkout: without it only the shape is checked
+        let register =
+            std::fs::read_to_string(gate::repo().join("notes/audits/closeout-2026-11/ISSUES.tsv"))
+                .unwrap_or_default();
+        if register.is_empty() {
+            continue;
+        }
+        let status = register
+            .lines()
+            .map(|l| l.split('\t').collect::<Vec<_>>())
+            .find(|c| c.first() == Some(&finding.as_str()))
+            .and_then(|c| c.get(10).map(|s| s.to_string()))
+            .unwrap_or_else(|| panic!("{finding} is no row of the register"));
+        assert!(
+            status.starts_with("OPEN") || status.starts_with("PARTIAL"),
+            "{scenario}: {finding} is {status}; the finding is fixed, so the dagger goes (matrix and table) and the sentence is recounted"
+        );
+    }
 }
