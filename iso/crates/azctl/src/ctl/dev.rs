@@ -1624,6 +1624,9 @@ pub async fn register_node(
     // the mock ACME CA's root: the node checks its own certificate against it (TLS stays off in
     // the local stack; /admin/status shows the certificate)
     let root = state_dir().join(super::testing::acme_mock::ROOT_FILE);
+    // the file exists only after the mock ACME CA ran; no file is no mock CA, and a node then trusts
+    // the public roots only
+    // policy: no mock CA root file is no mock CA
     let acme_root = std::fs::read_to_string(&root).ok();
     apply_stack_overrides(&mut toml, spec.vm, spec.iroh_relay.as_deref(), acme_root);
     let shape = shape_of(&toml);
