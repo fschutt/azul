@@ -19,9 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    AdminTokenLife, BlockDisk, ColdExportRequest, DiskFault, FaultRequest, HeartbeatStatus, Layout,
-    NodeAdminStatus, NodeEventDoc, Peer, PurgeArchivedRequest, PurgeMovedRequest, RaftRole,
-    ReleaseFloor, SignalFailing, StoreIo,
+    AdminTokenLife, BlockDisk, ColdExportRequest, DiskFault, FaultRequest, HeartbeatStatus,
+    KeyRequest, Layout, NodeAdminStatus, NodeEventDoc, Peer, PurgeArchivedRequest,
+    PurgeMovedRequest, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
@@ -550,6 +550,17 @@ fn cold_export_request(
         return Ok(azlin_proto::admin_doc::ColdExportRequest::default());
     }
     request(body)
+}
+
+/// The object an `/admin/offsite/repair` or `/locate` request names: `bucket` and `key`, both
+/// required and neither empty (`{"error": "bucket and key"}` was the answer to an empty one and
+/// stays; a missing one, one of another type and a body that is not JSON were "empty" before).
+fn key_request(body: &[u8]) -> Result<KeyRequest, AdminError> {
+    let r: KeyRequest = request(body)?;
+    if r.bucket.is_empty() || r.key.is_empty() {
+        return Err(AdminError::BadRequest("bucket and key".into()));
+    }
+    Ok(r)
 }
 
 /// The largest image push: the kernel at its cap and its evidence.
@@ -1307,17 +1318,11 @@ async fn route(
             "application/json",
         ),
         ("POST", "/admin/offsite/repair") => {
-            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            let bucket = v.get("bucket").and_then(|b| b.as_str()).unwrap_or_default();
-            let key = v.get("key").and_then(|k| k.as_str()).unwrap_or_default();
-            if bucket.is_empty() || key.is_empty() {
-                return reply(
-                    StatusCode::BAD_REQUEST,
-                    "{\"error\":\"bucket and key\"}".into(),
-                    "application/json",
-                );
-            }
-            match super::offsite::repair_object(&node, bucket, key).await {
+            let KeyRequest { bucket, key } = match key_request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
+            match super::offsite::repair_object(&node, &bucket, &key).await {
                 Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
                 Err(e) => reply(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1327,17 +1332,11 @@ async fn route(
             }
         }
         ("POST", "/admin/offsite/locate") => {
-            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            let bucket = v.get("bucket").and_then(|b| b.as_str()).unwrap_or_default();
-            let key = v.get("key").and_then(|k| k.as_str()).unwrap_or_default();
-            if bucket.is_empty() || key.is_empty() {
-                return reply(
-                    StatusCode::BAD_REQUEST,
-                    "{\"error\":\"bucket and key\"}".into(),
-                    "application/json",
-                );
-            }
-            match super::offsite::locate_object(&node, bucket, key).await {
+            let KeyRequest { bucket, key } = match key_request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
+            match super::offsite::locate_object(&node, &bucket, &key).await {
                 Ok(v) => reply(StatusCode::OK, json!(v).to_string(), "application/json"),
                 Err(e) => reply(
                     StatusCode::NOT_FOUND,
@@ -4166,6 +4165,39 @@ mod tests {
         assert!(!cold_export_request(b"").unwrap().all);
         assert!(cold_export_request(br#"{"all":true}"#).unwrap().all);
         assert!(cold_export_request(b"nope").is_err());
+    }
+
+    /// REVIEW28 X-AR2-A6, `POST /admin/offsite/repair` and `/locate`: the object is `{bucket, key}`.
+    /// A missing key, a key of another type and a body that is not JSON were "empty" before and
+    /// answered `{"error":"bucket and key"}` by accident of the defaults; the answer for an empty
+    /// part stays, the rest says what serde saw.
+    #[test]
+    fn x_ar2_a6_an_offsite_object_is_a_typed_key_request_with_both_parts() {
+        let ok = key_request(br#"{"bucket":"d-x","key":"a/b.txt"}"#).unwrap();
+        assert_eq!((ok.bucket.as_str(), ok.key.as_str()), ("d-x", "a/b.txt"));
+        for empty in [
+            br#"{"bucket":"","key":"a"}"#.as_slice(),
+            br#"{"bucket":"d-x","key":""}"#,
+        ] {
+            assert_eq!(
+                key_request(empty),
+                Err(AdminError::BadRequest("bucket and key".into()))
+            );
+        }
+        for bad in [
+            br#"{"bucket":"d-x"}"#.as_slice(),
+            br#"{"key":"a"}"#,
+            br#"{"bucket":"d-x","key":7}"#,
+            b"[]",
+            b"",
+        ] {
+            match key_request(bad) {
+                Err(AdminError::BadRequest(why)) => {
+                    assert_ne!(why, "bucket and key", "{:?}", String::from_utf8_lossy(bad))
+                }
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
+            }
+        }
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
