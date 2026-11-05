@@ -868,6 +868,34 @@ where
     }
 }
 
+/// A request's body, read within the admin port's limits: at most [`ADMIN_BODY_MAX`] bytes (413 past
+/// it), all of it within [`ADMIN_BODY_SECS`] (408 after); else the response that says so. What
+/// `route` and `renewal` read their body with, on the body hyper hands them (`Incoming`).
+async fn read_body(req: Request<Incoming>) -> Result<Bytes, Response<Full<Bytes>>> {
+    let limit = Duration::from_secs(ADMIN_BODY_SECS);
+    admin_body(req.into_body(), limit)
+        .await
+        .map_err(|(status, why)| reply(status, format!("{why}\n"), "text/plain"))
+}
+
+/// One admin connection after its TLS handshake: HTTP/1 over the stream, a request's head within
+/// `head`, else the connection is closed. [`serve`] and the waiting server both end here, so what
+/// the head timeout does is one thing, and one test shows it (REVIEW28 B2-TS3: the test built a
+/// server of its own, and nothing showed that either server used the timeout).
+async fn admin_connection<S>(
+    tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    svc: S,
+    head: Duration,
+) -> hyper::Result<()>
+where
+    S: hyper::service::Service<Request<Incoming>, Response = Response<Full<Bytes>>>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    admin_http1(head)
+        .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+        .await
+}
+
 /// The admin port's HTTP/1 settings: a request's head within `head`, else hyper closes the
 /// connection.
 fn admin_http1(head: Duration) -> hyper::server::conn::http1::Builder {
@@ -981,10 +1009,9 @@ async fn renewal(
     bearer: bool,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
-    let limit = Duration::from_secs(ADMIN_BODY_SECS);
-    let body = match admin_body(req.into_body(), limit).await {
+    let body = match read_body(req).await {
         Ok(b) => b,
-        Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
+        Err(refused) => return refused,
     };
     // a body that is no renewal (a rotation with a token that expired, text, a renewal of another
     // shape) is a request with no credentials: the 401 that tells azctl to renew
@@ -1058,10 +1085,9 @@ async fn route(
             Err(e) => admin_error(&e),
         };
     }
-    let limit = Duration::from_secs(ADMIN_BODY_SECS);
-    let body = match admin_body(req.into_body(), limit).await {
+    let body = match read_body(req).await {
         Ok(b) => b,
-        Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
+        Err(refused) => return refused,
     };
     match (method.as_str(), path) {
         ("GET", "/admin/status") => {
@@ -1757,6 +1783,21 @@ pub fn serve_waiting(
     acceptor: tokio_rustls::TlsAcceptor,
     disks: usize,
 ) -> Waiting {
+    serve_waiting_with(
+        listener,
+        acceptor,
+        disks,
+        Duration::from_secs(ADMIN_HEADER_SECS),
+    )
+}
+
+/// [`serve_waiting`] with the time a request's head may take (a test shortens it).
+fn serve_waiting_with(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    disks: usize,
+    head: Duration,
+) -> Waiting {
     let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
@@ -1788,10 +1829,8 @@ pub fn serve_waiting(
                         "text/plain",
                     ))
                 });
-                let io = hyper_util::rt::TokioIo::new(tls);
-                let head = Duration::from_secs(ADMIN_HEADER_SECS);
                 // a connection's error is the client's (a reset, a head that never came)
-                if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+                if let Err(e) = admin_connection(tls, svc, head).await {
                     log::debug!("admin conn while waiting: {e}");
                 }
             }));
@@ -1853,9 +1892,8 @@ pub async fn serve(
                 inner: svc,
                 on_panic: panicked,
             };
-            let io = hyper_util::rt::TokioIo::new(tls);
             let head = Duration::from_secs(ADMIN_HEADER_SECS);
-            if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+            if let Err(e) = admin_connection(tls, svc, head).await {
                 log::debug!("admin conn {peer}: {e}");
             }
         }));
@@ -5300,34 +5338,101 @@ mod tests {
         const { assert!(ADMIN_BODY_MAX >= 16 * 1024, "dozens of master keys fit") };
     }
 
+    /// REVIEW28 B2-TS3: the head timeout was tested on a server the test built itself
+    /// (`admin_http1(200 ms)`), and nothing showed that `serve` or the waiting server used it. Both end
+    /// in `admin_connection` now, and this drives the real waiting server (its own TLS, its own
+    /// connection code) with a client that opens a connection, finishes the handshake, sends half a
+    /// head and stops: the server closes the connection within the head timeout.
     #[tokio::test]
-    async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
+    async fn b2_ts3_the_waiting_server_cuts_off_a_client_that_never_finishes_its_head() {
+        use super::super::cluster::tls::{
+            admin_client_config, admin_server_config, node_identity, AdminClients,
+        };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::util::install_crypto_provider();
+        let node = azlin_proto::keys::Seed::generate().identity();
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(
+            admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let svc = hyper::service::service_fn(|_: Request<Incoming>| async {
-                Ok::<_, std::convert::Infallible>(reply(
-                    StatusCode::OK,
-                    String::new(),
-                    "text/plain",
-                ))
-            });
-            let io = hyper_util::rt::TokioIo::new(stream);
-            let _ = admin_http1(Duration::from_millis(200))
-                .serve_connection(io, svc)
-                .await;
-        });
-        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let head = b"POST /admin/drain HTTP/1.1\r\nHost: n1\r\n";
-        c.write_all(head).await.unwrap();
+        let _waiting = serve_waiting_with(listener, acceptor, 1, Duration::from_millis(200));
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(
+            admin_client_config(node.verifying_key().to_bytes()).unwrap(),
+        ));
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from("n1").unwrap();
+        let mut tls = connector.connect(name, tcp).await.unwrap();
+        tls.write_all(b"POST /admin/drain HTTP/1.1\r\nHost: n1\r\n")
+            .await
+            .unwrap();
         let mut buf = [0u8; 256];
-        let read = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf)).await;
+        let read = tokio::time::timeout(Duration::from_secs(5), tls.read(&mut buf)).await;
         assert!(
             matches!(read, Ok(Ok(0)) | Ok(Err(_))),
-            "the server closed the connection: {read:?}"
+            "the server closed the connection that never finished its head: {read:?}"
         );
+    }
+
+    /// REVIEW28 B2-TS4: the pinned-client test (c13) goes through the waiting server, whose service
+    /// never reads a body, and `admin_body` was only tried on a `Full` body. A real connection, the
+    /// real `admin_connection` and the body reader `route` and `renewal` use (`read_body`, on hyper's
+    /// `Incoming`): a body within the cap arrives whole, an empty one is empty. (Past the cap the
+    /// answer is 413, tried on a body in `an_admin_body_is_read_up_to_64_kib..`: over a socket the
+    /// server answers before the client has sent it all and may reset the connection.)
+    #[tokio::test]
+    async fn b2_ts4_a_body_reaches_the_admin_port_whole_through_a_real_connection() {
+        use super::super::cluster::tls::{
+            admin_client_config, admin_server_config, node_identity, AdminClients,
+        };
+        crate::util::install_crypto_provider();
+        let node = azlin_proto::keys::Seed::generate().identity();
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(
+            admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Some(tls) = admin_tls(&acceptor, stream).await else {
+                        return;
+                    };
+                    let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                        Ok::<_, std::convert::Infallible>(match read_body(req).await {
+                            Ok(body) => reply(StatusCode::OK, body.len().to_string(), "text/plain"),
+                            Err(refused) => refused,
+                        })
+                    });
+                    let _ = admin_connection(tls, svc, Duration::from_secs(5)).await;
+                });
+            }
+        });
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(admin_client_config(node.verifying_key().to_bytes()).unwrap())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        for len in [0usize, 1, 40_000, ADMIN_BODY_MAX] {
+            let r = client
+                .post(format!("https://{addr}/admin/anything"))
+                .body(vec![b'x'; len])
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("{len} bytes: {e:?}"));
+            assert_eq!(r.status().as_u16(), 200, "{len} bytes");
+            let said = crate::util::http::text_capped(r, crate::util::http::ANSWER_MAX)
+                .await
+                .unwrap();
+            assert_eq!(said, len.to_string(), "the server read the whole body");
+        }
+        server.abort();
     }
 
     /// A node that shuts down waits for the S3 requests it is answering, and no longer than its
