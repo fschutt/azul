@@ -9,6 +9,8 @@
 //! lexer; each needle has its own cases; azctl's chaos harness (`ctl/testing/`), whose writes forge
 //! rows on purpose, is an allowance with its reason.
 
+use std::collections::BTreeSet;
+
 use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
 use azlin_proto::pins::source::Tok;
 
@@ -650,4 +652,146 @@ fn ar1_gate_execute_many_is_a_counted_list_of_independent_statements() {
 fn ar1_gate_the_dropped_write_needle_finds_a_let_underscore_over_a_write() {
     let src = "fn a() {\n    let _ = ctl.client.execute(undo, args![x]).await;\n    let _ = std::fs::remove_file(p);\n    let r = ctl.client.execute(sql, args![]).await;\n    let _ = ctl\n        .client\n        .execute_many(&stmts)\n        .await;\n}\n#[cfg(test)]\nmod t {\n    fn b() { let _ = c.execute(s, v); }\n}\n";
     assert_eq!(dropped_writes(&gate::code(src)), vec![2, 5]);
+}
+
+// ---- RF16 / AR1-8 gate G7: every listed operation has a cut test -------------------------------
+
+/// The operations whose cut matrix exists: each is the first argument of an `every_cut(` call in a
+/// test of azlin-token (`tests/cuts.rs`) or azctl (`ctl/testing/cuts.rs`). The matrix runs an
+/// operation once clean to count its requests, then once per request and per way a request can be
+/// cut (the database fails it, its answer is lost, it never arrives), asks it again, and asserts
+/// that what must hold held after the cut and after the redo. A test that was renamed or deleted
+/// fails here; a new one is written in this list (`toy_*` are the helpers' own proofs).
+const CUT_COVERED: &[&str] = &[
+    "approve_noted",
+    "cash_reject",
+    "create_drive",
+    "finance_filed_insert",
+    "finance_filed_payment_day",
+    "finance_invoice_add",
+    "finance_submit",
+    "finance_yearend_post",
+    "finish_lockdown",
+    "lockdown_cancel",
+    "payments_refund_ask",
+    "pool_retire",
+    "redeem_voucher",
+    "share_accept",
+    "share_create",
+    "share_end",
+];
+
+/// The operations of several requests that are known to need a cut matrix and have none yet, with
+/// where it is asked for: AR1-8's first tests, and the `convert` rows of the `execute_many` gate
+/// (one `Tx` for a marker and its effect is proved by cutting between them). It only shrinks: the
+/// commit that writes the test moves the name to [`CUT_COVERED`].
+const CUT_DUE: &[(&str, &str)] = &[
+    ("archive_export", "RF23: the export's state update with its log line is one Tx (archive.rs, a `convert` row)"),
+    ("archive_verify", "RF23: the verify's state update with its log line is one Tx (archive.rs, a `convert` row)"),
+    ("bucket_move", "AR1-8: a bucket move with a lost lease deletes nothing on the destination"),
+    ("coldexport_bundle", "RF23: the cold bundle's row and its uploaded mark are one Tx (coldexport.rs; the node's cut is a closure that answers MaybeApplied at call i)"),
+    ("compaction_batch", "AR1-8: one compaction batch is one Tx (compaction.rs; a closure cut)"),
+    ("image_upload", "AR1-8: an image upload cut at any request leaves no burned version (image.rs upload_rows, a `convert` row)"),
+    ("incident_revoke", "RF23: the share revocations of an incident revoke, with the steps before them, are one Tx (incident.rs, a `convert` row)"),
+    ("lb_sync", "AR1-8: the redo of a cut `lb sync` creates the load balancer"),
+    ("release_activate", "RF23: release.rs uploads the rows, then verifies and activates the image: one Tx with the upload (a `convert` row)"),
+    ("rotate_resume", "AR1-8: every row verifies under the new generation after the redo of a cut rotation"),
+];
+
+/// The first argument of each `every_cut("<name>", ..)` call in `src` (the definition and a `use`
+/// have none).
+fn cut_names(src: &str) -> Vec<String> {
+    use azlin_proto::pins::source::lex;
+    lex(src)
+        .windows(3)
+        .filter_map(|w| match (&w[0], &w[1], &w[2]) {
+            (f, p, Tok::Str(name)) if f.is_ident("every_cut") && p.is_punct('(') => {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every cut matrix the repository's tests run: the operation, and the files that run it.
+fn cut_calls() -> std::collections::BTreeMap<String, Vec<String>> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let rd = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for e in rd {
+            let p = e
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+                .path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let repo = gate::repo();
+    let mut files = Vec::new();
+    for krate in ["azlin-token", "azctl", "azinit"] {
+        walk(&repo.join("iso/crates").join(krate).join("src"), &mut files);
+    }
+    assert!(files.len() > 250, "the scan read {} files", files.len());
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        for name in cut_names(&text) {
+            out.entry(name).or_default().push(
+                f.strip_prefix(&repo)
+                    .unwrap_or(&f)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    out
+}
+
+/// The scanner reads a call, also over lines and through a path, and not a definition or a `use`.
+#[test]
+fn ar1_gate_the_cut_scanner_finds_the_first_argument_of_every_cut_calls() {
+    let src = "use crate::cuts::every_cut;\nfn every_cut<W>(name: &'static str, w: W) {}\nfn t() {\n    let a = every_cut(\n        \"x_op\",\n        w,\n    );\n    crate::cuts::every_cut(\"y_op\", w);\n    every_cut(name, w);\n}\n";
+    assert_eq!(cut_names(src), ["x_op", "y_op"]);
+}
+
+/// RF16 / AR1-8 gate G7: an operation of several requests is proved by cutting every one of them,
+/// in every way, and the registry says which are. A listed operation whose test is gone, a cut test
+/// nobody listed, an operation both covered and due, and a due one that has its test already each
+/// fail; the due list only shrinks.
+#[test]
+fn ar1_gate_every_listed_operation_has_a_cut_test() {
+    let calls = cut_calls();
+    let real = |n: &&String| !n.starts_with("toy_");
+    let called: BTreeSet<&str> = calls.keys().filter(real).map(String::as_str).collect();
+    let covered: BTreeSet<&str> = CUT_COVERED.iter().copied().collect();
+    assert_eq!(
+        covered.len(),
+        CUT_COVERED.len(),
+        "an operation listed twice"
+    );
+    let due: BTreeSet<&str> = CUT_DUE.iter().map(|d| d.0).collect();
+    assert_eq!(due.len(), CUT_DUE.len(), "an operation due twice");
+    let both: Vec<&&str> = covered.intersection(&due).collect();
+    assert!(both.is_empty(), "covered and due at once: {both:?}");
+    let gone: Vec<&&str> = covered.difference(&called).collect();
+    assert!(
+        gone.is_empty(),
+        "listed in CUT_COVERED, but no test calls every_cut for them: {gone:?}"
+    );
+    let unlisted: Vec<(&&str, &Vec<String>)> = called
+        .difference(&covered)
+        .map(|n| (n, &calls[*n]))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "cut matrices nobody listed (add the name to CUT_COVERED, and take it off CUT_DUE): {unlisted:?}"
+    );
+    let done: Vec<&&str> = due.intersection(&called).collect();
+    assert!(done.is_empty(), "due, but tested already: {done:?}");
+    assert!(
+        CUT_DUE.len() <= 10,
+        "CUT_DUE only shrinks (10 at the start of round 30)"
+    );
 }
