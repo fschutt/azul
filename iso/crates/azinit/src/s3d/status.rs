@@ -19,9 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    AdminTokenLife, BlockDisk, ColdExportRequest, DiskFault, EvacuateRequest, FaultRequest,
-    HeartbeatStatus, KeyRequest, Layout, NodeAdminStatus, NodeEventDoc, Peer, PurgeArchivedRequest,
-    PurgeMovedRequest, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
+    AdminTokenLife, AdminTokenRequest, BlockDisk, ColdExportRequest, DiskFault, EvacuateRequest,
+    FaultRequest, HeartbeatStatus, KeyRequest, Layout, NodeAdminStatus, NodeEventDoc, Peer,
+    PurgeArchivedRequest, PurgeMovedRequest, RaftRole, ReleaseFloor, RenewRequest, SignalFailing,
+    StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
@@ -563,6 +564,15 @@ fn key_request(body: &[u8]) -> Result<KeyRequest, AdminError> {
     Ok(r)
 }
 
+/// The body of `POST /admin/admin-token` for a caller whose token is expired or lost: a renewal
+/// the token master signed (`{"sha256", "renewal": {"at", "sig"}}`). None for any other body - a
+/// rotation (`{"sha256"}` alone), text, a renewal of another shape: such a caller has shown no
+/// credentials, and the answer is the 401 that tells azctl to renew, never a 400 that explains the
+/// shape of a renewal to a stranger.
+fn renewal_request(body: &[u8]) -> Option<RenewRequest> {
+    request(body).ok()
+}
+
 /// The largest image push: the kernel at its cap and its evidence.
 const IMAGE_PUSH_MAX: usize = super::upgrade::KERNEL_MAX + 8 * 1024 * 1024;
 /// How long a pushed image may take to arrive.
@@ -904,18 +914,22 @@ async fn renewal(
         Ok(b) => b,
         Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
     };
-    let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let Some(renewal) = asked
-        .get("renewal")
-        .and_then(|r| serde_json::from_value::<azlin_proto::admin_token::Renewal>(r.clone()).ok())
-    else {
+    // a body that is no renewal (a rotation with a token that expired, text, a renewal of another
+    // shape) is a request with no credentials: the 401 that tells azctl to renew
+    let Some(RenewRequest { renewal, sha256 }) = renewal_request(&body) else {
         return refuse(peer, check, bearer);
     };
-    let sha = asked.get("sha256").and_then(|h| h.as_str()).unwrap_or("");
     let st = node.control.get();
     match node
         .admin
-        .renew(sha, &renewal, node.node_id, &st.trust, st.overlap, now())
+        .renew(
+            &sha256,
+            &renewal,
+            node.node_id,
+            &st.trust,
+            st.overlap,
+            now(),
+        )
         .await
     {
         Ok(()) => {
@@ -991,16 +1005,11 @@ async fn route(
         }
         ("GET", "/admin/logs") => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
         ("POST", "/admin/admin-token") => {
-            let hash = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v.get("sha256")
-                        .unwrap_or(&serde_json::Value::Null)
-                        .as_str()
-                        .map(String::from)
-                })
-                .unwrap_or_default();
-            match node.admin.rotate(&hash).await {
+            let AdminTokenRequest { sha256 } = match request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
+            match node.admin.rotate(&sha256).await {
                 Ok(()) => {
                     log::warn!(target: "azlin::admin_token", "the admin token was rotated");
                     let body = json!({ "rotated": true }).to_string();
@@ -4213,6 +4222,51 @@ mod tests {
                 Err(AdminError::BadRequest(why)) => assert!(!why.is_empty()),
                 other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
             }
+        }
+    }
+
+    /// REVIEW28 X-AR2-A6, `POST /admin/admin-token`: a rotation (with the current token) is
+    /// `{sha256}`, a renewal (without one) is `{sha256, renewal: {at, sig}}`. A rotation body with
+    /// no hash named the hash "" and was refused by the hash check; it is a 400 that says what was
+    /// wrong. A body that is no renewal, sent without a valid token, is none for the renewal route:
+    /// the 401 that tells azctl to renew.
+    #[test]
+    fn x_ar2_a6_the_admin_token_bodies_are_typed_requests() {
+        let hash = "ab".repeat(32);
+        let rotate: AdminTokenRequest =
+            request(format!(r#"{{"sha256":"{hash}"}}"#).as_bytes()).unwrap();
+        assert_eq!(rotate.sha256, hash);
+        for bad in [
+            br#"{}"#.as_slice(),
+            br#"{"sha256": 7}"#,
+            br#"{"hash":"x"}"#,
+            b"",
+            b"not json",
+        ] {
+            match request::<AdminTokenRequest>(bad) {
+                Err(AdminError::BadRequest(why)) => assert!(!why.is_empty()),
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
+            }
+        }
+        let renewal =
+            format!(r#"{{"sha256":"{hash}","renewal":{{"at":1700000000,"sig":"c2ln"}}}}"#);
+        let renew = renewal_request(renewal.as_bytes()).expect("a renewal");
+        assert_eq!(
+            (renew.sha256.as_str(), renew.renewal.at),
+            (hash.as_str(), 1_700_000_000)
+        );
+        for not_a_renewal in [
+            format!(r#"{{"sha256":"{hash}"}}"#),
+            r#"{"renewal":{"at":1,"sig":"x"}}"#.to_string(),
+            format!(r#"{{"sha256":"{hash}","renewal":"c2ln"}}"#),
+            format!(r#"{{"sha256":"{hash}","renewal":{{"at":"now","sig":"x"}}}}"#),
+            String::new(),
+            "renew me".to_string(),
+        ] {
+            assert!(
+                renewal_request(not_a_renewal.as_bytes()).is_none(),
+                "{not_a_renewal}"
+            );
         }
     }
 
