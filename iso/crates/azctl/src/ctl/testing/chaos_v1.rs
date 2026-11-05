@@ -2626,7 +2626,10 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The shard needles on a disk: (volume file, offset, header), in volume and offset order.
+/// The needles on a disk: (volume file, offset, header), in volume and offset order. All of them:
+/// a delete record (`is_tombstone`) and a needle marked void (`is_void`: a stray copy the node took
+/// out, or a torn one) are in the list too, and neither holds a shard. What a disk holds as shards
+/// is [`live_shards`] (TR29-stale-disk-returns-strays).
 fn needles(disk_dir: &Path) -> Result<Vec<(PathBuf, u64, ShardHeader)>, String> {
     let dir = shard_volume::shard_dir(disk_dir);
     let mut out = Vec::new();
@@ -9506,10 +9509,11 @@ mod tests {
         );
     }
 
-    /// TESTROUND29 stale-disk-returns ("4 shards of the deleted objects still on azlin-data9"): the node
-    /// takes a stray copy off a disk without a tombstone, by marking its needle void; the bytes stay in
-    /// the volume, the shard is gone. `live_shards` counted such a needle as live, for the disk the node
-    /// had emptied of them within seconds. A tombstone kills its shard; a void needle never held one.
+    /// TR29-stale-disk-returns-strays (TESTROUND29 stale-disk-returns, "4 shards of the deleted objects
+    /// still on azlin-data9"): the node takes a stray copy off a disk without a tombstone, by marking
+    /// its needle void; the bytes stay in the volume, the shard is gone. `live_shards` counted such a
+    /// needle as live, for the disk the node had emptied of them within seconds. A tombstone kills its
+    /// shard; a void needle never held one; a needle with neither mark is still counted.
     #[test]
     fn testround29_a_needle_marked_void_is_no_live_shard() {
         use azlin_proto::needle::{block_hashes, FLAG_TOMBSTONE};
