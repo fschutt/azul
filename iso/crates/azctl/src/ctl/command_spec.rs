@@ -309,7 +309,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("disk state").on(MAP).plan(),
     local("disk weight").on(MAP).plan(),
     local("disk replace").on(MAP).plan(),
-    change("disk compact").on(DISK).plan(),
+    // `--abort` stops a running compaction and asks nothing: the arm asks for the others
+    change("disk compact").on(DISK).plan().arm(),
     read("map show"),
     local("map init").on(MAP),
     local("map rule").on(MAP),
@@ -370,7 +371,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("prices compute"),
     read("prices plan"),
     money("prices apply").on(PRICES).plan(),
-    money("prices rates").on(PRICES).plan(),
+    // without `--ecb`, `--set` or `--reset` it shows the rates and asks nothing: the arm asks for an update
+    money("prices rates").on(PRICES).plan().arm(),
     money("prices schedule").on(PRICES).plan(),
     read("prices competitors show"),
     change("prices competitors seed").on(PRICES).plan(),

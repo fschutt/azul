@@ -122,6 +122,8 @@ fn the_commands_that_ask_in_their_own_arm_are_listed() {
             "key create",
             "creds",
             "node-config",
+            "disk compact",
+            "prices rates",
             "finance yearend",
             "cert setup",
             "image gc"
@@ -384,4 +386,55 @@ fn every_mutating_api_function_is_classified() {
             "call_mut names `{a}`: no changing row of the command table has that path"
         );
     }
+}
+
+// ---- the arms that still guard themselves ----------------------------------------------------------
+
+use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
+
+const ARM_GUARD: &str = "live_guard(&cfg";
+const ARM_GUARD_UNLESS: &str = "live_guard_unless(&cfg";
+
+const STILL_GUARDS: &str = "an arm of `run()` that asked by itself before the table did; the table asks first now (`admit_cli`) and this call finds the run admitted. Delete it with the arm's row checked against its form (a `Live::Arm` row, `backup restore --into-env` and the arms that branch before the guard keep theirs) and lower this count";
+
+/// RF26: the table asks in live before an arm runs, so a new arm does not ask by itself. The arms
+/// that still do are counted and only fall; the ones whose row is `Live::Arm` (they decide by their
+/// arguments), `backup restore --into-env` (it guards another environment than `--env`) and the
+/// arms that return before their guard stay.
+#[test]
+fn no_new_arm_guards_itself_by_hand() {
+    Gate {
+        name: "live_guard in an arm",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: vec![
+            Needle::text(
+                ARM_GUARD,
+                &["            live_guard(&cfg, &e, yes).await?;"],
+                &["async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool)"],
+            ),
+            Needle::text(
+                ARM_GUARD_UNLESS,
+                &["            live_guard_unless(&cfg, dry_run, &e, yes).await?;"],
+                &["async fn live_guard_unless(cfg: &CtlConfig, dry_run: bool)"],
+            ),
+        ],
+        allows: &[
+            Allow::exactly(
+                "iso/crates/azctl/src/ctl/mod.rs",
+                ARM_GUARD,
+                17,
+                STILL_GUARDS,
+            ),
+            Allow::exactly(
+                "iso/crates/azctl/src/ctl/mod.rs",
+                ARM_GUARD_UNLESS,
+                73,
+                STILL_GUARDS,
+            ),
+        ],
+    }
+    .run();
 }
