@@ -581,8 +581,8 @@ fn turso_steps(
     store: bool,
 ) -> Vec<String> {
     let mut steps = vec![
-        format!("make the database {} in the group {group} of the organisation {} at Turso", p.database, p.org),
-        "make a token for azctl that may read and write it".to_string(),
+        format!("make the database {} in the group {group} of the organisation {} at Turso (one of that name that exists already is used as it is: a run that stopped is finished by running it again)", p.database, p.org),
+        "make a token for azctl that may read and write it (one an earlier run kept is kept)".to_string(),
         format!("connect {env} to it: its address in the configuration, the token in this computer's key store"),
     ];
     if store {
@@ -592,13 +592,89 @@ fn turso_steps(
     steps
 }
 
+/// `GET .../databases/{db}`: the database as the Platform API describes it.
+#[must_use]
+pub fn database_url(p: &azlin_token::upkeep::TursoPlatform) -> String {
+    format!("{}/{}", create_url(p), p.database)
+}
+
+/// What a stopped [`turso_create`] says finishes it. There is no command for it (the window's
+/// "Make the control database at Turso" is the only caller), so it names the job.
+const TURSO_CREATE_AGAIN: &str = "make the control database at Turso again with the same organisation, database and group: the database that exists is used as it is, and the steps not done are done";
+
+/// The Platform API's answer to `GET url` (the status and the JSON body, none when it is none),
+/// through the client that trusts the control plane's roots only, as the POSTs do.
+async fn platform_get(
+    p: &azlin_token::upkeep::TursoPlatform,
+    url: &str,
+) -> anyhow::Result<(u16, serde_json::Value)> {
+    let said = |e: &dyn std::fmt::Display| anyhow::anyhow!("Turso Platform API: {e}");
+    let client = azinit::util::http::try_build_client_trusting(
+        std::time::Duration::from_secs(30),
+        None,
+        &azinit::util::http::turso_platform_policy(),
+    )
+    .map_err(|e| said(&e))?;
+    let resp = client
+        .get(url)
+        .bearer_auth(p.api_token.expose().as_str())
+        .send()
+        .await
+        .map_err(|e| said(&e))?;
+    let status = resp.status().as_u16();
+    let body = azinit::util::http::bytes_capped(resp, azinit::util::http::ANSWER_MAX)
+        .await
+        .map_err(|e| said(&e))?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+}
+
+/// The host name of the database `p.database` that exists already (Turso answered 409 to making
+/// it): what the next steps connect to.
+///
+/// # Errors
+/// Turso not answering, or not telling the address (`refused`: connect it by hand).
+async fn existing_host(p: &azlin_token::upkeep::TursoPlatform) -> anyhow::Result<String> {
+    let (status, body) = platform_get(p, &database_url(p)).await?;
+    created_host(&body)
+        .filter(|_| (200..300).contains(&status))
+        .ok_or_else(|| {
+            out::err(
+                out::REFUSED,
+                format!(
+                    "a database {} exists already in {}, and Turso does not tell its address (status {status}): connect it instead",
+                    p.database, p.org
+                ),
+            )
+        })
+}
+
+/// A token of the Platform API's answer, or why there is none (`<what>: <Turso's reason>`).
+fn minted(status: u16, answer: &[u8], what: &str) -> anyhow::Result<String> {
+    let t: serde_json::Value = serde_json::from_slice(answer).unwrap_or_default();
+    match (status, t["jwt"].as_str()) {
+        (200..=299, Some(jwt)) => Ok(jwt.to_string()),
+        _ => {
+            let why = t["error"]
+                .as_str()
+                .map_or_else(|| format!("status {status}"), str::to_string);
+            Err(out::err(out::REFUSED, format!("{what}: {why}")))
+        }
+    }
+}
+
 /// Makes `env`'s control database at Turso through its Platform API (`p`: the token, the
 /// organisation and the new database's name; `group`: Turso's group it goes into), connects the
 /// environment to it and keeps the Platform API's facts in the secrets store for the servers'
 /// tokens. The plan (`dry_run`) changes nothing.
 ///
+/// A run that stopped halfway is finished by running it again with the same names (REVIEW28
+/// C2-18): the database that exists is used as it is (unless `env` is connected to another one),
+/// azctl's token an earlier run kept is kept, and the secrets are kept before the watcher's token
+/// is asked, so a refusal of that one leaves the rest done. The error of a run that stopped lists
+/// what it had done and says what to run.
+///
 /// # Errors
-/// Turso refusing (a name taken, a token without the right), the key store or the configuration.
+/// Turso refusing (a token without the right), the key store or the configuration.
 pub async fn turso_create(
     cfg: &mut CtlConfig,
     env: &str,
@@ -623,97 +699,104 @@ pub async fn turso_create(
         return Ok(a);
     }
     let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
+    let api = p.api_token.expose().as_str();
+    let platform = |e: String| anyhow::anyhow!("Turso Platform API: {e}");
+    let mut progress = out::Progress::new();
+    progress.next(TURSO_CREATE_AGAIN);
     let body = serde_json::to_vec(&json!({ "name": p.database, "group": group }))?;
     let (status, answer) = http
-        .post_json(&create_url(p), Some(p.api_token.expose().as_str()), body)
+        .post_json(&create_url(p), Some(api), body)
         .await
-        .map_err(|e| anyhow::anyhow!("Turso Platform API: {e}"))?;
+        .map_err(platform)?;
     let v: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
-    if status == 409 {
-        return Err(out::err(
-            out::REFUSED,
-            format!(
-                "a database {} exists already in {}: connect it instead",
-                p.database, p.org
-            ),
+    let host = if status == 409 {
+        // the database is there: a run of this command that stopped after making it, or one made
+        // by hand. It is used as it is, unless this environment is connected to another database
+        // (then the name is somebody else's, and connecting is the operator's call)
+        let host = existing_host(p).await?;
+        let there = format!("libsql://{host}");
+        if let Some(other) = cfg
+            .env_config(env)
+            .turso_url
+            .filter(|connected| *connected != there)
+        {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "a database {} exists already in {}, and {env} is connected to {other}: connect it instead",
+                    p.database, p.org
+                ),
+            ));
+        }
+        a.warnings.push(format!(
+            "the database {} existed already in {}: it was used as it is",
+            p.database, p.org
         ));
-    }
-    if !(200..300).contains(&status) {
+        host
+    } else if !(200..300).contains(&status) {
         let why = v["error"]
             .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("status {status}"));
+            .map_or_else(|| format!("status {status}"), str::to_string);
         return Err(out::err(
             out::REFUSED,
             format!("Turso refused the database: {why}"),
         ));
-    }
-    let host = created_host(&v)
-        .ok_or_else(|| anyhow::anyhow!("Turso named no host for the new database"))?;
-    let (status, answer) = http
-        .post_json(
-            &ctl_token_url(p),
-            Some(p.api_token.expose().as_str()),
-            b"{}".to_vec(),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("Turso Platform API: {e}"))?;
-    let t: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
-    let token = match (status, t["jwt"].as_str()) {
-        (200..=299, Some(jwt)) => jwt.to_string(),
-        _ => {
-            let why = t["error"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("status {status}"));
-            return Err(out::err(
-                out::REFUSED,
-                format!("Turso made the database but no token: {why}"),
-            ));
-        }
+    } else {
+        progress.did(format!(
+            "Turso made the database {} in the organisation {}",
+            p.database, p.org
+        ));
+        created_host(&v).ok_or_else(|| {
+            progress.fail(anyhow::anyhow!("Turso named no host for the new database"))
+        })?
     };
     let url = format!("libsql://{host}");
-    connect(cfg, env, &url, Some(&token), false)?;
-    // the watcher's own token: its tables only (C41)
-    let watcher_token = if store {
-        let (wurl, body) = watcher_token_request(p);
-        let (status, answer) = http
-            .post_json(&wurl, Some(p.api_token.expose().as_str()), body)
-            .await
-            .map_err(|e| anyhow::anyhow!("Turso Platform API: {e}"))?;
-        let t: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
-        match (status, t["jwt"].as_str()) {
-            (200..=299, Some(jwt)) => jwt.to_string(),
-            _ => {
-                let why = t["error"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("status {status}"));
-                return Err(out::err(
-                    out::REFUSED,
-                    format!("Turso made the database but no token for the watcher: {why}"),
-                ));
-            }
-        }
+    // azctl's own token is made once: a run that stopped after `connect` kept it
+    let kept = (cfg.env_config(env).turso_url.as_deref() == Some(url.as_str()))
+        .then(|| keychain::get(&secret_name(env, "turso-token")))
+        .flatten()
+        .filter(|t| !t.trim().is_empty());
+    let token = if let Some(t) = kept {
+        t
     } else {
-        String::new()
+        let (status, answer) = http
+            .post_json(&ctl_token_url(p), Some(api), b"{}".to_vec())
+            .await
+            .map_err(|e| progress.fail(platform(e)))?;
+        minted(status, &answer, "Turso gave no token for the database")
+            .map_err(|e| progress.fail(e))?
     };
+    progress.check(connect(cfg, env, &url, Some(&token), false))?;
+    progress.did(format!(
+        "connected {env} to {url}: its address in the configuration, the token in this computer's key store"
+    ));
     if store {
         for (key, value) in [
-            (
-                "token-server.turso_api_token",
-                p.api_token.expose().as_str(),
-            ),
+            ("token-server.turso_api_token", api),
             ("token-server.turso_org", p.org.as_str()),
             ("token-server.turso_database", p.database.as_str()),
             // the Workers reach the control database with its address and the token just made
             ("token-server.control_url", url.as_str()),
             ("token-server.control_token", token.as_str()),
             ("watcher.control_url", url.as_str()),
-            ("watcher.control_token", watcher_token.as_str()),
         ] {
-            super::secrets::set(cfg, &format!("{env}/{key}"), value)?;
+            progress.check(super::secrets::set(cfg, &format!("{env}/{key}"), value))?;
         }
+        progress.did("kept the Platform API's token, the organisation, the database, its address and azctl's token in the secrets store, for the token server and the watcher");
+        // the watcher's own token: its tables only (C41); asked once the rest is kept
+        let (wurl, body) = watcher_token_request(p);
+        let (status, answer) = http
+            .post_json(&wurl, Some(api), body)
+            .await
+            .map_err(|e| progress.fail(platform(e)))?;
+        let watcher_token = minted(status, &answer, "Turso gave no token for the watcher")
+            .map_err(|e| progress.fail(e))?;
+        progress.check(super::secrets::set(
+            cfg,
+            &format!("{env}/watcher.control_token"),
+            &watcher_token,
+        ))?;
+        progress.did("kept the watcher's own token in the secrets store");
     }
     a.finish(json!({ "env": env, "url": url, "database": p.database }));
     Ok(a)

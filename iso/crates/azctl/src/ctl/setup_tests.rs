@@ -812,3 +812,312 @@ async fn x_ar3_n3_the_encryption_status_is_unknown_when_the_key_store_cannot_be_
     assert_eq!(state(&doc, "secrets-store"), Some(Seal::Unknown));
     assert_eq!(state(&doc, "token-master"), Some(Seal::Unknown));
 }
+
+// ---- C2-18: a stopped `turso_create` is finished by running it again --------------------------
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::Arc;
+
+use super::super::stub_http::{Reply, StubServer};
+
+const HOST: &str = "azlin-trial-acme.turso.io";
+const MAKE: &str = "/v1/organizations/acme/databases";
+const DESCRIBE: &str = "/v1/organizations/acme/databases/azlin-trial";
+const CTL_TOKEN: &str =
+    "/v1/organizations/acme/databases/azlin-trial/auth/tokens?authorization=full-access";
+const WATCHER_TOKEN: &str = "/v1/organizations/acme/databases/azlin-trial/auth/tokens";
+
+/// Turso's Platform API as far as `turso_create` asks it: it makes the database once and answers
+/// 409 to the next making, describes it, and makes azctl's token and the watcher's (each numbered,
+/// so a test sees which one was kept); a token request is refused (500) while its refusals are
+/// not spent.
+#[derive(Default)]
+struct PlatformApi {
+    made: AtomicBool,
+    hides_it: AtomicBool,
+    ctl_refusals: AtomicUsize,
+    watcher_refusals: AtomicUsize,
+    ctl_tokens: AtomicUsize,
+    watcher_tokens: AtomicUsize,
+}
+
+impl PlatformApi {
+    fn serve(self: &Arc<Self>) -> StubServer {
+        let api = self.clone();
+        StubServer::start(move |r| {
+            let refuses =
+                |n: &AtomicUsize| n.try_update(SeqCst, SeqCst, |v| v.checked_sub(1)).is_ok();
+            let token = |kind: &str, n: &AtomicUsize| {
+                Reply::json(
+                    200,
+                    json!({ "jwt": format!("{kind}-token-{}", n.fetch_add(1, SeqCst) + 1) }),
+                )
+            };
+            match (r.method.as_str(), r.path.as_str()) {
+                ("POST", MAKE) if api.made.swap(true, SeqCst) => {
+                    Reply::json(409, json!({ "error": "database already exists" }))
+                }
+                ("POST", MAKE) => Reply::json(
+                    200,
+                    json!({ "database": { "DbId": "d1", "Hostname": HOST, "Name": "azlin-trial" } }),
+                ),
+                ("GET", DESCRIBE) if api.hides_it.load(SeqCst) => {
+                    Reply::json(404, json!({ "error": "no such database" }))
+                }
+                ("GET", DESCRIBE) => Reply::json(
+                    200,
+                    json!({ "database": { "DbId": "d1", "Hostname": HOST, "Name": "azlin-trial" } }),
+                ),
+                ("POST", CTL_TOKEN) if refuses(&api.ctl_refusals) => {
+                    Reply::json(500, json!({ "error": "try again" }))
+                }
+                ("POST", CTL_TOKEN) => token("ctl", &api.ctl_tokens),
+                ("POST", WATCHER_TOKEN) if refuses(&api.watcher_refusals) => {
+                    Reply::json(500, json!({ "error": "try again" }))
+                }
+                ("POST", WATCHER_TOKEN) => token("watcher", &api.watcher_tokens),
+                _ => Reply::text(404, "no such route"),
+            }
+        })
+    }
+}
+
+/// How often the stand-in was asked `method path`.
+fn asked(server: &StubServer, method: &str, path: &str) -> usize {
+    server
+        .seen()
+        .iter()
+        .filter(|s| s.method == method && s.path == path)
+        .count()
+}
+
+/// C2-18: the watcher's token is refused after the database, the connection and the secrets are
+/// done. The error lists what was done and says what to run; the re-run uses the database that
+/// exists, keeps azctl's token the first run made (a second one never ends either), and finishes
+/// the watcher's. The secrets were kept before the watcher's token was asked: the first run's
+/// refusal left them, where the seven were written after it and none was.
+#[tokio::test]
+async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_running_it_again() {
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    let api = Arc::new(PlatformApi::default());
+    api.watcher_refusals.store(1, SeqCst);
+    let server = api.serve();
+    let p = azlin_token::upkeep::TursoPlatform {
+        base: Some(server.base.clone()),
+        ..platform()
+    };
+    let url = format!("libsql://{HOST}");
+
+    // the plan asks Turso nothing
+    let plan = turso_create(&mut cfg, "trial", &p, "default", true)
+        .await
+        .expect("a plan");
+    assert!(plan.dry_run);
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+
+    let e = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect_err("the watcher's token was refused");
+    let said = format!("{e:#}");
+    assert!(said.contains("no token for the watcher"), "{said}");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{said}");
+    let half = e
+        .downcast_ref::<out::HalfDone>()
+        .expect("C2-18: the error says what was done");
+    assert_eq!(
+        half.completed.len(),
+        3,
+        "the database, the connection and the secrets: {:?}",
+        half.completed
+    );
+    assert!(
+        half.next.as_deref().is_some_and(|n| n.contains("again")),
+        "C2-18: the error says what finishes it: {half:?}"
+    );
+    assert_eq!(
+        cfg.env_config("trial").turso_url.as_deref(),
+        Some(url.as_str()),
+        "connected"
+    );
+    assert_eq!(
+        keys.held("trial/turso-token").as_deref(),
+        Some("ctl-token-1")
+    );
+    for (key, want) in [
+        ("token-server.turso_org", "acme"),
+        ("token-server.turso_database", "azlin-trial"),
+        ("token-server.control_url", url.as_str()),
+        ("token-server.control_token", "ctl-token-1"),
+        ("watcher.control_url", url.as_str()),
+    ] {
+        assert_eq!(
+            secrets::get(&cfg, &format!("trial/{key}")).unwrap_or_default(),
+            want,
+            "C2-18: {key} was not kept before the watcher's token was asked"
+        );
+    }
+    assert!(
+        secrets::get(&cfg, "trial/watcher.control_token").is_err(),
+        "the watcher's token was never made"
+    );
+
+    // the re-run: the database that exists is used, nothing is made twice that does not need to be
+    let done = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect("C2-18: the re-run was refused with 409");
+    assert!(
+        done.warnings.iter().any(|w| w.contains("existed already")),
+        "{:?}",
+        done.warnings
+    );
+    assert_eq!(done.result["url"], url.as_str());
+    assert_eq!(
+        secrets::get(&cfg, "trial/watcher.control_token").unwrap(),
+        "watcher-token-1"
+    );
+    assert_eq!(
+        keys.held("trial/turso-token").as_deref(),
+        Some("ctl-token-1"),
+        "azctl's token is the first run's"
+    );
+    assert_eq!(asked(&server, "POST", MAKE), 2);
+    assert_eq!(asked(&server, "GET", DESCRIBE), 1);
+    assert_eq!(
+        asked(&server, "POST", CTL_TOKEN),
+        1,
+        "C2-18: the re-run made another token that never ends"
+    );
+    assert_eq!(asked(&server, "POST", WATCHER_TOKEN), 2);
+}
+
+/// C2-18: azctl's token is refused right after the database was made. The error says the database
+/// was made and what to run; the re-run finds the database (Turso answers 409 to making it
+/// again), makes the token and finishes the rest. Before, the re-run was told "connect it
+/// instead" and the operator had to mint the tokens by hand.
+#[tokio::test]
+async fn c2_18_a_turso_create_that_stopped_before_the_token_picks_the_database_up_on_the_rerun() {
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    let api = Arc::new(PlatformApi::default());
+    api.ctl_refusals.store(1, SeqCst);
+    let server = api.serve();
+    let p = azlin_token::upkeep::TursoPlatform {
+        base: Some(server.base.clone()),
+        ..platform()
+    };
+    let url = format!("libsql://{HOST}");
+
+    let e = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect_err("azctl's token was refused");
+    let said = format!("{e:#}");
+    assert!(said.contains("no token for the database"), "{said}");
+    let half = e
+        .downcast_ref::<out::HalfDone>()
+        .expect("C2-18: the database was made, the error says so");
+    assert_eq!(half.completed.len(), 1, "{:?}", half.completed);
+    assert!(
+        half.completed[0].contains("made the database"),
+        "{:?}",
+        half.completed
+    );
+    assert!(half.next.is_some(), "{half:?}");
+    assert_eq!(cfg.env_config("trial").turso_url, None, "not connected yet");
+    assert_eq!(keys.held("trial/turso-token"), None);
+
+    let done = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect("C2-18: the re-run was refused with 409");
+    assert_eq!(done.result["database"], "azlin-trial");
+    assert_eq!(
+        cfg.env_config("trial").turso_url.as_deref(),
+        Some(url.as_str())
+    );
+    assert_eq!(
+        keys.held("trial/turso-token").as_deref(),
+        Some("ctl-token-1")
+    );
+    assert_eq!(
+        secrets::get(&cfg, "trial/token-server.control_token").unwrap(),
+        "ctl-token-1"
+    );
+    assert_eq!(
+        secrets::get(&cfg, "trial/watcher.control_token").unwrap(),
+        "watcher-token-1"
+    );
+    assert_eq!(
+        asked(&server, "POST", CTL_TOKEN),
+        2,
+        "one refused, one made"
+    );
+    assert_eq!(asked(&server, "GET", DESCRIBE), 1);
+}
+
+/// C2-18: a database of that name is used as it is only when this environment is not connected to
+/// another one, and only when Turso tells its address. Else the old answer stands (connect it
+/// yourself), nothing was changed and no token was made for a database that may be somebody else's.
+#[tokio::test]
+async fn c2_18_a_database_of_that_name_is_not_taken_over_another_connection_or_an_unknown_address()
+{
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    let api = Arc::new(PlatformApi::default());
+    api.made.store(true, SeqCst);
+    let server = api.serve();
+    let p = azlin_token::upkeep::TursoPlatform {
+        base: Some(server.base.clone()),
+        ..platform()
+    };
+
+    // connected to another database
+    cfg.set("envs.trial.turso_url", "libsql://elsewhere-acme.turso.io")
+        .unwrap();
+    let e = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect_err("trial is connected to another database");
+    let said = format!("{e:#}");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{said}");
+    assert!(
+        said.contains("libsql://elsewhere-acme.turso.io") && said.contains("connect it instead"),
+        "{said}"
+    );
+    assert!(
+        e.downcast_ref::<out::HalfDone>().is_none(),
+        "nothing was done: {said}"
+    );
+
+    // Turso does not tell the address
+    cfg.set("envs.trial.turso_url", "").unwrap();
+    api.hides_it.store(true, SeqCst);
+    let e = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect_err("no address");
+    let said = format!("{e:#}");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{said}");
+    assert!(said.contains("does not tell its address"), "{said}");
+
+    assert_eq!(
+        asked(&server, "POST", CTL_TOKEN),
+        0,
+        "no token for a database not taken"
+    );
+    assert_eq!(asked(&server, "POST", WATCHER_TOKEN), 0);
+    assert_eq!(keys.held("trial/turso-token"), None);
+    assert!(secrets::get(&cfg, "trial/token-server.control_url").is_err());
+}
