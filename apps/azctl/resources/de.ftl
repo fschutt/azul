@@ -4084,3 +4084,10 @@ azctl-stop-go = Anhalten
 azctl-stop-warn = Es bleibt womöglich halb erledigt.
 azctl-frame-stopping = Hält an: { $label } ({ $duration })
 azctl-frame-stopping-tip = Wartet, bis der laufende Schritt zu Ende ist.
+
+azctl-quit-title = AzCtl beenden?
+azctl-quit-key = Der Wiederherstellungsschlüssel ist noch nicht gesichert. Wenn Sie jetzt beenden, ist er für immer weg.
+azctl-quit-running = { $label } läuft noch. Wenn Sie jetzt beenden, hält es dort an, wo es steht; was es schon getan hat, bleibt.
+azctl-quit-stay = Offen lassen
+azctl-quit-go = Beenden
+azctl-quit-warn = Beenden lässt sich nicht rückgängig machen.

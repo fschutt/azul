@@ -4086,3 +4086,10 @@ azctl-stop-go = Stop
 azctl-stop-warn = It may be left half done.
 azctl-frame-stopping = Stopping: { $label } ({ $duration })
 azctl-frame-stopping-tip = Waiting for the current step to end.
+
+azctl-quit-title = Quit AzCtl?
+azctl-quit-key = The recovery key is not stored yet. If you quit now, it is gone for good.
+azctl-quit-running = { $label } is still running. If you quit now, it stops where it is; what it already did stays.
+azctl-quit-stay = Keep open
+azctl-quit-go = Quit
+azctl-quit-warn = Quitting cannot be undone.

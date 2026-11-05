@@ -22,6 +22,9 @@ servers, a scheduled backup) runs as `AzCtl --cli <azctl arguments>`. Cancel sto
 next step; on a running change (an order, a provisioning, a publish) it asks first, because what the
 change already did stays done, and the change is waited for, shown as stopping, until its step ends.
 The same thing cannot be started twice: while an order runs, its Plan and Confirm say so.
+Closing the window (the red button, Cmd-Q) asks first while the recovery key of a new secrets
+identity has not been ticked as stored, or a change is running: the question says what quitting
+loses, and Keep open is the default.
 
 ## Overview
 

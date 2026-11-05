@@ -59,9 +59,13 @@
 //! only, `--cli <azctl arguments>`: one azctl command without a window ([`run_cli`]).
 //!
 //! Keys: Mod+1 .. Mod+9 and Mod+0 the first ten pages, F5 refresh, Escape closes the open
-//! question (the confirm, the stop question), else stops the page's running command - a read at
-//! once, a change after it asked - Mod+, the settings, F1 the shortcuts; Tab walks the sidebar
-//! and the page, Enter / Space act on the focused row or button.
+//! question (the confirm, the stop question, the quit question), else stops the page's running
+//! command - a read at once, a change after it asked - Mod+, the settings, F1 the shortcuts; Tab
+//! walks the sidebar and the page, Enter / Space act on the focused row or button.
+//!
+//! The window asks before it closes (the title bar's button, Cmd-Q, Alt+F4) while the recovery
+//! key's step is open and the key is not ticked as stored, or a change runs: azul's `CloseGuard`
+//! holds the close and AzCtl's own question over the window says what quitting loses ([`jobs`]).
 //!
 //! On stdout, for scripts (`apps/azctl/e2e/azctl_gui_e2e.py`): `AZCTL_READY <library|fake path>`
 //! when the window is up (the linked azctl, or the E2E's fake, [`runner::FAKE_VAR`]), `AZCTL_ENV
@@ -72,7 +76,8 @@
 //! for what a command answered, `AZCTL_PLANNING <action>`, `AZCTL_PLAN <action>` (the confirm
 //! opens), `AZCTL_CONFIRM <action>`, `AZCTL_DECLINED <action>`, `AZCTL_ACTION <action>
 //! <done|failed>`, `AZCTL_CANCEL <job>`, `AZCTL_STOP_ASKED <job>` (Cancel on a running change
-//! asks first), `AZCTL_STOP_KEPT` (it goes on), `AZCTL_BUSY <name>` (the same thing runs: nothing
+//! asks first), `AZCTL_STOP_KEPT` (it goes on), `AZCTL_QUIT_ASKED` (a close was held),
+//! `AZCTL_QUIT_KEPT` (the window stays), `AZCTL_QUIT` (the person quit), `AZCTL_BUSY <name>` (the same thing runs: nothing
 //! started), `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`,
 //! `AZCTL_LOCAL <state> <up>/<total>` when the status light changes, `AZCTL_COPIED <what>` (a
 //! copy button; never the value).
@@ -129,7 +134,7 @@ use std::{
 };
 
 use azul::{
-    callbacks::WriteBackCallbackType,
+    callbacks::{CloseGuardDirtyCheckCallbackType, CloseGuardOnEventCallbackType, WriteBackCallbackType},
     dialog::{FileDialog, FileOpenResult},
     option::OptionFileTypeList,
     dom::{ClipboardContent, VirtualKeyCode},
@@ -140,16 +145,17 @@ use azul::{
     time::SystemTimeDiff,
     vec::StyledTextRunVec,
     widgets::{
-        DataTableCell, DataTableCellRef, DataTableEvent, DataTableView, ModalState,
-        OnTextInputReturn, SegmentedState, StandardDialogEvent, StandardDialogEventKind,
-        TextInputState, TextInputValid,
+        CloseGuard, CloseGuardDocumentState, CloseGuardEvent, CloseGuardEventKind, DataTableCell,
+        DataTableCellRef, DataTableEvent, DataTableView, ModalState, OnTextInputReturn,
+        SegmentedState, StandardDialogEvent, StandardDialogEventKind, TextInputState,
+        TextInputValid,
     },
 };
 use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
 
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
-    jobs::{Admit, Ending, EscapeDoes, FlightKey, Held, JobBook, Stop, Taken},
+    jobs::{Admit, Ending, EscapeDoes, FlightKey, Held, JobBook, QuitReason, Stop, Taken},
     l10n::{t, t_args, t_label, Arg},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
@@ -342,6 +348,15 @@ pub const STOP_KEEP: usize = 0;
 
 /// The stop question's Stop: its place among [`STOP_BUTTONS`].
 pub const STOP_GO: usize = 1;
+
+/// The quit question's buttons, left to right: Keep open (the one Enter presses) and Quit.
+pub const QUIT_BUTTONS: [&str; 2] = ["azctl-quit-stay", "azctl-quit-go"];
+
+/// The quit question's Keep open: its place among [`QUIT_BUTTONS`].
+pub const QUIT_STAY: usize = 0;
+
+/// The quit question's Quit: its place among [`QUIT_BUTTONS`].
+pub const QUIT_GO: usize = 1;
 
 /// What the last action came to, shown on its page.
 #[derive(Debug, Clone, PartialEq)]
@@ -594,6 +609,11 @@ pub struct AzCtl {
     /// The running change whose Stop is being asked about (Cancel or Escape on it): what it
     /// already did stays done, so it stops only on the person's word.
     pub stop_ask: Option<u64>,
+    /// A close was asked while the window holds something quitting loses: the question is open.
+    pub quit_asked: bool,
+    /// The person answered "Quit": the next close request passes the guard. It stays set - the
+    /// process is on its way out.
+    pub quit_confirmed: bool,
 }
 
 impl AzCtl {
@@ -664,16 +684,28 @@ impl AzCtl {
     #[must_use]
     pub fn escape(&self) -> EscapeDoes {
         let newest = self.long_jobs(self.page).map(|j| j.id).max();
-        jobs::escape_does(false, self.stop_ask.is_some(), self.confirm.is_some(), newest)
+        jobs::escape_does(self.quit_asked, self.stop_ask.is_some(), self.confirm.is_some(), newest)
+    }
+
+    /// What quitting now would lose, if anything ([`jobs::JobBook::quit_gate`]): the recovery
+    /// key's step while the key is not ticked as stored, or a change in flight. Memory only: no
+    /// keychain, no signing, no job is touched.
+    #[must_use]
+    pub fn quit_reason(&self) -> Option<QuitReason> {
+        let key_open = self.recovery.as_ref().is_some_and(|r| !r.can_close());
+        self.book().quit_gate(key_open)
     }
 
     /// A question goes when what it asked about is gone: the job it asked to stop ended or is
-    /// stopping already.
+    /// stopping already, the key was ticked as stored, the change ended.
     pub fn settle_questions(&mut self) {
         if let Some(id) = self.stop_ask {
             if !self.jobs.iter().any(|j| j.id == id && !j.stopping()) {
                 self.stop_ask = None;
             }
+        }
+        if self.quit_asked && self.quit_reason().is_none() {
+            self.quit_asked = false;
         }
     }
 
@@ -3376,6 +3408,84 @@ pub extern "C" fn on_stop_answer(mut data: RefAny, _info: CallbackInfo, event: S
     Update::RefreshDom
 }
 
+/// The quit question's Keep open (or its close, or Escape): the window stays.
+fn keep_open(s: &mut AzCtl) {
+    if std::mem::take(&mut s.quit_asked) {
+        println!("AZCTL_QUIT_KEPT");
+    }
+}
+
+/// Whether a close request is held now: quitting would lose something and the person has not
+/// answered "Quit".
+fn close_is_held(s: &AzCtl) -> bool {
+    !s.quit_confirmed && s.quit_reason().is_some()
+}
+
+/// The close guard asks this when a close arrives (the title bar's button, Cmd-Q, Alt+F4, the
+/// app's own close): does the window hold something quitting loses? A close the person answered
+/// "Quit" to passes.
+extern "C" fn quit_dirty(mut data: RefAny, _info: CallbackInfo) -> CloseGuardDocumentState {
+    match data.downcast_ref::<AzCtl>() {
+        Some(s) if close_is_held(&s) => CloseGuardDocumentState::Unsaved,
+        _ => CloseGuardDocumentState::Saved,
+    }
+}
+
+/// What the guard said, in the state: a held close opens AzCtl's own question. (The guard's own
+/// question is never shown - `asking` stays false - because two of its three buttons would do
+/// the same; its Save and Discard cannot come, and close ours if they do.)
+fn guard_said(s: &mut AzCtl, kind: CloseGuardEventKind) {
+    match kind {
+        CloseGuardEventKind::Ask => {
+            s.quit_asked = true;
+            println!("AZCTL_QUIT_ASKED");
+        }
+        CloseGuardEventKind::Save | CloseGuardEventKind::Discard | CloseGuardEventKind::Cancel => {
+            s.quit_asked = false;
+        }
+    }
+}
+
+extern "C" fn on_quit_guard(mut data: RefAny, _info: CallbackInfo, event: CloseGuardEvent) -> Update {
+    let Some(mut s) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    guard_said(&mut s, event.kind);
+    Update::RefreshDom
+}
+
+/// The quit question's Quit, in the state: the close it raises passes the guard.
+fn quit_chosen(s: &mut AzCtl) {
+    s.quit_confirmed = true;
+    s.quit_asked = false;
+    println!("AZCTL_QUIT");
+}
+
+/// The quit question's answer: Quit closes the window (the close it raises passes the guard),
+/// Keep open leaves it.
+pub extern "C" fn on_quit_answer(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    let Some(mut s) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    match (event.kind, event.index) {
+        (StandardDialogEventKind::Button, QUIT_GO) => {
+            quit_chosen(&mut s);
+            info.close_window();
+        }
+        (StandardDialogEventKind::Button | StandardDialogEventKind::Cancel, _) => keep_open(&mut s),
+        _ => return Update::DoNothing,
+    }
+    Update::RefreshDom
+}
+
+/// The quit question's own close (its close button, a click outside): the window stays.
+pub extern "C" fn on_quit_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut s) = data.downcast_mut::<AzCtl>() {
+        keep_open(&mut s);
+    }
+    Update::RefreshDom
+}
+
 /// The stop question's own close (its close button, a click outside): the change goes on.
 pub extern "C" fn on_stop_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
     if let Some(mut s) = data.downcast_mut::<AzCtl>() {
@@ -3418,6 +3528,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     {
         if let Some(mut s) = data.downcast_mut::<AzCtl>() {
             match escape {
+                EscapeDoes::KeepOpen => keep_open(&mut s),
                 EscapeDoes::KeepRunning => keep_running(&mut s),
                 _ => decline(&mut s),
             }
@@ -3563,12 +3674,22 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(r) = s.recovery.as_ref() {
         column.add_child(ui::recovery_dom(r, &app));
     }
-    // the question before a running change is stopped: the newest layer, so it is on top
+    // the question before a running change is stopped, and the one before the window closes: the
+    // newest layer, so it is on top
     if let Some(q) = ui::stop_dom(s, &app) {
         column.add_child(q);
     }
+    if let Some(q) = ui::quit_dom(s, &app) {
+        column.add_child(q);
+    }
+    // A close of the window (the title bar's button, Cmd-Q, Alt+F4) is held while the recovery
+    // key's step is open or a change runs: the question above asks. (A1-1)
+    let guarded = CloseGuard::create(column, "")
+        .with_dirty_check(app.clone(), quit_dirty as CloseGuardDirtyCheckCallbackType)
+        .with_on_event(app.clone(), on_quit_guard as CloseGuardOnEventCallbackType)
+        .dom();
     // The scope as the window's body: no UA margin, the full window height.
-    ShellThemeScope::create(column)
+    ShellThemeScope::create(guarded)
         .with_accent(ShellThemeAccent::Slate)
         .body()
         .with_callback(
@@ -3661,6 +3782,8 @@ pub fn start() {
         start_after_wipe: false,
         held: Held::default(),
         stop_ask: None,
+        quit_asked: false,
+        quit_confirmed: false,
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
@@ -3725,6 +3848,8 @@ mod tests {
             start_after_wipe: false,
             held: Held::default(),
             stop_ask: None,
+            quit_asked: false,
+            quit_confirmed: false,
         }
     }
 
@@ -3846,6 +3971,98 @@ mod tests {
 
     fn order_request() -> ActionRequest {
         ActionRequest { kind: ActionKind::BlockOrder, args: words(&["block", "order"]) }
+    }
+
+    /// A step of the recovery key, open and not ticked as stored.
+    fn key_step(stored: bool) -> recovery::RecoveryStep {
+        recovery::RecoveryStep {
+            key: azctl::api::RecoveryKey::new("AGE-SECRET-KEY-1T"),
+            public_key: "age1x".to_string(),
+            stored,
+        }
+    }
+
+    /// A1-1: the recovery key of a new secrets identity is shown once and held by nothing else;
+    /// a close with its step open and the key not ticked as stored is held. Ticking it costs
+    /// nothing, and the step then closes with its Close.
+    #[test]
+    fn a1_1_quitting_costs_the_recovery_key_until_it_is_ticked() {
+        let mut s = windowless();
+        assert_eq!(s.quit_reason(), None);
+        s.recovery = Some(key_step(false));
+        assert_eq!(s.quit_reason(), Some(QuitReason::RecoveryKey));
+        assert!(close_is_held(&s));
+        s.recovery = Some(key_step(true));
+        assert_eq!(s.quit_reason(), None, "a ticked step loses nothing: the key is kept");
+        assert!(!close_is_held(&s));
+    }
+
+    /// A1-1: a confirmed change or a form's save costs the quit - running or stopping - and a
+    /// read (the 5 s status poll is one), a plan and a stream cost nothing.
+    #[test]
+    fn a1_1_quitting_costs_a_running_change_not_a_read_a_plan_or_a_stream() {
+        l10n::in_english();
+        let mut s = windowless();
+        s.jobs.push(in_flight(1, Purpose::Fetch { key: "dev-quick".into() }, &["dev", "status", "--quick"], "dev"));
+        s.jobs.push(in_flight(2, Purpose::Plan(order_request()), &["block", "order", "--dry-run"], "dev"));
+        s.jobs.push(in_flight(3, Purpose::Follow, &["logs", "--follow"], "dev"));
+        assert_eq!(s.quit_reason(), None, "nothing is lost by quitting under a read");
+        s.jobs.push(in_flight(4, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev"));
+        assert_eq!(s.quit_reason(), Some(QuitReason::Running("Order servers".to_string())));
+        s.jobs[3].cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            s.quit_reason(),
+            Some(QuitReason::Running("Order servers".to_string())),
+            "a change asked to stop is not gone until it ends"
+        );
+        s.jobs.truncate(3);
+        s.jobs.push(in_flight(5, Purpose::Submit { label: "config set".into() }, &["config", "set", "k", "v"], "dev"));
+        assert!(s.quit_reason().is_some(), "a form's save is a change");
+    }
+
+    /// A1-1: the question goes when its cause is gone; a held close asks, a quit passes.
+    #[test]
+    fn a1_1_the_quit_question_goes_when_its_cause_is_gone_and_a_quit_passes_the_guard() {
+        let mut s = windowless();
+        s.recovery = Some(key_step(false));
+        guard_said(&mut s, CloseGuardEventKind::Ask);
+        assert!(s.quit_asked, "the guard held a close: the question opens");
+        s.settle_questions();
+        assert!(s.quit_asked, "its cause is still there");
+        s.recovery = Some(key_step(true));
+        s.settle_questions();
+        assert!(!s.quit_asked, "the key was ticked: nothing to ask");
+        // the guard's own answers close our question; the person's Quit lets the next close pass
+        s.recovery = Some(key_step(false));
+        guard_said(&mut s, CloseGuardEventKind::Ask);
+        guard_said(&mut s, CloseGuardEventKind::Cancel);
+        assert!(!s.quit_asked);
+        guard_said(&mut s, CloseGuardEventKind::Ask);
+        assert!(close_is_held(&s));
+        quit_chosen(&mut s);
+        assert!(!s.quit_asked && !close_is_held(&s), "the close that Quit raises is not held again");
+        // Keep open leaves the window and clears the question
+        let mut kept = windowless();
+        kept.recovery = Some(key_step(false));
+        guard_said(&mut kept, CloseGuardEventKind::Ask);
+        keep_open(&mut kept);
+        assert!(!kept.quit_asked && close_is_held(&kept), "the next close asks again");
+    }
+
+    /// A1-1 and A1-2: the quit question is the newest layer: Escape keeps the window open and
+    /// stops no job.
+    #[test]
+    fn a1_1_escape_closes_the_quit_question_before_it_can_stop_a_job() {
+        let mut s = windowless();
+        s.recovery = Some(key_step(false));
+        let mut change = in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev");
+        change.long = true;
+        change.page = s.page;
+        s.jobs.push(change);
+        s.stop_ask = Some(2);
+        s.quit_asked = true;
+        assert_eq!(s.escape(), EscapeDoes::KeepOpen);
+        assert!(!s.jobs[0].stopping());
     }
 
     /// A1-2: Cancel and Escape dropped a confirmed multi-step run at whatever step it was on, with

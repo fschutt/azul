@@ -24,15 +24,17 @@ use azul_appkit::pieces::Clickable;
 use crate::{
     act_ref, format, ids,
     l10n::{self, t, t_args, t_label, tr, Arg},
+    jobs::QuitReason,
     local::{self, LocalState},
     look,
     model::{ActionDoc, Body, Failure},
     on_act, on_confirm_answer, on_confirm_closed, on_field, on_pick, on_recovery_closed, on_seg,
-    on_stop_answer, on_stop_closed, on_table,
+    on_quit_answer, on_quit_closed, on_stop_answer, on_stop_closed, on_table,
     pages::Page,
     recovery::RecoveryStep,
     table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, PickRef, Purpose, RowAct, Seg, SegRef, TableRef,
-    TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS, STOP_BUTTONS, STOP_GO, STOP_KEEP,
+    TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS, QUIT_BUTTONS, QUIT_GO, QUIT_STAY, STOP_BUTTONS, STOP_GO,
+    STOP_KEEP,
     forms::{Field, Toggle},
 };
 
@@ -1444,6 +1446,30 @@ pub fn stop_dom(s: &AzCtl, app: &RefAny) -> Option<Dom> {
             .with_title(t_args("azctl-stop-title", &[("label", Arg::from(name))]))
             .with_open(true)
             .with_on_close(app.clone(), on_stop_closed as ModalOnCloseCallbackType)
+            .dom(),
+    )
+}
+
+/// The question over a close that would lose something: what it loses, Keep open (the default)
+/// or Quit. None while no question is open.
+#[must_use]
+pub fn quit_dom(s: &AzCtl, app: &RefAny) -> Option<Dom> {
+    if !s.quit_asked {
+        return None;
+    }
+    let text = match s.quit_reason()? {
+        QuitReason::RecoveryKey => t("azctl-quit-key"),
+        QuitReason::Running(label) => t_args("azctl-quit-running", &[("label", Arg::from(label))]),
+    };
+    let message = MessageBox::create(MessageBoxKind::Warning, t("azctl-quit-title"), text)
+        .with_buttons(l10n::labels(&QUIT_BUTTONS), QUIT_STAY)
+        .with_destructive_button(QUIT_GO, t("azctl-quit-warn"))
+        .with_on_event(app.clone(), on_quit_answer as StandardDialogOnEventCallbackType);
+    Some(
+        Modal::create(message.dom().with_id(ids::id(ids::QUIT)))
+            .with_title(t("azctl-quit-title"))
+            .with_open(true)
+            .with_on_close(app.clone(), on_quit_closed as ModalOnCloseCallbackType)
             .dom(),
     )
 }
