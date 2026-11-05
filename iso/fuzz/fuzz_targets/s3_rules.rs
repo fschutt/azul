@@ -34,10 +34,15 @@ fuzz_target!(|i: Input| {
         "5d41402abc4b2a76b9719d911017c592",
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
     );
-    let refused = QuotaCheck::of_quota(Some(i.quota)).refuses(i.used, i.incoming, 0);
+    // a quota below zero is no quota: ByteSize has none, and the check leaves room for nothing
+    let quota = azlin_proto::units::ByteSize::from_i64(i.quota);
+    let refused = QuotaCheck::of_quota(quota).refuses(i.used, i.incoming, 0);
     if i.quota <= 0 && (i.used > 0 || i.incoming > 0) {
         assert!(refused, "a quota of 0 or less has room for nothing");
     }
     let v6 = IpAddr::V6(Ipv6Addr::from(i.addr));
-    assert_eq!(limits::client_of(limits::client_of(v6)), limits::client_of(v6));
+    assert_eq!(
+        limits::client_of(limits::client_of(v6)),
+        limits::client_of(v6)
+    );
 });

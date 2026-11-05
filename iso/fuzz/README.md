@@ -8,8 +8,15 @@ cargo +nightly fuzz run needle -- -max_total_time=1800
 ```
 
 The nightly workflow (`iso-nightly.yml`) runs every target for 30 minutes and uploads any crash as an
-artifact; azul-apps runs no CI, so it runs only by hand. A crash input becomes a unit test in the crate that
-owns the parser.
+artifact; azul-apps runs no CI on a push, so it runs only by hand. Its matrix is read from this manifest's
+`[[bin]]` names (a list kept by hand fell nine targets behind), and `iso.yml`'s `check` job builds every
+target (`cargo check --manifest-path fuzz/Cargo.toml --bins --locked`), because `cargo fuzz run` builds only
+the target it is asked for. A crash input becomes a unit test in the crate that owns the parser.
+
+This crate is outside the workspace and has a `Cargo.lock` of its own, made from the shipped one so tokio,
+rustls and the rest stay at the versions the images use: after a change to the workspace's lock, regenerate
+it with `cp iso/Cargo.lock iso/fuzz/Cargo.lock && cargo metadata --manifest-path iso/fuzz/Cargo.toml >/dev/null`.
+It names no exact version of a crate the workspace pins (`tokio`, `s3s`): azinit's pin decides.
 
 `init_parse` and `init_scrub` include init's parsers (`crates/azinit/src/init/parse.rs`) and the
 log scrubber (`crates/azlin-proto/src/scrub.rs`) by path: both files are std only, and `azinit::init` is Linux-only, so

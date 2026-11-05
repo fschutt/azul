@@ -225,7 +225,7 @@ fn run<F: Future>(f: F) -> Option<F::Output> {
 
 fuzz_target!(|call: Call| {
     let cfg = Config {
-        token_master: [7; 32],
+        token_master: azlin_proto::Secret::new([7u8; 32]),
         token_masters: vec![],
         dev: call.dev,
         long_lived: false,

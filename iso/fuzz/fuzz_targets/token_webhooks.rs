@@ -2,12 +2,11 @@
 //! The payment providers' webhook checks and the parsers behind them (Stripe, GoCardless, KOMOJU,
 //! dLocal, EBANX's notification): any body, signed as the provider would sign it or not, is
 //! answered with events or a refusal, never a panic. Signing the fuzzer's bytes gets past the
-//! HMAC, so the JSON and form parsers behind it see every input.
+//! HMAC, so the JSON and form parsers behind it see every input - and a body that was NOT signed is
+//! asserted to be refused, so an adapter that stops checking its signature is found, not only one that panics.
 use std::sync::OnceLock;
 
-use azlin_token::providers::{
-    dlocal, gocardless, keys_from_env, komoju, stripe, ProviderAdapter, Providers,
-};
+use azlin_token::providers::{dlocal, gocardless, keys_from_env, komoju, stripe, Providers};
 use azlin_token::Request;
 use libfuzzer_sys::fuzz_target;
 
@@ -46,7 +45,7 @@ fuzz_target!(|input: (u8, bool, String, Vec<u8>)| {
     let (which, signed, date, body) = input;
     let list = providers();
     let p = &list.list[usize::from(which) % list.list.len()];
-    let secret = p.keys.webhook_secrets[0].as_str();
+    let secret = p.keys.webhook_secrets[0].expose().as_str();
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut query = None;
     if signed {
@@ -72,5 +71,13 @@ fuzz_target!(|input: (u8, bool, String, Vec<u8>)| {
         body,
         client_ip: None,
     };
-    let _ = p.adapter.verify_webhook(&req, &p.keys, NOW);
+    let verdict = p.adapter.verify_webhook(&req, &p.keys, NOW);
+    // A fuzzer cannot make an HMAC: a body sent without its signature that came back as a payment event
+    // is a hole in the check (REVIEW28 T2-TS8; the sibling creds.rs asserts the same of tokens).
+    if !signed {
+        assert!(
+            verdict.is_err(),
+            "an unsigned body was accepted as a payment event"
+        );
+    }
 });

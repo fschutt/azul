@@ -19,9 +19,12 @@ azlin-token = { path = "../crates/azlin-token" }
 azlin-contract = { path = "../../../azul/examples/azlin-contract" }
 # the S3 front (s3_config, the stub store) and the store's pure parts
 azinit = { path = "../crates/azinit", features = ["fuzzing"] }
-s3s = "=0.17.0"
+# s3s and tokio: a compatible range only. azinit, which this crate depends on by path, takes both from the
+# workspace with an exact pin, and a second exact pin here (tokio =1.53.2 beside the workspace's =1.53.3)
+# made the whole manifest unresolvable and none of the targets built (REVIEW28 T2-2): one owner per version.
+s3s = "0.17"
 http = "1.3"
-tokio = { version = "=1.53.2", features = ["rt"] }
+tokio = { version = "1", features = ["rt"] }
 # AzDrive's client-side compression: the container, the segments, the transforms (Lepton and
 # deflate reconstruction), and the vendored preflate on its own
 azlin-compress = { path = "../../../azul/examples/azlin-compress" }
