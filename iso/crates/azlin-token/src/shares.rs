@@ -110,7 +110,7 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
     let row = rows
         .first()
         .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
-    let bucket = row.str("bucket");
+    let bucket = row.text("bucket").map_err(crate::row_err)?;
     if azlin_proto::control::drive_bucket(id).as_deref() != Some(bucket.as_str()) {
         crate::log_err(&format!(
             "drive {id}: its row names bucket {bucket:?}, not its own; refused"
@@ -122,12 +122,13 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
         ));
     }
     Ok(Drive {
-        id: row.str("id"),
+        id: row.text("id").map_err(crate::row_err)?,
         bucket,
-        block_id: row.i64("bucket_block_id"),
-        tier: row.str("tier"),
-        quota_bytes: row.i64("quota_bytes"),
-        status: row.str("status"),
+        // a drive with no bucket row has no block: an error, not block 0 (REVIEW28 X-AR3-N7)
+        block_id: row.int("bucket_block_id").map_err(crate::row_err)?,
+        tier: row.text("tier").map_err(crate::row_err)?,
+        quota_bytes: row.int("quota_bytes").map_err(crate::row_err)?,
+        status: row.text("status").map_err(crate::row_err)?,
         recovery_pubkey: None,
         recovery_mac: None,
         period_until: row.opt_i64("period_until"),

@@ -165,9 +165,12 @@ pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), 
     let sql = "select d.id, d.bucket, d.status, d.period_until from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     for r in due.iter() {
-        let (id, bucket) = (r.str("id"), r.str("bucket"));
-        if !is_locked(&r.str("status")) {
-            let period_until = r.i64("period_until");
+        let (id, bucket) = (
+            r.text("id").map_err(crate::row_err)?,
+            r.text("bucket").map_err(crate::row_err)?,
+        );
+        if !is_locked(&r.text("status").map_err(crate::row_err)?) {
+            let period_until = r.int("period_until").map_err(crate::row_err)?;
             let locked = lock_rows(&svc.db, &id, &bucket, period_until, now)
                 .await
                 .map_err(db_err)?;
@@ -603,22 +606,24 @@ async fn checkout_credit<H: HttpPost>(
     let Some(c) = rows.first() else {
         return Err(refused(ArchiveRefusal::CheckoutNotPaid, "no such checkout"));
     };
-    if c.str("status") != "approved" {
+    if c.text("status").map_err(crate::row_err)? != "approved" {
         return Err(refused(
             ArchiveRefusal::CheckoutNotPaid,
             "the checkout is not paid",
         ));
     }
-    if c.str("tier") != drive.tier {
+    if c.text("tier").map_err(crate::row_err)? != drive.tier {
         let why = "the checkout is of another tier: a locked drive comes back in its own";
         return Err(refused(ArchiveRefusal::CheckoutOtherTier, why));
     }
-    let issued = c.i64("tokens_issued");
+    let issued = c.int("tokens_issued").map_err(crate::row_err)?;
     let owed = i64::from(months_owed(
         drive.period_until.unwrap_or(0),
         pay_through(archive.locked_at),
     ));
-    let take = owed.min(c.i64("months") - issued).max(0);
+    let take = owed
+        .min(c.int("months").map_err(crate::row_err)? - issued)
+        .max(0);
     Ok(Credit {
         checkout_id: checkout_id.to_string(),
         issued,

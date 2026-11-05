@@ -1658,6 +1658,19 @@ fn scrubbed(msg: &str) -> String {
     azlin_proto::scrub::scrub(msg, &|_| false, &tag)
 }
 
+/// A row that does not read as the code needs it - a column missing, null where the schema says
+/// not null, or of another kind: the schema and the code disagree, or a writer put something
+/// there. 500, logged; never a default that a decision then takes for a fact (REVIEW28
+/// X-AR3-N7, ARCH28 RF14 step 6).
+pub fn row_err(e: azlin_proto::hrana::ColumnError) -> Response {
+    log_err(&format!("db: a row does not read: {e}"));
+    Response::error(
+        500,
+        "internal",
+        "a record of the account database does not read",
+    )
+}
+
 pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
     // the client hears the same either way (it tries again with its idempotency key); the log
     // says which (K6): a write that may have landed is no refusal

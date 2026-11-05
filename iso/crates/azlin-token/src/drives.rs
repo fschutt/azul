@@ -14,7 +14,9 @@ use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
 use crate::idempotent::{self, Committed, Guard, Kept, Once};
-use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
+use crate::{
+    db_err, pool, recovery, row_err, tiers, token_hash, ApiResult, Request, Response, Service,
+};
 
 /// A family unused this long opens nothing - unless its drive is paid or in its read-only grace.
 pub const FAMILY_IDLE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
@@ -89,7 +91,7 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
         .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
     // the bucket is the drive's by name (`d_<x>` -> `d-<x>`, the only naming the token server
     // uses): a row a Turso writer pointed at another drive's bucket opens nothing (RCONTROL17 RC5)
-    let bucket = row.str("bucket");
+    let bucket = row.text("bucket").map_err(row_err)?;
     if azlin_proto::control::drive_bucket(id).as_deref() != Some(bucket.as_str()) {
         crate::log_err(&format!(
             "drive {id}: its row names bucket {bucket:?}, not its own; refused"
@@ -97,16 +99,20 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
         let why = "the drive's record is inconsistent";
         return Err(Response::error(500, "internal", why));
     }
+    // the columns the schema says are not null are read as what they are: a drive whose status or
+    // quota does not read is an error, never an empty status or a quota of 0 (REVIEW28 X-AR3-N7)
     Ok(Drive {
-        id: row.str("id"),
+        id: row.text("id").map_err(row_err)?,
         bucket,
-        // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one
-        block_id: row
-            .opt_i64("bucket_block_id")
-            .unwrap_or_else(|| row.i64("block_id")),
-        tier: row.str("tier"),
-        quota_bytes: row.i64("quota_bytes"),
-        status: row.str("status"),
+        // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one; null without
+        // a bucket row (a left join), then the drive's own
+        block_id: match row.opt_i64("bucket_block_id") {
+            Some(block) => block,
+            None => row.int("block_id").map_err(row_err)?,
+        },
+        tier: row.text("tier").map_err(row_err)?,
+        quota_bytes: row.int("quota_bytes").map_err(row_err)?,
+        status: row.text("status").map_err(row_err)?,
         recovery_pubkey: row.opt_str("recovery_pubkey"),
         recovery_mac: row.opt_str("recovery_mac"),
         period_until: row.opt_i64("period_until"),
@@ -1906,7 +1912,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     // a database without the table is behind the code (503), not a ticket nobody holds
     let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
     let row = rows.first().ok_or_else(unknown)?;
-    let hash = row.str("ticket_hash");
+    let hash = row.text("ticket_hash").map_err(row_err)?;
     if ticket.is_empty() || !azlin_proto::ct_eq(token_hash(ticket).as_bytes(), hash.as_bytes()) {
         return Err(unknown());
     }
@@ -1924,7 +1930,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     if let Some(kept) = once.kept(svc, now).await? {
         return answer_again(svc, id, &once, kept, now).await;
     }
-    let taken = row.i64("claims");
+    let taken = row.int("claims").map_err(row_err)?;
     if taken >= pool::CLAIMS_MAX {
         let why = format!(
             "this drive was picked up {} times already",
@@ -2007,10 +2013,14 @@ pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result
     let sql = "select d.id, d.bucket, d.status, d.period_until, b.read_only as bucket_read_only from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     for r in due.iter() {
-        let (id, bucket, status) = (r.str("id"), r.str("bucket"), r.str("status"));
+        let (id, bucket, status) = (
+            r.text("id").map_err(row_err)?,
+            r.text("bucket").map_err(row_err)?,
+            r.text("status").map_err(row_err)?,
+        );
         let mut with = Tx::new();
         if status == "active" {
-            let period_until = r.i64("period_until");
+            let period_until = r.int("period_until").map_err(row_err)?;
             if !crate::policy::read_only_due(&status, Some(period_until), now) {
                 continue;
             }
@@ -2648,7 +2658,11 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
     let due = svc.db.query("select id, bucket, status from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
     let mut first = None;
     for r in due.iter() {
-        let (id, bucket, status) = (r.str("id"), r.str("bucket"), r.str("status"));
+        let (id, bucket, status) = (
+            r.text("id").map_err(row_err)?,
+            r.text("bucket").map_err(row_err)?,
+            r.text("status").map_err(row_err)?,
+        );
         if let Err(e) = finish_lockdown(svc, &id, &bucket, &status, now).await {
             // no drive id in the log (D37)
             crate::log_err(&format!(
