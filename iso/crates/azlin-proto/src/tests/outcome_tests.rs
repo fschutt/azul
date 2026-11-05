@@ -3,7 +3,7 @@
 
 use crate::hrana::HranaError;
 use crate::outcome::{
-    Classified, Failure, Judged, MayHaveApplied, Outcome, Read, ReadFailed, Undoable,
+    Classified, Evidence, Failure, Judged, MayHaveApplied, Outcome, Read, ReadFailed, Undoable,
 };
 
 #[test]
@@ -265,4 +265,33 @@ fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
             "{f:?} is never produced by hrana's errors (NotSent comes with PostError)"
         );
     }
+}
+
+// ---- RF15 (ARCH28, class K30): a pass needs an observation -----------------------------------------
+
+/// A check that looked at nothing has no evidence: `looked(0, ..)` is the refusal "nothing
+/// observed", worded with what it should have looked at.
+#[test]
+fn rf15_a_check_that_looked_at_nothing_has_no_evidence() {
+    assert_eq!(
+        Evidence::looked(0, "disks", "all healthy"),
+        Err("nothing observed: no disks".to_string())
+    );
+    let e = Evidence::looked(12, "disks", "all healthy").unwrap();
+    assert_eq!((e.seen(), e.of(), e.detail()), (12, "disks", "all healthy"));
+    assert!(!e.is_vacuous());
+    assert_eq!(e.to_string(), "all healthy (12 disks looked at)");
+}
+
+/// The one exit that observes nothing is named, and says why in the summary's line.
+#[test]
+fn rf15_a_vacuous_pass_is_named_and_counted_apart() {
+    let v = Evidence::vacuous("no load is needed to see the refusal");
+    assert!(v.is_vacuous());
+    assert_eq!(v.seen(), 0);
+    assert_eq!(
+        v.to_string(),
+        "vacuous: no load is needed to see the refusal"
+    );
+    assert_ne!(v, Evidence::looked(1, "x", "y").unwrap());
 }

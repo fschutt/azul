@@ -328,3 +328,103 @@ impl<T, E> Outcome<T, E> {
         self.may_compensate().then_some(Undoable(()))
     }
 }
+
+// ---- evidence (RF15, class K30) --------------------------------------------------------------------
+
+/// What a check looked at (class K30, RF15): a pass is an observation, not a sentence. A harness
+/// check that passes returns one of these, and the only way to make one is to say how many
+/// things it looked at ([`Evidence::looked`], which refuses 0: "nothing observed" is a failure,
+/// never a pass) or to name why nothing could be looked at ([`Evidence::vacuous`], the single
+/// counted exit that the run's summary lists by its reason).
+///
+/// Its fields are private and it has no `Default`: a pass cannot be written without one of the
+/// two constructors.
+///
+/// ```compile_fail,E0451
+/// use azlin_proto::outcome::Evidence;
+/// let _ = Evidence { seen: None, of: "x", detail: String::new() };
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = azlin_proto::outcome::Evidence::default();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    /// How many things were looked at; none for a vacuous pass.
+    seen: Option<std::num::NonZeroU64>,
+    /// What kind of thing was looked at (`"disks"`, `"requests"`); for a vacuous pass, why
+    /// nothing was.
+    of: &'static str,
+    /// What was found, in a sentence an operator reads.
+    detail: String,
+}
+
+impl Evidence {
+    /// The check looked at `n` things of kind `of` and found what `detail` says. Looking at
+    /// nothing is not evidence: `Err("nothing observed: no <of>")`, so a check that observed no
+    /// disk, no request, no row cannot pass by finding nothing wrong.
+    ///
+    /// # Errors
+    ///
+    /// When `n` is 0.
+    pub fn looked(
+        n: usize,
+        of: &'static str,
+        detail: impl std::fmt::Display,
+    ) -> Result<Evidence, String> {
+        match std::num::NonZeroU64::new(u64::try_from(n).unwrap_or(u64::MAX)) {
+            Some(seen) => Ok(Evidence {
+                seen: Some(seen),
+                of,
+                detail: detail.to_string(),
+            }),
+            None => Err(format!("nothing observed: no {of}")),
+        }
+    }
+
+    /// A pass that observed nothing, on purpose: the property holds because nothing could break
+    /// it here (a precondition-only step, a scenario that needs no load). The reason is the
+    /// summary's line, so the number of these is visible and each is justified.
+    #[must_use]
+    pub fn vacuous(because: &'static str) -> Evidence {
+        Evidence {
+            seen: None,
+            of: because,
+            detail: String::new(),
+        }
+    }
+
+    /// How many things were looked at (0 for a vacuous pass).
+    #[must_use]
+    pub fn seen(&self) -> u64 {
+        self.seen.map_or(0, std::num::NonZeroU64::get)
+    }
+
+    /// What kind of thing was looked at, or, for a vacuous pass, why nothing was.
+    #[must_use]
+    pub fn of(&self) -> &'static str {
+        self.of
+    }
+
+    /// What was found.
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// Whether this is a pass that observed nothing on purpose.
+    #[must_use]
+    pub fn is_vacuous(&self) -> bool {
+        self.seen.is_none()
+    }
+}
+
+impl fmt::Display for Evidence {
+    /// `found what (12 disks looked at)`; for a vacuous pass `vacuous: why`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.seen {
+            Some(n) => write!(f, "{} ({n} {} looked at)", self.detail, self.of),
+            None => write!(f, "vacuous: {}", self.of),
+        }
+    }
+}
