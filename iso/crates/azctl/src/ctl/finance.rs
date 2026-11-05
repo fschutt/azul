@@ -254,11 +254,59 @@ pub struct FiledRow {
     pub note: Option<String>,
 }
 
+/// The rows of `filings` that are in effect: for each `(return_kind, period)` the LAST one by
+/// position (`load_filings` reads them oldest first; tests build rows with `id: 0`, so the
+/// position decides, never the id). `tax_filings` is append-only: a corrected UStVA, and the
+/// payment day recorded as a second row, are rows of the same period, and counting both declared
+/// an OSS quarter twice, prepaid a month twice and booked its payment twice (REVIEW28 C6-2).
+#[must_use]
+pub fn filings_in_effect(filings: &[FiledRow]) -> Vec<&FiledRow> {
+    filings
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| {
+            !filings[i + 1..]
+                .iter()
+                .any(|g| g.return_kind == f.return_kind && g.period == f.period)
+        })
+        .map(|(_, f)| f)
+        .collect()
+}
+
+/// The newest row of `kind` for `period`, if any.
+#[must_use]
+pub fn newest_filing<'a>(
+    filings: &'a [FiledRow],
+    kind: &str,
+    period: &str,
+) -> Option<&'a FiledRow> {
+    filings
+        .iter()
+        .rev()
+        .find(|f| f.return_kind == kind && f.period == period)
+}
+
+/// What the UStVAs of `year` have prepaid: Kz 83 of the returns in effect. A corrected return
+/// replaces the one it corrects, it is not added to it.
+#[must_use]
+pub fn prepaid_of(filings: &[FiledRow], year: i64) -> Cents {
+    let prefix = year.to_string();
+    filings_in_effect(filings)
+        .into_iter()
+        .filter(|f| f.return_kind == "ustva" && f.period.starts_with(&prefix))
+        .filter_map(|f| f.figures["kz83_cents"].as_i64())
+        .sum()
+}
+
 /// What was declared for each member state and quarter: every filed OSS return's lines and the
-/// corrections it filed (what a later correction's CSV row needs, TAX-PLAN.md §9).
+/// corrections it filed (what a later correction's CSV row needs, TAX-PLAN.md §9). A quarter
+/// recorded twice counts once, its newest row.
 pub fn declared_from(filings: &[FiledRow]) -> Vec<Declared> {
     let mut out = Vec::new();
-    for f in filings.iter().filter(|f| f.return_kind == "oss") {
+    for f in filings_in_effect(filings)
+        .into_iter()
+        .filter(|f| f.return_kind == "oss")
+    {
         let Some(quarter) = Quarter::parse(&f.period) else {
             continue;
         };
@@ -1499,6 +1547,30 @@ pub async fn ustva(
     xml: Option<&str>,
     corrected: bool,
 ) -> anyhow::Result<UstvaDoc> {
+    let (doc, _) = ustva_at(
+        ctl,
+        env,
+        period,
+        input_vat,
+        special_prepayment,
+        xml,
+        corrected,
+    )
+    .await?;
+    Ok(doc)
+}
+
+/// [`ustva`], and the last journal entry (`seq`) its figures cover: what a filing records as
+/// `journal_seq_to`, from the same read that made the figures.
+pub async fn ustva_at(
+    ctl: &Ctl,
+    env: &str,
+    period: &str,
+    input_vat: Option<&str>,
+    special_prepayment: Option<&str>,
+    xml: Option<&str>,
+    corrected: bool,
+) -> anyhow::Result<(UstvaDoc, i64)> {
     let period = period_arg(period)?;
     if let Period::Year(_) = period {
         return Err(out::err(out::USAGE, "the UStVA is a month or a quarter"));
@@ -1506,14 +1578,8 @@ pub async fn ustva(
     let input_vat = input_vat.map(euros_arg).transpose()?;
     let special = special_prepayment.map(euros_arg).transpose()?.unwrap_or(0);
     let b = books(ctl).await?;
-    let filed_of = |p: Period| {
-        let name = p.to_string();
-        b.filings
-            .iter()
-            .find(|f| f.return_kind == "ustva" && f.period == name)
-            .cloned()
-    };
-    let filed = filed_of(period);
+    // the newest row of the period: a corrected return is the one in effect
+    let filed = newest_filing(&b.filings, "ustva", &period.to_string()).cloned();
     let (mut purchases, purchase_findings) =
         super::bookkeeping::purchase_vat(ctl, env, period).await?;
     if let Some(v) = input_vat {
@@ -1553,6 +1619,7 @@ pub async fn ustva(
         &company,
     );
     doc.purchase_findings = purchase_findings;
+    let seq_to = view.entries.last().map_or(0, |e| e.seq);
     if let Some(path) = xml {
         if !view.missing.is_empty() {
             let why = format!(
@@ -1569,7 +1636,7 @@ pub async fn ustva(
         std::fs::write(path, azlin_tax::elster::upload_bytes(&text))?;
         doc.xml_path = Some(path.to_string());
     }
-    Ok(doc)
+    Ok((doc, seq_to))
 }
 
 /// `finance oss <quarter> [--csv FILE]`.
@@ -1577,11 +1644,7 @@ pub async fn oss(ctl: &Ctl, quarter: &str, csv: Option<&str>) -> anyhow::Result<
     let why = || out::err(out::USAGE, format!("{quarter:?} is no quarter: YYYY-Qn"));
     let q = Quarter::parse(quarter).ok_or_else(why)?;
     let b = books(ctl).await?;
-    let filed = b
-        .filings
-        .iter()
-        .find(|f| f.return_kind == "oss" && f.period == q.to_string())
-        .cloned();
+    let filed = newest_filing(&b.filings, "oss", &q.to_string()).cloned();
     let view = vat_view_for(&b.entries, b.today).await?;
     let mut doc = with_fx(
         oss_doc(&view.entries, q, &declared_from(&b.filings), filed),
@@ -1816,6 +1879,186 @@ pub struct FiledArgs {
     pub note: Option<String>,
     pub input_vat: Option<String>,
     pub special_prepayment: Option<String>,
+    /// The return replaces the one recorded for the period (a corrected UStVA): a new row that is
+    /// then the return in effect, not a refusal (REVIEW28 C6-2).
+    pub corrected: bool,
+}
+
+/// What `finance filed` does with the return it is told about, given the newest row of the same
+/// kind and period (REVIEW28 C6-2). `tax_filings` is append-only and has no unique key, so the
+/// command decides: a second row for a period used to be a warning nobody saw, and recording the
+/// payment day of a UStVA (the only way, since no command sets `paid_day`) made one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilingPlan {
+    /// A new row: the first filing of the period, or a corrected UStVA.
+    Insert,
+    /// The newest row lacks what the arguments give (the payment day, the reference, a note):
+    /// fill it in. Its figures stay the figures as filed.
+    UpdatePayment { id: i64 },
+    /// The period is recorded already, and why that stays.
+    Refuse(String),
+}
+
+/// [`FilingPlan`] of recording the return `a` names (`paid`: its parsed payment day), where
+/// `existing` is the newest row of that kind and period.
+#[must_use]
+pub fn filing_plan(existing: Option<&FiledRow>, a: &FiledArgs, paid: Option<Day>) -> FilingPlan {
+    let Some(f) = existing else {
+        return FilingPlan::Insert;
+    };
+    let refuse = |why: &str| {
+        FilingPlan::Refuse(format!(
+            "a {} return of {} is recorded already as #{}: {why}",
+            f.return_kind, f.period, f.id
+        ))
+    };
+    if a.corrected {
+        return if a.kind == "ustva" {
+            FilingPlan::Insert
+        } else {
+            refuse("only a UStVA is corrected (--corrected); an OSS quarter is filed once, its corrections go into a later quarter's return")
+        };
+    }
+    // a recorded fact is not changed: what the arguments give must be what the row says, or new
+    let paid = paid.map(|d| d.to_string());
+    let differs = |given: Option<&String>, held: Option<&String>| matches!((given, held), (Some(g), Some(h)) if g != h);
+    if differs(paid.as_ref(), f.paid_day.as_ref())
+        || differs(a.reference.as_ref(), f.reference.as_ref())
+        || differs(a.note.as_ref(), f.note.as_ref())
+    {
+        return refuse("it says something else than you give, and a recorded fact is not changed (a corrected UStVA is recorded with --corrected)");
+    }
+    let adds = (paid.is_some() && f.paid_day.is_none())
+        || (a.reference.is_some() && f.reference.is_none())
+        || (a.note.is_some() && f.note.is_none());
+    if adds {
+        FilingPlan::UpdatePayment { id: f.id }
+    } else {
+        refuse(match a.kind.as_str() {
+            "ustva" => "a corrected UStVA is recorded with --corrected",
+            "oss" => {
+                "an OSS quarter is filed once, its corrections go into a later quarter's return"
+            }
+            _ => "it is recorded once",
+        })
+    }
+}
+
+/// A `tax_filings` row to write: the return as it was computed and, for a transmission, as it went
+/// out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilingRow {
+    pub kind: String,
+    pub period: String,
+    pub figures: Value,
+    pub journal_seq_to: i64,
+    pub filed_day: Day,
+    pub reference: Option<String>,
+    pub paid: Option<Day>,
+    pub note: Option<String>,
+}
+
+/// Writes the row, once. Tried three times like `log_done`; the insert holds only while no row of
+/// the same kind, period, figures, journal entry, day, reference and note exists, so an attempt
+/// whose answer was lost and that did apply is found again by the next one instead of written
+/// twice. (A corrected return with the same figures is another row by its own reference.) The
+/// row's id.
+pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
+    azlin_token::tax::ensure_tables(&ctl.client).await?;
+    let figures = r.figures.to_string();
+    let same = "return_kind = ? and period = ? and figures = ? and journal_seq_to = ? \
+                and filed_day = ? and coalesce(reference, '') = ? and coalesce(note, '') = ?";
+    let insert = format!(
+        "insert into tax_filings(return_kind, period, figures, journal_seq_to, filed_day, \
+         reference, paid_day, note) select ?, ?, ?, ?, ?, ?, ?, ? where not exists \
+         (select 1 from tax_filings where {same})"
+    );
+    let find = format!("select id from tax_filings where {same} order by id desc limit 1");
+    let key = || {
+        args![
+            r.kind.clone(),
+            r.period.clone(),
+            figures.clone(),
+            r.journal_seq_to,
+            r.filed_day.0,
+            r.reference.clone().unwrap_or_default(),
+            r.note.clone().unwrap_or_default()
+        ]
+    };
+    let mut last: Option<HranaError> = None;
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500 * attempt)).await;
+        }
+        let mut row = args![
+            r.kind.clone(),
+            r.period.clone(),
+            figures.clone(),
+            r.journal_seq_to,
+            r.filed_day.0,
+            r.reference.clone(),
+            r.paid.map(|d| d.0),
+            r.note.clone()
+        ];
+        row.extend(key());
+        match ctl.client.query(&insert, row).await {
+            Ok(_) => {
+                let found = ctl.client.query(&find, key()).await?;
+                return found.first().map(|x| x.i64("id")).ok_or_else(|| {
+                    anyhow::anyhow!("the filing was written and is not there to read")
+                });
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    match last {
+        Some(e) => Err(e.into()),
+        None => Err(anyhow::anyhow!("the filing was not written")),
+    }
+}
+
+/// Fills in what row `f` lacks and `a` gives (the payment day, the reference, a note), as one
+/// compare-and-set: the row must still be as it was read. The figures are not touched.
+async fn update_filed(
+    ctl: &Ctl,
+    f: &FiledRow,
+    a: &FiledArgs,
+    paid: Option<Day>,
+) -> anyhow::Result<()> {
+    use azlin_proto::hrana::{Stmt, Tx, TxError, Value};
+    let held_paid = f.paid_day.as_deref().and_then(Day::parse).map(|d| d.0);
+    let mut sql =
+        String::from("update tax_filings set paid_day = ?, reference = ?, note = ? where id = ?");
+    let mut row = args![
+        paid.map(|d| d.0).or(held_paid),
+        a.reference.clone().or_else(|| f.reference.clone()),
+        a.note.clone().or_else(|| f.note.clone()),
+        f.id
+    ];
+    // still as it was read
+    let mut guard = |column: &str, held: Option<Value>| match held {
+        Some(v) => {
+            sql.push_str(&format!(" and {column} = ?"));
+            row.push(v);
+        }
+        None => sql.push_str(&format!(" and {column} is null")),
+    };
+    guard("paid_day", held_paid.map(Value::from));
+    guard("reference", f.reference.clone().map(Value::from));
+    guard("note", f.note.clone().map(Value::from));
+    let mut tx = Tx::new();
+    tx.cas(
+        Stmt::new(sql, row),
+        format!(
+            "{} {} (#{}) changed meanwhile: run it again",
+            f.return_kind, f.period, f.id
+        ),
+    );
+    match ctl.client.commit(&tx).await {
+        Ok(_) => Ok(()),
+        Err(TxError::Refused(why)) => Err(out::err(out::REFUSED, why)),
+        Err(TxError::Failed(e)) => Err(e.into()),
+    }
 }
 
 /// The figures of a return as they are filed now.
@@ -1874,7 +2117,9 @@ fn figures_of(
     })
 }
 
-/// `finance filed <kind> <period> --reference R [--paid D] [--note ..]`: the return as filed.
+/// `finance filed <kind> <period> --reference R [--paid D] [--note ..] [--corrected]`: the return
+/// as filed. A period recorded already is not recorded again ([`filing_plan`]): the payment day of a
+/// filed return is added to its row, a corrected UStVA is a new row that is then in effect.
 pub async fn filed(
     ctl: &Ctl,
     env: &str,
@@ -1885,6 +2130,17 @@ pub async fn filed(
     let period = period_arg(&a.period)?;
     let paid = a.paid.as_deref().map(day_arg).transpose()?;
     let mut b = books(ctl).await?;
+    let name = period.to_string();
+    let existing = newest_filing(&b.filings, &a.kind, &name).cloned();
+    let plan = filing_plan(existing.as_ref(), a, paid);
+    match (&plan, &existing) {
+        (FilingPlan::Refuse(why), _) => return Err(out::err(out::REFUSED, why.clone())),
+        // the row's figures stay the figures as filed: nothing is computed again
+        (FilingPlan::UpdatePayment { .. }, Some(f)) => {
+            return add_to_filed(ctl, f, a, paid, yes, dry_run).await;
+        }
+        _ => {}
+    }
     // a return's figures declare sales in other currencies at the rates the law names
     let mut fx_rates = Vec::new();
     if matches!(a.kind.as_str(), "ustva" | "oss" | "ust_annual") {
@@ -1923,19 +2179,13 @@ pub async fn filed(
     ));
     let later = "later OSS corrections of this quarter build on these figures";
     act.steps.push(later.to_string());
-    let name = period.to_string();
-    let again = b
-        .filings
-        .iter()
-        .any(|f| f.return_kind == a.kind && f.period == name);
-    if again {
-        act.warnings.push(
-            "a return of this period is recorded already: OSS corrections go into a later \
-             quarter's return, a corrected UStVA replaces the earlier one at the Finanzamt"
-                .into(),
-        );
+    if let Some(f) = &existing {
+        act.warnings.push(format!(
+            "a corrected UStVA: this row replaces #{} as the return in effect; the payment booked for the earlier one is netted against it",
+            f.id
+        ));
     }
-    if a.reference.is_none() {
+    if a.reference.is_none() && existing.as_ref().is_none_or(|f| f.reference.is_none()) {
         let none = "no reference: the BZSt's reference number or the ELSTER ticket";
         act.warnings.push(none.to_string());
     }
@@ -1947,29 +2197,80 @@ pub async fn filed(
         "journal_seq_to": seq_to,
         "figures": figures,
         "fx_rates": fx_rates,
+        "replaces": existing.as_ref().map(|f| f.id),
     });
     if dry_run {
         return Ok(act);
     }
     let question = format!("record the {} return for {period} as filed?", a.kind);
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    azlin_token::tax::ensure_tables(&ctl.client).await?;
-    let sql = "insert into tax_filings(return_kind, period, figures, journal_seq_to, filed_day, \
-               reference, paid_day, note) values(?, ?, ?, ?, ?, ?, ?, ?)";
-    let row = args![
-        a.kind.clone(),
-        period.to_string(),
-        figures.to_string(),
-        seq_to,
-        b.today.0,
-        a.reference.clone(),
-        paid.map(|d| d.0),
-        a.note.clone(),
-    ];
-    let r = ctl.client.query(sql, row).await?;
+    let row = FilingRow {
+        kind: a.kind.clone(),
+        period: name,
+        figures,
+        journal_seq_to: seq_to,
+        filed_day: b.today,
+        reference: a.reference.clone(),
+        paid,
+        note: a.note.clone(),
+    };
+    let id = record_filed(ctl, &row).await?;
     let detail = format!("{} {period}", a.kind);
     ctl.log_done("ctl", "finance-filed", Some(&detail)).await;
-    act.finish(json!({ "id": r.last_insert_rowid }));
+    act.finish(json!({ "id": id }));
+    Ok(act)
+}
+
+/// `finance filed` of a period recorded already, with a payment day, a reference or a note the
+/// row lacks: they are added to the row, whose figures stay the figures as filed.
+async fn add_to_filed(
+    ctl: &Ctl,
+    f: &FiledRow,
+    a: &FiledArgs,
+    paid: Option<Day>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let summary = format!(
+        "Add to the {} return for {} (row #{}): {}",
+        f.return_kind,
+        f.period,
+        f.id,
+        [
+            paid.map(|d| format!("paid {d}")),
+            a.reference.as_ref().map(|r| format!("reference {r}")),
+            a.note.as_ref().map(|_| "a note".to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
+    );
+    let mut act = Action::new("finance filed", dry_run, summary);
+    act.steps.push(format!(
+        "fill in what row #{} lacks; its figures, filed on {}, stay as they are",
+        f.id, f.filed_day
+    ));
+    act.details = json!({
+        "kind": f.return_kind,
+        "period": f.period,
+        "id": f.id,
+        "paid_day": paid.map(|d| d.to_string()),
+        "reference": a.reference,
+    });
+    if dry_run {
+        return Ok(act);
+    }
+    let question = format!(
+        "add this to the {} return for {} (row #{})?",
+        f.return_kind, f.period, f.id
+    );
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    update_filed(ctl, f, a, paid).await?;
+    let detail = format!("{} {} #{}", f.return_kind, f.period, f.id);
+    ctl.log_done("ctl", "finance-filed-paid", Some(&detail))
+        .await;
+    act.finish(json!({ "id": f.id }));
     Ok(act)
 }
 

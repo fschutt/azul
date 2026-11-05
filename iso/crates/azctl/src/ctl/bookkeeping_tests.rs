@@ -565,3 +565,348 @@ fn c6_19_a_recorded_invoice_is_found_by_supplier_and_number_unless_cancelled() {
         None
     );
 }
+
+// ---- a corrected return books the difference (REVIEW28 C6-2) -------------------------------------
+
+fn filing(kind: &str, period: &str, figures: Value, paid: Option<&str>) -> FiledRow {
+    FiledRow {
+        return_kind: kind.into(),
+        period: period.into(),
+        figures,
+        paid_day: paid.map(String::from),
+        ..FiledRow::default()
+    }
+}
+
+/// October paid 100.00 on 2026-11-10; corrected to 80.00 and the difference refunded on
+/// 2026-12-01: the books hold a payment of 100.00 and a refund of 20.00, not two payments.
+#[test]
+fn c6_2_a_corrected_return_books_the_difference_not_a_second_payment() {
+    let rows = vec![
+        filing(
+            "ustva",
+            "2026-10",
+            json!({"kz83_cents": 10_000}),
+            Some("2026-11-10"),
+        ),
+        filing(
+            "ustva",
+            "2026-10",
+            json!({"kz83_cents": 8_000}),
+            Some("2026-12-01"),
+        ),
+    ];
+    let p = tax_payments_of(&rows);
+    assert_eq!(
+        p.iter().map(|x| x.amount).collect::<Vec<_>>(),
+        [10_000, -2_000]
+    );
+    assert_eq!(p[1].day, d("2026-12-01"));
+    assert_eq!(p[1].reference, "ustva 2026-10");
+    // the corrected return not paid yet books nothing new
+    let unpaid = vec![
+        rows[0].clone(),
+        filing("ustva", "2026-10", json!({"kz83_cents": 8_000}), None),
+    ];
+    assert_eq!(tax_payments_of(&unpaid).len(), 1);
+    // a return corrected to the same figure books nothing; another period is its own sum
+    let same = vec![
+        rows[0].clone(),
+        filing(
+            "ustva",
+            "2026-10",
+            json!({"kz83_cents": 10_000}),
+            Some("2026-12-01"),
+        ),
+        filing(
+            "ustva",
+            "2026-11",
+            json!({"kz83_cents": 500}),
+            Some("2026-12-10"),
+        ),
+        filing(
+            "oss",
+            "2026-Q3",
+            json!({"total_vat_cents": 1_494}),
+            Some("2026-10-30"),
+        ),
+    ];
+    let amounts: Vec<(TaxPaid, i64)> = tax_payments_of(&same)
+        .iter()
+        .map(|x| (x.what, x.amount))
+        .collect();
+    assert_eq!(
+        amounts,
+        [
+            (TaxPaid::Ustva, 10_000),
+            (TaxPaid::Ustva, 500),
+            (TaxPaid::Oss, 1_494)
+        ]
+    );
+    // one paid row behaves as before
+    assert_eq!(tax_payments_of(&rows[..1]).len(), 1);
+}
+
+/// Through `annual_cmd`: the year's UStVAs prepaid what the returns in effect say.
+#[test]
+fn c6_2_the_annual_prepaid_is_the_latest_ustva_of_each_period() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+        let day = d("2026-11-10").0;
+        let sql = "insert into tax_filings(return_kind, period, figures, journal_seq_to, filed_day) values('ustva', ?, ?, 0, ?)";
+        for (period, kz83) in [("2025-10", 10_000), ("2025-10", 8_000), ("2025-11", 500)] {
+            let figures = json!({ "kz83_cents": kz83 }).to_string();
+            ctl.client
+                .execute(sql, args![period, figures, day])
+                .await
+                .unwrap();
+        }
+        let doc = annual_cmd(&ctl, "trial", Some(2025)).await.unwrap();
+        assert_eq!(
+            doc.vat.prepaid_cents, 8_500,
+            "October counts once, as corrected"
+        );
+    });
+}
+
+// ---- finance submit: everything that can fail comes before the send (REVIEW28 C6-4) -------------
+
+/// finance.toml of a company that may file: a tax number, and a manufacturer id of its own.
+fn company_config(state: &std::path::Path) {
+    let config = state.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("finance.toml"),
+        "[company]\nname = \"Azlin UG\"\ntax_number = \"2181508150123\"\nmanufacturer_id = \"12345\"\n",
+    )
+    .unwrap();
+}
+
+/// A transfer that answers a ticket, and counts what was sent.
+struct Sent {
+    server: String,
+    sent: std::sync::Mutex<Vec<String>>,
+}
+
+impl Sent {
+    fn answering(server: &str) -> std::sync::Arc<Sent> {
+        std::sync::Arc::new(Sent {
+            server: server.to_string(),
+            sent: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+}
+
+struct Via(std::sync::Arc<Sent>);
+
+impl super::super::eric::Submitter for Via {
+    fn validate(
+        &self,
+        _kind: super::super::eric::Kind,
+        _xml: &str,
+    ) -> anyhow::Result<super::super::eric::Report> {
+        Ok(super::super::eric::Report {
+            ok: true,
+            validation: "ok".into(),
+            server: String::new(),
+        })
+    }
+
+    fn send(
+        &self,
+        _kind: super::super::eric::Kind,
+        xml: &str,
+        _certificate: &std::path::Path,
+        pin: &str,
+    ) -> anyhow::Result<super::super::eric::Report> {
+        assert_eq!(pin, "0000");
+        self.0.sent.lock().unwrap().push(xml.to_string());
+        Ok(super::super::eric::Report {
+            ok: true,
+            validation: "ok".into(),
+            server: self.0.server.clone(),
+        })
+    }
+}
+
+async fn submit_via(
+    ctl: &Ctl,
+    what: &SubmitWhat,
+    test: bool,
+    dry_run: bool,
+    via: &std::sync::Arc<Sent>,
+) -> anyhow::Result<Action> {
+    let via = via.clone();
+    let make = move || -> anyhow::Result<Box<dyn super::super::eric::Submitter>> {
+        Ok(Box::new(Via(via.clone())))
+    };
+    submit_with(
+        ctl,
+        "trial",
+        what,
+        Some("cert.pfx"),
+        test,
+        true,
+        dry_run,
+        &make,
+        &|| Ok("0000".to_string()),
+    )
+    .await
+}
+
+fn october() -> SubmitWhat {
+    SubmitWhat::Ustva {
+        period: "2025-10".into(),
+        corrected: false,
+    }
+}
+
+/// The transfer went out and the books could not take the row: the error says SENT, names the
+/// ticket and the command to run instead, and a re-run is not a second transmission.
+#[test]
+fn c6_4_a_failed_record_after_a_send_says_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    company_config(dir.path());
+    let fail = super::super::faulty_db_tests::fail_from("insert into tax_filings", 0);
+    super::super::faulty_db_tests::with_faulty_db(
+        dir.path(),
+        "trial",
+        &[],
+        fail,
+        |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let via = Sent::answering("<Antwort><TransferTicket>T-77</TransferTicket></Antwort>");
+            let failed = submit_via(&ctl, &october(), false, false, &via)
+                .await
+                .err()
+                .expect("the filing could not be recorded");
+            let said = format!("{failed:#}");
+            assert!(said.starts_with("SENT"), "{said}");
+            assert!(
+                said.contains("T-77")
+                    && said.contains("Do not submit again")
+                    && said.contains("finance filed ustva 2025-10 --reference T-77"),
+                "{said}"
+            );
+            assert_eq!(out::kind_of(&failed), out::FAILED);
+            assert_eq!(via.sent.lock().unwrap().len(), 1, "sent once");
+        },
+    );
+}
+
+/// The row is the one the envelope was made from, with the ticket as its reference; a test
+/// submission is not recorded; and a return recorded already is refused before anything is sent.
+#[test]
+fn c6_4_the_recorded_row_is_the_envelopes_and_a_recorded_return_is_not_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    company_config(dir.path());
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let via = Sent::answering("<Antwort><TransferTicket>T-78</TransferTicket></Antwort>");
+        // a test is sent and not recorded
+        submit_via(&ctl, &october(), true, false, &via)
+            .await
+            .unwrap();
+        assert!(finance::load_filings(&ctl).await.unwrap().is_empty());
+        // the plan sends nothing
+        submit_via(&ctl, &october(), false, true, &via)
+            .await
+            .unwrap();
+        assert_eq!(via.sent.lock().unwrap().len(), 1, "only the test went out");
+        // the real one is recorded with the ticket and the figures of the envelope
+        let (doc, seq_to) = finance::ustva_at(&ctl, "trial", "2025-10", None, None, None, false)
+            .await
+            .unwrap();
+        let done = submit_via(&ctl, &october(), false, false, &via)
+            .await
+            .unwrap();
+        assert!(done.done, "{done:?}");
+        let rows = finance::load_filings(&ctl).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].return_kind, "ustva");
+        assert_eq!(rows[0].period, "2025-10");
+        assert_eq!(rows[0].reference.as_deref(), Some("T-78"));
+        assert_eq!(rows[0].figures, serde_json::to_value(&doc.figures).unwrap());
+        assert_eq!(rows[0].journal_seq_to, seq_to);
+        assert!(rows[0].note.as_deref().is_some_and(|n| n.contains("T-78")));
+        // sent again: refused before the send, as is the E-Bilanz of a year that has its row
+        let again = submit_via(&ctl, &october(), false, false, &via)
+            .await
+            .err()
+            .expect("recorded already");
+        assert!(
+            format!("{again:#}").contains("recorded already as #1"),
+            "{again:#}"
+        );
+        assert_eq!(via.sent.lock().unwrap().len(), 2, "nothing more was sent");
+        // a corrected UStVA is sent and replaces it
+        let corrected = SubmitWhat::Ustva {
+            period: "2025-10".into(),
+            corrected: true,
+        };
+        let via2 = Sent::answering("<Antwort><TransferTicket>T-79</TransferTicket></Antwort>");
+        submit_via(&ctl, &corrected, false, false, &via2)
+            .await
+            .unwrap();
+        let rows = finance::load_filings(&ctl).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].reference.as_deref(), Some("T-79"));
+    });
+}
+
+#[test]
+fn c6_4_an_ebilanz_of_a_year_recorded_already_is_refused_before_the_send() {
+    let dir = tempfile::tempdir().unwrap();
+    company_config(dir.path());
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let recorded = finance::FiledArgs {
+            kind: "ebilanz".into(),
+            period: "2025".into(),
+            reference: Some("T-1".into()),
+            ..finance::FiledArgs::default()
+        };
+        finance::filed(&ctl, "trial", &recorded, true, false)
+            .await
+            .unwrap();
+        let via = Sent::answering("<TransferTicket>T-2</TransferTicket>");
+        let refused = submit_via(
+            &ctl,
+            &SubmitWhat::Ebilanz { year: 2025 },
+            false,
+            false,
+            &via,
+        )
+        .await
+        .err()
+        .expect("recorded already");
+        assert!(
+            format!("{refused:#}").contains("recorded already as #1"),
+            "{refused:#}"
+        );
+        assert!(via.sent.lock().unwrap().is_empty(), "nothing was sent");
+        assert_eq!(
+            finance::load_filings(&ctl).await.unwrap().len(),
+            1,
+            "and nothing was written"
+        );
+    });
+}
+
+#[test]
+fn c6_4_the_transfer_ticket_is_read_from_the_answer_when_it_has_one() {
+    assert_eq!(
+        transfer_ticket("<a><TransferTicket> T-1.9:x </TransferTicket></a>").as_deref(),
+        Some("T-1.9:x")
+    );
+    assert_eq!(transfer_ticket("<a/>"), None);
+    assert_eq!(transfer_ticket("<TransferTicket></TransferTicket>"), None);
+    assert_eq!(
+        transfer_ticket("<TransferTicket>two words</TransferTicket>"),
+        None,
+        "not a ticket"
+    );
+    assert_eq!(transfer_ticket("<TransferTicket>never closed"), None);
+}

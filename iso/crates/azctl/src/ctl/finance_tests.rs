@@ -984,3 +984,342 @@ fn the_operator_enters_the_euros_a_provider_settled_when_its_api_does_not_say() 
     assert!(w.contains("BRL 342.90") && w.contains("EUR 5.95"), "{w}");
     assert_eq!(settle_warning(&conv, "XXX", 34_290, 595), None);
 }
+
+// ---- a period recorded twice (REVIEW28 C6-2) -----------------------------------------------------
+
+fn oss_row(period: &str, vat_cents: Cents) -> FiledRow {
+    FiledRow {
+        return_kind: "oss".into(),
+        period: period.into(),
+        figures: json!({
+            "lines": [{"country": "FR", "rate_permille": 200, "vat_cents": vat_cents}],
+            "corrections": [],
+        }),
+        ..FiledRow::default()
+    }
+}
+
+fn ustva_row(period: &str, kz83: Cents, paid: Option<&str>) -> FiledRow {
+    FiledRow {
+        return_kind: "ustva".into(),
+        period: period.into(),
+        figures: json!({ "kz83_cents": kz83 }),
+        paid_day: paid.map(String::from),
+        ..FiledRow::default()
+    }
+}
+
+/// An OSS quarter that is in `tax_filings` twice (the same figures recorded again) counted twice
+/// in what was declared, and the BZSt correction CSV wrote double the "before" of that quarter.
+#[test]
+fn c6_2_a_second_row_for_a_quarter_does_not_double_what_was_declared() {
+    let q3 = Quarter::parse("2026-Q3").expect("a quarter");
+    let declared = declared_from(&[oss_row("2026-Q3", 1664), oss_row("2026-Q3", 1664)]);
+    let fr_q3: Cents = declared
+        .iter()
+        .filter(|x| x.country == c("FR") && x.quarter == q3)
+        .map(|x| x.vat_cents)
+        .sum();
+    assert_eq!(fr_q3, 1664, "the quarter counts once");
+    // another quarter's row is its own: its corrections stay additive
+    let later = declared_from(&[oss_row("2026-Q3", 1664), oss_row("2026-Q4", 900)]);
+    assert_eq!(later.len(), 2);
+}
+
+#[test]
+fn c6_2_the_rows_in_effect_are_the_last_of_each_period_by_position() {
+    // ids can be anything (the tests build rows with 0), the position decides
+    let rows = vec![
+        ustva_row("2026-10", 10_000, None),
+        ustva_row("2026-11", 500, None),
+        ustva_row("2026-10", 8_000, None),
+        oss_row("2026-Q3", 1),
+    ];
+    let live: Vec<(String, Cents)> = filings_in_effect(&rows)
+        .into_iter()
+        .map(|f| {
+            (
+                format!("{} {}", f.return_kind, f.period),
+                f.figures["kz83_cents"].as_i64().unwrap_or(-1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        live,
+        vec![
+            ("ustva 2026-11".to_string(), 500),
+            ("ustva 2026-10".to_string(), 8_000),
+            ("oss 2026-Q3".to_string(), -1),
+        ]
+    );
+    let newest = newest_filing(&rows, "ustva", "2026-10").expect("a row");
+    assert_eq!(newest.figures["kz83_cents"], 8_000);
+    assert!(newest_filing(&rows, "ustva", "2026-12").is_none());
+}
+
+/// October 100.00, then corrected to 80.00: the month prepaid 80.00, not 180.00 (and a month owed
+/// in full showed as 100.00 refunded).
+#[test]
+fn c6_2_the_prepaid_is_the_latest_ustva_of_each_period() {
+    let rows = vec![
+        ustva_row("2026-10", 10_000, None),
+        ustva_row("2026-10", 8_000, None),
+        ustva_row("2026-11", 500, None),
+        ustva_row("2025-12", 99_999, None),
+        oss_row("2026-Q3", 1_664),
+    ];
+    assert_eq!(prepaid_of(&rows, 2026), 8_500);
+    assert_eq!(prepaid_of(&rows, 2025), 99_999);
+    assert_eq!(prepaid_of(&rows, 2027), 0);
+}
+
+fn args_for(kind: &str, period: &str) -> FiledArgs {
+    FiledArgs {
+        kind: kind.into(),
+        period: period.into(),
+        ..FiledArgs::default()
+    }
+}
+
+fn row_with(id: i64, mut f: FiledRow) -> FiledRow {
+    f.id = id;
+    f
+}
+
+#[test]
+fn c6_2_filing_plan_inserts_a_first_filing_and_a_corrected_ustva() {
+    let a = args_for("ustva", "2026-10");
+    assert_eq!(filing_plan(None, &a, None), FilingPlan::Insert);
+    let existing = row_with(4, ustva_row("2026-10", 10_000, None));
+    let corrected = FiledArgs {
+        corrected: true,
+        ..a
+    };
+    assert_eq!(
+        filing_plan(Some(&existing), &corrected, None),
+        FilingPlan::Insert
+    );
+}
+
+/// The only way to record a UStVA's payment day was to file it again: a duplicate row.
+#[test]
+fn c6_2_filing_plan_adds_the_payment_day_to_the_row_that_lacks_it() {
+    let existing = row_with(4, ustva_row("2026-10", 10_000, None));
+    let a = FiledArgs {
+        paid: Some("2026-11-10".into()),
+        ..args_for("ustva", "2026-10")
+    };
+    let paid = Day::parse("2026-11-10");
+    assert_eq!(
+        filing_plan(Some(&existing), &a, paid),
+        FilingPlan::UpdatePayment { id: 4 }
+    );
+    // a reference the row lacks is added the same way
+    let a = FiledArgs {
+        reference: Some("T-1".into()),
+        ..args_for("ustva", "2026-10")
+    };
+    assert_eq!(
+        filing_plan(Some(&existing), &a, None),
+        FilingPlan::UpdatePayment { id: 4 }
+    );
+}
+
+#[test]
+fn c6_2_filing_plan_refuses_a_period_it_has_and_never_changes_a_recorded_fact() {
+    let mut existing = row_with(4, ustva_row("2026-10", 10_000, Some("2026-11-10")));
+    existing.reference = Some("T-1".into());
+    let refused = |plan: FilingPlan| match plan {
+        FilingPlan::Refuse(why) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    // the same arguments again
+    let same = FiledArgs {
+        paid: Some("2026-11-10".into()),
+        reference: Some("T-1".into()),
+        ..args_for("ustva", "2026-10")
+    };
+    let why = refused(filing_plan(
+        Some(&existing),
+        &same,
+        Day::parse("2026-11-10"),
+    ));
+    assert!(
+        why.contains("recorded already as #4") && why.contains("--corrected"),
+        "{why}"
+    );
+    // nothing given
+    refused(filing_plan(
+        Some(&existing),
+        &args_for("ustva", "2026-10"),
+        None,
+    ));
+    // another payment day than the recorded one
+    let other_day = FiledArgs {
+        paid: Some("2026-11-11".into()),
+        ..args_for("ustva", "2026-10")
+    };
+    let why = refused(filing_plan(
+        Some(&existing),
+        &other_day,
+        Day::parse("2026-11-11"),
+    ));
+    assert!(why.contains("not changed"), "{why}");
+    // an OSS quarter is filed once, also with --corrected, which is for a UStVA
+    let oss = row_with(5, oss_row("2026-Q3", 1664));
+    let why = refused(filing_plan(Some(&oss), &args_for("oss", "2026-Q3"), None));
+    assert!(why.contains("OSS quarter is filed once"), "{why}");
+    let corrected = FiledArgs {
+        corrected: true,
+        ..args_for("oss", "2026-Q3")
+    };
+    let why = refused(filing_plan(Some(&oss), &corrected, None));
+    assert!(why.contains("only a UStVA is corrected"), "{why}");
+}
+
+async fn filed_rows(ctl: &Ctl) -> Vec<FiledRow> {
+    load_filings(ctl).await.unwrap()
+}
+
+/// Through `finance::filed`: recording the payment day of a filed return is the same row, and the
+/// figures stay the figures as filed.
+#[test]
+fn c6_2_recording_the_payment_day_adds_no_second_row() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = FiledArgs {
+            reference: Some("T-1".into()),
+            ..args_for("ustva", "2025-10")
+        };
+        filed(&ctl, "trial", &first, true, false).await.unwrap();
+        let before = filed_rows(&ctl).await;
+        assert_eq!(before.len(), 1);
+        assert!(before[0].paid_day.is_none());
+        // the payment day, as the only way to say it used to be: the same command again
+        let paid = FiledArgs {
+            paid: Some("2025-11-10".into()),
+            ..args_for("ustva", "2025-10")
+        };
+        let plan = filed(&ctl, "trial", &paid, true, true).await.unwrap();
+        assert!(plan.dry_run && !plan.done, "{plan:?}");
+        assert_eq!(filed_rows(&ctl).await.len(), 1, "a plan writes nothing");
+        let done = filed(&ctl, "trial", &paid, true, false).await.unwrap();
+        assert!(done.done, "{done:?}");
+        let after = filed_rows(&ctl).await;
+        assert_eq!(after.len(), 1, "no second row");
+        assert_eq!(after[0].id, before[0].id);
+        assert_eq!(after[0].paid_day.as_deref(), Some("2025-11-10"));
+        assert_eq!(after[0].reference.as_deref(), Some("T-1"), "kept");
+        assert_eq!(after[0].figures, before[0].figures, "as filed");
+        // again: refused, nothing changes
+        let again = filed(&ctl, "trial", &paid, true, false)
+            .await
+            .err()
+            .expect("recorded already");
+        assert!(
+            format!("{again:#}").contains("recorded already as #1"),
+            "{again:#}"
+        );
+        let other = FiledArgs {
+            paid: Some("2025-11-12".into()),
+            ..args_for("ustva", "2025-10")
+        };
+        let changed = filed(&ctl, "trial", &other, true, false)
+            .await
+            .err()
+            .expect("a recorded fact is not changed");
+        assert!(
+            format!("{changed:#}").contains("not changed"),
+            "{changed:#}"
+        );
+        assert_eq!(filed_rows(&ctl).await.len(), 1);
+    });
+}
+
+/// A corrected UStVA is a second row that is then the return in effect; an OSS quarter is filed
+/// once.
+#[test]
+fn c6_2_a_corrected_ustva_replaces_the_return_in_effect_and_an_oss_quarter_is_filed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = args_for("ustva", "2025-10");
+        filed(&ctl, "trial", &first, true, false).await.unwrap();
+        // without --corrected the period is refused ...
+        let refused = filed(&ctl, "trial", &first, true, false)
+            .await
+            .err()
+            .expect("recorded already");
+        assert!(
+            format!("{refused:#}").contains("--corrected"),
+            "{refused:#}"
+        );
+        assert_eq!(filed_rows(&ctl).await.len(), 1);
+        // ... with it a new row is written, and the plan says which it replaces
+        let corrected = FiledArgs {
+            corrected: true,
+            reference: Some("T-2".into()),
+            ..first.clone()
+        };
+        let plan = filed(&ctl, "trial", &corrected, true, true).await.unwrap();
+        assert_eq!(plan.details["replaces"], 1, "{:?}", plan.details);
+        filed(&ctl, "trial", &corrected, true, false).await.unwrap();
+        let rows = filed_rows(&ctl).await;
+        assert_eq!(rows.len(), 2);
+        // the same command run again is the same row, not a third
+        filed(&ctl, "trial", &corrected, true, false).await.unwrap();
+        assert_eq!(filed_rows(&ctl).await.len(), 2);
+        assert_eq!(filings_in_effect(&rows).len(), 1);
+        assert_eq!(filings_in_effect(&rows)[0].id, rows[1].id);
+        // an OSS quarter once, --corrected or not
+        let oss = args_for("oss", "2025-Q3");
+        filed(&ctl, "trial", &oss, true, false).await.unwrap();
+        for corrected in [false, true] {
+            let again = FiledArgs {
+                corrected,
+                ..oss.clone()
+            };
+            filed(&ctl, "trial", &again, true, false)
+                .await
+                .err()
+                .expect("an OSS quarter is filed once");
+        }
+        assert_eq!(filed_rows(&ctl).await.len(), 3);
+    });
+}
+
+/// The row is written once whatever the number of attempts: an attempt whose answer was lost and
+/// that did apply is found by the next one.
+#[test]
+fn c6_4_record_filed_writes_the_same_filing_once() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let row = FilingRow {
+            kind: "ustva".into(),
+            period: "2025-10".into(),
+            figures: json!({ "kz83_cents": 123 }),
+            journal_seq_to: 9,
+            filed_day: d("2026-11-04"),
+            reference: Some("T-1".into()),
+            paid: None,
+            note: Some("answer".into()),
+        };
+        let first = record_filed(&ctl, &row).await.unwrap();
+        let again = record_filed(&ctl, &row).await.unwrap();
+        assert_eq!(first, again, "the second attempt finds the first");
+        let rows = filed_rows(&ctl).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].figures, json!({ "kz83_cents": 123 }));
+        assert_eq!(rows[0].journal_seq_to, 9);
+        assert_eq!(rows[0].reference.as_deref(), Some("T-1"));
+        // other figures are another filing
+        let corrected = FilingRow {
+            figures: json!({ "kz83_cents": 100 }),
+            ..row
+        };
+        assert_ne!(record_filed(&ctl, &corrected).await.unwrap(), first);
+        assert_eq!(filed_rows(&ctl).await.len(), 2);
+    });
+}

@@ -2294,6 +2294,11 @@ pub enum FinanceCmd {
         input_vat: Option<String>,
         #[arg(long)]
         special_prepayment: Option<String>,
+        /// The UStVA replaces the one recorded for the period (Kz 10): a new row that is then the
+        /// return in effect. A period recorded already is otherwise not recorded again; its
+        /// payment day, reference or note are added to its row.
+        #[arg(long)]
+        corrected: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -8869,6 +8874,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     note,
                     input_vat,
                     special_prepayment,
+                    corrected,
                     dry_run,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -8880,6 +8886,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         note,
                         input_vat,
                         special_prepayment,
+                        corrected,
                     };
                     let a = finance::filed(&ctl, &e, &args, yes, dry_run).await?;
                     out::emit(&a, done)?;

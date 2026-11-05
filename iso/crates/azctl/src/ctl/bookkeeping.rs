@@ -295,9 +295,13 @@ pub fn parse_records(records: &[Record]) -> Parsed {
     p
 }
 
-/// The tax payments of the returns recorded as paid: a UStVA's Kz 83, an OSS return's total.
+/// The tax payments of the returns recorded as paid: a UStVA's Kz 83, an OSS return's total. A
+/// later row of the same period (a corrected return, paid again) books what it adds to what the
+/// rows before it paid: a UStVA corrected from 100.00 to 80.00 is a payment of 100.00 and a refund
+/// of 20.00, not two payments (REVIEW28 C6-2). What nets to nothing books nothing.
 #[must_use]
 pub fn tax_payments_of(filings: &[FiledRow]) -> Vec<TaxPayment> {
+    let mut paid_so_far: BTreeMap<(&str, &str), Cents> = BTreeMap::new();
     filings
         .iter()
         .filter_map(|f| {
@@ -307,8 +311,13 @@ pub fn tax_payments_of(filings: &[FiledRow]) -> Vec<TaxPayment> {
                 "oss" => (TaxPaid::Oss, "total_vat_cents"),
                 _ => return None,
             };
-            let amount = f.figures[key].as_i64()?;
-            Some(TaxPayment {
+            let figure = f.figures[key].as_i64()?;
+            let before = paid_so_far
+                .entry((f.return_kind.as_str(), f.period.as_str()))
+                .or_insert(0);
+            let amount = figure - *before;
+            *before = figure;
+            (amount != 0).then(|| TaxPayment {
                 day,
                 what,
                 amount,
@@ -970,12 +979,7 @@ pub async fn annual_cmd(ctl: &Ctl, env: &str, year: Option<i64>) -> anyhow::Resu
     let b = load(ctl, env).await?;
     let year = year.unwrap_or(b.today.year() - 1);
     let (ye, _) = b.yearend(year);
-    let prepaid: Cents = b
-        .filings
-        .iter()
-        .filter(|f| f.return_kind == "ustva" && f.period.starts_with(&year.to_string()))
-        .filter_map(|f| f.figures["kz83_cents"].as_i64())
-        .sum();
+    let prepaid: Cents = finance::prepaid_of(&b.filings, year);
     let year_invoices: Vec<Invoice> = b.invoices.clone();
     Ok(AnnualDoc {
         year,
@@ -1863,6 +1867,76 @@ pub async fn submit(
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
+    submit_with(
+        ctl,
+        env,
+        what,
+        certificate,
+        test,
+        yes,
+        dry_run,
+        &super::eric::submitter,
+        &super::eric::pin,
+    )
+    .await
+}
+
+/// The transfer ticket in the tax office's answer (`<TransferTicket>..</TransferTicket>`), if it
+/// carries one that reads.
+#[must_use]
+pub fn transfer_ticket(answer: &str) -> Option<String> {
+    let (_, rest) = answer.split_once("<TransferTicket>")?;
+    let (ticket, _) = rest.split_once("</TransferTicket>")?;
+    let ticket = ticket.trim();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':');
+    (!ticket.is_empty() && ticket.len() <= 200 && ticket.chars().all(plain))
+        .then(|| ticket.to_string())
+}
+
+/// What a transfer that went out and could not be written down says. The operator must not send
+/// it again: the tax office has it (REVIEW28 C6-4).
+fn sent_not_recorded(
+    label: &str,
+    row: &finance::FilingRow,
+    answer: &str,
+    why: &anyhow::Error,
+) -> anyhow::Error {
+    let ticket = transfer_ticket(answer);
+    let shown: String = answer.chars().take(300).collect();
+    let reference = ticket.as_deref().unwrap_or("<the ticket>");
+    let seen = match &ticket {
+        Some(t) => format!("ticket {t}"),
+        None => format!("the answer: {shown}"),
+    };
+    out::err(
+        out::FAILED,
+        format!(
+            "SENT: ELSTER accepted the transfer of {label} ({seen}); recording it failed ({why:#}). Do not submit again: run `azctl finance filed {} {} --reference {reference}`",
+            row.kind, row.period
+        ),
+    )
+}
+
+/// [`submit`] with the submitter and the certificate's PIN given by the caller (tests hand it
+/// a stand-in that answers a ticket).
+///
+/// Everything that can fail is computed BEFORE the send: the figures and the journal entry they
+/// cover come from the read that made the envelope, and a period recorded already is refused
+/// (a corrected UStVA excepted). After the send only one insert is left, with no read behind it:
+/// the ECB's rates and the books were read again there, and a failure of any of them hid a return
+/// that was filed. If the insert fails the error says SENT and what to run instead.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn submit_with(
+    ctl: &Ctl,
+    env: &str,
+    what: &SubmitWhat,
+    certificate: Option<&str>,
+    test: bool,
+    yes: bool,
+    dry_run: bool,
+    make_submitter: &dyn Fn() -> anyhow::Result<Box<dyn super::eric::Submitter>>,
+    ask_pin: &dyn Fn() -> anyhow::Result<String>,
+) -> anyhow::Result<Action> {
     let b = load(ctl, env).await?;
     let c = b.cfg.company.details.clone();
     let manufacturer = b.cfg.company.manufacturer_id.clone();
@@ -1873,16 +1947,29 @@ pub async fn submit(
              into finance.toml [company] manufacturer_id",
         ));
     }
-    let (kind, payload, label, checks) = match what {
+    let (kind, payload, label, checks, mut row) = match what {
         SubmitWhat::Ustva { period, corrected } => {
-            let doc = finance::ustva(ctl, env, period, None, None, None, *corrected).await?;
+            let (doc, seq_to) =
+                finance::ustva_at(ctl, env, period, None, None, None, *corrected).await?;
             let xml = elster::ustva_xml(&doc.figures, &c, &manufacturer, b.today, *corrected)
                 .map_err(|e| out::err(out::REFUSED, e))?;
+            // the figures that went into the envelope, and the journal entry they cover
+            let row = finance::FilingRow {
+                kind: "ustva".into(),
+                period: doc.period.clone(),
+                figures: serde_json::to_value(&doc.figures)?,
+                journal_seq_to: seq_to,
+                filed_day: b.today,
+                reference: None,
+                paid: None,
+                note: None,
+            };
             (
                 super::eric::Kind::Ustva,
                 xml,
                 format!("the UStVA {period}"),
                 doc.checks,
+                row,
             )
         }
         SubmitWhat::Ebilanz { year } => {
@@ -1899,14 +1986,46 @@ pub async fn submit(
                 })
                 .collect();
             let xml = ebilanz::wrap_for_elster(&inst.xml, Day::from_ymd(*year, 12, 31));
+            let row = finance::FilingRow {
+                kind: "ebilanz".into(),
+                period: year.to_string(),
+                figures: json!({ "kind": "ebilanz", "year": year }),
+                journal_seq_to: b.sales.last().map_or(0, |e| e.seq),
+                filed_day: b.today,
+                reference: None,
+                paid: None,
+                note: None,
+            };
             (
                 super::eric::Kind::Bilanz,
                 xml,
                 format!("the E-Bilanz {year}"),
                 checks,
+                row,
             )
         }
     };
+    // a return that is recorded already is sent again only as a corrected UStVA; a test is never
+    // recorded and may be sent as often as it is wanted
+    if !test {
+        let corrected = matches!(
+            what,
+            SubmitWhat::Ustva {
+                corrected: true,
+                ..
+            }
+        );
+        let asked = finance::FiledArgs {
+            kind: row.kind.clone(),
+            period: row.period.clone(),
+            corrected,
+            ..finance::FiledArgs::default()
+        };
+        let existing = finance::newest_filing(&b.filings, &row.kind, &row.period);
+        if let finance::FilingPlan::Refuse(why) = finance::filing_plan(existing, &asked, None) {
+            return Err(out::err(out::REFUSED, why));
+        }
+    }
     let data_kind = match kind {
         super::eric::Kind::Ustva => elster::DataKind::Ustva,
         super::eric::Kind::Bilanz => elster::DataKind::Bilanz,
@@ -1935,7 +2054,7 @@ pub async fn submit(
         .push("record the filing with the transfer's answer".into());
     act.warnings
         .extend(checks.iter().map(|x| format!("{:?}: {}", x.level, x.text)));
-    let submitter = super::eric::submitter()?;
+    let submitter = make_submitter()?;
     let check = submitter.validate(kind, &envelope)?;
     act.details = json!({ "checks": checks, "eric": check, "bytes": envelope.len() });
     if dry_run {
@@ -1957,26 +2076,17 @@ pub async fn submit(
         config::confirm(&format!("send {label} to ELSTER?"), yes)?,
         "cancelled"
     );
-    let pin = super::eric::pin()?;
+    let pin = ask_pin()?;
     let answer = submitter.send(kind, &envelope, Path::new(cert), &pin)?;
     ctl.log_done("ctl", "finance-submit", Some(&label)).await;
     // a test is never processed: only a real transfer is recorded as filed
     if !test {
-        let (filing, period) = match what {
-            SubmitWhat::Ustva { period, .. } => ("ustva", period.clone()),
-            SubmitWhat::Ebilanz { year } => ("ebilanz", year.to_string()),
-        };
-        let note: String = answer.server.chars().take(500).collect();
-        let args = finance::FiledArgs {
-            kind: filing.to_string(),
-            period,
-            reference: Some(format!("ERiC {}", b.today)),
-            paid: None,
-            note: Some(note),
-            input_vat: None,
-            special_prepayment: None,
-        };
-        finance::filed(ctl, env, &args, true, false).await?;
+        row.reference =
+            Some(transfer_ticket(&answer.server).unwrap_or_else(|| format!("ERiC {}", b.today)));
+        row.note = Some(answer.server.chars().take(500).collect());
+        if let Err(e) = finance::record_filed(ctl, &row).await {
+            return Err(sent_not_recorded(&label, &row, &answer.server, &e));
+        }
     }
     act.finish(json!({ "answer": answer }));
     Ok(act)
