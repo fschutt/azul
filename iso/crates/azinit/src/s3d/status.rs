@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    AdminTokenLife, BlockDisk, ColdExportRequest, DiskFault, FaultRequest, HeartbeatStatus,
-    KeyRequest, Layout, NodeAdminStatus, NodeEventDoc, Peer, PurgeArchivedRequest,
+    AdminTokenLife, BlockDisk, ColdExportRequest, DiskFault, EvacuateRequest, FaultRequest,
+    HeartbeatStatus, KeyRequest, Layout, NodeAdminStatus, NodeEventDoc, Peer, PurgeArchivedRequest,
     PurgeMovedRequest, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
 };
 use azlin_proto::args;
@@ -1058,15 +1058,10 @@ async fn route(
             "application/json",
         ),
         ("POST", "/admin/disks/evacuate") => {
-            let label = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v.get("label")
-                        .unwrap_or(&serde_json::Value::Null)
-                        .as_str()
-                        .map(String::from)
-                })
-                .unwrap_or_default();
+            let EvacuateRequest { label } = match request(&body) {
+                Ok(r) => r,
+                Err(e) => return admin_error(&e),
+            };
             match super::disks::evacuate(node.clone(), label.clone()) {
                 Ok(()) => reply(
                     StatusCode::OK,
@@ -4195,6 +4190,27 @@ mod tests {
                 Err(AdminError::BadRequest(why)) => {
                     assert_ne!(why, "bucket and key", "{:?}", String::from_utf8_lossy(bad))
                 }
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
+            }
+        }
+    }
+
+    /// REVIEW28 X-AR2-A6, `POST /admin/disks/evacuate`: the disk is the body's `label`. A body without
+    /// one, with a label of another type or that was not JSON named the disk "" and was answered
+    /// `no disk ` with nothing after it; it is a 400 that says what was wrong.
+    #[test]
+    fn x_ar2_a6_an_evacuate_body_is_its_typed_request_and_nothing_else() {
+        let ok: EvacuateRequest = request(br#"{"label":"azlin-data3"}"#).unwrap();
+        assert_eq!(ok.label, "azlin-data3");
+        for bad in [
+            br#"{}"#.as_slice(),
+            br#"{"label": 3}"#,
+            br#"{"disk":"azlin-data3"}"#,
+            b"azlin-data3",
+            b"",
+        ] {
+            match request::<EvacuateRequest>(bad) {
+                Err(AdminError::BadRequest(why)) => assert!(!why.is_empty()),
                 other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
             }
         }
