@@ -630,3 +630,108 @@ async fn a_damaged_job_file_is_reported_and_starts_no_job_over_its_window() {
     );
     assert!(s.store.has_disk(disk), "the disk was taken out");
 }
+
+/// REVIEW28 B6-3 (K2): "one disk at a time" is one step. Four starts for four different disks at
+/// the same instant launch exactly one job; the others are refused with the node's reason, leave
+/// no job file, and their disks stay in service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn b6_3_simultaneous_starts_of_different_disks_launch_one_compaction() {
+    let s = Stage0::with_volume(64 * 1024);
+    half_deleted(&s).await;
+    s.pass(NOW).await; // the survey: every group whole
+    let disks = [1u32, 2, 3, 4];
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(disks.len()));
+    let starts: Vec<_> = disks
+        .iter()
+        .map(|&d| {
+            let (engine, store, map, barrier) = (
+                s.engine.clone(),
+                s.store.clone(),
+                s.map.clone(),
+                barrier.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                (d, engine.start_compaction(store, &map, 1, d, NOW))
+            })
+        })
+        .collect();
+    let mut launched = Vec::new();
+    for start in starts {
+        match start.await.unwrap() {
+            (d, Ok(_)) => launched.push(d),
+            (d, Err(why)) => {
+                assert!(why.contains("one disk at a time"), "disk {d}: {why}");
+                let (dir, _) = s.store.paths(d).expect("a refused disk stays in service");
+                assert!(
+                    !dir.join(COMPACT_FILE).exists(),
+                    "disk {d}: a refused start left a job file"
+                );
+            }
+        }
+    }
+    assert_eq!(launched.len(), 1, "started: {launched:?}");
+    wait_end(&s, launched[0]).await;
+}
+
+/// REVIEW28 B6-3: the same disk four times: one job, which ends done (not "failed: new volume N:
+/// File exists"), the disk back in service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn b6_3_simultaneous_starts_of_one_disk_launch_one_compaction() {
+    let s = Stage0::with_volume(64 * 1024);
+    half_deleted(&s).await;
+    s.pass(NOW).await;
+    let disk = busiest(&s).await;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let starts: Vec<_> = (0..4)
+        .map(|_| {
+            let (engine, store, map, barrier) = (
+                s.engine.clone(),
+                s.store.clone(),
+                s.map.clone(),
+                barrier.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                engine.start_compaction(store, &map, 1, disk, NOW)
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for start in starts {
+        results.push(start.await.unwrap());
+    }
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert!(s.store.has_disk(disk));
+}
+
+/// REVIEW28 B6-3, deterministic: a reserved place refuses every other start, a dropped one frees
+/// it, and a start the gate refuses gives it back.
+#[tokio::test]
+async fn b6_3_a_reserved_place_refuses_other_starts_and_a_refused_start_gives_it_back() {
+    let jobs = Jobs::default();
+    let place = jobs.reserve(3).unwrap();
+    assert_eq!(jobs.running(), Some(3));
+    let refused = jobs.reserve(5).err().expect("a second place is refused");
+    assert!(
+        refused.contains("disk 3 is being compacted; one disk at a time"),
+        "{refused}"
+    );
+    drop(place);
+    assert_eq!(jobs.running(), None);
+    assert!(jobs.reserve(5).is_ok());
+    // through the engine: unsurveyed, so the gate refuses, and the place is free again
+    let s = Stage0::with_volume(64 * 1024);
+    let unsurveyed = s
+        .engine
+        .start_compaction(s.store.clone(), &s.map, 1, 1, NOW)
+        .unwrap_err();
+    assert!(unsurveyed.contains("no survey"), "{unsurveyed}");
+    assert_eq!(s.engine.compactions.running(), None);
+}
