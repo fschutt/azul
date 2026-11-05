@@ -138,7 +138,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         Ok(s) => s,
         Err(e) => {
             suite
-                .run_text("state dir", || async { Err(format!("{e:#}")) })
+                .run("state dir", || async { Err(format!("{e:#}")) })
                 .await;
             return suite;
         }
