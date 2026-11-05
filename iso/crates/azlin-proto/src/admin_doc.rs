@@ -670,6 +670,41 @@ pub struct NodeAdminStatus {
     pub memory_pressure: serde_json::Value,
     /// The release floor: the highest version this node ran, and a lower one allowed once.
     pub release_floor: ReleaseFloor,
+    /// What the heartbeat's secondary statements are doing: the ones that fail beat after beat
+    /// (ARCH28 AR3-7). A node of an older release has none to show.
+    #[serde(default)]
+    pub heartbeat: HeartbeatStatus,
+}
+
+/// `GET /admin/status` `heartbeat` (ARCH28 AR3-7, REVIEW28 X-AR3-D18): the node's report to the
+/// control database is one statement and seven secondary ones, each a request of its own so that a
+/// database without a column keeps the heartbeat whole. A secondary statement that fails used to
+/// be one log line per process lifetime and then nothing; the ones that fail now are listed here,
+/// and the third failed beat in a row of one raises a `heartbeat_signal` event, once per spell.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct HeartbeatStatus {
+    /// The secondary statements whose latest beat failed, with how long they have.
+    #[serde(default)]
+    pub signals_failing: Vec<SignalFailing>,
+}
+
+/// One secondary statement of the heartbeat that is failing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct SignalFailing {
+    /// What it writes: `received_at`, `token_until`, `conditions`, `raft_protocol`, `map_epoch`,
+    /// `bucket_frozen` or `pg_health`.
+    pub name: String,
+    /// Beats in a row it has failed.
+    pub beats: u32,
+    /// What the database made of it, in the failure vocabulary (`rejected`, `denied`, `busy`,
+    /// `not_sent`, `no_answer`).
+    pub answer: String,
+    /// The database lacks a table or a column it names: the schema is behind this release
+    /// (`azctl schema apply`).
+    #[serde(default)]
+    pub schema_gap: bool,
 }
 
 /// A node's role in its metadata group's Raft.

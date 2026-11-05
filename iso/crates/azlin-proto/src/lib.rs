@@ -107,6 +107,9 @@ mod admin_doc_tests;
 #[path = "tests/ar3_gates_tests.rs"]
 mod ar3_gates_tests;
 #[cfg(test)]
+#[path = "tests/boundary_tests.rs"]
+mod boundary_tests;
+#[cfg(test)]
 #[path = "tests/contract_tests.rs"]
 mod contract_tests;
 #[cfg(test)]

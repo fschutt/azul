@@ -410,6 +410,14 @@ fn full_status() -> NodeAdminStatus {
         object_cache: json!({"bytes": 0}),
         memory_pressure: json!({"level": "ok"}),
         release_floor: ReleaseFloor::default(),
+        heartbeat: HeartbeatStatus {
+            signals_failing: vec![SignalFailing {
+                name: "conditions".into(),
+                beats: 4,
+                answer: "rejected".into(),
+                schema_gap: true,
+            }],
+        },
     }
 }
 
@@ -435,6 +443,8 @@ fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
         ("/store_v1/meta", "index_digest"),
         ("/net/firewall", "state_text"),
         ("/fault_state/disks/azlin-data1", "touched"),
+        ("/heartbeat", "last_beat"),
+        ("/heartbeat/signals_failing/0", "since"),
     ] {
         let mut extra = wire.clone();
         let at = if path.is_empty() {

@@ -19,14 +19,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    AdminTokenLife, BlockDisk, DiskFault, FaultRequest, Layout, NodeAdminStatus, NodeEventDoc,
-    Peer, RaftRole, ReleaseFloor, StoreIo,
+    AdminTokenLife, BlockDisk, DiskFault, FaultRequest, HeartbeatStatus, Layout, NodeAdminStatus,
+    NodeEventDoc, Peer, RaftRole, ReleaseFloor, SignalFailing, StoreIo,
 };
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
 use azlin_proto::hrana::Stmt;
 use azlin_proto::master::Pin;
-use azlin_proto::outcome::Read;
+use azlin_proto::outcome::{Failure, Read};
 use azlin_proto::retry::{Backoff, Pacer};
 use bytes::Bytes;
 use http_body_util::Full;
@@ -240,6 +240,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         .read()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
+    let signals_failing = signal_health().failing();
     NodeAdminStatus {
         node_id: node.node_id,
         name: node.name.clone(),
@@ -334,6 +335,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
             highest: floor.highest,
             allow: floor.allow,
         },
+        heartbeat: HeartbeatStatus { signals_failing },
     }
 }
 
@@ -1845,6 +1847,156 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
     (stmts, kept)
 }
 
+// ---- the heartbeat's secondary statements (ARCH28 AR3-7, REVIEW28 X-AR3-D18) ------------------------
+
+/// The names of the secondary statements of a heartbeat, as `/admin/status` and the
+/// `heartbeat_signal` event give them: the column or table each writes.
+const SIGNAL_RECEIVED_AT: &str = "received_at";
+const SIGNAL_TOKEN_UNTIL: &str = "token_until";
+const SIGNAL_CONDITIONS: &str = "conditions";
+const SIGNAL_RAFT_PROTOCOL: &str = "raft_protocol";
+const SIGNAL_MAP_EPOCH: &str = "map_epoch";
+const SIGNAL_BUCKET_FROZEN: &str = "bucket_frozen";
+const SIGNAL_PG_HEALTH: &str = "pg_health";
+
+/// Beats in a row a secondary statement fails before the node says so: one failed beat is a blip,
+/// the third in a row is a fact (an event, once per spell).
+const SIGNAL_TOLD_AFTER: u32 = 3;
+
+/// A secondary statement that is failing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spell {
+    /// Beats in a row it has failed.
+    beats: u32,
+    /// What the database made of the latest.
+    failure: Failure,
+    /// The table or column it names is not there: the schema is behind this release.
+    schema_gap: bool,
+    /// Whether the event was raised for this spell.
+    told: bool,
+}
+
+/// Which secondary statements of the heartbeat are failing, and for how many beats in a row. Each
+/// had a loop-local `*_warned` flag: a failing signal that a page depends on (`conditions` feeds
+/// the firewall, time-sync and DNS rules) was one log line per process lifetime, and then the
+/// watcher saw no condition and nobody a cause. A spell is told once, at the third beat; a good beat
+/// ends it, and the next spell is told again.
+#[derive(Debug, Default)]
+pub struct SignalHealth {
+    spells: std::collections::BTreeMap<&'static str, Spell>,
+}
+
+impl SignalHealth {
+    const fn new() -> SignalHealth {
+        SignalHealth {
+            spells: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// A signal's send ended: `Ok` when it went out, else why not (what the database made of it,
+    /// and whether it lacks a table or column). The line for the event of the spell's
+    /// [`SIGNAL_TOLD_AFTER`]-th beat in a row, once; a send that went out ends the spell.
+    fn record(&mut self, name: &'static str, ended: Result<(), (Failure, bool)>) -> Option<String> {
+        let (failure, schema_gap) = match ended {
+            Ok(()) => {
+                self.spells.remove(name);
+                return None;
+            }
+            Err(why) => why,
+        };
+        let spell = self.spells.entry(name).or_insert(Spell {
+            beats: 0,
+            failure,
+            schema_gap,
+            told: false,
+        });
+        spell.beats = spell.beats.saturating_add(1);
+        spell.failure = failure;
+        spell.schema_gap = schema_gap;
+        if spell.beats < SIGNAL_TOLD_AFTER || spell.told {
+            return None;
+        }
+        spell.told = true;
+        let hint = if spell.schema_gap {
+            ": the control database lacks a table or column it names - run `azctl schema apply`"
+        } else {
+            ""
+        };
+        Some(format!(
+            "the heartbeat's `{name}` statement failed {} beats in a row (the database's answer: {}){hint}",
+            spell.beats,
+            spell.failure.name()
+        ))
+    }
+
+    /// Ends the spells of the signals this beat did not send (a follower's frozen records, a node
+    /// without a map): what is not attempted is not failing.
+    fn retain_sent(&mut self, sent: &[&'static str]) {
+        self.spells.retain(|name, _| sent.contains(name));
+    }
+
+    /// The failing signals, for `/admin/status` `heartbeat`.
+    fn failing(&self) -> Vec<SignalFailing> {
+        self.spells
+            .iter()
+            .map(|(name, s)| SignalFailing {
+                name: (*name).to_string(),
+                beats: s.beats,
+                answer: s.failure.name().to_string(),
+                schema_gap: s.schema_gap,
+            })
+            .collect()
+    }
+}
+
+/// The heartbeat's signals, shared by the loop that sends them and `/admin/status`.
+static SIGNALS: Mutex<SignalHealth> = Mutex::new(SignalHealth::new());
+
+fn signal_health() -> std::sync::MutexGuard<'static, SignalHealth> {
+    SIGNALS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The event of a spell that reached its third beat.
+fn tell_signal(line: Option<String>) {
+    if let Some(line) = line {
+        crate::event!(log::Level::Warn, "heartbeat_signal", "{line}");
+    }
+}
+
+/// Sends one secondary statement of the heartbeat as a request of its own (a database without its
+/// column or table refuses it alone and keeps the heartbeat whole) and records how it went in
+/// [`SignalHealth`]; whether it went out. `sent` collects the names this beat sent.
+async fn send_signal<H: azlin_proto::hrana::HttpPost>(
+    client: &azlin_proto::hrana::Client<H>,
+    name: &'static str,
+    stmts: &[Stmt],
+    sent: &mut Vec<&'static str>,
+) -> bool {
+    use azlin_proto::outcome::Classified;
+    sent.push(name);
+    let ended = match client.execute_many(stmts).await {
+        Ok(_) => Ok(()),
+        Err(e) => Err((e.through_partial().failure(), e.is_schema_gap())),
+    };
+    let went_out = ended.is_ok();
+    tell_signal(signal_health().record(name, ended));
+    went_out
+}
+
+/// A signal that could not even be built (a report that does not serialise): a failed beat of that
+/// signal, not an empty string written in its place.
+fn fail_signal(
+    name: &'static str,
+    failure: Failure,
+    schema_gap: bool,
+    why: &dyn std::fmt::Display,
+    sent: &mut Vec<&'static str>,
+) {
+    sent.push(name);
+    log::debug!(target: "azlin::heartbeat", "{name}: {why}");
+    tell_signal(signal_health().record(name, Err((failure, schema_gap))));
+}
+
 /// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
 /// hourly, block stats every 5 minutes and the quota report hourly from the leader.
 /// What a heartbeat tells that `azctl status` and `map progress` show at once: whether the node
@@ -2010,13 +2162,6 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut last_quota = 0i64;
     let mut events_this_minute = (0i64, 0u32);
     let mut failing_since: Option<i64> = None;
-    let mut token_column_warned = false;
-    let mut conditions_column_warned = false;
-    let mut map_column_warned = false;
-    let mut protocol_column_warned = false;
-    let mut received_column_warned = false;
-    let mut pg_column_warned = false;
-    let mut frozen_table_warned = false;
     // whether the unread missing count was told already (once per spell, as an event)
     let mut meta_unread_told = false;
     // whether the events that wait for Turso were told already (once per spell)
@@ -2233,51 +2378,28 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         } else {
             failing_since = None;
+            // The secondary statements, each a request of its own so that a database without the
+            // column or table refuses it alone and keeps the heartbeat whole; a failing one is
+            // counted per spell, shown in `/admin/status` and told after three beats
+            // (ARCH28 AR3-7, X-AR3-D18).
+            let mut sent: Vec<&'static str> = Vec::new();
             // the heartbeat on the control database's clock (ARCH27 K8-5, K8-9): first, so its
-            // two stamps are a round trip apart; a statement of its own, as on a database
-            // without the column the heartbeat above goes through whole
-            if let Err(e) = client
-                .execute_many(&[received_stmt(node.node_id as i64, now())])
-                .await
-            {
-                if !received_column_warned {
-                    log::warn!(target: "azlin::heartbeat", "node_status.received_at not written: {e} (`azctl schema apply`)");
-                    received_column_warned = true;
-                }
-            }
-            // The token's end goes in a statement of its own, so on a database without the
-            // column the heartbeat above still goes through whole.
+            // two stamps are a round trip apart
+            let received = [received_stmt(node.node_id as i64, now())];
+            send_signal(client, SIGNAL_RECEIVED_AT, &received, &mut sent).await;
             if let Some(until) = token_until(client.token().as_deref()) {
                 let set = Stmt::new(
                     "update node_status set token_until = ?1 where node_id = ?2",
                     args![until, node.node_id as i64],
                 );
-                if let Err(e) = client.execute_many(&[set]).await {
-                    if !token_column_warned {
-                        log::warn!(target: "azlin::heartbeat", "node_status.token_until not written: {e} (`azctl schema apply`)");
-                        token_column_warned = true;
-                    }
-                }
+                send_signal(client, SIGNAL_TOKEN_UNTIL, &[set], &mut sent).await;
             }
-            // what the node knows about itself, for the watcher's alerts; a database without the
-            // column keeps the heartbeat above whole
+            // what the node knows about itself, for the watcher's alerts
             let set = conditions_stmt(node.node_id as i64, &node_conditions(&node));
-            if let Err(e) = client.execute_many(&[set]).await {
-                if !conditions_column_warned {
-                    log::warn!(target: "azlin::heartbeat", "node_status.conditions not written: {e} (`azctl schema apply`)");
-                    conditions_column_warned = true;
-                }
-            }
+            send_signal(client, SIGNAL_CONDITIONS, &[set], &mut sent).await;
             // the Raft protocol this node speaks: what a bucket move waits for (OD21)
-            if let Err(e) = client
-                .execute_many(&[raft_protocol_stmt(node.node_id as i64)])
-                .await
-            {
-                if !protocol_column_warned {
-                    log::warn!(target: "azlin::heartbeat", "node_status.raft_protocol not written: {e} (`azctl schema apply`)");
-                    protocol_column_warned = true;
-                }
-            }
+            let protocol = [raft_protocol_stmt(node.node_id as i64)];
+            send_signal(client, SIGNAL_RAFT_PROTOCOL, &protocol, &mut sent).await;
             // the cluster-map epoch this node holds: how `azctl map progress` sees a new epoch
             // spread
             if let Some(mem) = node.control.map().and_then(|m| m.memory()) {
@@ -2285,31 +2407,14 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     "update node_status set map_epoch = ?1 where node_id = ?2",
                     args![mem.epoch, node.node_id as i64],
                 );
-                if let Err(e) = client.execute_many(&[set]).await {
-                    if !map_column_warned {
-                        log::warn!(target: "azlin::heartbeat", "node_status.map_epoch not written: {e} (`azctl schema apply`)");
-                        map_column_warned = true;
-                    }
-                }
+                send_signal(client, SIGNAL_MAP_EPOCH, &[set], &mut sent).await;
             }
             // the leader's record of each read-only bucket's bytes at its freeze (CONTRACT27):
             // a database before the table refuses these alone
             if m.state == openraft::ServerState::Leader {
                 let (frozen, gens) = frozen_stmts(&node, t).await;
-                let written = if frozen.is_empty() {
-                    true
-                } else {
-                    match client.execute_many(&frozen).await {
-                        Ok(_) => true,
-                        Err(e) => {
-                            if !frozen_table_warned {
-                                log::warn!(target: "azlin::heartbeat", "bucket_frozen not written: {e} (`azctl schema apply`)");
-                                frozen_table_warned = true;
-                            }
-                            false
-                        }
-                    }
-                };
+                let written = frozen.is_empty()
+                    || send_signal(client, SIGNAL_BUCKET_FROZEN, &frozen, &mut sent).await;
                 // the versions the records are of, once the records are in
                 if written {
                     let ((), saved) = node.frozen_gens.update(|k| *k = gens);
@@ -2319,20 +2424,25 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 }
             }
             // the placement groups' health (histogram, backlog, scrubs, compaction), for
-            // `azctl status` and the daily report while the node is out of reach
+            // `azctl status` and the daily report while the node is out of reach. A report that
+            // does not serialise is a failing signal, never an empty string in the column.
             if let Some(h) = &pg {
-                let body = serde_json::to_string(h).unwrap_or_default();
-                let set = Stmt::new(
-                    "update node_status set pg_health = ?1 where node_id = ?2",
-                    args![body, node.node_id as i64],
-                );
-                if let Err(e) = client.execute_many(&[set]).await {
-                    if !pg_column_warned {
-                        log::warn!(target: "azlin::heartbeat", "node_status.pg_health not written: {e} (`azctl schema apply`)");
-                        pg_column_warned = true;
+                match serde_json::to_string(h) {
+                    Ok(body) => {
+                        let set = Stmt::new(
+                            "update node_status set pg_health = ?1 where node_id = ?2",
+                            args![body, node.node_id as i64],
+                        );
+                        send_signal(client, SIGNAL_PG_HEALTH, &[set], &mut sent).await;
+                    }
+                    Err(e) => {
+                        fail_signal(SIGNAL_PG_HEALTH, Failure::Rejected, false, &e, &mut sent)
                     }
                 }
             }
+            // a signal this beat did not send (a follower's records, a node without a map) is
+            // not failing
+            signal_health().retain_sent(&sent);
         }
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
         match send_events(client, &PENDING, node.node_id as i64, budget).await {
@@ -3981,6 +4091,62 @@ mod tests {
             assert!(waits(&mut q, &busy), "beat {beat}");
         }
         assert_eq!(q.len(), 1);
+    }
+
+    /// REVIEW28 X-AR3-D18 (ARCH28 AR3-7): each secondary statement of the heartbeat had a
+    /// loop-local `*_warned` flag, so one that kept failing (`conditions` feeds the firewall,
+    /// time-sync and DNS rules) was one log line per process lifetime, and `sent` advanced all the
+    /// same. A spell is told at its third beat in a row, once; a good beat ends it and the next
+    /// spell is told again; the ones failing are what `/admin/status` lists.
+    #[test]
+    fn ar3_7_a_signal_that_keeps_failing_is_told_once_per_spell() {
+        let mut h = SignalHealth::new();
+        let gap = Err((Failure::Rejected, true));
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None);
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None);
+        let told = h
+            .record(SIGNAL_CONDITIONS, gap)
+            .expect("the third beat in a row is told");
+        for words in ["`conditions`", "3 beats", "rejected", "azctl schema apply"] {
+            assert!(told.contains(words), "{words}: {told}");
+        }
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None, "once per spell");
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None, "and no more");
+        // what /admin/status shows
+        assert_eq!(
+            h.failing(),
+            vec![SignalFailing {
+                name: "conditions".into(),
+                beats: 5,
+                answer: "rejected".into(),
+                schema_gap: true,
+            }]
+        );
+        // a beat that went out ends the spell; the next spell is told again
+        assert_eq!(h.record(SIGNAL_CONDITIONS, Ok(())), None);
+        assert!(h.failing().is_empty());
+        let busy = Err((Failure::Busy, false));
+        assert_eq!(h.record(SIGNAL_CONDITIONS, busy), None);
+        assert_eq!(h.record(SIGNAL_CONDITIONS, busy), None);
+        let again = h.record(SIGNAL_CONDITIONS, busy).expect("a new spell");
+        assert!(
+            again.contains("busy") && !again.contains("azctl schema apply"),
+            "{again}"
+        );
+        // two failed beats and a good one are a blip, not a spell
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy), None);
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy), None);
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, Ok(())), None);
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy), None);
+        assert_eq!(
+            h.record(SIGNAL_PG_HEALTH, busy),
+            None,
+            "the streak was broken"
+        );
+        // a signal the beat did not send (a follower's frozen records) is not failing
+        h.retain_sent(&[SIGNAL_CONDITIONS]);
+        let names: Vec<String> = h.failing().into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["conditions"]);
     }
 
     /// A control database that answers from a script, one answer to a request, and with every

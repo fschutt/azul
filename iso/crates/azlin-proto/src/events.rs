@@ -116,6 +116,9 @@ event_kinds! {
     Gc = "gc" => EventClass::Info, Origin::Node;
     Hardware = "hardware" => EventClass::Info, Origin::Node;
     Heartbeat = "heartbeat" => EventClass::Info, Origin::Node;
+    // a secondary statement of the heartbeat failed three beats in a row (once per spell); the page
+    // it deserves is AR3-6's (B30-N-ALERTS), the kind is here so the node can say it
+    HeartbeatSignal = "heartbeat_signal" => EventClass::Info, Origin::Node;
     Http = "http" => EventClass::Info, Origin::Node;
     Ingest = "ingest" => EventClass::Info, Origin::Node;
     Integrity = "integrity" => EventClass::Info, Origin::Node;
