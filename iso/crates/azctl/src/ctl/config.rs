@@ -524,7 +524,12 @@ pub async fn init_interactive(
                 "  {}: not a local sqld, no JWT seed needed",
                 e.turso_url.as_deref().unwrap_or("(no URL)")
             );
-        } else if keychain::get(&secret_name(&env, "jwt-seed")).is_none() {
+        } else if keychain::holds_none(
+            "the JWT seed",
+            keychain::read(&secret_name(&env, "jwt-seed")),
+        )? {
+            // only a key store that says it holds none gets one: a store that could not be read
+            // stops the init (a new seed over the stored one would orphan the database's tokens)
             let seed = azlin_proto::keys::Seed::generate();
             keychain::set(&secret_name(&env, "jwt-seed"), &seed.to_b64())
                 .map_err(|m| anyhow::anyhow!(m))?;
@@ -536,7 +541,12 @@ pub async fn init_interactive(
             outln!("  already present");
         }
         outln!("\nThe token master secret (derives the block secrets that verify temporary credentials, §4.9).");
-        if keychain::get(&secret_name(&env, "token-master")).is_none() {
+        // as the seed: a new master over the stored one would orphan every block secret sealed
+        // under it
+        if keychain::holds_none(
+            "the token master",
+            keychain::read(&secret_name(&env, "token-master")),
+        )? {
             keychain::set(
                 &secret_name(&env, "token-master"),
                 &azlin_proto::b64(&azlin_proto::random_vec(32)),
@@ -792,5 +802,109 @@ mod tests {
             cfg.env_config("trial").ntp.is_empty(),
             "empty: the node's defaults"
         );
+    }
+
+    /// `azctl init` for `env` with `answers` typed in, over `store` (a key store double); the
+    /// run's configuration lives in `dir`.
+    async fn init_with(
+        store: &std::sync::Arc<keychain::tests::Counting>,
+        dir: &std::path::Path,
+        answers: &str,
+    ) -> anyhow::Result<()> {
+        let io = keychain::tests::run_with(store, dir)
+            .with_stdin(std::io::Cursor::new(answers.to_string()));
+        let (_run, _entered) = crate::ctx::begin(io);
+        init_interactive(Some("trial".into()), false).await
+    }
+
+    /// ARCH28 AR3-2 N-2: `azctl init` made the JWT seed when `keychain::get(jwt-seed)` was none,
+    /// which a keychain that could not be read says too: a new seed was stored over the one there,
+    /// and the local database's tokens (minted from it) stopped being the ones it was made for.
+    #[tokio::test]
+    async fn x_ar3_n2_init_makes_no_jwt_seed_when_the_keychain_cannot_say_whether_one_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(keychain::tests::Counting::default());
+        // a local database asks for the seed; the turso token is left as it is
+        let typed = "libsql://127.0.0.1:8080?tls=0\n\n";
+        init_with(&store, dir.path(), typed)
+            .await
+            .expect("azctl init on a keychain that holds no seed");
+        let seed = store
+            .held("trial/jwt-seed")
+            .expect("the seed is made when there is none");
+        let writes = store.writes();
+
+        store.lock_up(true);
+        let r = init_with(&store, dir.path(), typed).await;
+        let e =
+            r.expect_err("N-2: a keychain that could not be read was taken for one without a seed");
+        let said = format!("{e:#}");
+        assert!(said.contains(keychain::tests::LOCKED), "{said}");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::FAILED,
+            "{said}"
+        );
+        assert_eq!(
+            store.held("trial/jwt-seed").as_deref(),
+            Some(seed.as_str()),
+            "N-2: the seed was written over"
+        );
+        assert_eq!(store.writes(), writes, "nothing was written");
+
+        // it answers again: the seed is there and stays
+        store.lock_up(false);
+        init_with(&store, dir.path(), typed)
+            .await
+            .expect("azctl init again");
+        assert_eq!(store.held("trial/jwt-seed").as_deref(), Some(seed.as_str()));
+        assert_eq!(store.writes(), writes, "found, not made again");
+    }
+
+    /// N-2, the token master: the same read, the same overwrite, and every block secret sealed
+    /// under the old master is then refused.
+    #[tokio::test]
+    async fn x_ar3_n2_init_makes_no_token_master_when_the_keychain_cannot_say_whether_one_is_stored(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(keychain::tests::Counting::default());
+        // a database at Turso needs no seed: only the master is made
+        let typed = "libsql://azlin-trial-acme.turso.io\n\n";
+        init_with(&store, dir.path(), typed)
+            .await
+            .expect("azctl init on a keychain that holds no master");
+        let master = store
+            .held("trial/token-master")
+            .expect("the master is made when there is none");
+        let writes = store.writes();
+
+        store.lock_up(true);
+        let r = init_with(&store, dir.path(), typed).await;
+        let e = r.expect_err(
+            "N-2: a keychain that could not be read was taken for one without a master",
+        );
+        let said = format!("{e:#}");
+        assert!(said.contains(keychain::tests::LOCKED), "{said}");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::FAILED,
+            "{said}"
+        );
+        assert_eq!(
+            store.held("trial/token-master").as_deref(),
+            Some(master.as_str()),
+            "N-2: the master was written over"
+        );
+        assert_eq!(store.writes(), writes, "nothing was written");
+
+        store.lock_up(false);
+        init_with(&store, dir.path(), typed)
+            .await
+            .expect("azctl init again");
+        assert_eq!(
+            store.held("trial/token-master").as_deref(),
+            Some(master.as_str())
+        );
+        assert_eq!(store.writes(), writes, "found, not made again");
     }
 }
