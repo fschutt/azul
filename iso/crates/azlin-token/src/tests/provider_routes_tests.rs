@@ -4295,6 +4295,20 @@ fn t2_3_a_checkout_with_a_business_vat_id_that_is_no_vat_id_is_refused() {
     }
 }
 
+/// REVIEW28 T1-8: a 250 KiB `business_vat_id` is refused with a 400 and stored nowhere (a VAT ID
+/// is two letters and 2 to 12 letters or digits); the body cap was the only bound before.
+#[test]
+fn t1_8_a_business_vat_id_of_a_quarter_megabyte_is_refused_not_stored() {
+    let (svc, sent, _) = server_with(frozen_ladder(), vec![], vec![]);
+    let huge = format!("DE{}", "1".repeat(250 * 1024));
+    let req = checkout(json!({"vat_country": "DE", "country": "DE", "business_vat_id": huge}));
+    let r = ready(svc.handle(req, T0));
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+    assert!(!sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("insert into checkouts")));
+}
+
 /// REVIEW28 T2-3: a German ID nobody confirmed no longer makes a business, so it no longer
 /// bypasses the operator's per-country sales block either: a payer in a blocked third country who
 /// writes one in the business field is refused like any other from there. Before, it was booked as

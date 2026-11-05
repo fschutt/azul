@@ -992,8 +992,36 @@ fn a_stripe_surface_switch_makes_a_new_session_under_a_new_key_and_leaves_the_ol
     assert_eq!(sent[0].url, "https://api.stripe.com/v1/checkout/sessions");
     assert_eq!(
         sent[0].header("Idempotency-Key"),
-        Some(format!("{REF}/after/cs_test_a1").as_str())
+        Some(format!("{REF}/after/cs_test_a1/{}", req.expires_at).as_str())
     );
+}
+
+/// REVIEW28 T1-N1: a retried switch asks for a later `expires_at`; Stripe refuses a key reused
+/// with other parameters, so the key carries the expiry: the retry gets its own key (and its own
+/// session) instead of an `idempotency_error`. The same request twice keeps the same key. Before,
+/// both keys were `{ref}/after/{old}`.
+#[test]
+fn t1_n1_a_retried_stripe_switch_with_a_later_expiry_uses_another_idempotency_key() {
+    let c = Checkout {
+        provider_ref: REF.into(),
+        currency: "EUR".into(),
+        session_id: Some("cs_test_a1".into()),
+        mandate_ref: None,
+        objects: vec![],
+        recurring: false,
+    };
+    let key_for = |later: i64| {
+        let http = Recorder::answering(vec![(
+            200,
+            json!({"id": "cs_test_b2", "url": "https://checkout.stripe.com/c/pay/cs_test_b2"}),
+        )]);
+        let mut req = session_request("card", SurfaceKind::Page, false);
+        req.expires_at += later;
+        ready(stripe().switch_surface(&http, &stripe_keys(), &c, &req)).expect("switched");
+        http.seen()[0].header("Idempotency-Key").map(String::from)
+    };
+    assert_ne!(key_for(0), key_for(90), "another expiry is another request");
+    assert_eq!(key_for(90), key_for(90), "the same request keeps its key");
 }
 
 #[test]

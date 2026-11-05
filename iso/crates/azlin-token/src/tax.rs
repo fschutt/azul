@@ -444,10 +444,17 @@ async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Co
     }
 }
 
+/// The most payment events one run books. A booking is about three subrequests (the Paid plan
+/// allows 10,000 per invocation) and the run shares its invocation with the upkeep and the
+/// renewals; the CPU budget of a cold batch (30 s on Paid) is what the cap protects (REVIEW28
+/// T2-16). The rest is booked by the next tick. `EVENTS_SQL` carries the same number.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const EVENTS_PER_TICK: usize = 100;
+
 /// The tax-relevant payment events after event `?` the journal has not booked, with their
 /// checkout's facts and, for one in another currency, that currency and the euros it became; a
 /// sale whose euros are not known yet is left for a later run.
-const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
+pub(crate) const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
     pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
     c.provider as checkout_provider, fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
     from payment_events pe left join checkouts c on c.id = pe.checkout_id \
@@ -455,7 +462,7 @@ const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amoun
     where pe.id > ? and pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') \
     and not (pe.kind = 'paid' and fx.currency is not null and fx.eur_cents is null) \
     and not exists (select 1 from tax_journal tj where tj.event_id = pe.id) \
-    order by pe.id limit 500";
+    order by pe.id limit 100";
 
 /// The oldest sale in another currency the journal has not booked, whether its euros are known
 /// yet or not: a run starts before it. A sale whose euros arrive after a later event was booked

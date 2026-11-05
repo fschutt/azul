@@ -30,7 +30,8 @@ use crate::{error_code, log_err, Problem, Service};
 /// The `node_events` kind of a renewal the cron could not do.
 pub const EVENT_RENEW: &str = "tls_renew";
 /// The most orders stepped in one tick. A step is a handful of requests, and a Worker's tick has
-/// 50 subrequests on the free plan (1000 paid), the database's included.
+/// 10,000 subrequests on the Paid plan (the Free plan's 50 cannot run a tick at all), the
+/// database's included.
 pub const MAX_STEPS_PER_TICK: usize = 4;
 /// Transient failures in a row (the CA or the DNS API not answering) before an order fails: an
 /// hour of 5-minute ticks.

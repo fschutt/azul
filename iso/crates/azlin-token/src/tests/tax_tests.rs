@@ -1128,3 +1128,16 @@ fn t2_4_a_stranded_reversal_is_counted_as_unbooked_once_it_is_two_days_old() {
     let n = ready(unbooked_old(&waiting.svc.db, at("2026-11-30"))).expect("counted");
     assert_eq!(n, 0, "waiting for the euros is not behind");
 }
+
+/// REVIEW28 T2-16: a run takes at most `EVENTS_PER_TICK` events, so the booking never grows with
+/// the backlog in the invocation it shares with the upkeep; the query and the constant agree.
+/// Before, the query took 500.
+#[test]
+fn t2_16_one_run_takes_the_number_of_events_the_constant_says() {
+    assert!(
+        crate::tax::EVENTS_SQL.ends_with(&format!("limit {}", crate::tax::EVENTS_PER_TICK)),
+        "{}",
+        crate::tax::EVENTS_SQL
+    );
+    assert_eq!(crate::tax::EVENTS_PER_TICK, 100);
+}

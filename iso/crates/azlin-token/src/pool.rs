@@ -327,8 +327,8 @@ pub async fn provision<H: HttpPost>(
     Ok(n)
 }
 
-/// Held while this server refills its pools, one refill at a time: it ends when the refill does
-/// - also when it panics or the future is dropped mid-await (a Worker invocation cut, the host's
+/// Held while this server refills its pools, one refill at a time: it ends when the refill does,
+/// also when it panics or the future is dropped mid-await (a Worker invocation cut, the host's
 /// timeout), which a flag set and cleared by hand around the awaits did not survive: the pools of
 /// that server were never refilled again (REVIEW28 X-AR1-17, ARCH28 AR1-4's guard).
 struct Running<'a>(&'a std::sync::Mutex<crate::State>);

@@ -756,12 +756,16 @@ impl ProviderAdapter for Stripe {
         req: &'a SessionRequest<'a>,
     ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
-            // a new session for each step, its key named after the one it replaces, so a retried
-            // switch finds the same new session and two switches never share a key. The old
+            // a new session for each step, its key named after the one it replaces AND the expiry
+            // the session is asked for: Stripe refuses a key reused with other parameters
+            // (`idempotency_error`), and a retry minutes later asks for a later `expires_at`; a
+            // retry within the same second still finds the same session, one later makes another
+            // (the unused one lapses on its own) instead of being refused for ever (REVIEW28
+            // T1-N1). Two switches never share a key. The old
             // session is NOT expired here: the route expires it once the checkout names the new
             // one, so its expiry event finds the checkout on the new session (REVIEW28 T1-1)
             let key = match &c.session_id {
-                Some(old) => format!("{}/after/{old}", req.provider_ref),
+                Some(old) => format!("{}/after/{old}/{}", req.provider_ref, req.expires_at),
                 None => req.provider_ref.to_string(),
             };
             self.create(http, s, req, key).await
