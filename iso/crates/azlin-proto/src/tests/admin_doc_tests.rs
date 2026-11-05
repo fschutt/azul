@@ -808,6 +808,93 @@ fn rf27_the_post_bodies_read_as_their_types_and_no_other() {
     }
 }
 
+/// RF27: the last three bodies of the admin port are types too, and what azctl writes today reads as
+/// them: the first line of an image push (`ctl/image.rs`), the downgrade permission of `rollback
+/// --permission` (`ctl/release.rs`) and the anchor of a node-admin anchoring (`ctl/node_admin.rs`).
+/// A key that is not there, a key of the wrong type and (under test) a key nobody knows are errors.
+#[test]
+fn rf27_the_image_downgrade_and_master_key_bodies_read_as_their_types() {
+    let head: ImagePushHead = serde_json::from_value(json!({
+        "image_slug": "azlin-node",
+        "version": "v1.2.3",
+        "manifest": "{}",
+        "sigs": ["c2ln"],
+        "approvals": ["approved"],
+        "approvers": [{"seq": 1, "doc": "doc", "sigs": "sigs"}],
+    }))
+    .unwrap();
+    assert_eq!(
+        (head.image_slug.as_str(), head.version.as_str()),
+        ("azlin-node", "v1.2.3")
+    );
+    let row = ApproverListRow {
+        seq: 1,
+        doc: "doc".into(),
+        sigs: "sigs".into(),
+    };
+    assert_eq!(head.approvers, vec![row]);
+    // what the node reads back is what it was written as
+    let again: ImagePushHead =
+        serde_json::from_value(serde_json::to_value(&head).unwrap()).unwrap();
+    assert_eq!(again, head);
+    // a dev image has no approvals and no lists
+    let dev: ImagePushHead = serde_json::from_value(
+        json!({"image_slug": "s", "version": "v1", "manifest": "m", "sigs": []}),
+    )
+    .unwrap();
+    assert!(dev.approvals.is_empty() && dev.approvers.is_empty());
+    let down: AllowDowngradeRequest = serde_json::from_value(
+        json!({"version": "v1", "permission": "azlin-downgrade-v1 key v1 sig"}),
+    )
+    .unwrap();
+    assert_eq!(down.version, "v1");
+    let keys: MasterKeysRequest = serde_json::from_value(json!({"keys": ["g1:abc"]})).unwrap();
+    assert_eq!(keys.keys, ["g1:abc"]);
+    for (what, bad) in [
+        (
+            "a head without a version",
+            json!({"image_slug": "s", "manifest": "m"}),
+        ),
+        (
+            "a head with a number for the slug",
+            json!({"image_slug": 1, "version": "v", "manifest": "m"}),
+        ),
+        (
+            "a head with a misspelt key",
+            json!({"image_slug": "s", "version": "v", "manifest": "m", "sig": []}),
+        ),
+    ] {
+        assert!(
+            serde_json::from_value::<ImagePushHead>(bad.clone()).is_err(),
+            "{what}: {bad} was taken"
+        );
+    }
+    for (what, bad) in [
+        ("no permission", json!({"version": "v1"})),
+        ("no version", json!({"permission": "p"})),
+        ("a misspelt key", json!({"version": "v1", "permision": "p"})),
+    ] {
+        assert!(
+            serde_json::from_value::<AllowDowngradeRequest>(bad.clone()).is_err(),
+            "{what}: {bad} was taken"
+        );
+    }
+    for (what, bad) in [
+        ("no keys", json!({})),
+        (
+            "a key among the keys that is no text",
+            json!({"keys": ["g1:abc", 5]}),
+        ),
+        ("text for the list", json!({"keys": "g1:abc"})),
+        ("a misspelt key", json!({"key": ["g1:abc"]})),
+    ] {
+        assert!(
+            serde_json::from_value::<MasterKeysRequest>(bad.clone()).is_err(),
+            "{what}: {bad} was taken"
+        );
+    }
+}
+
 /// RF27 and RF21: `POST /admin/firewall` has a type. `enabled` is needed; an absent `admin_from` and
 /// a `null` one are the same (the node keeps its own list) and `[]` is the empty one; `lock_out` is
 /// false unless the body says so. A body that is not the type is an error, never the defaults, and

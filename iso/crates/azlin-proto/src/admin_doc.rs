@@ -1899,11 +1899,11 @@ routes! {
     Firewall = "POST" "/admin/firewall";
     /// `POST /admin/vswitch`: node.toml's `[vswitch]` ([`VswitchRequest`]).
     Vswitch = "POST" "/admin/vswitch";
-    /// `POST /admin/master-keys`: the token-master anchors.
+    /// `POST /admin/master-keys`: the token-master anchors ([`MasterKeysRequest`]).
     MasterKeys = "POST" "/admin/master-keys";
     /// `POST /admin/control-token`: a Turso token the operator signed.
     ControlToken = "POST" "/admin/control-token";
-    /// `POST /admin/allow-downgrade`: one version below the release floor.
+    /// `POST /admin/allow-downgrade`: one version below the release floor ([`AllowDowngradeRequest`]).
     AllowDowngrade = "POST" "/admin/allow-downgrade";
     /// `POST /admin/drain`.
     Drain = "POST" "/admin/drain";
@@ -1955,7 +1955,7 @@ routes! {
     Fault = "POST" "/admin/fault";
     /// `GET /admin/events`: the pending events, read and not taken.
     Events = "GET" "/admin/events";
-    /// `POST /admin/image`: an image pushed whole (`azctl image push`).
+    /// `POST /admin/image`: an image pushed whole (`azctl image push`): a JSON line ([`ImagePushHead`]), then the kernel.
     Image = "POST" "/admin/image";
     /// `GET /admin/pg/status`.
     PgStatus = "GET" "/admin/pg/status";
@@ -2073,4 +2073,51 @@ pub struct AdminTokenRequest {
 pub struct RenewRequest {
     pub renewal: crate::admin_token::Renewal,
     pub sha256: String,
+}
+
+/// `POST /admin/master-keys`: the token-master anchors (`g<N>:<base64 public key>`) the node trusts
+/// from now on; at least one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MasterKeysRequest {
+    pub keys: Vec<String>,
+}
+
+/// `POST /admin/allow-downgrade` (`azctl rollback --permission`): the node may go to `version`, one
+/// version below its release floor, with the permission a trusted release key signed for exactly
+/// that version (`azctl release allow-downgrade <version>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct AllowDowngradeRequest {
+    pub version: String,
+    pub permission: String,
+}
+
+/// One stored approver list of a pushed image (`approver_sets(seq, doc, sigs)`): the node walks
+/// the chain of them from the one it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ApproverListRow {
+    pub seq: u64,
+    pub doc: String,
+    pub sigs: String,
+}
+
+/// The first line of `POST /admin/image` (`azctl image push`, a fix during a control-plane outage):
+/// the image's manifest with its signatures, the phone approvals of a release image and the
+/// approver lists they rest on; the kernel's bytes follow the line. The node runs on it the checks
+/// it runs on an image from the control database. A key the line lacks that is not a list is an
+/// error, not an empty string: `version`, `image_slug` and `manifest` are needed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ImagePushHead {
+    pub image_slug: String,
+    pub version: String,
+    pub manifest: String,
+    #[serde(default)]
+    pub sigs: Vec<String>,
+    #[serde(default)]
+    pub approvals: Vec<String>,
+    #[serde(default)]
+    pub approvers: Vec<ApproverListRow>,
 }

@@ -615,52 +615,47 @@ const IMAGE_PUSH_MAX: usize = super::upgrade::KERNEL_MAX + 8 * 1024 * 1024;
 /// How long a pushed image may take to arrive.
 const IMAGE_PUSH_SECS: u64 = 600;
 
+/// The parts of `POST /admin/image`'s body: its JSON line as the typed head
+/// ([`azlin_proto::admin_doc::ImagePushHead`]), the approver lists as the chain walk takes them, and
+/// the kernel's bytes after the line. A body with no line, or a line that is not the head, is a 400
+/// (a key of the wrong type was an empty string, a missing `version` an image of no version).
+fn image_push_parts(
+    body: &[u8],
+) -> Result<
+    (
+        azlin_proto::admin_doc::ImagePushHead,
+        Vec<azlin_proto::approval::ListRow>,
+        Vec<u8>,
+    ),
+    AdminError,
+> {
+    let at = body
+        .iter()
+        .position(|b| *b == b'\n')
+        .ok_or_else(|| AdminError::BadRequest("a JSON line, then the kernel".into()))?;
+    let (head, kernel) = body.split_at(at);
+    let kernel = kernel.get(1..).unwrap_or_default().to_vec();
+    let head: azlin_proto::admin_doc::ImagePushHead = request(head)?;
+    let lists = head
+        .approvers
+        .iter()
+        .map(|l| azlin_proto::approval::ListRow {
+            seq: l.seq,
+            doc: l.doc.clone(),
+            sigs: l.sigs.clone(),
+        })
+        .collect();
+    Ok((head, lists, kernel))
+}
+
 /// `POST /admin/image` (`azctl image push`, a fix during a control-plane outage): a JSON line
 /// `{"image_slug","version","manifest","sigs":[..],"approvals":[..],"approvers":[{"seq","doc","sigs"}]}`,
 /// then the kernel's bytes. The node runs the checks it runs on an image from the control database
 /// (1-7, the kernel against the manifest), behind the same gate, then drains and hands over.
 async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> {
     let bad = |why: String| AdminError::BadRequest(why);
-    let at = body
-        .iter()
-        .position(|b| *b == b'\n')
-        .ok_or_else(|| bad("a JSON line, then the kernel".into()))?;
-    let (head, kernel) = body.split_at(at);
-    let kernel = kernel.get(1..).unwrap_or_default().to_vec();
-    let v: serde_json::Value = serde_json::from_slice(head).map_err(|e| bad(e.to_string()))?;
-    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let texts = |k: &str| -> Vec<String> {
-        v.get(k)
-            .and_then(|x| x.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let lists: Vec<azlin_proto::approval::ListRow> = v
-        .get("approvers")
-        .and_then(|x| x.as_array())
-        .map(|a| {
-            a.iter()
-                .map(|l| azlin_proto::approval::ListRow {
-                    seq: l.get("seq").and_then(|s| s.as_u64()).unwrap_or(0),
-                    doc: l
-                        .get("doc")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    sigs: l
-                        .get("sigs")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let version = text("version");
+    let (head, lists, kernel) = image_push_parts(body)?;
+    let version = head.version.clone();
     // One preparation per node, taken BEFORE the first gate and held to the end (REVIEW28 B2-12):
     // two pushes to one node no longer stage into /run/azlin/next together, and a node that is
     // preparing already (a push, or the upgrade loop's own) is not told to prepare again. The
@@ -672,10 +667,10 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
     let plan = super::upgrade::stage(
         &node,
         &version,
-        &text("image_slug"),
-        text("manifest").as_bytes(),
-        &texts("sigs"),
-        &texts("approvals"),
+        &head.image_slug,
+        head.manifest.as_bytes(),
+        &head.sigs,
+        &head.approvals,
         &lists,
         Some(kernel),
     )
@@ -749,39 +744,34 @@ impl Drop for Preparing {
     }
 }
 
-/// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
-/// (`azctl rollback --permission`): the node may go to this one
-/// version below its release floor. The permission is kept in its state home until the node
-/// runs that version.
-fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let version = v
-        .get("version")
-        .unwrap_or(&serde_json::Value::Null)
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+/// What `POST /admin/allow-downgrade` asks for: the version and the permission, trimmed, read as
+/// [`azlin_proto::admin_doc::AllowDowngradeRequest`]. The version must be an ordered release
+/// version. init stages a kernel below its floor only with the permission, so it is checked
+/// further by the caller and the operator hears at once when it is not one the image trusts;
+/// a permission for another version is told apart here from one no trusted key signed (the
+/// rollback drill checks each refusal by its reason).
+fn downgrade_asked(body: &[u8]) -> Result<(String, String), AdminError> {
+    let req: azlin_proto::admin_doc::AllowDowngradeRequest = request(body)?;
+    let version = req.version.trim().to_string();
     if azlin_proto::release::version_key(&version).is_none() {
         let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
         return Err(AdminError::BadRequest(why.into()));
     }
-    // init stages a kernel below its floor only with this permission, so it is checked here too
-    // and the operator hears at once when it is not one the image trusts.
-    let permission = v
-        .get("permission")
-        .and_then(|p| p.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    // a permission for another version is told apart from one no trusted key signed (the
-    // rollback drill checks each refusal by its reason)
+    let permission = req.permission.trim().to_string();
     let named = permission.split_whitespace().nth(2).unwrap_or_default();
     if permission.starts_with("azlin-downgrade-v1 ") && !named.is_empty() && named != version {
         let why = format!("permission: it is for {named}, not for {version}");
         return Err(AdminError::BadRequest(why));
     }
+    Ok((version, permission))
+}
+
+/// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
+/// (`azctl rollback --permission`): the node may go to this one
+/// version below its release floor. The permission is kept in its state home until the node
+/// runs that version.
+fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
+    let (version, permission) = downgrade_asked(body)?;
     let keys = super::upgrade::trusted_release_keys(&node.cfg.dev.release_pubkeys);
     if let Err(e) = azlin_proto::release::verify_downgrade(&keys, &version, &permission) {
         let why = format!(
@@ -806,26 +796,26 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     Ok(version)
 }
 
-/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the token-master anchors are stored
-/// in node.toml first, and only then replace what the node trusts.
-async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let keys: Vec<&str> = v
-        .get("keys")
-        .unwrap_or(&serde_json::Value::Null)
-        .as_array()
-        .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
-        .unwrap_or_default();
-    if keys.is_empty() {
+/// The anchors `POST /admin/master-keys` asks the node to trust, read as
+/// [`azlin_proto::admin_doc::MasterKeysRequest`]: at least one, every one a `g<N>:<base64 public
+/// key>` (a number or a null among them was dropped before, and the rest taken).
+fn master_keys_asked(body: &[u8]) -> Result<Vec<Pin>, AdminError> {
+    let req: azlin_proto::admin_doc::MasterKeysRequest = request(body)?;
+    if req.keys.is_empty() {
         let why = "keys: at least one g<N>:<base64 public key>";
         return Err(AdminError::BadRequest(why.into()));
     }
-    let pins = keys
+    req.keys
         .iter()
         .map(|k| Pin::parse_anchor(k))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(AdminError::BadRequest)?;
+        .map_err(AdminError::BadRequest)
+}
+
+/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the token-master anchors are stored
+/// in node.toml first, and only then replace what the node trusts.
+async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
+    let pins = master_keys_asked(body)?;
     let req = ConfigRequest {
         id: admin::request_id(),
         master_keys: Some(pins.iter().map(Pin::anchor).collect()),
@@ -4610,6 +4600,171 @@ mod tests {
             assert!(
                 renewal_request(not_a_renewal.as_bytes()).is_none(),
                 "{not_a_renewal}"
+            );
+        }
+    }
+
+    /// ARCH28 RF27, the last three hand-read bodies of the admin port: the line of an image push
+    /// reads as `ImagePushHead` (what `azctl image push` writes), the kernel is everything after
+    /// the first newline, and a line that is not the head is a 400 - a missing `version` was an
+    /// image of no version, a number for the slug the slug "", a text for the signatures none.
+    #[test]
+    fn rf27_an_image_push_line_reads_as_its_head_and_the_kernel_follows() {
+        let head = json!({
+            "image_slug": "azlin-node",
+            "version": "v1.2.3",
+            "manifest": "{\"v\":1}",
+            "sigs": ["c2ln"],
+            "approvals": [],
+            "approvers": [{"seq": 4, "doc": "doc", "sigs": "sigs"}],
+        });
+        let kernel = b"KERNEL\nwith\0newlines\n".to_vec();
+        let body = |head: &serde_json::Value| {
+            let mut b = serde_json::to_vec(head).unwrap();
+            b.push(b'\n');
+            b.extend_from_slice(&kernel);
+            b
+        };
+        let (got, lists, bytes) = image_push_parts(&body(&head)).unwrap();
+        assert_eq!(
+            (got.image_slug.as_str(), got.version.as_str()),
+            ("azlin-node", "v1.2.3")
+        );
+        assert_eq!(got.manifest, "{\"v\":1}");
+        assert_eq!(got.sigs, ["c2ln"]);
+        assert!(got.approvals.is_empty());
+        let row = azlin_proto::approval::ListRow {
+            seq: 4,
+            doc: "doc".into(),
+            sigs: "sigs".into(),
+        };
+        assert_eq!(lists, [row]);
+        assert_eq!(
+            bytes, kernel,
+            "the kernel is everything after the first line"
+        );
+        // a dev image has no approvals or lists: the keys may be left out
+        let dev = json!({"image_slug": "s", "version": "v1", "manifest": "m"});
+        let (got, lists, _) = image_push_parts(&body(&dev)).unwrap();
+        assert!(got.sigs.is_empty() && got.approvals.is_empty() && lists.is_empty());
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        for (what, key, value) in [
+            ("a head with no version", "version", None),
+            ("a head with no manifest", "manifest", None),
+            ("a head with no slug", "image_slug", None),
+            ("a number for the slug", "image_slug", Some(json!(7))),
+            ("text for the signatures", "sigs", Some(json!("c2ln"))),
+            (
+                "a number among the approvals",
+                "approvals",
+                Some(json!([1])),
+            ),
+            (
+                "an approver with no doc",
+                "approvers",
+                Some(json!([{"seq": 1, "sigs": "s"}])),
+            ),
+            (
+                "an approver sequence of text",
+                "approvers",
+                Some(json!([{"seq": "1", "doc": "d", "sigs": "s"}])),
+            ),
+        ] {
+            let mut bad = head.clone();
+            match value {
+                Some(v) => bad[key] = v,
+                None => {
+                    bad.as_object_mut().unwrap().remove(key);
+                }
+            }
+            cases.push((what, body(&bad)));
+        }
+        cases.push((
+            "no line at all",
+            br#"{"image_slug":"s","version":"v1","manifest":"m"}"#.to_vec(),
+        ));
+        cases.push(("a line that is no JSON", b"kernel only\nbytes".to_vec()));
+        cases.push(("an empty line", b"\nbytes".to_vec()));
+        for (what, body) in cases {
+            assert!(
+                matches!(image_push_parts(&body), Err(AdminError::BadRequest(_))),
+                "{what} was taken"
+            );
+        }
+    }
+
+    /// ARCH28 RF27, `POST /admin/allow-downgrade`: the version and the permission are both needed
+    /// (a missing `permission` was "" and failed far from its cause), a number for either is a 400,
+    /// the version must be an ordered release version, and a permission signed for another version
+    /// is told apart from one no trusted key signed - the rollback drill checks each by its reason.
+    #[test]
+    fn rf27_a_downgrade_request_reads_as_its_type_and_tells_a_permission_for_another_version() {
+        let ask = |v: serde_json::Value| downgrade_asked(v.to_string().as_bytes());
+        let why = |r: Result<(String, String), AdminError>| match r {
+            Err(AdminError::BadRequest(why)) => why,
+            other => panic!("the request was taken: {other:?}"),
+        };
+        let (version, permission) = ask(json!({
+            "version": " v1.2 ",
+            "permission": " azlin-downgrade-v1 a1b2c3d4 v1.2 c2ln\n",
+        }))
+        .unwrap();
+        assert_eq!(version, "v1.2", "trimmed");
+        assert_eq!(permission, "azlin-downgrade-v1 a1b2c3d4 v1.2 c2ln");
+        assert!(why(ask(json!({}))).contains("version"));
+        assert!(why(ask(json!({"version": "v1"}))).contains("permission"));
+        assert!(why(ask(json!({"permission": "p"}))).contains("version"));
+        assert!(why(ask(json!({"version": 1, "permission": "p"}))).contains("string"));
+        assert!(why(ask(json!({"version": "v1", "permission": null}))).contains("string"));
+        let named = why(ask(json!({"version": "latest", "permission": "p"})));
+        assert!(named.contains("ordered release version"), "{named}");
+        let other = why(ask(json!({
+            "version": "v2",
+            "permission": "azlin-downgrade-v1 a1b2c3d4 v3 c2ln",
+        })));
+        assert!(other.contains("it is for v3, not for v2"), "{other}");
+        for not_json in [&b""[..], b"null", b"[]", b"allow it"] {
+            assert!(
+                matches!(downgrade_asked(not_json), Err(AdminError::BadRequest(_))),
+                "{not_json:?}"
+            );
+        }
+    }
+
+    /// ARCH28 RF27, `POST /admin/master-keys`: `{"keys": [anchors]}`. A number or a null among the
+    /// keys was dropped and the rest taken, a text for the list was no keys; now each is a 400, as
+    /// is an empty list and an anchor that is none.
+    #[test]
+    fn rf27_a_master_keys_request_reads_as_its_type_and_takes_nothing_it_drops() {
+        let key = azlin_proto::b64(
+            &azlin_proto::keys::Seed::generate()
+                .identity()
+                .verifying_key()
+                .to_bytes(),
+        );
+        let anchor = format!("g3:{key}");
+        let ask = |v: serde_json::Value| master_keys_asked(v.to_string().as_bytes());
+        let pins = ask(json!({"keys": [anchor, format!(" g4:{key} ")]})).unwrap();
+        assert_eq!(pins.iter().map(|p| p.gen).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(pins[0].anchor(), anchor);
+        for (what, body) in [
+            ("no keys key", json!({})),
+            ("an empty list", json!({"keys": []})),
+            ("text for the list", json!({"keys": anchor})),
+            ("a number among the keys", json!({"keys": [anchor, 5]})),
+            ("a null among the keys", json!({"keys": [anchor, null]})),
+            ("an anchor of no generation", json!({"keys": [key]})),
+            ("an anchor of no key", json!({"keys": ["g1:abc"]})),
+        ] {
+            assert!(
+                matches!(ask(body), Err(AdminError::BadRequest(_))),
+                "{what} was taken"
+            );
+        }
+        for not_json in [&b""[..], b"null", b"[]", b"anchor it"] {
+            assert!(
+                matches!(master_keys_asked(not_json), Err(AdminError::BadRequest(_))),
+                "{not_json:?}"
             );
         }
     }

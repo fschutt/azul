@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use crate::admin_doc::Route;
-use crate::pins::gate::{self, Allow, Code, Needle, Root};
+use crate::pins::gate::{self, Code, Needle, Root};
 use crate::pins::source::{self, Tok};
 
 /// The node's crate: the code the boundary lives in.
@@ -282,8 +282,8 @@ fn boundary_files() -> Vec<Code> {
 /// by hand into a `serde_json::Value`, or with its failure turned into the defaults, is a request the
 /// caller can make mean anything. The eight bodies of the audit (`purge-moved`, `purge-archived`,
 /// `cold-export`, `offsite/repair`, `offsite/locate`, `disks/evacuate`, both `admin-token` bodies),
-/// the vSwitch and the firewall are typed; what is left is listed with its reason and only goes
-/// down.
+/// the vSwitch, the firewall, the downgrade permission, the master keys and the line of an image push
+/// are typed: no allowance is left, and a new hand parse in these files fails here.
 #[test]
 fn boundary_no_request_body_is_read_by_hand() {
     let needles = vec![Needle::spanning(
@@ -309,15 +309,8 @@ fn boundary_no_request_body_is_read_by_hand() {
         "the gate reads all of {BOUNDARY:?}"
     );
     let found = gate::hits(&files, &needles);
-    let allows = [
-        Allow::exactly(
-            "iso/crates/azinit/src/s3d/status.rs",
-            "a request body read by hand",
-            3,
-            "RF27 follow-up: image_push's head, allow_downgrade and master_keys are not among the eight; a typed request each",
-        ),
-    ];
-    let wrong = gate::judge(&found, &allows);
+    // none is left: every POST body of the admin port is a type of azlin_proto::admin_doc
+    let wrong = gate::judge(&found, &[]);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
