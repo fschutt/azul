@@ -1810,6 +1810,10 @@ pub enum PaymentsCmd {
         /// Part of it, in the checkout's currency (`12.50`); default all of it.
         #[arg(long)]
         amount: Option<String>,
+        /// Ask again for a refund whose answer was lost (its request is on record): the provider
+        /// gets the same key. Look at the provider's dashboard first.
+        #[arg(long)]
+        retry: bool,
         /// Show the plan; ask nothing of the provider.
         #[arg(long)]
         dry_run: bool,
@@ -8442,6 +8446,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     id,
                     payment,
                     amount,
+                    retry,
                     dry_run,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -8452,6 +8457,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         id,
                         payment.as_deref(),
                         amount.as_deref(),
+                        retry,
                         yes,
                         dry_run,
                     )

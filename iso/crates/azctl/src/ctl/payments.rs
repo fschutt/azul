@@ -4,9 +4,11 @@
 //! accept the loss of one period, or stop issuing period tokens to the mandate after a repeat.
 
 use azlin_proto::args;
-use azlin_proto::hrana::Row;
+use azlin_proto::hrana::{HranaError, Row, Stmt};
+use azlin_proto::outcome::{Outcome, Undoable};
 use azlin_tax::money::{totals, Money};
 use azlin_token::payments::{ACCEPTED, REVERSALS, STOP_MANDATE};
+use azlin_token::providers::{Checkout, Http, Provider, Providers};
 use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
 use azul_pay_methods::Amount;
 use serde::Serialize;
@@ -989,7 +991,8 @@ pub(crate) fn secrets_of(
 /// `payments refund <event>`: refunds the payment of a `paid` event (all of it, or `--amount` in
 /// the checkout's currency) at its provider, once per payment; the provider's webhook then books
 /// the refund as a reversal of its checkout. `payment` names the provider's payment where the
-/// checkout has several.
+/// checkout has several. `retry` asks again for a refund whose answer was lost: its request is on
+/// record, the provider gets the same key (REVIEW28 C6-5).
 pub async fn refund(
     cfg: &config::CtlConfig,
     ctl: &Ctl,
@@ -997,10 +1000,10 @@ pub async fn refund(
     id: i64,
     payment: Option<&str>,
     amount: Option<&str>,
+    retry: bool,
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    use azlin_token::providers::{Checkout, Providers};
     let sql =
         "select pe.kind, pe.checkout_id, pe.amount_cents, pe.provider_ref as period, c.provider, \
                c.provider_ref, c.currency, c.provider_session, c.mandate_ref, c.recurring \
@@ -1088,9 +1091,15 @@ pub async fn refund(
         decimal_text(cents, &currency)
     );
     let mut a = Action::new("payments refund", dry_run, summary.clone());
-    a.steps.push(format!(
-        "note the request (refund_requests: once per payment), then ask {provider} for the refund"
-    ));
+    if retry {
+        a.steps.push(format!(
+            "the request is on record (refund_requests): ask {provider} for the refund again, with the same key"
+        ));
+    } else {
+        a.steps.push(format!(
+            "note the request (refund_requests: once per payment), then ask {provider} for the refund; an answer that is lost leaves the request on record (`--retry` asks again)"
+        ));
+    }
     a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
     // the period tokens are blind: the reversal stops only the months not issued yet
     a.steps.push(format!(
@@ -1101,20 +1110,6 @@ pub async fn refund(
         return Ok(a);
     }
     anyhow::ensure!(config::confirm(&format!("{summary}?"), yes)?, "cancelled");
-    let day = now().div_euclid(86_400);
-    let noted = ctl
-        .client
-        .execute_many(&[
-            azlin_proto::hrana::Stmt::new(azlin_token::schema_table("refund_requests"), vec![]),
-            azlin_proto::hrana::Stmt::new(
-                "insert or ignore into refund_requests(checkout_id, payment, cents, day) values(?,?,?,?)",
-                args![checkout.clone(), target.clone(), cents, day],
-            ),
-        ])
-        .await?;
-    if noted.get(1).map(|x| x.affected_rows) == Some(0) {
-        return Err(refuse(format!("a refund of {target} was asked for before: its webhook books it (payments list --kind refund)")));
-    }
     let view = Checkout {
         provider_ref: r.str("provider_ref"),
         currency: currency.clone(),
@@ -1123,23 +1118,14 @@ pub async fn refund(
         objects,
         recurring: r.i64("recurring") == 1,
     };
-    if let Err(e) = p
-        .adapter
-        .refund(&http, &p.keys, &view, &target, cents, now())
-        .await
-    {
-        // not asked after all: the operator may try again (the provider's own keys make a
-        // repeated request the same refund)
-        let undo = "delete from refund_requests where checkout_id = ? and payment = ?";
-        let _ = ctl
-            .client
-            .execute(undo, args![checkout.clone(), target.clone()])
-            .await;
-        return Err(out::err(
-            out::REFUSED,
-            format!("{provider} did not refund: {e}"),
-        ));
-    }
+    let ask = Ask {
+        event: id,
+        provider: &provider,
+        checkout: &checkout,
+        payment: &target,
+        cents,
+    };
+    ask_refund(ctl, p, &http, &view, &ask, retry).await?;
     ctl.log_done(
         "ctl",
         "payments-refund",
@@ -1151,6 +1137,107 @@ pub async fn refund(
     .await;
     a.finish(json!({"asked": true}));
     Ok(a)
+}
+
+/// The refund the operator decided on, as it is asked of the provider.
+pub(crate) struct Ask<'a> {
+    /// The `paid` payment event that is refunded (the words the operator reads name it).
+    pub event: i64,
+    pub provider: &'a str,
+    pub checkout: &'a str,
+    /// The provider's payment.
+    pub payment: &'a str,
+    pub cents: i64,
+}
+
+/// Notes the request (`refund_requests`, once per payment), asks the provider and settles the note
+/// by what the call came to. The provider's webhook finds the note and books the refund as the
+/// operator's own; a refund with no note is a reversal nobody asked for, and a mandate's other
+/// drives lose their period tokens for it (REVIEW28 C6-5).
+/// - done: the note stays.
+/// - surely refused (a 4xx, a rate limit, a call the adapter does not make): the note THIS run
+///   made is undone, the operator may try again.
+/// - unknown (no answer, a 5xx, an answer that does not read): the refund may exist, so the note
+///   STAYS and the operator is told to look at the provider and then `--retry`, which asks again
+///   with the same key (the adapters derive it from the checkout, payment and amount). An ask
+///   whose note is there already is refused unless `retry` says that is expected.
+pub(crate) async fn ask_refund(
+    ctl: &Ctl,
+    p: &Provider,
+    http: &dyn Http,
+    view: &Checkout,
+    ask: &Ask<'_>,
+    retry: bool,
+) -> anyhow::Result<()> {
+    let refuse = |why: String| out::err(out::REFUSED, why);
+    let day = now().div_euclid(86_400);
+    let noted = ctl
+        .client
+        .execute_many(&[
+            Stmt::new(azlin_token::schema_table("refund_requests"), vec![]),
+            Stmt::new(
+                "insert or ignore into refund_requests(checkout_id, payment, cents, day) values(?,?,?,?)",
+                args![ask.checkout, ask.payment, ask.cents, day],
+            ),
+        ])
+        .await?;
+    let inserted = noted
+        .get(1)
+        .map(|x| x.affected_rows)
+        .ok_or_else(|| anyhow::anyhow!("the insert of the refund request answered nothing"))?;
+    if inserted == 0 && !retry {
+        return Err(refuse(format!(
+            "a refund of {} was asked for before: its webhook books it (payments list --kind refund); if the answer never came, `azctl payments refund {} --retry` asks again with the same key",
+            ask.payment, ask.event
+        )));
+    }
+    let asked = Outcome::of(
+        p.adapter
+            .refund(http, &p.keys, view, ask.payment, ask.cents, now())
+            .await,
+    );
+    match &asked {
+        Outcome::Done(()) => Ok(()),
+        Outcome::Unknown(e) => {
+            // the refund may exist: the request stays, or the webhook books it as a reversal
+            // nobody asked for
+            let detail = format!("#{} {} {}", ask.event, ask.provider, ask.payment);
+            ctl.log_done("ctl", "payments-refund-unknown", Some(&detail))
+                .await;
+            Err(out::err(
+                out::FAILED,
+                format!(
+                    "{}: the outcome of the refund is unknown ({e}); the request stays on record. Look at {}'s dashboard (`azctl payments show {}`): if the refund is there, nothing more is needed; if not, `azctl payments refund {} --retry` asks again with the same key (a provider remembers a key for about a day)",
+                    ask.provider, ask.provider, ask.event, ask.event
+                ),
+            ))
+        }
+        Outcome::Refused(e) => {
+            let mut why = format!("{} did not refund: {e}", ask.provider);
+            match asked.undoable() {
+                // only the note this run made: the one of an earlier ask may stand for a refund
+                Some(licence) if inserted > 0 => {
+                    if let Err(u) = forget_request(ctl, licence, ask).await {
+                        why.push_str(&format!(
+                            " (the request stays on record: {u}; `--retry` asks again)"
+                        ));
+                    }
+                }
+                _ => why.push_str(
+                    " (the request of an earlier ask stays on record: look at the provider's dashboard before asking again)",
+                ),
+            }
+            Err(refuse(why))
+        }
+    }
+}
+
+/// Takes the note of a refund back, for a call that surely did nothing ([`Undoable`]).
+async fn forget_request(ctl: &Ctl, _licence: Undoable, ask: &Ask<'_>) -> Result<u64, HranaError> {
+    let undo = "delete from refund_requests where checkout_id = ? and payment = ?";
+    ctl.client
+        .execute(undo, args![ask.checkout, ask.payment])
+        .await
 }
 
 /// `payments import-settlement <ebanx|dlocal> <file>`: the euros of the report's rows into the

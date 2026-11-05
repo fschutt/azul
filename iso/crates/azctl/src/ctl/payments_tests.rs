@@ -463,3 +463,267 @@ fn c6_12_cut_keeps_the_first_rows_and_says_whether_it_dropped_any() {
     assert_eq!(cut(vec![1, 2, 3, 4], 3), (vec![1, 2, 3], true));
     assert_eq!(cut(Vec::<u8>::new(), 3), (vec![], false));
 }
+
+// ---- a refund whose answer is lost (REVIEW28 C6-5) -----------------------------------------------
+
+/// A provider's API that answers as scripted (`Err`: no answer at all) and remembers what it was
+/// asked and with which idempotency key.
+struct Scripted {
+    answers: std::sync::Mutex<std::collections::VecDeque<Result<(u16, String), String>>>,
+    asked: std::sync::Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl Scripted {
+    fn answering(answers: Vec<Result<(u16, &str), &str>>) -> Scripted {
+        Scripted {
+            answers: std::sync::Mutex::new(
+                answers
+                    .into_iter()
+                    .map(|a| a.map(|(s, b)| (s, b.to_string())).map_err(String::from))
+                    .collect(),
+            ),
+            asked: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<(String, Option<String>)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Http for Scripted {
+    fn send<'a>(
+        &'a self,
+        req: azlin_token::providers::HttpRequest<'a>,
+    ) -> azlin_token::providers::BoxFut<'a, Result<azlin_token::providers::Reply, String>> {
+        let key = req
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, v)| v.clone());
+        self.asked.lock().unwrap().push((req.url.to_string(), key));
+        let next = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer scripted".to_string()));
+        Box::pin(async move {
+            next.map(|(status, body)| azlin_token::providers::Reply {
+                status,
+                headers: Vec::new(),
+                body: body.into_bytes(),
+            })
+        })
+    }
+}
+
+fn stripe_provider() -> Provider {
+    let keys = secrets_of("trial", "stripe", |what| {
+        (what == "secret_key").then(|| "sk_test_refund".to_string())
+    })
+    .expect("a Stripe key");
+    Provider {
+        keys,
+        adapter: Box::new(azlin_token::providers::stripe::Stripe::new(
+            "stripe",
+            "https://api.stripe.test",
+            None,
+        )),
+    }
+}
+
+fn the_checkout() -> Checkout {
+    Checkout {
+        provider_ref: "pr_1".into(),
+        currency: "EUR".into(),
+        ..Checkout::default()
+    }
+}
+
+fn the_ask() -> Ask<'static> {
+    Ask {
+        event: 7,
+        provider: "stripe",
+        checkout: "ck_1",
+        payment: "pi_123",
+        cents: 499,
+    }
+}
+
+async fn requests(ctl: &Ctl) -> i64 {
+    let rows = ctl
+        .client
+        .query("select count(*) as n from refund_requests", vec![])
+        .await
+        .unwrap();
+    rows.first().map_or(-1, |r| r.i64("n"))
+}
+
+/// REVIEW28 C6-5: any error of the provider released the note of the refund, a timeout included.
+/// The refund may exist then; its webhook found no note and booked it as a reversal nobody asked
+/// for, and a mandate's other drives lost their period tokens for it. A call that may have applied
+/// keeps its note and says the outcome is unknown.
+#[test]
+fn c6_5_a_refund_that_may_have_applied_keeps_its_request() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        // no answer at all, and a front that fails: the provider may have made the refund
+        for answer in [Err("timed out"), Ok((502, "{}")), Ok((500, "{}"))] {
+            ctl.client
+                .execute("delete from refund_requests", vec![])
+                .await
+                .unwrap();
+            let http = Scripted::answering(vec![answer]);
+            let failed = ask_refund(
+                &ctl,
+                &stripe_provider(),
+                &http,
+                &the_checkout(),
+                &the_ask(),
+                false,
+            )
+            .await
+            .err()
+            .expect("the outcome is unknown");
+            let said = format!("{failed:#}");
+            assert!(
+                said.contains("unknown") && said.contains("--retry"),
+                "{said}"
+            );
+            assert_eq!(out::kind_of(&failed), out::FAILED, "{said}");
+            assert_eq!(
+                requests(&ctl).await,
+                1,
+                "{answer:?}: the request stays on record"
+            );
+        }
+    });
+}
+
+/// A refusal (a 4xx, a rate limit) surely did nothing: the note this run made is undone and the
+/// operator may ask again.
+#[test]
+fn c6_5_a_refusal_undoes_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for status in [400, 402, 404, 429] {
+            let http = Scripted::answering(vec![Ok((
+                status,
+                r#"{"error":{"code":"charge_already_refunded"}}"#,
+            ))]);
+            let refused = ask_refund(
+                &ctl,
+                &stripe_provider(),
+                &http,
+                &the_checkout(),
+                &the_ask(),
+                false,
+            )
+            .await
+            .err()
+            .expect("refused");
+            let said = format!("{refused:#}");
+            assert!(said.contains("did not refund"), "{status}: {said}");
+            assert_eq!(out::kind_of(&refused), out::REFUSED, "{status}: {said}");
+            assert_eq!(requests(&ctl).await, 0, "{status}: the note is undone");
+        }
+    });
+}
+
+/// A note that is there already refuses a plain ask (its webhook books it); `--retry` asks again,
+/// with the key the first ask had, and a done refund keeps its note.
+#[test]
+fn c6_5_a_retry_asks_again_with_the_same_key() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let http = Scripted::answering(vec![
+            Err("connection reset"),
+            Ok((200, r#"{"id":"re_1","object":"refund"}"#)),
+        ]);
+        let provider = stripe_provider();
+        let (view, ask) = (the_checkout(), the_ask());
+        ask_refund(&ctl, &provider, &http, &view, &ask, false)
+            .await
+            .err()
+            .expect("unknown");
+        assert_eq!(requests(&ctl).await, 1);
+        // asked again without --retry: refused, and the provider is not asked
+        let twice = ask_refund(&ctl, &provider, &http, &view, &ask, false)
+            .await
+            .err()
+            .expect("asked before");
+        let said = format!("{twice:#}");
+        assert!(
+            said.contains("asked for before") && said.contains("--retry"),
+            "{said}"
+        );
+        assert_eq!(out::kind_of(&twice), out::REFUSED);
+        assert_eq!(http.asked().len(), 1, "the provider was not asked again");
+        // with --retry it is asked, and this time it answers
+        ask_refund(&ctl, &provider, &http, &view, &ask, true)
+            .await
+            .expect("the retry is done");
+        let asked = http.asked();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].1, asked[1].1, "the same key: {asked:?}");
+        assert_eq!(asked[0].1.as_deref(), Some("pr_1/refund/pi_123/499"));
+        assert_eq!(requests(&ctl).await, 1, "a done refund keeps its note");
+    });
+}
+
+/// A retry that is refused does not take the note of the earlier ask away: that ask may have
+/// applied, and its webhook is still to come.
+#[test]
+fn c6_5_a_refused_retry_keeps_the_note_of_the_earlier_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let http = Scripted::answering(vec![
+            Err("timed out"),
+            Ok((400, r#"{"error":{"code":"charge_already_refunded"}}"#)),
+        ]);
+        let provider = stripe_provider();
+        let (view, ask) = (the_checkout(), the_ask());
+        ask_refund(&ctl, &provider, &http, &view, &ask, false)
+            .await
+            .err()
+            .expect("unknown");
+        let refused = ask_refund(&ctl, &provider, &http, &view, &ask, true)
+            .await
+            .err()
+            .expect("refused");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("did not refund") && said.contains("earlier ask"),
+            "{said}"
+        );
+        assert_eq!(requests(&ctl).await, 1, "the earlier ask's note stays");
+    });
+}
+
+/// The first ask that is done: one request on record, the provider asked once.
+#[test]
+fn c6_5_a_done_refund_is_noted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let http = Scripted::answering(vec![Ok((200, r#"{"id":"re_1"}"#))]);
+        ask_refund(
+            &ctl,
+            &stripe_provider(),
+            &http,
+            &the_checkout(),
+            &the_ask(),
+            false,
+        )
+        .await
+        .expect("done");
+        assert_eq!(requests(&ctl).await, 1);
+        assert_eq!(http.asked().len(), 1);
+        assert_eq!(http.asked()[0].0, "https://api.stripe.test/v1/refunds");
+    });
+}
