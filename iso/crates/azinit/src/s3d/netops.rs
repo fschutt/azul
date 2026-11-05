@@ -298,6 +298,20 @@ pub fn release_refusal(change: &FirewallChange) -> Option<String> {
                 .to_string(),
         );
     }
+    // init clears a list that covers half the internet or more, and nobody would reach the admin
+    // port until the rescue system rewrote node.toml (REVIEW28 B2-4)
+    if let Some(list) = &change.admin_from {
+        let ranges: Vec<_> = list
+            .iter()
+            .filter_map(|c| azlin_proto::netops::parse_cidr4(c))
+            .collect();
+        if azlin_proto::netops::covers_half(&ranges) {
+            return Some(
+                "a release build opens the admin port to none of half the internet or more: name the operator's own ranges"
+                    .to_string(),
+            );
+        }
+    }
     None
 }
 
@@ -561,6 +575,26 @@ mod tests {
         let range = change(json!({"enabled": true, "admin_from": ["198.51.100.7"]}));
         assert_eq!(release_refusal(&range), None);
         assert_eq!(release_refusal(&change(json!({"enabled": true}))), None);
+    }
+
+    /// REVIEW28 B2-4: `0.0.0.0/0`, `203.0.113.7/0` and `128.0.0.0/1` passed the refusal, init then
+    /// cleared the list, and nobody reached the admin port until the rescue system rewrote
+    /// node.toml. A release build refuses them; a range of the operator's own it takes.
+    #[test]
+    fn a_release_build_refuses_a_list_that_covers_half_the_internet() {
+        let change = |v| firewall_change(&v).unwrap();
+        for list in [
+            json!(["0.0.0.0/0"]),
+            json!(["203.0.113.7/0"]),
+            json!(["128.0.0.0/1"]),
+            json!(["0.0.0.0/1", "128.0.0.0/1"]),
+        ] {
+            let why = release_refusal(&change(json!({"enabled": true, "admin_from": list})))
+                .unwrap_or_else(|| panic!("{list} was taken"));
+            assert!(why.contains("half the internet"), "{why}");
+        }
+        let own = change(json!({"enabled": true, "admin_from": ["10.0.0.0/8", "198.51.100.7"]}));
+        assert_eq!(release_refusal(&own), None);
     }
 
     #[test]

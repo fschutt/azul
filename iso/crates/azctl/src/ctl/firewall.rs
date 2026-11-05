@@ -542,6 +542,23 @@ pub fn set_plan(
             "{name}: wait until its /admin/status says the node firewall is {state} (60 s), \
              then the next node"
         ));
+        // a list that covers half the internet or more is cleared by a release node (REVIEW28
+        // B2-4): nobody then reaches its admin port. A warning, not a refusal: azctl does not know
+        // the node's build.
+        if let Some(list) = after.as_ref().filter(|_| enabled) {
+            let nets: Vec<_> = list
+                .iter()
+                .filter_map(|c| azlin_proto::netops::parse_cidr4(c))
+                .collect();
+            if azlin_proto::netops::covers_half(&nets) {
+                a.warnings.push(format!(
+                    "{name}: {} covers half the internet or more: a release node opens its admin \
+                     port to none of it (name your own ranges, or only the rescue system reaches \
+                     the node's settings again)",
+                    list.join(", ")
+                ));
+            }
+        }
         if enabled {
             a.warnings.push(match &after {
                 Some(list) if list.is_empty() => format!(
@@ -797,6 +814,19 @@ mod tests {
         assert!(w.contains("mutual TLS"), "{w}");
         assert_eq!(off.details["enabled"], false);
         assert!(set_plan(&[], true, None).is_err(), "no node");
+        // REVIEW28 B2-4: a range that covers half the internet is warned about, a narrow one is not
+        let wide = ["0.0.0.0/0".to_string()];
+        let w = set_plan(&nodes, true, Some(&wide))
+            .unwrap()
+            .warnings
+            .join("\n");
+        assert!(w.contains("covers half the internet"), "{w}");
+        let narrow = ["198.51.100.0/24".to_string()];
+        let w = set_plan(&nodes, true, Some(&narrow))
+            .unwrap()
+            .warnings
+            .join("\n");
+        assert!(!w.contains("half the internet"), "{w}");
     }
 
     #[test]

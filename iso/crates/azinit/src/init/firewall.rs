@@ -107,11 +107,7 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
         }
     }
     // the addresses the ranges cover together (overlaps counted twice: an upper bound)
-    let covered: u64 = admin_from
-        .iter()
-        .map(|(_, len)| 1u64 << (32 - u32::from(*len)))
-        .sum();
-    if release && covered >= 1 << 31 {
+    if release && azlin_proto::netops::covers_half(&admin_from) {
         warnings.push(format!(
             "[firewall] admin_from {:?} covers half the internet or more: a release build opens the \
              admin port to none of it (name the operator's own ranges)",

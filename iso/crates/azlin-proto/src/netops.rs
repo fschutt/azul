@@ -337,10 +337,50 @@ pub fn admin_from(list: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Whether `ranges` (network, prefix length) cover half of IPv4 or more, overlaps counted twice
+/// (an upper bound). A release build opens the admin port to none of such a list (init clears
+/// it): the one rule of init's plan, of s3d's refusal and of azctl's warning (REVIEW28 B2-4).
+pub fn covers_half(ranges: &[(std::net::Ipv4Addr, u8)]) -> bool {
+    ranges
+        .iter()
+        .map(|(_, len)| 1u64 << (32 - u32::from((*len).min(32))))
+        .sum::<u64>()
+        >= 1 << 31
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::control::{Block, Node};
+
+    /// REVIEW28 B2-4: a list that covers half of IPv4 or more is no list of the operator's own
+    /// ranges: `0.0.0.0/0`, `203.0.113.7/0` (masked to the same), the two halves.
+    #[test]
+    fn covers_half_names_the_lists_a_release_build_cannot_open_the_admin_port_to() {
+        let ranges = |v: &[&str]| {
+            v.iter()
+                .map(|s| parse_cidr4(s).unwrap())
+                .collect::<Vec<_>>()
+        };
+        for yes in [
+            &["0.0.0.0/0"][..],
+            &["203.0.113.7/0"],
+            &["128.0.0.0/1"],
+            &["0.0.0.0/1"],
+            &["0.0.0.0/1", "128.0.0.0/1"],
+        ] {
+            assert!(covers_half(&ranges(yes)), "{yes:?}");
+        }
+        for no in [
+            &["10.0.0.0/8"][..],
+            &["198.51.100.7/32"],
+            &["192.0.2.0/24", "198.51.100.0/24"],
+            &["0.0.0.0/2", "64.0.0.0/2"],
+        ] {
+            assert!(!covers_half(&ranges(no)), "{no:?}");
+        }
+        assert!(!covers_half(&[]), "an empty list is not half of anything");
+    }
 
     #[test]
     fn admin_from_takes_ipv4_ranges_as_networks_and_refuses_anything_else_or_too_many() {
