@@ -54,6 +54,7 @@ pub mod ladder;
 pub mod lease;
 pub mod master;
 pub mod memory;
+pub mod mutants;
 pub mod needle;
 pub mod netops;
 pub mod node_toml;

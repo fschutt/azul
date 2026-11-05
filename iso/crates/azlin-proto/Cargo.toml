@@ -54,6 +54,11 @@ pins = []
 # (the harness) and the tests, so a node and a type that drifted apart show; a shipped azctl passes
 # such a field over, so it reads the nodes of the release before and after it during a rollout.
 strict-docs = []
+# The mutation standard (src/mutants.rs, RF16): `mutant!("id")` at a guard turns the guard off when
+# AZLIN_MUTANT names it, so the test that must fail without the guard is seen to. Turned on by the
+# `dev` features of azinit and azctl and by nothing that ships; `ar3_4_no_shipped_build_has_mutants`
+# reads every manifest and every image command line.
+mutants = []
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
 # needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.
