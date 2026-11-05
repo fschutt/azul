@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::args;
 use crate::control::rows::{row_block, row_bucket, row_link_block, row_node, row_revocation};
 use crate::control::{Block, Bucket, ControlSnapshot, Holds, LinkBlock, Node, Revocation};
-use crate::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx, TxError, Value};
+use crate::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, StmtKind, Tx, TxError, Value};
 use crate::master::{MasterKey, Trust};
 
 /// How long a node remembers a signed revocation after its `not_before`: the longest credential
@@ -1537,7 +1537,8 @@ pub async fn resign_all<H: HttpPost>(
                 out.restores += 1;
             }
         }
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        // no table, no request ever queued: nothing to sign (a rotation re-signs what exists)
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
         Err(e) => return Err(e),
     }
     // shares (S14): a grant a node takes only signed; made by the token server on its first share
@@ -1557,7 +1558,8 @@ pub async fn resign_all<H: HttpPost>(
                 out.shares += 1;
             }
         }
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        // no table, no share ever made: nothing to sign
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
         Err(e) => return Err(e),
     }
     // restore announcements (V3): the token server answers only signed ones
@@ -1580,7 +1582,8 @@ pub async fn resign_all<H: HttpPost>(
                 out.announcements += 1;
             }
         }
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        // no table, no restore ever announced: nothing to sign
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
         Err(e) => return Err(e),
     }
     for chunk in stmts.chunks(100) {
@@ -1965,7 +1968,8 @@ pub async fn remac_token_rows<H: HttpPost>(
     let sql = "select id, ban_reason, ban_until, ban_mac from drives where ban_until is not null";
     let bans = match db.query(sql, vec![]).await {
         Ok(rows) => rows,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => Default::default(),
+        // no ban column, no ban ever written: nothing to MAC
+        Err(e) if e.kind() == Some(StmtKind::NoSuchColumn) => Default::default(),
         Err(e) => return Err(e),
     };
     for r in bans.iter() {
@@ -1985,7 +1989,8 @@ pub async fn remac_token_rows<H: HttpPost>(
     let sql = "select drive, ticket_hash, mac from drive_claims";
     let tickets = match db.query(sql, vec![]).await {
         Ok(rows) => rows,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Default::default(),
+        // no table, no ticket ever made: nothing to MAC
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => Default::default(),
         Err(e) => return Err(e),
     };
     for r in tickets.iter() {
@@ -2005,7 +2010,8 @@ pub async fn remac_token_rows<H: HttpPost>(
     let sql = "select id, drive, pubkey, label, mac from recovery_keys";
     let keys = match db.query(sql, vec![]).await {
         Ok(rows) => rows,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Default::default(),
+        // no table, no further key ever added: nothing to MAC
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => Default::default(),
         Err(e) => return Err(e),
     };
     for r in keys.iter() {

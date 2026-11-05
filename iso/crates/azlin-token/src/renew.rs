@@ -21,7 +21,7 @@ use azlin_proto::acme::{renewal_due, x509, AcmeHttp, ChallengeZone, Es256};
 use azlin_proto::args;
 use azlin_proto::control::rows;
 use azlin_proto::control::{Block, Node};
-use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
+use azlin_proto::hrana::{HttpPost, Rows, Stmt};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig::{self, RowSig};
 
@@ -309,9 +309,12 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
     ];
     let res = match svc.db.execute_many(&reads).await {
         Ok(res) => res,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
-            log_err(&format!(
-                "tls: the renewal's tables are missing ({msg}): `azctl schema apply`"
+        // the tables missing: the database is behind the code - a problem of the tick, which pages,
+        // not a line in a log (REVIEW28 X-AR3-N6; the statements are a pipeline, so the error is a
+        // `Partial` that `is_schema_gap` sees through)
+        Err(e) if e.is_schema_gap() => {
+            fail(format!(
+                "tls: the renewal's tables are missing ({e}): `azctl schema apply`"
             ));
             return problems;
         }

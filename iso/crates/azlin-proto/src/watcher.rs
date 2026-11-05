@@ -200,8 +200,10 @@ async fn execute_or_note<H: HttpPost>(
     }
     match db.execute_many(stmts).await {
         Ok(_) => Ok(()),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
-            problems.push(format!("{what}: {msg} (`azctl schema apply`)"));
+        // the statements are a pipeline: its failure is a `Partial` that `is_schema_gap` sees
+        // through (REVIEW28 X-AR3-NA1, X-AR3-NA3)
+        Err(e) if e.is_schema_gap() => {
+            problems.push(format!("{what}: {e} (`azctl schema apply`)"));
             Ok(())
         }
         Err(e) => Err(e),

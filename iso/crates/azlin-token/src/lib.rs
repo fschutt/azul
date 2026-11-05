@@ -1230,7 +1230,9 @@ impl<H: HttpPost> Service<H> {
         let kept = retention(now);
         match self.db.execute_many(&kept).await {
             Ok(_) => {}
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {}
+            // what only grows, swept: a table the database lacks has nothing to sweep, and the
+            // statements around it ran (the schema gap itself is the tick's to say)
+            Err(e) if e.is_schema_gap() => {}
             Err(e) => fail(format!("retention: {e}")),
         }
         // the price view, the capacity gate, the growth and fill alerts (capacity_status)

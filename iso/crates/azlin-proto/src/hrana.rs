@@ -32,8 +32,18 @@ impl Value {
         }
     }
 
+    /// A value as the wire says it; a value that does not read is [`Value::Null`] here - see
+    /// [`Value::try_from_json`], which the client reads answers with.
     pub fn from_json(v: &serde_json::Value) -> Value {
+        Value::try_from_json(v).unwrap_or(Value::Null)
+    }
+
+    /// A value as the wire says it: none when its type is unknown or its payload does not read
+    /// (an integer that is no number, a blob that is no base64). A value that does not read is an
+    /// answer that does not read, never a NULL (REVIEW28 X-AR3-N7).
+    pub fn try_from_json(v: &serde_json::Value) -> Option<Value> {
         match v.get("type").and_then(|t| t.as_str()) {
+            Some("null") => Some(Value::Null),
             Some("integer") => v
                 .get("value")
                 .and_then(|x| {
@@ -41,25 +51,18 @@ impl Value {
                         .and_then(|s| s.parse().ok())
                         .or_else(|| x.as_i64())
                 })
-                .map(Value::Integer)
-                .unwrap_or(Value::Null),
-            Some("float") => v
-                .get("value")
-                .and_then(|x| x.as_f64())
-                .map(Value::Float)
-                .unwrap_or(Value::Null),
+                .map(Value::Integer),
+            Some("float") => v.get("value").and_then(|x| x.as_f64()).map(Value::Float),
             Some("text") => v
                 .get("value")
                 .and_then(|x| x.as_str())
-                .map(|s| Value::Text(s.to_string()))
-                .unwrap_or(Value::Null),
+                .map(|s| Value::Text(s.to_string())),
             Some("blob") => v
                 .get("base64")
                 .and_then(|x| x.as_str())
                 .and_then(b64_decode)
-                .map(Value::Blob)
-                .unwrap_or(Value::Null),
-            _ => Value::Null,
+                .map(Value::Blob),
+            _ => None,
         }
     }
 
@@ -225,7 +228,122 @@ pub struct Row<'a> {
     pub values: &'a [Value],
 }
 
+/// Why a column does not read as the code needs it (REVIEW28 X-AR3-N7): the typed accessors
+/// ([`Row::int`], [`Row::text`], [`Row::flag`], [`Row::bytes`], [`Row::opt_int`],
+/// [`Row::opt_text`]) say it where the lenient ones ([`Row::i64`], [`Row::str`], [`Row::bool`],
+/// [`Row::blob`]) default it to 0, "", false or no bytes.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ColumnError {
+    /// The row has no such column: the query and the table disagree (the table is behind).
+    #[error("column {0} is not in the row")]
+    Missing(String),
+    /// The column is NULL where the code needs a value.
+    #[error("column {0} is null")]
+    Null(String),
+    /// The column holds another kind of value than the code reads.
+    #[error("column {col} holds {found}, not {want}")]
+    Type {
+        col: String,
+        want: &'static str,
+        found: &'static str,
+    },
+}
+
+impl Value {
+    /// What kind of value this is, in a word (for [`ColumnError::Type`]).
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Value::Null => "null",
+            Value::Integer(_) => "an integer",
+            Value::Float(_) => "a float",
+            Value::Text(_) => "text",
+            Value::Blob(_) => "a blob",
+        }
+    }
+}
+
 impl<'a> Row<'a> {
+    /// Column `name` of the row; an error when the row has no such column. Unlike
+    /// [`Row::get`] it does not make a missing column a NULL.
+    pub fn column(&self, name: &str) -> Result<&'a Value, ColumnError> {
+        self.cols
+            .iter()
+            .position(|c| c == name)
+            .and_then(|i| self.values.get(i))
+            .ok_or_else(|| ColumnError::Missing(name.to_string()))
+    }
+
+    fn mismatch(name: &str, want: &'static str, found: &Value) -> ColumnError {
+        match found {
+            Value::Null => ColumnError::Null(name.to_string()),
+            other => ColumnError::Type {
+                col: name.to_string(),
+                want,
+                found: other.kind_name(),
+            },
+        }
+    }
+
+    /// An integer column that must hold a number: a stored integer, a whole float, or text that
+    /// is one (SQLite keeps a number in a text column as text). NULL, a missing column and
+    /// anything else are errors, never 0.
+    pub fn int(&self, name: &str) -> Result<i64, ColumnError> {
+        match self.column(name)? {
+            Value::Integer(i) => Ok(*i),
+            Value::Float(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.0e18 => {
+                Ok(*f as i64)
+            }
+            Value::Text(s) => s
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| Self::mismatch(name, "an integer", &Value::Text(String::new()))),
+            other => Err(Self::mismatch(name, "an integer", other)),
+        }
+    }
+
+    /// [`Row::int`] for a column that may be NULL: `None` for NULL, an error for a missing
+    /// column or a value that is no integer.
+    pub fn opt_int(&self, name: &str) -> Result<Option<i64>, ColumnError> {
+        match self.column(name)? {
+            Value::Null => Ok(None),
+            _ => self.int(name).map(Some),
+        }
+    }
+
+    /// A text column that must hold text. NULL, a missing column and a value of another kind are
+    /// errors, never "".
+    pub fn text(&self, name: &str) -> Result<String, ColumnError> {
+        match self.column(name)? {
+            Value::Text(s) => Ok(s.clone()),
+            other => Err(Self::mismatch(name, "text", other)),
+        }
+    }
+
+    /// [`Row::text`] for a column that may be NULL.
+    pub fn opt_text(&self, name: &str) -> Result<Option<String>, ColumnError> {
+        match self.column(name)? {
+            Value::Null => Ok(None),
+            _ => self.text(name).map(Some),
+        }
+    }
+
+    /// A flag column (0 or 1; any other number is true, as SQLite's own tests have it) that must
+    /// hold one. NULL, a missing column and a value that is no integer are errors, never false.
+    pub fn flag(&self, name: &str) -> Result<bool, ColumnError> {
+        self.int(name).map(|i| i != 0)
+    }
+
+    /// A bytes column: a blob, or text that is base64 (a signature kept as text). NULL, a missing
+    /// column, text that is no base64 and any other kind are errors, never no bytes.
+    pub fn bytes(&self, name: &str) -> Result<Vec<u8>, ColumnError> {
+        match self.column(name)? {
+            Value::Blob(b) => Ok(b.clone()),
+            Value::Text(s) => b64_decode(s)
+                .ok_or_else(|| Self::mismatch(name, "bytes", &Value::Text(String::new()))),
+            other => Err(Self::mismatch(name, "bytes", other)),
+        }
+    }
+
     pub fn get(&self, name: &str) -> &'a Value {
         static NULL: Value = Value::Null;
         self.cols
@@ -276,12 +394,110 @@ pub const BEGIN: &str = "BEGIN IMMEDIATE";
 pub enum HranaError {
     #[error("transport: {0}")]
     Transport(String),
+    /// The database's front answered an error of its own (4xx, 5xx). An answer of another class
+    /// (a redirect, an informational one) is no answer of the database: [`HranaError::Protocol`].
     #[error("http {0}: {1}")]
     Http(u16, String),
+    /// A statement failed. Alone, or in a transaction (rolled back with everything), nothing
+    /// was written; in a pipeline of several independent statements it is [`HranaError::Partial`].
     #[error("statement failed: {0} (in: {1})")]
     Stmt(String, String),
+    /// A statement of a pipeline of independent statements ([`Client::execute_many`]) failed:
+    /// the others ran on their own, whatever came before or after it (a Hrana pipeline goes on
+    /// after an error), so the call as a whole may have written (REVIEW28 X-AR3-NA1). `at` is
+    /// the first statement that failed, `of` how many there were.
+    #[error("statement {at} of {of} failed, the others ran on their own: {cause}")]
+    Partial {
+        at: usize,
+        of: usize,
+        cause: Box<HranaError>,
+    },
     #[error("bad response: {0}")]
     Protocol(String),
+}
+
+/// The schema epoch this build writes and expects: `schema_meta`'s `epoch` after `azctl schema
+/// apply` (azctl's `ctl/schema.rs` explains what an epoch is). The token server's tick and the
+/// nodes compare the database's with it (REVIEW28 X-AR3-N6); azctl's `EPOCH` is this.
+pub const SCHEMA_EPOCH: i64 = 1;
+
+/// The schema version this build writes and expects: `schema_meta`'s `version` after `azctl
+/// schema apply`. Bump it with every change of control.sql (the steps are in azctl's
+/// `ctl/schema.rs`); azctl's `VERSION` is this one, so the server that compares a database with
+/// it and the tool that migrates the database to it cannot disagree.
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
+/// step 5): found, absent - the table is not there, so no row of it was ever written - or
+/// failed. The site chooses what absent means and says why in a line; only a read for display or
+/// a sweep of what only grows may go on without the table, never a guard, a limit, a kept answer
+/// or a secret: the schema being behind is the tick's to say, and a decision reads it as an error.
+pub fn optional_table(r: Result<Rows, HranaError>) -> crate::outcome::Read<Rows> {
+    use crate::outcome::Read;
+    match r {
+        Ok(rows) => Read::Found(rows),
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => Read::Absent,
+        Err(e) => Read::Failed(e.to_string()),
+    }
+}
+
+/// What a statement's error is, read from the engine's own words in this one place (REVIEW28
+/// X-AR3-NA3): a caller asks [`HranaError::kind`] and never searches the message for English,
+/// so a change of the engine's wording is one edit and one test, not sixty arms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StmtKind {
+    /// `no such table: x`: the schema is behind the code.
+    NoSuchTable,
+    /// `no such column: x` (or an insert naming one the table lacks): likewise.
+    NoSuchColumn,
+    /// `duplicate column name: x`: an `alter table ... add column` another writer did first.
+    DuplicateColumn,
+    /// A UNIQUE or PRIMARY KEY constraint: the row is there already.
+    Unique,
+    /// Any other statement error: another constraint, a lock, a full disk, a syntax error.
+    Other,
+}
+
+impl StmtKind {
+    /// The kind of an engine's message (SQLite's, as sqld and Turso pass it on).
+    pub fn of_message(msg: &str) -> StmtKind {
+        let m = msg.to_ascii_lowercase();
+        if m.contains("no such table") {
+            StmtKind::NoSuchTable
+        } else if m.contains("no such column") || m.contains("has no column named") {
+            StmtKind::NoSuchColumn
+        } else if m.contains("duplicate column name") {
+            StmtKind::DuplicateColumn
+        } else if m.contains("unique constraint failed") || m.contains("primary key must be unique")
+        {
+            StmtKind::Unique
+        } else {
+            StmtKind::Other
+        }
+    }
+}
+
+impl HranaError {
+    /// What a statement's error is; none for an error that is no statement's (a transport
+    /// failure, an HTTP answer, an answer that does not read). Sees through a
+    /// [`HranaError::Partial`] to the statement that failed.
+    pub fn kind(&self) -> Option<StmtKind> {
+        match self {
+            HranaError::Stmt(msg, _) => Some(StmtKind::of_message(msg)),
+            HranaError::Partial { cause, .. } => cause.kind(),
+            HranaError::Transport(_) | HranaError::Http(..) | HranaError::Protocol(_) => None,
+        }
+    }
+
+    /// Whether the database lacks a table or a column the statement names: the schema is behind
+    /// the code (`azctl schema apply`). Never a reason to read "no rows" in a decision: only a
+    /// best-effort read (a list for display, a sweep of what only grows) may go on without it.
+    pub fn is_schema_gap(&self) -> bool {
+        matches!(
+            self.kind(),
+            Some(StmtKind::NoSuchTable | StmtKind::NoSuchColumn)
+        )
+    }
 }
 
 /// K6 (ARCH27 RF2, RF5): which failures of a request leave it surely undone. A statement that
@@ -293,15 +509,17 @@ pub enum HranaError {
 /// unknown (REVIEW28 P1-2). A transport failure (the request may have reached sqld), a 5xx (a
 /// proxy may have forwarded it) and an answer that does not read (it ran, its reply is lost) may
 /// have applied. A compensation (a drive given back, an id forgotten, a row undone) runs only when
-/// this is `false`; [`crate::outcome::Outcome::of`] sorts a result by it. In
-/// [`Client::execute_many`] the statements before a failed one ran: its caller knows that, this
-/// does not.
+/// this is `false`; [`crate::outcome::Outcome::of`] sorts a result by it. A pipeline of several
+/// independent statements ([`Client::execute_many`]) that failed is [`HranaError::Partial`]: the
+/// others ran, so it may have applied (REVIEW28 X-AR3-NA1).
 impl crate::outcome::MayHaveApplied for HranaError {
     fn may_have_applied(&self) -> bool {
         match self {
             HranaError::Transport(_) | HranaError::Protocol(_) => true,
             HranaError::Http(status, _) => *status >= 500,
             HranaError::Stmt(..) => false,
+            // the statements around the failed one ran on their own (REVIEW28 X-AR3-NA1)
+            HranaError::Partial { .. } => true,
         }
     }
 }
@@ -604,10 +822,15 @@ impl<H: HttpPost> Client<H> {
             .await
             .map_err(HranaError::Transport)?;
         if !(200..300).contains(&status) {
-            return Err(HranaError::Http(
-                status,
-                String::from_utf8_lossy(&bytes).chars().take(300).collect(),
-            ));
+            let said: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
+            // an error of the database's front is its answer; a redirect or an informational
+            // status is none (a misrouted address, a proxy): the request may have gone anywhere
+            // (REVIEW28 X-AR3-NA5)
+            return Err(if (400..600).contains(&status) {
+                HranaError::Http(status, said)
+            } else {
+                HranaError::Protocol(format!("unexpected HTTP {status}: {said}"))
+            });
         }
         let v: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| HranaError::Protocol(e.to_string()))?;
@@ -626,13 +849,23 @@ impl<H: HttpPost> Client<H> {
                     .pointer("/error/message")
                     .and_then(|m| m.as_str())
                     .unwrap_or("unknown error");
-                return Err(HranaError::Stmt(
+                let failed = HranaError::Stmt(
                     msg.to_string(),
                     sql.split_whitespace()
                         .take(12)
                         .collect::<Vec<_>>()
                         .join(" "),
-                ));
+                );
+                // a pipeline of several statements goes on after a failed one: the others ran
+                return Err(if sqls.len() > 1 {
+                    HranaError::Partial {
+                        at: i,
+                        of: sqls.len(),
+                        cause: Box::new(failed),
+                    }
+                } else {
+                    failed
+                });
             }
             out.push(
                 r.get("response")
@@ -645,6 +878,30 @@ impl<H: HttpPost> Client<H> {
 
     pub fn parse_result(result: &serde_json::Value) -> Rows {
         rows_from_json(result)
+    }
+
+    /// [`Client::parse_result`] where a value that does not read is an answer that does not
+    /// read: [`HranaError::Protocol`], never a NULL a decision would take for "nothing"
+    /// (REVIEW28 X-AR3-N7).
+    fn checked_result(result: &serde_json::Value, sql: &str) -> Result<Rows, HranaError> {
+        let unread = result
+            .get("rows")
+            .and_then(|r| r.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.as_array())
+            .flatten()
+            .any(|v| Value::try_from_json(v).is_none());
+        if unread {
+            return Err(HranaError::Protocol(format!(
+                "a value that does not read (in: {})",
+                sql.split_whitespace()
+                    .take(12)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )));
+        }
+        Ok(Self::parse_result(result))
     }
 
     /// Runs several statements in one round trip, each independently (no transaction).
@@ -666,7 +923,7 @@ impl<H: HttpPost> Client<H> {
             .zip(stmts)
             .map(|(r, s)| match r.get("result") {
                 Some(result) if result.get("rows").is_some_and(|rows| rows.is_array()) => {
-                    Ok(Self::parse_result(result))
+                    Self::checked_result(result, &s.sql)
                 }
                 _ => Err(HranaError::Protocol(format!(
                     "an answer without its rows (in: {})",
@@ -815,9 +1072,13 @@ impl<H: HttpPost> Client<H> {
             let e = HranaError::Protocol("transaction did not commit".into());
             return Err((None, e));
         }
-        Ok((1..=n)
-            .map(|i| Self::parse_result(step_results.get(i).unwrap_or(&serde_json::Value::Null)))
-            .collect())
+        (1..=n)
+            .map(|i| {
+                let result = step_results.get(i).unwrap_or(&serde_json::Value::Null);
+                let sql = stmts.get(i - 1).map_or("", |s| s.sql.as_str());
+                Self::checked_result(result, sql).map_err(|e| (None, e))
+            })
+            .collect()
     }
 
     /// Adds every column `sql`'s `create table` statements name that a table lacks (RCONTROL17
@@ -1422,6 +1683,221 @@ mod tests {
             }
             None => panic!("a failed COMMIT is an error"),
         }
+    }
+
+    /// A transport that answers every request with `status` and `body`.
+    struct Status(u16, &'static str);
+
+    #[cfg(not(target_family = "wasm"))]
+    impl HttpPost for Status {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            _body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            let (status, body) = (self.0, self.1.as_bytes().to_vec());
+            Box::pin(async move { Ok((status, body)) })
+        }
+    }
+
+    /// The answer of `results` (a pipeline's entries, `close` last) as a leaked body.
+    #[cfg(not(target_family = "wasm"))]
+    fn pipeline_answer(results: &[&str]) -> &'static str {
+        Box::leak(format!(r#"{{"results":[{}]}}"#, results.join(",")).into_boxed_str())
+    }
+
+    /// REVIEW28 X-AR3-NA1: a pipeline of several statements goes on after a failed one, so what
+    /// it fails with says "partial" and may have applied; one statement alone wrote nothing.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn x_ar3_na1_a_failed_statement_of_a_pipeline_of_several_may_have_applied() {
+        use crate::outcome::MayHaveApplied;
+        let ok = r#"{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[],"affected_row_count":1}}}"#;
+        let failed =
+            r#"{"type":"error","error":{"message":"SQLite error: UNIQUE constraint failed: t.x"}}"#;
+        let close = r#"{"type":"ok","response":{"type":"close"}}"#;
+        let two = [
+            Stmt::new("insert into t(x) values(1)", vec![]),
+            Stmt::new("insert into t(x) values(1)", vec![]),
+        ];
+        // the second of two failed: the first ran
+        let answer = pipeline_answer(&[ok, failed, close]);
+        let c = Client::new(Answers(answer), "http://127.0.0.1:8080", None);
+        let e = ready(c.execute_many(&two)).unwrap_err();
+        assert!(
+            matches!(e, HranaError::Partial { at: 1, of: 2, .. }),
+            "{e:?}"
+        );
+        assert!(e.may_have_applied(), "the first statement ran: {e}");
+        assert_eq!(e.kind(), Some(StmtKind::Unique), "the kind sees through it");
+        // the first of two failed: the second ran on its own all the same
+        let answer = pipeline_answer(&[failed, ok, close]);
+        let c = Client::new(Answers(answer), "http://127.0.0.1:8080", None);
+        let e = ready(c.execute_many(&two)).unwrap_err();
+        assert!(
+            matches!(e, HranaError::Partial { at: 0, of: 2, .. }) && e.may_have_applied(),
+            "{e:?}"
+        );
+        // one statement alone: surely not written
+        let answer = pipeline_answer(&[failed, close]);
+        let c = Client::new(Answers(answer), "http://127.0.0.1:8080", None);
+        let e = ready(c.execute_many(&two[..1])).unwrap_err();
+        assert!(matches!(e, HranaError::Stmt(..)), "{e:?}");
+        assert!(!e.may_have_applied(), "{e}");
+    }
+
+    /// REVIEW28 X-AR3-NA3: SQLite's words are read in one place.
+    #[test]
+    fn x_ar3_na3_the_engines_words_are_read_in_one_place() {
+        for (msg, want) in [
+            (
+                "SQLite error: no such table: share_grants",
+                StmtKind::NoSuchTable,
+            ),
+            ("no such column: d.ban_until", StmtKind::NoSuchColumn),
+            (
+                "table drives has no column named ban_mac",
+                StmtKind::NoSuchColumn,
+            ),
+            (
+                "duplicate column name: renewed_by",
+                StmtKind::DuplicateColumn,
+            ),
+            (
+                "UNIQUE constraint failed: idempotent_answers.scope, idempotent_answers.key_hash",
+                StmtKind::Unique,
+            ),
+            ("database is locked", StmtKind::Other),
+            ("FOREIGN KEY constraint failed", StmtKind::Other),
+        ] {
+            assert_eq!(StmtKind::of_message(msg), want, "{msg}");
+        }
+        let said = "no such table: x";
+        assert_eq!(
+            HranaError::Transport(said.into()).kind(),
+            None,
+            "a transport failure is no statement's, whatever its text says"
+        );
+        assert!(HranaError::Stmt(said.into(), String::new()).is_schema_gap());
+        assert!(
+            !HranaError::Stmt("UNIQUE constraint failed: t.x".into(), String::new())
+                .is_schema_gap()
+        );
+    }
+
+    /// REVIEW28 X-AR3-NA5: only an error status is the database front's answer; a redirect (or an
+    /// informational status) is none, and the request may have gone anywhere.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn x_ar3_na5_a_redirect_is_no_answer_of_the_database() {
+        use crate::outcome::MayHaveApplied;
+        for status in [301u16, 302, 307, 308, 100] {
+            let c = Client::new(Status(status, "moved"), "http://127.0.0.1:8080", None);
+            let e = ready(c.query("select 1", vec![])).unwrap_err();
+            assert!(matches!(e, HranaError::Protocol(_)), "{status}: {e:?}");
+            assert!(e.may_have_applied(), "{status}: {e}");
+        }
+        for (status, applied) in [
+            (400u16, false),
+            (401, false),
+            (404, false),
+            (429, false),
+            (503, true),
+        ] {
+            let c = Client::new(Status(status, "no"), "http://127.0.0.1:8080", None);
+            let e = ready(c.query("select 1", vec![])).unwrap_err();
+            assert!(
+                matches!(e, HranaError::Http(s, _) if s == status),
+                "{status}: {e:?}"
+            );
+            assert_eq!(e.may_have_applied(), applied, "{status}: {e}");
+        }
+    }
+
+    /// REVIEW28 X-AR3-N7: the typed accessors say what the lenient ones default.
+    #[test]
+    fn x_ar3_n7_typed_columns_say_what_the_lenient_ones_default() {
+        let cols: Vec<String> = ["n", "t", "f", "z", "s", "b", "x", "half"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        let values = vec![
+            Value::Integer(5),
+            Value::Text("hello".into()),
+            Value::Integer(1),
+            Value::Null,
+            Value::Text("12".into()),
+            Value::Blob(vec![1, 2]),
+            Value::Text("not base64 !!".into()),
+            Value::Float(2.5),
+        ];
+        let row = Row {
+            cols: &cols,
+            values: &values,
+        };
+        assert_eq!(row.int("n"), Ok(5));
+        assert_eq!(row.int("s"), Ok(12), "a number SQLite kept as text");
+        assert_eq!(row.int("z"), Err(ColumnError::Null("z".into())));
+        assert!(
+            matches!(row.int("t"), Err(ColumnError::Type { .. })),
+            "text is no integer"
+        );
+        assert!(
+            matches!(row.int("half"), Err(ColumnError::Type { .. })),
+            "2.5 is no integer"
+        );
+        assert_eq!(row.int("gone"), Err(ColumnError::Missing("gone".into())));
+        assert_eq!(
+            (row.i64("t"), row.i64("z"), row.i64("gone")),
+            (0, 0, 0),
+            "the lenient ones"
+        );
+        assert_eq!(row.opt_int("z"), Ok(None));
+        assert_eq!(row.opt_int("n"), Ok(Some(5)));
+        assert!(row.opt_int("t").is_err());
+        assert_eq!(
+            row.opt_int("gone"),
+            Err(ColumnError::Missing("gone".into()))
+        );
+        assert_eq!(row.text("t"), Ok("hello".into()));
+        assert!(
+            matches!(row.text("n"), Err(ColumnError::Type { .. })),
+            "an integer is no text"
+        );
+        assert_eq!(row.opt_text("z"), Ok(None));
+        assert_eq!(
+            (row.str("n"), row.str("b")),
+            ("5".into(), String::new()),
+            "the lenient ones"
+        );
+        assert_eq!(row.flag("f"), Ok(true));
+        assert_eq!(row.flag("z"), Err(ColumnError::Null("z".into())));
+        assert!(!row.bool("z"), "the lenient one");
+        assert_eq!(row.bytes("b"), Ok(vec![1, 2]));
+        assert!(row.bytes("x").is_err(), "text that is no base64");
+        assert!(row.blob("x").is_empty(), "the lenient one");
+    }
+
+    /// REVIEW28 X-AR3-N7: a value that does not read is an answer that does not read, never a NULL
+    /// that a decision takes for "nothing".
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn x_ar3_n7_a_value_that_does_not_read_is_an_error_not_null() {
+        let body = r#"{"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[{"name":"n"}],"rows":[[{"type":"integer","value":"12abc"}]]}}},{"type":"ok","response":{"type":"close"}}]}"#;
+        let c = Client::new(Answers(body), "http://127.0.0.1:8080", None);
+        let e = ready(c.query("select n from t", vec![])).unwrap_err();
+        assert!(
+            matches!(e, HranaError::Protocol(ref m) if m.contains("does not read")),
+            "{e:?}"
+        );
+        let wire = json!({"type": "integer", "value": "12abc"});
+        assert_eq!(Value::try_from_json(&wire), None);
+        assert_eq!(Value::from_json(&wire), Value::Null, "the lenient decoder");
+        assert_eq!(
+            Value::try_from_json(&json!({"type": "null"})),
+            Some(Value::Null)
+        );
     }
 
     #[test]
