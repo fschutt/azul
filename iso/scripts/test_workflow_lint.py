@@ -200,6 +200,8 @@ class Lint(unittest.TestCase):
     def test_wl6_npm_and_npx(self):
         self.assertEqual(lint(wf("- run: npm install --ignore-scripts --no-save wrangler@4.148.0\n")), [])
         self.assertEqual(lint(wf("- run: npx --yes wrangler@4.148.0 deploy\n")), [])
+        # an option's value is no package
+        self.assertEqual(lint(wf('- run: npm install --ignore-scripts --no-save --prefix "$RUNNER_TEMP/w" wrangler@4.148.0\n')), [])
         for bad in ("npm install wrangler@4.148.0", "npm install --ignore-scripts wrangler", "npm install --ignore-scripts wrangler@4.1.0",
                     "npx wrangler deploy", "npx --yes wrangler@4.1.0 deploy"):
             self.assertEqual(rules(lint(wf(f"- run: {bad}\n"))), ["WL6"], bad)

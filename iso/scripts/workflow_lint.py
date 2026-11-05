@@ -113,7 +113,9 @@ UNSAFE_IN_RUN = (
 SECRET_CONTEXTS = (r"secrets\.", r"github\.token$")
 
 # WL4: commands that run other people's code at a package's or crate's say-so
-INSTALLERS = {"npm", "npx", "pnpm", "yarn", "pip", "pip3", "worker-build", "wrangler", "go", "apt", "apt-get"}
+# (wrangler is not one: an installed wrangler called by path, with a config that has no `[build]`, builds
+# nothing - scripts/wrangler_deploy_config.py makes that config; `npx wrangler` is an installer by npx)
+INSTALLERS = {"npm", "npx", "pnpm", "yarn", "pip", "pip3", "worker-build", "go", "apt", "apt-get"}
 CARGO_RUNNERS = {"install", "build", "check", "test", "clippy", "run", "bench", "doc", "zigbuild", "fuzz", "rustc"}
 
 SHA40 = re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{40}(?![0-9A-Fa-f])")
@@ -301,6 +303,7 @@ def opt_value(argv: list[str], names: tuple[str, ...]) -> str | None:
     return None
 
 
+NPM_VALUED = {"--prefix", "--registry", "--cache", "--userconfig", "--loglevel", "-C", "--workspace", "-w"}
 CARGO_VALUED = {"--version", "--vers", "--root", "--features", "-F", "--git", "--branch", "--tag", "--rev",
                 "--path", "--bin", "--example", "--target", "--jobs", "-j", "--profile", "--registry",
                 "--index", "--config", "-Z", "--target-dir", "--color", "-C", "--manifest-path", "-p", "--package"}
@@ -481,7 +484,7 @@ def secret_exprs(node):
 def wl4(f, doc, composite):
     """A secret is handed to a step through `env:` (or `with:` of an action) and the step runs nothing that
     installs or builds; anywhere else - a run line, a job's or the workflow's env - it reaches more code."""
-    rest = {k: v for k, v in doc.items() if k != "jobs"}
+    rest = {k: v for k, v in doc.items() if k not in ("jobs", "runs")}  # steps are judged one by one below
     for line, expr in secret_exprs(rest):
         f(line, "WL4", f"`${{{{ {expr} }}}}` outside a step's env: (the workflow's own keys reach every job)")
     for jid, job in (doc.get("jobs") or {}).items():
@@ -583,7 +586,7 @@ def wl6(f, doc, ctx, composite, name):
                             f(c.line, "WL6", f"`pip install {spec}` is not an exact `name==version` (and a hash-locked file is better)")
             elif c.name in ("npm", "pnpm", "yarn") and any(t in a for t in ("install", "i", "ci", "add")):
                 args = a[1:]
-                specs = [t for t in positionals(args, set()) if t not in ("install", "i", "ci", "add")]
+                specs = [t for t in positionals(args, NPM_VALUED) if t not in ("install", "i", "ci", "add")]
                 if "--ignore-scripts" not in args:
                     f(c.line, "WL6", f"`{c.name} install` without `--ignore-scripts`: a package's install script runs with the job's rights")
                 for spec in specs:
