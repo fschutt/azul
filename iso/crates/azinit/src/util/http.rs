@@ -382,6 +382,42 @@ mod tests {
         assert_eq!(host_of("https:///x"), None);
     }
 
+    /// A chunked answer: `chunks` of 8 bytes each and no length to look at before the body is read.
+    fn chunked(chunks: usize) -> reqwest::Response {
+        let parts: Vec<Result<bytes::Bytes, std::io::Error>> = (0..chunks)
+            .map(|_| Ok(bytes::Bytes::from_static(b"01234567")))
+            .collect();
+        let body = reqwest::Body::wrap_stream(futures::stream::iter(parts));
+        reqwest::Response::from(http::Response::new(body))
+    }
+
+    /// REVIEW28 B7-TS4: the over-cap assertions above were all met by the `Content-Length`
+    /// precheck (a `Response::from(http::Response::new(body))` of a string carries its exact
+    /// length), so the guard that matters - the streamed branch, for a chunked or lying body - ran
+    /// in no test. A chunked answer has no length to precheck: it is cut at the cap by the
+    /// running total (the words of that branch, not the precheck's), whole when it fits, and the
+    /// precheck's words stay the precheck's.
+    #[tokio::test]
+    async fn b7_ts4_a_chunked_answer_is_cut_at_the_cap_by_the_streamed_branch() {
+        assert_eq!(
+            chunked(3).content_length(),
+            None,
+            "setup: nothing to precheck"
+        );
+        let cut = read_capped(chunked(3), 20).await.unwrap_err();
+        assert_eq!(
+            cut, "an answer over 20 bytes",
+            "the streamed branch's words"
+        );
+        // the cap is on the running total, not on one chunk: 3 x 8 = 24 fits 24, not 23
+        assert_eq!(read_capped(chunked(3), 24).await.unwrap().len(), 24);
+        assert!(read_capped(chunked(3), 23).await.is_err());
+        // and the precheck is still the precheck's, with its own words
+        let sized = reqwest::Response::from(http::Response::new("0123456789abcdef"));
+        let said = read_capped(sized, 10).await.unwrap_err();
+        assert_eq!(said, "an answer of 16 bytes, over 10");
+    }
+
     /// ARCH27 RF9: `Response::{bytes,text,json}` read any length. The capped readers refuse an
     /// answer past their cap and give one within it whole; clippy.toml refuses the uncapped ones,
     /// the unbounded channel and the client without timeouts.
