@@ -650,18 +650,25 @@ impl Clock for AnyClock {}
 
 /// A point in time: seconds since 1970-01-01 UTC, stamped on clock `C`. Two clocks do not mix:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// use azlin_proto::units::{NodeClock, OperatorClock, UnixSecs};
 /// let reported = UnixSecs::<NodeClock>::new(1_000);
 /// let now = UnixSecs::<OperatorClock>::new(1_600);
 /// let _ = now.since(reported); // a node's stamp judged on the operator's clock (K8-5)
 /// ```
 ///
+/// The example above must fail for THAT reason (P1-TS2: a `compile_fail` without a code also
+/// passes when a name it imports is renamed). This one imports the same names and compiles, so a
+/// rename breaks it too, and a stamp crosses clocks only by naming the crossing:
+///
 /// ```
-/// use azlin_proto::units::{DbClock, Secs, UnixSecs};
+/// use azlin_proto::units::{DbClock, NodeClock, OperatorClock, Secs, UnixSecs};
 /// let received = UnixSecs::<DbClock>::new(1_000);
 /// let now = UnixSecs::<DbClock>::new(1_600);
 /// assert_eq!(now.since(received), Some(Secs::new(600)));
+/// let reported = UnixSecs::<NodeClock>::new(1_000);
+/// let operator_now = UnixSecs::<OperatorClock>::new(1_600);
+/// assert_eq!(operator_now.on::<NodeClock>().since(reported), Some(Secs::new(600)));
 /// ```
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,

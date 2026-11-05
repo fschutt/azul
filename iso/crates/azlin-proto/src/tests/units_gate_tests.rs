@@ -193,6 +193,48 @@ fn says_a_unit(name: &str) -> bool {
     WHOLE.contains(&n.as_str()) || SUFFIXES.iter().any(|s| n.ends_with(s))
 }
 
+/// The suffixes of the names of spans the legacy list misses (AR6 G1): a stamp's `_since` and
+/// `_until`, an `_age`, `_ttl`, `_timeout`, `_interval`, `_deadline`, `_window`, `_quiet`.
+const SPAN_SUFFIXES: [&str; 10] = [
+    "_since",
+    "_until",
+    "_ago",
+    "_age",
+    "_ttl",
+    "_timeout",
+    "_interval",
+    "_deadline",
+    "_window",
+    "_quiet",
+];
+/// The same as whole names, and the names a cap or a quota goes by without saying its unit (P1-TS3:
+/// `cap: u64` in bytes, `quota: i64`, `ttl: i64` were all invisible to the legacy gate).
+const SPAN_NAMES: [&str; 13] = [
+    "since", "until", "ago", "age", "ttl", "timeout", "interval", "deadline", "window", "quiet",
+    "cap", "caps", "quota",
+];
+
+fn says_a_span(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    SPAN_NAMES.contains(&n.as_str()) || SPAN_SUFFIXES.iter().any(|s| n.ends_with(s))
+}
+
+/// Whether a type is only raw numbers in wrappers: `&mut u64`, `Option<&u64>`, `Vec<i64>`,
+/// `[u64; 4]`, `(i64, i64)` (the legacy `raw_type` reads `u64`, `&u64` and `Option<u64>`).
+fn raw_wide(ty: &[Tok]) -> bool {
+    let mut seen = false;
+    for t in ty {
+        match t {
+            Tok::Ident(w) if RAW.contains(&w.as_str()) => seen = true,
+            Tok::Ident(w) if matches!(w.as_str(), "mut" | "Option" | "Vec") => {}
+            Tok::Ident(w) if w.chars().all(|c| c.is_ascii_digit()) => {}
+            Tok::Punct('&' | '(' | ')' | ',' | '[' | ']' | ';' | '<' | '>') => {}
+            _ => return false,
+        }
+    }
+    seen
+}
+
 /// Whether a type as written is a raw number: `u64`, `&u64`, `Option<i64>`.
 fn raw_type(ty: &str) -> bool {
     let t: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
@@ -296,7 +338,147 @@ fn split_top(t: &[Tok]) -> Vec<&[Tok]> {
 /// unit and whose type is a raw number. Read in tokens, so a string never counts and a
 /// constant's type ends at its `=` (`pub const X_SECS: i64 = 10 * 86_400;` is one).
 fn found_in(src: &str) -> Vec<RawUnit> {
+    scan(src, LEGACY)
+}
+
+/// What a scan reads: the legacy gate reads public items by the suffix and whole-name lists, over
+/// the plain raw types; the wider one (AR6 G1, P1-TS3) also reads private items (fns, fields,
+/// constants, trait methods), the span names of [`SPAN_NAMES`] and [`SPAN_SUFFIXES`], and the raw
+/// types in a reference, an `Option`, a `Vec`, an array or a tuple.
+#[derive(Clone, Copy)]
+struct Mode {
+    private: bool,
+    wide: bool,
+}
+
+const LEGACY: Mode = Mode {
+    private: false,
+    wide: false,
+};
+const WIDER: Mode = Mode {
+    private: true,
+    wide: true,
+};
+
+/// Whether `name` says a unit in `mode`.
+fn says(mode: Mode, name: &str) -> bool {
+    says_a_unit(name) || (mode.wide && says_a_span(name))
+}
+
+/// Whether the type `ty` (its tokens) is a raw number in `mode`.
+fn raw(mode: Mode, ty: &[Tok]) -> bool {
+    if mode.wide {
+        raw_wide(ty)
+    } else {
+        raw_type(&text(ty))
+    }
+}
+
+/// `t` with a `pub` before each item that has none: a `fn`, `const` or `static` (modifiers
+/// included) that starts an item, and the fields of a `struct` body. The scan of private items is
+/// the scan of public ones over this.
+fn privatize(spans: Vec<(Tok, std::ops::Range<usize>)>) -> Vec<(Tok, std::ops::Range<usize>)> {
+    let mut out: Vec<(Tok, std::ops::Range<usize>)> =
+        Vec::with_capacity(spans.len() + spans.len() / 8);
+    // one entry per open brace: true for a struct's body
+    let mut braces: Vec<bool> = Vec::new();
+    let mut pending_struct = false;
+    let mut field_start = false;
+    let mut i = 0usize;
+    while i < spans.len() {
+        let (tok, range) = &spans[i];
+        let next = spans.get(i + 1).map(|(t, _)| t);
+        let in_struct = braces.last() == Some(&true);
+        // a field of a struct body starts here
+        if in_struct && field_start {
+            match tok {
+                Tok::Punct('#') => {
+                    // an attribute: copy it through its `]`
+                    let mut depth = 0i32;
+                    while i < spans.len() {
+                        out.push(spans[i].clone());
+                        if spans[i].0.is_punct('[') {
+                            depth += 1;
+                        } else if spans[i].0.is_punct(']') {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                Tok::Ident(w) if w == "pub" => field_start = false,
+                Tok::Ident(_) if next.is_some_and(|n| n.is_punct(':')) => {
+                    out.push((Tok::Ident("pub".to_string()), range.start..range.start));
+                    field_start = false;
+                }
+                _ => field_start = false,
+            }
+        }
+        // an item: modifiers back from `fn` / `const` / `static`, then a visibility before them
+        let item = match tok {
+            Tok::Ident(w) if w == "fn" => matches!(next, Some(Tok::Ident(_))),
+            Tok::Ident(w) if w == "const" => {
+                matches!(next, Some(Tok::Ident(n)) if n != "fn" && n != "unsafe" && n != "async" && n != "extern")
+                    && spans.get(i + 2).is_some_and(|(t, _)| t.is_punct(':'))
+            }
+            Tok::Ident(w) if w == "static" => true,
+            _ => false,
+        };
+        if item {
+            let modifier = |t: &Tok| {
+                matches!(t, Tok::Str(_))
+                    || matches!(t, Tok::Ident(m) if matches!(m.as_str(), "async" | "unsafe" | "const" | "extern"))
+            };
+            let mut k = out.len();
+            while k > 0 && modifier(&out[k - 1].0) {
+                k -= 1;
+            }
+            let before = k.checked_sub(1).map(|b| &out[b].0);
+            let starts_item = match before {
+                None => true,
+                Some(Tok::Punct(';' | '}' | '{' | ']')) => true,
+                Some(Tok::Ident(v)) if v == "pub" => false,
+                Some(Tok::Punct(')')) => false,
+                _ => false,
+            };
+            if starts_item {
+                let at = out.get(k).map_or(range.start, |(_, r)| r.start);
+                out.insert(k, (Tok::Ident("pub".to_string()), at..at));
+            }
+        }
+        // struct bodies and the braces around them
+        match tok {
+            Tok::Ident(w) if w == "struct" => pending_struct = true,
+            Tok::Punct('(') | Tok::Punct(';') => pending_struct = false,
+            Tok::Punct('{') => {
+                braces.push(pending_struct);
+                field_start = pending_struct;
+                pending_struct = false;
+            }
+            Tok::Punct('}') => {
+                braces.pop();
+                field_start = false;
+            }
+            Tok::Punct(',') if in_struct => field_start = true,
+            _ => {}
+        }
+        out.push((tok.clone(), range.clone()));
+        i += 1;
+    }
+    out
+}
+
+fn scan(src: &str, mode: Mode) -> Vec<RawUnit> {
     let (spans, _) = lex_spans(src);
+    let spans = if mode.private {
+        privatize(spans)
+    } else {
+        spans
+    };
     let line_of = |i: usize| {
         let at = spans.get(i).map_or(src.len(), |(_, r)| r.start);
         src[..at].matches('\n').count() + 1
@@ -351,7 +533,7 @@ fn found_in(src: &str) -> Vec<RawUnit> {
                     continue;
                 };
                 let ty = text(&p[colon + 1..]);
-                if says_a_unit(n) && raw_type(&ty) {
+                if says(mode, n) && raw(mode, &p[colon + 1..]) {
                     out.push(RawUnit {
                         line,
                         name: n.clone(),
@@ -364,7 +546,7 @@ fn found_in(src: &str) -> Vec<RawUnit> {
             if k + 1 < t.len() && arrow(&t, k) {
                 let end = until(&t, k + 2, &["{", ";", "where"]);
                 let ty = text(&t[k + 2..end]);
-                if says_a_unit(&name) && raw_type(&ty) {
+                if says(mode, &name) && raw(mode, &t[k + 2..end]) {
                     out.push(RawUnit {
                         line,
                         what: format!("fn {name} -> {ty}"),
@@ -380,7 +562,7 @@ fn found_in(src: &str) -> Vec<RawUnit> {
             if c.is_punct(':') && !next.is_punct(':') {
                 let end = until(&t, j + 2, &[",", "}", "=", ";"]);
                 let ty = text(&t[j + 2..end]);
-                if says_a_unit(name) && raw_type(&ty) {
+                if says(mode, name) && raw(mode, &t[j + 2..end]) {
                     let kind = if constant { "const " } else { "" };
                     out.push(RawUnit {
                         line,
@@ -647,4 +829,132 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
             "3: created_at: i64".to_string()
         ]
     );
+}
+
+// ---- AR6 G1 / P1-TS3: the wider gate --------------------------------------------------------------
+//
+// The gate above reads PUBLIC items whose NAME ends in a unit's suffix or is a unit's word, over the
+// plain raw types: `read_regular(path, cap: u64)`, `quota_left(quota: i64, caps: i64)`,
+// `take_lease(name, ttl: i64)`, every private `const *_LEASE_SECS: i64` and a field of `&mut u64`
+// passed it (REVIEW28 P1: it guards a naming convention, not the unit). This one reads every item,
+// private ones and trait methods included, under the span names of `SPAN_NAMES` and
+// `SPAN_SUFFIXES` too, over the raw numbers in a reference, an `Option`, a `Vec`, an array or a
+// tuple. What it finds that the gate above does not is its own debt, per file, in
+// `units_wider_baseline.rs`: it only goes down, and a new one anywhere fails here (`RF8_BASELINES=1`
+// prints the table).
+
+#[path = "units_wider_baseline.rs"]
+mod wider;
+
+fn wider_allowed(rel: &str) -> usize {
+    wider::WIDER_NOT_CONVERTED
+        .iter()
+        .find(|(f, _)| *f == rel)
+        .map_or(0, |(_, n)| *n)
+}
+
+/// The wider gate can fail: each shape the legacy one cannot see, in a made-up module, and nothing
+/// in its typed twin.
+#[test]
+fn rf8_the_wider_gate_finds_private_items_other_names_and_wider_types() {
+    let bad = "fn read_regular(path: &str, cap: u64) -> u8 { 0 }\n\
+               fn quota_left(quota: i64, caps: i64) -> i64 { 0 }\n\
+               fn take_lease(name: &str, ttl: i64) {}\n\
+               const SOME_LEASE_SECS: i64 = 30;\n\
+               struct S {\n    last_seen_ago: u64,\n    window: Option<&u64>,\n    pub stamp: (i64, i64),\n    since: &mut u64,\n}\n\
+               trait T { fn age(&self) -> u64; }\n";
+    let legacy = scan(bad, LEGACY);
+    assert!(
+        legacy.is_empty(),
+        "the legacy gate sees none of it: {}",
+        legacy.len()
+    );
+    let wider = scan(bad, WIDER);
+    let names: Vec<String> = wider.iter().map(|r| r.what.clone()).collect();
+    assert_eq!(wider.len(), 9, "{names:?}");
+    for want in [
+        "fn read_regular(cap: u64)",
+        "fn quota_left(quota: i64)",
+        "fn quota_left(caps: i64)",
+        "fn take_lease(ttl: i64)",
+        "const SOME_LEASE_SECS: i64",
+        "last_seen_ago: u64",
+        "window: Option<&u64>",
+        "since: &mutu64",
+        "fn age -> u64",
+    ] {
+        assert!(names.iter().any(|n| n == want), "{want} not in {names:?}");
+    }
+    let good = "fn read_regular(path: &str, cap: ByteSize) -> u8 { 0 }\n\
+                fn quota_left(quota: ByteSize, caps: ByteSize) -> ByteSize { ByteSize::ZERO }\n\
+                fn take_lease(name: &str, ttl: Secs) {}\n\
+                const SOME_LEASE_SECS: Secs = Secs::new(30);\n\
+                struct S {\n    last_seen_ago: Secs,\n    window: Option<Secs>,\n    stamp: (UnixSecs, UnixSecs),\n    count: u64,\n}\n\
+                trait T { fn age(&self) -> Secs; fn len(&self) -> u64; }\n\
+                fn map(f: fn(u64) -> u64, window: ByteSize) {}\n\
+                #[cfg(test)]\nmod tests { fn t(ttl: i64) {} }\n";
+    assert_eq!(
+        scan(&gate::code(good), WIDER).len(),
+        0,
+        "{:?}",
+        scan(&gate::code(good), WIDER)
+            .iter()
+            .map(|r| r.what.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The wider gate's counts: every file holds as many of the extra raw units as `WIDER_NOT_CONVERTED`
+/// says (none when it is not listed), and the counts add up to `WIDER_LEFT`, which only goes down.
+#[test]
+fn rf8_the_wider_gate_holds_its_counts() {
+    let files = gate::files(&ROOTS);
+    let mut got: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in &files {
+        let rel = f.rel.trim_start_matches("iso/crates/").to_string();
+        let extra = scan(&f.text, WIDER)
+            .len()
+            .saturating_sub(scan(&f.text, LEGACY).len());
+        if extra > 0 {
+            got.insert(rel, extra);
+        }
+    }
+    if std::env::var_os("RF8_BASELINES").is_some() {
+        println!("pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[");
+        for (rel, n) in &got {
+            println!("    ({rel:?}, {n}),");
+        }
+        println!(
+            "];\npub const WIDER_LEFT: usize = {};",
+            got.values().sum::<usize>()
+        );
+    }
+    let mut off = Vec::new();
+    for (rel, n) in &got {
+        if *n != wider_allowed(rel) {
+            off.push(format!("{rel}: holds {n}, listed {}", wider_allowed(rel)));
+        }
+    }
+    for (rel, n) in wider::WIDER_NOT_CONVERTED {
+        if !got.contains_key(*rel) {
+            off.push(format!("{rel}: listed {n}, holds none"));
+        }
+    }
+    assert!(
+        off.is_empty(),
+        "raw sizes, spans or time stamps past a file's wider count (use azlin_proto::units; a file that converted some lowers its count):\n{}",
+        off.join("\n")
+    );
+    let total: usize = wider::WIDER_NOT_CONVERTED.iter().map(|(_, n)| n).sum();
+    assert_eq!(
+        total,
+        wider::WIDER_LEFT,
+        "WIDER_LEFT is the sum of the counts; it only goes down"
+    );
+    const {
+        assert!(
+            wider::WIDER_LEFT <= 583,
+            "the wider raw units left only go down (583 at the start of round 30)"
+        )
+    };
 }

@@ -356,10 +356,18 @@ fn a_report_naming_another_node_too_long_or_too_many_disks_is_refused() {
         many.disks.push(hdd(&seed, i % 20, "WDC WUH721816ALE6L4"));
     }
     let row = InventoryRow::sign(&seed, &many, None).expect("signs");
-    if row.body.len() <= crate::inventory::MAX_INVENTORY_BYTES.to_usize() {
-        let why = row.verify(&pubkey).unwrap_err();
-        assert!(why.contains("disks"), "{why}");
-    }
+    // P1-TS4: the size first. The refusal below is the disk bound's only while the report fits the
+    // byte cap; when a disk record grows past it, the cap refuses first and this case would test
+    // nothing (it used to be skipped silently by an `if`).
+    assert!(
+        row.body.len() <= crate::inventory::MAX_INVENTORY_BYTES.to_usize(),
+        "{} disks are {} bytes, over the {} byte cap: the case for 'too many disks' needs smaller records",
+        many.disks.len(),
+        row.body.len(),
+        crate::inventory::MAX_INVENTORY_BYTES.get()
+    );
+    let why = row.verify(&pubkey).unwrap_err();
+    assert!(why.contains("disks"), "{why}");
     assert!(many.bounded().is_err(), "the bound itself");
     let mut fits = inv.clone();
     fits.disks.truncate(crate::inventory::MAX_INV_DISKS);
