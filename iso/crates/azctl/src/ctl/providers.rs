@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 pub use adapter::{Adapter, Product, RentedServer, ServerKind};
 pub use configured::{Configured, ProviderConfig};
-pub use schema::Capability;
+pub use schema::{Capability, Pager};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
@@ -451,6 +451,73 @@ impl Api {
     pub fn calls(&self) -> Vec<Call> {
         self.calls.lock().map(|c| c.clone()).unwrap_or_default()
     }
+
+    /// Every item of the list `path` answers, page by page (RF30 4b, class N): the items under
+    /// `key` of each page's answer, in order, until `pager` says the last page was read. The first
+    /// page is `path` as given (a `per_page` the API takes belongs in it, so every page is the same
+    /// size); the later ones end in `page=N`. A list is never cut short: an answer that holds no
+    /// list under `key`, a page that is not the one asked for, a page the next call fails on and a
+    /// list of more than [`LIST_PAGES_MAX`] pages are errors, not a shorter list.
+    pub async fn list(
+        &self,
+        ep: &Endpoint,
+        path: &str,
+        key: &str,
+        pager: Pager,
+    ) -> anyhow::Result<Vec<Value>> {
+        let mut items = Vec::new();
+        let mut page = 1u32;
+        loop {
+            let at = page_path(path, page);
+            let answer = self.call(ep, "GET", &at, None).await?;
+            items.extend(self.items_of(&answer, key, &at)?);
+            match pager
+                .next(&answer, page)
+                .map_err(|why| anyhow::anyhow!("GET {path}: {why}"))?
+            {
+                None => return Ok(items),
+                Some(n) if n <= LIST_PAGES_MAX => page = n,
+                Some(_) => anyhow::bail!(
+                    "GET {path} lists more than {LIST_PAGES_MAX} pages: read it in the provider's own console"
+                ),
+            }
+        }
+    }
+
+    /// The list `answer` holds under `key`. Only a plan that has nothing to read (a dry run in the
+    /// dev environment answers `{}` where no recording exists) reads a missing list as an empty
+    /// one; from any other transport it is an error.
+    fn items_of(&self, answer: &Value, key: &str, at: &str) -> anyhow::Result<Vec<Value>> {
+        if let Some(Value::Array(items)) = answer.get(key) {
+            return Ok(items.clone());
+        }
+        let nothing = answer.is_null() || answer.as_object().is_some_and(|o| o.is_empty());
+        if nothing && matches!(self.transport, Transport::DryRun) && self.reads.is_none() {
+            return Ok(Vec::new());
+        }
+        anyhow::bail!("GET {at}: the answer holds no list `{key}`")
+    }
+}
+
+/// The most pages [`Api::list`] reads: a list of more pages is an error, never a shorter list.
+pub const LIST_PAGES_MAX: u32 = 100;
+
+/// The path of page `page` of the list `path`: the first as it is, the later ones with `page=N`.
+pub(crate) fn page_path(path: &str, page: u32) -> String {
+    if page <= 1 {
+        return path.to_string();
+    }
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{sep}page={page}")
+}
+
+/// Every item of a list of the platform's API (Cloudflare answers `result`, and `result_info`
+/// for its pages): the account's pools, monitors and load balancers, a zone's DNS records. A list
+/// read once and taken for the whole was how a record on page 2 looked missing and was made again
+/// (REVIEW28 X-AR4-19; WO-10).
+pub async fn cf_list(api: &Api, path: &str) -> anyhow::Result<Vec<Value>> {
+    api.list(&cloudflare(), path, "result", Pager::ResultInfo)
+        .await
 }
 
 /// How many tries a retryable provider call gets.
@@ -1163,17 +1230,12 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         updates: vec![],
         deletes: vec![],
     };
-    let monitors = api
-        .call(
-            &cf,
-            "GET",
-            &format!("/accounts/{account}/load_balancers/monitors"),
-            None,
-        )
-        .await?;
-    let monitor_id = match monitors["result"]
-        .as_array()
-        .and_then(|a| a.iter().find(|m| m["description"] == "azlin /health"))
+    // every list to its last page: a monitor, a pool or a load balancer on page 2 is not missing
+    // (REVIEW28 X-AR4-19)
+    let monitors = cf_list(api, &format!("/accounts/{account}/load_balancers/monitors")).await?;
+    let monitor_id = match monitors
+        .iter()
+        .find(|m| m["description"] == "azlin /health")
     {
         Some(m) => m["id"].as_str().unwrap_or("").to_string(),
         None => {
@@ -1183,28 +1245,9 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             r["result"]["id"].as_str().unwrap_or("new").to_string()
         }
     };
-    let pools = api
-        .call(
-            &cf,
-            "GET",
-            &format!("/accounts/{account}/load_balancers/pools"),
-            None,
-        )
-        .await?;
-    let existing_pools: Vec<Value> = pools["result"].as_array().cloned().unwrap_or_default();
-    let records = api
-        .call(
-            &cf,
-            "GET",
-            &format!("/zones/{zone}/dns_records?per_page=500"),
-            None,
-        )
-        .await?;
-    let existing_records: Vec<Value> = records["result"].as_array().cloned().unwrap_or_default();
-    let lbs = api
-        .call(&cf, "GET", &format!("/zones/{zone}/load_balancers"), None)
-        .await?;
-    let existing_lbs: Vec<Value> = lbs["result"].as_array().cloned().unwrap_or_default();
+    let existing_pools = cf_list(api, &format!("/accounts/{account}/load_balancers/pools")).await?;
+    let existing_records = cf_list(api, &format!("/zones/{zone}/dns_records?per_page=500")).await?;
+    let existing_lbs = cf_list(api, &format!("/zones/{zone}/load_balancers")).await?;
     let mut wanted_pools = Vec::new();
     // (name, type) -> address: an A record per node (no AAAA while nodes listen on IPv4 only)
     let wanted_records = node_records(&nodes, &domain);
@@ -1581,6 +1624,10 @@ pub fn status_text(d: &StatusDoc) -> String {
 pub async fn status(api: &Api, ctl: &Ctl) -> anyhow::Result<String> {
     Ok(status_text(&status_doc(api, ctl).await?))
 }
+
+#[cfg(test)]
+#[path = "providers_pager_tests.rs"]
+mod pager_tests;
 
 #[cfg(test)]
 mod tests {

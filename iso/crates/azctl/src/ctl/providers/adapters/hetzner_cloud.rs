@@ -14,7 +14,7 @@ use crate::ctl::providers::adapter::{
     ServerKind,
 };
 use crate::ctl::providers::configured::{secrets_file, Configured};
-use crate::ctl::providers::schema::{Capability, FieldSpec, ProviderType};
+use crate::ctl::providers::schema::{Capability, FieldSpec, Pager, ProviderType};
 use crate::ctl::providers::{Api, Auth, Credential, Endpoint};
 
 /// The type: id, label, capabilities, fields.
@@ -30,6 +30,7 @@ pub const TYPE: ProviderType = ProviderType {
         Capability::Firewall,
         Capability::Costs,
     ],
+    pager: Pager::Meta,
     fields: &[
         FieldSpec::secret(
             "token",
@@ -61,6 +62,10 @@ pub const TYPE: ProviderType = ProviderType {
 
 /// Its adapter.
 pub struct Cloud;
+
+/// The servers of the project, as many to a page as the API gives at most (its default is 25):
+/// the list is read to its last page ([`Pager::Meta`], REVIEW28 C2-5).
+const SERVERS: &str = "/servers?per_page=50";
 
 /// The Cloud API with `p`'s token.
 fn endpoint(p: &Configured) -> Endpoint {
@@ -189,14 +194,10 @@ fn euros_to_cents(s: &str) -> Option<i64> {
 #[async_trait::async_trait]
 impl Adapter for Cloud {
     async fn servers(&self, api: &Api, p: &Configured) -> anyhow::Result<Vec<RentedServer>> {
-        let r = api.call(&endpoint(p), "GET", "/servers", None).await?;
-        Ok(r["servers"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-            .iter()
-            .map(server)
-            .collect())
+        let all = api
+            .list(&endpoint(p), SERVERS, "servers", TYPE.pager)
+            .await?;
+        Ok(all.iter().map(server).collect())
     }
 
     fn create_spec(
@@ -329,8 +330,9 @@ impl Adapter for Cloud {
         p: &Configured,
         prices: &BTreeMap<String, i64>,
     ) -> anyhow::Result<Vec<ServerCost>> {
-        let r = api.call(&endpoint(p), "GET", "/servers", None).await?;
-        let servers = r["servers"].as_array().cloned().unwrap_or_default();
+        let servers = api
+            .list(&endpoint(p), SERVERS, "servers", TYPE.pager)
+            .await?;
         Ok(costs_of(&servers, prices))
     }
 
@@ -405,6 +407,110 @@ impl Adapter for Cloud {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ctl::config::CtlConfig;
+    use crate::ctl::providers::{configured, ProviderConfig, Transport};
+    use std::path::Path;
+
+    /// The provider `cloud1` of this type, and an `Api` that answers from the recordings in `dir`.
+    fn api(dir: &Path) -> (Api, Configured) {
+        let mut cfg = CtlConfig::default();
+        cfg.envs
+            .entry("trial".into())
+            .or_default()
+            .providers
+            .insert(
+                "cloud1".into(),
+                ProviderConfig {
+                    kind: TYPE.id.into(),
+                    fields: BTreeMap::new(),
+                },
+            );
+        let p = configured::named(&cfg, "trial", "cloud1").unwrap();
+        let mut api = Api::new(cfg, "trial".into(), false);
+        api.transport = Transport::Fixtures {
+            dir: dir.to_path_buf(),
+        };
+        api.reads = None;
+        (api, p)
+    }
+
+    /// A recorded answer for `GET path`.
+    fn recorded(dir: &Path, path: &str, body: Value) {
+        let name = format!(
+            "GET {}.json",
+            path.trim_start_matches('/').replace(['/', '?'], "_")
+        );
+        let d = dir.join(TYPE.id);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), body.to_string()).unwrap();
+    }
+
+    /// A page of the server list: servers numbered `ids`, `next` the page after it.
+    fn page(ids: &[i64], page: u64, next: Value) -> Value {
+        let servers: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                json!({"id": id, "name": format!("cx-{id}"), "status": "running",
+                       "server_type": {"name": "cx22", "prices": [{"price_monthly": {"net": "3.99"}}]},
+                       "datacenter": {"name": "fsn1-dc14", "location": {"name": "fsn1"}},
+                       "public_net": {"ipv4": {"ip": format!("203.0.113.{}", 50 + id)}}})
+            })
+            .collect();
+        json!({"servers": servers, "meta": {"pagination": {"page": page, "per_page": 50,
+            "previous_page": null, "next_page": next, "last_page": 2, "total_entries": 4}}})
+    }
+
+    /// REVIEW28 C2-5: a project of four servers over two pages of two lists all four, and asks for
+    /// no more than the two pages. The adapter read `GET /servers` once, so servers past the
+    /// first page did not exist for `providers status`, the firewalls, `finance costs` and a
+    /// cancellation.
+    #[tokio::test]
+    async fn c2_5_a_project_of_two_pages_lists_all_four_servers_and_prices_them() {
+        let dir = tempfile::tempdir().unwrap();
+        recorded(dir.path(), SERVERS, page(&[1, 2], 1, json!(2)));
+        recorded(
+            dir.path(),
+            &format!("{SERVERS}&page=2"),
+            page(&[3, 4], 2, Value::Null),
+        );
+        let (api, p) = api(dir.path());
+        let listed = Cloud.servers(&api, &p).await.unwrap();
+        let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3", "4"], "{listed:?}");
+        assert_eq!(listed[3].ip, "203.0.113.54");
+        let asked: Vec<String> = api.calls().iter().map(|c| c.path.clone()).collect();
+        assert_eq!(
+            asked,
+            vec![SERVERS.to_string(), format!("{SERVERS}&page=2")],
+            "two pages, no third"
+        );
+        let costs = Cloud.costs(&api, &p, &BTreeMap::new()).await.unwrap();
+        assert_eq!(costs.len(), 4, "the prices of every page's servers");
+        assert!(
+            costs.iter().all(|c| c.monthly_cents == Some(399)),
+            "{costs:?}"
+        );
+    }
+
+    /// REVIEW28 C2-5: a later page that cannot be read is an error, never the shorter list that
+    /// would look like a project with two servers.
+    #[tokio::test]
+    async fn c2_5_a_page_that_cannot_be_read_is_an_error_not_a_shorter_list() {
+        let dir = tempfile::tempdir().unwrap();
+        recorded(dir.path(), SERVERS, page(&[1, 2], 1, json!(2)));
+        let (api, p) = api(dir.path());
+        let e = Cloud
+            .servers(&api, &p)
+            .await
+            .expect_err("page 2 is missing");
+        assert!(format!("{e:#}").contains("page=2"), "{e:#}");
+    }
+
+    #[test]
+    fn c2_5_the_cloud_type_pages_its_lists_by_meta_pagination() {
+        assert_eq!(TYPE.pager, Pager::Meta);
+        assert!(SERVERS.contains("per_page=50"), "the API's largest page");
+    }
 
     fn inputs() -> Inputs {
         Inputs {

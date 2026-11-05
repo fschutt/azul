@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 
 use crate::ctl::providers::adapter::{Adapter, Answer, ApiCheck, DnsCheckDoc, RecordSet, Zone};
 use crate::ctl::providers::configured::{secrets_file, Configured};
-use crate::ctl::providers::schema::{Capability, FieldSpec, ProviderType};
-use crate::ctl::providers::{Api, Auth, Credential, Endpoint, Probe};
+use crate::ctl::providers::schema::{Capability, FieldSpec, Pager, ProviderType};
+use crate::ctl::providers::{page_path, Api, Auth, Credential, Endpoint, Probe};
 
 /// The type: id, label, capabilities, fields.
 pub const TYPE: ProviderType = ProviderType {
@@ -28,6 +28,7 @@ pub const TYPE: ProviderType = ProviderType {
            its certificate, through the DNS Console's API or the Cloud API's zones (`azctl dns \
            check` says which one answers the token).",
     capabilities: &[Capability::Dns],
+    pager: Pager::Meta,
     fields: &[
         FieldSpec::secret(
             "token",
@@ -159,17 +160,6 @@ fn plain(typ: &str, value: &str) -> String {
     }
 }
 
-/// The page after `page` from a listing's `meta.pagination` (none: the last page, or no meta).
-fn next_page(v: &Value, page: u32) -> Option<u32> {
-    let p = &v["meta"]["pagination"];
-    if let Some(n) = p["next_page"].as_u64() {
-        return u32::try_from(n).ok().filter(|n| *n > page);
-    }
-    let last = p["last_page"].as_u64()?;
-    let next = page.checked_add(1)?;
-    (u64::from(next) <= last).then_some(next)
-}
-
 /// The DNS Console's API (`dns.hetzner.com/api/v1`): one record per value, `zone_id` a string.
 pub struct Legacy<'a> {
     /// The provider calls (live, a stand-in, the fixtures).
@@ -207,7 +197,12 @@ impl Zone for Legacy<'_> {
                 e.values.push(plain(typ, r["value"].as_str().unwrap_or("")));
                 e.ids.push(r["id"].as_str().unwrap_or("").to_string());
             }
-            match next_page(&v, page) {
+            // the pages are read as every list of this type is (REVIEW28 C2-5: one owner)
+            match TYPE
+                .pager
+                .next(&v, page)
+                .map_err(|why| anyhow::anyhow!("Hetzner DNS: zone {}: {why}", self.zone_id))?
+            {
                 Some(n) if n <= MAX_PAGES => page = n,
                 Some(_) => anyhow::bail!(
                     "Hetzner DNS: zone {} lists more than {MAX_PAGES} pages of records",
@@ -366,7 +361,9 @@ impl Zone for Cloud<'_> {
                     ids: Vec::new(),
                 });
             }
-            match next_page(&v, page) {
+            match TYPE.pager.next(&v, page).map_err(|why| {
+                anyhow::anyhow!("Hetzner DNS (Cloud API): zone {}: {why}", self.zone)
+            })? {
                 Some(n) if n <= MAX_PAGES => page = n,
                 Some(_) => anyhow::bail!(
                     "Hetzner DNS (Cloud API): zone {} lists more than {MAX_PAGES} pages of RRSets",
@@ -435,6 +432,28 @@ impl Zone for Cloud<'_> {
 
 // ---- `azctl dns check` -----------------------------------------------------------------------
 
+/// The zones a `GET /zones` answer lists.
+fn zones_of(body: &Value) -> &[Value] {
+    body["zones"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// Whether one of `zones` is the failover zone: its id is `id` (a string or a number), or its name
+/// is `id` or `domain`.
+fn holds_zone(zones: &[Value], id: &str, domain: &str) -> bool {
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    zones.iter().any(|z| {
+        let by_id = match &z["id"] {
+            Value::String(s) => s == id,
+            Value::Number(n) => n.to_string() == id,
+            _ => false,
+        };
+        let name = z["name"].as_str().unwrap_or("").trim_end_matches('.');
+        let by_name = !name.is_empty()
+            && (name.eq_ignore_ascii_case(id) || name.eq_ignore_ascii_case(&domain));
+        by_id || by_name
+    })
+}
+
 /// The answer of a `GET /zones` probe; `zone_id` / `domain` name the failover zone.
 pub fn classify(p: &Probe, zone_id: Option<&str>, domain: &str) -> Answer {
     let Some(status) = p.status else {
@@ -444,24 +463,11 @@ pub fn classify(p: &Probe, zone_id: Option<&str>, domain: &str) -> Answer {
     };
     match status {
         200..=299 => {
-            let zones = p.body["zones"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let zones = zones_of(&p.body);
             let total = p.body["meta"]["pagination"]["total_entries"]
                 .as_u64()
                 .unwrap_or(zones.len() as u64);
-            let zone_found = zone_id.map(|id| {
-                let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-                zones.iter().any(|z| {
-                    let by_id = match &z["id"] {
-                        Value::String(s) => s == id,
-                        Value::Number(n) => n.to_string() == id,
-                        _ => false,
-                    };
-                    let name = z["name"].as_str().unwrap_or("").trim_end_matches('.');
-                    let by_name = !name.is_empty()
-                        && (name.eq_ignore_ascii_case(id) || name.eq_ignore_ascii_case(&domain));
-                    by_id || by_name
-                })
-            });
+            let zone_found = zone_id.map(|id| holds_zone(zones, id, domain));
             Answer::Answered {
                 zones: total,
                 zone_found,
@@ -519,6 +525,65 @@ pub fn verdict(
     (recommended, ok, advice)
 }
 
+/// Whether a probe got an answer of the 2xx kind.
+fn answered(p: &Probe) -> bool {
+    p.status.is_some_and(|s| (200..300).contains(&s))
+}
+
+/// The zone probe at `path` of one API, read on to the page that holds the failover zone
+/// (REVIEW28 X-AR4-19): a zone on page 2 of an account's zones is held, not "not found". Without
+/// a zone to look for the first page is the answer (does the token work), and so it is when the
+/// zone shows on it. A page that does not answer is the probe's answer (its status or its error),
+/// never a shorter list, and a list of more than [`MAX_PAGES`] pages is an error.
+async fn probe_zones(
+    api: &Api,
+    ep: &Endpoint,
+    path: &str,
+    zone_id: Option<&str>,
+    domain: &str,
+) -> Probe {
+    let mut probe = api.probe(ep, path).await;
+    let Some(id) = zone_id else {
+        return probe;
+    };
+    if !answered(&probe) {
+        return probe;
+    }
+    let mut zones = zones_of(&probe.body).to_vec();
+    // the page last read: it names the one after it
+    let mut at = probe.body.clone();
+    let mut page = 1u32;
+    while !holds_zone(&zones, id, domain) {
+        let next = match TYPE.pager.next(&at, page) {
+            Ok(None) => break,
+            Ok(Some(n)) if n <= MAX_PAGES => n,
+            Ok(Some(_)) => {
+                return Probe {
+                    status: None,
+                    body: Value::Null,
+                    error: Some(format!("the zone list has more than {MAX_PAGES} pages")),
+                }
+            }
+            Err(why) => {
+                return Probe {
+                    status: None,
+                    body: Value::Null,
+                    error: Some(why),
+                }
+            }
+        };
+        let more = api.probe(ep, &page_path(path, next)).await;
+        if !answered(&more) {
+            return more;
+        }
+        zones.extend(zones_of(&more.body).iter().cloned());
+        at = more.body;
+        page = next;
+    }
+    probe.body["zones"] = Value::Array(zones);
+    probe
+}
+
 /// `azctl dns check`: `GET /zones` at both APIs with `p`'s token, read-only.
 pub async fn check(api: &Api, p: &Configured, zone_id: Option<&str>, domain: &str) -> DnsCheckDoc {
     let mut answers = Vec::new();
@@ -527,7 +592,7 @@ pub async fn check(api: &Api, p: &Configured, zone_id: Option<&str>, domain: &st
         (DnsApi::Legacy, legacy_endpoint(p), "/zones"),
         (DnsApi::Cloud, cloud_endpoint(p), "/zones?per_page=50"),
     ] {
-        let probe = api.probe(&ep, path).await;
+        let probe = probe_zones(api, &ep, path, zone_id, domain).await;
         let answer = classify(&probe, zone_id, domain);
         answers.push((which, answer.clone()));
         apis.push(ApiCheck {
@@ -1223,5 +1288,96 @@ mod tests {
             .any(|c| c.dir == "hetzner-cloud-dns" && c.path == "/zones?per_page=50"));
         let text = crate::ctl::providers::adapter::check_text(&doc);
         assert!(text.contains("legacy") && text.contains("cloud"), "{text}");
+    }
+
+    /// A page of the legacy API's zones: `zones`, the page it is, the one after it (null: last).
+    fn zones_page(zones: Value, page: u64, next: Value) -> Value {
+        json!({"zones": zones, "meta": {"pagination": {"page": page, "per_page": 1,
+            "next_page": next, "last_page": 2, "total_entries": 2}}})
+    }
+
+    /// REVIEW28 X-AR4-19: the failover zone is the account's second zone. `dns check` read the first
+    /// page only and said "neither API holds the failover zone"; it now reads on to the page that
+    /// holds it, asks for no page after that, and still writes nothing.
+    #[tokio::test]
+    async fn x_ar4_19_dns_check_finds_a_zone_on_the_second_page() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "GET",
+            "/zones",
+            zones_page(json!([{"id": "z0", "name": "other.com"}]), 1, json!(2)),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "GET",
+            "/zones?page=2",
+            zones_page(
+                json!([{"id": "fz1", "name": "azlin-dns-failover.com"}]),
+                2,
+                Value::Null,
+            ),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "GET",
+            "/zones?per_page=50",
+            json!({"zones": [], "meta": {"pagination": {"total_entries": 0}}}),
+        );
+        let (api, p) = api(dir.path(), DnsApi::Legacy);
+        let doc = check(&api, &p, Some("fz1"), "azlin-dns-failover.com").await;
+        assert_eq!(doc.recommended.as_deref(), Some("legacy"), "{doc:?}");
+        assert!(doc.ok, "{doc:?}");
+        assert_eq!(
+            doc.apis[0].answer,
+            Answer::Answered {
+                zones: 2,
+                zone_found: Some(true)
+            }
+        );
+        let asked: Vec<String> = api
+            .calls()
+            .iter()
+            .filter(|c| c.dir == "hetzner-dns")
+            .map(|c| c.path.clone())
+            .collect();
+        assert_eq!(asked, ["/zones", "/zones?page=2"], "no third page");
+        assert!(api.calls().iter().all(|c| c.method == "GET"));
+    }
+
+    /// REVIEW28 X-AR4-19: a page that cannot be read is the answer ("unreachable"), never a shorter
+    /// list that reads as "the zone is not there".
+    #[tokio::test]
+    async fn x_ar4_19_a_zone_page_that_cannot_be_read_is_not_a_zone_that_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "GET",
+            "/zones",
+            zones_page(json!([{"id": "z0", "name": "other.com"}]), 1, json!(2)),
+        );
+        // no recording for page 2
+        let (api, p) = api(dir.path(), DnsApi::Legacy);
+        let probe = probe_zones(
+            &api,
+            &legacy_endpoint(&p),
+            "/zones",
+            Some("fz1"),
+            "azlin-dns-failover.com",
+        )
+        .await;
+        assert_eq!(probe.status, None, "{probe:?}");
+        assert!(
+            probe.error.as_deref().is_some_and(|e| e.contains("page=2")),
+            "{probe:?}"
+        );
+        assert!(matches!(
+            classify(&probe, Some("fz1"), "azlin-dns-failover.com"),
+            Answer::Unreachable { .. }
+        ));
     }
 }

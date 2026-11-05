@@ -5,6 +5,7 @@
 //! only. AzCtl renders a provider's form from the schema; `azctl providers types` prints it.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// How a field is entered and kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -160,6 +161,71 @@ impl Capability {
     }
 }
 
+/// How an API cuts a list into pages (RF30 4b, class N): what a reader of a list asks for to get
+/// all of it. A type states it in its table ([`ProviderType::pager`]); [`super::Api::list`] takes it
+/// from there, and no reader guesses one from a provider's name or takes the first page for the
+/// list. The pages are asked for with `page=N` after the first, which the caller's path ends in
+/// (with its own `per_page`, when the API takes one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pager {
+    /// One answer holds the whole list.
+    None,
+    /// The answer's `meta.pagination` names the pages (`next_page`, else `last_page`).
+    Meta,
+    /// The answer's `result_info` names the pages (`total_pages`, else `total_count` over
+    /// `per_page`).
+    ResultInfo,
+}
+
+impl Pager {
+    /// The page after `page` (the first is 1) of a list the API answered as `answer`; none at the
+    /// last one. `Err` when the answer is of another page than the one asked for: an API that
+    /// ignores `page` answers the first for ever, and a reader that took it would read one page
+    /// as many.
+    pub fn next(self, answer: &Value, page: u32) -> Result<Option<u32>, String> {
+        let (named, next, last) = match self {
+            Pager::None => return Ok(None),
+            Pager::Meta => {
+                let p = &answer["meta"]["pagination"];
+                (
+                    p["page"].as_u64(),
+                    p["next_page"].as_u64(),
+                    p["last_page"].as_u64(),
+                )
+            }
+            Pager::ResultInfo => {
+                let r = &answer["result_info"];
+                let by_count = match (r["total_count"].as_u64(), r["per_page"].as_u64()) {
+                    (Some(total), Some(per)) if per > 0 => Some(total.div_ceil(per)),
+                    _ => None,
+                };
+                (
+                    r["page"].as_u64(),
+                    None,
+                    r["total_pages"].as_u64().or(by_count),
+                )
+            }
+        };
+        let this = u64::from(page);
+        if let Some(n) = named.filter(|n| *n != this) {
+            return Err(format!("asked for page {page}, the answer is page {n}"));
+        }
+        let after = match (next, last) {
+            // the answer names the next page
+            (Some(n), _) => Some(n).filter(|n| *n > this),
+            // or the last, and this is not it
+            (None, Some(last)) if last > this => Some(this + 1),
+            _ => None,
+        };
+        match after {
+            None => Ok(None),
+            Some(n) => u32::try_from(n)
+                .map(Some)
+                .map_err(|_| format!("page {n} is out of range")),
+        }
+    }
+}
+
 /// A provider type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ProviderType {
@@ -171,6 +237,10 @@ pub struct ProviderType {
     pub help: &'static str,
     pub capabilities: &'static [Capability],
     pub fields: &'static [FieldSpec],
+    /// How its API pages a list: what [`super::Api::list`] asks for. Not part of the type list's
+    /// document (`providers types`): the readers use it, nobody is shown it.
+    #[serde(skip)]
+    pub pager: Pager,
 }
 
 impl ProviderType {
@@ -190,6 +260,7 @@ pub const MANUAL: ProviderType = ProviderType {
     help: "Servers you rent or own and install by hand: you order them yourself, `server add` \
            records each one and writes its boot instructions. azctl calls nothing.",
     capabilities: &[],
+    pager: Pager::None,
     fields: &[
         FieldSpec::text(
             "portal",
@@ -213,6 +284,7 @@ pub const S3_COMPATIBLE: ProviderType = ProviderType {
     help: "A bucket at any service that speaks S3: the overflow block keeps its chunks there \
            (`overflow up`).",
     capabilities: &[Capability::ObjectStorage],
+    pager: Pager::None,
     fields: &[
         FieldSpec::text(
             "endpoint",
@@ -347,6 +419,79 @@ mod tests {
         assert!(c.check("three").unwrap_err().contains("one, two"));
         assert_eq!(c.or("two").default, Some("two"));
         assert!(!FieldSpec::text("a", "A", "A.").optional().required);
+    }
+
+    /// REVIEW28 C2-5 / RF30 4b: what each pager makes of an answer. A page that names a next page
+    /// has one; the last one has none; an answer of another page than the one asked for is an error.
+    #[test]
+    fn c2_5_a_pager_names_the_next_page_the_last_page_and_a_page_that_is_not_the_one_asked_for() {
+        use serde_json::json;
+        let meta = |page: u64, next: Value, last: u64| json!({"meta": {"pagination": {"page": page, "next_page": next, "last_page": last}}});
+        assert_eq!(Pager::Meta.next(&meta(1, json!(2), 3), 1), Ok(Some(2)));
+        assert_eq!(
+            Pager::Meta.next(&meta(3, Value::Null, 3), 3),
+            Ok(None),
+            "the last"
+        );
+        assert_eq!(
+            Pager::Meta.next(
+                &json!({"meta": {"pagination": {"page": 1, "last_page": 2}}}),
+                1
+            ),
+            Ok(Some(2)),
+            "no next_page: the last page says"
+        );
+        assert_eq!(
+            Pager::Meta.next(&json!({"servers": []}), 1),
+            Ok(None),
+            "an answer with no pagination is one page"
+        );
+        let wrong = Pager::Meta.next(&meta(1, json!(2), 3), 2).unwrap_err();
+        assert!(
+            wrong.contains("page 2") && wrong.contains("page 1"),
+            "{wrong}"
+        );
+
+        let info = |page: u64, total_pages: u64| json!({"result_info": {"page": page, "per_page": 500, "total_pages": total_pages}});
+        assert_eq!(Pager::ResultInfo.next(&info(1, 2), 1), Ok(Some(2)));
+        assert_eq!(Pager::ResultInfo.next(&info(2, 2), 2), Ok(None));
+        assert_eq!(
+            Pager::ResultInfo.next(
+                &json!({"result_info": {"page": 1, "per_page": 20, "total_count": 41}}),
+                1
+            ),
+            Ok(Some(2)),
+            "no total_pages: the count over the page size says (41 over 20 is 3 pages)"
+        );
+        assert_eq!(
+            Pager::ResultInfo.next(
+                &json!({"result_info": {"page": 3, "per_page": 20, "total_count": 41}}),
+                3
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            Pager::ResultInfo.next(&json!({"result": []}), 1),
+            Ok(None),
+            "no result_info: one page"
+        );
+        assert!(Pager::ResultInfo.next(&info(1, 2), 2).is_err());
+        assert_eq!(
+            Pager::None.next(&meta(1, json!(2), 3), 1),
+            Ok(None),
+            "one answer"
+        );
+    }
+
+    /// RF30 4b: a type states how its lists are paged, in its table and nowhere else; a type
+    /// with no API has no lists, and the pager is no part of the type list's document.
+    #[test]
+    fn c2_5_a_type_states_its_pager_in_its_table_and_the_document_does_not_show_it() {
+        assert_eq!(MANUAL.pager, Pager::None);
+        assert_eq!(S3_COMPATIBLE.pager, Pager::None);
+        // the pager is no part of the type list's document
+        let v = serde_json::to_value(types_doc()).unwrap();
+        assert!(v["types"][0].get("pager").is_none(), "{v}");
     }
 
     #[test]

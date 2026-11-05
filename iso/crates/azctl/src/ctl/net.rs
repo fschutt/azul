@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::ops::Ops;
-use super::providers::{cloudflare, Api};
+use super::providers::{cf_list, Api};
 use super::secrets;
 
 /// One probe: whether it answered and in how many ms.
@@ -429,20 +429,14 @@ async fn cloudflare_records(
             .get(&ops.env)
             .and_then(|e| e.cloudflare_zone.clone())
     })?;
-    // a plan's transport: reads go to the live API (or the stand-in), nothing is written
+    // a plan's transport: reads go to the live API (or the stand-in), nothing is written; the
+    // zone's records to the last page (REVIEW28 WO-10 / L5: a name past the first looked missing)
     let api = Api::new(ops.cfg.clone(), ops.env.clone(), true);
-    let answer = api
-        .call(
-            &cloudflare(),
-            "GET",
-            &format!("/zones/{zone}/dns_records?per_page=500"),
-            None,
-        )
-        .await;
+    let answer = cf_list(&api, &format!("/zones/{zone}/dns_records?per_page=500")).await;
     Some(match answer {
-        Ok(v) => {
+        Ok(records) => {
             let mut by_name: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-            for r in v["result"].as_array().cloned().unwrap_or_default() {
+            for r in records {
                 if matches!(r["type"].as_str(), Some("A") | Some("AAAA")) {
                     by_name
                         .entry(r["name"].as_str().unwrap_or("").to_string())

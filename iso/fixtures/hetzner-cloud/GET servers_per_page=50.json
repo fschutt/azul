@@ -1,0 +1,1 @@
+{"servers": [{"id": 42, "name": "cx-test-1", "status": "running", "server_type": {"name": "cx22"}, "datacenter": {"location": {"name": "fsn1"}}, "public_net": {"ipv4": {"ip": "203.0.113.50"}, "ipv6": {"ip": "2001:db8:50::/64"}}}], "meta": {"pagination": {"page": 1, "per_page": 50, "previous_page": null, "next_page": null, "last_page": 1, "total_entries": 1}}}

@@ -15,7 +15,7 @@ use crate::ctl::providers::adapter::{
     RentedServer, Rescue, ServerCost, ServerKind,
 };
 use crate::ctl::providers::configured::{secrets_file, Configured};
-use crate::ctl::providers::schema::{Capability, FieldSpec, ProviderType};
+use crate::ctl::providers::schema::{Capability, FieldSpec, Pager, ProviderType};
 use crate::ctl::providers::{Api, Auth, Credential, Endpoint};
 
 /// The type: id, label, capabilities, fields.
@@ -32,6 +32,8 @@ pub const TYPE: ProviderType = ProviderType {
         Capability::ReverseDns,
         Capability::Costs,
     ],
+    // the web service answers every server in one list
+    pager: Pager::None,
     fields: &[
         FieldSpec::text(
             "user",
