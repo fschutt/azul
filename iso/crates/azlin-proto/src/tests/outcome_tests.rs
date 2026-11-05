@@ -234,6 +234,8 @@ fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
     fn planned(e: &HranaError) -> Failure {
         match e {
             HranaError::Transport(_) | HranaError::Protocol(_) => Failure::NoAnswer,
+            // the statements around the failed one of a pipeline ran on their own (REVIEW28 X-AR3-NA1)
+            HranaError::Partial { .. } => Failure::NoAnswer,
             HranaError::Http(401 | 403, _) => Failure::Denied,
             HranaError::Http(408 | 425 | 429, _) => Failure::Busy,
             HranaError::Http(s, _) if *s >= 500 => Failure::NoAnswer,
@@ -245,6 +247,14 @@ fn rf13_the_planned_table_agrees_with_what_hrana_answers_today() {
         HranaError::Transport("reset".into()),
         HranaError::Protocol("expected value".into()),
         HranaError::Stmt("UNIQUE constraint failed".into(), "insert".into()),
+        HranaError::Partial {
+            at: 1,
+            of: 3,
+            cause: Box::new(HranaError::Stmt(
+                "UNIQUE constraint failed".into(),
+                "insert".into(),
+            )),
+        },
     ];
     errors.extend((100u16..600).map(|s| HranaError::Http(s, String::new())));
     for e in &errors {
