@@ -125,14 +125,17 @@ mod secret_sinks_tests;
 // a stand-in database that fails a request on demand, for the money commands' cut tests
 #[cfg(test)]
 pub(crate) mod faulty_db_tests;
+
 // a stand-in HTTP server for the API clients' tests (GitHub, Cloudflare)
 #[cfg(test)]
 pub(crate) mod stub_http;
+
 // a writer a test reads a run's output back from
 #[cfg(test)]
-mod provision_script_tests;
-#[cfg(test)]
 pub(crate) mod test_io;
+
+#[cfg(test)]
+mod provision_script_tests;
 #[cfg(test)]
 mod trial_tests;
 #[cfg(test)]
