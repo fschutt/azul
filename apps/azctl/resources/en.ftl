@@ -41,7 +41,7 @@ azctl-nav-security = Security
 azctl-nav-operations = Operations
 azctl-shortcut-pages = The first ten pages of the sidebar
 azctl-shortcut-refresh = Fetch the page again
-azctl-shortcut-escape = Close the confirm, else stop the page's running task
+azctl-shortcut-escape = Close the open question, else stop the page's running task (a change asks first)
 azctl-shortcut-tab = Walk the sidebar and the page
 azctl-shortcut-enter = Act on the focused row or button
 azctl-light-caption = Local environment
@@ -107,7 +107,7 @@ azctl-frame-dismiss = Dismiss
 azctl-frame-running = Running: { $label } ({ $duration })
 azctl-frame-running-name = Running { $label }
 azctl-frame-cancel = Cancel
-azctl-frame-cancel-tip = Stops this task at its next step.
+azctl-frame-cancel-tip = Stops this task at its next step; a change asks first.
 
 ## Banners: what could not be loaded, and the one button that helps
 azctl-err-not-configured = Setup needed
@@ -4078,3 +4078,11 @@ azctl-outcome-cancel-late = Cancel came too late: it finished.
 
 azctl-notice-already-running = { $label } is already running.
 azctl-golive-job-secrets-set = Store secrets
+
+azctl-stop-title = Stop { $label }?
+azctl-stop-text = It stops at its next step. What it already did stays done, so it may have run in part.
+azctl-stop-keep = Keep running
+azctl-stop-go = Stop
+azctl-stop-warn = It may be left half done.
+azctl-frame-stopping = Stopping: { $label } ({ $duration })
+azctl-frame-stopping-tip = Waiting for the current step to end.

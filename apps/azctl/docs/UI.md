@@ -19,7 +19,9 @@ to be installed beside AzCtl, there is no binary to set on the Settings page, an
 asks you to type a command: azctl's words come without the commands they quote for a terminal, and
 every action is a button or a form. What has to keep running after its job (the local environment's
 servers, a scheduled backup) runs as `AzCtl --cli <azctl arguments>`. Cancel stops a command at its
-next step.
+next step; on a running change (an order, a provisioning, a publish) it asks first, because what the
+change already did stays done, and the change is waited for, shown as stopping, until its step ends.
+The same thing cannot be started twice: while an order runs, its Plan and Confirm say so.
 
 ## Overview
 

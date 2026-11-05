@@ -58,9 +58,10 @@
 //! `--data-dir`), `--env dev|trial|live` (else the setting, else dev), and as the first argument
 //! only, `--cli <azctl arguments>`: one azctl command without a window ([`run_cli`]).
 //!
-//! Keys: Mod+1 .. Mod+9 and Mod+0 the first ten pages, F5 refresh, Escape closes the confirm
-//! (else cancels the page's running command), Mod+, the settings, F1 the shortcuts; Tab walks
-//! the sidebar and the page, Enter / Space act on the focused row or button.
+//! Keys: Mod+1 .. Mod+9 and Mod+0 the first ten pages, F5 refresh, Escape closes the open
+//! question (the confirm, the stop question), else stops the page's running command - a read at
+//! once, a change after it asked - Mod+, the settings, F1 the shortcuts; Tab walks the sidebar
+//! and the page, Enter / Space act on the focused row or button.
 //!
 //! On stdout, for scripts (`apps/azctl/e2e/azctl_gui_e2e.py`): `AZCTL_READY <library|fake path>`
 //! when the window is up (the linked azctl, or the E2E's fake, [`runner::FAKE_VAR`]), `AZCTL_ENV
@@ -70,7 +71,9 @@
 //! `AZCTL_LOADED <page> <slot>` / `AZCTL_FINDINGS <page> <slot>` / `AZCTL_ERROR <page> <kind>`
 //! for what a command answered, `AZCTL_PLANNING <action>`, `AZCTL_PLAN <action>` (the confirm
 //! opens), `AZCTL_CONFIRM <action>`, `AZCTL_DECLINED <action>`, `AZCTL_ACTION <action>
-//! <done|failed>`, `AZCTL_CANCEL <job>`, `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`,
+//! <done|failed>`, `AZCTL_CANCEL <job>`, `AZCTL_STOP_ASKED <job>` (Cancel on a running change
+//! asks first), `AZCTL_STOP_KEPT` (it goes on), `AZCTL_BUSY <name>` (the same thing runs: nothing
+//! started), `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`,
 //! `AZCTL_LOCAL <state> <up>/<total>` when the status light changes, `AZCTL_COPIED <what>` (a
 //! copy button; never the value).
 
@@ -146,7 +149,7 @@ use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as ki
 
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
-    jobs::{Admit, Ending, FlightKey, Held, JobBook, Taken},
+    jobs::{Admit, Ending, EscapeDoes, FlightKey, Held, JobBook, Stop, Taken},
     l10n::{t, t_args, t_label, Arg},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
@@ -330,6 +333,15 @@ pub const CONFIRM_BUTTONS: [&str; 2] = ["azctl-confirm-cancel", "azctl-confirm-c
 
 /// The confirm's Confirm: its place among [`CONFIRM_BUTTONS`].
 pub const CONFIRM_BUTTON: usize = 1;
+
+/// The stop question's buttons, left to right: Keep running (the one Enter presses) and Stop.
+pub const STOP_BUTTONS: [&str; 2] = ["azctl-stop-keep", "azctl-stop-go"];
+
+/// The stop question's Keep running: its place among [`STOP_BUTTONS`].
+pub const STOP_KEEP: usize = 0;
+
+/// The stop question's Stop: its place among [`STOP_BUTTONS`].
+pub const STOP_GO: usize = 1;
 
 /// What the last action came to, shown on its page.
 #[derive(Debug, Clone, PartialEq)]
@@ -579,6 +591,9 @@ pub struct AzCtl {
     /// The fields the running jobs took their text from: emptied when the job reports a success,
     /// kept when it fails ([`jobs::Held`]).
     pub held: Held,
+    /// The running change whose Stop is being asked about (Cancel or Escape on it): what it
+    /// already did stays done, so it stops only on the person's word.
+    pub stop_ask: Option<u64>,
 }
 
 impl AzCtl {
@@ -642,6 +657,24 @@ impl AzCtl {
                 })
                 .collect(),
         )
+    }
+
+    /// What Escape does now ([`jobs::escape_does`]): the open question closes first, else the
+    /// page's newest running task is asked about.
+    #[must_use]
+    pub fn escape(&self) -> EscapeDoes {
+        let newest = self.long_jobs(self.page).map(|j| j.id).max();
+        jobs::escape_does(false, self.stop_ask.is_some(), self.confirm.is_some(), newest)
+    }
+
+    /// A question goes when what it asked about is gone: the job it asked to stop ended or is
+    /// stopping already.
+    pub fn settle_questions(&mut self) {
+        if let Some(id) = self.stop_ask {
+            if !self.jobs.iter().any(|j| j.id == id && !j.stopping()) {
+                self.stop_ask = None;
+            }
+        }
     }
 
     /// The running jobs of `page` that show their progress.
@@ -1450,11 +1483,38 @@ fn decline(s: &mut AzCtl) {
     }
 }
 
-/// Cancels job `id`: its run's cancel flag stops the command at its next await.
+/// Cancels job `id`: its run's cancel flag stops the command at its next await (a change: at its
+/// next checkpoint, or when it ends - it is waited for).
 fn cancel_job(s: &mut AzCtl, id: u64) {
     if let Some(job) = s.jobs.iter().find(|j| j.id == id) {
         job.cancel.store(true, Ordering::Relaxed);
         println!("AZCTL_CANCEL {id}");
+    }
+}
+
+/// Cancel and Escape on job `id`: a read or a stream stops at once; a change asks first, because
+/// what it already did stays done and it may have run in part (A1-2).
+fn ask_stop(s: &mut AzCtl, id: u64) {
+    match s.book().stop(id) {
+        Stop::Now => cancel_job(s, id),
+        Stop::Ask => {
+            s.stop_ask = Some(id);
+            println!("AZCTL_STOP_ASKED {id}");
+        }
+    }
+}
+
+/// The stop question's Stop: the change is asked to stop.
+fn stop_confirmed(s: &mut AzCtl) {
+    if let Some(id) = s.stop_ask.take() {
+        cancel_job(s, id);
+    }
+}
+
+/// The stop question's Keep running (or its close, or Escape): the change goes on.
+fn keep_running(s: &mut AzCtl) {
+    if s.stop_ask.take().is_some() {
+        println!("AZCTL_STOP_KEPT");
     }
 }
 
@@ -2235,7 +2295,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             }
         }
         Act::Refresh => fetch_page(app, s, info, page, true),
-        Act::Cancel(id) => cancel_job(s, id),
+        Act::Cancel(id) => ask_stop(s, id),
         Act::DismissOutcome => {
             s.outcome = None;
             s.details.remove(ui::OUTCOME_DETAILS);
@@ -3303,6 +3363,27 @@ pub extern "C" fn on_confirm_closed(mut data: RefAny, _info: CallbackInfo, _stat
     Update::RefreshDom
 }
 
+/// The stop question's answer: Stop asks the change to stop, Keep running leaves it.
+pub extern "C" fn on_stop_answer(mut data: RefAny, _info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    let Some(mut s) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    match (event.kind, event.index) {
+        (StandardDialogEventKind::Button, STOP_GO) => stop_confirmed(&mut s),
+        (StandardDialogEventKind::Button | StandardDialogEventKind::Cancel, _) => keep_running(&mut s),
+        _ => return Update::DoNothing,
+    }
+    Update::RefreshDom
+}
+
+/// The stop question's own close (its close button, a click outside): the change goes on.
+pub extern "C" fn on_stop_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut s) = data.downcast_mut::<AzCtl>() {
+        keep_running(&mut s);
+    }
+    Update::RefreshDom
+}
+
 /// The recovery step's close button: as its Close, only once the key is stored (the step stays
 /// open otherwise; it is drawn open on the next layout).
 pub extern "C" fn on_recovery_closed(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
@@ -3321,9 +3402,9 @@ pub extern "C" fn on_recovery_closed(mut data: RefAny, mut info: CallbackInfo, _
 /// command), F5 fetches the page again, Mod+1 .. Mod+0 open the first ten pages.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let handle = data.clone();
-    let Some((kit_ref, asking)) = data
+    let Some((kit_ref, escape)) = data
         .downcast_ref::<AzCtl>()
-        .map(|s| (s.kit.clone(), s.confirm.is_some()))
+        .map(|s| (s.kit.clone(), s.escape()))
     else {
         return Update::DoNothing;
     };
@@ -3331,9 +3412,15 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         .get_current_keyboard_state()
         .current_virtual_keycode
         .into_option();
-    if asking && key == Some(VirtualKeyCode::Escape) {
+    // an open question closes first: one Escape never both closes it and stops a job
+    if key == Some(VirtualKeyCode::Escape)
+        && matches!(escape, EscapeDoes::KeepOpen | EscapeDoes::KeepRunning | EscapeDoes::DeclinePlan)
+    {
         if let Some(mut s) = data.downcast_mut::<AzCtl>() {
-            decline(&mut s);
+            match escape {
+                EscapeDoes::KeepRunning => keep_running(&mut s),
+                _ => decline(&mut s),
+            }
         }
         info.prevent_default();
         return Update::RefreshDom;
@@ -3356,18 +3443,14 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             info.prevent_default();
             Update::RefreshDom
         }
-        Some(VirtualKeyCode::Escape) => {
-            let page = s.page;
-            let newest = s.long_jobs(page).map(|j| j.id).max();
-            match newest {
-                Some(id) => {
-                    cancel_job(s, id);
-                    info.prevent_default();
-                    Update::RefreshDom
-                }
-                None => Update::DoNothing,
+        Some(VirtualKeyCode::Escape) => match escape {
+            EscapeDoes::AskStop(id) => {
+                ask_stop(s, id);
+                info.prevent_default();
+                Update::RefreshDom
             }
-        }
+            _ => Update::DoNothing,
+        },
         Some(k) if primary => match digit(k).and_then(|i| Page::listed().get(i).copied()) {
             Some(page) => {
                 show_page(&handle, s, &mut info, page);
@@ -3454,6 +3537,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<AzCtl>() {
         s.layouts += 1;
+        s.settle_questions();
         println!("AZCTL_LAYOUT {}", s.layouts);
         if window.0 > 0.0 && window.1 > 0.0 {
             s.window = window;
@@ -3478,6 +3562,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     }
     if let Some(r) = s.recovery.as_ref() {
         column.add_child(ui::recovery_dom(r, &app));
+    }
+    // the question before a running change is stopped: the newest layer, so it is on top
+    if let Some(q) = ui::stop_dom(s, &app) {
+        column.add_child(q);
     }
     // The scope as the window's body: no UA margin, the full window height.
     ShellThemeScope::create(column)
@@ -3572,6 +3660,7 @@ pub fn start() {
         details: std::collections::BTreeSet::new(),
         start_after_wipe: false,
         held: Held::default(),
+        stop_ask: None,
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
@@ -3591,6 +3680,7 @@ mod tests {
 
     use super::*;
     use crate::golive::GField;
+    use crate::jobs::EscapeDoes;
 
     /// A window's state without a window: no kit (a placeholder), nothing fetched, no job.
     fn windowless() -> AzCtl {
@@ -3634,6 +3724,7 @@ mod tests {
             details: std::collections::BTreeSet::new(),
             start_after_wipe: false,
             held: Held::default(),
+            stop_ask: None,
         }
     }
 
@@ -3734,6 +3825,122 @@ mod tests {
         let plan = spec_of(Purpose::Plan(order), &["block", "order", "--count", "2", "--dry-run"]);
         assert_eq!(admitted(&mut s, &plan, Some("dev")), None);
         assert_eq!(s.notice, "Order servers is already running.");
+    }
+
+    /// Every text `dom` shows, in document order.
+    fn texts_of(dom: &Dom) -> Vec<String> {
+        let mut out: Vec<String> = dom
+            .root
+            .node_type
+            .get_text()
+            .into_option()
+            .map(|t| t.as_str().to_string())
+            .filter(|t| !t.is_empty())
+            .into_iter()
+            .collect();
+        for child in dom.children.as_slice() {
+            out.extend(texts_of(child));
+        }
+        out
+    }
+
+    fn order_request() -> ActionRequest {
+        ActionRequest { kind: ActionKind::BlockOrder, args: words(&["block", "order"]) }
+    }
+
+    /// A1-2: Cancel and Escape dropped a confirmed multi-step run at whatever step it was on, with
+    /// no question. A change now asks (Keep running leaves it, Stop sets its flag); a read still
+    /// stops at once; a change that is stopping already asks nothing again.
+    #[test]
+    fn a1_2_cancel_on_a_change_asks_first_and_a_read_stops_at_once() {
+        let mut s = windowless();
+        s.jobs.push(in_flight(1, Purpose::Fetch { key: "speed".into() }, &["speed"], "dev"));
+        s.jobs.push(in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev"));
+        ask_stop(&mut s, 1);
+        assert!(s.jobs[0].stopping(), "a read stops at once");
+        assert_eq!(s.stop_ask, None);
+        ask_stop(&mut s, 2);
+        assert!(!s.jobs[1].stopping(), "a change asks first");
+        assert_eq!(s.stop_ask, Some(2));
+        keep_running(&mut s);
+        assert_eq!((s.stop_ask, s.jobs[1].stopping()), (None, false), "Keep running leaves it");
+        ask_stop(&mut s, 2);
+        stop_confirmed(&mut s);
+        assert!(s.jobs[1].stopping(), "Stop sets its flag");
+        assert_eq!(s.stop_ask, None);
+        ask_stop(&mut s, 2);
+        assert_eq!(s.stop_ask, None, "no second question about a change that is stopping");
+    }
+
+    /// A1-2: the stop question goes when its change is gone (it ended) or stopping.
+    #[test]
+    fn a1_2_the_stop_question_goes_when_its_change_is_gone() {
+        let mut s = windowless();
+        s.jobs.push(in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev"));
+        s.stop_ask = Some(2);
+        s.settle_questions();
+        assert_eq!(s.stop_ask, Some(2), "its change still runs");
+        s.jobs[0].cancel.store(true, Ordering::Relaxed);
+        s.settle_questions();
+        assert_eq!(s.stop_ask, None, "it is stopping already: nothing to ask");
+        s.stop_ask = Some(2);
+        s.jobs.clear();
+        s.settle_questions();
+        assert_eq!(s.stop_ask, None, "it ended");
+    }
+
+    /// A1-2 and A1-1: one Escape never both closes a question and stops a job.
+    #[test]
+    fn a1_2_escape_closes_the_stop_question_before_it_asks_to_stop_a_job() {
+        let mut s = windowless();
+        s.page = Page::Capacity;
+        let mut change = in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev");
+        change.page = Page::Capacity;
+        change.long = true;
+        s.jobs.push(change);
+        assert_eq!(s.escape(), EscapeDoes::AskStop(2), "the page's running change is asked about");
+        s.confirm = Some(Confirm {
+            request: order_request(),
+            plan: ActionDoc { action: "block order".into(), dry_run: true, ..ActionDoc::default() },
+            page: Page::Capacity,
+        });
+        assert_eq!(s.escape(), EscapeDoes::DeclinePlan, "the open confirm closes first");
+        s.stop_ask = Some(2);
+        assert_eq!(s.escape(), EscapeDoes::KeepRunning, "the stop question closes before the confirm");
+    }
+
+    /// A1-2: a change the window stopped says it may have run in part, and what it said last
+    /// (for a provisioning, the steps it had done); a read that was stopped has nothing to say.
+    #[test]
+    fn a1_2_a_stopped_change_says_it_may_have_run_in_part_and_what_it_said_last() {
+        l10n::in_english();
+        let said: Vec<String> = (1..=7).map(|i| format!("step {i}")).collect();
+        let o = Outcome::stopped(Page::Capacity, "Install a server", &said, true);
+        assert!(!o.ok);
+        assert_eq!(o.title, "Stopped: Install a server");
+        assert_eq!(o.lines[0], "It may have run in part. What it did stays done: check the page.");
+        let last: Vec<&str> = o.lines[1..].iter().map(String::as_str).collect();
+        assert_eq!(last, ["It said: step 3", "It said: step 4", "It said: step 5", "It said: step 6", "It said: step 7"]);
+        assert!(Outcome::stopped(Page::Capacity, "Speed", &[], false).lines.is_empty());
+    }
+
+    /// A1-2 and A1-19: a change that was asked to stop is shown as stopping, not as running.
+    #[test]
+    fn a1_2_a_stopping_change_says_stopping_in_its_panel() {
+        l10n::in_english();
+        let app = RefAny::new(());
+        let job = in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev");
+        let running = texts_of(&ui::progress_panel(&job, &app));
+        assert!(running[0].starts_with("Running: Order servers ("), "{running:?}");
+        job.cancel.store(true, Ordering::Relaxed);
+        let stopping = texts_of(&ui::progress_panel(&job, &app));
+        assert!(stopping[0].starts_with("Stopping: Order servers ("), "{stopping:?}");
+        // the question is there only while a change is being asked about
+        let mut s = windowless();
+        s.jobs.push(job);
+        assert!(ui::stop_dom(&s, &app).is_none());
+        s.stop_ask = Some(2);
+        assert!(ui::stop_dom(&s, &app).is_some());
     }
 
     /// A1-3 and A1-16: a field is emptied when the job that took its text reports a success, and

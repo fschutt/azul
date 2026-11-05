@@ -28,11 +28,11 @@ use crate::{
     look,
     model::{ActionDoc, Body, Failure},
     on_act, on_confirm_answer, on_confirm_closed, on_field, on_pick, on_recovery_closed, on_seg,
-    on_table,
+    on_stop_answer, on_stop_closed, on_table,
     pages::Page,
     recovery::RecoveryStep,
     table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, PickRef, Purpose, RowAct, Seg, SegRef, TableRef,
-    TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS,
+    TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS, STOP_BUTTONS, STOP_GO, STOP_KEEP,
     forms::{Field, Toggle},
 };
 
@@ -878,6 +878,15 @@ pub fn outcome_banner(s: &AzCtl, o: &Outcome, app: &RefAny) -> Dom {
 #[must_use]
 pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
     let secs = i64::try_from(job.started.elapsed().as_secs()).unwrap_or(i64::MAX);
+    // a job asked to stop that has not ended (a change is waited for): it says so and offers no
+    // second Cancel
+    let stopping = job.stopping();
+    let cancel_id = format!("{}-{}", ids::CANCEL, job.id);
+    let cancel = if stopping {
+        unable("azctl-frame-cancel", "azctl-frame-stopping-tip", &cancel_id)
+    } else {
+        button("azctl-frame-cancel", &cancel_id, app, Act::Cancel(job.id))
+    };
     let mut col = vcol(
         look::PROGRESS,
         vec![hrow(
@@ -885,7 +894,7 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
             vec![
                 para(
                     t_args(
-                        "azctl-frame-running",
+                        if stopping { "azctl-frame-stopping" } else { "azctl-frame-running" },
                         &[
                             ("label", Arg::from(job_name(job))),
                             ("duration", Arg::from(format::duration(secs))),
@@ -894,12 +903,7 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
                     "font-weight: 600;",
                 ),
                 spacer(),
-                button(
-                    "azctl-frame-cancel",
-                    &format!("{}-{}", ids::CANCEL, job.id),
-                    app,
-                    Act::Cancel(job.id),
-                ),
+                cancel,
             ],
         )],
     )
@@ -1419,6 +1423,29 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
         .with_open(true)
         .with_on_close(app.clone(), on_confirm_closed as ModalOnCloseCallbackType)
         .dom()
+}
+
+/// The question before a running change is stopped (Cancel or Escape on it): what stopping
+/// means for it, Keep running (the default) or Stop. None while no question is open.
+#[must_use]
+pub fn stop_dom(s: &AzCtl, app: &RefAny) -> Option<Dom> {
+    let job = s.jobs.iter().find(|j| Some(j.id) == s.stop_ask)?;
+    let name = job_name(job);
+    let message = MessageBox::create(
+        MessageBoxKind::Warning,
+        t_args("azctl-stop-title", &[("label", Arg::from(name.clone()))]),
+        t("azctl-stop-text"),
+    )
+    .with_buttons(l10n::labels(&STOP_BUTTONS), STOP_KEEP)
+    .with_destructive_button(STOP_GO, t("azctl-stop-warn"))
+    .with_on_event(app.clone(), on_stop_answer as StandardDialogOnEventCallbackType);
+    Some(
+        Modal::create(message.dom().with_id(ids::id(ids::STOP)))
+            .with_title(t_args("azctl-stop-title", &[("label", Arg::from(name))]))
+            .with_open(true)
+            .with_on_close(app.clone(), on_stop_closed as ModalOnCloseCallbackType)
+            .dom(),
+    )
 }
 
 /// The recovery key's step after `secrets init` made a new identity: what the key is for, the

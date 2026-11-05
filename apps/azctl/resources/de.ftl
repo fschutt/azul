@@ -39,7 +39,7 @@ azctl-nav-security = Sicherheit
 azctl-nav-operations = Betrieb
 azctl-shortcut-pages = Die ersten zehn Seiten der Seitenleiste
 azctl-shortcut-refresh = Die Seite neu laden
-azctl-shortcut-escape = Die Bestätigung schließen, sonst die laufende Aufgabe der Seite abbrechen
+azctl-shortcut-escape = Die offene Frage schließen, sonst die laufende Aufgabe der Seite anhalten (eine Änderung fragt vorher)
 azctl-shortcut-tab = Durch Seitenleiste und Seite gehen
 azctl-shortcut-enter = Die fokussierte Zeile oder den Knopf ausführen
 azctl-light-caption = Lokale Umgebung
@@ -105,7 +105,7 @@ azctl-frame-dismiss = Schließen
 azctl-frame-running = Läuft: { $label } ({ $duration })
 azctl-frame-running-name = { $label } läuft
 azctl-frame-cancel = Abbrechen
-azctl-frame-cancel-tip = Bricht diese Aufgabe beim nächsten Schritt ab.
+azctl-frame-cancel-tip = Bricht diese Aufgabe beim nächsten Schritt ab; eine Änderung fragt vorher.
 
 ## Hinweise: was nicht geladen werden konnte, und der eine Knopf, der hilft
 azctl-err-not-configured = Einrichtung nötig
@@ -4076,3 +4076,11 @@ azctl-outcome-cancel-late = Abbrechen kam zu spät: Es ist fertig.
 
 azctl-notice-already-running = { $label } läuft schon.
 azctl-golive-job-secrets-set = Geheimnisse speichern
+
+azctl-stop-title = { $label } anhalten?
+azctl-stop-text = Es hält beim nächsten Schritt an. Was es schon getan hat, bleibt getan; es kann also zum Teil gelaufen sein.
+azctl-stop-keep = Weiterlaufen lassen
+azctl-stop-go = Anhalten
+azctl-stop-warn = Es bleibt womöglich halb erledigt.
+azctl-frame-stopping = Hält an: { $label } ({ $duration })
+azctl-frame-stopping-tip = Wartet, bis der laufende Schritt zu Ende ist.

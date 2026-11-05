@@ -126,6 +126,9 @@ pub const PROJ_FILL: &str = "proj-fill";
 // ---- the confirm (azul's MessageBox; its buttons are addressed by their labels) ----
 pub const CONFIRM: &str = "confirm";
 
+// ---- the question before a running change is stopped ----
+pub const STOP: &str = "stop";
+
 // ---- the recovery key's step after `secrets init` ----
 pub const RECOVERY: &str = "recovery";
 pub const RECOVERY_KEY: &str = "recovery-key";
