@@ -37,7 +37,7 @@ use serde_json::json;
 use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
-use azlin_proto::units::{ByteSize, Millis, Secs, UnixSecs};
+use azlin_proto::units::{ByteSize, Millis, NodeClock, Secs, UnixSecs};
 
 /// Status events: what a long operation does (membership changes, the slot audit, repair,
 /// rebalances, upgrade gates), for `node_events` at level `info`. The heartbeat ships them next
@@ -84,6 +84,9 @@ pub fn take_status_events() -> Vec<crate::util::logging::Event> {
     }
     v
 }
+
+/// How many request latencies the window keeps for p50 and p99: the newest.
+const LATENCIES_MAX: usize = 8192;
 
 /// Request counters and a latency sample ring for `block_stats` (p50 / p99), and the S3 connections
 /// open right now (`/admin/status` `s3_connections`: `azctl connections`).
@@ -164,23 +167,98 @@ impl Stats {
             self.window_errors.fetch_add(1, Ordering::Relaxed);
         }
         let mut l = self.latencies.lock().unwrap_or_else(|p| p.into_inner());
-        if l.len() >= 8192 {
+        if l.len() >= LATENCIES_MAX {
             l.remove(0);
         }
         l.push(ms);
     }
 
-    /// `(requests, errors, p50, p99)` for the window since the last call, which resets it.
+    /// `(requests, errors, p50, p99)` for the window since the last call, which resets it: the
+    /// window is gone for good (a follower's, which no row carries).
     pub fn take_window(&self) -> (u64, u64, u64, u64) {
-        let req = self.window_requests.swap(0, Ordering::Relaxed);
-        let err = self.window_errors.swap(0, Ordering::Relaxed);
-        let mut l = std::mem::take(&mut *self.latencies.lock().unwrap_or_else(|p| p.into_inner()));
+        let window = self.reserve_window();
+        let figures = window.figures();
+        window.commit();
+        figures
+    }
+
+    /// Takes the window since the last reservation out of the counters for a row that is to be
+    /// sent. The row's figures are [`Reservation::figures`]; the window is the row's once the row
+    /// went out ([`Reservation::commit`]), and goes back into the counters when the reservation is
+    /// dropped without it - a meta.db that did not read, a send that failed, a cancelled future
+    /// (REVIEW28 B2-8: the window was taken first, so a failed row was a lost window).
+    #[must_use = "a reservation that is dropped puts the window back"]
+    pub fn reserve_window(&self) -> Reservation<'_> {
+        let requests = self.window_requests.swap(0, Ordering::Relaxed);
+        let errors = self.window_errors.swap(0, Ordering::Relaxed);
+        let latencies =
+            std::mem::take(&mut *self.latencies.lock().unwrap_or_else(|p| p.into_inner()));
+        Reservation {
+            stats: self,
+            taken: Some(Window {
+                requests,
+                errors,
+                latencies,
+            }),
+        }
+    }
+
+    /// A reserved window that did not go out is added back: its counts to the ones since, its
+    /// latencies (older) in front of the newer, the newest [`LATENCIES_MAX`] kept.
+    fn put_back(&self, window: Window) {
+        self.window_requests
+            .fetch_add(window.requests, Ordering::Relaxed);
+        self.window_errors
+            .fetch_add(window.errors, Ordering::Relaxed);
+        let mut l = self.latencies.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = window.latencies;
+        all.append(&mut l);
+        let excess = all.len().saturating_sub(LATENCIES_MAX);
+        all.drain(..excess);
+        *l = all;
+    }
+}
+
+/// What a [`Reservation`] holds: the counts and latencies of a window.
+struct Window {
+    requests: u64,
+    errors: u64,
+    latencies: Vec<u64>,
+}
+
+/// An S3 window reserved for a `block_stats` row (ARCH28 AR2-1 step 4): taken out of [`Stats`] and
+/// put back when it is dropped, unless [`Reservation::commit`] says the row went out.
+pub struct Reservation<'a> {
+    stats: &'a Stats,
+    taken: Option<Window>,
+}
+
+impl Reservation<'_> {
+    /// `(requests, errors, p50, p99)` of the reserved window.
+    pub fn figures(&self) -> (u64, u64, u64, u64) {
+        let Some(w) = &self.taken else {
+            return (0, 0, 0, 0);
+        };
+        let mut l = w.latencies.clone();
         l.sort_unstable();
         let pct = |p: f64| {
             let i = (l.len().saturating_sub(1) as f64 * p) as usize;
             l.get(i).copied().unwrap_or(0)
         };
-        (req, err, pct(0.5), pct(0.99))
+        (w.requests, w.errors, pct(0.5), pct(0.99))
+    }
+
+    /// The row went out: the window is spent.
+    pub fn commit(mut self) {
+        self.taken = None;
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(window) = self.taken.take() {
+            self.stats.put_back(window);
+        }
     }
 }
 
@@ -2082,6 +2160,118 @@ fn block_stats_stmt(row: &BlockStatsRow) -> Stmt {
     )
 }
 
+/// A row a node writes about itself or its block (ARCH28 AR2-1 step 4): the table it goes in and
+/// its statement. The table has a row in `azlin_proto::authority::TABLES`, and a node's token
+/// changes only its own reports; `every_report_row_is_a_table_a_node_may_write` walks the rows
+/// against it. When the control schema gives the report tables their `received_at` (the schema
+/// batch, RF19), the stamp is written here, in one place, by the database's clock.
+trait ReportRow {
+    /// The control table the row goes in.
+    const TABLE: &'static str;
+    /// The statement; the report binds the node's id where the table has one.
+    fn stmt(&self, node_id: i64) -> Stmt;
+}
+
+impl ReportRow for BlockStatsRow {
+    const TABLE: &'static str = "block_stats";
+
+    fn stmt(&self, _node_id: i64) -> Stmt {
+        block_stats_stmt(self)
+    }
+}
+
+/// One data disk's hourly SMART snapshot.
+struct DiskHealthRow<'a> {
+    disk: &'a str,
+    /// The sample's time on the node's clock: part of the row's key.
+    at: UnixSecs<NodeClock>,
+    healthy: bool,
+    smart: &'a super::repair::Smart,
+}
+
+impl ReportRow for DiskHealthRow<'_> {
+    const TABLE: &'static str = "disk_health";
+
+    fn stmt(&self, node_id: i64) -> Stmt {
+        Stmt::new(
+            "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            args![
+                node_id,
+                self.disk.to_string(),
+                self.at.get(),
+                self.healthy,
+                self.smart.reallocated,
+                self.smart.pending,
+                self.smart.temp_c,
+                self.smart.power_on_hours,
+                self.smart.io_errors
+            ],
+        )
+    }
+}
+
+/// What one heartbeat sends to the control database in its first request: the node's status row,
+/// the rows of this beat and the S3 window the beat carries. The window is reserved, not taken
+/// ([`Reservation`]): a report that is dropped without [`Report::sent`] - the send failed, an
+/// early return, a cancelled future - puts its counts back.
+struct Report<'a> {
+    node_id: i64,
+    stmts: Vec<Stmt>,
+    /// The tables the rows of the beat go in, in order.
+    tables: Vec<&'static str>,
+    window: Option<Reservation<'a>>,
+}
+
+impl<'a> Report<'a> {
+    /// A report of node `node_id` that starts with its status row.
+    fn new(node_id: i64, status: Stmt) -> Report<'a> {
+        Report {
+            node_id,
+            stmts: vec![status],
+            tables: vec!["node_status"],
+            window: None,
+        }
+    }
+
+    /// A row of the beat.
+    fn row<R: ReportRow>(&mut self, row: &R) {
+        self.stmts.push(row.stmt(self.node_id));
+        if self.tables.last() != Some(&R::TABLE) {
+            self.tables.push(R::TABLE);
+        }
+    }
+
+    /// Statements built apart for `table` (the leader's hourly quota rows).
+    fn extend(&mut self, table: &'static str, stmts: Vec<Stmt>) {
+        if !stmts.is_empty() {
+            self.tables.push(table);
+        }
+        self.stmts.extend(stmts);
+    }
+
+    /// The S3 window this report carries a row for.
+    fn window(&mut self, window: Reservation<'a>) {
+        self.window = Some(window);
+    }
+
+    /// The statements, in order, for one request.
+    fn stmts(&self) -> &[Stmt] {
+        &self.stmts
+    }
+
+    /// The tables the report writes, for the line that says it failed.
+    fn tables(&self) -> String {
+        self.tables.join(", ")
+    }
+
+    /// The report went out: its window is spent.
+    fn sent(mut self) {
+        if let Some(window) = self.window.take() {
+            window.commit();
+        }
+    }
+}
+
 /// The pace of the heartbeat (REVIEW28 B2-1, ARCH28 RF30 4d): the least time between two beats,
 /// a change of the node included (a tenth of the interval, at least a second: a node whose
 /// readiness flaps sends one beat of six to eight requests per gap, not one a second), and after
@@ -2166,6 +2356,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut meta_unread_told = false;
     // whether the events that wait for Turso were told already (once per spell)
     let mut events_wait = false;
+    // a test asked for the SMART report at once, and no heartbeat carried it yet
+    let mut smart_asked = false;
     let mut last_role = "";
     // the schedule of the beats ([`Beats`]): the first goes out as soon as the control plane
     // answers, not an interval after the start; a failed one waits out its backoff
@@ -2237,7 +2429,9 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             node.store.failed_disks(),
             shard_disks.into_iter().map(|d| (d.label, d.failed)),
         );
-        let mut stmts = vec![Stmt::new(
+        let mut report = Report::new(
+            node.node_id as i64,
+            Stmt::new(
             "insert into node_status(node_id, release, role, term, applied_index, missing_pieces, repair_bytes_left, repair_rate, repair_eta, last_scrub_at, disk_used, disk_total, started_at, ready, reported_at, failed_disks) \
              values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) on conflict(node_id) do update set release=excluded.release, role=excluded.role, term=excluded.term, applied_index=excluded.applied_index, \
              missing_pieces=excluded.missing_pieces, repair_bytes_left=excluded.repair_bytes_left, repair_rate=excluded.repair_rate, repair_eta=excluded.repair_eta, last_scrub_at=excluded.last_scrub_at, \
@@ -2260,7 +2454,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 t,
                 failed
             ],
-        )];
+        ),
+        );
         // Events: at most 60 per minute per node, repeats folded. What does not go out now waits
         // in the queue. The scrubber keeps the block's node addresses readable; logship's list of
         // them is read again every minute.
@@ -2285,26 +2480,21 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if events_this_minute.0 != t / 60 {
             events_this_minute = (t / 60, 0);
         }
-        // a test can ask for the report now, to see fake SMART counters climb in seconds
-        let smart_due = node.store.faults.take_smart_report();
-        if smart_due || t - last_disk >= 3600 {
-            last_disk = t;
+        // a test can ask for the report now, to see fake SMART counters climb in seconds; it stays
+        // asked until a heartbeat that carries it went out
+        if node.store.faults.take_smart_report() {
+            smart_asked = true;
+        }
+        let disk_due = smart_asked || t - last_disk >= 3600;
+        if disk_due {
             for d in node.store.disks() {
                 let smart = super::repair::smart_snapshot(&d.dir);
-                stmts.push(Stmt::new(
-                    "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    args![
-                        node.node_id as i64,
-                        d.label.clone(),
-                        t,
-                        !d.failed.load(Ordering::Relaxed) && smart.healthy,
-                        smart.reallocated,
-                        smart.pending,
-                        smart.temp_c,
-                        smart.power_on_hours,
-                        smart.io_errors
-                    ],
-                ));
+                report.row(&DiskHealthRow {
+                    disk: &d.label,
+                    at: UnixSecs::new(t),
+                    healthy: !d.failed.load(Ordering::Relaxed) && smart.healthy,
+                    smart: &smart,
+                });
             }
         }
         let turn = stats_turn(m.state == openraft::ServerState::Leader, t, last_stats);
@@ -2312,9 +2502,14 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             last_stats = t;
             let _ = node.stats.take_window();
         }
+        // the window of a row that is built stays reserved until the heartbeat that carries it
+        // went out: it goes back into the counters when meta.db does not read now or the send
+        // fails (REVIEW28 B2-8), and `last_stats` is 0 then, so the next beat builds it again
+        let mut stats_row_built = false;
         if turn == StatsTurn::Report {
             last_stats = t;
-            let (req, err, p50, p99) = node.stats.take_window();
+            let window = node.stats.reserve_window();
+            let (req, err, p50, p99) = window.figures();
             let control = node.control.get();
             let own = control.block().map(|b| b.id).unwrap_or(0);
             let slots = node.layout().n() as u32;
@@ -2346,7 +2541,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     for (block_id, (bytes, objects)) in blocks {
                         let own_row = block_id == own;
                         let mine = |v: i64| own_row.then_some(v);
-                        stmts.push(block_stats_stmt(&BlockStatsRow {
+                        report.row(&BlockStatsRow {
                             block_id,
                             bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
                             objects: i64::try_from(objects).unwrap_or(i64::MAX),
@@ -2355,29 +2550,47 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                             errors: mine(err as i64),
                             p50_ms: mine(p50 as i64),
                             p99_ms: mine(p99 as i64),
-                        }));
+                        });
                     }
+                    report.window(window);
+                    stats_row_built = true;
                 }
                 // unread: no row this round (a row of 0s would break the growth series and the
                 // capacity ETA); the next heartbeat tries again
                 Err(e) => {
                     log::warn!(target: "azlin::heartbeat", "block stats: meta.db does not read ({e}); none this round");
                     last_stats = 0;
+                    // `window` is dropped here: its counts are back in the counters
                 }
             }
         }
-        if m.state == openraft::ServerState::Leader && t - last_quota >= 3600 {
-            last_quota = t;
-            stmts.extend(quota_usage_stmts(&node, t).await);
+        let quota_due = m.state == openraft::ServerState::Leader && t - last_quota >= 3600;
+        if quota_due {
+            report.extend("quota_usage", quota_usage_stmts(&node, t).await);
         }
-        let delivered = client.execute_many(&stmts).await;
+        let delivered = client.execute_many(report.stmts()).await;
         if let Err(e) = &delivered {
             if failing_since.is_none() {
-                log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e}");
+                log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e} (a report of {})", report.tables());
                 failing_since = Some(t);
+            }
+            // the report is dropped below: its window goes back, and the hourly rows and the
+            // five-minute row are built again by the next beat
+            if stats_row_built {
+                last_stats = 0;
             }
         } else {
             failing_since = None;
+            // what the report carried went out: the cadences count from now, and its window is
+            // the row's for good
+            if disk_due {
+                last_disk = t;
+                smart_asked = false;
+            }
+            if quota_due {
+                last_quota = t;
+            }
+            report.sent();
             // The secondary statements, each a request of its own so that a database without the
             // column or table refuses it alone and keeps the heartbeat whole; a failing one is
             // counted per spell, shown in `/admin/status` and told after three beats
@@ -3722,6 +3935,140 @@ mod tests {
         assert_eq!((requests, errors), (3, 1), "only what came after the drop");
         // the totals of /admin/status are not touched
         assert_eq!(stats.requests.load(Ordering::Relaxed), 13);
+    }
+
+    /// REVIEW28 B2-8: the leader took its S3 window (`take_window`) before it knew the row could
+    /// be written: a meta.db that did not read this beat, or a send that failed, and the window
+    /// was gone - `last_stats` held for five minutes and the next row was missing its sample.
+    /// The window is reserved now, and goes back into the counters unless the row went out.
+    #[test]
+    fn a_window_is_put_back_when_the_row_does_not_go_out() {
+        let stats = Stats::default();
+        for _ in 0..10 {
+            stats.record("put", 5, false);
+        }
+        stats.record("get", 9, true);
+        {
+            let window = stats.reserve_window();
+            assert_eq!(window.figures(), (11, 1, 5, 5));
+            // a request that comes while the row is on its way is the next window's
+            stats.record("get", 7, false);
+            // the row did not go out: the reservation is dropped
+        }
+        let again = stats.reserve_window();
+        let (requests, errors, p50, p99) = again.figures();
+        assert_eq!((requests, errors), (12, 1), "the reserved counts are back");
+        assert_eq!(
+            (p50, p99),
+            (5, 7),
+            "and their latencies, the newer one after them"
+        );
+        // the row went out this time: the window is spent
+        again.commit();
+        assert_eq!(stats.reserve_window().figures(), (0, 0, 0, 0));
+        // the totals of /admin/status were never touched
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 12);
+        // a window put back keeps the newest latencies when more came meanwhile
+        let stats = Stats::default();
+        for i in 0..LATENCIES_MAX as u64 {
+            stats.record("get", i, false);
+        }
+        let held = stats.reserve_window();
+        stats.record("get", 1_000_000, false);
+        drop(held);
+        let all = stats.reserve_window();
+        assert_eq!(all.figures().0, LATENCIES_MAX as u64 + 1);
+        let kept = &all.taken.as_ref().expect("reserved").latencies;
+        assert_eq!(kept.len(), LATENCIES_MAX, "bounded");
+        assert_eq!(kept.first(), Some(&1), "the oldest sample went");
+        assert_eq!(kept.last(), Some(&1_000_000), "the newest stays");
+    }
+
+    /// The report is what holds the reservation: dropped unsent (the send failed, the beat was
+    /// cancelled) it puts the window back; sent, it spends it.
+    #[test]
+    fn a_report_that_is_not_sent_puts_its_window_back() {
+        let stats = Stats::default();
+        stats.record("put", 4, false);
+        stats.record("put", 4, true);
+        let status = Stmt::new("insert into node_status(node_id) values(?1)", args![7i64]);
+        let mut report = Report::new(7, status.clone());
+        report.window(stats.reserve_window());
+        report.row(&BlockStatsRow {
+            block_id: 1,
+            bytes: 1,
+            objects: 1,
+            garbage: None,
+            requests: Some(2),
+            errors: Some(1),
+            p50_ms: Some(4),
+            p99_ms: Some(4),
+        });
+        assert_eq!(report.stmts().len(), 2);
+        assert_eq!(report.tables(), "node_status, block_stats");
+        assert_eq!(
+            stats.reserve_window().figures().0,
+            0,
+            "reserved: out of the counters"
+        );
+        // (that last reservation was dropped at once: its zero counts went back)
+        drop(report);
+        assert_eq!(
+            stats.reserve_window().figures().0,
+            2,
+            "the unsent report gave it back"
+        );
+        // sent: spent
+        let mut report = Report::new(7, status);
+        report.window(stats.reserve_window());
+        report.sent();
+        assert_eq!(stats.reserve_window().figures(), (0, 0, 0, 0));
+    }
+
+    /// A report row is a table the control database's authority matrix lets a node write (a node's
+    /// token changes only its own reports), and the disk-health row is the statement the heartbeat
+    /// wrote by hand before.
+    #[test]
+    fn every_report_row_is_a_table_a_node_may_write() {
+        use azlin_proto::authority::{table, Role, Verb};
+        for name in [BlockStatsRow::TABLE, DiskHealthRow::TABLE] {
+            let row = table(name).unwrap_or_else(|| panic!("{name} has no row in TABLES"));
+            assert!(
+                row.verbs(Role::Node).has(Verb::ADD),
+                "{name}: a node adds to it"
+            );
+        }
+        let smart = super::super::repair::Smart {
+            healthy: true,
+            reallocated: Some(3),
+            pending: None,
+            temp_c: Some(38),
+            power_on_hours: Some(1200),
+            io_errors: Some(0),
+        };
+        let row = DiskHealthRow {
+            disk: "azlin-data3",
+            at: UnixSecs::new(1_700_000_000),
+            healthy: false,
+            smart: &smart,
+        };
+        let by_hand = Stmt::new(
+            "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            args![
+                7i64,
+                "azlin-data3".to_string(),
+                1_700_000_000i64,
+                false,
+                smart.reallocated,
+                smart.pending,
+                smart.temp_c,
+                smart.power_on_hours,
+                smart.io_errors
+            ],
+        );
+        let built = row.stmt(7);
+        assert_eq!(built.sql, by_hand.sql);
+        assert_eq!(built.args, by_hand.args);
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
