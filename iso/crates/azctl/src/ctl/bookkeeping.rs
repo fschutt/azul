@@ -1019,8 +1019,28 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8], what: &str) -> anyhow::Resul
     })
 }
 
+/// The check an export of a year that is not closed carries: the closing bookings the year-end
+/// computes are in no record, so they are not in the export (REVIEW28 C6-21).
+#[must_use]
+pub fn unclosed_year_check(ye: &YearEnd) -> Option<Check> {
+    if ye.posted || ye.closing.is_empty() {
+        return None;
+    }
+    Some(Check {
+        level: Level::Warn,
+        text: format!(
+            "the year {} is not closed (`finance yearend --post`): the {} closing booking(s) it would post are in no record and not in this export; export again after it",
+            ye.year,
+            ye.closing.len()
+        ),
+    })
+}
+
 /// `finance export --year Y --out DIR`: the whole books of a year for an auditor or another
-/// program: the bookings, the asset register, the invoices (plain CSV), the DATEV batch.
+/// program: the bookings, the asset register, the invoices (plain CSV), the DATEV batch. The
+/// bookings are those of the books journal: the closing bookings of a year that is not posted
+/// were computed, never recorded, and a DATEV batch holding them imported twice (before and after
+/// the post) books them twice (REVIEW28 C6-21).
 pub async fn export_cmd(
     ctl: &Ctl,
     env: &str,
@@ -1029,7 +1049,8 @@ pub async fn export_cmd(
 ) -> anyhow::Result<FilesDoc> {
     let b = load(ctl, env).await?;
     let year = year.unwrap_or(b.today.year() - 1);
-    let (_, all) = b.yearend(year);
+    let (ye, _) = b.yearend(year);
+    let all = b.bookings(year);
     let (from, to) = (Day::from_ymd(year, 1, 1), Day::from_ymd(year, 12, 31));
     let dir = Path::new(dir);
     std::fs::create_dir_all(dir)?;
@@ -1065,7 +1086,7 @@ pub async fn export_cmd(
             "the purchase invoices with their VAT month",
         )?,
     ];
-    let mut checks = Vec::new();
+    let mut checks: Vec<Check> = unclosed_year_check(&ye).into_iter().collect();
     match azlin_tax::datev::bookings_batch(&in_year, &b.cfg.datev, from, to, now()) {
         Ok(text) => files.push(write_file(
             dir,

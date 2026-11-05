@@ -237,3 +237,78 @@ fn the_month_costs_per_stored_tb_and_per_customer_from_the_invoices_and_the_writ
     let none = month_costs(&invoices, &[], Month::new(2026, 10), 0.0, 0);
     assert_eq!((none.per_tb_cents, none.per_customer_cents), (None, None));
 }
+
+// ---- the export of a year that is not closed ---------------------------------------------------
+
+fn year_end_with_costs(posted_source: Option<&str>) -> YearEnd {
+    let settings = yearend::Settings {
+        closing_costs_cents: 5_000,
+        ..yearend::Settings::default()
+    };
+    let booked: Vec<Booking> = posted_source
+        .map(|source| {
+            vec![Booking {
+                day: d("2025-12-31"),
+                doc: "close".into(),
+                text: "Rückstellung Abschlusskosten".into(),
+                debit: skr04::CLOSING_COSTS.into(),
+                credit: skr04::CLOSING_COST_PROVISION.into(),
+                amount: 5_000,
+                tax: Tax::None,
+                source: source.into(),
+            }]
+        })
+        .unwrap_or_default();
+    yearend::close(&booked, 2025, &settings)
+}
+
+/// REVIEW28 C6-21: the export of a year that was not posted held the closing bookings the
+/// year-end only computed, and said nothing; a DATEV batch imported before and after the post
+/// booked them twice.
+#[test]
+fn c6_21_an_unclosed_year_says_what_the_export_leaves_out() {
+    let open = year_end_with_costs(None);
+    assert!(!open.posted && !open.closing.is_empty());
+    let check = unclosed_year_check(&open).expect("a warning");
+    assert_eq!(check.level, Level::Warn);
+    for part in ["2025", "not closed", "yearend --post", "not in this export"] {
+        assert!(check.text.contains(part), "{part}: {}", check.text);
+    }
+    let closed = year_end_with_costs(Some("close:2025:costs"));
+    assert!(closed.posted && closed.closing.is_empty());
+    assert!(
+        unclosed_year_check(&closed).is_none(),
+        "a posted year has nothing to say"
+    );
+}
+
+/// Through `export_cmd`: the bookings of an unclosed year are the journal's, the computed closing
+/// is not among them, and the check says so.
+#[test]
+fn c6_21_the_export_of_an_unclosed_year_holds_no_computed_closing() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("export");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("finance.toml"),
+        "[company]\nclosing_costs_cents = 5000\n",
+    )
+    .unwrap();
+    let to = out.display().to_string();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let doc = export_cmd(&ctl, "trial", Some(2025), &to).await.unwrap();
+        assert!(
+            doc.checks.iter().any(|c| c.text.contains("not closed")),
+            "{:?}",
+            doc.checks
+        );
+        let csv =
+            std::fs::read_to_string(std::path::Path::new(&to).join("bookings-2025.csv")).unwrap();
+        assert!(
+            !csv.contains("close:2025"),
+            "the computed closing is not exported: {csv}"
+        );
+    });
+}
