@@ -27,6 +27,11 @@ use super::tools::{self, Program};
 const NAME: &str = "azctl";
 const EMAIL: &str = "azctl@localhost";
 
+/// How long a git program may take (a clone of the secrets store, a pull, a push): it is ended
+/// after this, never waited for until a hung connection gives up by itself (REVIEW28 X-AR4-18).
+/// Git is quiet by design (`-q`), so it is not held to a silence.
+const LIMITS: tools::Limits = tools::Limits::overall(std::time::Duration::from_secs(10 * 60));
+
 /// The git program with `args`, in `dir` (none: where azctl runs), for `purpose` ("send the
 /// secrets store to its remote"); its stdout. A run without a terminal (the GUI's) never waits
 /// for a password prompt: git fails at once and says why.
@@ -36,14 +41,21 @@ const EMAIL: &str = "azctl@localhost";
 /// stderr.
 pub fn run(dir: Option<&Path>, args: &[&str], purpose: &str) -> anyhow::Result<String> {
     let mut c = tools::command(Program::Git, purpose)?;
-    c.args(args).stdin(std::process::Stdio::null());
+    c.args(args);
     if let Some(dir) = dir {
         c.current_dir(dir);
     }
     if !crate::ctx::terminal() {
         c.env("GIT_TERMINAL_PROMPT", "0");
     }
-    let o = tools::output(&mut c, Program::Git, purpose)?;
+    // git ends a transfer that crawls by itself too, after a minute below 1 kB/s
+    c.env("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "60");
+    let o = tools::run(&mut c, Program::Git, purpose, LIMITS)?.finished(
+        Program::Git,
+        &args.join(" "),
+        LIMITS,
+    )?;
     if !o.status.success() {
         return Err(tools::failure(Program::Git, &args.join(" "), &o));
     }

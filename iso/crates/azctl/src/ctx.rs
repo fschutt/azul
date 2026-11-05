@@ -565,6 +565,22 @@ pub async fn sleep(d: Duration) -> bool {
     }
 }
 
+/// [`sleep`] for code that is not async (a program's wait loop): waits `d`, or less when the run
+/// is cancelled meanwhile; `true` when it was.
+pub fn sleep_blocking(d: Duration) -> bool {
+    let deadline = std::time::Instant::now() + d;
+    loop {
+        if cancelled() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep((deadline - now).min(CANCEL_POLL));
+    }
+}
+
 /// A multi-thread runtime whose threads work for `run`.
 fn runtime(run: &Arc<Run>) -> std::io::Result<tokio::runtime::Runtime> {
     let started = run.clone();

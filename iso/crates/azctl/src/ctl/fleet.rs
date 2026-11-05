@@ -659,7 +659,6 @@ pub fn flash(
     dry_run: bool,
 ) -> anyhow::Result<Option<String>> {
     use super::tools::{self, Program};
-    use std::io::Write;
 
     check_disks(boot, disks)?;
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
@@ -693,7 +692,11 @@ pub fn flash(
     if pinned {
         std::fs::write(&known, known_hosts_text(ip, host_keys))?;
     }
-    let opts = rescue_ssh_opts(&known, pinned);
+    let mut opts = rescue_ssh_opts(&known, pinned);
+    // a run nobody sits at (the GUI, `--json`, a script) never waits for a password prompt
+    if !crate::ctx::terminal() {
+        opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+    }
     // what a refused or failed copy says: a key other than the named ones is one reason
     let why = if pinned {
         format!(
@@ -709,9 +712,15 @@ pub fn flash(
         .args(&opts)
         .arg(image)
         .arg(format!("root@{ip}:/tmp/azlin-image.img.zst"));
+    let sent = tools::run(&mut copy_image, Program::Scp, copy, COPY_IMAGE)?.finished(
+        Program::Scp,
+        "of the disk image",
+        COPY_IMAGE,
+    )?;
     anyhow::ensure!(
-        tools::status(&mut copy_image, Program::Scp, copy)?.success(),
-        "scp of the disk image failed{why}"
+        sent.status.success(),
+        "scp of the disk image failed{why}{}",
+        tools::said(&sent)
     );
     let mut unverified = None;
     if !pinned {
@@ -761,27 +770,46 @@ pub fn flash(
         .args(&opts)
         .arg(toml_path)
         .arg(format!("root@{ip}:/tmp/node.toml"));
+    let sent = tools::run(&mut copy_toml, Program::Scp, copy, COPY_TOML)?.finished(
+        Program::Scp,
+        "of node.toml",
+        COPY_TOML,
+    )?;
     anyhow::ensure!(
-        tools::status(&mut copy_toml, Program::Scp, copy)?.success(),
-        "scp node.toml failed{why}"
+        sent.status.success(),
+        "scp node.toml failed{why}{}",
+        tools::said(&sent)
     );
-    provision
-        .args(&opts)
-        .arg(format!("root@{ip}"))
-        .arg(&remote)
-        .stdin(std::process::Stdio::piped());
-    let mut child = tools::spawn(&mut provision, Program::Ssh, run)?;
-    // the script goes on ssh's stdin, which `bash -s` reads; closing it ends the script's input
-    let fed = match child.stdin.take() {
-        Some(mut stdin) => stdin.write_all(PROVISION_SCRIPT.as_bytes()),
-        None => Err(std::io::Error::other("ssh took no stdin")),
+    provision.args(&opts).arg(format!("root@{ip}")).arg(&remote);
+    // the script goes on ssh's stdin, which `bash -s` reads; its output is the person's (or the
+    // GUI's log) while it runs
+    let feed = tools::Feed {
+        stdin: Some(PROVISION_SCRIPT.as_bytes()),
+        echo: true,
     };
-    let st = child.wait()?;
+    let ran = tools::run_fed(&mut provision, Program::Ssh, run, PROVISION, feed);
     let _ = std::fs::remove_file(&known);
-    fed.map_err(|e| anyhow::anyhow!("the provisioning script did not reach ssh: {e}"))?;
-    anyhow::ensure!(st.success(), "provisioning script failed{why}");
+    let done = ran?.finished(Program::Ssh, "(the provisioning script)", PROVISION)?;
+    anyhow::ensure!(done.status.success(), "provisioning script failed{why}");
     Ok(unverified)
 }
+
+/// How long the copy of the disk image to the rescue system may take (a few hundred megabytes;
+/// ssh ends a dead link by itself, after [`rescue_ssh_opts`]' alive checks).
+const COPY_IMAGE: super::tools::Limits =
+    super::tools::Limits::overall(std::time::Duration::from_secs(60 * 60));
+
+/// node.toml is a few kilobytes.
+const COPY_TOML: super::tools::Limits =
+    super::tools::Limits::overall(std::time::Duration::from_secs(5 * 60));
+
+/// The provisioning script: the image onto the boot disk (`dd` reports every second), XFS on every
+/// data disk (a big disk takes minutes), the reboot. It prints a line at every step, so a quarter
+/// of an hour without a byte is a script that hangs behind a session that still answers ssh's
+/// alive checks (an `apt-get` that waits for a lock), not a slow disk.
+const PROVISION: super::tools::Limits =
+    super::tools::Limits::overall(std::time::Duration::from_secs(90 * 60))
+        .silent_for(std::time::Duration::from_secs(15 * 60));
 
 /// What a rescue system that the provider named no host key for showed (`seen`: OpenSSH
 /// fingerprints), against the fingerprint the operator named (`given`, read in the provider's
@@ -806,13 +834,28 @@ pub fn unpinned_key(seen: &[String], given: Option<&str>) -> Result<bool, String
 /// system shows is taken and holds for the run.
 pub fn rescue_ssh_opts(known: &Path, pinned: bool) -> Vec<String> {
     let check = if pinned { "yes" } else { "accept-new" };
-    vec![
+    let mut opts = vec![
         "-o".to_string(),
         format!("StrictHostKeyChecking={check}"),
         "-o".to_string(),
         format!("UserKnownHostsFile={}", known.display()),
-    ]
+    ];
+    // a server that stops answering ends the session in a minute, instead of holding the run
+    // (REVIEW28 X-AR4-18)
+    for o in SSH_TIMEOUTS {
+        opts.push("-o".to_string());
+        opts.push(o.to_string());
+    }
+    opts
 }
+
+/// The options that keep ssh and scp from waiting for ever: twenty seconds to connect, and a
+/// session that gets no answer to four checks fifteen seconds apart is over.
+pub const SSH_TIMEOUTS: [&str; 3] = [
+    "ConnectTimeout=20",
+    "ServerAliveInterval=15",
+    "ServerAliveCountMax=4",
+];
 
 /// A known_hosts file that lets `ip` in with `host_keys` alone.
 pub fn known_hosts_text(ip: &str, host_keys: &[String]) -> String {
@@ -1746,7 +1789,10 @@ fn wait_ssh(ip: &str, secs: u64) -> anyhow::Result<()> {
         {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        // a cancelled run stops waiting at once, not after the minutes it would have waited
+        if crate::ctx::sleep_blocking(std::time::Duration::from_secs(5)) {
+            anyhow::bail!("cancelled while waiting for SSH on {ip}");
+        }
     }
     anyhow::bail!("no SSH on {ip} after {secs} s")
 }
