@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::*;
 
 /// An `Api` of the trial environment that answers from the recordings in `dir`.
-fn api_over(dir: &Path) -> Api {
+pub(super) fn api_over(dir: &Path) -> Api {
     let mut api = Api::new(CtlConfig::default(), "trial".into(), false);
     api.transport = Transport::Fixtures {
         dir: dir.to_path_buf(),
@@ -19,9 +19,14 @@ fn api_over(dir: &Path) -> Api {
 }
 
 /// The recorded answer to `GET path` of the platform's API (Cloudflare's folder).
-fn recorded(dir: &Path, path: &str, body: Value) {
+pub(super) fn recorded(dir: &Path, path: &str, body: Value) {
+    recorded_call(dir, "GET", path, body);
+}
+
+/// The recorded answer to `method path` of the platform's API.
+pub(super) fn recorded_call(dir: &Path, method: &str, path: &str, body: Value) {
     let name = format!(
-        "GET {}.json",
+        "{method} {}.json",
         path.trim_start_matches('/').replace(['/', '?'], "_")
     );
     let d = dir.join("cloudflare");
@@ -30,7 +35,7 @@ fn recorded(dir: &Path, path: &str, body: Value) {
 }
 
 /// A page of a Cloudflare list: `items` under `result`, the page it is and how many there are.
-fn page(items: Vec<Value>, page: u64, total_pages: u64) -> Value {
+pub(super) fn page(items: Vec<Value>, page: u64, total_pages: u64) -> Value {
     json!({"success": true, "result": items,
            "result_info": {"page": page, "per_page": 2, "total_pages": total_pages}})
 }

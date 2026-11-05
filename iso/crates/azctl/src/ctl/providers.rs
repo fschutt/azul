@@ -968,6 +968,7 @@ pub fn order_failed(i: u32, count: u32, e: anyhow::Error) -> anyhow::Error {
 
 // ---- Cloudflare: pools, monitors, load balancers, DNS; the failover domain's DNS provider ------------
 
+#[derive(Debug)]
 pub struct LbPlan {
     pub creates: Vec<String>,
     pub updates: Vec<String>,
@@ -1204,6 +1205,107 @@ fn same_name(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(b.trim().trim_end_matches('.'))
 }
 
+/// Cloudflare's zone and account ids for `api`'s environment: the secrets store (or the
+/// configuration, for the zone), else the error that says where to set them. A missing one used to
+/// become the text "zone" or "account" and went to the live API (REVIEW28 C2-14).
+fn cloudflare_ids(api: &Api) -> anyhow::Result<(String, String)> {
+    let env = &api.env;
+    let zone = secrets::provider(&api.cfg, env, "cloudflare", "zone_id")
+        .or_else(|| {
+            api.cfg
+                .envs
+                .get(env)
+                .and_then(|e| e.cloudflare_zone.clone())
+        })
+        .filter(|z| !z.trim().is_empty())
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_CONFIGURED,
+                format!(
+                    "no Cloudflare zone for {env}: `azctl secrets set {env}/cloudflare.zone_id <id>` (or `azctl config set envs.{env}.cloudflare_zone <id>`)"
+                ),
+            )
+        })?;
+    let account = secrets::provider(&api.cfg, env, "cloudflare", "account_id")
+        .filter(|a| !a.trim().is_empty())
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_CONFIGURED,
+                format!(
+                    "no Cloudflare account for {env}: `azctl secrets set {env}/cloudflare.account_id <id>`"
+                ),
+            )
+        })?;
+    Ok((zone, account))
+}
+
+/// A block's pool description: the stamp that says which environment's `lb sync` made the pool
+/// (REVIEW28 C2-9).
+fn pool_description(env: &str, block: &str) -> String {
+    format!("{POOL_STAMP}{env} block {block}")
+}
+
+/// The start of every pool description `lb sync` writes.
+const POOL_STAMP: &str = "azlin ";
+
+/// Whether a pool's origins (Cloudflare's answer, which carries fields that were not sent:
+/// weights, times) are the wanted ones: the same names, each with the address, the enabled flag and
+/// the Host header that were sent (REVIEW28 C2-14: raw JSON never compares equal).
+fn same_origins(have: &Value, want: &Value) -> bool {
+    let (Some(have), Some(want)) = (have.as_array(), want.as_array()) else {
+        return false;
+    };
+    have.len() == want.len()
+        && want.iter().all(|w| {
+            have.iter().any(|h| {
+                h["name"] == w["name"]
+                    && h["address"] == w["address"]
+                    && h["enabled"] == w["enabled"]
+                    && h["header"]["Host"] == w["header"]["Host"]
+            })
+        })
+}
+
+/// A pool of the account that this environment's `lb sync` made (its description says
+/// `azlin <env> block ..`), named `azlin-<env>-..`, that no block wants now.
+fn stale_own_pool(p: &Value, env: &str, wanted: &[String]) -> bool {
+    let Some(name) = p["name"].as_str() else {
+        return false;
+    };
+    name.starts_with(&format!("azlin-{env}-"))
+        && !wanted.iter().any(|w| w == name)
+        && p["description"]
+            .as_str()
+            .is_some_and(|d| d.starts_with(&format!("{POOL_STAMP}{env} block ")))
+}
+
+/// A pool named like this environment's that no block wants and that carries no stamp of any
+/// environment (made by hand, or by a version before the stamp): not deleted.
+fn unstamped_lookalike(p: &Value, env: &str, wanted: &[String]) -> bool {
+    let Some(name) = p["name"].as_str() else {
+        return false;
+    };
+    name.starts_with(&format!("azlin-{env}-"))
+        && !wanted.iter().any(|w| w == name)
+        && !p["description"]
+            .as_str()
+            .is_some_and(|d| d.starts_with(POOL_STAMP))
+}
+
+/// Whether the load balancer `lb` serves only the pools `pools` (ids): its default pools, and its
+/// fallback when it names one, are all among them.
+fn serves_only(lb: &Value, pools: &[&str]) -> bool {
+    let default: Vec<&str> = lb["default_pools"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    !default.is_empty()
+        && default.iter().all(|p| pools.contains(p))
+        && lb["fallback_pool"]
+            .as_str()
+            .is_none_or(|f| f.is_empty() || pools.contains(&f))
+}
+
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
 /// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A
 /// record `n<ID>.s3.<zone>` per node (TTL 1 day; no AAAA, [`NODES_LISTEN_ON_IPV6`]), the
@@ -1212,16 +1314,7 @@ fn same_name(a: &str, b: &str) -> bool {
 /// Decommissioned nodes and blocks are removed.
 pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> {
     let cf = cloudflare();
-    let zone = secrets::provider(&api.cfg, &api.env, "cloudflare", "zone_id")
-        .or_else(|| {
-            api.cfg
-                .envs
-                .get(&api.env)
-                .and_then(|e| e.cloudflare_zone.clone())
-        })
-        .unwrap_or_else(|| "zone".into());
-    let account = secrets::provider(&api.cfg, &api.env, "cloudflare", "account_id")
-        .unwrap_or_else(|| "account".into());
+    let (zone, account) = cloudflare_ids(api)?;
     let domain = api.cfg.domain(&api.env);
     let blocks = ctl.blocks().await?;
     let nodes = ctl.nodes(None).await?;
@@ -1261,22 +1354,32 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         let origins = pool_origins(b, &nodes, &domain);
         let pool_name = format!("azlin-{}-{}", api.env, b.name);
         wanted_pools.push(pool_name.clone());
-        let body = json!({"name": pool_name, "origins": origins, "monitor": monitor_id, "enabled": true, "minimum_origins": 1, "description": format!("block {}", b.name)});
-        match existing_pools.iter().find(|p| p["name"] == pool_name) {
-            Some(p) if p["origins"] != body["origins"] => {
-                plan.updates.push(format!("pool {pool_name}"));
-                api.call(
-                    &cf,
-                    "PUT",
-                    &format!(
-                        "/accounts/{account}/load_balancers/pools/{}",
-                        p["id"].as_str().unwrap_or("")
-                    ),
-                    Some(body),
-                )
-                .await?;
+        let body = json!({"name": pool_name, "origins": origins, "monitor": monitor_id, "enabled": true, "minimum_origins": 1, "description": pool_description(&api.env, &b.name)});
+        let pool_id = match existing_pools.iter().find(|p| p["name"] == pool_name) {
+            Some(p) => {
+                let id = p["id"]
+                    .as_str()
+                    .filter(|i| !i.is_empty())
+                    .map(String::from)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("pool {pool_name}: Cloudflare's list gave it no id")
+                    })?;
+                // the answer carries more than was sent (weights, times): the fields sent are
+                // compared, and the description that stamps the pool as this environment's
+                if !same_origins(&p["origins"], &body["origins"])
+                    || p["description"] != body["description"]
+                {
+                    plan.updates.push(format!("pool {pool_name}"));
+                    api.call(
+                        &cf,
+                        "PUT",
+                        &format!("/accounts/{account}/load_balancers/pools/{id}"),
+                        Some(body),
+                    )
+                    .await?;
+                }
+                id
             }
-            Some(_) => {}
             None => {
                 plan.creates.push(format!("pool {pool_name}"));
                 let r = api
@@ -1287,13 +1390,16 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
                         Some(body),
                     )
                     .await?;
-                let pool_id = r["result"]["id"].as_str().unwrap_or("new").to_string();
-                let lb_name = format!("{}.{domain}", b.name);
-                if !existing_lbs.iter().any(|l| l["name"] == lb_name) {
-                    plan.creates.push(format!("load balancer {lb_name}"));
-                    api.call(&cf, "POST", &format!("/zones/{zone}/load_balancers"), Some(json!({"name": lb_name, "default_pools": [pool_id], "fallback_pool": pool_id, "proxied": false, "ttl": 30, "steering_policy": "random"}))).await?;
-                }
+                r["result"]["id"].as_str().unwrap_or("new").to_string()
             }
+        };
+        // the load balancer is a step of its own: a run that made the pool and stopped (a token
+        // without the zone's load balancing permission, a 5xx) is finished by the next run, and
+        // one deleted in the console is made again (REVIEW28 C2-2)
+        let lb_name = format!("{}.{domain}", b.name);
+        if !existing_lbs.iter().any(|l| l["name"] == lb_name) {
+            plan.creates.push(format!("load balancer {lb_name}"));
+            api.call(&cf, "POST", &format!("/zones/{zone}/load_balancers"), Some(json!({"name": lb_name, "default_pools": [pool_id], "fallback_pool": pool_id, "proxied": false, "ttl": 30, "steering_policy": "random"}))).await?;
         }
     }
     for ((name, typ), content) in &wanted_all {
@@ -1331,15 +1437,48 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             .await?;
         }
     }
-    for p in existing_pools.iter().filter(|p| {
-        p["name"]
-            .as_str()
-            .map(|n| {
-                n.starts_with(&format!("azlin-{}-", api.env))
-                    && !wanted_pools.iter().any(|w| w == n)
-            })
-            .unwrap_or(false)
-    }) {
+    // the pools this environment's own `lb sync` made for a block that is gone (C2-9: a name that
+    // only starts with `azlin-<env>-` is not enough - `azlin-trial-eu-b1` starts with
+    // `azlin-trial-` - the pool carries the environment's stamp); a lookalike without any stamp is
+    // left alone and said
+    let stale: Vec<&Value> = existing_pools
+        .iter()
+        .filter(|p| stale_own_pool(p, &api.env, &wanted_pools))
+        .collect();
+    for p in existing_pools
+        .iter()
+        .filter(|p| unstamped_lookalike(p, &api.env, &wanted_pools))
+    {
+        say!(
+            "pool {}: it looks like one of {} (azlin-{}-...) and carries no stamp of it: left alone; delete it in the Cloudflare console if it is stale",
+            p["name"].as_str().unwrap_or("?"),
+            api.env,
+            api.env
+        );
+    }
+    let stale_ids: Vec<&str> = stale.iter().filter_map(|p| p["id"].as_str()).collect();
+    // a load balancer that serves only stale pools goes first: Cloudflare does not delete a pool
+    // a load balancer still names, and a foreign load balancer is never touched (REVIEW28 C2-2)
+    for l in existing_lbs.iter().filter(|l| serves_only(l, &stale_ids)) {
+        let name = l["name"].as_str().unwrap_or("").to_string();
+        let Some(id) = l["id"].as_str().filter(|i| !i.is_empty()) else {
+            continue;
+        };
+        if confirm(
+            &format!("delete load balancer {name} (its block is no longer in Turso)?"),
+            yes,
+        )? {
+            plan.deletes.push(format!("load balancer {name}"));
+            api.call(
+                &cf,
+                "DELETE",
+                &format!("/zones/{zone}/load_balancers/{id}"),
+                None,
+            )
+            .await?;
+        }
+    }
+    for p in stale {
         let name = p["name"].as_str().unwrap_or("").to_string();
         if confirm(
             &format!("delete pool {name} (block no longer in Turso)?"),
@@ -1628,6 +1767,10 @@ pub async fn status(api: &Api, ctl: &Ctl) -> anyhow::Result<String> {
 #[cfg(test)]
 #[path = "providers_pager_tests.rs"]
 mod pager_tests;
+
+#[cfg(test)]
+#[path = "providers_lb_tests.rs"]
+mod lb_tests;
 
 #[cfg(test)]
 mod tests {

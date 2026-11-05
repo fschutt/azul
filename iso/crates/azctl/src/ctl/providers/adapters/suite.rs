@@ -45,6 +45,9 @@ fn with_providers(mut cfg: CtlConfig, dns_api: &str) -> CtlConfig {
         ),
     );
     e.failover_dns = None;
+    // Cloudflare's ids the recorded answers are filed under (`zones_zone_...`): `lb sync` refuses a
+    // zone or an account it was not given (REVIEW28 C2-14), so the suite gives them
+    e.cloudflare_zone = Some("zone".into());
     cfg
 }
 
@@ -53,6 +56,7 @@ fn api_with(dns_api: &str) -> Api {
         .map(|i| i.join("fixtures"))
         .unwrap_or_default();
     let cfg = with_providers(CtlConfig::load().unwrap_or_default(), dns_api);
+    crate::ctx::set_var("AZLIN_SECRET_DEV_CLOUDFLARE_ACCOUNT_ID", "account");
     let mut api = Api::new(cfg, dev::DEV_ENV.into(), true);
     api.transport = Transport::Fixtures { dir: fixtures };
     api
