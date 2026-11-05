@@ -994,3 +994,228 @@ fn chaos_coverage_counts_are_the_tables_and_a_dagger_is_a_finding_still_open() {
         );
     }
 }
+
+// ---- RF15 gate ar3_3_no_source_text_for_behaviour (O6) -----------------------------------------
+
+/// The needle: a source file included as text.
+const SOURCE_TEXT: &str = "include_str! of a .rs file (source text standing for behaviour)";
+
+/// Why a file still reads a source file as text.
+const WHY_TEXT: &str = "a test reads a source file as text and judges its words or their order (O6): the owner of the file replaces it with a call of the behaviour, or reads the code through pins::gate";
+
+/// The `include_str!("<path>.rs")` of `src`: the path and its line.
+fn included_sources(src: &str) -> Vec<(String, usize)> {
+    tokens(src)
+        .windows(4)
+        .filter_map(|w| match (&w[0].0, &w[1].0, &w[2].0, &w[3].0) {
+            (f, bang, open, Tok::Str(path))
+                if f.is_ident("include_str")
+                    && bang.is_punct('!')
+                    && open.is_punct('(')
+                    && path.ends_with(".rs") =>
+            {
+                Some((path.clone(), w[0].1))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the file reads source through the lexer: a gate (`pins::gate`, `pins::source`).
+fn reads_through_the_lexer(src: &str) -> bool {
+    tokens(src).windows(4).any(|w| {
+        w[0].0.is_ident("pins")
+            && w[1].0.is_punct(':')
+            && w[2].0.is_punct(':')
+            && (w[3].0.is_ident("gate") || w[3].0.is_ident("source"))
+    })
+}
+
+/// The files that include a source file as text and are no gate, with their counts. Only goes down.
+const SOURCE_TEXT_ALLOWS: &[Allow] = &[
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/build.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/fleet.rs",
+        SOURCE_TEXT,
+        2,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/map_tests.rs",
+        SOURCE_TEXT,
+        2,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/relkey.rs",
+        SOURCE_TEXT,
+        2,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/schema_tests.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/testing/chaos.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/testing/chaos_v1.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/testing/s3tests.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azctl/src/ctl/workers_tests.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/panic.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/parse.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/raft/mod.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/s3/tests.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/startup.rs",
+        SOURCE_TEXT,
+        4,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/status.rs",
+        SOURCE_TEXT,
+        3,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/util/logging.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+    Allow::exactly(
+        "iso/crates/azlin-proto/src/tests/watcher_rows_tests.rs",
+        SOURCE_TEXT,
+        1,
+        WHY_TEXT,
+    ),
+];
+
+/// Every `.rs` file under `iso/crates` (test files included: the sites are in them).
+fn crate_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, repo: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let rd = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for e in rd {
+            let p = e
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+                .path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if p.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    walk(&p, repo, out);
+                }
+            } else if name.ends_with(".rs") {
+                let text =
+                    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+                let rel = p
+                    .strip_prefix(repo)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, text));
+            }
+        }
+    }
+    let repo = gate::repo();
+    let mut out = Vec::new();
+    walk(&repo.join("iso/crates"), &repo, &mut out);
+    out
+}
+
+/// The reader finds a source included as text, in a comment-free reading, and a file that reads
+/// source through the lexer is told from one that does not.
+#[test]
+fn ar3_3_the_source_text_reader_finds_an_included_rs_file_and_a_lexer_reader() {
+    let src = "// include_str!(\"in_a_comment.rs\")\nfn a() {\n    let s = include_str!(\"fleet.rs\");\n    let t = include_str!(\"../data.json\");\n    let u = include_str!(concat!(env!(\"X\"), \"/b.rs\"));\n    let v = include_str!(\n        \"../../x.rs\");\n}\n";
+    assert_eq!(
+        included_sources(src),
+        [("fleet.rs".to_string(), 3), ("../../x.rs".to_string(), 6)]
+    );
+    assert!(reads_through_the_lexer(
+        "use azlin_proto::pins::gate::{self, Gate};\n"
+    ));
+    assert!(reads_through_the_lexer(
+        "use azlin_proto::pins::source::lex;\n"
+    ));
+    assert!(!reads_through_the_lexer(
+        "use azlin_proto::pins;\nfn f() { pins::updating(); }\n"
+    ));
+}
+
+/// RF15 `ar3_3_no_source_text_for_behaviour` (O6: 24 weak-test notes): a test that includes a
+/// source file as text and judges its words or their order stands for behaviour it never ran - a
+/// renamed variable or a moved line fails it, a changed behaviour passes it. A gate that reads the
+/// code through `pins::gate` is the exception (it is a source gate by design); every other site
+/// is a row of a table whose counts only go down, so the sites are replaced by calls, never added.
+#[test]
+fn ar3_3_no_source_text_for_behaviour() {
+    let sources = crate_sources();
+    assert!(sources.len() > 400, "the scan read {} files", sources.len());
+    let mut found = Vec::new();
+    for (rel, text) in &sources {
+        if reads_through_the_lexer(text) {
+            continue;
+        }
+        for (path, line) in included_sources(text) {
+            found.push(Hit {
+                rel: rel.clone(),
+                line,
+                needle: SOURCE_TEXT.to_string(),
+                text: format!("include_str!(\"{path}\")"),
+            });
+        }
+    }
+    let wrong = gate::judge(&found, SOURCE_TEXT_ALLOWS);
+    assert!(
+        wrong.is_empty(),
+        "a source file included as text (call the behaviour, or read the code through pins::gate): {} finding(s):\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
