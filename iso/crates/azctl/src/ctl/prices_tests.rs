@@ -682,8 +682,7 @@ fn c6_13_a_book_that_did_not_read_is_an_error_not_the_seeds_tiers() {
         broken.store(true, Ordering::SeqCst);
         let err = ladder_tier_ids(&ctl, "trial")
             .await
-            .err()
-            .expect("a book that did not read is an error");
+            .expect_err("a book that did not read is an error");
         assert!(!format!("{err:#}").is_empty());
     });
 }
@@ -710,8 +709,7 @@ fn c6_14_a_reset_whose_store_fails_keeps_the_stored_rates() {
         };
         let err = rates_update(&ctl, &update, false, true)
             .await
-            .err()
-            .expect("the franc is refused");
+            .expect_err("the franc is refused");
         assert!(format!("{err:#}").contains("refuses CHF"), "{err:#}");
         let left = ctl
             .client

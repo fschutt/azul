@@ -194,7 +194,7 @@ fn item1_reads_an_older_text_row_as_unknown_when_it_found_nothing_and_as_bad_whe
     let ok_suite = [suite_detail("processes", 0)];
     let old_clean = "b1: 40 objects, 0 wrong, 0 unreadable, 0 missing".to_string();
     let old_bad = "b1: 40 objects, 2 wrong, 0 unreadable, 0 missing".to_string();
-    let (state, evidence) = verify_item(&[old_clean.clone()], &ok_suite);
+    let (state, evidence) = verify_item(std::slice::from_ref(&old_clean), &ok_suite);
     assert_eq!(
         state,
         State::NotHeld,

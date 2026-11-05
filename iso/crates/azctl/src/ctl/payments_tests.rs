@@ -377,8 +377,7 @@ fn c6_11_a_mandate_whose_events_all_carry_a_decision_is_not_overwritten() {
         seed_mandate(&ctl, &[(1, "sepa_return", Some(accepted.as_str()))]).await;
         let refused = stop_mandate(&ctl, 1, true, false)
             .await
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         let said = format!("{refused:#}");
         assert!(said.contains("no event left"), "{said}");
         assert_eq!(action_of(&ctl, 1).await.as_deref(), Some(accepted.as_str()));
@@ -585,8 +584,7 @@ fn c6_5_a_refund_that_may_have_applied_keeps_its_request() {
                 false,
             )
             .await
-            .err()
-            .expect("the outcome is unknown");
+            .expect_err("the outcome is unknown");
             let said = format!("{failed:#}");
             assert!(
                 said.contains("unknown") && said.contains("--retry"),
@@ -623,8 +621,7 @@ fn c6_5_a_refusal_undoes_the_request() {
                 false,
             )
             .await
-            .err()
-            .expect("refused");
+            .expect_err("refused");
             let said = format!("{refused:#}");
             assert!(said.contains("did not refund"), "{status}: {said}");
             assert_eq!(out::kind_of(&refused), out::REFUSED, "{status}: {said}");
@@ -648,14 +645,12 @@ fn c6_5_a_retry_asks_again_with_the_same_key() {
         let (view, ask) = (the_checkout(), the_ask());
         ask_refund(&ctl, &provider, &http, &view, &ask, false)
             .await
-            .err()
-            .expect("unknown");
+            .expect_err("unknown");
         assert_eq!(requests(&ctl).await, 1);
         // asked again without --retry: refused, and the provider is not asked
         let twice = ask_refund(&ctl, &provider, &http, &view, &ask, false)
             .await
-            .err()
-            .expect("asked before");
+            .expect_err("asked before");
         let said = format!("{twice:#}");
         assert!(
             said.contains("asked for before") && said.contains("--retry"),
@@ -690,12 +685,10 @@ fn c6_5_a_refused_retry_keeps_the_note_of_the_earlier_ask() {
         let (view, ask) = (the_checkout(), the_ask());
         ask_refund(&ctl, &provider, &http, &view, &ask, false)
             .await
-            .err()
-            .expect("unknown");
+            .expect_err("unknown");
         let refused = ask_refund(&ctl, &provider, &http, &view, &ask, true)
             .await
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         let said = format!("{refused:#}");
         assert!(
             said.contains("did not refund") && said.contains("earlier ask"),

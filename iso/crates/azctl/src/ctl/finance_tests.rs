@@ -1215,8 +1215,7 @@ fn c6_2_recording_the_payment_day_adds_no_second_row() {
         // again: refused, nothing changes
         let again = filed(&ctl, "trial", &paid, true, false)
             .await
-            .err()
-            .expect("recorded already");
+            .expect_err("recorded already");
         assert!(
             format!("{again:#}").contains("recorded already as #1"),
             "{again:#}"
@@ -1227,8 +1226,7 @@ fn c6_2_recording_the_payment_day_adds_no_second_row() {
         };
         let changed = filed(&ctl, "trial", &other, true, false)
             .await
-            .err()
-            .expect("a recorded fact is not changed");
+            .expect_err("a recorded fact is not changed");
         assert!(
             format!("{changed:#}").contains("not changed"),
             "{changed:#}"
@@ -1249,8 +1247,7 @@ fn c6_2_a_corrected_ustva_replaces_the_return_in_effect_and_an_oss_quarter_is_fi
         // without --corrected the period is refused ...
         let refused = filed(&ctl, "trial", &first, true, false)
             .await
-            .err()
-            .expect("recorded already");
+            .expect_err("recorded already");
         assert!(
             format!("{refused:#}").contains("--corrected"),
             "{refused:#}"
@@ -1282,8 +1279,7 @@ fn c6_2_a_corrected_ustva_replaces_the_return_in_effect_and_an_oss_quarter_is_fi
             };
             filed(&ctl, "trial", &again, true, false)
                 .await
-                .err()
-                .expect("an OSS quarter is filed once");
+                .expect_err("an OSS quarter is filed once");
         }
         assert_eq!(filed_rows(&ctl).await.len(), 3);
     });

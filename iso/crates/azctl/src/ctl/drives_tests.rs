@@ -134,8 +134,7 @@ fn c6_9_a_ban_whose_share_manifests_cannot_be_listed_changes_nothing() {
         ctl.client.execute(insert, vec![]).await.unwrap();
         let refused = ban(&ctl, "d-x", "abuse", 24, false, true, false)
             .await
-            .err()
-            .expect("a failed listing stops the ban");
+            .expect_err("a failed listing stops the ban");
         let said = format!("{refused:#}");
         assert!(
             said.contains("could not be listed") && said.contains("--without-share-blocks"),
@@ -216,7 +215,7 @@ fn c6_10_the_blocks_beyond_the_transactions_size_follow_in_batches() {
     );
     let (nothing, nowhere) = block_batches::<u32>(&[], 200);
     assert!(nothing.is_empty() && nowhere.is_empty());
-    assert!(BAN_TX_BLOCKS >= 1);
+    const _: () = assert!(BAN_TX_BLOCKS >= 1);
 }
 
 // ---- a ban and its lifting, through the database (REVIEW28 C6-TS4) -------------------------------
@@ -308,8 +307,7 @@ fn c6_ts4_a_ban_is_written_and_lifted() {
         // banned already: refused, nothing moves
         let again = ban(&ctl, "d-x", "abuse", 48, true, true, false)
             .await
-            .err()
-            .expect("banned already");
+            .expect_err("banned already");
         assert!(format!("{again:#}").contains("banned already"), "{again:#}");
         assert_eq!(drive_ban_until(&ctl).await, Some(until));
         // the ban is lifted
@@ -320,8 +318,7 @@ fn c6_ts4_a_ban_is_written_and_lifted() {
         assert!(log.contains(&"unban".to_string()), "{log:?}");
         let nothing = unban(&ctl, "d-x", true, false)
             .await
-            .err()
-            .expect("not banned");
+            .expect_err("not banned");
         assert!(format!("{nothing:#}").contains("not banned"), "{nothing:#}");
     });
 }

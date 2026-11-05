@@ -391,14 +391,12 @@ pub fn read_drill(detail: &str) -> Option<DrillRow> {
         .strip_suffix(" checks failed")
         .and_then(|n| n.parse::<u64>().ok());
     let ok = if rest.starts_with("ok: ") {
-        true
+        Some(true)
     } else if rest.starts_with("FAILED: ") {
-        false
-    } else if let Some(n) = failed_checks {
-        n == 0
+        Some(false)
     } else {
-        return None;
-    };
+        failed_checks.map(|n| n == 0)
+    }?;
     Some(DrillRow {
         v: 0,
         block: block.to_string(),

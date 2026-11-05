@@ -355,8 +355,7 @@ fn c6_3_a_failure_between_the_closing_bookings_leaves_no_half_closed_year() {
         ctl.client.execute(refuse, vec![]).await.unwrap();
         let failed = yearend_post(&ctl, "trial", Some(2025), true, false)
             .await
-            .err()
-            .expect("the closing record is refused");
+            .expect_err("the closing record is refused");
         assert!(format!("{failed:#}").contains("refused"), "{failed:#}");
         assert_eq!(
             books_count(&ctl, books::kind::MANUAL).await,
@@ -384,8 +383,7 @@ fn c6_3_a_failure_between_the_closing_bookings_leaves_no_half_closed_year() {
         // and a year is closed once
         let again = yearend_post(&ctl, "trial", Some(2025), true, false)
             .await
-            .err()
-            .expect("closed already");
+            .expect_err("closed already");
         assert!(format!("{again:#}").contains("closed already"));
     });
 }
@@ -411,8 +409,7 @@ fn c6_3_append_many_chains_its_records_and_holds_at_the_head_read() {
         // a writer that read the books when they ended at 2 (a second writer came after it)
         let stale = append_after(&ctl, 2, day, books::kind::MANUAL, "{}".to_string())
             .await
-            .err()
-            .expect("the head moved");
+            .expect_err("the head moved");
         assert!(
             format!("{stale:#}").contains("changed meanwhile"),
             "{stale:#}"
@@ -457,8 +454,7 @@ fn c6_19_invoice_add_refuses_the_same_supplier_and_number() {
         again.supplier = "rack rental b.v.".into();
         let refused = invoice_add(&ctl, &again, true, false)
             .await
-            .err()
-            .expect("a duplicate");
+            .expect_err("a duplicate");
         let said = format!("{refused:#}");
         assert!(
             said.contains("recorded already") && said.contains(&format!("#{seq}")),
@@ -482,8 +478,7 @@ fn c6_19_invoice_add_refuses_the_same_supplier_and_number() {
         // an invoice is cancelled once
         let twice = invoice_storno(&ctl, seq, "again", true, false)
             .await
-            .err()
-            .expect("cancelled already");
+            .expect_err("cancelled already");
         assert!(format!("{twice:#}").contains("cancelled already"));
         assert_eq!(books_count(&ctl, books::kind::STORNO).await, 1);
     });
@@ -780,8 +775,7 @@ fn c6_4_a_failed_record_after_a_send_says_sent() {
             let via = Sent::answering("<Antwort><TransferTicket>T-77</TransferTicket></Antwort>");
             let failed = submit_via(&ctl, &october(), false, false, &via)
                 .await
-                .err()
-                .expect("the filing could not be recorded");
+                .expect_err("the filing could not be recorded");
             let said = format!("{failed:#}");
             assert!(said.starts_with("SENT"), "{said}");
             assert!(
@@ -834,8 +828,7 @@ fn c6_4_the_recorded_row_is_the_envelopes_and_a_recorded_return_is_not_sent_agai
         // sent again: refused before the send, as is the E-Bilanz of a year that has its row
         let again = submit_via(&ctl, &october(), false, false, &via)
             .await
-            .err()
-            .expect("recorded already");
+            .expect_err("recorded already");
         assert!(
             format!("{again:#}").contains("recorded already as #1"),
             "{again:#}"
@@ -880,8 +873,7 @@ fn c6_4_an_ebilanz_of_a_year_recorded_already_is_refused_before_the_send() {
             &via,
         )
         .await
-        .err()
-        .expect("recorded already");
+        .expect_err("recorded already");
         assert!(
             format!("{refused:#}").contains("recorded already as #1"),
             "{refused:#}"

@@ -283,8 +283,7 @@ fn c6_8_a_failed_reason_leaves_the_checkout_waiting() {
             false,
         )
         .await
-        .err()
-        .expect("the event is refused");
+        .expect_err("the event is refused");
         assert!(format!("{failed:#}").contains("refused"), "{failed:#}");
         assert_eq!(
             status_in_db(&ctl, &id).await,
@@ -317,8 +316,7 @@ fn c6_8_a_failed_reason_leaves_the_checkout_waiting() {
         // rejected once: a second reject is refused and writes nothing
         let again = reject(&ctl, &cfg, "dev", &letter, "again", true, false)
             .await
-            .err()
-            .expect("rejected already");
+            .expect_err("rejected already");
         assert!(
             format!("{again:#}").contains("rejected already"),
             "{again:#}"
@@ -353,8 +351,7 @@ fn c6_8_a_plan_and_a_refused_reject_write_nothing() {
         let other = tcash::activation_code(b"another key", &id, 1188, "EUR").unwrap();
         let refused = reject(&ctl, &cfg, "dev", &other, "not enough", true, false)
             .await
-            .err()
-            .expect("the MAC is wrong");
+            .expect_err("the MAC is wrong");
         assert!(format!("{refused:#}").contains("MAC"), "{refused:#}");
         assert_eq!(status_in_db(&ctl, &id).await, tcash::AWAITING);
         assert!(reasons_of(&ctl, &id).await.is_empty());
@@ -404,8 +401,7 @@ fn c6_ts4_cash_activate_posts_the_signed_paid_event() {
         // less than the price, without --accept-short: refused, nothing posted
         let short = activate(&ctl, &cfg, "dev", &letter, 500, false, true, false)
             .await
-            .err()
-            .expect("short");
+            .expect_err("short");
         assert!(format!("{short:#}").contains("--accept-short"), "{short:#}");
         // the plan posts nothing either
         let plan = activate(&ctl, &cfg, "dev", &letter, 1188, false, true, true)
@@ -417,8 +413,7 @@ fn c6_ts4_cash_activate_posts_the_signed_paid_event() {
         refuse.store(true, std::sync::atomic::Ordering::SeqCst);
         let down = activate(&ctl, &cfg, "dev", &letter, 1188, false, true, false)
             .await
-            .err()
-            .expect("the server answered 500");
+            .expect_err("the server answered 500");
         assert!(format!("{down:#}").contains("answered 500"), "{down:#}");
         assert_eq!(out::kind_of(&down), out::FAILED);
         refuse.store(false, std::sync::atomic::Ordering::SeqCst);
