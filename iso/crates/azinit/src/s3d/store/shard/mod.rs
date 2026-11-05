@@ -918,6 +918,36 @@ impl ShardStore {
             .collect()
     }
 
+    /// The map ids of the disks the store knows and does not serve now: detached, being opened or
+    /// lost on a failed rejoin. A failed open disk is not among them (its shards are out of reach
+    /// anyway). A sweep of the delete queues that ran while any was away is not a whole one
+    /// (REVIEW28 B3-3 step 2).
+    pub fn not_serving(&self) -> Vec<u32> {
+        let mut ids: BTreeSet<u32> = BTreeSet::new();
+        ids.extend(
+            self.detached
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .keys()
+                .copied(),
+        );
+        ids.extend(
+            self.lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .keys()
+                .copied(),
+        );
+        ids.extend(
+            self.opening
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .copied(),
+        );
+        ids.into_iter().filter(|id| !self.has_disk(*id)).collect()
+    }
+
     /// Whether map disk `id` is open and failed.
     pub fn is_failed(&self, id: u32) -> bool {
         self.disk(id)

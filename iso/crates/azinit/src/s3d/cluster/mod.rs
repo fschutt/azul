@@ -374,6 +374,16 @@ impl Client {
         rpc::Ping::decode(&body).map_err(ClusterError::Decode)
     }
 
+    /// `/rpc/gc`: the leader time before which the peer's last clean sweep of the delete queues
+    /// had seen every row (none: no clean sweep yet). An old release answers 404.
+    pub async fn gc_swept(&self, node: u64) -> Result<Option<i64>, ClusterError> {
+        let url = self.url(node, "/rpc/gc")?;
+        let body = self
+            .send(self.http.get(url), Duration::from_secs(3))
+            .await?;
+        rpc::decode(&body).map_err(ClusterError::Decode)
+    }
+
     pub async fn put_piece(
         &self,
         node: u64,

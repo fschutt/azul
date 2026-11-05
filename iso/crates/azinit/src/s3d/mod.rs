@@ -1329,12 +1329,13 @@ impl Node {
                 let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
                     rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
-                let r = self
-                    .raft
-                    .handle()
-                    .append_entries(req)
-                    .await
-                    .map_err(internal)?;
+                let Some(raft) = self.raft.handle() else {
+                    return Err((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "raft core not running".into(),
+                    ));
+                };
+                let r = raft.append_entries(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {
@@ -1348,13 +1349,14 @@ impl Node {
                 let req: openraft::raft::InstallSnapshotRequest<raft::TypeConfig> =
                     rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft snapshot", req.vote.leader_id.voted_for())?;
+                let Some(raft) = self.raft.handle() else {
+                    return Err((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "raft core not running".into(),
+                    ));
+                };
                 #[allow(deprecated)]
-                let r = self
-                    .raft
-                    .handle()
-                    .install_snapshot(req)
-                    .await
-                    .map_err(internal)?;
+                let r = raft.install_snapshot(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("PUT", "/rpc/piece") => {
@@ -1464,6 +1466,7 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&p)))
             }
+            ("GET", "/rpc/gc") => Ok(Bytes::from(rpc::encode(&self.gc.swept_from()))),
             (_, p) if p.starts_with(azlin_proto::shard::PREFIX) => {
                 let Some(svc) = self.shards.get() else {
                     return Err((

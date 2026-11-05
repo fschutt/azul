@@ -8,10 +8,10 @@
 //! only through its commit and never comes back once its last reference went), drops the shards
 //! of those chunks from all its disks (a tombstone each, synced; a group of them per fdatasync),
 //! and compaction later gives the space back. The leader ends the queues' rows a day after they
-//! were queued ([`RaftRequest::GcDone`]), when every running server should have long dropped them:
-//! no server's progress is consulted, so a server that is down or detached for more than a day, or
-//! far slower than its queue, keeps shards nobody will name again (REVIEW28 B3-3 step 2 would end
-//! the rows by the sweeps the servers finished; it is not built).
+//! were queued ([`RaftRequest::GcDone`]), held back by the sweeps the servers finished: a server
+//! reports the leader time at which its last clean sweep of the queues began (`GET /rpc/gc`),
+//! and no row that a server has not swept ends, until [`GC_HOLD_MAX`] (a server gone for good must
+//! not pin the rows for ever; REVIEW28 B3-3 step 2).
 //!
 //! Not here: the weekly Bloom sweep for shards a server missed (it was down all that day), and
 //! the client's reconcile of its own leaked objects.
@@ -48,6 +48,12 @@ pub const GC_EVERY: Duration = Duration::from_secs(300);
 /// How long a queued row stays: every running server drops its shards within minutes, and the
 /// leader ends the rows after this.
 pub const GC_GRACE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
+/// The longest the rows of the delete queues are held for a server that has not finished a clean
+/// sweep since: then the clock rule ends them all.
+pub const GC_HOLD_MAX: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
+/// The margin taken off a sweep's start time: rows queued within it may not have been in the
+/// first page's snapshot of a lagging server.
+const SWEEP_MARGIN: i64 = 60;
 /// The most chunk ids one ended session can have used: a PUT or a part is at most 5 GiB, 1280
 /// chunks of 4 MiB, and one Raft entry takes no more than this.
 const ORPHAN_IDS_MAX: u32 = super::raft::MAX_CHUNKS_PER_ENTRY as u32;
@@ -156,6 +162,8 @@ pub struct GcState {
     /// A pass now instead of at the next [`GC_EVERY`].
     pub wake: tokio::sync::Notify,
     last: std::sync::Mutex<Option<Pass>>,
+    /// The leader time (less [`SWEEP_MARGIN`]) at which the last clean sweep began; 0 = none.
+    swept_from: std::sync::atomic::AtomicI64,
 }
 
 /// One pass over the queues: the admin document's type.
@@ -164,6 +172,19 @@ pub use azlin_proto::admin_doc::GcPass as Pass;
 impl GcState {
     fn record(&self, pass: Pass) {
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(pass);
+    }
+
+    /// Rows queued before this had been seen by this server's last clean sweep; none before the
+    /// first one. The answer of `GET /rpc/gc`.
+    pub fn swept_from(&self) -> Option<i64> {
+        match self.swept_from.load(Ordering::Relaxed) {
+            0 => None,
+            t => Some(t),
+        }
+    }
+
+    fn set_swept_from(&self, t: i64) {
+        self.swept_from.store(t.max(1), Ordering::Relaxed);
     }
 
     /// The last pass, for `/admin/status` `store_v1.gc`.
@@ -510,6 +531,10 @@ struct Sweep {
     named: HashSet<[u8; 16]>,
     over: bool,
     oldest: Option<i64>,
+    /// The group's leader time when the sweep's first page was read.
+    began: Option<i64>,
+    /// A pass of the sweep had an error, or a disk was away: the sweep is not a whole one.
+    dirty: bool,
 }
 
 impl Sweep {
@@ -543,6 +568,7 @@ pub async fn gc_loop(node: Arc<Node>) {
     let mut saved_generation = done.generation();
     let mut saved_at = 0i64;
     let mut ended_at = 0i64;
+    let mut asked_at = 0i64;
     let mut cursor = QueueCursor::Start;
     let mut sweep = Sweep::default();
     // the oldest row of the last whole sweep
@@ -564,12 +590,19 @@ pub async fn gc_loop(node: Arc<Node>) {
             continue;
         };
         let from = cursor;
-        let q = match node
+        let (q, began) = match node
             .sm
-            .read(move |db| queued_page(db, from, PASS_CHUNKS))
+            .read(move |db| -> Result<(Queues, Option<i64>), MetaError> {
+                let began = if from == QueueCursor::Start {
+                    Some(db.leader_time()?)
+                } else {
+                    None
+                };
+                Ok((queued_page(db, from, PASS_CHUNKS)?, began))
+            })
             .await
         {
-            Ok(q) => q,
+            Ok(qb) => qb,
             Err(e) => {
                 log::warn!(target: "azlin::gc", "the delete queues do not read: {e}");
                 continue;
@@ -577,8 +610,12 @@ pub async fn gc_loop(node: Arc<Node>) {
         };
         if from == QueueCursor::Start {
             sweep = Sweep::default();
+            sweep.began = began;
         }
         sweep.add(&q);
+        if !svc.store.not_serving().is_empty() {
+            sweep.dirty = true;
+        }
         let mut pass = Pass {
             at: UnixSecs::new(crate::util::now()),
             queued: q.chunks.len() as u64,
@@ -587,6 +624,9 @@ pub async fn gc_loop(node: Arc<Node>) {
         let work = done.pass(&svc.store, &q.chunks).await;
         pass.dropped = work.dropped;
         pass.errors = work.errors.len();
+        if !work.errors.is_empty() {
+            sweep.dirty = true;
+        }
         if work.dropped > 0 {
             log::info!(
                 target: "azlin::gc",
@@ -611,6 +651,9 @@ pub async fn gc_loop(node: Arc<Node>) {
                 done.keep_only(&sweep.named);
             }
             swept_oldest = sweep.oldest;
+            if let (false, Some(began)) = (sweep.dirty, sweep.began) {
+                node.gc.set_swept_from(began.saturating_sub(SWEEP_MARGIN));
+            }
             sweep = Sweep::default();
         }
         let t_now = crate::util::now();
@@ -653,8 +696,15 @@ pub async fn gc_loop(node: Arc<Node>) {
         };
         let time_sync_failed =
             super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some();
-        if let Some(before) = gc_ends_before(t, oldest, ended_at, time_sync_failed) {
-            if node.raft.is_leader().await {
+        if gc_ends_before(t, oldest, ended_at, time_sync_failed).is_some()
+            && t.saturating_sub(asked_at) >= GC_EVERY.as_secs() as i64
+            && node.raft.is_leader().await
+        {
+            asked_at = t;
+            let reports = sweep_reports(&node).await;
+            let before = gc_end_before(t, GC_GRACE_SECS, GC_HOLD_MAX, &reports);
+            // the rows older than what every server swept
+            if oldest.is_some_and(|o| o < before) {
                 match node.propose(RaftRequest::GcDone { before }).await {
                     Ok(_) => ended_at = t,
                     Err(e) => log::info!(
@@ -665,6 +715,39 @@ pub async fn gc_loop(node: Arc<Node>) {
             }
         }
     }
+}
+
+/// Where the leader ends the delete queues: the clock rule, held back by any server that has not
+/// completed a clean sweep since (`None`: it did not say), but never further back than `hold` (a
+/// server gone for good must not pin the rows for ever).
+pub fn gc_end_before(t: i64, grace: Secs, hold: Secs, swept_from: &[Option<i64>]) -> i64 {
+    let by_clock = t.saturating_sub(grace.to_i64());
+    let progress = swept_from
+        .iter()
+        .map(|s| s.unwrap_or(i64::MIN))
+        .min()
+        .unwrap_or(by_clock);
+    by_clock.min(progress).max(t.saturating_sub(hold.to_i64()))
+}
+
+/// What each server of the map says it has swept: this one's own, and the others' over
+/// `GET /rpc/gc` (an old release answers 404, an unreachable one nothing: both `None`, which holds
+/// the rows until [`GC_HOLD_MAX`]). Without a map nothing is known and the rows are held.
+async fn sweep_reports(node: &Node) -> Vec<Option<i64>> {
+    let mut reports = vec![node.gc.swept_from()];
+    let Some(current) = node.control.map().and_then(|m| m.current()) else {
+        reports.push(None);
+        return reports;
+    };
+    for s in current
+        .map
+        .servers
+        .iter()
+        .filter(|s| u64::from(s.id) != node.node_id)
+    {
+        reports.push(node.cluster.gc_swept(u64::from(s.id)).await.ok().flatten());
+    }
+    reports
 }
 
 /// Where the leader ends the delete queues' rows now: a day before `t`, when some row is older
@@ -1303,6 +1386,36 @@ mod tests {
             "once an hour"
         );
         assert_eq!(gc_ends_before(t, old, t - 3600, false), Some(t - day));
+    }
+
+    /// REVIEW28 B3-3 step 2: the queues end at the sweep every server finished, not at the clock.
+    #[test]
+    fn b3_3_the_queues_end_at_the_sweep_every_server_finished_not_at_the_clock() {
+        let t = 100 * 86_400;
+        let g = GC_GRACE_SECS;
+        let h = GC_HOLD_MAX;
+        let day = g.to_i64();
+        assert_eq!(
+            gc_end_before(t, g, h, &[Some(t - 3600), Some(t - 10)]),
+            t - day,
+            "all swept after the clock rule"
+        );
+        assert_eq!(
+            gc_end_before(t, g, h, &[Some(t - 3600), Some(t - 30 * 3600)]),
+            t - 30 * 3600,
+            "one server is 30 h behind"
+        );
+        assert_eq!(
+            gc_end_before(t, g, h, &[Some(t - 10), None]),
+            t - h.to_i64(),
+            "a server that did not say holds the rows to the cap"
+        );
+        assert_eq!(
+            gc_end_before(t, g, h, &[Some(t - 40 * 86_400)]),
+            t - h.to_i64(),
+            "never further back than the cap"
+        );
+        assert_eq!(gc_end_before(t, g, h, &[]), t - day, "no reports");
     }
 
     /// REVIEW28 B3-7: the dropped-chunks memory was capped in chunks, and a chunk is one record

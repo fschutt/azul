@@ -98,8 +98,11 @@ pub(crate) fn write_outcome(
 /// This node's Raft instance.
 pub struct RaftNode {
     /// The openraft handle ([`RaftNode::handle`]). A core that a storage failure stopped is
-    /// started anew in its place ([`keep_running`]).
-    raft: std::sync::RwLock<Raft<TypeConfig>>,
+    /// started anew in its place ([`keep_running`]); none while a start did not succeed (an entry
+    /// that cannot apply yet, a full disk): the node stays up and tries again (REVIEW28 B5-4).
+    raft: std::sync::RwLock<Option<Raft<TypeConfig>>>,
+    /// Why the last start of a core failed; none while one runs.
+    last_start_error: std::sync::Mutex<Option<String>>,
     /// What a new core starts from: the same log and state machine.
     id: u64,
     config: Arc<Config>,
@@ -253,6 +256,11 @@ impl Words {
 
 /// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
 /// the core keeps stopping, so writes come back within half a minute of the cause going away.
+/// How long the first start of a core may take before the node stays up without one and
+/// tries again: `Raft::new` can wait inside openraft's start for a snapshot that has no room.
+const START_WAIT: Duration = Duration::from_secs(60);
+/// What a call that needs the core answers while none runs.
+const NO_CORE: &str = "this node's Raft is not running";
 const RESTART_FIRST: Duration = Duration::from_secs(2);
 const RESTART_MAX: Duration = Duration::from_secs(30);
 /// A core that ran this long without stopping starts the pauses from the first again.
@@ -516,13 +524,33 @@ impl RaftNode {
         let no_votes_until = matches!(log.get_kv("vote"), Ok(None)).then(|| {
             tokio::time::Instant::now() + Duration::from_millis(2 * config.election_timeout_max)
         });
-        let raft = Raft::new(id, config.clone(), net.clone(), log.clone(), sm.clone())
-            .await
-            .map_err(|e| e.to_string())?;
+        let started = match tokio::time::timeout(
+            START_WAIT,
+            Raft::new(id, config.clone(), net.clone(), log.clone(), sm.clone()),
+        )
+        .await
+        {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!("it did not start within {START_WAIT:?}")),
+        };
+        let (raft, start_error) = match started {
+            Ok(r) => (Some(r), None),
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "this node's Raft did not start: {e}; the node stays up and tries again in {:.1} s",
+                    first.as_secs_f32()
+                );
+                (None, Some(e))
+            }
+        };
         let words = Words::load(&log);
         let asker = std::sync::RwLock::new(ping_asker(net.client.clone()));
         let node = Arc::new(RaftNode {
             raft: std::sync::RwLock::new(raft),
+            last_start_error: std::sync::Mutex::new(start_error),
             id,
             config,
             net,
@@ -546,9 +574,25 @@ impl RaftNode {
             Box::new(move |id| Box::pin(std::future::ready(script(id))));
     }
 
-    /// The running core's openraft handle (the Raft RPCs go straight to it).
-    pub fn handle(&self) -> Raft<TypeConfig> {
+    /// The running core's openraft handle (the Raft RPCs go straight to it); none while no core
+    /// runs (a start that failed): then the node answers as one whose core stopped.
+    pub fn handle(&self) -> Option<Raft<TypeConfig>> {
         self.raft.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Why the last start of a core failed; none while a core runs.
+    pub fn last_start_error(&self) -> Option<String> {
+        self.last_start_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn set_start_error(&self, e: Option<String>) {
+        *self
+            .last_start_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = e;
     }
 
     /// Starts a new core in place of one that stopped, as a restart of the node would: the old
@@ -557,37 +601,60 @@ impl RaftNode {
     /// copy a full or failing disk left out comes back when it can), then a core over the same
     /// log and meta.db, which goes on from `applied`.
     async fn restart(&self) -> Result<(), String> {
-        let old = self.handle();
-        let _ = old.shutdown().await;
+        if let Some(old) = self.handle() {
+            let _ = old.shutdown().await;
+        }
         let sm = self.sm.fenced().await;
         if let Err(e) = self.log.reopen() {
             log::warn!(target: "azlin::raft", "the Raft log's copies did not open again ({e}); the core starts on them as they are");
         }
-        let raft = Raft::new(
-            self.id,
-            self.config.clone(),
-            self.net.clone(),
-            self.log.clone(),
-            sm,
+        let started = tokio::time::timeout(
+            START_WAIT,
+            Raft::new(
+                self.id,
+                self.config.clone(),
+                self.net.clone(),
+                self.log.clone(),
+                sm,
+            ),
         )
-        .await
-        .map_err(|e| e.to_string())?;
-        *self.raft.write().unwrap_or_else(|p| p.into_inner()) = raft;
+        .await;
+        let raft = match started {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                self.set_start_error(Some(e.to_string()));
+                // the stopped core's handle goes: the node answers as one without a core
+                *self.raft.write().unwrap_or_else(|p| p.into_inner()) = None;
+                return Err(e.to_string());
+            }
+            Err(_) => {
+                let why = format!("it did not start within {START_WAIT:?}");
+                self.set_start_error(Some(why.clone()));
+                *self.raft.write().unwrap_or_else(|p| p.into_inner()) = None;
+                return Err(why);
+            }
+        };
+        self.set_start_error(None);
+        *self.raft.write().unwrap_or_else(|p| p.into_inner()) = Some(raft);
         Ok(())
     }
 
     /// Whether this node has a vote or a log (openraft's `is_initialized`).
     pub async fn is_initialized(&self) -> Result<bool, String> {
-        self.handle()
-            .is_initialized()
-            .await
-            .map_err(|e| e.to_string())
+        match self.handle() {
+            Some(raft) => raft.is_initialized().await.map_err(|e| e.to_string()),
+            // no core: the log says whether this node ever had a vote, so a node that holds a
+            // group's history is not taken for a new one
+            None => Ok(!matches!(self.log.get_kv("vote"), Ok(None))),
+        }
     }
 
     /// Initializes a new block with these voters, or does nothing if this node is initialized
     /// already. Call it only when [`bootstrap_decision`] says [`Bootstrap::Initialize`].
     pub async fn initialize(&self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
-        let raft = self.handle();
+        let Some(raft) = self.handle() else {
+            return Err(NO_CORE.into());
+        };
         match raft.is_initialized().await {
             Ok(true) => Ok(()),
             Ok(false) => match raft.initialize(members).await {
@@ -600,11 +667,15 @@ impl RaftNode {
     }
 
     pub fn metrics(&self) -> Metrics {
-        self.handle().metrics().borrow().clone()
+        match self.handle() {
+            Some(raft) => raft.metrics().borrow().clone(),
+            // no leader, so the node is not ready
+            None => Metrics::new_initial(self.id),
+        }
     }
 
     pub async fn leader(&self) -> Option<u64> {
-        self.handle().current_leader().await
+        self.handle()?.current_leader().await
     }
 
     /// The nodes of this metadata group as this node's membership has them: voters and
@@ -619,7 +690,10 @@ impl RaftNode {
 
     #[allow(deprecated)]
     pub async fn is_leader(&self) -> bool {
-        self.handle().is_leader().await.is_ok()
+        match self.handle() {
+            Some(raft) => raft.is_leader().await.is_ok(),
+            None => false,
+        }
     }
 
     /// Proposes at this node (must be the leader) and waits for the apply result. An entry that
@@ -646,7 +720,9 @@ impl RaftNode {
         }
         self.full_told.store(false, Ordering::Relaxed);
         self.gate(&req).await.map_err(ProposeError::NotProposed)?;
-        let raft = self.handle();
+        let Some(raft) = self.handle() else {
+            return Err(ProposeError::NotProposed(NO_CORE.into()));
+        };
         let written = tokio::time::timeout(PROPOSE_WAIT, raft.client_write(req))
             .await
             .ok();
@@ -775,7 +851,10 @@ impl RaftNode {
     /// A read-index check at the leader (openraft's `ensure_linearizable`). A read after it sees
     /// every write committed before it.
     pub async fn ensure_linearizable(&self) -> Result<(), ProposeError> {
-        match self.handle().ensure_linearizable().await {
+        let Some(raft) = self.handle() else {
+            return Err(ProposeError::NotLeader(None));
+        };
+        match raft.ensure_linearizable().await {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(f))) => {
                 Err(ProposeError::NotLeader(f.leader_id))
@@ -793,7 +872,9 @@ impl RaftNode {
     pub async fn change_membership(&self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
         use openraft::ChangeMembers;
         let ids: std::collections::BTreeSet<u64> = members.keys().copied().collect();
-        let raft = self.handle();
+        let Some(raft) = self.handle() else {
+            return Err(NO_CORE.into());
+        };
         raft.change_membership(ChangeMembers::AddNodes(members.clone()), false)
             .await
             .map_err(|e| e.to_string())?;
@@ -825,22 +906,26 @@ impl RaftNode {
                 });
             }
         }
-        self.handle().vote(req).await.map_err(Box::new)
+        let Some(raft) = self.handle() else {
+            return Err(Box::new(RaftError::Fatal(openraft::error::Fatal::Stopped)));
+        };
+        raft.vote(req).await.map_err(Box::new)
     }
 
     /// Forces a snapshot now (`/admin/snapshot`; the chaos "snapshot + log truncation" scenarios).
     pub async fn trigger_snapshot(&self) -> Result<(), String> {
-        self.handle()
-            .trigger()
-            .snapshot()
-            .await
-            .map_err(|e| e.to_string())
+        let Some(raft) = self.handle() else {
+            return Err(NO_CORE.into());
+        };
+        raft.trigger().snapshot().await.map_err(|e| e.to_string())
     }
 
     /// Shuts the core down for good (the node stops): no new core starts after it.
     pub async fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        let _ = self.handle().shutdown().await;
+        if let Some(raft) = self.handle() {
+            let _ = raft.shutdown().await;
+        }
     }
 }
 
@@ -878,25 +963,37 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
             return;
         };
         // only the metrics: a handle held here would keep a dropped node's core alive
-        let mut rx = n.handle().metrics();
+        let rx = n.handle().map(|h| h.metrics());
         drop(n);
         let started = tokio::time::Instant::now();
-        let stopped = loop {
-            // the state is copied out first: the watch's guard never lives across an await
-            let state = rx.borrow_and_update().running_state.clone();
-            if let Err(e) = state {
-                break e;
+        let stopped: String = if let Some(mut rx) = rx {
+            let stopped = loop {
+                // the state is copied out first: the watch's guard never lives across an await
+                let state = rx.borrow_and_update().running_state.clone();
+                if let Err(e) = state {
+                    break e;
+                }
+                if rx.changed().await.is_err() {
+                    let last = rx.borrow().running_state.clone();
+                    break last.err().unwrap_or(openraft::error::Fatal::Stopped);
+                }
+            };
+            drop(rx);
+            if matches!(stopped, openraft::error::Fatal::Stopped) {
+                return;
             }
-            if rx.changed().await.is_err() {
-                let last = rx.borrow().running_state.clone();
-                break last.err().unwrap_or(openraft::error::Fatal::Stopped);
+            stopped.to_string()
+        } else {
+            // no core runs: a start failed, the reason is kept
+            match node.upgrade() {
+                Some(n) => n.last_start_error().unwrap_or_else(|| NO_CORE.into()),
+                None => return,
             }
         };
-        drop(rx);
         let Some(n) = node.upgrade() else {
             return;
         };
-        if n.stopping.load(Ordering::SeqCst) || matches!(stopped, openraft::error::Fatal::Stopped) {
+        if n.stopping.load(Ordering::SeqCst) {
             return;
         }
         if started.elapsed() >= RESTART_CALM {
@@ -1081,6 +1178,94 @@ mod tests {
             );
             assert!(db.object("b", "k3", false).unwrap().is_some());
         }
+        node.shutdown().await;
+    }
+
+    /// REVIEW28 B5-4: a start over a committed entry that a full disk cannot apply returned an
+    /// error and the process exited (init counted five exits and rolled the release back). The
+    /// node stays up without a core, answers as a stopped one, and the core starts by itself once
+    /// there is room; the entry applies, never skipped. (RED not run: on the old code `start`
+    /// returns `Err` and the unwrap fails.)
+    #[tokio::test]
+    async fn review28_b5_4_a_node_starts_over_a_committed_entry_the_full_disk_cannot_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+        let node = RaftNode::start(
+            1,
+            RaftNode::config(true),
+            test_net(),
+            log.clone(),
+            sm.clone(),
+        )
+        .await
+        .unwrap();
+        node.initialize(BTreeMap::from([(1, BasicNode::new("127.0.0.1:1"))]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !node.is_leader().await {
+            assert!(tokio::time::Instant::now() < deadline, "no leader");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let r = node.propose_to_log(put("k1", 10)).await;
+        assert!(matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        let pages: i64 = {
+            let db = sm.lock();
+            let pages: i64 = db
+                .conn
+                .query_row("pragma page_count", [], |r| r.get(0))
+                .unwrap();
+            db.conn
+                .execute_batch(&format!("pragma max_page_count = {pages}"))
+                .unwrap();
+            pages
+        };
+        let r = node.propose_to_log(put("k2", 256 << 10)).await;
+        assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        node.shutdown().await;
+        drop(node);
+        // a fresh state machine over the same files (the first one's fence moved on), still full
+        let sm2 =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+        sm2.lock()
+            .conn
+            .execute_batch(&format!("pragma max_page_count = {pages}"))
+            .unwrap();
+        let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm2.clone())
+            .await
+            .expect("the node starts without a core instead of failing");
+        assert_eq!(node.metrics().current_leader, None);
+        let r = node.propose_to_log(put("k4", 10)).await;
+        assert!(matches!(r, Err(ProposeError::NotProposed(_))), "{r:?}");
+        assert!(node.last_start_error().is_some());
+        // space is freed: the core starts by itself and applies k2
+        sm2.lock()
+            .conn
+            .execute_batch("pragma max_page_count = 1073741823")
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match node.propose_to_log(put("k3", 10)).await {
+                Ok(RaftResponse::Written { .. }) => break,
+                other => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the node did not go on: {other:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+        {
+            let db = sm2.lock();
+            assert!(
+                db.object("b", "k2", false).unwrap().is_some(),
+                "the entry the full disk held up applied: never skipped"
+            );
+        }
+        assert!(node.last_start_error().is_none());
         node.shutdown().await;
     }
 
