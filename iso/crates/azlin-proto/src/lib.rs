@@ -76,6 +76,7 @@ pub mod shamir;
 pub mod shard;
 pub mod share;
 pub mod sigv4;
+pub mod stamps;
 pub mod stmts;
 pub mod time;
 pub mod units;
