@@ -219,6 +219,8 @@ pub(crate) struct Run {
     pub(crate) json: AtomicBool,
     /// A document went to stdout (`ctl::main` prints `{"exit": code}` for a run that printed none).
     pub(crate) emitted: AtomicBool,
+    /// A command finished but not whole (`Action::degraded`): the run exits 1 with its document.
+    pub(crate) degraded: AtomicBool,
     /// The command path and the environment of the run, for the documents' envelope.
     pub(crate) envelope: Mutex<(Option<String>, Option<String>)>,
     /// The environment whose live gate this run passed (`ctl::command_spec`): an arm that still
@@ -246,6 +248,7 @@ impl Run {
             process_default: false,
             json: AtomicBool::new(false),
             emitted: AtomicBool::new(false),
+            degraded: AtomicBool::new(false),
             envelope: Mutex::new((None, None)),
             admitted: Mutex::new(None),
             http: OnceLock::new(),

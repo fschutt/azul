@@ -44,7 +44,10 @@ AzCtl app's fixtures (`apps/azctl/fixtures/map-show.json`, `map-plan.json`, `map
   `{"error":{"kind":"unreachable","message":"stopped halfway; ...","completed":["registered node n5 ..."],"next":"azctl node provision ..."}}`.
 - **Findings are not errors.** A command that ran and found problems (`verify`, `selftest`,
   `overflow drill`, `speed` with a failed target) prints its normal document and exits 1. Only a
-  document with a top-level `error` means the command itself failed.
+  document with a top-level `error` means the command itself failed. An action that ran but not
+  whole (a delete where some keys failed, a test message no channel took) is the same kind of
+  finding: its document has `"degraded": true`, its text ends `done in part` and then lists its
+  warnings, and the run exits 1.
 - **Secrets from stdin.** `secrets set <path> -`, `block remote-set --secret-key -`, `overflow up
   --secret-key -` and `node add --token -` read the secret from stdin for a person; under `--json`
   a `-` is a `usage` error (see the next rule).
@@ -119,6 +122,7 @@ Every mutating command (plan and run) answers with:
 | `costs_money` | bool | the run orders or creates something that is billed |
 | `destructive` | bool | the run deletes, wipes, revokes or blocks something |
 | `targets` | [object] | only when `destructive`: what it acts on, each `{"kind", "words", "claim"}` (`kind`: server, node, disk, bucket, drive, database, folder, key, record, name, link, provider; `words`: the operator's words for it, which the confirm shows; `claim`: `own` read from this environment's registry, `free`, `foreign`, `unknown` named by the arguments and checked against nothing); never empty; absent from any other action |
+| `degraded` | bool | only when true: the run finished but not whole; the warnings say what is missing; the exit code is 1 |
 | `done` | bool | false in a plan; true when the run completed |
 | `details` | object | the command's plan facts (below) |
 | `result` | object or null | the command's outcome; null in a plan |

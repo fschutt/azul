@@ -773,10 +773,20 @@ pub async fn test(
                 .push(format!("no alert channel on this machine for env {env}"));
         } else {
             let n = Notice::opening(None, &Alert::plain(Class::Test));
-            sent_here = Some(send(http, &ch, &n).await);
+            let took = send(http, &ch, &n).await;
+            if !took {
+                a.warnings
+                    .push("no channel took the test message from this machine".to_string());
+            }
+            sent_here = Some(took);
         }
     }
     a.finish(json!({ "page": page, "sent_from_here": sent_here }));
+    // asked to send from here and nothing went out: the test did not do what it was asked (the
+    // page the watcher sends is recorded either way), REVIEW28 C6-6
+    if direct && sent_here != Some(true) {
+        a = a.degraded();
+    }
     Ok(a)
 }
 

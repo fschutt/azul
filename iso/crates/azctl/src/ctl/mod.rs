@@ -3715,6 +3715,8 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     };
     match ran {
         Ok(code) => {
+            // a command that finished but not whole (`Action::degraded`) exits 1 with its document
+            let code = out::exit_for(code);
             if out::json() && !out::emitted() {
                 out::emit(&json!({ "exit": code }), |_| String::new())?;
             }
@@ -3950,12 +3952,10 @@ fn approver_outcome_text(o: &approvers::ApproverOutcome) -> String {
     }
 }
 
+/// The text of an action: its plan, or what `line` makes of the run followed by the warnings it
+/// raised ([`out::run_text`]; REVIEW28 C6-6).
 fn action_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
-    if a.dry_run {
-        a.text()
-    } else {
-        line(a)
-    }
+    out::run_text(a, line)
 }
 
 /// The text of `secrets rotate node-admin` / `secrets anchor` once it ran: a line per node.
@@ -4226,7 +4226,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 ProfileCmd::Register { slug, dry_run } => {
                     let ctl = ctl_for(&cfg, &e).await?;
                     let a = profiles::register(&ctl, &slug, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
             }
         }
@@ -4364,7 +4364,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         a.warnings.extend(logged);
                         a.finish(json!(r));
                     }
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 BlockCmd::RemoteSet {
                     block,
@@ -4572,7 +4572,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 NodeCmd::Move {
                     node,
@@ -4625,7 +4625,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 NodeCmd::SetSite {
                     node,
@@ -4719,7 +4719,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         yes,
                     )
                     .await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 NodeCmd::Token {
                     cmd: NodeTokenCmd::Renew { dry_run },
@@ -4739,7 +4739,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ops = ops_for(&cfg, &e).await?;
                     let a = fleet::token_give(&cfg, &e, &ops, &node, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 NodeCmd::Logs {
                     node,
@@ -5862,7 +5862,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Ok(finding(dry_run || node_admin::all_done(&a, "rotated")));
                     }
                     let a = secrets::rotate(&cfg, &e, &name, yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 SecretsCmd::Anchor { node, all, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -5874,7 +5874,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 SecretsCmd::IssuerKeys { year, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = secrets::issuer_keys(&cfg, &e, year, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 SecretsCmd::AddRecipient { pubkey } => secrets::add_recipient(&cfg, &pubkey)?,
             }
@@ -5899,19 +5899,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let values = providers::configured::read_values(&kind, &set)?;
                     let mut c = cfg;
                     let a = providers::configured::add(&mut c, &e, &name, &kind, &values, dry_run)?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 ProvidersCmd::Set { name, set, dry_run } => {
                     let kind = providers::configured::named(&cfg, &e, &name)?.kind.id;
                     let values = providers::configured::read_values(kind, &set)?;
                     let mut c = cfg;
                     let a = providers::configured::set(&mut c, &e, &name, &values, dry_run)?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 ProvidersCmd::Remove { name, dry_run } => {
                     let mut c = cfg;
                     let a = providers::configured::remove(&mut c, &e, &name, dry_run)?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 ProvidersCmd::Status { dry_run } => {
                     let ctl = ctl_for(&cfg, &e).await?;
@@ -6337,9 +6337,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     dry_run,
                                 },
                             )?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ReleaseKeyCmd::Import {
                             dev,
@@ -6356,9 +6354,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     dry_run,
                                 },
                             )?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ReleaseKeyCmd::Status => {
                             let d = relkey::status(&state);
@@ -6472,9 +6468,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 dry_run,
                             )
                             .await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ImageCmd::Upload {
                             image_slug,
@@ -6483,9 +6477,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         } => {
                             live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             let a = image::upload(&ctl, &image_slug, &version, dry_run).await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ImageCmd::Verify {
                             image_slug,
@@ -6493,9 +6485,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             dry_run,
                         } => {
                             let a = image::verify(&ctl, &image_slug, &version, dry_run).await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ImageCmd::Activate {
                             image_slug,
@@ -6523,9 +6513,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 dry_run,
                             )
                             .await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ImageCmd::Push {
                             image_slug,
@@ -6556,9 +6544,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 dry_run,
                             )
                             .await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ImageCmd::Media {
                             image_slug,
@@ -6585,18 +6571,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         } => {
                             live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             let a = image::retire(&ctl, &image_slug, &version, dry_run).await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ImageCmd::Gc { apply } => {
                             if apply {
                                 live_guard(&cfg, &e, yes).await?;
                             }
                             let a = image::gc(&ctl, apply).await?;
-                            out::emit(&a, |a| {
-                                action_text(a, |a| format!("{}: done\n", a.summary))
-                            })?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                     }
                 }
@@ -6762,7 +6744,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 yes,
             )
             .await?;
-            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+            out::emit(&a, |a| action_text(a, out::done_line))?;
         }
         Cmd::Incident { cmd } => {
             let e = env_of(&cfg, &env)?;
@@ -7045,7 +7027,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 OverflowCmd::Drill {
                     block,
@@ -8152,7 +8134,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Prices { cmd } => {
             let e = env_of(&cfg, &env)?;
-            let done = |a: &Action| action_text(a, |a| format!("{}: done\n", a.summary));
+            let done = |a: &Action| action_text(a, out::done_line);
             match cmd {
                 PricesCmd::Compute {
                     params,
@@ -8431,12 +8413,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 PaymentsCmd::Accept { id, note, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::accept(&ctl, id, note.as_deref(), yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 PaymentsCmd::StopMandate { id, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 PaymentsCmd::Unsettled => {
                     let d = payments::unsettled_doc(&ctl).await?;
@@ -8445,7 +8427,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 PaymentsCmd::Settle { id, eur, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 PaymentsCmd::ImportSettlement {
                     provider,
@@ -8455,7 +8437,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a =
                         payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 PaymentsCmd::Refund {
                     id,
@@ -8510,7 +8492,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             dry_run,
                         )
                         .await?;
-                        out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        out::emit(&a, |a| action_text(a, out::done_line))?;
                     }
                     CashCmd::Reject {
                         code,
@@ -8519,7 +8501,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     } => {
                         live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = cash::reject(&ctl, &cfg, &e, &code, &reason, yes, dry_run).await?;
-                        out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        out::emit(&a, |a| action_text(a, out::done_line))?;
                     }
                 },
             }
@@ -8557,10 +8539,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let link = share.as_deref();
-                    drives::delete_objects(&ctl, &drive, link, &keys, &reason, yes, dry_run).await?
+                    let a =
+                        drives::delete_objects(&ctl, &drive, link, &keys, &reason, yes, dry_run)
+                            .await?;
+                    // keys the nodes did not delete: the run is done in part, and exits 1 (C6-6)
+                    if a.result["failed"].as_i64().unwrap_or(0) > 0 {
+                        a.degraded()
+                    } else {
+                        a
+                    }
                 }
             };
-            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+            out::emit(&a, |a| action_text(a, out::done_line))?;
         }
         Cmd::Archive { cmd } => {
             let e = env_of(&cfg, &env)?;
@@ -8600,12 +8590,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     archive::import(&ctl, &drive, &from, yes, dry_run).await?
                 }
             };
-            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+            out::emit(&a, |a| action_text(a, out::done_line))?;
         }
         Cmd::Finance { cmd } => {
             let e = env_of(&cfg, &env)?;
             let ctl = ctl_for(&cfg, &e).await?;
-            let done = |a: &Action| action_text(a, |a| format!("{}: done\n", a.summary));
+            let done = |a: &Action| action_text(a, out::done_line);
             match cmd {
                 FinanceCmd::Summary { year } => {
                     let d = finance::summary(&ctl, year).await?;
@@ -8984,7 +8974,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         dry_run,
                     )
                     .await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
             }
         }
@@ -9012,7 +9002,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let ctl = ctl_for(&cfg, &e).await?;
                     let http = testing::http_client();
                     let a = alerts::test(&ctl, &cfg, &e, &http, direct).await?;
-                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            let mut t = format!("{}\n", a.summary);
+                            match a.result["sent_from_here"].as_bool() {
+                                Some(true) => t.push_str("sent from here: a channel took it\n"),
+                                Some(false) => t.push_str("sent from here: no channel took it\n"),
+                                None => {}
+                            }
+                            t
+                        })
+                    })?;
                 }
                 AlertsCmd::Mute {
                     class,

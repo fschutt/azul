@@ -84,3 +84,109 @@ fn rf12_every_error_kind_azctl_gives_is_one_of_kinds() {
     unique.dedup();
     assert_eq!(unique.len(), KINDS.len(), "two kinds share a name");
 }
+
+// ---- REVIEW28 C6-6: a run's warnings are printed, and "done" is not claimed for a partial run ----
+
+use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
+
+/// A run begun on its own, so a mark on it reaches no other test.
+fn own_run() -> (std::sync::Arc<crate::ctx::Run>, crate::ctx::Entered) {
+    crate::ctx::begin(crate::Io::new(std::io::sink(), std::io::sink()))
+}
+
+/// C6-6: the text of a run was its done line only; the warnings it raised (a partial delete's
+/// "key(s) the nodes did not delete", a cash checkout that is not approved, a test message no
+/// channel took) existed only in `--json`. They follow the line now, and a plan prints them as it did.
+#[test]
+fn c6_6_a_run_prints_the_warnings_it_raised_after_its_line() {
+    let mut a = Action::new("drives delete-objects", false, "Delete 3 objects of d1");
+    a.warnings
+        .push("2 key(s) the nodes did not delete".to_string());
+    a.warnings.push("the manifest stays".to_string());
+    a.finish(json!({ "deleted": 1, "failed": 2 }));
+    let text = run_text(&a, done_line);
+    assert!(text.starts_with("Delete 3 objects of d1: done\n"), "{text}");
+    assert!(
+        text.contains("  warning: 2 key(s) the nodes did not delete\n"),
+        "C6-6: the warning is not in the text: {text}"
+    );
+    assert!(text.ends_with("  warning: the manifest stays\n"), "{text}");
+
+    // no warning: the line as the command made it, byte for byte (an empty one stays empty)
+    let plain = Action::new("x", false, "Y");
+    assert_eq!(run_text(&plain, done_line), "Y: done\n");
+    assert_eq!(run_text(&plain, |_| String::new()), "");
+    // a line without its newline gets one before the warnings
+    let mut w = Action::new("x", false, "Y");
+    w.warnings.push("careful".into());
+    assert_eq!(
+        run_text(&w, |_| "line".to_string()),
+        "line\n  warning: careful\n"
+    );
+
+    // the plan is the action's own text
+    let mut plan = Action::new("x", true, "Y");
+    plan.warnings.push("careful".into());
+    assert_eq!(run_text(&plan, done_line), plan.text());
+}
+
+/// C6-6, RF34: a command that finished but not whole says so - in its document, in its line, and in
+/// the run's exit code; a whole one changes nothing.
+#[test]
+fn c6_6_a_degraded_run_is_not_done_and_exits_1() {
+    {
+        let (_run, _entered) = own_run();
+        assert!(!degraded());
+        assert_eq!(exit_for(0), 0);
+        let whole = Action::new("x", false, "Y");
+        assert!(!whole.degraded);
+        assert!(
+            serde_json::to_value(&whole)
+                .unwrap()
+                .get("degraded")
+                .is_none(),
+            "a whole run's document has no such field"
+        );
+        assert!(!degraded(), "building an action marks nothing");
+    }
+    let (_run, _entered) = own_run();
+    let part = Action::new("x", false, "Y").degraded();
+    assert!(part.degraded);
+    assert!(degraded(), "the run is marked");
+    assert_eq!(exit_for(0), 1, "C6-6: a partial run exits 0");
+    assert_eq!(exit_for(2), 2, "an exit code of the command stays");
+    let text = done_line(&part);
+    assert!(text.contains("done in part"), "{text}");
+    assert!(!text.contains(": done\n"), "{text}");
+    assert_eq!(serde_json::to_value(&part).unwrap()["degraded"], true);
+}
+
+const DONE_LINE: &str = "format!(\"{}: done";
+
+/// C6-6: `{}: done` was written by 33 closures in `ctl/mod.rs`, so no command could be made to say
+/// anything else for a run that was not whole. It is written in `out::done_line` alone.
+#[test]
+fn c6_6_the_done_line_is_written_in_one_place() {
+    Gate {
+        name: "the done line of an action",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: vec![Needle::text(
+            DONE_LINE,
+            &["    format!(\"{}: done\\n\", a.summary)"],
+            &[
+                "    format!(\"{node}: done\\n\")",
+                "    let s = \"{}: done\";",
+            ],
+        )],
+        allows: &[Allow::exactly(
+            "iso/crates/azctl/src/ctl/out.rs",
+            DONE_LINE,
+            2,
+            "out::done_line: whole and in part",
+        )],
+    }
+    .run();
+}

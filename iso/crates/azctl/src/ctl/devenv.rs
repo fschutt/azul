@@ -189,11 +189,7 @@ pub fn quick_status() -> DevStatusDoc {
 
 /// The text of an action of this module: its plan, or `line` once it ran.
 pub fn action_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
-    if a.dry_run {
-        a.text()
-    } else {
-        line(a)
-    }
+    out::run_text(a, line)
 }
 
 /// The text of an action once it ran: its summary and its result.

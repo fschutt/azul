@@ -515,6 +515,10 @@ pub struct Action {
     /// document of any other.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<Target>,
+    /// The command ran but not whole (a partial delete, a test message no channel took): the run
+    /// exits 1, and the document says so; absent from the document of any other (RF34).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub degraded: bool,
     pub done: bool,
     pub details: Value,
     pub result: Value,
@@ -532,10 +536,23 @@ impl Action {
             costs_money: false,
             destructive: false,
             targets: Vec::new(),
+            degraded: false,
             done: false,
             details: json!({}),
             result: Value::Null,
         }
+    }
+
+    /// This action marked as finished but not whole (REVIEW28 C6-6; ARCH28 RF34): the document says
+    /// `degraded`, the text ends "done in part" and the run exits 1 ([`degraded`]). The warnings
+    /// say what is missing.
+    #[must_use]
+    pub fn degraded(mut self) -> Action {
+        self.degraded = true;
+        crate::ctx::current()
+            .degraded
+            .store(true, Ordering::Relaxed);
+        self
     }
 
     /// The plan (`dry_run`) or the run of a destructive `action`: it names what it acts on. The
@@ -597,6 +614,52 @@ impl Action {
             out.push_str("done\n");
         }
         out
+    }
+}
+
+/// The text of an action: its plan, or what `line` makes of the run followed by the warnings it
+/// raised - a warning that exists only in `--json` is one nobody at a terminal reads (REVIEW28
+/// C6-6: a partial delete printed "done").
+pub fn run_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
+    if a.dry_run {
+        return a.text();
+    }
+    let mut text = line(a);
+    if a.warnings.is_empty() {
+        return text;
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for w in &a.warnings {
+        text.push_str(&format!("  warning: {w}\n"));
+    }
+    text
+}
+
+/// The line a run ends with when its command says nothing more: the summary and `done`, or - for
+/// a run that finished but not whole - `done in part`, so the word never claims more than the
+/// command knew. The only place `done` is written for an action.
+pub fn done_line(a: &Action) -> String {
+    if a.degraded {
+        format!("{}: done in part - see the warnings\n", a.summary)
+    } else {
+        format!("{}: done\n", a.summary)
+    }
+}
+
+/// Whether a command of this run finished but not whole ([`Action::degraded`]).
+pub fn degraded() -> bool {
+    crate::ctx::current().degraded.load(Ordering::Relaxed)
+}
+
+/// The exit code of a run whose command returned `code`: a run that finished but not whole exits
+/// 1 where it would have exited 0 ([`Action::degraded`]).
+pub fn exit_for(code: i32) -> i32 {
+    if code == 0 && degraded() {
+        1
+    } else {
+        code
     }
 }
 
