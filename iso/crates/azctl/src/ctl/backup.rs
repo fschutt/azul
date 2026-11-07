@@ -1023,9 +1023,16 @@ async fn node_export_of(
         else {
             continue;
         };
+        // whose is it? A file of this name among this computer's own exports, byte for byte, is
+        // the operator's; one that is not there, or differs (a server's of the same day replaced
+        // it), is not. A file that is there and cannot be read cannot be told: that is no "not
+        // ours", the proof says it was not looked at
         let local = schedule_dir(env).join(name);
-        if std::fs::read(&local).is_ok_and(|mine| mine == bytes) {
-            continue;
+        match std::fs::read(&local) {
+            Ok(mine) if mine == bytes => continue,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => anyhow::bail!("{}: {e}", local.display()),
         }
         return Ok(open_node_made(name, &bytes));
     }

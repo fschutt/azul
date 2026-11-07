@@ -1715,6 +1715,20 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
                 "a locked keychain is not a red row"
             );
             store.lock_up(false);
+            // a local file of an export's name that cannot be read cannot be told from the
+            // operator's own: not looked at, never "not ours"
+            let poisoned = "turso-trial-2026-11-06.azlb";
+            std::fs::create_dir_all(here.join(poisoned)).unwrap();
+            copy.put_bytes(
+                &format!("backups/{poisoned}"),
+                bytes::Bytes::from_static(b"whoever made it"),
+            )
+            .await
+            .unwrap();
+            match proof().await {
+                NodeExport::Unread { why } => assert!(why.contains(poisoned), "{why}"),
+                other => panic!("an unreadable local file was taken for not ours: {other:?}"),
+            }
         },
     );
 }
