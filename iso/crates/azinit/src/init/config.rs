@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use rustix::mount::MountFlags;
 
+use azlin_proto::node_toml::NodeToml;
 use azlin_proto::units::ByteSize;
 
 use super::beneath::{Beneath, Kind};
@@ -573,14 +574,18 @@ pub(crate) fn changes_pending_in(dir: &std::path::Path) -> bool {
 }
 
 /// Applies the node.toml changes s3d asked for. s3d leaves each request as a JSON file in
-/// `/run/azlin/config/`. init writes the change into `azlin/node.toml` on every ESP, so all disks
-/// boot with the same file, and into `/run/azlin/node.toml`, which s3d reads. When node.toml did
-/// not come from an ESP there is nowhere to keep a change, so every request is refused.
+/// `/run/azlin/config/`. init writes the change into `azlin/node.toml` of the volumes that hold THIS
+/// node's node.toml - the booted one and any copy on another disk of the node - and into
+/// `/run/azlin/node.toml`, which s3d reads. A node.toml of another node (an old boot disk moved
+/// with `node move --keep-data`, a stick someone lent, the disk of a node that was replaced) is
+/// never written: the change carries this node's control token, admin hash and master keys. When
+/// node.toml did not come from an ESP there is nowhere to keep a change, so every request is
+/// refused, as it is when no volume holds this node's file.
 ///
-/// The booted ESP is read-write only while this runs. The ESPs of the other disks are mounted on
-/// the side and unmounted again. It runs on the disk worker, never on init's main thread: the
-/// remount, the writes and the flush of the ESP can wait for a dying disk (REVIEW28 B7-16,
-/// X-AR4-26).
+/// The booted ESP is read-write only while this runs. The other volumes are mounted read-only on the
+/// side to be told whose they are, go read-write only when they are this node's, and are unmounted
+/// again. It runs on the disk worker, never on init's main thread: the remount, the writes and the
+/// flush of the ESP can wait for a dying disk (REVIEW28 B7-16, X-AR4-26).
 pub fn answer_node_toml_changes(source: Option<Source>) {
     let dir = std::path::Path::new(crate::s3d::admin::CONFIG_DIR);
     if !changes_pending_in(dir) {
@@ -591,6 +596,14 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         crate::s3d::admin::answer_requests(dir, &[], Some(why));
         return;
     }
+    // whose files may be written: the node that runs on the node.toml in /run
+    let me = match own_owner() {
+        Ok(me) => me,
+        Err(why) => {
+            crate::s3d::admin::answer_requests(dir, &[], Some(&why));
+            return;
+        }
+    };
     let hold = match super::upgrade::ESP.hold() {
         Ok(h) => h,
         Err(e) => {
@@ -599,15 +612,89 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
             return;
         }
     };
-    let mut targets = vec![std::path::Path::new(ESP_MOUNT).join("azlin/node.toml")];
     let main = disks::mounted_source(ESP_MOUNT);
+    let mut side = mount_sides(main.as_deref());
+    let mut candidates = vec![(
+        main.unwrap_or_else(|| ESP_MOUNT.to_string()),
+        std::path::Path::new(ESP_MOUNT).join(NODE_TOML_ON_ESP),
+    )];
+    candidates.extend(side.iter().map(|s| (s.dev.clone(), s.file.clone())));
+    let (mut targets, notes) = files_of_this_node(&me, &candidates);
+    for note in &notes {
+        crate::initwarn!("node.toml change: {note}");
+    }
+    // a side volume that is this node's goes read-write; the others stay as they were mounted
+    for s in &mut side {
+        if !targets.contains(&s.file) {
+            continue;
+        }
+        match remount_rw(&s.at) {
+            Ok(()) => s.writable = true,
+            Err(why) => {
+                crate::initwarn!("{why}; its node.toml is not changed");
+                targets.retain(|t| *t != s.file);
+            }
+        }
+    }
+    let (n, files) = if targets.is_empty() {
+        let why = nowhere_to_keep(&me, &notes);
+        (crate::s3d::admin::answer_requests(dir, &[], Some(&why)), 0)
+    } else {
+        targets.push(std::path::PathBuf::from(super::NODE_TOML));
+        let n = crate::s3d::admin::answer_requests(dir, &targets, None);
+        // answer_requests wrote a new root-owned /run/azlin/node.toml. s3d must be able to read it,
+        // but not change it.
+        if let Err(e) = super::hand_to_s3d(super::NODE_TOML, super::S3D_OWNER) {
+            crate::initwarn!(
+                "{}: {e}: s3d may not read the changed node.toml",
+                super::NODE_TOML
+            );
+        }
+        (n, targets.len())
+    };
+    // each side volume that was written is flushed alone before it goes (the booted one is, when
+    // the hold is dropped): the files are fsynced already, and a flush of every disk waits for the
+    // dead one
+    for s in side {
+        if s.writable {
+            if let Err(e) = super::sys::syncfs_bounded(&s.at, ESP_MOUNT_LIMIT) {
+                crate::initwarn!("{}: flush: {e}", s.at);
+            }
+        }
+        if let Err(e) = super::sys::umount(&s.at) {
+            crate::initwarn!("umount {}: {e}", s.at);
+        }
+    }
+    drop(hold);
+    crate::initlog!("node.toml: {n} change(s) from s3d, {files} file(s)");
+}
+
+/// node.toml on a volume, below its mount point.
+const NODE_TOML_ON_ESP: &str = "azlin/node.toml";
+
+/// A volume other than the booted one, mounted on the side for a node.toml change.
+struct Side {
+    /// The device.
+    dev: String,
+    /// Where it is mounted.
+    at: String,
+    /// Its node.toml, mounted.
+    file: std::path::PathBuf,
+    /// It was remounted read-write: the change is written to it, and it is flushed.
+    writable: bool,
+}
+
+/// The volumes labelled `AZLINESP` other than `main` (the device mounted at [`ESP_MOUNT`]), each
+/// mounted READ-ONLY at `/run/azlin/esp<i>`: whose they are is read first, and only this node's
+/// are remounted ([`remount_rw`]). A volume that does not mount is said and left out.
+fn mount_sides(main: Option<&str>) -> Vec<Side> {
     let mut side = Vec::new();
     for (i, dev) in Census::take()
         .fat_volumes(azlin_proto::node_toml::labels::ESP)
         .iter()
         .enumerate()
     {
-        if main.as_deref() == Some(dev.as_str()) {
+        if main == Some(dev.as_str()) {
             continue;
         }
         let at = format!("{}/esp{i}", super::RUN_DIR);
@@ -615,49 +702,119 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
             crate::initwarn!("{at}: {e}");
             continue;
         }
-        let (src, to) = (dev.clone(), at.clone());
-        let mounted = super::sys::run_bounded(
-            &format!("mount:{at}"),
-            "mount-esp",
-            ESP_MOUNT_LIMIT,
-            move || super::sys::mount(&src, &to, "vfat", MountFlags::NOATIME, ""),
-        );
-        if !matches!(mounted, Bounded::Done(Ok(()))) {
-            crate::initwarn!("mount {dev} at {at}: {mounted:?}; its node.toml is not changed");
-        }
-        if matches!(mounted, Bounded::Done(Ok(()))) {
-            let p = std::path::Path::new(&at).join("azlin/node.toml");
-            if p.exists() {
-                targets.push(p);
-            }
-            side.push(at);
+        match mount_read_only(dev, &at) {
+            Ok(()) => side.push(Side {
+                dev: dev.clone(),
+                file: std::path::Path::new(&at).join(NODE_TOML_ON_ESP),
+                at,
+                writable: false,
+            }),
+            Err(why) => crate::initwarn!("{why}; its node.toml is not changed"),
         }
     }
-    targets.push(std::path::PathBuf::from(super::NODE_TOML));
-    let n = crate::s3d::admin::answer_requests(dir, &targets, None);
-    // answer_requests wrote a new root-owned /run/azlin/node.toml. s3d must be able to read it,
-    // but not change it.
-    if let Err(e) = super::hand_to_s3d(super::NODE_TOML, super::S3D_OWNER) {
-        crate::initwarn!(
-            "{}: {e}: s3d may not read the changed node.toml",
-            super::NODE_TOML
-        );
-    }
-    // each side ESP is flushed alone before it goes (the booted one is, when the hold is dropped):
-    // the files are fsynced already, and a flush of every disk waits for the dead one
-    for at in side {
-        if let Err(e) = super::sys::syncfs_bounded(&at, ESP_MOUNT_LIMIT) {
-            crate::initwarn!("{at}: flush: {e}");
-        }
-        if let Err(e) = super::sys::umount(&at) {
-            crate::initwarn!("umount {at}: {e}");
-        }
-    }
-    drop(hold);
-    crate::initlog!(
-        "node.toml: {n} change(s) from s3d, {} file(s)",
-        targets.len()
+    side
+}
+
+/// The volume mounted at `at` read-write, within [`ESP_MOUNT_LIMIT`].
+fn remount_rw(at: &str) -> Result<(), String> {
+    let target = at.to_string();
+    let done = super::sys::run_bounded(
+        &format!("remount:{at}"),
+        "mount-esp",
+        ESP_MOUNT_LIMIT,
+        move || super::sys::remount(&target, MountFlags::NOATIME, ""),
     );
+    match done {
+        Bounded::Done(Ok(())) => Ok(()),
+        Bounded::Done(Err(e)) => Err(format!("remount {at} read-write: {e}")),
+        other => Err(other
+            .unanswered(&format!("remount {at} read-write"), ESP_MOUNT_LIMIT)
+            .unwrap_or_else(|| format!("remount {at} read-write did not finish"))),
+    }
+}
+
+/// Whose node.toml it is: the node's number and the public halves of its seed's keys. The seed is a
+/// secret and has no equality; the keys it makes are its fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Owner {
+    node_id: u64,
+    keys: (String, String),
+}
+
+impl Owner {
+    /// The owner the node.toml text `text` names; why not when it does not parse (the parser's
+    /// words, never a line of the text).
+    fn of(text: &str) -> Result<Owner, String> {
+        let t = NodeToml::parse(text).map_err(|e| e.to_string())?;
+        Ok(Owner {
+            node_id: t.node_id,
+            keys: t.seed.public_keys(),
+        })
+    }
+}
+
+/// This node: whose node.toml the node runs on (init's copy in /run). Why not, as the words of the
+/// refusal s3d passes on, when the copy does not read or parse.
+fn own_owner() -> Result<Owner, String> {
+    own_owner_at(std::path::Path::new(super::NODE_TOML))
+}
+
+/// [`own_owner`] of the copy at `path`.
+fn own_owner_at(path: &std::path::Path) -> Result<Owner, String> {
+    let text = crate::util::safe_fs::read_regular_string(path, 1 << 20).map_err(|e| {
+        format!(
+            "this node's own node.toml ({}) does not read: {e}",
+            path.display()
+        )
+    })?;
+    Owner::of(&text).map_err(|why| format!("this node's own node.toml does not parse: {why}"))
+}
+
+/// The files of `candidates` (a name to say the volume by, and where its node.toml is) that belong
+/// to the node `me`, and what is to be said about the others. A volume without the file is nothing
+/// to say. A file of another node, or one that does not parse, is never written: the change carries
+/// this node's control token, admin hash and master keys, and one written into another node's disk
+/// is refused there or hands this node's secrets to whoever holds the stick (X-DELTA-NODE-INIT-8).
+fn files_of_this_node(
+    me: &Owner,
+    candidates: &[(String, std::path::PathBuf)],
+) -> (Vec<std::path::PathBuf>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut notes = Vec::new();
+    for (name, path) in candidates {
+        match crate::util::safe_fs::read_regular_string(path, 1 << 20) {
+            Ok(text) => match Owner::of(&text) {
+                Ok(owner) if owner == *me => files.push(path.clone()),
+                Ok(owner) if owner.node_id == me.node_id => notes.push(format!(
+                    "{name}: its node.toml has this node's number ({}) and another seed: not changed",
+                    owner.node_id
+                )),
+                Ok(owner) => notes.push(format!(
+                    "{name}: its node.toml is node {}'s, not this node's: not changed",
+                    owner.node_id
+                )),
+                Err(why) => notes.push(format!(
+                    "{name}: its node.toml does not parse ({why}): not changed"
+                )),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => notes.push(format!("{name}: {}: {e}: not changed", path.display())),
+        }
+    }
+    (files, notes)
+}
+
+/// Why a change is refused when no volume holds this node's node.toml: the words go to the operator.
+fn nowhere_to_keep(me: &Owner, notes: &[String]) -> String {
+    let mut why = format!(
+        "no AZLINESP volume holds node.toml of node {} (this node's): there is nowhere to keep the change",
+        me.node_id
+    );
+    for note in notes {
+        why.push_str("; ");
+        why.push_str(note);
+    }
+    why
 }
 
 /// Why every change s3d asks for is refused when node.toml came from `source` (none: this node has
@@ -1481,6 +1638,192 @@ admin = 9100
             within(10, flood),
             Some(None),
             "4 MiB is more than node.toml can be"
+        );
+    }
+
+    /// A node.toml of node `id`, whose seed is `seed` repeated, with `token` as its control token.
+    fn toml_of(id: u64, seed: u8, token: &str) -> String {
+        format!(
+            "node_id = {id}\nseed = \"{}\"\ncontrol_token = \"{token}\"\n",
+            azlin_proto::keys::Seed([seed; 32]).to_b64()
+        )
+    }
+
+    /// A volume `name` mounted below `dir`, holding `text` as its node.toml (none: no file): the name
+    /// to say it by and the file's place.
+    fn volume(
+        dir: &std::path::Path,
+        name: &str,
+        text: Option<&str>,
+    ) -> (String, std::path::PathBuf) {
+        let root = dir.join(name);
+        std::fs::create_dir_all(root.join("azlin")).unwrap();
+        let file = root.join(NODE_TOML_ON_ESP);
+        if let Some(text) = text {
+            std::fs::write(&file, text).unwrap();
+        }
+        (format!("/dev/{name}"), file)
+    }
+
+    /// X-DELTA-NODE-INIT-8, scenario A: a node.toml change was written to EVERY other AZLINESP volume
+    /// that had a file - another node's old boot disk, a lent stick - with this node's control token,
+    /// admin hash and master keys in it. The files that belong to this node (the booted volume and a
+    /// copy on a second disk of it) are the targets; another node's, one with this node's number and
+    /// another seed, and one that does not parse are not, and are said. The change is then answered on
+    /// the targets through the function init calls: the others are what they were, to the byte.
+    #[test]
+    fn x_delta_node_init_8_another_nodes_disk_gets_none_of_this_nodes_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = toml_of(7, 1, "old-token");
+        let me = Owner::of(&mine).unwrap();
+        let booted = volume(dir.path(), "sda2", Some(&mine));
+        let copy = volume(dir.path(), "sdb1", Some(&toml_of(7, 1, "older-token")));
+        let foreign = toml_of(9, 2, "their-token");
+        let other = volume(dir.path(), "sdc1", Some(&foreign));
+        let reseeded_text = toml_of(7, 3, "reseeded-token");
+        let reseeded = volume(dir.path(), "sdd1", Some(&reseeded_text));
+        let broken = volume(dir.path(), "sde1", Some("node_id = [\n"));
+        let blank = volume(dir.path(), "sdf1", None);
+        let (mut targets, notes) = files_of_this_node(
+            &me,
+            &[
+                booted.clone(),
+                copy.clone(),
+                other.clone(),
+                reseeded.clone(),
+                broken.clone(),
+                blank,
+            ],
+        );
+        assert_eq!(targets, [booted.1.clone(), copy.1.clone()]);
+        assert_eq!(
+            notes.len(),
+            3,
+            "a volume without the file says nothing: {notes:?}"
+        );
+        assert!(
+            notes[0].starts_with("/dev/sdc1") && notes[0].contains("node 9"),
+            "{notes:?}"
+        );
+        assert!(
+            notes[1].starts_with("/dev/sdd1") && notes[1].contains("another seed"),
+            "{notes:?}"
+        );
+        assert!(
+            notes[2].starts_with("/dev/sde1") && notes[2].contains("does not parse"),
+            "{notes:?}"
+        );
+        for note in &notes {
+            assert!(
+                !note.contains("token") && !note.contains("base64"),
+                "a note names no secret: {note}"
+            );
+        }
+        // the change, answered as init answers it: on the targets and the copy s3d reads
+        let run = dir.path().join("run-node.toml");
+        std::fs::write(&run, &mine).unwrap();
+        targets.push(run.clone());
+        let requests = dir.path().join("config");
+        std::fs::create_dir_all(&requests).unwrap();
+        let request = crate::s3d::admin::ConfigRequest {
+            id: "r1".into(),
+            control_token: Some("new-token".into()),
+            admin_token_sha256: Some("ab".repeat(32)),
+            ..crate::s3d::admin::ConfigRequest::default()
+        };
+        std::fs::write(
+            requests.join("r1.json"),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::s3d::admin::answer_requests(&requests, &targets, None),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(requests.join("r1.done")).unwrap(),
+            "3 file(s)"
+        );
+        for file in [&booted.1, &copy.1, &run] {
+            let n = NodeToml::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert_eq!(n.control_token.expose(), "new-token", "{}", file.display());
+            assert_eq!(n.admin_token_sha256, Some("ab".repeat(32)));
+            assert_eq!(n.node_id, 7);
+        }
+        assert_eq!(std::fs::read_to_string(&other.1).unwrap(), foreign);
+        assert_eq!(std::fs::read_to_string(&reseeded.1).unwrap(), reseeded_text);
+        assert_eq!(std::fs::read_to_string(&broken.1).unwrap(), "node_id = [\n");
+    }
+
+    /// X-DELTA-NODE-INIT-8, scenario B: node.toml was found on a side volume and the booted ESP held
+    /// none - the targets began with the main volume's file whether it was there or not, `apply_all`
+    /// failed on the missing file, every request was answered 409 and s3d's `persist_pending` asked
+    /// again at every look for ever. The file that exists and is this node's is the target.
+    #[test]
+    fn x_delta_node_init_8_a_node_toml_on_a_side_volume_is_changed_there_when_the_main_holds_none()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = toml_of(7, 1, "old-token");
+        let me = Owner::of(&mine).unwrap();
+        let main = volume(dir.path(), "sda2", None);
+        let side = volume(dir.path(), "sdb1", Some(&mine));
+        let (targets, notes) = files_of_this_node(&me, &[main, side.clone()]);
+        assert_eq!(targets, [side.1]);
+        assert!(
+            notes.is_empty(),
+            "a volume without the file says nothing: {notes:?}"
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-8: with no file of this node on any volume the change is refused, in words
+    /// that name the node and what was found, and no secret.
+    #[test]
+    fn x_delta_node_init_8_with_no_file_of_this_node_the_change_is_refused_in_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = toml_of(7, 1, "secret-token");
+        let me = Owner::of(&mine).unwrap();
+        let foreign = volume(dir.path(), "sdb1", Some(&toml_of(9, 2, "their-token")));
+        let (targets, notes) = files_of_this_node(&me, &[foreign]);
+        assert!(targets.is_empty());
+        let why = nowhere_to_keep(&me, &notes);
+        assert!(
+            why.contains("node 7") && why.contains("node 9") && why.contains("nowhere to keep"),
+            "{why}"
+        );
+        let seed = azlin_proto::keys::Seed([1; 32]).to_b64();
+        for secret in [
+            "secret-token",
+            "their-token",
+            seed.trim_start_matches("base64:"),
+        ] {
+            assert!(!why.contains(secret), "the refusal names a secret: {why}");
+        }
+        assert!(
+            !format!("{me:?}").contains(seed.trim_start_matches("base64:")),
+            "an owner does not print the seed"
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-8: whose node this is comes from the copy it runs on; a copy that does not
+    /// read or parse refuses the change, in words, instead of guessing.
+    #[test]
+    fn x_delta_node_init_8_the_owner_is_read_from_the_copy_the_node_runs_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("node.toml");
+        let why = own_owner_at(&copy).unwrap_err();
+        assert!(why.contains("does not read"), "{why}");
+        std::fs::write(&copy, "node_id = [\n").unwrap();
+        let why = own_owner_at(&copy).unwrap_err();
+        assert!(why.contains("does not parse"), "{why}");
+        std::fs::write(&copy, toml_of(7, 1, "t")).unwrap();
+        let me = own_owner_at(&copy).unwrap();
+        assert_eq!(me.node_id, 7);
+        assert_eq!(me, Owner::of(&toml_of(7, 1, "another-token")).unwrap());
+        assert_ne!(me, Owner::of(&toml_of(7, 2, "t")).unwrap(), "another seed");
+        assert_ne!(
+            me,
+            Owner::of(&toml_of(8, 1, "t")).unwrap(),
+            "another number"
         );
     }
 }

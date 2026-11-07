@@ -5,7 +5,7 @@
 //!   synced, renamed over the file, and the directory is synced. After a crash the file is the old
 //!   one or the new one, whole; a replace that returned stays replaced after a power cut (a rename
 //!   whose directory was not synced can come back as the old name, or as an empty file on XFS).
-//! - [`replace_all`]: several files (node.toml on every ESP and in /run) replaced all or nothing:
+//! - [`replace_all`]: several files (node.toml on this node's ESPs and in /run) replaced all or nothing:
 //!   every new file is written and synced before the first rename (K3-7).
 //! - [`Durable`]: a fact that must survive a restart, kept in memory and in its file, written on
 //!   every change.

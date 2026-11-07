@@ -9,7 +9,8 @@
 //! Where node.toml lives decides how a change is persisted ([`Persist`]):
 //! - process mode (`dev up`): `s3d` rewrites its `--node-toml` file itself;
 //! - the image: `s3d` runs as uid 1000 and cannot write the ESP, so it leaves a [`ConfigRequest`] in
-//!   [`CONFIG_DIR`]; `init` remounts every ESP read-write, rewrites `azlin/node.toml` there and in
+//!   [`CONFIG_DIR`]; `init` rewrites `azlin/node.toml` on the volumes that hold THIS node's file
+//!   (read-write only while it does; a node.toml of another node's disk is never written) and
 //!   `/run/azlin/node.toml` ([`answer_requests`]) and answers `<id>.done` or `<id>.failed`.
 
 use std::path::{Path, PathBuf};
@@ -244,9 +245,9 @@ async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
     }
 }
 
-/// `init`'s side: answers every request in `dir` by rewriting each of `targets` (the ESPs' node.toml
-/// and `/run/azlin/node.toml`), or, with `refuse`, by refusing all of them. Returns how many requests
-/// it answered.
+/// `init`'s side: answers every request in `dir` by rewriting each of `targets` (this node's node.toml
+/// on the ESPs that hold it, and `/run/azlin/node.toml`), or, with `refuse`, by refusing all of them.
+/// Returns how many requests it answered.
 pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
@@ -649,7 +650,7 @@ mod tests {
         NodeToml::parse(&text).unwrap()
     }
 
-    /// K3-7: init writes node.toml to every ESP and /run. One target that does not take the write
+    /// K3-7: init writes node.toml to this node's ESPs and /run. One target that does not take the write
     /// (here: a directory planted where its new file goes) used to leave the targets before it
     /// with the new admin token, which AzCtl drops on the 409. Now nothing is changed, and nothing
     /// staged is left behind.
