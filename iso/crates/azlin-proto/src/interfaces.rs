@@ -156,7 +156,7 @@ pub const INTERFACES: &[Interface] = &[
         "an NTP server",
         "azinit/src/init/sntp.rs: the client",
         &[],
-        "every_address_of_a_server_is_asked_until_one_answers",
+        "b7_7_two_servers_that_agree_set_the_first_clock_of_a_boot",
     ),
     i(
         "mkfs",

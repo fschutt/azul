@@ -194,9 +194,44 @@ pub fn sntp_request(transmit: u64) -> [u8; 48] {
 /// One NTP era: the 32-bit seconds wrap on 2036-02-07.
 const NTP_ERA: i64 = 1 << 32;
 /// The first sync of a boot refuses an answer this far from a clock that looks sane (a dead RTC
-/// battery reads 1970 or the firmware's build date: before [`TIME_FLOOR`], so then any answer
-/// counts).
-const SANE_WINDOW_SECS: u64 = 366 * 86_400;
+/// battery reads 1970 or the firmware's build date: before [`local_floor`], so then any answer
+/// counts): two days. A sane RTC drifts by seconds. The window was a year, and every reboot, every
+/// kexec hand-over and every panic re-exec starts a sync as "the first of the boot", so whoever
+/// controlled the node's plain-UDP DNS or sat on its path at boot supplied all the agreeing
+/// servers and walked the clock forward up to a year per boot - and leader retention purges what the
+/// clock calls old at its first hourly tick (X-DELTA-NODE-INIT-16).
+const SANE_WINDOW_SECS: u64 = 2 * 86_400;
+/// How long after [`TIME_FLOOR`] a build date still means something (thirty years): a date further
+/// out is a build machine with a wrong clock, and a floor in the future would call every honest
+/// clock dead.
+const BUILD_DATE_SPAN: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(30 * 365 * 24);
+
+/// The earliest time a node's clock can honestly read: [`TIME_FLOOR`], raised to the day this
+/// release was built when the build says it (`SOURCE_DATE_EPOCH`, which the image build sets to the
+/// commit's time; a build without it, and every test, uses the constant). A clock before it is a
+/// dead RTC - a battery that lost its time resets it to the firmware's date, which is before the
+/// image was made - and takes any plausible answer. The constant alone stopped telling these apart
+/// as time went on: from 2027 an RTC reset to a 2026 firmware date read above it and was out of
+/// every window, and never corrected (X-DELTA-NODE-INIT-16).
+pub(super) fn local_floor() -> i64 {
+    #[cfg(test)]
+    {
+        TIME_FLOOR
+    }
+    #[cfg(not(test))]
+    {
+        floor_from(option_env!("SOURCE_DATE_EPOCH"))
+    }
+}
+
+/// [`local_floor`] for a build that says `build` (its `SOURCE_DATE_EPOCH`, if any): a date before
+/// [`TIME_FLOOR`] or more than [`BUILD_DATE_SPAN`] after it, or one that is no number, says nothing.
+fn floor_from(build: Option<&str>) -> i64 {
+    build
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|b| (TIME_FLOOR..TIME_FLOOR + BUILD_DATE_SPAN.to_i64()).contains(b))
+        .unwrap_or(TIME_FLOOR)
+}
 /// How far from the clock an answer may be once SNTP has set it in this boot: an hour. A clock
 /// drifts by seconds in the 30 minutes between two syncs; a bigger step is a falseticker or an
 /// attacker, and each sync stepped from the clock the one before had moved, so the one window of
@@ -206,13 +241,22 @@ pub const MAX_RUNNING_STEP: azlin_proto::units::Secs = azlin_proto::units::Secs:
 /// Which rule judges an SNTP answer against the local clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// SNTP has not set the clock yet in this boot: a clock below [`TIME_FLOOR`] (a dead RTC)
-    /// takes any plausible time, a clock that looks sane one within a year.
+    /// SNTP has not set the clock yet in this boot: a clock below [`local_floor`] (a dead RTC)
+    /// takes any plausible time, a clock that looks sane one within two days.
     Boot,
     /// SNTP set the clock in this boot: an answer more than [`MAX_RUNNING_STEP`] away is refused.
     Running,
 }
 
+impl Step {
+    /// How far from a sane clock an answer may be under this rule.
+    pub const fn window(self) -> azlin_proto::units::Secs {
+        match self {
+            Step::Boot => azlin_proto::units::Secs::new(SANE_WINDOW_SECS),
+            Step::Running => MAX_RUNNING_STEP,
+        }
+    }
+}
 /// Why an SNTP answer is not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SntpReject {
@@ -274,7 +318,7 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64, step: Step) -> Result<i64, 
     }
     let off = unix.abs_diff(local);
     let too_far = match step {
-        Step::Boot => local >= TIME_FLOOR && off >= SANE_WINDOW_SECS,
+        Step::Boot => local >= local_floor() && off >= SANE_WINDOW_SECS,
         Step::Running => off > MAX_RUNNING_STEP.get(),
     };
     if too_far {
@@ -961,8 +1005,8 @@ mod tests {
     }
 
     /// REVIEW28 B7-7: a clock SNTP set in this boot follows an answer no further than an hour; the
-    /// first sync of a boot keeps its window of a year (a dead RTC takes any time). A day's step
-    /// was accepted by every sync.
+    /// first sync of a boot moves a clock that looks sane two days at most (a dead RTC takes any
+    /// time) - its window was a year (X-DELTA-NODE-INIT-16). A day's step was accepted by every sync.
     #[test]
     fn b7_7_a_running_clock_refuses_a_step_of_a_day() {
         let sent = 7;
@@ -988,42 +1032,92 @@ mod tests {
                 );
             }
         }
-        // the first sync of a boot: a day is fine, a year is not (the old rule), a dead RTC takes any
+        // the first sync of a boot: a day is fine, two days and more are not (X-DELTA-NODE-INIT-16:
+        // a year was, and whoever supplied the servers at boot walked the clock a year per reboot),
+        // a dead RTC takes any
         assert_eq!(
             sntp_reply(&at(T2026 + day), sent, T2026, Step::Boot),
             Ok(T2026 + day)
         );
-        assert!(matches!(
-            sntp_reply(&at(T2026 + 400 * day), sent, T2026, Step::Boot),
-            Err(SntpReject::TooFar { .. })
-        ));
+        for off in [2 * day, 3 * day, 30 * day, 300 * day, 400 * day, -3 * day] {
+            assert!(
+                matches!(
+                    sntp_reply(&at(T2026 + off), sent, T2026, Step::Boot),
+                    Err(SntpReject::TooFar { .. })
+                ),
+                "a sane clock took a step of {off} s at the first sync"
+            );
+        }
         assert_eq!(
             sntp_reply(&at(T2026 + 400 * day), sent, 12, Step::Boot),
             Ok(T2026 + 400 * day)
         );
+        // the windows the refusal text states are the rules' own
+        assert_eq!(Step::Boot.window().get(), 2 * day as u64);
+        assert_eq!(Step::Running.window(), MAX_RUNNING_STEP);
+    }
+
+    /// X-DELTA-NODE-INIT-16: the floor below which a clock is a dead RTC was the constant 2026-01-01,
+    /// so from 2027 an RTC that reset to a 2026 firmware date read as sane and was out of every
+    /// window. A build that knows its date raises the floor to it; a date that says nothing (no
+    /// number, before the constant, a build machine's clock thirty years ahead) does not.
+    #[test]
+    fn x_delta_node_init_16_the_floor_follows_the_build_date_and_only_a_believable_one() {
+        assert_eq!(floor_from(None), TIME_FLOOR);
+        assert_eq!(floor_from(Some("1795000000")), 1_795_000_000);
+        assert_eq!(
+            floor_from(Some(" 1795000000\n")),
+            1_795_000_000,
+            "a variable's newline"
+        );
+        assert_eq!(
+            floor_from(Some("1795000000.5")),
+            TIME_FLOOR,
+            "no number of seconds"
+        );
+        assert_eq!(floor_from(Some("")), TIME_FLOOR);
+        assert_eq!(floor_from(Some("0")), TIME_FLOOR, "a build dated 1970");
+        assert_eq!(floor_from(Some("-5")), TIME_FLOOR);
+        assert_eq!(floor_from(Some(&TIME_FLOOR.to_string())), TIME_FLOOR);
+        assert_eq!(
+            floor_from(Some(&(TIME_FLOOR - 1).to_string())),
+            TIME_FLOOR,
+            "never below the constant"
+        );
+        let far = TIME_FLOOR + BUILD_DATE_SPAN.to_i64() + 1;
+        assert_eq!(
+            floor_from(Some(&far.to_string())),
+            TIME_FLOOR,
+            "a clock that is years ahead"
+        );
+        // tests judge by the constant, whatever the environment of the test run says
+        assert_eq!(local_floor(), TIME_FLOOR);
     }
 
     /// 30 syncs of +300 days, each stepping from the clock the one before moved: before, every one
-    /// was inside the year's window and the clock walked 25 years; now only the first sync of the
-    /// boot moves it that far.
+    /// was inside the year's window and the clock walked 25 years. A clock that looks sane takes
+    /// none of them at the first sync of a boot now, and a dead RTC (the only clock that may jump)
+    /// takes the first and refuses the rest.
     #[test]
     fn b7_7_the_clock_cannot_be_walked_a_year_at_a_time() {
         let sent = 7;
-        let (mut clock, mut taken) = (T2026, 0);
-        for i in 0..30 {
-            let step = if taken == 0 {
-                Step::Boot
-            } else {
-                Step::Running
-            };
-            let theirs = answer(0x24, 1, sent, clock + 300 * 86_400);
-            if let Ok(t) = sntp_reply(&theirs, sent, clock, step) {
-                clock = t;
-                taken += 1;
+        for (start, moves) in [(T2026, 0), (12, 1)] {
+            let (mut clock, mut taken) = (start, 0);
+            for i in 0..30 {
+                let step = if taken == 0 {
+                    Step::Boot
+                } else {
+                    Step::Running
+                };
+                let theirs = answer(0x24, 1, sent, T2026 + 300 * 86_400 + clock - start);
+                if let Ok(t) = sntp_reply(&theirs, sent, clock, step) {
+                    clock = t;
+                    taken += 1;
+                }
+                assert!(taken <= moves, "start {start}, sync {i}");
             }
-            assert!(taken <= 1, "sync {i}");
+            assert_eq!(taken, moves, "start {start}");
         }
-        assert_eq!(clock, T2026 + 300 * 86_400);
     }
 
     #[test]
