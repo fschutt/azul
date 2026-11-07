@@ -1406,3 +1406,149 @@ fn x_ar1_7_a_restore_is_refused_while_another_restore_holds_the_lease() {
         assert!(written > 1200 && warning.is_none());
     });
 }
+
+// ---- the recipients of the server's export (REVIEW28 B4-8) ---------------------------------------
+
+use azinit::s3d::turso_export::{recipients_of, set_digest, Source, RECIPIENTS_KEY};
+
+fn lines_of(ids: &[&age::x25519::Identity]) -> Vec<String> {
+    ids.iter().map(|i| i.to_public().to_string()).collect()
+}
+
+fn keys_of(ids: &[&age::x25519::Identity]) -> Vec<[u8; 32]> {
+    lines_of(ids)
+        .iter()
+        .map(|l| azlin_proto::age::parse_recipient(l).unwrap())
+        .collect()
+}
+
+/// B4-8: the export is encrypted to node_config's recipients when the row is there. node.toml's
+/// list was written once, at provisioning: a recipient added later (the backup identity, after a
+/// lost laptop) opened no export a server made, and nothing warned.
+#[tokio::test]
+async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
+    use azinit::s3d::turso_export::{export_to, plan_of, plan_with};
+    azinit::util::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    let db = turso_in(&dir.path().join("turso"));
+    db.execute("create table t(id integer primary key, v text)", vec![])
+        .await
+        .unwrap();
+    db.execute("insert into t(v) values('x')", vec![])
+        .await
+        .unwrap();
+    let (mut cfg, copy) = copy_with_parts(dir.path()).await;
+    let (a, b) = (
+        age::x25519::Identity::generate(),
+        age::x25519::Identity::generate(),
+    );
+    // node.toml names A, as provisioning wrote it; the operator added B later (the row)
+    cfg.recipients = lines_of(&[&a]);
+    let row = lines_of(&[&a, &b]).join(",");
+    let days = azlin_proto::units::Days::new(30);
+    let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+    let open = |id: &age::x25519::Identity, file: &[u8]| {
+        super::super::secrets::decrypt_with(id, file).map(|p| decode(&p).unwrap())
+    };
+    let get = |name: &str| {
+        let copy = &copy;
+        let at = format!("backups/{name}");
+        async move {
+            copy.get(&at, None, azlin_proto::units::ByteSize::mib(8))
+                .await
+                .unwrap()
+                .expect("the export is in the copy")
+        }
+    };
+    // without the row: A alone opens it (the old behaviour, the fallback)
+    let old = plan_of(&cfg, days).unwrap();
+    assert_eq!(old.source, Source::Toml);
+    let first = export_to(&db, &copy, &old, made_at).await.unwrap();
+    let file = get(&first.name).await;
+    assert!(open(&a, &file).is_ok());
+    assert!(open(&b, &file).is_err(), "B is not a recipient yet");
+    // with the row: both open the next day's
+    let plan = plan_with(&cfg, days, Some(&row)).unwrap();
+    assert_eq!(plan.source, Source::Row);
+    let next = export_to(&db, &copy, &plan, made_at + 86_400)
+        .await
+        .unwrap();
+    let file = get(&next.name).await;
+    let (by_a, by_b) = (open(&a, &file).unwrap(), open(&b, &file).unwrap());
+    assert_eq!(by_a, by_b);
+    assert!(by_a.tables.iter().any(|t| t.name == "t"));
+    // the success event names the set it was encrypted to, comparable with the repo's
+    let set = set_digest(&keys_of(&[&a, &b]));
+    assert!(
+        next.to.contains("2 recipient(s)") && next.to.contains(&set),
+        "{}",
+        next.to
+    );
+    assert!(first.to.contains("1 recipient(s)"), "{}", first.to);
+    assert_ne!(first.to, next.to);
+    assert_eq!(RECIPIENTS_KEY, "backup_recipients");
+}
+
+/// B4-8: where an export's recipients come from - the row first, node.toml's list while there is
+/// no row, and node.toml's with the reason when the row names nobody that parses; neither source
+/// naming a recipient is an error that says what writes each.
+#[test]
+fn b4_8_the_recipients_come_from_node_config_then_node_toml() {
+    let (a, b, c) = (
+        age::x25519::Identity::generate(),
+        age::x25519::Identity::generate(),
+        age::x25519::Identity::generate(),
+    );
+    let toml = lines_of(&[&a]);
+    // no row, a blank row: node.toml's
+    for row in [None, Some(""), Some("  ")] {
+        let (keys, source) = recipients_of(&toml, row).unwrap();
+        assert_eq!((keys, source), (keys_of(&[&a]), Source::Toml), "{row:?}");
+    }
+    // a row replaces the list; blanks around the commas and a repeat do not matter
+    let row = format!(" {} , {},{}, ", b.to_public(), c.to_public(), b.to_public());
+    let (keys, source) = recipients_of(&toml, Some(&row)).unwrap();
+    assert_eq!((keys, source), (keys_of(&[&b, &c]), Source::Row));
+    // node.toml may name none when the row does
+    let (keys, source) = recipients_of(&[], Some(&row)).unwrap();
+    assert_eq!((keys, source), (keys_of(&[&b, &c]), Source::Row));
+    // a row that does not parse: node.toml's list, and why
+    let (keys, source) = recipients_of(&toml, Some("age1notarecipient")).unwrap();
+    assert_eq!(keys, keys_of(&[&a]));
+    assert!(
+        matches!(&source, Source::TomlRowUnusable(why) if why.contains("age1")),
+        "{source:?}"
+    );
+    // a row of one good key and one bad is not half used
+    let half = format!("{},age1bad", b.to_public());
+    let (keys, source) = recipients_of(&toml, Some(&half)).unwrap();
+    assert_eq!(keys, keys_of(&[&a]));
+    assert!(matches!(source, Source::TomlRowUnusable(_)));
+    // nothing anywhere
+    for (toml, row, says) in [
+        (vec![], None, "azctl secrets add-recipient"),
+        (vec![], Some(","), "names none"),
+        (vec![], Some("age1bad"), "names none"),
+        (vec!["age1bad".to_string()], Some("age1bad"), "do not parse"),
+    ] {
+        let e = recipients_of(&toml, row).unwrap_err();
+        assert!(e.contains("recipients") && e.contains(says), "{e}");
+    }
+}
+
+/// B4-8: a recipient set has a short name that ignores order and repeats and differs for a
+/// different set: what the event says a server encrypted to, for the operator to compare with the
+/// repo's set without any key.
+#[test]
+fn b4_8_a_recipient_set_has_a_short_name_that_ignores_order_and_repeats() {
+    let (a, b) = (
+        age::x25519::Identity::generate(),
+        age::x25519::Identity::generate(),
+    );
+    let ab = set_digest(&keys_of(&[&a, &b]));
+    assert_eq!(ab.len(), 8);
+    assert!(ab.chars().all(|c| c.is_ascii_hexdigit()), "{ab}");
+    assert_eq!(set_digest(&keys_of(&[&b, &a])), ab);
+    assert_eq!(set_digest(&keys_of(&[&a, &b, &a])), ab);
+    assert_ne!(set_digest(&keys_of(&[&a])), ab);
+}

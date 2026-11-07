@@ -1598,6 +1598,59 @@ fn tr27_r2_node_add_at_carries_its_own_doc_and_allow() {
     );
 }
 
+/// B4-8: `secrets add-recipient` tells the servers. node_config's `backup_recipients` is the repo's
+/// set, signed by the token master and at a higher version after each change, and the set a server
+/// makes of the row is the one the repo opens with (before, the row did not exist and node.toml's
+/// list - written once at provisioning - was the only source).
+#[test]
+fn b4_8_the_servers_are_told_the_repos_recipients_in_a_signed_row() {
+    use azinit::s3d::turso_export::{recipients_of, Source, RECIPIENTS_KEY};
+    with_keys_db(never(), |ctl, _store| async move {
+        let mut cfg = super::super::config::CtlConfig::default();
+        let init = super::super::secrets::init(&mut cfg, true).expect("secrets init --local");
+        let own = init.public_key.clone();
+        let read = || async {
+            let rows = ctl
+                .client
+                .query(
+                    "select value, version, sig from node_config where key = ?",
+                    args![RECIPIENTS_KEY],
+                )
+                .await
+                .unwrap();
+            let r = rows.first().expect("the row is there");
+            (r.str("value"), r.i64("version"), r.opt_str("sig"))
+        };
+        let row = super::super::secrets::publish_recipients(&cfg, &ctl)
+            .await
+            .expect("published");
+        assert_eq!(row, own);
+        let (value, v1, sig) = read().await;
+        assert_eq!(value, own);
+        let signed = |value: &str, version: i64, sig: Option<&str>| {
+            rowsig::signed_by_any(
+                &[master()],
+                &rowsig::config_msg(RECIPIENTS_KEY, value, version),
+                sig,
+            )
+        };
+        assert!(signed(&value, v1, sig.as_deref()), "signed: {sig:?}");
+        // a recipient added: the row follows, at a higher version, still signed
+        let other = age::x25519::Identity::generate().to_public().to_string();
+        super::super::secrets::add_recipient(&cfg, &other).expect("add");
+        super::super::secrets::publish_recipients(&cfg, &ctl)
+            .await
+            .expect("published again");
+        let (value, v2, sig) = read().await;
+        assert_eq!(value, format!("{own},{other}"));
+        assert!(v2 > v1, "{v1} -> {v2}");
+        assert!(signed(&value, v2, sig.as_deref()), "signed: {sig:?}");
+        // what a server makes of it: both recipients, from the row, whatever node.toml says
+        let (keys, source) = recipients_of(&[], Some(&value)).expect("a server's recipients");
+        assert_eq!((keys.len(), source), (2, Source::Row));
+    });
+}
+
 // ---- the creator gate -----------------------------------------------------------------------------
 
 use azlin_proto::pins::gate::{Gate, Needle, Root};

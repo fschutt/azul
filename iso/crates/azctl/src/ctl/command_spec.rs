@@ -448,6 +448,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .lease("token-master"),
     change("secrets anchor").on(SECRETS).plan(),
     change("secrets add-recipient").on(SECRETS),
+    change("secrets remove-recipient").on(SECRETS),
     read("secrets status"),
     change("secrets issuer-keys").on(SECRETS).plan(),
     read("providers types"),

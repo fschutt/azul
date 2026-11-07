@@ -6,7 +6,9 @@
 //!
 //! The server(s) node_config's `turso_export_nodes` names make it: once a day each reads every
 //! table (`azlin_proto::backup`, the format `azctl backup` reads), compresses it, encrypts it to
-//! the secrets repo's age recipients (node.toml `[offsite] recipients`), and puts it into the
+//! the secrets repo's age recipients (node_config's [`RECIPIENTS_KEY`], which `azctl secrets
+//! add-recipient` keeps current; node.toml `[offsite] recipients`, written at provisioning, is
+//! the fallback while there is no row), and puts it into the
 //! off-site copy as `backups/turso-<env>-<date>.azlb`, beside the operator's own exports; exports
 //! older than node_config's [`KEEP_DAYS_KEY`] go, the newest always stays. The server cannot open
 //! what it made, nor any export before it: the operator's identity does (`azctl backup drill
@@ -56,6 +58,13 @@ pub const EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(8
 pub const KEEP_DAYS_KEY: &str = "backup_keep_days";
 /// The days older exports stay in the copy by default (the operator's default too).
 pub const KEEP: Days = Days::new(30);
+/// node_config's key for the age recipients the export is encrypted to (B4-8): their `age1...`
+/// lines joined by `,`. `azctl secrets add-recipient` and `remove-recipient` write it, signed like
+/// every node_config row, so a recipient added after a server was provisioned reaches its next
+/// export; before, node.toml's list - written once, at provisioning - was the only source, and the
+/// operator who added the backup identity after a lost laptop found no node-made export that
+/// identity opened.
+pub const RECIPIENTS_KEY: &str = "backup_recipients";
 /// node_config's key naming the export nodes (the token server mints their export tokens).
 pub const EXPORT_NODES_KEY: &str = azlin_proto::watcher::EXPORT_NODES_KEY;
 /// The event kind of an export: info when it went off site, warn when it failed.
@@ -67,7 +76,7 @@ const CHECK: Duration = Duration::from_secs(600);
 /// The pause after a failed export: four tries before `backup-stale` pages.
 const AFTER_ERROR: Duration = Duration::from_secs(1800);
 
-/// What the export needs from node.toml's `[offsite]`.
+/// What the export needs from node.toml's `[offsite]` and node_config's recipients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     /// The environment the file is named for.
@@ -76,10 +85,99 @@ pub struct Plan {
     pub recipients: Vec<[u8; 32]>,
     /// How long older exports stay.
     pub keep: Days,
+    /// Where the recipients came from.
+    pub source: Source,
 }
 
-/// The plan `[offsite]` makes, or why there is none (which pages: the export cannot run).
+/// Where an export's recipients came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// node_config's [`RECIPIENTS_KEY`]: the operator's current set.
+    Row,
+    /// node.toml's `[offsite] recipients`: node_config holds no row (yet).
+    Toml,
+    /// node.toml's: the row is there and names nobody that parses, so it is not used (why).
+    TomlRowUnusable(String),
+}
+
+impl Plan {
+    /// What the success event says the export was encrypted to: how many, where the set came
+    /// from and its short name ([`set_digest`]), which the operator compares with the repo's.
+    pub fn describe(&self) -> String {
+        let n = self.recipients.len();
+        let set = set_digest(&self.recipients);
+        let from = match &self.source {
+            Source::Row => "node_config's set".to_string(),
+            Source::Toml => "node.toml's set".to_string(),
+            Source::TomlRowUnusable(why) => {
+                format!("node.toml's set (node_config's {RECIPIENTS_KEY} is not used: {why})")
+            }
+        };
+        format!("{n} recipient(s), {from} {set}")
+    }
+}
+
+/// A short name of a set of recipients, order and repeats aside: the first 8 hex digits of the
+/// SHA-256 of the sorted keys. The success event carries it, so the operator compares what a
+/// server encrypted to with the repo's set without holding any key (B4-8).
+pub fn set_digest(recipients: &[[u8; 32]]) -> String {
+    let mut keys: Vec<&[u8; 32]> = recipients.iter().collect();
+    keys.sort();
+    keys.dedup();
+    let all: Vec<u8> = keys.into_iter().flatten().copied().collect();
+    crate::util::sha256_hex(&all).chars().take(8).collect()
+}
+
+/// The recipients of the key `lines` (`age1...`, each checked); the first that does not parse is
+/// the error.
+fn parse_all<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Vec<[u8; 32]>, String> {
+    let mut keys: Vec<[u8; 32]> = Vec::new();
+    for l in lines.map(str::trim).filter(|l| !l.is_empty()) {
+        let k = azlin_proto::age::parse_recipient(l).map_err(|e| e.to_string())?;
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    Ok(keys)
+}
+
+/// The recipients of an export (B4-8): node_config's `row` ([`RECIPIENTS_KEY`], `age1...` lines
+/// joined by `,`) when it names some that parse - the operator's current set, signed - else
+/// node.toml's `toml` list. A row that is there and names nobody that parses is said (the source
+/// carries why) and node.toml's list is used: an export that stays encrypted to the set it had is
+/// better than none, and the operator is told. Neither source naming a recipient is an error.
+pub fn recipients_of(
+    toml: &[String],
+    row: Option<&str>,
+) -> Result<(Vec<[u8; 32]>, Source), String> {
+    let from_toml = || parse_all(toml.iter().map(String::as_str));
+    let Some(row) = row.map(str::trim).filter(|r| !r.is_empty()) else {
+        let keys = from_toml()?;
+        if keys.is_empty() {
+            return Err(format!("no recipients: node_config has no {RECIPIENTS_KEY} and node.toml's [offsite] names none (`azctl secrets add-recipient` writes the row; `azctl node provision` or `server add` write node.toml's)"));
+        }
+        return Ok((keys, Source::Toml));
+    };
+    let why = match parse_all(row.split(',')) {
+        Ok(keys) if !keys.is_empty() => return Ok((keys, Source::Row)),
+        Ok(_) => "it names no recipient".to_string(),
+        Err(e) => e,
+    };
+    let keys = from_toml().map_err(|e| format!("node_config's {RECIPIENTS_KEY} is not used ({why}) and node.toml's recipients do not parse ({e})"))?;
+    if keys.is_empty() {
+        return Err(format!("no recipients: node_config's {RECIPIENTS_KEY} is not used ({why}) and node.toml's [offsite] names none"));
+    }
+    Ok((keys, Source::TomlRowUnusable(why)))
+}
+
+/// The plan `[offsite]` makes with node.toml's recipients alone, or why there is none.
 pub fn plan_of(cfg: &OffsiteToml, keep: Days) -> Result<Plan, String> {
+    plan_with(cfg, keep, None)
+}
+
+/// The plan `[offsite]` makes, or why there is none (which pages: the export cannot run), with
+/// node_config's recipients `row` ([`recipients_of`]).
+pub fn plan_with(cfg: &OffsiteToml, keep: Days, row: Option<&str>) -> Result<Plan, String> {
     if cfg.url.is_none() {
         return Err("no [offsite] url in node.toml: the export has nowhere to go".into());
     }
@@ -88,18 +186,12 @@ pub fn plan_of(cfg: &OffsiteToml, keep: Days) -> Result<Plan, String> {
         .clone()
         .filter(|e| backup::plain_env(e))
         .ok_or("no env (a plain name) in node.toml's [offsite]: write it with `azctl node provision` or `server add`")?;
-    if cfg.recipients.is_empty() {
-        return Err("no recipients in node.toml's [offsite]: the export is encrypted to the secrets repo's (`azctl node provision` or `server add` write them)".into());
-    }
-    let recipients = cfg
-        .recipients
-        .iter()
-        .map(|r| azlin_proto::age::parse_recipient(r).map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (recipients, source) = recipients_of(&cfg.recipients, row)?;
     Ok(Plan {
         env,
         recipients,
         keep: keep.max(Days::new(1)),
+        source,
     })
 }
 
@@ -149,6 +241,8 @@ pub struct Done {
     pub rows: usize,
     /// The encrypted file's size.
     pub size: ByteSize,
+    /// What it was encrypted to ([`Plan::describe`]).
+    pub to: String,
     /// The older exports deleted from the copy.
     pub pruned: Vec<String>,
 }
@@ -208,6 +302,7 @@ pub async fn export_to<H: HttpPost>(
         tables,
         rows,
         size,
+        to: plan.describe(),
         pruned,
     })
 }
@@ -287,7 +382,20 @@ fn keep(node: &Node) -> Days {
 /// One export of the control database by this server: read with its export token, into the copy
 /// node.toml names.
 async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
-    let plan = plan_of(&node.cfg.offsite, keep(node))?;
+    // the recipients come from the signed snapshot, as the days kept do (B4-8)
+    let plan = {
+        let state = node.control.get();
+        plan_with(&node.cfg.offsite, keep(node), state.config(RECIPIENTS_KEY))?
+    };
+    if let Source::TomlRowUnusable(why) = &plan.source {
+        crate::event!(
+            log::Level::Warn,
+            "backup_export",
+            "node_config's {} is not used ({}): this export is encrypted to node.toml's recipients, which may not be the operator's current set",
+            RECIPIENTS_KEY,
+            why
+        );
+    }
     let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
@@ -354,11 +462,12 @@ pub async fn export_loop(node: Arc<Node>) {
                 super::status::status_event(
                     EVENT_KIND,
                     format!(
-                        "the control database went off site{again}: {} ({} tables, {} rows, {} bytes encrypted){}",
+                        "the control database went off site{again}: {} ({} tables, {} rows, {} bytes encrypted to {}){}",
                         done.name,
                         done.tables,
                         done.rows,
                         done.size.get(),
+                        done.to,
                         if done.pruned.is_empty() {
                             String::new()
                         } else {

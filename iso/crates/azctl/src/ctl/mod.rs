@@ -772,7 +772,15 @@ pub enum SecretsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// A key that opens the secrets repo and the servers' daily exports of the control database:
+    /// its `age1...` public key joins the repo's recipients, every file is encrypted again, and
+    /// the servers are told (node_config backup_recipients).
     AddRecipient {
+        pubkey: String,
+    },
+    /// A key that no longer opens them: it leaves the repo's recipients and the servers' row. What
+    /// it could read stays readable by it (the repo's history, the exports already made).
+    RemoveRecipient {
         pubkey: String,
     },
     /// The presence and age of every secret ctl rotates or renews (never a value).
@@ -3847,6 +3855,36 @@ fn secrets_init_text(a: &Action, recovery: Option<&secrets::RecoveryKey>) -> Str
     t
 }
 
+/// After the secrets repo's recipients changed (`secrets add-recipient`, `remove-recipient`): the
+/// servers are told through node_config's `backup_recipients` row, so their next daily export of
+/// the control database is encrypted to the repo's set (B4-8). The repo is changed and committed
+/// already; when the row cannot be written the run fails saying so, with the one command that
+/// writes it, and the servers' exports stay encrypted to the old set until it runs.
+async fn tell_the_servers_the_recipients(cfg: &CtlConfig, env: &str) -> anyhow::Result<()> {
+    let row = secrets::recipients_row(&secrets::repo(cfg, false)?)?;
+    let told = async {
+        let ctl = ctl_for(cfg, env).await?;
+        secrets::publish_recipients(cfg, &ctl).await
+    }
+    .await;
+    match told {
+        Ok(row) => {
+            say!(
+                "node_config backup_recipients: {} recipient(s); the servers' next export is encrypted to them",
+                row.split(',').count()
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let mut p = out::Progress::new();
+            p.did("the repo's recipients are changed and committed");
+            p.next(format!("azctl node-config backup_recipients {row}"));
+            let why = format!("the servers were not told ({e:#}); their exports stay encrypted to the old recipients until the row is written");
+            Err(p.fail(out::err(out::FAILED, why)))
+        }
+    }
+}
+
 /// The text of an action: its plan, or `line` once it ran.
 /// Where a release key's passphrase comes from: one line of stdin, or the terminal.
 fn passphrase_of(stdin: bool) -> relkey::Passphrase {
@@ -5931,7 +5969,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a = secrets::issuer_keys(&cfg, &e, year, dry_run).await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
-                SecretsCmd::AddRecipient { pubkey } => secrets::add_recipient(&cfg, &pubkey)?,
+                SecretsCmd::AddRecipient { pubkey } => {
+                    secrets::add_recipient(&cfg, &pubkey)?;
+                    tell_the_servers_the_recipients(&cfg, &e).await?;
+                }
+                SecretsCmd::RemoveRecipient { pubkey } => {
+                    secrets::remove_recipient(&cfg, &pubkey)?;
+                    tell_the_servers_the_recipients(&cfg, &e).await?;
+                }
             }
         }
         Cmd::Providers { cmd } => {

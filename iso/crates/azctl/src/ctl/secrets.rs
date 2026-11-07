@@ -823,6 +823,104 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `secrets remove-recipient`: the key leaves `.age-recipients` and every file is encrypted again
+/// for the rest (B4-8). It refuses what would lock someone out for good: a key that is not a
+/// recipient, the last recipient, and this computer's own identity (the files would no longer
+/// open here). Every file opens before anything is written, as in [`add_recipient`].
+///
+/// What the key could read stays readable by it: the files in the repo's history and every export
+/// already made. Removing it is not enough when it was lost or stolen - the secrets it opened are
+/// rotated.
+pub fn remove_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
+    let repo = repo(cfg, true)?;
+    let pubkey = pubkey.trim();
+    pubkey
+        .parse::<age::x25519::Recipient>()
+        .map_err(|e| anyhow::anyhow!("not an age public key: {e}"))?;
+    let rec = repo.join(".age-recipients");
+    let existing = existing_recipients(&rec)?;
+    let is_key = |l: &&str| {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with('#')
+    };
+    let (gone, kept): (Vec<&str>, Vec<&str>) = existing
+        .lines()
+        .filter(is_key)
+        .partition(|l| l.trim() == pubkey);
+    if gone.is_empty() {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("{pubkey} is not a recipient of this secrets repo; nothing was changed"),
+        ));
+    }
+    if kept.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            "it is the last recipient: the files would open for nobody; add the key that takes its place first (`azctl secrets add-recipient`). Nothing was changed",
+        ));
+    }
+    if identity()?.to_public().to_string() == pubkey {
+        return Err(out::err(
+            out::REFUSED,
+            "that is this computer's own key: the files would no longer open here. Remove it from a computer whose key stays (`azctl secrets remove-recipient`). Nothing was changed",
+        ));
+    }
+    // every file opens before anything is written: one that does not leaves the repo as it was
+    let mut opened = Vec::new();
+    for entry in walk(&repo) {
+        let plain = decrypt(&std::fs::read(&entry)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
+        opened.push((entry, plain));
+    }
+    let text: String = existing
+        .lines()
+        .filter(|l| l.trim() != pubkey)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    replace(&rec, text.as_bytes())?;
+    let mut n = 0;
+    for (entry, plain) in &opened {
+        replace(entry, &encrypt(&repo, plain)?)?;
+        n += 1;
+    }
+    commit_and_push(
+        cfg,
+        &repo,
+        &format!("secrets: remove recipient ({n} files re-encrypted)"),
+    )?;
+    say!("{n} files re-encrypted without {pubkey}");
+    say!("it still opens what it could read before: the repo's history and the exports already made; rotate the secrets it held");
+    Ok(())
+}
+
+/// The nodes' recipients row from the repo's `.age-recipients`: the `age1...` lines joined by `,`,
+/// each checked as a node checks it. The row is a copy of the repo's set - the one set the exports
+/// are encrypted to (B4-8).
+pub fn recipients_row(repo: &Path) -> anyhow::Result<String> {
+    let lines = recipient_lines(repo)?;
+    anyhow::ensure!(
+        !lines.is_empty(),
+        "the secrets repo names no recipient: the servers' exports would open for nobody"
+    );
+    for l in &lines {
+        azlin_proto::age::parse_recipient(l).map_err(|e| anyhow::anyhow!("recipient {l}: {e}"))?;
+    }
+    Ok(lines.join(","))
+}
+
+/// Writes node_config's `backup_recipients` for `ctl`'s environment from the repo's recipients,
+/// signed by the keychain's token master like every node_config row: the servers read it on their
+/// next poll and encrypt their next export to it (B4-8). The row.
+pub async fn publish_recipients(
+    cfg: &CtlConfig,
+    ctl: &super::control::Ctl,
+) -> anyhow::Result<String> {
+    let row = recipients_row(&repo(cfg, false)?)?;
+    ctl.node_config_set(azinit::s3d::turso_export::RECIPIENTS_KEY, &row)
+        .await?;
+    Ok(row)
+}
+
 fn walk(repo: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for sub in ["trial", "live"] {
@@ -3362,5 +3460,124 @@ mod tests {
         // the plain set still works offline, as the store always has
         set(&cfg, "trial/offsite.key", "KEY").expect("set works from the local copy");
         assert_eq!(get(&cfg, "trial/offsite.key").unwrap(), "KEY");
+    }
+
+    // ---- the recipients of the repo and of the servers' export (REVIEW28 B4-8) ------------------
+
+    /// This computer's own recipient: the public half of the identity in `store`.
+    fn own_recipient(store: &super::super::keychain::tests::Counting) -> String {
+        store
+            .held(IDENTITY_SECRET)
+            .expect("the identity")
+            .trim()
+            .parse::<age::x25519::Identity>()
+            .expect("an age identity")
+            .to_public()
+            .to_string()
+    }
+
+    fn recipients_now(cfg: &CtlConfig) -> Vec<String> {
+        recipient_lines(&clone_dir(cfg)).expect("the repo's recipients")
+    }
+
+    /// B4-8: a recipient added to the repo opens the files, and `remove-recipient` takes it out
+    /// again: the files are encrypted for the rest alone (the removed key no longer opens what is
+    /// written now), and the row the servers read is the repo's set after each change.
+    #[test]
+    fn b4_8_remove_recipient_encrypts_for_the_rest_and_the_row_is_the_repos_set() {
+        use super::super::keychain::tests::Counting;
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (cfg, _entered) = store_with_old_keys(dir.path(), &store);
+        let own = own_recipient(&store);
+        let other = age::x25519::Identity::generate();
+        let file = file_path(&clone_dir(&cfg), "trial/token-server.yaml");
+        add_recipient(&cfg, &other.to_public().to_string()).expect("add");
+        assert_eq!(
+            recipients_now(&cfg),
+            vec![own.clone(), other.to_public().to_string()]
+        );
+        assert_eq!(
+            recipients_row(&clone_dir(&cfg)).unwrap(),
+            format!("{own},{}", other.to_public()),
+            "the row is the repo's set, in its order"
+        );
+        let opened =
+            decrypt_with(&other, &std::fs::read(&file).unwrap()).expect("the new key opens");
+        assert!(String::from_utf8_lossy(&opened).contains("OLD-PEM"));
+        remove_recipient(&cfg, &other.to_public().to_string()).expect("remove");
+        assert_eq!(recipients_now(&cfg), vec![own.clone()]);
+        assert_eq!(recipients_row(&clone_dir(&cfg)).unwrap(), own);
+        assert!(
+            decrypt_with(&other, &std::fs::read(&file).unwrap()).is_err(),
+            "the removed key opens what was written after its removal"
+        );
+        assert_eq!(
+            get(&cfg, "trial/token-server.issuer_keys").unwrap(),
+            OLD_KEYS
+        );
+    }
+
+    /// B4-8: `remove-recipient` refuses what locks someone out for good - a key that is not a
+    /// recipient, the last recipient, this computer's own key - and a repo with a file that does not
+    /// open; each leaves the recipients and every file as they were.
+    #[test]
+    fn b4_8_remove_recipient_refuses_what_would_lock_someone_out() {
+        use super::super::keychain::tests::Counting;
+        use super::super::out::{kind_of, NOT_FOUND, REFUSED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (cfg, _entered) = store_with_old_keys(dir.path(), &store);
+        let own = own_recipient(&store);
+        let repo = clone_dir(&cfg);
+        let file = file_path(&repo, "trial/token-server.yaml");
+        let snapshot = || {
+            (
+                std::fs::read(repo.join(".age-recipients")).unwrap(),
+                std::fs::read(&file).unwrap(),
+            )
+        };
+        let before = snapshot();
+        // not a recipient
+        let stranger = age::x25519::Identity::generate().to_public().to_string();
+        let e = remove_recipient(&cfg, &stranger).expect_err("not a recipient");
+        assert_eq!(kind_of(&e), NOT_FOUND, "{e:#}");
+        // not a key at all
+        assert!(remove_recipient(&cfg, "age1notakey").is_err());
+        // the last recipient
+        let e = remove_recipient(&cfg, &own).expect_err("the last recipient");
+        assert_eq!(kind_of(&e), REFUSED, "{e:#}");
+        assert!(format!("{e:#}").contains("last recipient"), "{e:#}");
+        assert_eq!(snapshot(), before, "refusals change nothing");
+        // this computer's own key, while another recipient stays
+        let other = age::x25519::Identity::generate();
+        add_recipient(&cfg, &other.to_public().to_string()).unwrap();
+        let before = snapshot();
+        let e = remove_recipient(&cfg, &own).expect_err("this computer's own key");
+        assert_eq!(kind_of(&e), REFUSED, "{e:#}");
+        assert!(format!("{e:#}").contains("own key"), "{e:#}");
+        assert_eq!(snapshot(), before);
+        // a file that does not open: nothing is written
+        let broken = repo.join("trial").join("broken.age");
+        std::fs::write(&broken, b"not an age file").unwrap();
+        let e = remove_recipient(&cfg, &other.to_public().to_string())
+            .expect_err("a file that does not open");
+        assert!(format!("{e:#}").contains("nothing was changed"), "{e:#}");
+        assert_eq!(snapshot(), before, "the recipients file is not rewritten");
+    }
+
+    /// B4-8: the row is built from a repo that names recipients, each as a node checks it.
+    #[test]
+    fn b4_8_the_row_needs_recipients_that_parse() {
+        let repo = tempfile::tempdir().unwrap();
+        let rec = repo.path().join(".age-recipients");
+        std::fs::write(&rec, "").unwrap();
+        let e = recipients_row(repo.path()).expect_err("no recipient");
+        assert!(format!("{e:#}").contains("no recipient"), "{e:#}");
+        let id = age::x25519::Identity::generate().to_public().to_string();
+        std::fs::write(&rec, format!("# the owner\n{id}\n\n")).unwrap();
+        assert_eq!(recipients_row(repo.path()).unwrap(), id);
+        std::fs::write(&rec, format!("{id}\nage1notakey\n")).unwrap();
+        assert!(recipients_row(repo.path()).is_err());
     }
 }
