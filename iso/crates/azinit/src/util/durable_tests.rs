@@ -374,12 +374,6 @@ const RF3_ALLOWS: &[Allow] = &[
         "/dev/watchdog, a device",
     ),
     Allow::exactly(
-        "iso/crates/azinit/src/init/ring.rs",
-        OPEN,
-        2,
-        "the boot log's segment, appended and synced by the ring (a log, not a replace)",
-    ),
-    Allow::exactly(
         "iso/crates/azinit/src/s3d/burnin.rs",
         OPEN,
         1,

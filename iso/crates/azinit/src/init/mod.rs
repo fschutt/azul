@@ -30,6 +30,7 @@
     )
 )]
 
+pub mod beneath;
 pub mod census;
 pub mod config;
 pub mod config_source;

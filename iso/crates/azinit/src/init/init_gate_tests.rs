@@ -358,3 +358,83 @@ fn x_ar4_27_the_devices_are_read_in_one_place() {
     let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The needles of root's mutations by PATH. In a tree s3d owns, each is a check-then-act on names
+/// s3d can swap; those go through [`Beneath`](super::beneath::Beneath) (REVIEW28 B7-10, X-AR4-29).
+fn path_mutation_needles() -> Vec<Needle> {
+    vec![
+        Needle::text(
+            "OpenOptions::new",
+            &["let f = std::fs::OpenOptions::new().append(true).open(p)?;"],
+            &["let f = tree.create_new(p, true, 0o644)?;"],
+        ),
+        Needle::text(
+            "File::create",
+            &["let f = std::fs::File::create(p)?;"],
+            &["let f = tree.create_new(p, false, 0o644)?;"],
+        ),
+        Needle::text(
+            "create_dir_all",
+            &["std::fs::create_dir_all(p)?;"],
+            &["tree.mkdir(p, 0o755)?;"],
+        ),
+        Needle::text(
+            "remove_dir_all",
+            &["let _ = std::fs::remove_dir_all(&d);"],
+            &["tree.remove_all(&d)?;"],
+        ),
+        Needle::text(
+            "fs::rename(",
+            &["std::fs::rename(a, b)?;"],
+            &["tree.rename(a, b)?;"],
+        ),
+        Needle::text(
+            "rename_synced(",
+            &["durable::rename_synced(&a, &b)?;"],
+            &["tree.rename(&a, &b)?;"],
+        ),
+        Needle::text(
+            "fs::remove_file(",
+            &["std::fs::remove_file(p)?;"],
+            &["tree.remove_file(p)?;"],
+        ),
+    ]
+}
+
+/// RF33 stage 5, the `Beneath` allowances: root's mutations by path in `init/`, counted, each with
+/// why no name s3d controls is resolved by them. What is left in a tree s3d owns goes through
+/// `Beneath`: the log ring's segments, boot directories and status (`ring.rs`), the sweep of the
+/// request directory (`config.rs`). Mutant, run by hand: put `std::fs::OpenOptions::new()` back
+/// into `Store::rotate` and the first count names ring.rs.
+#[test]
+fn b7_10_root_mutates_nothing_in_a_tree_s3d_owns_by_path() {
+    let needles = path_mutation_needles();
+    gate::self_test(&needles);
+    let files: Vec<_> = gate::files(&ROOTS)
+        .into_iter()
+        .filter(|f| f.rel.starts_with("iso/crates/azinit/src/init/"))
+        .collect();
+    assert!(files.len() >= 20, "init's files: {}", files.len());
+    const DEVICE: &str = "a device (the console, /dev/kmsg, /dev/watchdog), not a file of a tree";
+    const MOUNT: &str =
+        "root's own path: a mount point made on the RAM root, or a directory of /run";
+    const REQUEST: &str = "the final name of a request s3d left in a directory under /run/azlin, which s3d cannot move (its parent is root's): an unlink never follows a link";
+    let allows = [
+        Allow::exactly("iso/crates/azinit/src/init/log.rs", "OpenOptions::new", 2, DEVICE),
+        Allow::exactly("iso/crates/azinit/src/init/panic.rs", "OpenOptions::new", 1, DEVICE),
+        Allow::exactly("iso/crates/azinit/src/init/watchdog.rs", "OpenOptions::new", 1, DEVICE),
+        Allow::exactly("iso/crates/azinit/src/init/disks.rs", "create_dir_all", 4, MOUNT),
+        Allow::exactly("iso/crates/azinit/src/init/format.rs", "create_dir_all", 1, "the readings directory under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/mod.rs", "create_dir_all", 2, MOUNT),
+        Allow::exactly("iso/crates/azinit/src/init/config.rs", "create_dir_all", 3, "the mount points of the ESPs, under /boot and /run/azlin: root's own"),
+        Allow::exactly("iso/crates/azinit/src/init/upgrade.rs", "create_dir_all", 1, "a slot's directory on the ESP (FAT, root's boot disk)"),
+        Allow::exactly("iso/crates/azinit/src/init/ring.rs", "create_dir_all", 1, "the PARENT of the ring's root - the mount point of a data disk, /run/azlin - root's own path; the root itself and everything in it go through Beneath"),
+        Allow::exactly("iso/crates/azinit/src/init/disks.rs", "fs::remove_file(", 1, REQUEST),
+        Allow::exactly("iso/crates/azinit/src/init/smartd.rs", "fs::remove_file(", 1, REQUEST),
+        Allow::exactly("iso/crates/azinit/src/init/pstore.rs", "fs::remove_file(", 1, "a record in the kernel's pstore, freed once read: root's pseudo file system"),
+        Allow::exactly("iso/crates/azinit/src/init/upgrade.rs", "fs::remove_file(", 2, "files on the ESP and the hand-over's `ready` marker in /run/azlin/next: final names, never followed"),
+        Allow::exactly("iso/crates/azinit/src/init/ring.rs", "fs::remove_file(", 2, "the TMPFS ring's own segment and status (root's /run/azlin/log), once they are copied into the disk ring"),
+    ];
+    let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -18,6 +18,7 @@ use rustix::mount::MountFlags;
 
 use azlin_proto::units::ByteSize;
 
+use super::beneath::{Beneath, Kind};
 use super::census::Census;
 use super::disks;
 use super::parse::BootedPartition;
@@ -573,28 +574,26 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
 
 /// Removes every entry in `dir` that is not a regular file (a symlink, a FIFO, a device, a
 /// directory). s3d owns `dir`, and init runs as root: a symlink planted there could make init read
-/// or write some other file. s3d could still swap an entry after this sweep, so `answer_requests`
-/// also reads and writes only through `util::safe_fs`.
+/// or write some other file. Every step goes through a handle on `dir` ([`Beneath`]): an entry is
+/// told by `lstat` and removed by a call that never follows a link and cannot leave the directory,
+/// so an entry swapped for a link between the two is removed as the link (REVIEW28 X-AR4-29).
+/// s3d could still swap an entry after this sweep, so `answer_requests` also reads and writes only
+/// through `util::safe_fs`.
 fn sweep_non_regular(dir: &std::path::Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(tree) = Beneath::open(dir) else {
         return;
     };
-    for e in rd.flatten() {
-        let path = e.path();
-        let regular = std::fs::symlink_metadata(&path)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false);
-        if regular {
+    let Ok(entries) = tree.entries() else {
+        return;
+    };
+    for e in entries {
+        if e.kind == Kind::File {
             continue;
         }
-        let removed = if path.is_dir() && !path.is_symlink() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        match removed {
-            Ok(()) => crate::initwarn!("{}: not a regular file; removed", path.display()),
-            Err(err) => crate::initwarn!("{}: not a regular file: {err}", path.display()),
+        let at = dir.join(&e.name);
+        match tree.remove_all(std::path::Path::new(&e.name)) {
+            Ok(()) => crate::initwarn!("{}: not a regular file; removed", at.display()),
+            Err(err) => crate::initwarn!("{}: not a regular file: {err}", at.display()),
         }
     }
 }
@@ -744,6 +743,43 @@ admin = 9100
                 }
             }
         }
+    }
+
+    /// REVIEW28 X-AR4-29, through `sweep_non_regular`, the function the node.toml change calls: in
+    /// the request directory s3d owns, what is not a regular file goes - a link to a directory, a
+    /// link to a file, a directory with a link inside it - and what the links point at survives (the
+    /// sweep went through a handle that follows none); the requests stay.
+    #[test]
+    fn x_ar4_29_the_sweep_removes_what_is_not_a_regular_file_and_follows_no_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("precious"), b"keep").unwrap();
+        std::fs::write(dir.path().join("req-1.json"), b"{}").unwrap();
+        std::fs::write(dir.path().join("req-5.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("req-2.json")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("precious"),
+            dir.path().join("req-3.json"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("req-4.json/inner")).unwrap();
+        std::fs::write(dir.path().join("req-4.json/inner/x"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("req-4.json/inner/out"))
+            .unwrap();
+        sweep_non_regular(dir.path());
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["req-1.json", "req-5.json"]);
+        assert_eq!(
+            std::fs::read(outside.path().join("precious")).unwrap(),
+            b"keep",
+            "the sweep followed a link"
+        );
+        // a directory that is not there is nothing to sweep
+        sweep_non_regular(&dir.path().join("missing"));
     }
 
     /// Volumes from a table: what each device reads as, and the reads made, in order.

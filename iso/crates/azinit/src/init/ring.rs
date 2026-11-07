@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::beneath::{Beneath, Kind};
 use crate::util::safe_fs;
 
 /// The tmpfs ring, before a data disk is there (and when none is).
@@ -50,28 +51,43 @@ pub use crate::util::logrec::{Level, Record, Source};
 
 /// A ring directory: `<root>/<order>-<boot>/<first seq>.ndjson` and `boot.json`. `<order>` counts
 /// the boots this root has seen, so the oldest boot sorts first whatever the clock said then.
+///
+/// On a data disk the root is in a tree s3d owns, so everything root does in it goes through a
+/// handle on the root ([`Beneath`]): no symlink s3d plants is followed (REVIEW28 B7-10).
 pub struct Store {
     /// The ring's root, like `/run/azlin/log`. The cap counts every boot under it, and
     /// `enforce_cap` deletes old boots there.
     root: PathBuf,
     /// This boot's directory under `root`. New segments go here.
     dir: PathBuf,
+    /// The name of `dir` under `root`.
+    boot_dir: String,
     /// The most bytes of segments under `root`, all boots together.
     cap: u64,
     /// The open segment, its path and its length. None before the first append, or after the
     /// writer closed it to move the ring; the next append opens a new one.
     segment: Option<(std::fs::File, PathBuf, u64)>,
+    /// A handle on `root`, opened without following a symlink.
+    tree: Beneath,
 }
 
 /// The order number of a boot directory (`00000012-<boot>`).
 pub fn order_of(dir: &Path) -> Option<u64> {
-    let name = dir.file_name()?.to_str()?;
+    order_of_name(dir.file_name()?.to_str()?)
+}
+
+/// [`order_of`] of the directory's name.
+fn order_of_name(name: &str) -> Option<u64> {
     let (order, _) = name.split_once('-')?;
     (order.len() == 8).then(|| order.parse().ok()).flatten()
 }
 
 pub fn boot_of(dir: &Path) -> Option<&str> {
-    let name = dir.file_name()?.to_str()?;
+    boot_of_name(dir.file_name()?.to_str()?)
+}
+
+/// [`boot_of`] of the directory's name.
+fn boot_of_name(name: &str) -> Option<&str> {
     name.split_once('-').map(|(_, boot)| boot)
 }
 
@@ -113,47 +129,55 @@ pub fn segments(dir: &Path) -> Vec<(u64, PathBuf, u64)> {
     out
 }
 
-/// Fails unless `p` is a real directory, not a symlink to one. A data disk belongs to s3d, so init
-/// checks the ring's directories before each new segment: a symlink there could point init's
-/// writes at some other file.
-fn real_dir(p: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(p)?.is_dir() {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{}: not a directory", p.display()),
-        ))
-    }
-}
-
 impl Store {
     /// Opens the ring under `root` for `boot`, reusing the boot's directory if it has one. `cap`
-    /// limits the segments of all boots under `root` together.
+    /// limits the segments of all boots under `root` together. The root is made inside its parent
+    /// (the mount point of a data disk, `/run/azlin`: root's own paths) through a handle on the
+    /// parent, and opened without following a symlink: one s3d put there is an error, and so is
+    /// everything it plants later.
     pub fn open(root: &Path, boot: &str, cap: u64) -> std::io::Result<Store> {
-        std::fs::create_dir_all(root)?;
-        real_dir(root)?;
-        let dirs = boot_dirs(root);
-        let dir = match dirs.iter().find(|d| boot_of(d) == Some(boot)) {
+        let bad = |why: &str| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{}: {why}", root.display()),
+            )
+        };
+        let parent = root.parent().ok_or_else(|| bad("no parent directory"))?;
+        let name = root.file_name().ok_or_else(|| bad("no name"))?;
+        // the parent is root's own path - the mount point of a data disk, `/run/azlin`, which the
+        // ring (started first thing) may find not made yet
+        std::fs::create_dir_all(parent)?;
+        let top = Beneath::open(parent)?;
+        match top.mkdir(Path::new(name), 0o755) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let tree = top.sub(Path::new(name))?;
+        let dirs = boot_dir_names(&tree)?;
+        let boot_dir = match dirs.iter().find(|d| boot_of_name(d) == Some(boot)) {
             Some(d) => d.clone(),
             None => {
                 let order = dirs
                     .iter()
-                    .filter_map(|d| order_of(d.as_path()))
+                    .filter_map(|d| order_of_name(d))
                     .max()
                     .unwrap_or(0)
                     + 1;
-                let d = root.join(format!("{order:08}-{boot}"));
-                std::fs::create_dir_all(&d)?;
+                let d = format!("{order:08}-{boot}");
+                tree.mkdir(Path::new(&d), 0o755)?;
                 d
             }
         };
-        real_dir(&dir)?;
+        // a real directory, not a link s3d put in its place
+        tree.sub(Path::new(&boot_dir))?;
         Ok(Store {
             root: root.to_path_buf(),
-            dir,
+            dir: root.join(&boot_dir),
+            boot_dir,
             cap,
             segment: None,
+            tree,
         })
     }
 
@@ -161,20 +185,21 @@ impl Store {
         &self.dir
     }
 
+    /// `name` in this boot's directory, relative to the root.
+    fn in_boot(&self, name: &str) -> PathBuf {
+        Path::new(&self.boot_dir).join(name)
+    }
+
     /// Opens a new segment for lines from `first_seq` on (syncing the one before).
     fn rotate(&mut self, first_seq: u64) -> std::io::Result<()> {
         if let Some((f, _, _)) = self.segment.take() {
             f.sync_data()?;
         }
-        real_dir(&self.root)?;
-        real_dir(&self.dir)?;
-        let path = self.dir.join(format!("{first_seq:012}.ndjson"));
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        let len = f.metadata()?.len();
-        self.segment = Some((f, path, len));
+        let name = format!("{first_seq:012}.ndjson");
+        // a new file, appended to: whatever s3d planted at the name is unlinked, never written
+        // through (REVIEW28 B7-10)
+        let f = self.tree.create_new(&self.in_boot(&name), true, 0o644)?;
+        self.segment = Some((f, self.dir.join(name), 0));
         Ok(())
     }
 
@@ -216,25 +241,33 @@ impl Store {
     /// Drops the oldest segments (older boots first, never the open one) until the ring fits its cap.
     fn enforce_cap(&mut self, shipped: Option<u64>) -> std::io::Result<u64> {
         let open = self.segment.as_ref().map(|(_, p, _)| p.clone());
-        let all: Vec<(PathBuf, u64, PathBuf, u64)> = boot_dirs(&self.root)
-            .into_iter()
-            .flat_map(|d| {
-                segments(&d)
-                    .into_iter()
-                    .map(move |(first, p, len)| (d.clone(), first, p, len))
-            })
-            .collect();
+        // (boot directory, first line, segment file, length), oldest first
+        let mut all: Vec<(String, u64, String, u64)> = Vec::new();
+        for d in boot_dir_names(&self.tree)? {
+            // a directory that s3d swapped or that does not read is left alone
+            let Ok(files) = self
+                .tree
+                .sub(Path::new(&d))
+                .and_then(|sub| segment_files(&sub))
+            else {
+                continue;
+            };
+            for (first, name, len) in files {
+                all.push((d.clone(), first, name, len));
+            }
+        }
         let mut total: u64 = all.iter().map(|s| s.3).sum();
         let mut lost = 0u64;
         let mut left_empty = Vec::new();
-        for (k, (dir, first, path, len)) in all.iter().enumerate() {
+        for (k, (dir, first, name, len)) in all.iter().enumerate() {
             if total <= self.cap {
                 break;
             }
-            if open.as_ref() == Some(path) {
+            let path = self.root.join(dir).join(name);
+            if open.as_ref() == Some(&path) {
                 continue;
             }
-            if *dir == self.dir {
+            if *dir == self.boot_dir {
                 // This segment holds lines first..next-1 of this boot. Those after `shipped`
                 // were never shipped, so they count as lost.
                 if let Some(next) = all.get(k + 1).filter(|n| n.0 == *dir).map(|n| n.1) {
@@ -245,13 +278,22 @@ impl Store {
             } else {
                 left_empty.push(dir.clone());
             }
-            std::fs::remove_file(path)?;
+            self.tree.remove_file(&Path::new(dir).join(name))?;
             total = total.saturating_sub(*len);
         }
+        left_empty.sort();
+        left_empty.dedup();
         for dir in left_empty {
-            if segments(&dir).is_empty() {
+            let empty = self
+                .tree
+                .sub(Path::new(&dir))
+                .and_then(|sub| segment_files(&sub))
+                .is_ok_and(|segs| segs.is_empty());
+            if empty {
                 // The boot.json goes with the directory. If that fails, only a few bytes stay.
-                let _ = std::fs::remove_dir_all(&dir);
+                if let Err(e) = self.tree.remove_all(Path::new(&dir)) {
+                    crate::initwarn!("log ring: {}: {e}", self.root.join(&dir).display());
+                }
             }
         }
         Ok(lost)
@@ -269,56 +311,105 @@ impl Store {
     pub fn import(&mut self, other: &Path) -> std::io::Result<u64> {
         let mut moved = 0;
         for (_, path, _) in segments(other) {
-            let Some(name) = path.file_name() else {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            crate::util::durable::DurableFile::new(self.dir.join(name))
-                .replace_with_copy_of(&path)?;
+            // a new file here, copied, synced: a log segment, written as the ring writes them
+            let mut src = std::fs::File::open(&path)?;
+            let mut dst = self.tree.create_new(&self.in_boot(name), false, 0o644)?;
+            std::io::copy(&mut src, &mut dst)?;
+            dst.sync_all()?;
             std::fs::remove_file(&path)?;
             moved += 1;
         }
+        if moved > 0 {
+            self.tree.sub(Path::new(&self.boot_dir))?.sync()?;
+        }
         let status = other.join(STATUS_FILE);
         if status.exists() {
-            crate::util::durable::DurableFile::new(self.dir.join(STATUS_FILE))
-                .replace_with_copy_of(&status)?;
+            let body = safe_fs::read_regular(&status, STATUS_CAP)?;
+            self.tree
+                .replace(&self.in_boot(STATUS_FILE), &body, 0o644)?;
             std::fs::remove_file(&status)?;
         }
         Ok(moved)
     }
 
     pub fn write_status(&self, json: &str) -> std::io::Result<()> {
-        real_dir(&self.dir)?;
-        crate::util::durable::DurableFile::new(self.dir.join(STATUS_FILE)).replace(json.as_bytes())
+        self.tree
+            .replace(&self.in_boot(STATUS_FILE), json.as_bytes(), 0o644)
     }
 }
 
+/// The most a `boot.json` is read for when it moves from tmpfs to a disk.
+const STATUS_CAP: u64 = 64 * 1024;
+
+/// The boot directories of the ring `tree` holds, oldest first (a symlink or a file with such a
+/// name is none).
+fn boot_dir_names(tree: &Beneath) -> std::io::Result<Vec<String>> {
+    let mut out: Vec<String> = tree
+        .entries()?
+        .into_iter()
+        .filter(|e| e.kind == Kind::Dir)
+        .filter_map(|e| e.name.into_string().ok())
+        .filter(|n| order_of_name(n).is_some())
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// The segments of a boot directory `sub`: (first line, file name, length), in order.
+fn segment_files(sub: &Beneath) -> std::io::Result<Vec<(u64, String, u64)>> {
+    let mut out: Vec<(u64, String, u64)> = sub
+        .entries()?
+        .into_iter()
+        .filter(|e| e.kind == Kind::File)
+        .filter_map(|e| {
+            let name = e.name.into_string().ok()?;
+            let first: u64 = name.strip_suffix(".ndjson")?.parse().ok()?;
+            Some((first, name, e.len))
+        })
+        .collect();
+    out.sort_by_key(|s| s.0);
+    Ok(out)
+}
+
 /// Logs a warning for each `panic-<run>.txt` that a panicking run of init left under `root` (see
-/// `panic.rs`), and renames the file to `.reported` so it is reported only once.
+/// `panic.rs`), and renames the file to `.reported` so it is reported only once. `root` is a ring
+/// root, in a tree s3d owns when it is on a disk: the files are read and renamed through a handle.
 pub fn report_panics(root: &Path) {
-    for dir in boot_dirs(root) {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+    let Ok(tree) = Beneath::open(root) else {
+        return;
+    };
+    let Ok(dirs) = boot_dir_names(&tree) else {
+        return;
+    };
+    for d in dirs {
+        let Ok(sub) = tree.sub(Path::new(&d)) else {
             continue;
         };
-        for e in rd.flatten() {
-            let path = e.path();
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_string();
+        let Ok(files) = sub.entries() else {
+            continue;
+        };
+        for e in files.into_iter().filter(|e| e.kind == Kind::File) {
+            let Ok(name) = e.name.into_string() else {
+                continue;
+            };
             if !(name.starts_with("panic-") && name.ends_with(".txt")) {
                 continue;
             }
-            let text = safe_fs::read_regular_string(&path, 16 * 1024).unwrap_or_default();
+            // a record that does not read is still a panic that happened: said as unreadable
+            let text = match sub.read(Path::new(&name), azlin_proto::units::ByteSize::kib(16)) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_string(),
+                Err(e) => format!("(the record does not read: {e})"),
+            };
             crate::initwarn!(
-                "an earlier run of init panicked (boot {}): {}",
-                boot_of(&dir).unwrap_or("?"),
-                text.trim()
+                "an earlier run of init panicked (boot {}): {text}",
+                boot_of_name(&d).unwrap_or("?")
             );
-            if let Err(e) =
-                crate::util::durable::rename_synced(&path, &path.with_extension("reported"))
-            {
-                crate::initwarn!("{}: {e}", path.display());
+            let reported = Path::new(&name).with_extension("reported");
+            if let Err(e) = sub.rename(Path::new(&name), &reported) {
+                crate::initwarn!("{}/{d}/{name}: {e}", root.display());
             }
         }
     }
@@ -1135,6 +1226,99 @@ mod tests {
                 .map(|e| e.until),
             Some(None)
         );
+    }
+
+    /// REVIEW28 B7-10, through `Store::append`, the call the writer makes: s3d plants a symlink at
+    /// the name of the segment the next rotation opens (it can know the sequence numbers), pointing
+    /// at a file of root's. The old `create + append` open wrote the line through it; now the link
+    /// is replaced by a file of the ring's own and the target is untouched.
+    #[test]
+    fn b7_10_a_symlink_planted_for_the_next_segment_is_never_written_through() {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::open(d.path(), "boot-a", 3 * SEGMENT_BYTES.get()).unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let target = victim.path().join("node.toml");
+        std::fs::write(&target, b"seed = \"secret\"\n").unwrap();
+        let planted = store.dir().join(format!("{:012}.ndjson", 7));
+        std::os::unix::fs::symlink(&target, &planted).unwrap();
+        store
+            .append(&[rec(7, Level::Info, "after the plant")], None)
+            .unwrap();
+        store.sync().unwrap();
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"seed = \"secret\"\n",
+            "the file the link pointed at got a line of JSON"
+        );
+        assert!(!std::fs::symlink_metadata(&planted)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let back: Vec<u64> = read_dir_records(store.dir())
+            .iter()
+            .map(|r| r.seq)
+            .collect();
+        assert_eq!(back, vec![7], "the line is in the ring's own file");
+    }
+
+    /// A ring root that is a symlink (s3d renamed `.azlin-log` and put a link in its place) and a boot
+    /// directory that is a symlink are errors, never followed: the writer goes back to tmpfs.
+    #[test]
+    fn b7_10_a_ring_root_or_a_boot_directory_that_is_a_symlink_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let root = d.path().join(".azlin-log");
+        std::os::unix::fs::symlink(elsewhere.path(), &root).unwrap();
+        assert!(Store::open(&root, "boot-a", TMP_BYTES.get()).is_err());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        // a real root with a link in the place of this boot's directory
+        let root2 = d.path().join("ring2");
+        std::fs::create_dir(&root2).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root2.join("00000001-boot-a")).unwrap();
+        assert!(Store::open(&root2, "boot-a", TMP_BYTES.get()).is_err());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    /// X-AR4-29 / B7-10, the cap: an old boot's directory with a link s3d planted inside it is
+    /// emptied and removed as the link, and what the link points at is untouched.
+    #[test]
+    fn x_ar4_29_an_old_boots_directory_is_removed_without_following_what_s3d_planted() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        std::fs::write(victim.path().join("precious"), b"keep").unwrap();
+        {
+            let mut old = Store::open(d.path(), "old", 2 * SEGMENT_BYTES.get()).unwrap();
+            old.append(&[rec(1, Level::Info, "old boot")], None)
+                .unwrap();
+            old.sync().unwrap();
+            std::os::unix::fs::symlink(victim.path(), old.dir().join("link")).unwrap();
+        }
+        let mut now = Store::open(d.path(), "now", 2 * SEGMENT_BYTES.get()).unwrap();
+        let big = "x".repeat(4000);
+        let recs: Vec<Record> = (1..=900).map(|i| rec(i, Level::Info, &big)).collect();
+        now.append(&recs, None).unwrap();
+        now.sync().unwrap();
+        let boots: Vec<String> = boot_dirs(d.path())
+            .iter()
+            .filter_map(|p| boot_of(p).map(String::from))
+            .collect();
+        assert_eq!(boots, ["now"], "the old boot went with its link: {boots:?}");
+        assert_eq!(
+            std::fs::read(victim.path().join("precious")).unwrap(),
+            b"keep",
+            "what the link pointed at is untouched"
+        );
+    }
+
+    /// The ring (started first thing) may find `/run/azlin` not made yet: the parent of the root is
+    /// made, as `create_dir_all` made the whole path before the ring went through a handle.
+    #[test]
+    fn a_ring_root_whose_parent_is_not_made_yet_is_made() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("run/azlin/log");
+        let store = Store::open(&root, "boot-a", TMP_BYTES.get()).unwrap();
+        assert!(store.dir().is_dir());
+        assert_eq!(boot_dirs(&root).len(), 1);
     }
 
     /// An unmounted disk is let go of at once (a disk mounted there again is a new one), and a mount
