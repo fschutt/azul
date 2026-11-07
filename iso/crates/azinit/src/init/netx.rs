@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use azlin_proto::admin_doc::NetStatus;
 use azlin_proto::node_toml::NodeToml;
-use azlin_proto::units::UnixSecs;
+use azlin_proto::units::{NodeClock, UnixSecs};
 
 use super::firewall::{self, Firewall, Kernel};
 
@@ -40,7 +40,7 @@ pub struct NetExtras {
     /// which tests `now - failed_since >= 600`, by D.
     firewall_failed_mono: Option<i64>,
     /// The `failed_since` the status file holds.
-    written_since: Option<i64>,
+    written_since: Option<UnixSecs<NodeClock>>,
     /// Where the status goes ([`STATUS_FILE`]; a test's own).
     status_path: PathBuf,
     /// Why the peers file was last refused (said once).
@@ -318,7 +318,9 @@ impl NetExtras {
             (Some(d), Some(kept)) if d.abs_diff(kept) <= 2 => Some(kept),
             (d, _) => d,
         };
-        if self.written.as_ref() == Some(&now) && self.written_since == self.firewall_failed_since {
+        if self.written.as_ref() == Some(&now)
+            && self.written_since.map(UnixSecs::get) == self.firewall_failed_since
+        {
             return false;
         }
         let t = wall;
@@ -343,7 +345,7 @@ impl NetExtras {
         match crate::util::durable::DurableFile::new(&self.status_path).replace(body.as_bytes()) {
             Ok(()) => {
                 self.written = Some(now);
-                self.written_since = self.firewall_failed_since;
+                self.written_since = self.firewall_failed_since.map(UnixSecs::new);
                 self.status_error = None;
                 true
             }

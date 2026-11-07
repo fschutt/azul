@@ -116,12 +116,12 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<IO> {
     }
 }
 
-/// How many bytes `hyper_util` reads to tell HTTP/1 from HTTP/2: the length of the HTTP/2 preface
-/// ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"). After this many bytes the version is known.
-const SNIFF_BYTES: usize = 24;
+/// How much `hyper_util` reads to tell HTTP/1 from HTTP/2: the length of the HTTP/2 preface
+/// ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"). After this much the version is known.
+const SNIFF: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(24);
 
 /// `io` whose first bytes must come within `limit` of its first read: until it has read
-/// [`SNIFF_BYTES`] bytes or a line end (the first line of an HTTP/1 request), a read that waits
+/// [`SNIFF`] or a line end (the first line of an HTTP/1 request), a read that waits
 /// fails with `TimedOut` once `limit` has passed since the first wait, however slowly the peer sends
 /// the bytes it does send. After that the stream is passed through: the request's head and the
 /// rest are held to their own timeouts (hyper's header timeout, the HTTP/2 pings).
@@ -163,7 +163,10 @@ impl<IO: AsyncRead + Unpin> AsyncRead for FirstBytes<IO> {
             Poll::Ready(Ok(())) => {
                 let new = buf.filled().get(before..).unwrap_or(&[]);
                 this.seen = this.seen.saturating_add(new.len());
-                if new.is_empty() || this.seen >= SNIFF_BYTES || new.contains(&b'\n') {
+                if new.is_empty()
+                    || azlin_proto::units::ByteSize::of_len(this.seen) >= SNIFF
+                    || new.contains(&b'\n')
+                {
                     this.done = true;
                     this.timer = None;
                 }

@@ -793,8 +793,8 @@ fn rollback_age(text: &str, now: UnixSecs<NodeClock>) -> Option<Secs> {
 struct SlotReads {
     pending: Read<String>,
     other_bootable: bool,
-    last_rollback_age: Option<u64>,
-    promoted_age: Option<u64>,
+    last_rollback_age: Option<Secs>,
+    promoted_age: Option<Secs>,
     other_version: Option<String>,
     default_slot: Option<&'static str>,
     signed_floor: Read<String>,
@@ -803,7 +803,7 @@ struct SlotReads {
 impl SlotReads {
     /// The marks in the ESP `esp` and the boot menu `conf` as of the unix second `now`, for the slot
     /// `cur`.
-    fn read(esp: &Path, conf: &Path, cur: &str, now: i64) -> SlotReads {
+    fn read(esp: &Path, conf: &Path, cur: &str, now: UnixSecs<NodeClock>) -> SlotReads {
         let other = other_slot(cur);
         // a pending file that does not read is a state of its own, never an absent file: a release
         // that never served is not given up on what could not be read
@@ -821,8 +821,7 @@ impl SlotReads {
             .is_file();
         let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
             .ok()
-            .and_then(|t| rollback_age(&t, UnixSecs::new(now)))
-            .map(Secs::get);
+            .and_then(|t| rollback_age(&t, now));
         let other_version = safe_fs::read_regular_string(
             &esp.join(format!("slot-{other}")).join(SLOT_VERSION),
             SMALL_CAP,
@@ -846,7 +845,7 @@ impl SlotReads {
             pending,
             other_bootable,
             last_rollback_age,
-            promoted_age: promoted_age(esp, cur, now),
+            promoted_age: promoted_age(esp, cur, now.get()).map(Secs::new),
             other_version,
             default_slot: menu,
             signed_floor,
@@ -860,8 +859,8 @@ impl SlotReads {
             pending: self.pending.as_ref().map(String::as_str),
             cur,
             other_bootable: self.other_bootable,
-            last_rollback_age: self.last_rollback_age,
-            promoted_age: self.promoted_age,
+            last_rollback_age: self.last_rollback_age.map(Secs::get),
+            promoted_age: self.promoted_age.map(Secs::get),
             other_version: self.other_version.as_deref(),
             default_slot: self.default_slot,
             signed_floor: self.signed_floor.as_ref().map(String::as_str),
@@ -880,7 +879,7 @@ pub fn crash_loop_rollback(why: RollbackWhy) -> Option<sys::Power> {
     let esp = esp()?;
     let cur = current_slot();
     let now = crate::util::now();
-    let reads = SlotReads::read(&esp, &limine_conf(), &cur, now);
+    let reads = SlotReads::read(&esp, &limine_conf(), &cur, UnixSecs::new(now));
     let decision = rollback_decision(&reads.facts(&cur, why));
     let other = other_slot(&cur);
     let record = |to: &str| -> Result<(), String> {
@@ -1507,7 +1506,7 @@ mod tests {
         std::fs::write(d.path().join("slot-a").join(SLOT_VERSION), b"1.2.0\n").unwrap();
         promote_and_record_with(&conf, d.path(), "b", "1.3.0", &ESP_QUIET).unwrap_err();
         // read the way crash_loop_rollback reads them
-        let reads = SlotReads::read(d.path(), &conf, "b", crate::util::now());
+        let reads = SlotReads::read(d.path(), &conf, "b", UnixSecs::new(crate::util::now()));
         let facts = reads.facts("b", RollbackWhy::Crashes(5));
         assert_eq!(facts.default_slot, Some("b"));
         assert_eq!(facts.pending, Read::Found("b"));
@@ -1861,7 +1860,7 @@ mod tests {
             deadline: Secs::new(3000),
         };
         let decide = |why: RollbackWhy| {
-            let reads = SlotReads::read(d.path(), &conf, "b", 1_000_000);
+            let reads = SlotReads::read(d.path(), &conf, "b", UnixSecs::new(1_000_000));
             let pending = reads.pending.clone();
             (pending, rollback_decision(&reads.facts("b", why)))
         };
