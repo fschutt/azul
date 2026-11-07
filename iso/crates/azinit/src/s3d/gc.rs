@@ -77,7 +77,10 @@ const DONE_MAX: usize = 1 << 20;
 /// already; past it the memory starts over (looking again finds nothing to drop). Counted in
 /// records, not chunks: a chunk is one record per disk, and a 12-disk server held twelve times the
 /// chunks' worth in memory, in the copy the save made and in the file (REVIEW28 B3-7). 2^21
-/// records are a 40 MB file.
+/// records are a 40 MB file. The memory starts over at the END of the pass that passes it, so a
+/// save never writes more than this and [`load_done`] reads back every file a save wrote (it
+/// started over at the start of the next pass, and a save in between wrote up to 58 MB against
+/// a 42 MB cap: the next start refused its own file; X-DELTA-NODE-DATA-12).
 const DONE_RECORDS_MAX: usize = 1 << 21;
 /// The dropped chunks and the disks they were dropped from, kept in the node's state home
 /// ([`crate::s3d::state::StateFile::GcDone`]): 20 bytes per (chunk id, disk), the disk as a
@@ -102,10 +105,16 @@ const DROP_PARALLEL: usize = 128;
 /// What [`DONE_FILE`] at `path` holds. None there: nothing. One that does not read is said (the
 /// chunks are looked at again, which drops nothing twice).
 pub fn load_done(path: &std::path::Path) -> Dropped {
-    let cap = (DONE_RECORDS_MAX as u64) * (DONE_RECORD as u64);
+    load_done_within(path, DONE_RECORDS_MAX)
+}
+
+/// [`load_done`] for a memory that starts over past `max_records` records: the file it reads is at
+/// most that many, the most a save of such a memory writes ([`Dropped::pass`] ends there).
+fn load_done_within(path: &std::path::Path, max_records: usize) -> Dropped {
+    let cap = (max_records as u64) * (DONE_RECORD as u64);
     let bytes = match crate::util::safe_fs::read_regular(path, cap) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Dropped::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Dropped::within(max_records),
         Err(e) => {
             crate::event!(
                 log::Level::Warn,
@@ -113,7 +122,7 @@ pub fn load_done(path: &std::path::Path) -> Dropped {
                 "{}: {e}; the dropped chunks are looked at again",
                 path.display()
             );
-            return Dropped::default();
+            return Dropped::within(max_records);
         }
     };
     if bytes.len() % DONE_RECORD != 0 {
@@ -124,9 +133,9 @@ pub fn load_done(path: &std::path::Path) -> Dropped {
             path.display(),
             bytes.len()
         );
-        return Dropped::default();
+        return Dropped::within(max_records);
     }
-    let mut done = Dropped::default();
+    let mut done = Dropped::within(max_records);
     for r in bytes.as_chunks::<DONE_RECORD>().0 {
         let (Ok(chunk), Ok(disk)) = (
             <[u8; 16]>::try_from(&r[..16]),
@@ -421,7 +430,7 @@ async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u6
 /// moment) gets the chunk's shards dropped once it serves again; before, the chunk counted as
 /// done after the other disks, and its shards stayed on that disk for good (TESTREVIEW27
 /// gc.rs:182).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Dropped {
     chunks: HashMap<[u8; 16], BTreeSet<u32>>,
     /// (chunk, disk) pairs in `chunks`.
@@ -429,6 +438,15 @@ pub struct Dropped {
     /// Bumped by every change, so the loop tells a changed set from a saved one by comparing two
     /// integers, not two copies of the set (REVIEW28 B3-7).
     generation: u64,
+    /// The records it holds at most between two passes: past it, the end of a pass starts it over
+    /// ([`DONE_RECORDS_MAX`]).
+    max_records: usize,
+}
+
+impl Default for Dropped {
+    fn default() -> Self {
+        Dropped::within(DONE_RECORDS_MAX)
+    }
 }
 
 /// Two sets are equal when they name the same (chunk, disk) pairs; the counters are bookkeeping.
@@ -449,6 +467,17 @@ pub struct PassWork {
 }
 
 impl Dropped {
+    /// An empty memory that starts over past `max_records` records (the node's is
+    /// [`DONE_RECORDS_MAX`]; [`Dropped::default`]).
+    fn within(max_records: usize) -> Dropped {
+        Dropped {
+            chunks: HashMap::new(),
+            records: 0,
+            generation: 0,
+            max_records,
+        }
+    }
+
     /// Remembers that `chunk`'s shards were dropped from `disk`.
     fn mark(&mut self, chunk: [u8; 16], disk: u32) {
         if self.chunks.entry(chunk).or_default().insert(disk) {
@@ -468,10 +497,10 @@ impl Dropped {
         self.generation
     }
 
-    /// The memory starts over once it holds more than [`DONE_RECORDS_MAX`] records (looking
-    /// again finds nothing to drop). Whether it did.
+    /// The memory starts over once it holds more than its `max_records` ([`DONE_RECORDS_MAX`] on
+    /// the node; looking again finds nothing to drop). Whether it did.
     fn forget_if_over(&mut self) -> bool {
-        self.forget_if_over_cap(DONE_RECORDS_MAX)
+        self.forget_if_over_cap(self.max_records)
     }
 
     fn forget_if_over_cap(&mut self, cap: usize) -> bool {
@@ -487,7 +516,6 @@ impl Dropped {
     /// One pass over the `queued` chunks (a page of the queues): each one's shards dropped from
     /// every serving disk that has not had them dropped yet.
     pub async fn pass(&mut self, store: &ShardStore, queued: &[[u8; 16]]) -> PassWork {
-        self.forget_if_over();
         let mut work = PassWork::default();
         let mut touched: HashSet<[u8; 16]> = HashSet::new();
         for disk in store.serving_ids() {
@@ -510,6 +538,11 @@ impl Dropped {
             touched.extend(todo);
         }
         work.chunks = touched.len();
+        // past its bound the memory starts over HERE, not at the start of the next pass: the loop
+        // saves between the two, and a save of what a pass added to a full memory (a 12-disk
+        // server: up to 58 MB against a 42 MB file cap) was a file the next start refused
+        // (X-DELTA-NODE-DATA-12)
+        self.forget_if_over();
         work
     }
 
@@ -1475,5 +1508,53 @@ mod tests {
         let loaded = load_done(&p);
         assert_eq!(loaded, set);
         assert_eq!(loaded.records(), 2);
+    }
+
+    /// X-DELTA-NODE-DATA-12: the memory started over at the START of the next pass, so a save
+    /// after a pass that took it past its bound wrote up to 58 MB (the node's bound, 2^21 records,
+    /// plus one pass over 12 disks) while the next start read 42 MB at most: it refused its own
+    /// file ("more than cap bytes"), started empty and looked at the whole queue on every disk
+    /// again. The bound here is 5 records; three disks and four queued chunks are 12 after one
+    /// pass. RED by reasoning: on the old code the pass keeps its 12 records, the save writes 240
+    /// bytes against the load's 100, `read_regular` refuses the file and the load answers the
+    /// empty memory: the first assertion fails ("kept 12 records past a bound of 5").
+    #[tokio::test]
+    async fn x_delta_node_data_12_a_save_after_a_pass_over_the_bound_is_a_file_the_next_start_reads(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store_of(dir.path(), &[1, 2, 3]);
+        let queued: Vec<[u8; 16]> = (1..=4u8).map(|i| [i; 16]).collect();
+        let path = dir.path().join(DONE_FILE);
+
+        let mut done = Dropped::within(5);
+        let work = done.pass(&s, &queued).await;
+        assert_eq!((work.errors.len(), work.chunks), (0, 4), "{work:?}");
+        assert!(
+            done.records() <= 5,
+            "the pass kept {} records past a bound of 5: the save after it is a file the next \
+             start refuses",
+            done.records()
+        );
+        save_done(&path, &done).unwrap();
+        assert_eq!(
+            load_done_within(&path, 5),
+            done,
+            "the next start did not read the file the save wrote"
+        );
+        let on_disk = std::fs::metadata(&path).unwrap().len();
+        assert!(on_disk <= 5 * DONE_RECORD as u64, "{on_disk} bytes");
+
+        // the negative control at the same size: a pass that stays within its bound loses nothing
+        let mut kept = Dropped::within(12);
+        kept.pass(&s, &queued).await;
+        assert_eq!(
+            kept.records(),
+            12,
+            "within the bound the pass forgets nothing"
+        );
+        save_done(&path, &kept).unwrap();
+        let back = load_done_within(&path, 12);
+        assert_eq!(back, kept);
+        assert_eq!(back.records(), 12);
     }
 }
