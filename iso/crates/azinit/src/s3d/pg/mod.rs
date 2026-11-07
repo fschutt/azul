@@ -883,6 +883,7 @@ impl PgEngine {
             }
             // a group the survey found unsettled may hold a stray on one of its own homes
             let unsettled: BTreeSet<u32> = tasks.iter().map(|t| t.pg).collect();
+            let catalog = self.catalog();
             for disk in self.serving_disks(&members.store).disks {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
@@ -896,6 +897,7 @@ impl PgEngine {
                     members,
                     &view,
                     &self.budgets,
+                    catalog.as_deref(),
                     disk,
                     full,
                     &unsettled,

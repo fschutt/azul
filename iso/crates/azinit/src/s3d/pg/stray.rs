@@ -9,12 +9,14 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use azlin_proto::outcome::Read;
 use azlin_proto::placement::{DiskId, PG_COUNT};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST, MAX_PEEK};
 
 use futures::StreamExt;
 
 use super::budget::Budgets;
+use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
 
@@ -124,10 +126,12 @@ async fn stray_groups(
 
 /// Pushes the strays of this server's `disk` home. `full` also looks inside every group the disk
 /// is a home of (after a map change), `unsettled` inside those the survey found not settled.
+#[allow(clippy::too_many_arguments)]
 pub async fn push_strays(
     members: &Members,
     view: &View,
     budgets: &Budgets,
+    catalog: Option<&dyn Catalog>,
     disk: DiskId,
     full: bool,
     unsettled: &BTreeSet<u32>,
@@ -165,7 +169,10 @@ pub async fn push_strays(
                 }
                 if window.len() >= PUSH_WINDOW {
                     let w = std::mem::take(&mut window);
-                    push_window(members, view, budgets, disk, w, &refusing, &mut out).await;
+                    push_window(
+                        members, view, budgets, catalog, disk, w, &refusing, &mut out,
+                    )
+                    .await;
                 }
             }
             if !page.more || page.entries.is_empty() || stop.load(Ordering::Relaxed) {
@@ -174,17 +181,22 @@ pub async fn push_strays(
         }
     }
     if !window.is_empty() && !stop.load(Ordering::Relaxed) {
-        push_window(members, view, budgets, disk, window, &refusing, &mut out).await;
+        push_window(
+            members, view, budgets, catalog, disk, window, &refusing, &mut out,
+        )
+        .await;
     }
     out
 }
 
 /// A window of strays (of any groups): ask their homes, copy what is absent, a few at once,
 /// then drop the copies that are safe together, so the disk's writer takes them in one batch.
+#[allow(clippy::too_many_arguments)]
 async fn push_window(
     members: &Members,
     view: &View,
     budgets: &Budgets,
+    catalog: Option<&dyn Catalog>,
     disk: DiskId,
     strays: Vec<(u32, ListEntry)>,
     refusing: &Refusing,
@@ -237,7 +249,7 @@ async fn push_window(
             let mut o = Pushed::default();
             let blake3 = e.blake3;
             let ok = settle(
-                members, view, budgets, disk, home, e, k, h, refusing, &mut o,
+                members, view, budgets, catalog, disk, home, e, k, h, refusing, &mut o,
             )
             .await;
             (ok.then_some((k, blake3)), o)
@@ -268,6 +280,7 @@ async fn settle(
     members: &Members,
     view: &View,
     budgets: &Budgets,
+    catalog: Option<&dyn Catalog>,
     disk: DiskId,
     home: DiskId,
     e: ListEntry,
@@ -289,7 +302,12 @@ async fn settle(
             ));
             false
         }
-        Held::Absent => copy_home(members, view, budgets, disk, home, &k, refusing, out).await,
+        Held::Absent => {
+            copy_home(
+                members, view, budgets, catalog, disk, home, &k, refusing, out,
+            )
+            .await
+        }
     }
 }
 
@@ -300,6 +318,7 @@ async fn copy_home(
     members: &Members,
     view: &View,
     budgets: &Budgets,
+    catalog: Option<&dyn Catalog>,
     disk: DiskId,
     home: DiskId,
     k: &ShardKey,
@@ -313,6 +332,26 @@ async fn copy_home(
     {
         out.left = out.left.saturating_add(1);
         return false;
+    }
+    // about to WRITE a copy to its home: the metadata must still hold the chunk. A purge whose GC
+    // pass found this home empty left no mark, so a copy pushed after it would stay live for good
+    // (REVIEW28 B6-4, as the rebuild's check in heal). Metadata that does not read is no leave.
+    if let Some(cat) = catalog {
+        match cat.chunk(&k.chunk).await {
+            Read::Absent => {
+                out.left = out.left.saturating_add(1);
+                return false;
+            }
+            Read::Found(_) => {}
+            Read::Failed(e) => {
+                out.left = out.left.saturating_add(1);
+                out.error(format!(
+                    "chunk {}: the metadata does not read, so its stray is not pushed: {e}",
+                    azlin_proto::hex(&k.chunk)
+                ));
+                return false;
+            }
+        }
     }
     let (info, bytes) = match members.get(disk, k).await {
         Ok(r) => r,

@@ -248,3 +248,83 @@ async fn b6_4_a_degraded_chunk_whose_metadata_does_not_read_is_not_rebuilt() {
     let home = s.placement(c.pg).disks[4];
     assert!(read(&s, home, &c, 4).await.is_none());
 }
+
+/// REVIEW28 B6-4, the stray push: the same window as the rebuild's. A copy of a purged chunk's
+/// shard on a substitute disk must not be pushed home either (the GC's pass found the home empty and
+/// left no mark). RED by reasoning: `push_strays` had no catalog, and the copy went home
+/// (`copied` 1 where 0 is asked).
+#[tokio::test]
+async fn b6_4_a_stray_of_a_chunk_the_metadata_no_longer_holds_is_not_pushed_home() {
+    use azlin_proto::placement::Placer;
+    let s = Stage0::new();
+    let c = chunk(13);
+    write(&s, &c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    super::tests::put_on(&s, &c, 5, sub, &c.shards[5]).await;
+    let cat = Purged::new(c.id);
+    s.engine.set_catalog(cat.clone());
+    let r = s.pass(NOW).await;
+    assert!(
+        cat.asked.load(Ordering::Relaxed) > 0,
+        "setup: the metadata was asked (the fault fired)"
+    );
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        pushed.copied, 0,
+        "a purged chunk's stray was pushed home: {pushed:?}"
+    );
+    assert!(
+        read(&s, p.disks[5], &c, 5).await.is_none(),
+        "B6-4: the home of the purged chunk's position holds a shard again"
+    );
+}
+
+/// The same stray with the metadata reading and holding the chunk: the shard is rebuilt at home, as
+/// before, and the stray dropped.
+#[tokio::test]
+async fn b6_4_a_stray_of_a_chunk_the_metadata_holds_is_dropped_once_its_home_holds_the_shard() {
+    use azlin_proto::placement::Placer;
+    let s = Stage0::new();
+    let c = chunk(13);
+    write(&s, &c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    super::tests::put_on(&s, &c, 5, sub, &c.shards[5]).await;
+    s.engine.set_catalog(Arc::new(Holds(c.id)));
+    let r = s.pass(NOW).await;
+    // the metadata holds the chunk: the group is repaired at home from its five others, and the
+    // stray, whose home holds the same bytes now, is only dropped (the negative control of the
+    // purged chunk's test above, at the same size)
+    let h = r
+        .healed
+        .iter()
+        .find(|(pg, _)| *pg == c.pg)
+        .map(|(_, h)| h.clone())
+        .expect("the degraded chunk's group was healed");
+    assert_eq!((h.rebuilt, h.orphans), (1, 0), "{h:?}");
+    assert_eq!(
+        read(&s, p.disks[5], &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!((pushed.copied, pushed.deleted), (0, 1), "{pushed:?}");
+}
+
+/// A metadata group that holds one chunk.
+struct Holds([u8; 16]);
+
+impl Catalog for Holds {
+    fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        let r = if *chunk == self.0 {
+            Read::Found((0, [0; 32]))
+        } else {
+            Read::Absent
+        };
+        Box::pin(std::future::ready(r))
+    }
+
+    fn receipts(&self, _chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
+        Box::pin(std::future::ready(Read::Absent))
+    }
+}
