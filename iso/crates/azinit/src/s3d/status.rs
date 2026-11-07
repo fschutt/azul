@@ -1710,15 +1710,43 @@ async fn admin_tls(
     }
 }
 
-/// Where the start of the node is: the step it is at and since when, on a monotonic clock. The
-/// admin port says it while the node starts (the 503 body, `/admin/status` `reason`), and the
-/// start's budget judges it: a step that lasts past the budget ends the process (REVIEW28 B7-2).
+/// Where the start of the node is: the step it is at, since when, and when it last said it was
+/// getting somewhere, on a monotonic clock. The admin port says the step while the node starts (the
+/// 503 body, `/admin/status` `reason`), and the start's budget judges it: a step that goes
+/// [`start_step_overdue`] without progress ends the process (REVIEW28 B7-2, X-DELTA-NODE-INIT-2).
 pub struct StartSteps {
-    current: Mutex<Option<(&'static str, std::time::Instant)>>,
+    current: Mutex<Option<Running>>,
+}
+
+/// The step a start is at ([`StartSteps`]).
+#[derive(Clone, Copy)]
+struct Running {
+    step: &'static str,
+    /// When the step began.
+    since: std::time::Instant,
+    /// When the step last made progress ([`StartSteps::progressed`]); `since` before any.
+    progress: std::time::Instant,
+}
+
+/// A step of the start that went past its budget ([`StartSteps::overdue`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overdue {
+    /// The step.
+    pub step: &'static str,
+    /// How long it has made no progress.
+    pub quiet: Duration,
+    /// How long it has lasted.
+    pub age: Duration,
 }
 
 /// The step before any is named: what the first requests of a booting node are told.
 pub const FIRST_START_STEP: &str = "waiting for the control plane";
+
+/// The most one step of the start may last, whatever progress it reports: a start that keeps
+/// touching its progress mark and never ends is no start (X-DELTA-NODE-INIT-2). Six hours is a
+/// `quick_check` and a copy of a database of a few terabytes on spinning disks; no step of a node
+/// that is meant to be a metadata store takes more.
+pub const START_STEP_CEILING: Duration = Duration::from_secs(6 * 3600);
 
 impl StartSteps {
     pub const fn new() -> StartSteps {
@@ -1727,24 +1755,47 @@ impl StartSteps {
         }
     }
 
+    fn running(&self) -> Option<Running> {
+        *self.current.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// The start is at `step` since `now`.
     pub fn begin(&self, step: &'static str, now: std::time::Instant) {
-        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = Some((step, now));
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = Some(Running {
+            step,
+            since: now,
+            progress: now,
+        });
+    }
+
+    /// The step the start is at is getting somewhere at `now` (a piece hashed, a page checked, a
+    /// piece copied). Nothing before a step is named.
+    pub fn progressed(&self, now: std::time::Instant) {
+        if let Some(r) = self
+            .current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            r.progress = r.progress.max(now);
+        }
     }
 
     /// The step the start is at.
     pub fn current(&self) -> &'static str {
-        self.current
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .map_or(FIRST_START_STEP, |(step, _)| step)
+        self.running().map_or(FIRST_START_STEP, |r| r.step)
     }
 
-    /// The step that has lasted more than `budget` at `now`: per step, so a long `quick_check` of a
-    /// big database is allowed and a start that hangs is not. None before any step is named.
-    pub fn overdue(&self, now: std::time::Instant, budget: Duration) -> Option<&'static str> {
-        let (step, since) = (*self.current.lock().unwrap_or_else(|p| p.into_inner()))?;
-        (start_step_overdue(since, now, budget)).then_some(step)
+    /// The step that is past its budget at `now` ([`start_step_overdue`]): per step, and judged by
+    /// progress, so a `quick_check` of a big database that is checking is allowed and a start that
+    /// hangs is not. None before any step is named.
+    pub fn overdue(&self, now: std::time::Instant, budget: Duration) -> Option<Overdue> {
+        let r = self.running()?;
+        start_step_overdue(r.since, r.progress, now, budget).then(|| Overdue {
+            step: r.step,
+            quiet: now.saturating_duration_since(r.progress.max(r.since)),
+            age: now.saturating_duration_since(r.since),
+        })
     }
 }
 
@@ -1754,13 +1805,18 @@ impl Default for StartSteps {
     }
 }
 
-/// Whether a step begun at `since` has lasted more than `budget` at `now`.
+/// Whether a step begun at `since`, whose last progress was at `progress`, is past its budget at
+/// `now`: it made no progress for more than `budget` (the first progress is the step's beginning),
+/// or it has lasted more than [`START_STEP_CEILING`] (and never less than the budget itself).
 pub fn start_step_overdue(
     since: std::time::Instant,
+    progress: std::time::Instant,
     now: std::time::Instant,
     budget: Duration,
 ) -> bool {
-    now.saturating_duration_since(since) > budget
+    let quiet = now.saturating_duration_since(progress.max(since));
+    let age = now.saturating_duration_since(since);
+    quiet > budget || age > START_STEP_CEILING.max(budget)
 }
 
 /// The start of this process.
@@ -1772,8 +1828,24 @@ pub fn start_step(step: &'static str) {
     START.begin(step, std::time::Instant::now());
 }
 
-/// The step that has lasted more than `budget`, if one has.
-pub fn start_overdue(budget: Duration) -> Option<&'static str> {
+/// The step of the start that is running is getting somewhere: a long piece of work (the hash of a
+/// snapshot, SQLite's check of a database, the copy of one) says so as it goes, and the step's budget
+/// counts from the last time it did. Harmless after the start is over: nothing reads it then.
+pub fn start_progress() {
+    #[cfg(test)]
+    MARKS.with(|m| m.set(m.get().saturating_add(1)));
+    START.progressed(std::time::Instant::now());
+}
+
+// The marks `start_progress` made on this thread (a test's reading of a function that reports
+// progress while it works; the process-wide step is shared by every test).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MARKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The step that is past `budget`, if one is.
+pub fn start_overdue(budget: Duration) -> Option<Overdue> {
     START.overdue(std::time::Instant::now(), budget)
 }
 
@@ -5048,22 +5120,108 @@ mod tests {
             None,
             "at the budget it still runs"
         );
+        let past = t0 + budget + Duration::from_secs(1);
         assert_eq!(
-            steps.overdue(t0 + budget + Duration::from_secs(1), budget),
-            Some("checking meta.db")
+            steps.overdue(past, budget),
+            Some(Overdue {
+                step: "checking meta.db",
+                quiet: budget + Duration::from_secs(1),
+                age: budget + Duration::from_secs(1),
+            })
         );
         // the next step starts the clock again
-        let t1 = t0 + budget + Duration::from_secs(1);
+        let t1 = past;
         steps.begin("starting Raft", t1);
         assert_eq!(steps.overdue(t1 + Duration::from_secs(60), budget), None);
         assert!(start_step_overdue(
             t0,
+            t0,
             t0 + budget + Duration::from_millis(1),
             budget
         ));
-        assert!(!start_step_overdue(t0, t0, budget));
+        assert!(!start_step_overdue(t0, t0, t0, budget));
         // a clock read before the step began (not a clock that steps back, an Instant cannot) is zero
-        assert!(!start_step_overdue(t1, t0, budget));
+        assert!(!start_step_overdue(t1, t1, t0, budget));
+    }
+
+    /// X-DELTA-NODE-INIT-2: the step was judged by its AGE, so a recovery of a big meta.db (a check
+    /// of the live file, a hash and a check of up to four snapshots, a copy: well past 20 minutes
+    /// from a few tens of GB on) was ended with exit 70 at every start, for ever, though it was
+    /// working all the while. Judged by progress, a step that reports it stays; one that stops
+    /// reporting is overdue a budget after its last report; and nothing lasts past the ceiling
+    /// whatever it reports.
+    #[test]
+    fn x_delta_node_init_2_a_step_that_keeps_making_progress_is_not_overdue_until_its_ceiling() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        let budget = min(20);
+        let t0 = std::time::Instant::now();
+        let steps = StartSteps::new();
+        steps.begin("checking meta.db", t0);
+        // a check that reports every 19 minutes (just inside the budget) for five hours
+        for k in 1..=15u64 {
+            steps.progressed(t0 + min(19 * k));
+            assert_eq!(
+                steps.overdue(t0 + min(19 * k) + min(1), budget),
+                None,
+                "{} minutes in, 1 minute after its report",
+                19 * k + 1
+            );
+        }
+        // the same step that stops reporting is overdue a budget after its last report: 285
+        // minutes in, long before the ceiling
+        let last = t0 + min(19 * 15);
+        assert_eq!(steps.overdue(last + budget, budget), None, "at the budget");
+        let over = steps
+            .overdue(last + budget + Duration::from_secs(1), budget)
+            .expect("overdue once it went quiet");
+        assert_eq!(over.step, "checking meta.db");
+        assert_eq!(over.quiet, budget + Duration::from_secs(1));
+        assert_eq!(over.age, min(19 * 15) + budget + Duration::from_secs(1));
+        // a step that never reported is overdue at the budget, as before
+        let silent = StartSteps::new();
+        silent.begin("opening the Raft log", t0);
+        assert!(silent
+            .overdue(t0 + budget + Duration::from_secs(1), budget)
+            .is_some());
+        // the ceiling: reporting a second ago does not save a step that has lasted six hours
+        let busy = StartSteps::new();
+        busy.begin("checking meta.db", t0);
+        let at_ceiling = t0 + START_STEP_CEILING;
+        busy.progressed(at_ceiling);
+        assert_eq!(busy.overdue(at_ceiling, budget), None, "at the ceiling");
+        let past = at_ceiling + Duration::from_secs(1);
+        busy.progressed(past);
+        let over = busy
+            .overdue(past + Duration::from_millis(1), budget)
+            .expect("past the ceiling");
+        assert!(
+            over.quiet < Duration::from_secs(1),
+            "{over:?}: it was reporting"
+        );
+        assert!(over.age > START_STEP_CEILING, "{over:?}");
+        // a report is never earlier than the last one, and none before a step is named is kept
+        let order = StartSteps::new();
+        order.progressed(t0 + min(5));
+        order.begin("a", t0);
+        order.progressed(t0 + min(30));
+        order.progressed(t0 + min(10));
+        assert_eq!(order.overdue(t0 + min(30) + min(19), budget), None);
+        assert!(order.overdue(t0 + min(30) + min(21), budget).is_some());
+        // the next step starts without the last one's reports
+        order.begin("b", t0 + min(60));
+        assert_eq!(order.current(), "b");
+        assert!(order.overdue(t0 + min(60) + min(21), budget).is_some());
+    }
+
+    /// X-DELTA-NODE-INIT-2: `start_progress`, the call a long piece of work makes, moves the mark of
+    /// the step the process-wide start is at (the thread's own count is what a test of a function
+    /// that reports can read; the step is shared by every test).
+    #[test]
+    fn x_delta_node_init_2_start_progress_is_counted_and_moves_the_mark() {
+        let before = MARKS.with(std::cell::Cell::get);
+        start_progress();
+        start_progress();
+        assert_eq!(MARKS.with(std::cell::Cell::get), before + 2);
     }
 
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in

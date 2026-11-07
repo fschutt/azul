@@ -2716,10 +2716,15 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
     }
 }
 
-/// How long one step of the start may last before the process ends itself (REVIEW28 B7-2). The
-/// admin port answers 503 for as long as the start runs, so init's liveness probe no longer kills a
-/// start for having no listener; a start that really hangs is ended here instead, step by step, so a
-/// long `quick_check` of a big database is allowed and a stuck one is not.
+/// How long one step of the start may go without making progress before the process ends itself
+/// (REVIEW28 B7-2). The admin port answers 503 for as long as the start runs, so init's liveness
+/// probe no longer kills a start for having no listener; a start that really hangs is ended here
+/// instead, step by step. The budget counts from the step's beginning or from the last time it
+/// reported progress ([`status::start_progress`]: the hash of a snapshot, SQLite's check of a
+/// database, the copy of a file report as they go), so a recovery of a big meta.db that is working
+/// is allowed and a stuck one is not; [`status::START_STEP_CEILING`] bounds a step that reports
+/// and never ends (X-DELTA-NODE-INIT-2: it was judged by age, and a recovery past 20 minutes was
+/// ended at every start, for ever).
 const START_STEP_BUDGET: Duration = Duration::from_secs(20 * 60);
 
 /// sysexits' EX_SOFTWARE: a start that hangs is a fault of the release (init counts it toward the
@@ -2736,9 +2741,9 @@ fn start_step_budget(dev: &Dev) -> Duration {
         .map_or(START_STEP_BUDGET, |secs| Duration::from_secs(secs.get()))
 }
 
-/// Ends the process when a step of the start lasts past its budget ([`START_STEP_BUDGET`], or the
-/// dev knob's): a thread that looks every [`START_WATCH_EVERY`] until the start is over
-/// ([`StartWatch::done`]) or fails (dropped).
+/// Ends the process when a step of the start makes no progress for its budget ([`START_STEP_BUDGET`],
+/// or the dev knob's) or lasts past [`status::START_STEP_CEILING`]: a thread that looks every
+/// [`START_WATCH_EVERY`] until the start is over ([`StartWatch::done`]) or fails (dropped).
 struct StartWatch(Arc<AtomicBool>);
 
 impl StartWatch {
@@ -2757,10 +2762,14 @@ impl StartWatch {
                 if looking.load(Ordering::Relaxed) {
                     return;
                 }
-                if let Some(step) = status::start_overdue(budget) {
+                if let Some(over) = status::start_overdue(budget) {
                     let said = format!(
-                        "the start has been at \"{step}\" for more than {} s (its budget): ending the process",
-                        budget.as_secs()
+                        "the start has been at \"{}\" for {} s and made no progress for {} s (its budget is {} s without progress, {} s in all): ending the process",
+                        over.step,
+                        over.age.as_secs(),
+                        over.quiet.as_secs(),
+                        budget.as_secs(),
+                        status::START_STEP_CEILING.max(budget).as_secs()
                     );
                     log::error!(target: "azlin::started", "{said}");
                     eprintln!("{said}");
@@ -4881,6 +4890,69 @@ mod tests {
         assert_eq!(
             crate::contract::exit::ExitClass::of(out.status.code()),
             crate::contract::exit::ExitClass::ReleaseFault
+        );
+    }
+
+    /// The variable that makes [`x_delta_node_init_2_start_watch_child`] act.
+    const WATCH_PROGRESS_CHILD: &str = "AZLIN_START_WATCH_PROGRESS_TEST_CHILD";
+
+    /// The child half of [`x_delta_node_init_2_a_step_that_reports_progress_lives_and_one_that_stops_is_ended`]:
+    /// nothing unless [`WATCH_PROGRESS_CHILD`] is set. Then the start is at a step with a budget of
+    /// 1 s and the watch looks every 50 ms; for 2.5 s - two and a half budgets - the step reports
+    /// progress every 50 ms, which must not end it, and then it goes quiet and the watch must end the
+    /// process with 70.
+    #[test]
+    fn x_delta_node_init_2_start_watch_child() {
+        if std::env::var_os(WATCH_PROGRESS_CHILD).is_none() {
+            return;
+        }
+        status::start_step("a step that works");
+        let _watch = StartWatch::begin_with(Duration::from_secs(1), Duration::from_millis(50));
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_millis(2500) {
+            status::start_progress();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!(
+            "worked on for {} ms and was not ended",
+            began.elapsed().as_millis()
+        );
+        std::thread::sleep(Duration::from_secs(30));
+        println!("the watch did not end the process");
+    }
+
+    /// X-DELTA-NODE-INIT-2, through the watch the start runs under: a step that works for longer
+    /// than its budget and says so is not ended (it was: the budget was judged by age, and a
+    /// recovery of a big meta.db past 20 minutes was ended with exit 70 at every start, for ever);
+    /// the same step, once it stops saying so, is ended with the release's exit code a budget
+    /// later. Run in a process of its own, the watch exits the process. Mutation check, written
+    /// down and run by hand: take the progress mark out of `StartSteps::overdue` and the child is
+    /// ended in its first second of work.
+    #[test]
+    fn x_delta_node_init_2_a_step_that_reports_progress_lives_and_one_that_stops_is_ended() {
+        let exe = std::env::current_exe().expect("this test binary");
+        let began = std::time::Instant::now();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "s3d::tests::x_delta_node_init_2_start_watch_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(WATCH_PROGRESS_CHILD, "1")
+            .output()
+            .expect("the child runs");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(70), "{:?}: {said}", out.status);
+        assert!(
+            said.contains("worked on for"),
+            "it was ended while it was still reporting progress: {said}"
+        );
+        assert!(!said.contains("did not end the process"), "{said}");
+        assert!(
+            began.elapsed() >= Duration::from_millis(3000),
+            "it lived through its 2.5 s of work and a budget of silence: {:?}",
+            began.elapsed()
         );
     }
 

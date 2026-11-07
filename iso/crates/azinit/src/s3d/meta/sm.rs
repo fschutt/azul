@@ -291,7 +291,9 @@ pub struct VerifiedSnapshot {
     pub blake3: String,
 }
 
-/// Hex BLAKE3 of a file, read in 1 MiB pieces.
+/// Hex BLAKE3 of a file, read in 1 MiB pieces. Each piece is progress of the start's step, when the
+/// hash is made at start (`start_progress`): the hash of a snapshot of tens of GB takes minutes,
+/// and the step's budget counts from the last piece (X-DELTA-NODE-INIT-2).
 pub fn file_blake3(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -303,17 +305,39 @@ pub fn file_blake3(path: &Path) -> std::io::Result<String> {
             break;
         }
         h.update(buf.get(..n).unwrap_or_default());
+        crate::s3d::status::start_progress();
     }
     Ok(azlin_proto::hex(h.finalize().as_bytes()))
 }
 
+/// How many steps SQLite takes between two reports of progress while it checks a database
+/// ([`quick_check_file`]): its check calls the progress handler once per page it walks (and the
+/// interpreter once per instruction where it does not), so a thousand is a few MB of the file, a
+/// report every few hundredths of a second on a disk that reads 100 MB/s.
+const CHECK_PROGRESS_EVERY_OPS: std::ffi::c_int = 1_000;
+
 /// What SQLite's quick check says about a database file: empty when it is sound, the problems
-/// otherwise (a file that does not open is one problem).
+/// otherwise (a file that does not open is one problem). The check of a big file is one statement
+/// that runs for minutes: it reports progress to the start's step every
+/// [`CHECK_PROGRESS_EVERY_OPS`] steps (X-DELTA-NODE-INIT-2).
 pub fn quick_check_file(path: &Path) -> Vec<String> {
+    quick_check_file_every(path, CHECK_PROGRESS_EVERY_OPS)
+}
+
+/// [`quick_check_file`] reporting progress every `every_ops` steps (a test's own).
+fn quick_check_file_every(path: &Path, every_ops: std::ffi::c_int) -> Vec<String> {
     let run = || -> rusqlite::Result<Vec<String>> {
         // read and write, as the node opens it: a read-only open cannot read a WAL database
         // without its WAL index
         let c = crate::util::sqlite::open(path)?;
+        // never interrupts (returns false): it only says the check is getting somewhere
+        c.progress_handler(
+            every_ops,
+            Some(|| {
+                crate::s3d::status::start_progress();
+                false
+            }),
+        )?;
         let mut st = c.prepare("pragma quick_check")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect()
@@ -650,7 +674,8 @@ impl StateMachine {
                 if file_blake3(&source).ok().as_deref() != Some(want.as_str()) {
                     continue;
                 }
-                let copied = DurableFile::new(&target).replace_with_copy_of(&source);
+                let copied = DurableFile::new(&target)
+                    .replace_with_copy_of_marking(&source, &mut crate::s3d::status::start_progress);
                 match copied {
                     Ok(()) => {
                         let what = format!(
@@ -750,7 +775,9 @@ impl StateMachine {
                 "behind the Raft log's purge point (applied {applied:?}, purged to {log_purged:?})"
             )
         };
-        // the newest verified snapshot of either device
+        // the newest verified snapshot of either device: up to four hashes and four checks, each
+        // reporting progress, and named for the status and the log (X-DELTA-NODE-INIT-2)
+        crate::s3d::status::start_step("recovering meta.db: choosing a snapshot");
         let mut dirs = vec![snap_dir.to_path_buf()];
         dirs.extend(snap_mirror.map(Path::to_path_buf));
         let found = dirs
@@ -773,6 +800,7 @@ impl StateMachine {
             ));
         }
         // put the broken file and its WAL aside: never replayed onto the restored file
+        crate::s3d::status::start_step("recovering meta.db: putting the snapshot in place");
         let kept_aside = if db_path.exists() {
             let aside = dir.join(format!("meta.db.broken-{}", crate::util::now()));
             rename_synced(db_path, &aside)?;
@@ -790,7 +818,10 @@ impl StateMachine {
 
         let opened = match found {
             Some((info, v)) => {
-                DurableFile::new(db_path).replace_with_copy_of(&v.path)?;
+                DurableFile::new(db_path).replace_with_copy_of_marking(
+                    &v.path,
+                    &mut crate::s3d::status::start_progress,
+                )?;
                 crate::event!(
                     log::Level::Warn,
                     "meta_restored",
@@ -1831,6 +1862,87 @@ mod tests {
         let mut sm = open(dir.path());
         sm.apply(vec![entry(1, "k1")]).await.unwrap();
         assert_eq!(sm.quick_check().unwrap(), Vec::<String>::new());
+    }
+
+    /// How many marks of progress this thread has made to the start's step so far.
+    fn marks() -> u32 {
+        crate::s3d::status::MARKS.with(std::cell::Cell::get)
+    }
+
+    /// X-DELTA-NODE-INIT-2: the hash of a snapshot reports a piece at a time, so the start's budget
+    /// (counted from the last report) does not run out in a hash of tens of GB that is working. A
+    /// file of three and a half pieces gives four reports, and the hash is the file's.
+    #[test]
+    fn x_delta_node_init_2_the_hash_of_a_snapshot_reports_progress_a_piece_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("snap");
+        let bytes: Vec<u8> = (0..(3 << 20) + (512 << 10))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        std::fs::write(&file, &bytes).unwrap();
+        let before = marks();
+        let got = file_blake3(&file).unwrap();
+        assert_eq!(marks() - before, 4, "one report per 1 MiB piece read");
+        assert_eq!(got, azlin_proto::hex(blake3::hash(&bytes).as_bytes()));
+    }
+
+    /// X-DELTA-NODE-INIT-2: SQLite's check of a database is ONE statement that runs for minutes on a
+    /// big file; its progress handler reports every so many instructions, never interrupts, and
+    /// leaves the answer alone: a sound file is still clean and a corrupt one still has its
+    /// problems.
+    #[tokio::test]
+    async fn x_delta_node_init_2_the_check_of_a_database_reports_progress_and_finds_what_it_found()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        {
+            let mut sm = open(dir.path());
+            let many: Vec<_> = (1..=200).map(|i| entry(i, &format!("k{i}"))).collect();
+            sm.apply(many).await.unwrap();
+        }
+        let before = marks();
+        assert_eq!(quick_check_file_every(&db, 1), Vec::<String>::new());
+        assert!(
+            marks() - before >= 2,
+            "a check of a database with rows in it reports as it goes: {} reports",
+            marks() - before
+        );
+        // the production wrapper uses its own interval and gives the same answer
+        assert_eq!(quick_check_file(&db), Vec::<String>::new());
+        corrupt(&db);
+        assert!(
+            !quick_check_file_every(&db, 1).is_empty(),
+            "a corrupt file is still found"
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-2, through `open_checked`, the function the start calls: the recovery of a
+    /// meta.db from a snapshot (the file is marked for it) reports progress while it hashes and
+    /// checks the candidate and while it copies it into place, and still restores it.
+    #[tokio::test]
+    async fn x_delta_node_init_2_the_recovery_of_meta_db_reports_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1")]).await.unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
+        let before = marks();
+        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(1), .. }),
+            "{opened:?}"
+        );
+        // the hash of the candidate (one piece), the copy of it into place (one piece), and the
+        // checks in between
+        assert!(
+            marks() - before >= 2,
+            "{} reports in the whole recovery",
+            marks() - before
+        );
     }
 
     #[test]

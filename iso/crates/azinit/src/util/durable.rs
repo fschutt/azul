@@ -21,7 +21,12 @@ use std::sync::Mutex;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use azlin_proto::units::ByteSize;
+
 use super::safe_fs;
+
+/// The piece [`DurableFile::replace_with_copy_of_marking`] copies between two marks.
+const COPY_PIECE: ByteSize = ByteSize::mib(64);
 
 /// A file of node state, only ever replaced whole ([`DurableFile::replace`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,11 +90,30 @@ impl DurableFile {
     /// an index put back from its copy), as [`DurableFile::replace`] does with bytes: a new file
     /// beside it, synced, renamed, the directory synced.
     pub fn replace_with_copy_of(&self, from: &Path) -> io::Result<()> {
+        self.replace_with_copy_of_marking(from, &mut || {})
+    }
+
+    /// [`DurableFile::replace_with_copy_of`] that calls `mark` after each piece it copies
+    /// ([`COPY_PIECE`]): the copy of a database of tens of GB takes minutes, and what waits for it
+    /// (the start's budget, `s3d::status::start_progress`) judges it by progress and not by age
+    /// (X-DELTA-NODE-INIT-2). The pieces are copied by `io::copy`, which keeps the kernel's own
+    /// file-to-file copy.
+    pub fn replace_with_copy_of_marking(
+        &self,
+        from: &Path,
+        mark: &mut dyn FnMut(),
+    ) -> io::Result<()> {
         let tmp = staging_path(&self.path)?;
         let staged = (|| {
-            let mut src = std::fs::File::open(from)?;
+            let src = std::fs::File::open(from)?;
             let mut f = create(&tmp, self.mode)?;
-            io::copy(&mut src, &mut f)?;
+            loop {
+                let copied = io::copy(&mut io::Read::take(&src, COPY_PIECE.get()), &mut f)?;
+                if copied == 0 {
+                    break;
+                }
+                mark();
+            }
             sync_file(&f, &tmp)
         })();
         if let Err(e) = staged {

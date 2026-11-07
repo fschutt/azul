@@ -128,6 +128,51 @@ fn a_copy_is_replaced_whole_and_synced() {
     assert!(!staged, "a staging file stayed");
 }
 
+/// X-DELTA-NODE-INIT-2: the copy of a snapshot into place is minutes of work on a big meta.db, and
+/// what waits for it (the start's budget) judges by progress: the copy calls `mark` after each
+/// piece. A file of 70 MiB (sparse, with a head to compare) is two pieces, the second short; the
+/// copy is whole; an empty file is no piece at all.
+#[test]
+fn x_delta_node_init_2_a_copy_marks_each_piece_it_copies() {
+    use std::io::Read;
+    let d = tempfile::tempdir().unwrap();
+    let from = d.path().join("snap.db");
+    std::fs::write(&from, b"head").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&from)
+        .unwrap()
+        .set_len(70 << 20)
+        .unwrap();
+    let to = d.path().join("meta.db");
+    let mut marks = 0u32;
+    DurableFile::new(&to)
+        .replace_with_copy_of_marking(&from, &mut || marks += 1)
+        .unwrap();
+    assert_eq!(marks, 2, "64 MiB, then the other 6 MiB");
+    assert_eq!(std::fs::metadata(&to).unwrap().len(), 70 << 20);
+    let mut head = [0u8; 4];
+    std::fs::File::open(&to)
+        .unwrap()
+        .read_exact(&mut head)
+        .unwrap();
+    assert_eq!(&head, b"head");
+    // nothing to copy: no piece, an empty file in place
+    let empty = d.path().join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+    let mut none = 0u32;
+    DurableFile::new(d.path().join("copy-of-empty.db"))
+        .replace_with_copy_of_marking(&empty, &mut || none += 1)
+        .unwrap();
+    assert_eq!(none, 0);
+    assert_eq!(
+        std::fs::metadata(d.path().join("copy-of-empty.db"))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
 /// The secret mode holds from the first byte: node.toml with the seed, the TLS key.
 #[test]
 fn a_secret_is_never_readable_by_others() {
