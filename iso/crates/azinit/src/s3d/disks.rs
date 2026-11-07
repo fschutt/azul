@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,11 @@ use azlin_proto::raft::{Locator, RaftRequest};
 use crate::contract::requests::InitRequest;
 
 use super::Node;
+use crate::util::exclusive::{Exclusive, Running};
+
+/// The names under which the disks' runs are single flight ([`DiskOps::one`]).
+const REBALANCE: &str = "rebalance";
+const RESCAN: &str = "rescan";
 
 /// Where s3d asks init for mounts and unmounts (the image; process mode has no init).
 pub const REQUEST_DIR: &str = crate::contract::files::DISK_REQUESTS;
@@ -50,8 +55,11 @@ pub struct DiskOps {
     pub evacuations: Mutex<HashMap<String, Progress>>,
     /// Disks whose evacuation finished: the store has let go of them, and they can be pulled.
     pub evacuated: Mutex<Vec<String>>,
-    /// A rebalance is running. Keeps a second one from starting.
-    pub rebalancing: AtomicBool,
+    /// What runs on the disks now: a rebalance, a rescan. One run of a kind at a time (ARCH28
+    /// RF25): the guard is taken before the work and ends it however the work ends - the
+    /// `rebalancing` flag this replaces stayed set for good when its task panicked, and a rescan
+    /// had no guard at all.
+    pub one: Exclusive<&'static str>,
     /// The running rebalance (`running`, its moves so far) or how the last one ended.
     pub last_rebalance: Mutex<Option<Progress>>,
 }
@@ -143,7 +151,7 @@ impl DiskOps {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
-            rebalancing: self.rebalancing.load(Ordering::Relaxed),
+            rebalancing: self.one.is_held(&REBALANCE),
             last_rebalance: self
                 .last_rebalance
                 .lock()
@@ -372,10 +380,13 @@ pub fn resume(node: &Arc<Node>) {
 /// Moves pieces from the fullest disk to the emptiest until every disk is within 5 % of the mean
 /// fill. A new disk takes new writes on its own; this spreads the old data.
 pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
-    if node.disks.rebalancing.swap(true, Ordering::Relaxed) {
+    // one rebalance at a time: asked again while it runs, the one that runs is the answer. The
+    // guard goes into the task and ends the run however the task ends.
+    let Ok(run) = node.disks.one.begin(REBALANCE, "a rebalance") else {
         return Ok(());
-    }
+    };
     tokio::spawn(async move {
+        let _run = run;
         let started = crate::util::now();
         node.disks.begin_rebalance(started);
         let (mut moved, mut bytes) = (0u64, 0u64);
@@ -446,7 +457,6 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
             error: err.clone(),
             started_at: UnixSecs::new(started),
         });
-        node.disks.rebalancing.store(false, Ordering::Relaxed);
         match err {
             Some(e) => log::error!(target: "azlin::rebalance_failed", "rebalance failed: {e}"),
             None => super::status::status_event(
@@ -471,7 +481,9 @@ const REJOIN_ANSWER: Duration = Duration::from_secs(60);
 /// request; in process mode new directories next to the existing ones are enough. A failed
 /// shard disk the map still places that answers again (plugged back) is taken back as the disk
 /// it was ([`returning`]).
-pub async fn rescan(node: &Node) -> Rescanned {
+pub async fn rescan(node: &Node) -> Result<Rescanned, String> {
+    // one rescan at a time: a second finds the disks as the first left them (REVIEW28 X-AR1-16)
+    let _run = queue_for(&node.disks.one, RESCAN, RESCAN_QUEUE).await?;
     // the failed disks first let go of every file they hold, so the file system under a pulled
     // disk can go before init mounts the disk that came back
     let candidates = failed_placed(node);
@@ -486,10 +498,37 @@ pub async fn rescan(node: &Node) -> Rescanned {
     let (returned, not_back) = returning(node, &candidates).await;
     // the report lists blank disks too, so a rescan that only found a blank one is news as well
     node.inventory_due.notify_one();
-    Rescanned {
+    Ok(Rescanned {
         added,
         returned,
         not_back,
+    })
+}
+
+/// How long a rescan waits for the one that runs before it gives up. A rescan after a format must
+/// not be skipped for the sake of one that began before the disk was mounted and may not see it:
+/// it waits its turn.
+const RESCAN_QUEUE: Duration = Duration::from_secs(180);
+
+/// Takes `key` of `one`, waiting up to `wait` for whoever holds it to end.
+async fn queue_for(
+    one: &Exclusive<&'static str>,
+    key: &'static str,
+    wait: Duration,
+) -> Result<Running<&'static str>, String> {
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        match one.begin(key, key) {
+            Ok(run) => return Ok(run),
+            Err(held) if tokio::time::Instant::now() >= until => {
+                return Err(format!(
+                    "a {} is still running after {} s",
+                    held.who,
+                    wait.as_secs()
+                ));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
     }
 }
 

@@ -92,3 +92,54 @@ fn x_delta_node_data_7_a_map_places_the_disks_in_or_draining_of_the_server() {
     assert_eq!(placed_on(&m, 2), vec![4]);
     assert_eq!(placed_on(&m, 3), Vec::<u32>::new(), "a server with no disk");
 }
+
+/// REVIEW28 X-AR1-16: `rescan` had no guard, so two at once (an operator's call and the rescan after
+/// a format) each released the failed disks and tried to rejoin them under the other; and
+/// `rebalance` swapped a flag and cleared it at the end of its task, which a panic skipped. A
+/// rescan now takes its turn: it waits for the one that runs, takes the key when that ends, and
+/// gives up with a sentence after its bound. RED by reasoning: `queue_for` and `DiskOps::one` do
+/// not exist on the old code.
+#[tokio::test(start_paused = true)]
+async fn x_ar1_16_a_rescan_waits_for_the_one_that_runs_and_gives_up_after_its_bound() {
+    let ops = DiskOps::default();
+    let first = queue_for(&ops.one, RESCAN, Duration::from_secs(1))
+        .await
+        .unwrap();
+    // a second waits, and takes its turn when the first ends
+    let one = ops.one.clone();
+    let second = tokio::spawn(async move {
+        queue_for(&one, RESCAN, Duration::from_secs(60))
+            .await
+            .map(drop)
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !second.is_finished(),
+        "a rescan ran beside the one that runs"
+    );
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(second.await.unwrap(), Ok(()));
+    // one that does not end in time: the waiter gives up and says so
+    let held = ops.one.begin(RESCAN, "a rescan").unwrap();
+    let late = queue_for(&ops.one, RESCAN, Duration::from_secs(3)).await;
+    assert!(
+        late.as_ref()
+            .err()
+            .is_some_and(|e| e.contains("still running after 3 s")),
+        "{:?}",
+        late.err()
+    );
+    drop(held);
+    // a rebalance and a rescan are different runs; the snapshot reads the rebalance's guard
+    let rebalance = ops.one.begin(REBALANCE, "a rebalance").unwrap();
+    assert!(queue_for(&ops.one, RESCAN, Duration::from_secs(1))
+        .await
+        .is_ok());
+    assert!(ops.one.is_held(&REBALANCE));
+    drop(rebalance);
+    assert!(
+        !ops.one.is_held(&REBALANCE),
+        "a rebalance that ended or panicked is not running"
+    );
+}

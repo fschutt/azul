@@ -1216,14 +1216,15 @@ async fn dispatch(
         Some(Route::DisksBurninAbort) => {
             disk_answer(super::disklife::abort_burnin(&node, &body).await)
         }
-        Some(Route::DisksRescan) => {
-            let found = super::disks::rescan(&node).await;
-            reply(
+        Some(Route::DisksRescan) => match super::disks::rescan(&node).await {
+            Ok(found) => reply(
                 StatusCode::OK,
                 serde_json::json!(found).to_string(),
                 "application/json",
-            )
-        }
+            ),
+            // another rescan is running and did not end in time
+            Err(e) => reply(StatusCode::CONFLICT, format!("{e}\n"), "text/plain"),
+        },
         Some(Route::Undrain) => {
             node.draining.store(false, Ordering::Relaxed);
             reply(StatusCode::OK, "serving\n".into(), "text/plain")

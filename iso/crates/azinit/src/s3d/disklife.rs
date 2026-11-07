@@ -252,7 +252,14 @@ async fn after_format(node: Arc<Node>, dev: String, label: String, tag: String) 
         Ok(a) => return failed(a.error.unwrap_or_else(|| "no reason given".into())),
         Err(e) => return failed(e),
     }
-    super::disks::rescan(&node).await;
+    if let Err(e) = super::disks::rescan(&node).await {
+        crate::event!(
+            log::Level::Error,
+            "burnin",
+            "{dev} (disk {tag}): formatted as {label}, but the rescan that would pick it up did not run: {e}; no burn-in started"
+        );
+        return;
+    }
     let req = BurnInRequest {
         disk: label.clone(),
         confirm: tag.clone(),
