@@ -53,6 +53,23 @@ fn a_removed_or_reordered_record_breaks_the_chain() {
     assert!(verify(&swapped).is_err());
 }
 
+/// X-DELTA-MONEY-APPS-10 (T2-15): the books journal shares the sales journal's limit, which its docs
+/// called "no field can change unseen": a tail cut off, and a record rewritten with the hashes from
+/// it on recomputed, both verify.
+#[test]
+fn x_delta_money_apps_10_a_cut_tail_and_a_rehashed_rewrite_verify() {
+    let c = chain(&[r#"{"a":1}"#, r#"{"b":2}"#, r#"{"c":3}"#]);
+    assert_eq!(verify(&c[..2]), Ok(2));
+    let mut rewritten = c.clone();
+    let mut r = rewritten[1].clone();
+    r.body = r#"{"b":9}"#.into();
+    rewritten[1] = seal(r, 2, &c[0].hash);
+    let third = rewritten[2].clone();
+    rewritten[2] = seal(third, 3, &rewritten[1].hash);
+    assert_ne!(rewritten[1], c[1]);
+    assert_eq!(verify(&rewritten), Ok(3));
+}
+
 #[test]
 fn the_hash_covers_the_kind_and_the_day_too() {
     let mut c = chain(&[r#"{"a":1}"#]);

@@ -2,10 +2,12 @@
 //! sale - purchase invoices, their cancellations and payments, manual bookings (the capital paid
 //! in, a payout reaching the bank), and the frozen figures of a closed year.
 //!
-//! Like the sales journal it is append-only and hash-chained (§ 146 (4) AO): a record is never
-//! changed, a mistake is undone by a new record (a storno cancels an invoice, a manual booking
+//! Like the sales journal it is append-only and hash-chained (§ 146 (4) AO): azctl never changes a
+//! record, a mistake is undone by a new record (a storno cancels an invoice, a manual booking
 //! reverses another). The chain covers the record's body exactly as stored (the JSON text azctl
-//! wrote), so verifying needs no parsing and no field can change unseen.
+//! wrote), so verifying needs no parsing, and a field changed in place shows unless the hashes
+//! from that record on were recomputed. It shares the sales journal's limit: a cut tail is not
+//! found either, nothing outside the database holds the head (see [`journal`], T2-15).
 
 use serde::{Deserialize, Serialize};
 

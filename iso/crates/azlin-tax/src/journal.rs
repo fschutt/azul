@@ -1,6 +1,12 @@
 //! The journal (TAX-PLAN.md §11, §13): one entry per tax-relevant payment event, append-only and
-//! hash-chained, so that `finance journal --verify` proves no entry was changed, removed, inserted
-//! or reordered since it was booked (§ 146 (4) AO: no change may hide the original content).
+//! hash-chained (§ 146 (4) AO: no change may hide the original content). `finance journal
+//! --verify` proves that the entries the database returns are consistent with each other: no
+//! number missing, each entry pointing to its predecessor, each hash matching its content. An edit
+//! that is not rehashed from that entry on, a removal or an insert in the middle and a reordering
+//! show. It does NOT prove that the tail was not cut, nor that the chain was not rebuilt by a
+//! holder of a Turso write token: the hash is public (no key) and nothing outside the database
+//! holds the head yet - the head hash of each filing, signed with the audit key and kept outside
+//! Turso, is the open anchor (T2-15, X-DELTA-MONEY-APPS-10).
 //!
 //! An entry holds country codes, amounts, the rate, days and provider references only (D37). Its
 //! amounts are euros; a sale charged in another currency keeps that amount too ([`Charged`]), and
