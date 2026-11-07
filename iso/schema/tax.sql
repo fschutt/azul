@@ -1,4 +1,4 @@
--- schema/tax.sql: Azlin's own VAT records (iso/docs/TAX-PLAN.md §13), applied after control.sql by
+-- schema/tax.sql: Azlin's own VAT records (iso/docs/PRICES.md §31), applied after control.sql by
 -- `azctl schema apply` and the token server. Payment side only, never joined with the drive side
 -- (D37): country codes, amounts, rates, days and provider references; never a name, an email, an
 -- address, an IP address or a drive. Additive and idempotent, like control.sql. Days are unix

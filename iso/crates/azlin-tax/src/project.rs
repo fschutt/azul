@@ -1,8 +1,8 @@
-//! The revenue-vs-cost projection (TAX-PLAN.md §15, `azctl finance project`): subscribers by tier
+//! The revenue-vs-cost projection (PRICES.md §33, `azctl finance project`): subscribers by tier
 //! from sign-ups, growth and churn; their payments (the first month free, then monthly, or a year
 //! prepaid and renewed every 12 months); the VAT inside the gross; the providers' fees; the costs
 //! (fixed, per stored TB, the compliance's yearly cost); and the same months sold through each
-//! merchant of record instead (TAX-PLAN.md §14).
+//! merchant of record instead (PRICES.md §32).
 //!
 //! A model for decisions, not a forecast: every number comes from the assumptions.
 
@@ -54,7 +54,7 @@ pub struct Costs {
     pub fixed_monthly_cents: Cents,
     /// What a stored TB costs us a month.
     pub per_tb_month_cents: Cents,
-    /// Doing the VAT ourselves: the advisor's OSS work and the rest of TAX-PLAN.md §14's F.
+    /// Doing the VAT ourselves: the advisor's OSS work and the rest of PRICES.md §32's F.
     pub compliance_yearly_cents: Cents,
 }
 

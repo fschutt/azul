@@ -34,7 +34,7 @@ pub enum Page {
     /// The local test environment: start and stop it, its processes and logs, its access keys,
     /// test drives, the apps on this computer pointed at it.
     Local,
-    /// Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue and VAT, the returns, the DATEV export,
+    /// Azlin's own VAT (iso/docs/PRICES.md): revenue and VAT, the returns, the DATEV export,
     /// the projection against merchants of record.
     Finance,
     /// The price ladders: the active one and the capacity it sells against, drafts, the ladder
@@ -504,9 +504,10 @@ pub const SERVERS_SECTIONS: [Section; 3] = [
 ];
 
 /// The Help page's parts (`Filters::help_tab`).
-pub const HELP_SECTIONS: [Section; 2] = [
+pub const HELP_SECTIONS: [Section; 3] = [
     section("using", "azctl-help-section-using"),
     section("happen", "azctl-help-section-happen"),
+    section("architecture", "azctl-help-section-architecture"),
 ];
 
 /// The Network page's sub-pages (`Filters::network_tab`).

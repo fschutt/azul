@@ -26,9 +26,21 @@ const DE: [&str; 2] = [
     include_str!("../help/de/happen.md"),
 ];
 
+/// The architecture of the whole system (`planning/architecture.md`), shown as the third part in
+/// every language: the one document an operator reads to know how the storage, the apps and the
+/// workspace fit together. It is a reference, so it names `azctl` commands, unlike the two parts
+/// above.
+pub const ARCHITECTURE: &str = include_str!("../../../planning/architecture.md");
+
+/// The Help page's part that shows [`ARCHITECTURE`] (`pages::HELP_SECTIONS` names it).
+pub const ARCHITECTURE_SECTION: usize = 2;
+
 /// The Markdown of part `section` in the language of the layout pass.
 #[must_use]
 pub fn markdown(section: usize) -> &'static str {
+    if section == ARCHITECTURE_SECTION {
+        return ARCHITECTURE;
+    }
     let german = l10n::locale().starts_with("de");
     let parts = if german { &DE } else { &EN };
     parts[section.min(parts.len() - 1)]

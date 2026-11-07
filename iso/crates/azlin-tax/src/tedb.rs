@@ -1,5 +1,5 @@
 //! The check of the rates table against the Commission's TEDB (Taxes in Europe Database;
-//! TAX-PLAN.md §4): the SOAP request for the 27 standard rates on a day, and the standard rates in
+//! PRICES.md §20): the SOAP request for the 27 standard rates on a day, and the standard rates in
 //! its answer.
 //! Pure: azctl sends the request (`finance rates --check`). The service and its schema are public
 //! (https://ec.europa.eu/taxation_customs/tedb/ws/VatRetrievalService.wsdl, read 2026-10-10).

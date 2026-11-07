@@ -593,7 +593,7 @@ fn write_private(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// The block and slot the node joins, the block's box key, and whether the slot is past the
 /// block-store layout. Without `--block` a cluster's later servers join the block of its servers:
 /// the block is the cluster's S3 identity (its secrets, its buckets, the servers of its endpoint)
-/// until the metadata group replaces blocks (monetization5.md §8.1). In a staging block of its own
+/// until the metadata group replaces blocks (planning/architecture.md §2.4). In a staging block of its own
 /// a later server could neither answer S3 for the cluster's buckets nor, as the metadata group's
 /// leader, take their writes (REVIEW27 R03, chaos leader-loss-mid-commit). The first server's
 /// block, `stage-<name>`, is laid out 1+0 (its group forms before a map lists it), so a later

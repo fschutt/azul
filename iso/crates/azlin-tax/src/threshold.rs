@@ -1,4 +1,4 @@
-//! The EU thresholds (TAX-PLAN.md §2, §3): EUR 10,000 for taxing cross-border sales to consumers
+//! The EU thresholds (PRICES.md §18, §18): EUR 10,000 for taxing cross-border sales to consumers
 //! like domestic ones (§ 3a (5) sentences 3-5 UStG, Art. 59c VAT Directive), and EUR 100,000 for
 //! the one-item evidence rule (Art. 24b second paragraph, Implementing Regulation 282/2011).
 //!
@@ -27,7 +27,7 @@ pub struct YearTotals {
 /// one: the threshold is not waived (`oss`: an OSS registration is in effect, which from 2027
 /// counts as the waiver anyway), last year stayed at or under EUR 10,000, and this year does too
 /// **including this sale**: the sale that crosses the line is taxed in the buyer's country
-/// (TAX-PLAN.md §2, the cautious reading; §16 item 2).
+/// (PRICES.md §18, the cautious reading; §16 item 2).
 #[must_use]
 pub fn home_taxed(totals: &YearTotals, net: Cents, oss: bool) -> bool {
     !oss && totals.previous <= EU_THRESHOLD && totals.current + net <= EU_THRESHOLD

@@ -1783,7 +1783,7 @@ async fn add_block_healthy(
 /// disks per node in the cluster's block, past its nodes' slots (as `server add` joins a cluster), started,
 /// every disk burned in with its wipe confirmed by its tag. The block is the cluster's S3
 /// identity (its secrets, its buckets, the balancer's pool), so the new server answers S3 for
-/// every bucket as soon as it serves: one server down leaves reads going (monetization5.md §8.3,
+/// every bucket as soon as it serves: one server down leaves reads going (planning/architecture.md §2.16,
 /// "any server can take an S3 request for any bucket"). It stays out of the map, and out of the
 /// metadata group, until the operator takes it in (`server adopt <id> --dc <dc>`, `server
 /// confirm <id>`, `map apply`); the group's leader adds it once a map lists it.

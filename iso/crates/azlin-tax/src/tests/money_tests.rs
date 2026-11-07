@@ -1,6 +1,6 @@
 use super::*;
 
-/// TAX-PLAN §5's table: each tier price, and its VAT at 19 (DE), 20 (FR), 25.5 (FI), 27 (HU) and
+/// PRICES §20's table: each tier price, and its VAT at 19 (DE), 20 (FR), 25.5 (FI), 27 (HU) and
 /// 17 (LU) per cent.
 const TABLE: [(Cents, [Cents; 5]); 9] = [
     (99, [16, 17, 20, 21, 14]),

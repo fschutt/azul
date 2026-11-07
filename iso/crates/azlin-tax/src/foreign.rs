@@ -1,4 +1,4 @@
-//! Buyers outside the EU (TAX-PLAN.md §8): how close each country is to its own registration
+//! Buyers outside the EU (PRICES.md §24): how close each country is to its own registration
 //! threshold, for the countries this early table knows.
 //!
 //! The thresholds are in the country's currency; `approx_eur_cents` is a rough euro equivalent
@@ -59,7 +59,7 @@ pub struct ForeignRule {
     pub source: &'static str,
 }
 
-/// TAX-PLAN.md §8's table: `(country, currency, amount, approx. EUR cents, window, scope, rate,
+/// PRICES.md §24's table: `(country, currency, amount, approx. EUR cents, window, scope, rate,
 /// source)`.
 const RULES: &[Row] = &[
     ("AU", "AUD", 75_000, 4_250_000, W12, SALES, 100, "ato"),

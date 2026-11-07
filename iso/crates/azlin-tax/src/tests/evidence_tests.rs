@@ -16,7 +16,7 @@ fn ev(declared: &str, ip: &str, instrument: &str) -> Evidence {
     }
 }
 
-/// One case of TAX-PLAN §3's resolution: `declared ip instrument under|over -> country rule
+/// One case of PRICES §18's resolution: `declared ip instrument under|over -> country rule
 /// [conflict]`, where `under` means the year is under EUR 100,000 and `-` a missing item.
 fn case(line: &str) -> (Evidence, bool, Option<Country>, Rule, bool) {
     let (given, want) = line.split_once("->").expect("a case has ->");

@@ -5098,7 +5098,7 @@ async fn reads_back(cx: &Ctx, key: &str, hashes: &[[u8; 32]]) -> Result<(), Stri
 
 /// `datacenter-loss`: the placement claim against what the loss of a datacenter does (the user:
 /// "verify that in the 4+2 setups blocks are replicated across two physically separate
-/// datacenters"; DECISIONS-2026-10-10: 4+2 over three, two pieces each).
+/// datacenters"; planning/architecture.md §2.10: 4+2 over three, two pieces each).
 async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     let (k, m) = (dev.k as usize, dev.m as usize);

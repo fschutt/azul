@@ -1317,12 +1317,12 @@ Not a ctl command (`azctl token ...`), so `--json` goes AFTER `keys`. The docume
 private keys (the file does):
 `{"contract":1,"command":"token keys","env":null,"at":...,"file":"keys.json","year":2026,"keys":[{"id":"100GB/2026","new":true}]}`.
 
-### `finance ...` (Azlin's own VAT, iso/docs/TAX-PLAN.md §15)
+### `finance ...` (Azlin's own VAT, iso/docs/PRICES.md §33)
 
 Read from the payment side's tax tables (`iso/schema/tax.sql`); never a drive (D37). Amounts are
 `*_cents` (EUR), rates `rate_permille` (25.5 % is 255), days `YYYY-MM-DD` strings (the journal keeps
-UTC days, TAX-PLAN.md §6). The settings file is `~/.config/azlin/finance.toml` (filing, `[datev]`,
-`[costs]`, `[project]`). Not legal or tax advice (TAX-PLAN.md §16).
+UTC days, PRICES.md §22). The settings file is `~/.config/azlin/finance.toml` (filing, `[datev]`,
+`[costs]`, `[project]`). Not legal or tax advice (PRICES.md §35.2).
 
 `finance summary [--year Y]`:
 

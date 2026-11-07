@@ -1,4 +1,4 @@
-//! The journal (TAX-PLAN.md §11, §13): one entry per tax-relevant payment event, append-only and
+//! The journal (PRICES.md §29, §28): one entry per tax-relevant payment event, append-only and
 //! hash-chained (§ 146 (4) AO: no change may hide the original content). `finance journal
 //! --verify` proves that the entries the database returns are consistent with each other: no
 //! number missing, each entry pointing to its predecessor, each hash matching its content. An edit
@@ -33,7 +33,7 @@ pub enum Kind {
     Sale,
     /// A SEPA return, a chargeback, a refund or a withdrawal's refund: a negative entry.
     Reversal,
-    /// A country-bound voucher sold (TAX-PLAN.md §6).
+    /// A country-bound voucher sold (PRICES.md §22).
     VoucherSale,
 }
 
@@ -55,7 +55,7 @@ impl Kind {
     }
 }
 
-/// Which return a booking belongs to (TAX-PLAN.md §2, §9).
+/// Which return a booking belongs to (PRICES.md §18, §24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scheme {
@@ -113,7 +113,7 @@ pub struct Charged {
 pub struct Entry {
     /// 1, 2, 3 ... without gaps.
     pub seq: i64,
-    /// The payment's (or reversal's) UTC day (TAX-PLAN.md §6).
+    /// The payment's (or reversal's) UTC day (PRICES.md §22).
     pub day: Day,
     pub kind: Kind,
     pub checkout_id: String,

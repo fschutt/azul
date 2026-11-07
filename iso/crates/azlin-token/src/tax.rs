@@ -1,4 +1,4 @@
-//! The token server's part of Azlin's own VAT (iso/docs/TAX-PLAN.md §13, §15): the country
+//! The token server's part of Azlin's own VAT (iso/docs/PRICES.md §31, §30): the country
 //! evidence of a checkout, the VAT the order screen shows, and the posting of payment events into
 //! the append-only journal (`tick`). Payment side only, never joined with the drive side (D37):
 //! country codes, amounts, rates, days and provider references.
@@ -28,7 +28,7 @@ pub const BOOKS_CURRENCY: &str = "EUR";
 /// logged: the books cannot book it before.
 pub const WAIT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(14);
 
-/// The settings key of the day the OSS registration took effect (`YYYY-MM-DD`, TAX-PLAN.md §2).
+/// The settings key of the day the OSS registration took effect (`YYYY-MM-DD`, PRICES.md §18).
 pub const OSS_SINCE: &str = "oss_since";
 
 /// The settings key prefix of a country's checkout policy (`policy:CH` = `sell` | `block`).
@@ -306,7 +306,7 @@ const UPDATE_CHECKOUT: &str =
     "update checkouts set vat_country = ?, vat_rate_permille = ? where id = ?";
 
 /// `POST /v1/checkout`, before the checkout is stored: the evidence of the request and the
-/// booking it would get (TAX-PLAN.md §3, §5); 403 `blocked_country` for a country we don't sell
+/// booking it would get (PRICES.md §19, §20); 403 `blocked_country` for a country we don't sell
 /// to (§8). `business_vat_id` is the checkout's VAT ID as the caller validated and normalized it
 /// ([`booking::normalize_vat_id`], REVIEW28 T2-3): the one reader of that field.
 pub async fn provisional<H: HttpPost>(
@@ -409,7 +409,7 @@ pub async fn record_checkout<H: HttpPost>(
 }
 
 /// The provider's webhook: the instrument's country (`instrument_country`, the typed field of the
-/// provider adapters, CHECKOUT-PLAN.md §3.9). A failure is logged, never the webhook's.
+/// provider adapters, PRICES.md §9.2). A failure is logged, never the webhook's.
 pub async fn on_webhook<H: HttpPost>(db: &Client<H>, checkout_id: &str, body: &Json, now: i64) {
     let country = body
         .get("instrument_country")
@@ -503,7 +503,7 @@ fn insert_sql() -> String {
     )
 }
 
-/// Posts every `paid` and reversal event not yet in the journal, in event order (TAX-PLAN.md
+/// Posts every `paid` and reversal event not yet in the journal, in event order (PRICES.md
 /// §11: the books at most a tick behind); the number of entries booked. Events are posted in
 /// order and the first failure stops the run, so the journal never skips one; a concurrent run
 /// fails on the gapless `seq` and the next tick goes on. A sale in another currency waits for the
@@ -969,7 +969,7 @@ async fn last_sale<H: HttpPost>(
     Ok(rows.first().and_then(entry_of))
 }
 
-/// The receipt's fields of an approved checkout (TAX-PLAN.md §7), once its sale is booked: the
+/// The receipt's fields of an approved checkout (PRICES.md §23), once its sale is booked: the
 /// small-amount invoice's content without a VAT amount, or a payment receipt above EUR 250. It
 /// names what the payer was charged: a sale in another currency in that currency, with the euros
 /// the books hold for it (`eur`: the booking's euro cents, where they came from - the provider

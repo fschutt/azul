@@ -619,7 +619,7 @@ pub static RULES: [Rule; 56] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}) found damage in its metadata group's files",
         cleared: "",
-        todo: "A copy of the Raft log was left out or a row failed its check, meta.db failed its check, or a snapshot no longer matches its hash. Read the node's errors (`azctl logs --node {node} --level error`, kind meta_corrupt) and `/admin/status` store_v1.meta; replace the failing device; the recovery steps are in monetization5.md section 8.7.",
+        todo: "A copy of the Raft log was left out or a row failed its check, meta.db failed its check, or a snapshot no longer matches its hash. Read the node's errors (`azctl logs --node {node} --level error`, kind meta_corrupt) and `/admin/status` store_v1.meta; replace the failing device; the recovery steps are in planning/architecture.md §2.16.",
         when: "the node reported damage to a metadata copy in the last 24 hours",
         dedup_secs: Secs::hours(24),
         clear_secs: Secs::ZERO,

@@ -1,6 +1,6 @@
 //! Selling outside the EU: every country's (and US state's) own consumption tax on our service,
 //! from the jurisdictions table (`data/jurisdictions.toml`, researched by TAXWORLD23 with its
-//! sources in iso/docs/TAX-COUNTRIES.md).
+//! sources in PRICES.md §25).
 //!
 //! The user's ruling of 2026-10-15: sell everywhere, block only sanctioned destinations, and
 //! automate each country's bureaucracy. So for every jurisdiction this module:

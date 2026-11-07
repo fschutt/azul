@@ -22,7 +22,7 @@
 //! each process's state and log tail, its access keys - the token server, the S3 endpoint, each
 //! node, the relay, the control URL - with copy buttons, test drives with their secrets masked
 //! until revealed, "Use local everywhere" and "Back to default", Open AzDrive), Finance (Azlin's
-//! own VAT, iso/docs/TAX-PLAN.md: revenue and VAT by period and country, the thresholds, the
+//! own VAT, iso/docs/PRICES.md: revenue and VAT by period and country, the thresholds, the
 //! deadlines with their amounts, the UStVA's Kennzahlen, the OSS return and its BZSt CSV, the
 //! DATEV export, recording a filing, the evidence check, a revenue-vs-cost projection against
 //! merchants of record; [`finance`]), Prices (the ladder new customers buy from and each

@@ -1,694 +1,596 @@
 # Runbooks
 
-How to operate storage v1 at stage 0: one server, 4+2 over its 12 disks, an off-site copy at another
-provider. **None of this has run on real hardware yet**: every flow below is proven on the local
-stack (process mode, or one QEMU VM with 12 disks) unless it says otherwise; [STATUS.md](../STATUS.md)
-says which.
+How to operate the storage layer as planning/architecture.md designs it: storage nodes that speak only `azlin/1`
+over UDP, a metadata group per cluster, eight control databases, servers that join only after the operator's stamp.
 
-Every command below takes `--env trial|live` (`live` asks for confirmation on anything that changes
-the fleet; `--yes` answers it, for scripts) and `--dry-run` on anything that changes something. The
-full argument list of every command is in [COMMANDS.md](COMMANDS.md), the JSON each one answers in
-[AZCTL-JSON.md](AZCTL-JSON.md). AzCtl (`apps/azctl`) runs the same commands from its pages.
+- **(after unit Sn)** marks a procedure whose commands come with build unit Sn of architecture.md section 11. Until
+  then the procedure is the target, not today's command.
+- Every command takes `--env trial|live` and `--dry-run` on anything that changes something. `live` asks before it
+  changes the fleet; `--yes` answers for scripts. The full argument list of every command is in COMMANDS.md, the JSON
+  each one answers in AZCTL-JSON.md.
+- AzCtl (`apps/azctl`) runs the same commands from its pages. Its Runbooks page holds these procedures as
+  checklists.
 
 ## Daily
 
 ```sh
-azctl check                   # "is everything OK?": sampled chunks verified on the server, placement groups, SMART, map epochs, the off-site copy; green, amber or red with reasons
-azctl alerts list             # the watcher's open alerts with what to do, the mutes, the week's resolved ones
-azctl report [--discord]      # the daily report: uptime, errors by kind, repairs, worsening disks, signups, reports, expiries, pending releases
-azctl repair status           # the repair backlog by priority (4 of 6 first), bytes left, ETA
-azctl disk life               # every disk: burn-in, SMART verdict, drain progress, "safe to remove", the next command
-azctl offsite status --node n1   # the off-site copier: its lag, what it copied, the last error
-azctl map show                # the published epoch, the draft, the disks by state
-azctl logs --since 24h [--level warn] [--node n1] [--raw]
-azctl prices show             # the active price ladder and the capacity gate per tier
+azctl ping storage.azlin.io   # every server of the cluster once: who answers, map epoch, release, databases, disks
+azctl ping --check            # green, amber or red with reasons: sampled packs verified, placement groups, SMART, map epochs, the off-site copy
+azctl watch alerts            # the watcher's open alerts with what to do, the mutes, the week's resolved ones
+azctl logs report             # the daily report: errors by kind, repairs, worsening disks, signups, reports, expiries, pending releases
+azctl disk repair status      # the repair backlog by priority (groups at k first), bytes left, ETA
+azctl disk list               # every disk: burn-in, SMART verdict, drain progress, "safe to remove", the next command
+azctl backup status           # the off-site copy: lag, what it copied, the last error
+azctl map show                # the published epoch, the storage classes, the disks by state, pending servers
+azctl logs --since 24h [--level warn] [--node n1]
 ```
 
-## Alerts
+## Alerts (after unit S19)
 
-The watcher Worker evaluates the alert rules every 5 minutes (`azctl alerts rules` lists them) and
-sends a short notice to Discord and to a second channel: `Azlin warning: node 3 (block 1) stopped
-reporting. Open AzCtl.` A notice names only the node or block id and the problem; everything else
-is in AzCtl's Alerts page (`azctl alerts list`), read with your own credentials. Lost chunks
-(`chunks-lost`), a placement group at 4 of 6 for over an hour (`pg-at-risk`), a dead disk
-(`disk-failed`) and an off-site copy that falls behind (`offsite-lag`) are the pages of stage 0;
-`azctl alerts rules` lists every rule.
+- **Who decides**: the watcher runs on the metadata group's leader. It evaluates the alert rules every 5 minutes
+  (`azctl watch rules` lists them) and writes pages and alerts to `tele`, signed by the node.
+- **Who delivers**: the **health prober**, a small native program on a machine outside the cluster (`azctl watch
+  run`). Every minute it pings every server over `azlin/1`, reads the open pages from `tele`, and sends a short
+  notice to Discord and to a second channel: `Azlin warning: node 3 stopped answering. Open AzCtl.` Storage nodes
+  make no outbound call for alerts.
+- A notice names only the node, disk or datacenter and the problem. The rest is in AzCtl's Alerts page, read with
+  your own credentials.
+- **What pages** (D29: only loss of redundancy pages; everything else waits for the daily report):
+  - `stripes-lost`;
+  - `pg-at-risk`: a placement group at k shards for over an hour;
+  - `disk-failed`;
+  - `offsite-lag`;
+  - `node-down`: a node the prober cannot ping;
+  - `map-rejected`: a node refused a map epoch whose classes cannot survive their failure domain.
+- **If the prober itself is gone**, nothing is sent. Run two probers on two machines at two providers: each pages
+  when the other's rows in `tele` stop.
 
 ```sh
-azctl secrets set live/watcher.discord_webhook ...   # the first channel
-azctl secrets set live/watcher.alert_webhook ...     # the second: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)
-azctl secrets set live/watcher.alert_second always   # every notice on both (default fallback: the second only when Discord did not take it)
-azctl secrets set live/watcher.healthchecks_ping ... # the dead-man switch
-azctl secrets set live/watcher.control_token ...     # a Turso database token: turso db tokens create <db> -e 90d
-azctl secrets push watcher --env live                # installs them as Worker secrets (never [vars])
-azctl alerts test                                    # the Worker sends a test notice on its next run
-azctl alerts mute node-down --for 2h --node 7        # maintenance: the page opens, nobody is told
-azctl alerts unmute node-down --node 7
-azctl watch --dry-run                                # the same rules from your laptop, nothing sent
+azctl watch channels add discord main               # the first channel; its webhook goes into the secrets repo
+azctl watch channels add webhook second             # the second: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)
+azctl keys push prober --host <prober machine>      # onto the prober's machine, root-readable only
+azctl watch test                                    # the prober sends a test notice on its next run
+azctl watch mute node-down --for 2h --node 7        # maintenance: the page opens, nobody is told
+azctl watch unmute node-down --node 7
+azctl watch run --once --dry-run                    # the same from your laptop, nothing sent
 ```
 
-E-mail as the second channel: Cloudflare Email Routing on the zone, the address verified there, a
-`[[env.live.send_email]]` binding `ALERT_MAIL` in `azworker/watcher/wrangler.toml`, and
-`watcher.alert_mail_from` / `watcher.alert_mail_to`. Give healthchecks.io an e-mail integration
-too: it notifies when the pings stop (the cron, the Worker or Turso is gone) or a run pinged
-`/fail` (no channel took a due notice, or a table or column the rules read is missing), and a
-Discord outage must not silence both. Run `azctl schema apply` before deploying a watcher that
-knows new columns; until then its runs ping `/fail`, and `azctl --env <env> watch --dry-run`
-prints which table or column is missing.
+## Secrets and keys
 
-## Secrets (D26)
+What lives where:
+
+| Secret | Where | Rotates |
+|---|---|---|
+| map key | AzCtl's Keychain (Touch ID) | a ceremony (below) |
+| release key | the owner's computer; a paired phone approves (D34, D40) | a ceremony |
+| payments key, payment-provider secrets, issuer keys | the payments service's machine, root-readable files from the secrets repo | yearly issuer keys; the payments key by ceremony |
+| operator WireGuard and signing keys | AzCtl's Keychain | when an operator leaves |
+| database tokens | sealed to each node's key, inside the signed endpoints document | `azctl db rotate` |
+| the off-site target's login | sealed to each node's key in its signed configuration | `azctl config set offsite.login` |
+| the prober's channel webhooks | the prober's machine | when a channel changes |
+| everything above, for backup | the age-encrypted secrets repo (`azctl keys`) | `azctl keys set <name>` |
+
+Never held by the operator: customers' keys, escrow keys (a company's own admins and key agent hold those), link
+keys.
 
 ```sh
-azctl secrets init                             # age identity in the keychain + printed backup; repo layout trial/ live/
-azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
-azctl secrets set trial/watcher.discord_webhook ...  # alerts (see Alerts above)
-azctl secrets set trial/watcher.healthchecks_ping ...  # the dead-man's switch
-azctl secrets set trial/token-server.webhook_secret ...  # the payment provider's endpoint secret: the
-                                               # token server refuses (401) every webhook without it
-azctl secrets set trial/token-server.turso_api_token ...  # node tokens: a Turso Platform API token
-                                               # (the trial group, db:mint-token); turso_org, turso_database
-azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
-azctl secrets push token-server --env trial    # installs the Worker's secrets through Cloudflare's API
-                                               # (trial/cloudflare.token and account_id)
-azctl secrets push watcher --env trial         # the watcher Worker's (watcher.yaml)
+azctl config init                        # age identity in the keychain + printed backup; repo layout trial/ live/
+azctl keys list | get <name> | set <name> | edit <file> | recipients add <age-pubkey>
+azctl keys status                        # keys per environment, what each node trusts, the endpoints document's epoch
 ```
 
-**The token Worker in production.**
-- **Rate limits:** the Worker's own limit is per isolate. Set Cloudflare rate-limiting
-  rules on the token hostname: `/v1/checkout`, `/v1/recovery/*`, `/v1/drives/*/claim` and
-  `/v1/drives/*/diagnostics`, about 20 requests per 10 minutes per IP each, action block.
-- **Logs:** the Worker writes its errors with `console.error`, naming no drive and no
-  checkout. Keep Workers Logs / Logpush off for the token Worker (D37: stored request logs would
-  join a checkout's poll and the first refresh by IP and time); `wrangler tail --env live`
-  shows them live. Failures of the periodic work also become error events of node 0, which the
-  watcher alerts on (`token-server-errors`); the tick's own row in `service_status` lets it alert
-  when the upkeep stops (`token-server-stalled`) and before the server's Turso token ends.
-- **Seal targets:** the token server and `azctl` seal secrets only to block and node rows a
-  master signed, or to the keychain's block key. "nothing sealed for block(s) [..]: no
-  master signed their rows" in the log or a page means a `blocks` / `nodes` row was changed in
-  Turso, or not signed yet: `azctl secrets status`, then `azctl secrets anchor --all` (signs the
-  rows a held generation signed); never sign a row you did not write.
-- **The watcher's control-plane alerts**: `cert-expiring:b<id>` (14 days left: `azctl cert
-  renew`), `secrets-ending:b<id>` (the next epoch has no sealed secret: `azctl block
-  secret-rotate <block>`), `node-token-ending:n<id>` (3 days left: `azctl node token renew`),
-  `token-server-errors` (`wrangler tail`), `watcher-token-ending` and
-  `token-server-token-ending` (14 days left: a new Turso database token, `turso db tokens create
-  <db> -e 90d`, into `<env>/watcher.control_token` or `<env>/token-server.control_token`, then `secrets push`;
-  the watcher's reaches only its tables, WATCHER_READS / WATCHER_WRITES in azlin-proto's watcher.rs, as Setup makes it).
-
-## Signed rows: the order of an upgrade
-
-Every row a node acts on carries a token-master generation's signature, and a node refuses a row
-that grants and is not signed. The order on trial and live:
-
-```sh
-azctl schema apply --env trial                 # sig / version / revoked_sig columns, claim_key, drive_pool
-azctl secrets push token-server --env trial    # WEBHOOK_SECRET among them
-(cd iso/azworker/token && npx wrangler deploy --env trial)   # the token server signs what it writes
-azctl rollout start <release> --env trial      # signs every existing row first (and MACs the token
-                                               # server's, adopting the old ones once), then the
-                                               # nodes, each anchored once it runs the release
-```
-
-The database comes first. A token server whose database is behind the schema it expects
-(`schema_meta`) does not read what is not there as "nothing": what it reads from a missing table
-or column answers 503, no payment runs an `alter table`, and its tick (hourly) records `schema
-behind: <epoch>.<version> < <epoch>.<version>` as an error of the token server, which pages as
-`token-server-errors`. `azctl schema apply` is the remedy; the expected version is
-`azlin_proto::hrana::SCHEMA_VERSION`, which azctl's `schema::VERSION` is.
-
-`azctl secrets anchor --all` and `azctl secrets rotate token-master` sign every row again too. A row
-a node refuses is in its events (`row refused: ...`, `azctl logs --node <n>`).
-
-The token server's own rows (`drive_tokens`, `drives.recovery_pubkey`) carry a token master's MAC . The token server refuses a row without one with a 503 ("not verified yet"; apps
-retry), so between the Worker deploy and the rollout a device from before the upgrade cannot refresh;
-keep the two close. The rollout's signing adopts the rows from before the signatures and MACs once
-and notes it in the keychain (`<env>/rows-adopted`); later signings (rollout, anchor, rotation) sign
-and MAC again only rows a generation the keychain holds signed or MAC'd, and print how many they
-left (`left`, `token_rows.left` in the JSON). Rows an older release wrote after that
-first signing (the order above not kept) are adopted by `AZLIN_ADOPT_ROWS=1 azctl secrets anchor
---all`; do that only when the rows left are explained by the order, since it adopts a Turso writer's
-too.
+**Ceremonies** (after unit S12):
+- **Map key**: `azctl keys rotate map`. AzCtl signs a transition epoch with the old key naming the new one; nodes
+  and clients follow the chain; the old key is retired once every node and the compiled-in anchors of the next app
+  release carry the new one.
+- **Payments key**: `azctl keys rotate payments`. The new public half goes into `ctl` signed with the map key; the
+  metadata groups accept entitlements under both keys for a week, then only the new one.
+- **Release key**: as RELEASES.md says.
+- **Credential keys** of the metadata group rotate themselves every 30 days through Raft. **WireGuard preshared
+  keys** renew themselves every hour (ML-KEM-1024). Neither needs the operator.
 
 ## The issuer keys of a new year
 
-The token server signs period tokens with the blind-RSA keys of the clock's year. The Worker cannot
-make keys: before 1 January, add next year's and push them (the older years stay, for the tokens
-they signed):
+The payments service signs period tokens (D37) with the blind-RSA keys of the clock's year. Before 1 January, make
+next year's and install them (older years stay, for the tokens they signed):
 
 ```sh
-azctl token keys --file <secrets>/issuer-keys.json --year 2027   # adds 2027's, keeps the rest
-azctl secrets push token-server --env live                       # ISSUER_KEYS
+azctl keys rotate issuer --year 2027     # adds 2027's to the secrets repo, keeps the rest
+azctl keys push payments --host <payments machine>   # onto the payments service's machine
 ```
 
-Without them the Worker keeps issuing with the newest earlier year's keys and logs "ISSUER_KEYS has
-no keys for <year>"; `azctl secrets status` shows whether the year is complete.
+Without them the service keeps issuing with the newest earlier year's keys and logs "no issuer keys for <year>";
+`azctl keys status` shows whether the year is complete.
 
-## Rotating keys (STATUS.md §4.4)
+## Signed configuration
 
-```sh
-azctl secrets status                                   # generations, what each node trusts, admin tokens, epochs
-azctl secrets rotate token-master --dry-run            # the plan: generation g -> g+1, the blocks, the overlap
-azctl secrets rotate token-master --yes                # token server first, then one Turso transaction; effective
-                                                       # within a node poll, the old generation works 13 h more;
-                                                       # every row is signed again a minute later
-azctl secrets rotate node-admin n2 --dry-run           # or --all
-azctl secrets rotate node-admin --all --yes            # through each node, authorised by its current token
-azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml);
-                                                       # the rollout does it for every upgraded node by itself
-azctl block secret-rotate --block b1                   # monthly: the next epoch, sealed and signed
-```
+Everything a node acts on is signed, so a write to Turso cannot change the cluster:
+- map epochs: the map key;
+- the endpoints document (database URLs and sealed tokens): the map key;
+- `node_config` rows: AzCtl's operator key;
+- entitlements: the payments key;
+- releases: the release key.
 
-- **The token master** may have leaked (the keychain, the secrets repo, the token server): rotate it. A
-  failed push to the token server stops the rotation before anything changed. An interrupted run leaves
-  the new master in the keychain as `<env>/token-master-next`; the next run finishes it.
-- **The admin tokens** may have leaked (a laptop): rotate them while the keychain still has the current
-  ones. A node that does not confirm keeps its old token, and so does the keychain (the run says which);
-  run it again when the node answers. Without the current token only the hard reset below helps.
-- **Turso may have leaked:** after a master rotation, `secrets anchor --all`, so no node follows a
-  generation someone else vouched for with the old master.
-- **The admin tokens expire** after 90 days (ENTERPRISE27 B01). Every command that reaches a node
-  rotates its token once a third of its life has passed; one that expired anyway (a node nobody
-  looked at for two months) is renewed through the token master the next time azctl or AzCtl reaches
-  it, so the keychain may ask. The admin port speaks TLS only, with the node's own key, which azctl
-  takes from the node's signed `nodes` row: a node with another key never sees the token. Failed
-  logins show as `admin_login` events.
+A node refuses what is not signed and logs `refused: <what>` (`azctl logs --node <n>`). A refusal of a row you
+did not write means someone wrote to Turso: `azctl keys status`, then check `ops`' `rollout_log` for who signed
+what. Never sign a row you did not write.
 
 ## The control plane's certificate is refused
 
-The nodes trust Turso only under the roots compiled in (Amazon Root CA 1-4, Starfield G2). When Turso
-moves to another CA, every node refuses it: a `tls_pin` event (sent once the node reaches Turso
-again), `control_error` in `/admin/status` naming `[tls] control_roots`, then `turso-stale` and
-`node-down`. Nodes keep serving from `control-cache.json` for 24 h.
+The nodes reach the control databases over HTTPS and trust them only under the roots the endpoints document names
+(`roots`: the compiled-in set, Turso's, a CA file or a pinned hash). When Turso moves to another CA, every node
+refuses it: a `tls_pin` event (sent once the node reaches a database again), `fail` for that database in its
+status line, then `control-stale` and `node-down`. Nodes keep serving from their cache for 24 h.
 
-- Check the new chain (`openssl s_client -connect <db>.turso.io:443 -showcerts`) against what Turso
-  announced.
-- Fast: give each node the new root in node.toml `[tls] control_roots` (PEM): `node move <node>
-  <its server> --keep-data` after adding it to `~/.config/azlin/nodes/<node>.toml`. `--keep-data`
-  keeps every disk labelled `azlin-data*` (and `azlin-meta`) and formats only a disk that is
-  positively blank: one it cannot identify (a damaged superblock: `xfs_repair` it), one that holds
-  somebody else's data, or two with one label stop the run before a byte is written, name the disk
-  and say what to do (`wipefs -a` it if it is meant to go).
-- Lasting: add the root to `iso/crates/azinit/roots/`, release, and `azctl image push <slug> <version>
-  --node <node>` through the admin port while the nodes cannot read Turso.
-- The encrypted DNS fallback (Quad9, Cloudflare) has its own `tls_pin` events; the plain fallback still
-  answers, and node.toml `dns_fallback` names other servers.
+1. Check the new chain (`openssl s_client -connect <db>.turso.io:443 -showcerts`) against what Turso announced.
+2. **Fast**: `azctl db rotate <db> --roots <file.pem>` (after unit S4). AzCtl signs a new endpoints document and
+   pushes it over the admin port on `wg0`, which works while the nodes cannot read Turso. Nodes pass it on to their
+   peers.
+3. **Lasting**: add the root to `iso/crates/azinit/roots/`, release, roll out.
 
 ## The first server (stage 0)
 
-Designed and run end to end on the local stack only. The stage-0 server (a rented Dell T640) is the
-profile `t640-x86-v4-xfs12disk` (a draft) and boots the x86 image `generic-x86-v1`: `azctl image media
-generic-x86-v1 <version> --iso` gives the active image's ISO from the control database, checked against its
-signed manifest, which iDRAC mounts as virtual media (UEFI); `node.toml` goes on a second virtual medium, a
-small FAT image labelled `AZLINESP`, attached as a USB disk. Its console is iDRAC's virtual console and its
-serial-over-LAN (COM2, last on the ISO's command line). Its driver list is from Dell's documentation until
-the first boot's capture confirms it (`kernel/probes/`); the provider's answers to the questions in
-monetization5 §0.3 item 7 are still open.
+The stage-0 server (a rented Dell T640) boots the x86 image `generic-x86-v1` with the hardware profile
+`t640-x86-v4-xfs12disk`. Open item O16 (notes/USER-TODO.md) lists what to confirm with the provider before
+ordering. Steps 3-12 need units S4, S8 and S12.
 
-1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config set env trial`):
-   - Turso: a database `azlin-trial` in a group of its own; a token for `azctl` (`turso db tokens
-     create azlin-trial`); a Platform API token scoped to that group and `db:mint-token` only
-     (`turso auth api-tokens mint`): node tokens are minted with it, never from the local seed.
-   - Cloudflare: the zone of `azlin.io`, a token with DNS edit; for TLS a delegated challenge zone and
-     a token that may write only that zone (step 7).
-   - The off-site target: a WebDAV account at another provider than the server's (monetization5 §9.3);
-     any server that speaks WebDAV class 1 will do ([OFFSITE.md](OFFSITE.md) says what it needs and how
-     to try one).
+1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config local set env trial`):
+   - Turso: an organisation with a group for this environment, and a Platform API token scoped to that group.
+   - The off-site target: a WebDAV account at **another provider than the server's**, so one provider's failure or
+     account suspension never takes both (OFFSITE.md says what a target needs).
+   - The DNS provider of `azlin.io`, as a typed provider (PROVIDERS.md).
 
    ```sh
-   azctl init --env trial          # Turso URL (`turso db show azlin-trial`), the ctl token
-   azctl secrets init
-   azctl secrets set trial/token-server.turso_api_token <platform token>
-   azctl secrets set trial/token-server.turso_org <org slug>
-   azctl secrets set trial/token-server.turso_database azlin-trial
-   azctl secrets set trial/cloudflare.token ...   # and cloudflare.zone_id, cloudflare.account_id
-   azctl secrets set trial/offsite.url ...        # and offsite.user, offsite.password: the node's off-site copy and `backup export --offsite`
-   azctl --env trial providers add dc1 --type manual   # where the T640 is rented: no API ([PROVIDERS.md](PROVIDERS.md))
-   azctl --env trial schema apply
-   azctl --env trial map key init  # the operator's map key (keychain); its public half anchors every node
+   azctl config init                       # this computer: the Keychain's keys (map key included), the secrets repo
+   azctl --env trial db create             # the eight databases, their schemas, the first endpoints document
+   azctl --env trial config provider add dc1 --type manual   # where the T640 is rented: no API
+   azctl --env trial map set classes.standard "4+2 6/6"      # stage 0: one server, never two shards on one disk
+   azctl --env trial map apply             # the first epoch (Touch ID); its map-key anchor goes into every ticket
    ```
-2. **A release** with the server's image ([RELEASES.md](RELEASES.md)): the server's hardware profile registered
-   (`azctl profile register t640-x86-v4-xfs12disk`; a draft until the capture of step 5 confirms it), `azctl
-   release prepare v1 --floor v1 --min-from v1`, CI's unsigned image (`gh workflow run iso-image.yml -f tag=v1`),
-   then `azctl image import-ci`, `image reproduce`, `image sign`, `image upload`, `image verify` and `image
-   activate` with the phone's approval. Until the Developer ID and the paired phone exist only dev images
-   can be made, and a release build takes none of them.
-3. **Register the server:**
-   `azctl server add --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider dc1 --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
-   <user> --ipmi-password - --link-gbit 10 --rent 514.00 --boot virtual-media --dry-run`, then without
-   `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
-   `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
-   costs (for the books), and adds the server to the map draft.
-4. **The off-site copy:** `server add` wrote `[offsite]` into that `node.toml` from
-   `trial/offsite.url`, `.user` and `.password` (and `.roots` for a target not under DigiCert's roots);
-   without them it refused (`--no-offsite` is for a node that keeps no copy; `--offsite` takes the
-   target as `backup export --offsite` does, `AZLIN_OFFSITE_*` over the secrets repo). The password
-   lives only in node.toml and the secrets repo, never in Turso. Check the section is there before
-   making the config image: `grep -A3 '^\[offsite\]' <config>/trial/servers/s1/node.toml`.
-5. **Boot it** as `boot.txt` says: node.toml onto a small FAT volume labelled `AZLINESP`, the ISO and that
-   volume as the iDRAC's virtual media, boot once from the virtual CD. Within minutes `azctl server status
-   s1` shows the hardware report and the configuration check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
-   RAM, clock, firewall). The ISO comes from `azctl image media generic-x86-v1 v1 --iso`, which `boot.txt`
-   names: read from the control database and checked against its signed manifest. Before the first data:
-   run `iso/kernel/probes/capture.sh` on the server, correct the draft profile from it (`azctl profile
-   capture`), merge, and register it confirmed.
-6. **Disks:** `azctl server confirm s1` takes the admitted disks into the draft and starts their burn-in
-   (3-4 days of writes, reads and self-tests; only an empty disk may start one). `azctl disk life s1`
-   shows the progress. A disk without a file system: `azctl disk burnin s1 <serial> --format --confirm
-   <serial>`.
-7. **TLS:** `azctl cert setup --challenge-zone <zone> --dry-run` prints the CAA and CNAME records to make at
-   Cloudflare and checks them; `--enable` once they pass. The token Worker then orders each node's own
-   certificate and renews it at two thirds of its life.
-8. **The map:** `azctl map plan` (what the layout survives, the burn-in gate), then `azctl map apply`
-   (signs the draft with the map key and publishes it). The node opens its disks on its next poll.
-9. **The token server:** `azctl secrets push token-server --env trial`, then `cd iso/azworker/token && npx
-   wrangler deploy --env trial`. Set `MAP_KEYS` among its vars, or it sells nothing. Its cron seals the
-   next block-secret epoch, renews every node's Turso token 4 days ahead and renews the certificates.
-10. **Prices:** `azctl prices draft seed`, `azctl prices competitors seed`, `azctl prices plan <draft>`,
-    `azctl prices apply <draft>` ([PRICES.md](PRICES.md)).
-11. **Check:** `azctl check` (green), `azctl offsite status --node n1` (lag in seconds), a test drive
-    through the token server, `azctl backup export --offsite` and `azctl backup drill --from <file>`.
-12. **The restore drill, before the first real customer.** A backup nobody has restored is a hypothesis.
-    This proves both halves (Turso's export and the object copy) on a scratch server, with n1 kept
+2. **A release** with the server's image (RELEASES.md): the hardware profile registered (a draft until the capture
+   of step 5 confirms it), `azctl release prepare`, CI's unsigned image, then `release import`, `release reproduce`,
+   `release sign`, `release upload`, `release verify` and `release activate` with the phone's approval.
+3. **Register the server and make its ticket:**
+   `azctl server ticket --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider dc1 --public-ip <ip>
+   --ipmi-addr <idrac> --ipmi-user <user> --ipmi-password - --link-gbit 10 --rent 514.00 --boot virtual-media
+   --format esp`. It keeps the IPMI login in the secrets repo and the inventory and costs in `ops`, makes a one-time
+   ticket (its hash goes into `ctl`), and writes `node.json`, the `AZLINESP` image and `boot.txt` into
+   `<config>/trial/servers/s1/`.
+4. **The configuration volume**: the T640 has no metadata service, so `node.json` goes onto a small FAT image
+   labelled `AZLINESP` (made by `--format esp`), attached through iDRAC as a USB disk. Servers at a provider with a
+   metadata service (Hetzner Cloud, an EC2-style or OpenStack cloud) take `node.json` as user-data instead; a server
+   booted over the network takes `azlin.metadata_url=<https URL>` on the kernel line.
+5. **Boot it** as `boot.txt` says: the ISO (`azctl release media generic-x86-v1 v1 --iso`, checked against its signed
+   manifest) and the `AZLINESP` volume as virtual media, boot once from the virtual CD. Within minutes the console
+   (iDRAC's virtual console, or serial-over-LAN on COM2) shows the status line:
+
+   ```text
+   2026-11-07T09:10:02Z azlin eu1 node 8b20d417 dc ams1 pending ticket ok burn-in 0% | databases after the stamp | disks 12/12 | connect azlin://<ip>:12611/pk-...?map=h-...
+   ```
+
+   The burn-in of every disk starts by itself (3-4 days of writes, reads and self-tests). `azctl server list
+   --pending` shows the server with its key fingerprint, inventory, hardware check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
+   RAM, clock) and burn-in progress. Before the first data, run `iso/kernel/probes/capture.sh` on the server
+   through the console, correct the draft profile (`azctl server profile capture`), and register it confirmed.
+6. **Stamp it**: compare the fingerprint `azctl server list --pending` shows with the one in the console's status line.
+   Equal: `azctl server stamp s1 --role storage,voter` (Touch ID). At stage 0 the one server is also the only voter.
+   AzCtl signs a map epoch that adds it; the node receives its database tokens sealed to its key, its signed
+   configuration and the off-site login; its status line turns to `stamped` with every database `ok`. Its disks go
+   `In` by themselves as their burn-in passes.
+7. **Admin access**: AzCtl now reaches the node over WireGuard (`wg0`), with no other door. `azctl server show s1`
+   answers through it.
+8. **The map**: `azctl map plan` shows what the layout survives (two disk failures at stage 0) and the burn-in gate.
+9. **DNS**: `azctl map apply` writes `storage.azlin.io` A/AAAA (the seeds) and TXT `azlin-seed=<node key>`, and the
+   fallback name at the second DNS provider.
+10. **Prices and payments**: the payments service on its own small machine, then `azctl money prices apply <draft>`
+    (signed with the map key). The details are in PRICES.md.
+11. **Check**: `azctl ping storage.azlin.io` (every server answers), `azctl ping --check` (green), `azctl backup status`
+    (lag in seconds), a test account made in AzDrive with the connection string, `azctl backup export --offsite`
+    and `azctl backup drill --from <file>`.
+12. **The restore drill, before the first real customer.** A backup nobody has restored is a hypothesis. This
+    proves both halves (the control databases' export and the object copy) on a scratch server, with s1 kept
     intact. It takes about an hour plus the scratch server's boot.
 
-    a. Test data on n1, one object deleted again (the restore must not bring it back):
+    a. Test data in a drill account, one file deleted again (the restore must not bring it back):
 
     ```sh
-    azctl --env trial bucket create --name drill-1 --block <n1's block, from `azctl node list`> --quota 1GB
-    azctl --env trial key create --bucket drill-1 --expires 7d     # prints the access key id and secret
-    export AWS_ACCESS_KEY_ID=<id> AWS_SECRET_ACCESS_KEY=<secret> AWS_DEFAULT_REGION=us-east-1
-    E=https://n1.<domain>
+    azctl --env trial account invite --kind personal --quota 1GB > drill.invite   # prints the account id and the invite
+    azcloud --profile drill join drill.invite
     head -c 67108864 /dev/urandom > d1.bin; head -c 1048576 /dev/urandom > d2.bin; echo gone > d3.bin
     md5 -q d1.bin d2.bin > drill.md5   # Linux: md5sum d1.bin d2.bin | cut -d' ' -f1 > drill.md5
-    for f in d1.bin d2.bin d3.bin; do aws --endpoint-url $E s3 cp $f s3://drill-1/$f; done
-    aws --endpoint-url $E s3 rm s3://drill-1/d3.bin
+    for f in d1.bin d2.bin d3.bin; do azcloud --profile drill put $f; done
+    azcloud --profile drill rm d3.bin
     ```
 
-    b. Wait until the copy has them: `azctl offsite status --node n1` prints `lag <n> s` with n under 60
-       and `last error null`. A lag that keeps growing, or an error, stops the drill: fix the copy first.
+    b. Wait until the copy has them: `azctl backup status` prints `lag <n> s` with n under 60 and `last error null`.
+       A lag that keeps growing, or an error, stops the drill: fix the copy first.
 
-    c. Turso's half:
+    c. The control databases' half:
 
     ```sh
     azctl backup export --offsite
-    # turso-trial-<date>.azlb: <n> tables, <rows> rows, <bytes> bytes, copied to https://<box>/azlin/backups/turso-trial-<date>.azlb
-    azctl backup drill --from turso-trial-<date>.azlb
-    # export of trial made <date>: restores   (and every table line ends in "ok"; exit code 0)
+    azctl backup drill --from <the export>   # "restores", every table line "ok", exit code 0
     ```
 
-    d. The scratch server takes n1's place, exactly as after a real loss. Power n1 off first
-       (iDRAC: Power Control, Power Off System): the replace fences it, and one server must hold the
-       slot. Then register the scratch server as n1's replacement, under n1's name so the endpoint
-       stays (a virtual server in its provider's rescue system will do):
+    d. The scratch server takes s1's place, exactly as after a real loss. Power s1 off first (iDRAC: Power Control,
+       Power Off System). Then make a ticket for the scratch server as s1's replacement and boot it:
 
     ```sh
-    azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
-      --profile kvm-x86-v3-virtio --public-ip <scratch ip> --boot rescue --dry-run   # the plan: fence n1, register in its block and slot
-    azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
-      --profile kvm-x86-v3-virtio --public-ip <scratch ip> --boot rescue
+    azctl --env trial server ticket --name s1b --replaces s1 --dc <dc> --provider <provider> --public-ip <scratch ip> --boot rescue --dry-run
+    azctl --env trial server ticket --name s1b --replaces s1 --dc <dc> --provider <provider> --public-ip <scratch ip> --boot rescue
     ```
 
-       n1's old rows are gone (it would refuse S3 if it came back), the new n1 is registered in the
-       same block and slot with a row signed by the token master, and the old server's disks are out
-       in the map draft. Its node.toml has the same `[offsite]`: the scratch server forms a new
-       metadata group, which copies into a directory of its own in the copy
-       (`groups/<generation>-<id>/`), so it never touches the lost group's files. Boot it as
-       `boot.txt` says, then `azctl server confirm n1` and `azctl map apply`, and `azctl lb sync`
-       (n1's name now points at the scratch server's address).
+       Boot it as `boot.txt` says, compare its fingerprint, then `azctl server stamp s1b --role storage,voter
+       --replaces s1`. The stamp removes s1 from the map (its WireGuard peering ends, its key is refused) and makes
+       s1b the new metadata group. The new group copies into a directory of its own in the copy
+       (`groups/<generation>-<id>/`), so it never touches the lost group's files. `azctl map apply` points the seed
+       records at s1b.
 
-    e. The object half, onto the scratch server, then the read-back through S3:
+    e. The object half, onto the scratch server, then the read-back:
 
     ```sh
-    azctl --env trial offsite restore --node n1 --wait --yes
+    azctl --env trial backup restore-server --node s1b --wait --yes
     # {"bytes":68157440,"done":2,"failed":[],"state":"done","total":2}
-    aws --endpoint-url $E s3 cp s3://drill-1/d1.bin back-d1.bin
-    aws --endpoint-url $E s3 cp s3://drill-1/d2.bin back-d2.bin
-    aws --endpoint-url $E s3api head-object --bucket drill-1 --key d3.bin   # must fail: 404 Not Found
+    azcloud --profile drill get d1.bin back-d1.bin
+    azcloud --profile drill get d2.bin back-d2.bin
+    azcloud --profile drill stat d3.bin      # must fail: not_found
     md5 -q back-d1.bin back-d2.bin | diff - drill.md5 && cmp d1.bin back-d1.bin && cmp d2.bin back-d2.bin && echo READ-BACK OK
     ```
 
-       Pass: the restore's `state` done, `failed` empty, `done` equal to `total`, `total` the number
-       of live objects n1 held (2 when drill-1 is the only bucket with data), `bytes` 67108864 +
-       1048576; then both objects come back through the same endpoint with the same bytes and MD5
-       (`READ-BACK OK`), and d3 answers 404. A `total` of 3, or a d3 that reads, means the deletion
-       was lost: the copy's newest metadata snapshot did not carry it. Then write one more object
-       (`aws --endpoint-url $E s3 cp d2.bin s3://drill-1/d4.bin`): `azctl offsite status --node n1`
-       shows the copied count grow within a minute, into the new group's directory.
+       Pass: `state` done, `failed` empty, `done` equal to `total`, `total` the number of live objects s1 held (2 when
+       the drill account is the only one with data), `bytes` 67108864 + 1048576; both files come back with the same
+       bytes (`READ-BACK OK`); d3 answers `not_found`. A `total` of 3, or a d3 that reads, means the deletion was
+       lost: the copy's newest metadata snapshot did not carry it. Then write one more file (`azcloud --profile drill
+       put d2.bin d4.bin`): `azctl backup status` shows the copied count grow within a minute, into the new group's
+       directory.
 
-    f. Back onto the stage-0 server, the same way: `azctl server add --name n1 --replace n1 --dc
-       <dc> --provider dc1 --profile t640-x86-v4-xfs12disk --public-ip <T640 ip> --boot virtual-media` (the scratch n1 is
-       fenced in its turn; the T640's disks are formatted anew), boot it as `boot.txt` says with the
-       normal `[offsite]` login, `server confirm n1`, `map apply`, `lb sync`, then step e again: the
-       second restore and read-back on the real hardware (it reads the root and the scratch group's
-       directory, the newer group first, so d4 comes back too). Clean up: cancel the scratch server,
-       `azctl bucket delete drill-1`, the local *.bin files. Write the date and the outputs of c and
-       of both e runs into the operator log.
+    f. Back onto the stage-0 server, the same way: a ticket for the T640 as the scratch server's replacement, boot,
+       stamp with `--replaces s1b`, `dns sync`, then step e again: the second restore and read-back on the real
+       hardware (it reads the root and the scratch group's directory, the newer group first, so d4 comes back too).
+       Clean up: cancel the scratch server, `azctl account delete <drill account id>`, the local *.bin files. Write the date and
+       the outputs of c and of both e runs into the operator log.
+
+## Hard reset of a node
+
+When AzCtl cannot reach a node over `wg0` (the overlay is broken, the node's keys are lost, the boot disk is
+damaged) there is no other door: storage nodes have no SSH and no public admin port.
+
+1. **Reach the console**: the provider's web console, iDRAC or iLO, serial-over-LAN, or the provider's rescue boot.
+2. **Reinstall**: boot the ISO again with a fresh ticket (`azctl server ticket --replaces <node>`), on the
+   `AZLINESP` volume, as user-data, or on the kernel line.
+3. The server comes up **pending, with a new key**. Compare the fingerprint, then `azctl server stamp <new>
+   --replaces <node>` (after unit S12): the old node's key is refused everywhere at once.
+4. **Its data disks**: the new node finds the disks the old one wrote. At the stamp AzCtl asks whether to adopt
+   them (their shards are checked against the metadata group, and what does not match is rebuilt from parity) or to
+   wipe them (burn-in, then backfill). Adopting is faster; wiping is the choice when the old node may have been
+   tampered with.
 
 ## A disk dies, or shows trouble
 
 ```sh
-azctl disk life s1                          # the verdict per disk; the five SMART counters that drain a disk
-azctl repair status                         # groups at 4 or 5 of 6, heal order, ETA
-azctl disk replace <serial> --dry-run       # drain the disk (--dead: out at once) and enrol the new one
+azctl disk list --server s1                 # the verdict per disk; the five SMART counters that drain a disk
+azctl disk repair status                    # groups short of k + m, heal order, ETA
+azctl disk replace <serial> --dry-run       # drain the disk (--dead: out at once) and take the new one
 ```
 
-A dead disk heals into the free space of the other eleven within the repair budgets (monetization5 §9.2);
-nothing waits for a new disk. To swap it physically: `disk replace <serial>` (or `--dead`), wait until
-`disk life` says "safe to remove: <slot>, serial <serial>", pull it, insert the new disk, then `azctl disk
-rescan s1`, `azctl disk burnin s1 <new serial> --format --confirm <new serial>`, `azctl server confirm s1`,
-`azctl map plan`, `azctl map apply`.
+- A dead disk heals into the free space of the other disks within the repair budgets; nothing waits for a new
+  disk.
+- **To swap it physically**: `disk replace <serial>` (or `--dead`), wait until `disk life` says "safe to remove:
+  <slot>, serial <serial>", pull it, insert the new disk, `azctl disk rescan s1`. The new disk burns in and goes
+  `In` by itself: a disk added to a stamped server needs no new stamp. `azctl map plan` shows what moves.
+- **A disk pulled by mistake** (or whose cable came loose) and plugged back is the disk it was: plug it back and run
+  `azctl disk rescan s1`.
+  - init lets go of the dead mount and mounts the disk again.
+  - The node takes it back under its map id once its id file names that disk (an empty mount point or another disk
+    is never taken for it). Its burn-in marker is judged again, and its index is kept or rebuilt from the needles.
+  - Every needle carries its checksum, and a deep scrub of the disk starts at once.
+  - What was rebuilt elsewhere while it was out is deleted as strays.
+  - The rescan says "took back disk N" or why not. This works only while the disk is still `In` or `Draining`;
+    once `disk replace --dead` took it out, it is a new disk.
+- **A disk that still works** (worn, or a bigger one in its place): `azctl disk replace <serial>` without `--dead`.
+  Its data is copied off while it keeps serving; pull it once `disk life` says "safe to remove".
 
-A disk pulled by mistake (or whose cable came loose) and plugged back is the disk it was: plug it back and
-run `azctl disk rescan s1`. init lets go of the dead mount its shut-down XFS left and mounts the disk again;
-the node takes it back under its map id once its id file reads and names that disk (an empty mount point
-or another disk is never taken for it), its burn-in marker is judged again and its index is kept, taken
-from its copy or rebuilt from the needles. Every needle carries its checksum and a deep scrub of the disk
-starts at once, so what the pull tore is found and rebuilt. Its groups count it again; what was rebuilt
-elsewhere while it was out is deleted as strays. The rescan says "took back disk N" or why not ("not
-back: ..."). Only while the map still has the disk in (or draining): once `disk replace --dead` took it
-out, it is a new disk (burn-in, a new id). A disk that fails again after its return: `disk replace`.
-
-A disk that still works (worn, or a bigger one in its place): the same `azctl disk replace <serial>`, without
-`--dead`. Its data is copied off while it keeps serving; pull it once `disk life` says "safe to remove", then
-go on as above with the new disk. AzCtl: Runbooks / Replacing a disk that still works.
+AzCtl: Runbooks / Replacing a disk that still works.
 
 ## Draining a disk or a server
 
-Taking a working disk or server out on purpose (old, slow, moving). Its data moves while it serves; nothing
-is less protected meanwhile.
+Taking a working disk or server out on purpose (old, slow, moving). Its data moves while it serves; nothing is less
+protected meanwhile.
 
 ```sh
-azctl disk state <disk> draining     # one disk; or `azctl server drain s1` for every disk of the server
+azctl disk drain <disk>              # one disk; or `azctl server drain s1` for every disk of the server
 azctl map plan                       # what moves, how long, and whether the other disks have room
-azctl map apply                      # the servers move the data in the background
-azctl disk life s1                   # the drain's progress, until the disk is drained
-azctl disk state <disk> out          # then map plan, map apply; pull it once disk life says "safe to remove"
-azctl server remove s1               # a whole server, once its drain was published and has finished
+azctl disk list --server s1          # the drain's progress, until the disk is drained
+                                     # pull it once disk list says "safe to remove"
+azctl server retire s1               # a whole server, once its drain has finished: AzCtl signs it out of the map
 ```
 
-At stage 0 the disk drains into the other eleven: `map plan` says when they lack the room. AzCtl: Runbooks /
-Emptying a disk or a server.
+Disk states change through the metadata group by themselves. Removing a server is a membership change, so it needs
+the map key (Touch ID).
 
 ## Filling the free bays
 
-When the 12 disks reach 70 % (monetization5 §9.2): insert the disks, `azctl disk rescan s1`, then per new
-disk `azctl disk burnin s1 <serial> --format --confirm <serial>`, then `azctl server confirm s1`, `azctl map
-plan` (the bytes that move and how long) and `azctl map apply`. The servers move the shards in the
-background; `azctl map progress` follows it.
+When the disks reach 70 % full: insert the new disks, `azctl disk rescan s1`. Each burns in and goes `In` by itself;
+`azctl map plan` shows the bytes that move and how long, and `azctl map progress` follows the backfill.
 
 ## Repair, scrub, compaction
 
 ```sh
-azctl repair status                         # the backlog
-azctl repair now [--disk D | --pg P]        # a pass now, that disk's or group's work first
-azctl repair pause --for 4h                 # survey, scrub and health go on; it ends by itself
-azctl repair resume
-azctl scrub start --disk D [--deep]         # the light round again, or every byte against its hashes
+azctl disk repair status                    # the backlog
+azctl disk repair now [--disk D | --pg P]   # a pass now, that disk's or group's work first
+azctl disk repair pause --for 4h            # survey, scrub and health go on; it ends by itself
+azctl disk repair resume
+azctl disk scrub D [--deep]                 # the light round again, or every byte against its hashes
 azctl disk compact <disk> --dry-run         # rewrite a disk's volumes while its groups read via parity
+azctl server maintenance s1 --for 30m       # nothing is marked out meanwhile; writes use substitutes
 ```
 
-## The off-site copy and Turso's backup
+## Storage classes and re-encoding (after unit S24)
 
-The node copies every committed object (ciphertext) and its metadata snapshots to the WebDAV target,
-minutes behind; `offsite-lag` pages when it falls behind.
+A storage class is a coding scheme `k + m` and a placement rule. Buckets name their class.
 
 ```sh
-azctl offsite status --node n1
-azctl backup export --offsite               # every Turso table, encrypted to the secrets repo's recipients
-azctl backup schedule                       # the same every day at envs.<env>.backup_at (03:30), into <config>/backups/<env>
-azctl backup drill --from <file>            # restores into a scratch database and compares
-azctl offsite repair --node n1 --bucket <b> --key <k>   # an object whose chunks no longer read, from the copy
+azctl map show                              # classes, their schemes, what each survives
+azctl map set classes.wide "6+3 3/1" && azctl map plan   # AzCtl refuses a class that cannot survive its failure domain
+azctl map set classes.standard.k 6 && azctl map set classes.standard.m 3 && azctl map apply   # new packs use it at once
+azctl map progress --classes                # the re-encode job: packs left, bytes, ETA, paused or running
+azctl map reencode pause standard | resume standard
 ```
 
-Each export older than `envs.<env>.backup_keep_days` (30 by default) leaves the copy and the
-schedule's folder when the next one is made; the newest always stays. AzCtl: Setup / Backups makes one now,
-sets the daily one and test-restores the newest.
+- Changing a scheme is a map epoch signed with the map key. The storage nodes re-encode the old packs in the
+  background, throttled behind repair and client traffic; a pack is never without one complete copy.
+- **Every node checks a new epoch's classes too.** A node that refuses an epoch keeps the previous one, shows
+  `map_rejected` in its status line and pages. Fix the class and sign again; never force it.
 
-What is backed up, and how each part comes back:
+## The off-site copy and the control databases' backup
+
+The node copies every committed object (ciphertext) and its metadata snapshots to the WebDAV target, minutes behind;
+`offsite-lag` pages when it falls behind.
+
+```sh
+azctl backup status
+azctl config set offsite.target <url> && azctl config set offsite.login -   # the target and its login, sealed to each node in its signed configuration
+azctl backup export --offsite           # every control-database table, encrypted to the secrets repo's recipients
+azctl backup schedule                   # the same every day at envs.<env>.backup_at (03:30)
+azctl backup drill --from <file>        # restores into a scratch database and compares
+azctl backup repair <object id>         # an object whose shards no longer read, from the copy
+```
 
 | What | Copy | Behind by | Comes back by |
 |---|---|---|---|
-| Objects (ciphertext) and the metadata snapshots | the off-site WebDAV copy at another provider, written by each node | minutes; `offsite-lag` pages past an hour | "Losing the server" (everything); `azctl offsite repair` (one object) |
-| The control database (Turso) | every day by the export node(s) node_config `turso_export_nodes` names, into the off-site `backups/`, encrypted to the secrets repo's recipients; `backup export --offsite` makes one by hand | up to a day; `backup-stale` pages past 26 hours | "The control database is lost" below |
-| Locked drives moved off the cluster | one offline disk per archive, by hand | - | "Archiving a locked drive" below |
+| Objects (ciphertext) and metadata snapshots | the off-site WebDAV copy at another provider, written by each node | minutes; `offsite-lag` pages past an hour | "Losing the server"; `azctl backup repair` for one object |
+| The control databases | daily, by the nodes named in `node_config` `turso_export_nodes`, into the off-site `backups/`, encrypted to the operator's keys | up to a day; `backup-stale` pages past 26 hours | "A control database is lost" |
+| Locked drives moved off the cluster | one offline disk per archive, by hand | - | "Archiving a locked drive" |
 
-The daily export of the control database runs on the server(s) you name (OFFSITE.md, "The control
-database's daily export"): `azctl node-config turso_export_nodes <node id>` (the stage-0 server; two ids,
-comma-separated, for two). Within the hour the token server's upkeep seals that node a read-only token of the
-whole database (its own token reaches only the nodes' tables), two days long and renewed every day; the node exports once a
-day to the off-site `backups/`, encrypted to the operator's keys, and `backup-stale` pages when the newest
-export is over 26 hours old. The off-site copy's sidecars, cursor and snapshots are sealed with
-`<env>/offsite.key` (in every new node.toml).
-Remaining risk: a compromised export node can read the whole control database with its export token (read
-only, until the token ends: at most two days). A fenced node's own token reaches the nodes' tables
-until it ends, at most 7 days (Turso revokes no single token).
+- Exports older than `envs.<env>.backup_keep_days` (30 by default) leave the copy when the next one is made; the
+  newest always stays.
+- The export node gets a read-only token for the databases it exports, in its sealed endpoints document. Remaining
+  risk: a compromised export node can read those databases until that token ends.
+- **When the copy ends**: once three servers in three buildings hold the data, the object copy is deleted 30 days
+  later. Only maps, metadata snapshots and the control databases' exports keep going to a small storage box.
 
-## The control database is lost (Turso lost)
+## Moving or rotating a control database (after unit S4)
 
-When Turso cannot give the database back: deleted, emptied, corrupted, or the account is gone. A plain
-outage is "Turso down" under Outages: wait. Lost for good is everything written after the newest export
-(under a day): drives sold and their payments, checkouts, period tokens issued, the servers' reports, and
-every device's newest sign-in.
+```sh
+azctl db status                          # the eight databases: URL, epoch of the endpoints document, which nodes reach each
+azctl db rotate <db>                     # new tokens
+azctl db move <db> --to libsql://...     # a new database (another Turso database, or a self-hosted sqld)
+```
 
-1. **Change nothing.** The servers serve from `control-cache.json` for 24 hours, then writes stop
-   (`turso-stale`). No rollout, no `map apply`, no key rotation until step 7.
-2. **The export:** the newest of `<config>/backups/live/` and the off-site `backups/`; `azctl backup drill
-   --from <file>` must say "restores".
-3. **A new database under the same name and organisation**, in the same group. A release image has the
-   control URL compiled in (`AZLIN_CONTROL_URL`), and `libsql://<db>-<org>.turso.io` stays the same only
-   that way. Delete a damaged one first (`turso db destroy <db>`). Then AzCtl Setup / Control database, "Make
-   a new database at Turso", or `turso db create <db> --group <group>` and `azctl init --env live`. (A new
-   name needs a release image built with the new URL and every server started from it, as at its first boot;
-   the data disks keep their data.)
-4. **Load it:** `azctl backup restore --from <file> --into-env live` (it asks; it refuses a database that
-   holds rows unless `--force`), then `azctl --env live schema apply`.
-5. **The Workers:** a database token for each (`turso db tokens create <db> -e 90d`) into
-   `live/token-server.control_token` and `live/watcher.control_token`, then `azctl secrets push
-   token-server --env live` and `azctl secrets push watcher --env live` (AzCtl: Setup / Cloud services, Send
-   the secrets).
-6. **The servers:** their Turso tokens were made for the old database, so the new one refuses them. Give
-   each node a fresh one, once per node: `azctl --env live node token give <node>` (AzCtl: Keys, "New
-   database token"). It mints the token, records it in `node_tokens` and hands it to the node over its
-   admin port, signed with the token master; the token server renews it from then on. Each should then
-   report within minutes (`azctl status`, AzCtl Health). A node whose admin port does not answer: write a
-   fresh token (`turso db tokens create <db> -e 30d`) as `control_token` into its saved
-   `<config>/live/servers/<name>/node.toml`, save its config disk (Setup / Boot media), attach it in place
-   of the old one and restart the server.
-7. **Trust and the map:** `azctl secrets status`; a server that logs "row refused" gets `azctl secrets anchor
-   --all` (the keychain still holds the generations that signed the export's rows). If a `map apply` ran
-   after the export, the servers hold a newer epoch than the database: the next `azctl map apply` says so and
-   publishes nothing over it. Run it on the computer that applied those epochs (it keeps every epoch it
-   published in `<config>/live/maps/` and publishes them again, checked with the map key), then `azctl map
-   draft --discard` and make the change again; without them, restore an export made after that `map apply`.
-8. **The customers:** a device that refreshed after the export holds a newer token than the restored row;
-   its token carries the token master's tag, so the token server takes it and moves the device's token
-   family on to it (a `token_reanchored` line in the drive's log). A device added after the export is not
-   in the restored database: its owner adds it again from another device or with the recovery kit. Payments
-   taken after the export are missing (`azctl payments list` shows what is there): compare with each
-   provider's dashboard and settle them by hand.
-9. **Then:** `azctl backup export --offsite` at once, and the restore drill (step 12 of "The first server")
-   when things are calm.
+1. For a move, AzCtl creates the new database and copies the data. For a rotation, it mints new tokens.
+2. AzCtl signs a new endpoints document: the new URL as primary, the old one as a read-only fallback for a grace
+   period, the new tokens sealed to each node.
+3. It pushes the document over `wg0` to every node it reaches and writes it into the old `ctl`. Nodes pass it on.
+4. Each node switches when it receives it (its status line shows the databases `ok`). After the grace period AzCtl
+   revokes the old tokens and deletes the old database.
 
-AzCtl: Runbooks / The control database is lost or damaged.
+## A control database is lost
+
+When a database is gone for good (deleted, emptied, corrupted, the account gone). A plain outage is "Turso down"
+under Outages: wait. Lost is everything written after the newest export, under a day.
+
+1. **Change nothing.** Nodes serve from their cache for 24 hours, then writes that need the database stop
+   (`control-stale`). No rollout, no map change, no key rotation until step 5.
+2. **The export**: the newest of `<config>/backups/live/` and the off-site `backups/`; `azctl backup drill --from
+   <file>` must say "restores".
+3. **A new database**: `azctl db move <db> --to <new> --from-export <file>` loads the export into a new database
+   and pushes the new endpoints document over `wg0`. A new name needs no new image: database URLs are not compiled
+   into the image.
+4. **The nodes** switch when the document reaches them. A node whose `wg0` does not answer: "Hard reset of a node".
+5. **What the export cannot hold**:
+   - `ctl` and `rel`: AzCtl keeps every map epoch and signed row it published and signs them in again
+     (`azctl map apply`, which republishes the newest epoch); a release is rebuilt from its signed tag (D59).
+   - `ops`: the operator log, inventory and assets since the export, from the operator's notes.
+   - `accounts` and `biz`: payments after the export, from each provider's dashboard (PRICES.md).
+   - `fleet`, `tele`, `bulk`: rebuild themselves from the nodes.
+   - Account and session state is not in these databases: it lives in the metadata group, which is unaffected.
+6. **Then**: `azctl backup export --offsite` at once, and the restore drill (step 12 of "The first server") when
+   things are calm.
+
+AzCtl: Runbooks / A control database is lost or damaged.
 
 ## Losing the server
 
-Power the lost server off if it still runs, then register the new one in its place: `azctl server add
---name <lost node> --replace <lost node> --dc <dc> --provider <provider> --public-ip <ip> --boot
-<virtual-media|rescue>` (any provider; `--dry-run` first shows the plan). It fences the lost node (its
-rows go, so it refuses S3, stops copying, and its peers stop trusting it), registers the new server in
-the same block and slot with a row the token master signs, and retires the lost server in the map
-draft. Boot it as `boot.txt` says, `azctl server confirm`, `azctl map apply`, `azctl lb sync`, then
-`azctl offsite restore --node <name> --wait`: every live object of the copy goes through the new
-server's normal write path, in the old block, so the buckets answer at the same endpoint again.
-Objects written within the copier's lag are lost. With more than one server the peers rebuild the
-slot instead of the restore. A restore run again (after one that reported failures) passes over
-every key the server has a version of, a deleted one too: a key a client deleted after the first
-run stays deleted (the window left is ST-34 in notes/LEDGER.md).
+1. Power the lost server off if it still runs.
+2. Order a new one and make its ticket as the replacement: `azctl server ticket --name <new> --replaces <lost> --dc
+   <dc> --provider <provider> --public-ip <ip> --boot <virtual-media|rescue>` (`--dry-run` first).
+3. Boot it, compare the fingerprint, `azctl server stamp <new> --role storage,voter --replaces <lost>`. The lost
+   server's key is refused everywhere and its disks leave the map.
+4. `azctl map apply` (DNS), then `azctl backup restore-server --node <new> --wait`: every live object of the copy goes through the
+   new server's normal write path.
 
-The replacement forms a new metadata group whose object versions restart (they are its Raft log's
-indexes). So every group copies into a directory of its own in the copy, `groups/<generation>-<id>/`
-(the root holds the groups from before, as generation 0), and never goes on from another group's
-cursor (it refuses one, which shows as an off-site error and pages through `offsite-lag`). A
-restore reads every group, the newer generation first and the version within one group second, so
-the lost group's higher numbers never beat the replacement's. `[offsite] restore_from` in
-node.toml starts a restore at one group's directory (and the newer ones), for a copy whose older
-groups should not come back. Proven on the process stack (`azctl test chaos --processes`, the
-`offsite-replace-drill` scenario), and by the restore drill (step 12 of "The first server") on
-real servers.
+- **What is lost**: objects written within the copier's lag. With more than one server the peers rebuild the lost
+  server's shards instead, and nothing is restored from the copy.
+- **Groups**: the replacement forms a new metadata group that copies into a directory of its own,
+  `groups/<generation>-<id>/`, and never goes on from another group's cursor. A restore reads every group, the
+  newer generation first, so the lost group's higher numbers never beat the replacement's.
+- **A third dead disk at stage 0**: a stripe written seconds before three disks of its group die together, before
+  the copier read it, exists nowhere else and is lost (`stripes-lost` pages). Everything older comes back from the
+  copy by itself.
+- **Pace**: the storage boxes set it, at about 1 Gbit/s per box: about 3 days at 100 users, 10 days for a full
+  server.
 
-The same window holds for a third dead disk at stage 0 (a known property, not a fault): a chunk written
-seconds before three disks of its group die together, before the copier has read it, exists nowhere else
-and is lost; `chunks-lost` pages for it. The window is the copier's lag (`azctl offsite status`: seconds
-while it keeps up, the `offsite-lag` alert past an hour), and only chunks of the 9 % of groups that hold
-all three dead disks are exposed. Everything older comes back from the copy by itself (the PG engine asks
-the copy for the lost chunks).
+## A datacenter goes down (three datacenters and more)
 
-## Growing past one server
+- **Automatic**: after 5 minutes, new writes put all `k + m` shards into the remaining datacenters, acknowledged at
+  k + 1; they move home when the datacenter returns. Existing data reads at k: no margin, so every affected group
+  pages after an hour.
+- **For an outage expected to last days**: `azctl map set datacenters.<dc>.state out`, `azctl map plan`, then `azctl map apply`. It rebuilds the data in the
+  remaining datacenters under the relaxed rule, moving about three quarters of the stored bytes across the link
+  between them. Set it `in` again the same way when it is back.
+- **A datacenter lost for good** needs a fourth to restore the 2-per-datacenter rule; until then the relaxed rule
+  holds.
+- The metadata group keeps working while a majority of its voters (two of three) is up.
 
-Designed only (P8, after the first 100 users): two more servers in two more datacenters, the rule
-changed to at most 2 shards per datacenter, a new map epoch, the off-site copy dropped once the data is
-spread (monetization5 §9). `azctl server add --dc <new dc>`, `azctl map rule`, `azctl map plan`, `azctl
-map apply`; `azctl server drain` and `server remove` take a server out.
+## Growing past one server (after unit S27)
 
-## What renews itself, and what to look at
+The order: 1 server -> 3 servers in 3 datacenters -> 3 × 2 -> 3 × 3. Datacenters grow in step, because each holds a
+third of everything. Three buildings are better than three servers in one building.
 
-| What | Ends | Renewed by | Watch |
-|---|---|---|---|
-| Each node's own certificate | 90 days (Let's Encrypt) | the token Worker's cron, at two thirds of its life | `node-cert-expiring` (14 days left), `cert-renewal-failing`; `azctl cert status` |
-| Node Turso tokens | 7 days | the token Worker's cron (4 days ahead); `azctl node token renew` by hand | `node-token-ending` (3 days left); nodes report `azlin::control_token` events from 3 days before the end |
-| Block secrets (the credential epochs) | 30-day epochs | the token Worker's cron (the next epoch, sealed ahead); `azctl block secret-rotate` by hand | `secrets-ending`; credentials stop verifying about 60 days after the last sealed epoch |
-| The issuer keys of a year | 31 December | by hand, before the new year (above) | `azctl secrets status` |
+1. For each new server: `azctl server ticket --dc <dc>`, boot, compare, `azctl server stamp <id>
+   --storage`.
+2. **Voters**: one per datacenter. `azctl server stamp <id> --role storage,voter` on one server in each datacenter, then `azctl
+   server unvote <old>` where the old layout had more than one voter in a datacenter.
+3. **The rule**: `azctl map set classes.standard.rule 2/2` (one server per datacenter) or `--rule 2/1` (two or more),
+   `azctl map plan` (what moves, how long), then apply. AzCtl and the nodes refuse a rule the layout cannot survive.
+4. `azctl map set seeds <one per datacenter>` and `azctl map apply`.
+5. The off-site object copy ends 30 days after three buildings hold the data.
+
+## Region replication (after unit S25)
+
+```sh
+azctl map set regions.us1.connect <other cluster's connection string> && azctl map apply   # both operators sign each other's anchors
+azctl ping --regions                                    # per replicated space: lag, last error
+azctl account promote <space> --region <cluster> --dry-run   # failover: the replica becomes the writing region
+```
+
+- A space replicates only when its entitlement allows it and its admin chose replica regions. Asynchronous spaces lag
+  by seconds; `region-lag` alerts.
+- **Failover is never automatic.** Promote only when the home region is gone for longer than the space can wait,
+  and only one region at a time. An account admin can promote their own space; the operator promotes for the whole
+  region (`azctl account promote <account> --region <cluster>`).
+- Commits that never reached the replica come back when the devices that made them reconnect and push them again.
+- Moving a bucket to another region is the same: link, replicate, promote, then `azctl account replica drop` the old
+  copy.
 
 ## Releases and upgrades
 
-See [RELEASES.md](RELEASES.md): build, prepare, sign, publish, `rollout start|halt|resume|status`,
-`rollback`.
+RELEASES.md has the whole flow: build, prepare, sign (the owner's computer), approve (the phone), publish,
+`rollout start|halt|resume|status`, `rollback`. Rollouts are staged and halt on error signals (D43). A node that
+fails a new release resets into the previous slot by itself (D5). Formats are versioned; fixes go forward, never a
+downgrade.
 
-## A Worker release is wrong (token server, watcher)
+## A `meet.azlin.io` release is wrong
 
-The Workers are deployed from AzCtl (Setup / Cloud services: Deploy, this computer's build or a chosen build
-folder) or with `wrangler deploy` in `iso/azworker/<worker>`. Every upload is a new version at Cloudflare.
+The public meet service is a Worker on Azlin's Cloudflare account, deployed from AzCtl (after unit A2).
 
-1. **Back to the version before:** Cloudflare's dashboard, Workers & Pages, the Worker, Deployments,
-   Rollback (or `npx wrangler rollback --env live` in the Worker's folder). Or in AzCtl: Choose a build… with
-   the folder of the build that ran before, then Deploy; keep the folder of every build you deploy.
-2. **The database stays as it is.** `schema apply` only adds tables and columns, so the older Worker runs
-   on the newer tables. Never undo a table change.
-3. **Check:** `azctl check`, the `token-server-errors` alert clears, a test checkout on trial.
-4. **Fix forward:** a new build, on trial first, then live.
+1. **Back to the version before**: Cloudflare's dashboard, the Worker, Deployments, Rollback; or AzCtl's deploy step
+   with the previous build.
+2. Its database (rooms and tickets, all with a time to live) needs nothing.
+3. **Fix forward**: a new build, on trial first.
 
-AzCtl: Runbooks / A cloud service update is wrong.
+## Floods and DDoS
+
+- **What happens by itself**: XDP drops everything without a valid gate MAC; budgets tighten and every Initial gets a
+  Retry in "under flood" mode; the watcher reports *flood, node fine* rather than *node down*.
+- **What you do**:
+  - `azctl ping storage.azlin.io` (does every server still answer?);
+  - `azctl logs stats --node <node> --since 1h` (drops per reason, softirq, active clients);
+  - if a seed is the target: `azctl map set seeds <new seed list>`, then `azctl map apply`;
+  - above the uplink: the provider's scrubber (layer 0). Ask the provider to enable or extend it; check whether
+    their contract null-routes an attacked IP.
 
 ## Archiving a locked drive (manual, rare)
 
-A drive unpaid past its read-only time (14 days writable after its period, then 90 days read-only, locked
-on day 104) is locked by the token server: nothing is read or written, and its files stay on the servers. Moving them off the
-cluster is a manual step, for extreme cases only (the cluster needs the space). It keeps **one** copy, on
-one offline disk; nothing here deletes a customer's data, and the drive comes back when its owner proves it
-is theirs and pays. What the customer is promised, in these words (`azlin_token::policy::unpaid_promise`,
+A drive unpaid past its read-only time (14 days writable after its period, then 90 days read-only, locked on day
+104) is locked by its metadata group from the entitlement's dates: nothing is read or written, and its files stay on
+the servers. Moving them off the cluster is a manual step, for extreme cases only (the cluster needs the space). It
+keeps **one** copy, on one offline disk; nothing here deletes a customer's data, and the drive comes back when its
+owner proves it is theirs and pays. What the customer is promised, in these words (`azlin_token::policy::unpaid_promise`,
 from the contract's constants): "14 days after the paid period ends, the drive becomes read-only. 90 days after
-that (day 104), it is locked and its files are moved to one offline copy. Paying restores them." No time of
-keeping is promised:
-nothing deletes an archive on its own; the operator decides, and wipes a disk by hand.
+that (day 104), it is locked and its files are moved to one offline copy. Paying restores them." No time of keeping
+is promised: nothing deletes an archive on its own; the operator decides, and wipes a disk by hand.
 
 ```sh
-azctl archive list                                         # every unpaid drive's timeline; locked ones and their archives
-azctl archive export <drive> --to /Volumes/<disk> --dry-run    # then without --dry-run: one file per object, a manifest, a signed summary
-azctl archive verify <drive>                               # reads it back: the signature, the manifest, every object's hash
-azctl archive release-live <drive> --dry-run               # then without: the live copy goes; the disk is now the only copy
+azctl account archive list                                         # every unpaid drive's timeline; locked ones and their archives
+azctl account archive export <account> --to /Volumes/<disk> --dry-run    # then without --dry-run: one file per object, a manifest, a signed summary
+azctl account archive verify <account>                               # reads it back: the signature, the manifest, every object's hash
+azctl account archive release-live <account> --dry-run               # then without: the live copy goes; the disk is now the only copy
+azctl account archive import <account> --from /Volumes/<disk>/<archive folder> --dry-run   # bring it back once its owner proved it and paid
 ```
 
-Write the disk's name on it and store it safely: it is the only copy. To bring a drive back once its owner
-has proved it and paid (`archive list` shows `restore_pending` and names the disk):
+Write the disk's name on it and store it safely: it is the only copy.
+
+## Content reports and links (DSA)
+
+Links open only in the Azlin apps; the server serves a link's granted objects and counts downloads, never logs them.
 
 ```sh
-azctl archive import <drive> --from /Volumes/<disk>/<archive folder> --dry-run   # then without: every object written and read back, then the drive opens
+azctl account content list                     # open reports
+azctl account content decide <id> --action block --reason "<reason>"   # decision recorded; --block blocks the reported link
+azctl account link block <link-id> --reason "..." [--report <id>]
+azctl account link unblock <link-id>
 ```
 
-AzCtl has no archive page yet.
+- Blocks are signed rows in `ctl`; every node refuses the listed links within a minute.
+- `azctl account content add` keeps a reported link's key (its fragment) sealed to this keychain's moderation key
+  (`<env>/moderation-key`, made on first use), never in the clear; `azctl account content show <id>` opens it here. A second
+  operator machine needs the same keychain entry.
 
-## Content reports and public links (DSA)
+## A hacked user (D42)
 
 ```sh
-azctl reports                              # open reports
-azctl reports decide <id> "<reason>" --block   # decision recorded; --block blocks the reported link
-azctl link block <link-id> --reason "..." [--report <id>]
-azctl link unblock <link-id>
-azctl link list
+azctl account show <id>              # lockdowns, restores, device and member changes, revocations, token reuse
+azctl account revoke <account> --device <d>   # immediate: the metadata group refuses the next request
 ```
 
-Nodes poll `link_blocks` and refuse the listed links and objects.
+The user's own lockdown (the `lockdown` verb, from any of their devices) revokes every other device's token family,
+freezes deletes for 24 h and lets the owner restore. `azctl account show` is the audit trail.
 
-`azctl reports add` keeps a reported link's key (its `#k=...` / `#m=...&k=...` fragment) sealed
-to this keychain's moderation key (`<env>/moderation-key`, made on first use), never in the
-clear; `azctl reports show <id>` opens it here. A second operator machine
-needs the same keychain entry `<env>/moderation-key`, copied from the first.
+## Money: payments, chargebacks, vouchers
 
-## A hacked user (D45)
-
-```sh
-azctl incident drive <id>      # lockdowns, restores, member changes, revocations, token reuse, node events naming the bucket
-azctl revoke <drive> [--member <m>]   # immediate cut-off; nodes poll revocations within 30 s
-```
-
-The user's own lockdown (`POST /v1/drives/{id}/lockdown`) revokes every other device's token family,
-freezes deletes for 24 h and lets the owner restore. `azctl incident drive` is the audit trail.
-
-## Chargebacks and SEPA returns (D37, D50)
-
-```sh
-azctl payments list                    # the reversals of the last 90 days, open ones first (--all: every kind)
-azctl payments show 7                  # the event, its checkout, the mandate's other reversals
-azctl payments accept 7 --dry-run      # then --yes: the loss of one period is accepted (the plan's rule)
-azctl payments stop-mandate 9 --yes    # a repeat: no more period tokens for that mandate
-```
-
-Payment events never name a drive (D37): there is no drive to lock. An unpaid drive turns read-only by
-itself when no period token arrives after the grace period. Refunds happen at the payment provider.
+The payments service (`pay.azlin.io`, its own machine) takes the providers' webhooks and return pages, signs
+entitlements with the payments key and submits them to the metadata group. Its operation, chargebacks and SEPA
+returns, refunds, vouchers and cash, prices and taxes are in PRICES.md. What matters here:
+- payments service down: new payments wait to be confirmed; every existing account keeps working;
+- payment events never name an account (D37): there is no account to lock. An unpaid account turns read-only by itself
+  when no period token arrives after the grace period.
 
 ## Authority requests (police, prosecutors, courts; D50)
 
 ```sh
-azctl authority add --authority "LKA Berlin" --legal-basis "§ 100j StPO" --scope "d_x" --deadline 2026-10-20 [--gag-order]
-azctl authority list                   # open ones, deadline first; overdue marked
-azctl authority show 1                 # the request and what we hold for each id in its scope
-azctl authority respond 1 --decision "partially complied" --provided "tier, creation date, status of d_x" --dry-run
+azctl account request add --authority "LKA Berlin" --legal-basis "§ 100j StPO" --scope "a_x" --deadline 2026-10-20 [--gag-order]
+azctl account request list             # open ones, deadline first; overdue marked
+azctl account request show 1           # the request and what we hold for each id in its scope
+azctl account request respond 1 --decision "partially complied" --provided "plan, creation date, status of a_x" --dry-run
 ```
 
-Hand over only what exists: no names, email addresses, IP logs or payer-drive links are kept (D37), and
-contents are end-to-end encrypted. A gag order means the customer is not told. Early deletion happens only
-by court order, recorded here; azctl has no command that purges early. Not legal advice (D41).
-
-## Vouchers and cash (D57)
-
-```sh
-azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
-```
+Hand over only what exists: pseudonymous ids, sizes, coarse times. No names, email addresses, IP addresses or
+payer-account links are kept (D37), and contents are end-to-end encrypted. A gag order means the customer is not
+told. Early deletion happens only by court order, recorded here; azctl has no command that purges early. Requests
+live in `ops`.
 
 ## Outages
 
 | What | What happens | What you do |
 |---|---|---|
-| Turso down | nodes serve from `control-cache.json`; writes stop after 24 h without a refresh (`turso-stale`) | nothing for the first day; `azctl check` reads the servers directly |
-| Turso lost or damaged for good | the same, until a new database holds the newest export | "The control database is lost" above |
-| Cloudflare down (D36) | names stop resolving once caches expire; clients use their cached node IPs; the watcher stops (healthchecks.io pages); the token server Worker is down, credentials last 6-12 h | nothing immediate; past a few hours "The token server on a VM" below |
-| The server's provider suspends the account or the server is lost | nothing serves until a new server runs; the off-site copy at another provider holds the ciphertext and metadata snapshots | "Losing the server" above |
-| A release is wrong | `azctl rollout halt`; `azctl rollback v1` | then fix forward with a higher version |
-| A Worker release is wrong | the token server or the watcher misbehaves | "A Worker release is wrong" above |
-| An alert in Discord or the second channel | the notice names the node or server and the problem | AzCtl's Alerts page or `azctl alerts list`: what to do is next to each; then `azctl check` and `azctl repair status` |
-| No alert for a while, healthchecks.io says the watcher is down | the cron, the Worker, its Turso token or Turso is gone, or no channel takes notices | `npx wrangler tail --env live` in `iso/azworker/watcher`; `azctl watch --dry-run` shows what it would send |
+| Turso down | nodes serve from their cache; writes that need a control database stop after 24 h (`control-stale`); accounts and sessions are unaffected (metadata group) | nothing for the first day; `azctl ping` reads the servers directly |
+| A control database lost for good | the same, until a new database holds the newest export | "A control database is lost" |
+| The DNS provider of `azlin.io` down | clients use the fallback name at the second DNS provider and their cached maps | nothing immediate |
+| Cloudflare down | storage is unaffected; `meet.azlin.io` is down; customers' mail Workers are down (senders retry) | nothing for storage |
+| The server's provider suspends the account, or the server is lost | at stage 0 nothing serves until a new server runs; the off-site copy at another provider holds the ciphertext | "Losing the server" |
+| A datacenter down | writes go to the others after 5 minutes | "A datacenter goes down" |
+| A release is wrong | `azctl release rollout halt`; `azctl release rollback <version>` | fix forward with a higher version |
+| The payments service down | no new payments are confirmed | restart it; payments made meanwhile are confirmed from the providers when it is back |
+| A notice in Discord or the second channel | names the node or server and the problem | AzCtl's Alerts page or `azctl watch alerts`; then `azctl ping --check` and `azctl disk repair status` |
+| No notice for a while, and the other prober pages | a prober, its machine or its channels are gone | `azctl watch run --once --dry-run` shows what it would send; restart the prober |
 
-### The token server on a VM (Cloudflare down for hours, D36)
+## What renews itself, and what to look at
 
-The token server's logic is the same crate natively (`azctl token`), so it can run on any machine
-that reaches Turso while the Worker cannot run. What it changes: devices refresh their credentials
-again (they last 6-12 h without it); signups, public links and the status page stay paused.
-
-Before it is needed (once, and in the drill):
-1. A VM at the server provider (`azctl server add` or by hand), with azctl of the running release.
-2. The token server's secrets from the secrets repo on it, in files only root reads: the token
-   masters (`token-server.token_master`), `issuer-keys.json`, the webhook secret, the map key's anchor.
-3. A name for it that does not resolve through Cloudflare: the failover domain at the second DNS
-   provider (`lb sync`, `dns_api = cloud`), with its certificate (`azctl cert issue --failover`).
-   `azctl token` speaks plain HTTP: a TLS terminator in front of it is the open part of this path.
-
-During the outage:
-```sh
-azctl token --listen 127.0.0.1:8081 --state /var/lib/azlin-token \
-  --control-url libsql://<db>.turso.io --control-token /etc/azlin/token-server.control_token \
-  --token-master /etc/azlin/token-master.txt --issuer-keys /etc/azlin/issuer-keys.json \
-  --webhook-secret /etc/azlin/webhook-secret.txt \
-  --map-key <anchor> --cluster eu1 --base-url https://token.<failover domain>
-```
-A secret switch takes a file name (use absolute paths: the working directory of a service is not
-yours) or the value itself. A name that is not a readable file stops the server; it is never taken
-as the secret. `--webhook-secret` takes 24 characters at least.
-Then point the token server's name at the VM at the second DNS provider. Devices find it only where
-their token URL resolves there (AzDrive keeps one token URL per drive: that half is AzDrive's). When
-Cloudflare is back: stop the VM's server first, then move the name back; the Worker's hourly upkeep
-goes on from the rows the VM wrote (one Turso, one schema).
-
-The drill (ENTERPRISE27 M56) runs this against trial and is still to be run.
-
+| What | Ends | Renewed by | Watch |
+|---|---|---|---|
+| The metadata group's credential key | 30-day epochs | the voters, through Raft | `credential-key-ending` (only if renewal stalls) |
+| WireGuard preshared keys | every hour | the nodes (ML-KEM-1024 exchange) | `wg-psk-stale` |
+| Database tokens | their expiry | `azctl db rotate`, by hand or on AzCtl's reminder | `db-token-ending` (14 days left) |
+| The issuer keys of a year | 31 December | by hand, before the new year (above) | `azctl keys status` |
+| A release's manifest | its expiry (D40) | the next release | `release-expiring` |

@@ -2501,6 +2501,7 @@ azctl-alerts-expire-tip = Beendet die Ruhezeit sofort; was sie zurückhielt, geh
 ## Hilfe
 azctl-help-section-using = AzCtl benutzen
 azctl-help-section-happen = Was passieren kann
+azctl-help-section-architecture = Architektur
 
 ## Fakten in Zeilen (die Bandwurmsätze, aufgeteilt)
 azctl-connections-signups = Anmeldungen (24 h)

@@ -29,7 +29,7 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # Cloudflare zone the _acme-challenge CNAMEs point into (`azctl cert setup` checks them);
 # ACME_DIRECTORY and CHALLENGE_DNS_API empty mean Let's Encrypt and Cloudflare. The two secrets
 # are ACME_ACCOUNT_KEY and CHALLENGE_ZONE_TOKEN; with any of the four missing nothing is ordered.
-# The payment providers (azlin_token::providers, iso/docs/PAYMENTS-SETUP.md): PROVIDERS names
+# The payment providers (azlin_token::providers, PRICES.md §13): PROVIDERS names
 # them with their mode ("stripe:test,gocardless:test" in trial, ":live" in live; empty: the v1
 # checkout only); their secret keys and webhook secrets are the secrets PROVIDER_<ID>_SECRET_KEY
 # and PROVIDER_<ID>_WEBHOOK_SECRET (dLocal also _LOGIN and _TRANS_KEY; EBANX, once its requests are

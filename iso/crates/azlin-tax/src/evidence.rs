@@ -1,4 +1,4 @@
-//! The country evidence of a sale and how it resolves (TAX-PLAN.md §3; Art. 24b, 24f Implementing
+//! The country evidence of a sale and how it resolves (PRICES.md §19; Art. 24b, 24f Implementing
 //! Regulation 282/2011; the Commission's Explanatory Notes 2015, §9.5).
 //!
 //! Three items, each a country code only: the buyer's declared country of residence, the checkout
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::country::{self, Country, VatArea};
 
-/// The items of one sale (TAX-PLAN.md §3, `tax_evidence`).
+/// The items of one sale (PRICES.md §19, `tax_evidence`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Evidence {
     /// The buyer's own statement (Art. 24f (a) / (f)), from AzDrive's "Country of residence".
@@ -64,7 +64,7 @@ impl Rule {
         Rule::ALL.into_iter().find(|r| r.as_str() == s.trim())
     }
 
-    /// The resolution needs the periodic check with the advisor (TAX-PLAN.md §3, §16 item 4).
+    /// The resolution needs the periodic check with the advisor (PRICES.md §19, §32.2 item 4).
     #[must_use]
     pub fn needs_review(self) -> bool {
         matches!(
@@ -135,7 +135,7 @@ pub fn vat_key(c: Country) -> Country {
     }
 }
 
-/// Resolves `e` (TAX-PLAN.md §3); `one_item_allowed`: the year's cross-border supplies are still
+/// Resolves `e` (PRICES.md §19); `one_item_allowed`: the year's cross-border supplies are still
 /// under EUR 100,000 ([`crate::threshold::one_item_allowed`]).
 #[must_use]
 pub fn resolve(e: &Evidence, one_item_allowed: bool) -> Resolution {

@@ -3,4 +3,4 @@
   {"filing":"ustva","period":"2026-09","due":"2026-10-12","due_at":1791763200,"days_left":2,"moved":true,"note":"Mein ELSTER, Umsatzsteuer-Voranmeldung: type the Kennzahlen azctl shows, then pay Kz 83","amount_cents":0,"filed":true},
   {"filing":"oss","period":"2026-Q3","due":"2026-10-31","due_at":1793404800,"days_left":21,"moved":false,"note":"BZSt online portal: upload the OSS CSV and submit","amount_cents":0,"filed":false},
   {"filing":"annual_vat","period":"2026","due":"2027-08-02","due_at":1817164800,"days_left":296,"moved":true,"note":"the annual VAT return: the tax advisor, or Mein ELSTER","amount_cents":null,"filed":false}],
- "notes":["The UStVA's 10th and the ZM's 25th move to the next working day (§ 108 (3) AO); the OSS return and its payment at the end of the month do not (TAX-PLAN.md §9)."]}
+ "notes":["The UStVA's 10th and the ZM's 25th move to the next working day (§ 108 (3) AO); the OSS return and its payment at the end of the month do not (PRICES.md §27)."]}

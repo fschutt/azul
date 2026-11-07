@@ -1,7 +1,7 @@
 # jurisdictions.toml: where Azlin's consumer cloud storage is taxed outside its own books, and how.
 #
 # Research: TAXWORLD23, read 2026-10-15 (each entry has its own `read_on` and `sources`). The prose,
-# with the reasoning and the sources, is iso/docs/TAX-COUNTRIES.md; this file is its machine-readable
+# with the reasoning and the sources, is PRICES.md §25; this file is its machine-readable
 # table. Not legal or tax advice: entries with a non-empty `verify` list must be checked before money
 # depends on them.
 #
@@ -87,11 +87,11 @@
 schema_version = 1
 
 # ---------------------------------------------------------------------------------------------------
-# The European Union: 27 member states through Germany's Union OSS (TAX-PLAN.md §2, §4, §9).
+# The European Union: 27 member states through Germany's Union OSS (PRICES.md §18, §19, §24).
 # The EUR 10,000 threshold counts all cross-border B2C e-services to other member states, net of VAT,
 # in the current and the preceding calendar year (§ 3a (5) UStG). The user's decision: OSS from the
 # first sale (from 2027 the OSS registration is the opt-out anyway). Germany itself is domestic (UStVA).
-# Rates: TAX-PLAN.md §4 / rates.rs, standard rates on 2026-10-15. Kept here so a lookup by code always
+# Rates: PRICES.md §20 / rates.rs, standard rates on 2026-10-15. Kept here so a lookup by code always
 # finds an entry; rates.rs stays the dated source of truth for EU rates.
 # ---------------------------------------------------------------------------------------------------
 
@@ -120,7 +120,7 @@ registration = "Fragebogen zur steuerlichen Erfassung via Mein ELSTER at foundin
 filing_frequency = "monthly"
 filing_currency = "EUR"
 filing_channel = "portal"
-api_name = "ERiC (ELSTER Rich Client; developer registration needed, not used: TAX-PLAN.md §10)"
+api_name = "ERiC (ELSTER Rich Client; developer registration needed, not used: PRICES.md §28)"
 payment = "SEPA transfer or direct debit to the Finanzamt by the 10th after the period"
 evidence = "two_non_contradictory"
 evidence_note = "Art. 24b/24f IR 282/2011; one third-party item (instrument country) suffices under EUR 100,000 cross-border"
@@ -129,9 +129,9 @@ blocked = false
 blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
-  "https://www.gesetze-im-internet.de/ustg_1980/__18.html (read 2026-10-10, TAX-PLAN.md)",
+  "https://www.gesetze-im-internet.de/ustg_1980/__18.html (read 2026-10-10, PRICES.md)",
 ]
-verify = ["UStVA frequency in 2027: the founders' monthly rule was suspended 2021-2026 (TAX-PLAN.md §16 item 12)"]
+verify = ["UStVA frequency in 2027: the founders' monthly rule was suspended 2021-2026 (PRICES.md §35.2 item 12)"]
 read_on = "2026-10-15"
 
 [[jurisdiction]]
@@ -169,10 +169,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
   "Jungholz / Mittelberg 19 % needs a supplier established there: book 20 %",
 ]
 read_on = "2026-10-15"
@@ -212,10 +212,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -254,10 +254,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -296,10 +296,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -338,10 +338,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -380,10 +380,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -422,10 +422,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -464,11 +464,11 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
-  "Canary Islands, Ceuta, Melilla are outside the EU VAT area but share ES (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
+  "Canary Islands, Ceuta, Melilla are outside the EU VAT area but share ES (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -507,10 +507,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
   "Aland (AX) is outside the EU VAT area",
 ]
 read_on = "2026-10-15"
@@ -550,10 +550,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
   "Monaco (MC) is booked as France; the overseas departments (GP, GF, MQ, RE, YT, MF) are outside the EU VAT area",
 ]
 read_on = "2026-10-15"
@@ -593,11 +593,11 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
-  "the OSS code is EL; island reduced rates need a supplier established there (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
+  "the OSS code is EL; island reduced rates need a supplier established there (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -636,11 +636,11 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
-  "a 2027 rate package was in parliament on 2026-10-10 (TAX-PLAN.md §4): check before 2027-01-01",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
+  "a 2027 rate package was in parliament on 2026-10-10 (PRICES.md §20): check before 2027-01-01",
 ]
 read_on = "2026-10-15"
 
@@ -679,10 +679,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -721,10 +721,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -763,10 +763,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
   "Livigno and Campione d'Italia are outside the EU VAT area but share IT",
 ]
 read_on = "2026-10-15"
@@ -806,10 +806,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -848,10 +848,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -890,10 +890,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -932,10 +932,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -974,10 +974,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -1016,10 +1016,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -1058,11 +1058,11 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
-  "Azores 16 % / Madeira 22 % by residence; a country code cannot tell them apart, mainland 23 % is booked (TAX-PLAN.md §4, §16 item 11)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
+  "Azores 16 % / Madeira 22 % by residence; a country code cannot tell them apart, mainland 23 % is booked (PRICES.md §20, §32.2 item 11)",
 ]
 read_on = "2026-10-15"
 
@@ -1101,10 +1101,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -1143,10 +1143,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -1185,10 +1185,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -1227,10 +1227,10 @@ blocked_reason = ""
 sources = [
   "https://www.gesetze-im-internet.de/ustg_1980/__3a.html (read 2026-10-15)",
   "https://www.bzst.de/DE/Unternehmen/Umsatzsteuer/One-Stop-Shop_EU/one_stop_shop_eu_node.html (read 2026-10-15)",
-  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, TAX-PLAN.md)",
+  "https://europa.eu/youreurope/business/taxation/vat/vat-rules-rates/index_en.htm (read 2026-10-10, PRICES.md)",
 ]
 verify = [
-  "rate: run `azctl finance rates --check` against TEDB before each OSS return (TAX-PLAN.md §4)",
+  "rate: run `azctl finance rates --check` against TEDB before each OSS return (PRICES.md §20)",
 ]
 read_on = "2026-10-15"
 
@@ -1292,7 +1292,7 @@ read_on = "2026-10-15"
 
 # ---------------------------------------------------------------------------------------------------
 # The United States: no federal VAT; each state's sales tax from its economic-nexus threshold on
-# (TAX-COUNTRIES.md §4). register_from_first_sale is false everywhere: nothing is owed below a state's
+# (PRICES.md §25.4). register_from_first_sale is false everywhere: nothing is owed below a state's
 # threshold. rate_percent is the STATE rate; local rates come on top where local_rates is true.
 # ---------------------------------------------------------------------------------------------------
 
@@ -7942,7 +7942,7 @@ invoice_rule = ""
 blocked = false
 blocked_reason = ""
 sources = [
-  "TAX-PLAN.md §4 (read 2026-10-15)",
+  "PRICES.md §20 (read 2026-10-15)",
 ]
 verify = []
 read_on = "2026-10-15"
@@ -8104,7 +8104,7 @@ verify = [
 read_on = "2026-10-15"
 
 # ---------------------------------------------------------------------------------------------------
-# Sanctions (blocked = true only where EU law forbids the sale; TAX-COUNTRIES.md §23)
+# Sanctions (blocked = true only where EU law forbids the sale; PRICES.md §26)
 # ---------------------------------------------------------------------------------------------------
 
 [[jurisdiction]]

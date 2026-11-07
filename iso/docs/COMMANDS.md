@@ -52,7 +52,7 @@ Commands:
   prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
   drives       Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
   archive      The cold archive of drives locked unpaid past their read-only time: the review list (every unpaid drive's timeline and the next step), a locked drive's files to an offline disk and back. Nothing here deletes a customer's data
-  finance      Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
+  finance      Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
   authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
   audit        The operator's actions (`rollout_log`): every one of the window, newest first
   trace        Find a request id (`<node>-<seq>`) in the node's events and live ring
@@ -3484,7 +3484,7 @@ Options:
   [--customers N] [--yearly-permille N] [--fill-permille N] [--offline]`.
 - `prices plan <draft> [--from D] [--currencies all|none|PLN,CHF]`: exit 1 when the draft cannot be signed.
 - `prices rates [--ecb | --set PLN=4.37 [--date D] [--source S] | --reset] [--dry-run]`: the rates a
-  version freezes its other currencies at (PRICES.md §3.3); `--ecb` reads the ECB's file on request only.
+  version freezes its other currencies at (PRICES.md §2.6); `--ecb` reads the ECB's file on request only.
 - `prices apply <draft> [--from D] [--until D] [--currencies all|none|PLN,CHF]`, `prices schedule --from-version F --to-version T
   --effective D [--announce D] [--tiers ..] [--note ..]`, `prices draft seed|compute|set|delete`,
   `prices competitors seed|apply --file F`: actions (`--dry-run` plans, `--yes` runs; signing asks
@@ -4054,7 +4054,7 @@ Options:
 
 ### `azctl finance`
 
-Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
+Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
 
 ```
 azctl finance [OPTIONS] <COMMAND>
@@ -4107,7 +4107,7 @@ Options:
   ERiC's check and the signed transfer (the certificate's PIN asked at the send, never stored;
   needs the `eric` feature, the company's Hersteller-ID and ERiC itself, notes/USER-TODO.md).
 - `finance jurisdictions [--code CC] [--fx-ecb]`: the 200 jurisdictions of the table built into
-  azlin-tax (TAX-COUNTRIES.md); an alert (register now) exits 1; `finance settings --register
+  azlin-tax (PRICES.md §25); an alert (register now) exits 1; `finance settings --register
   CC:rate` then charges that tax at checkout. Checkout refuses only the sanctioned destinations
   (Russia, Belarus, North Korea; Crimea and Sevastopol once the region is known), whatever
   `--sell` says. `--code` lists the registration steps and the optional evidence the checkout

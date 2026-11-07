@@ -28,7 +28,7 @@ pub struct Expect {
     pub heal_to: u8,
     /// Writes may be refused while the fault holds: a v1 store with one of its three servers
     /// (its datacenter) down acks no write at 4 of 6 and waits 5 minutes before it writes 3 + 3
-    /// into the other two (DECISIONS-2026-10-14, monetization5.md §4.4), so S3 clients see
+    /// into the other two (planning/architecture.md §2.12), so S3 clients see
     /// `503 SlowDown` meanwhile. Reads go on; I6 then counts failed reads only, I7 takes the
     /// writes' 503s.
     pub writes_wait: bool,

@@ -1,8 +1,8 @@
-//! The returns, from the journal (TAX-PLAN.md §9): the UStVA's Kennzahlen, the OSS return and its
+//! The returns, from the journal (PRICES.md §27): the UStVA's Kennzahlen, the OSS return and its
 //! BZSt CSV, the ZM lines, the totals the thresholds count, and a summary by month and country.
 //!
 //! A return's VAT is computed from the period's summed gross per country and rate (the gross
-//! method, § 63 (3) Nr. 1 UStDV; TAX-PLAN.md §5), not from the sum of the single splits; each line
+//! method, § 63 (3) Nr. 1 UStDV; PRICES.md §21), not from the sum of the single splits; each line
 //! also carries the booked VAT so the difference is visible.
 
 use std::collections::BTreeMap;
@@ -300,7 +300,7 @@ fn correction(
     }
 }
 
-/// The BZSt portal's import file (CSV `#v2.0`, TAX-PLAN.md §9): `1,<country>` and its `2,...`
+/// The BZSt portal's import file (CSV `#v2.0`, PRICES.md §27): `1,<country>` and its `2,...`
 /// lines, then the `6,...` corrections. An error says why it can't be written (a correction
 /// without the figures filed before, a negative line).
 pub fn oss_csv(r: &OssReturn) -> Result<String, String> {
@@ -445,7 +445,7 @@ pub struct Summary {
     pub vat_cents: Cents,
     pub sales: usize,
     pub reversals: usize,
-    /// Entries whose evidence resolution needs the advisor's look (TAX-PLAN.md §3).
+    /// Entries whose evidence resolution needs the advisor's look (PRICES.md §19).
     pub review: usize,
     /// Entries with an item naming another country.
     pub conflicts: usize,

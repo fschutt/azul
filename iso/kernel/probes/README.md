@@ -1,6 +1,6 @@
 # Hardware probes (§8.1)
 
-**The stage-0 server is a rented Dell PowerEdge T640** (monetization5 §10.1). Its hardware profile
+**The stage-0 server is a rented Dell PowerEdge T640** (planning/architecture.md §2.18). Its hardware profile
 `t640-x86-v4-xfs12disk` (`../profiles/t640-x86-v4-xfs12disk.toml` and `.config`, a draft) is built into the x86
 image `generic-x86-v1` and takes its driver list from Dell's documentation: the HBA330 (mpt3sas) or a PERC in HBA
 mode (megaraid_sas), ahci, Broadcom (bnxt_en, tg3) and Intel (ixgbe, i40e, ice) NICs, the C620's iTCO watchdog.

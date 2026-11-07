@@ -1,6 +1,6 @@
 //! REVIEW27 R03: a cluster whose servers stand in two blocks. One metadata group holds every
 //! bucket of the cluster, so whichever block its leader stands in, it stamps the quota of each
-//! one, and every server fronts S3 for each one (monetization5.md §8.3). The control poll of a
+//! one, and every server fronts S3 for each one (planning/architecture.md §2.16). The control poll of a
 //! server loads the buckets, long-lived keys and block secrets of every block a server of its
 //! cluster map stands in, and opens them with that block's key, which a map publish sealed to it.
 

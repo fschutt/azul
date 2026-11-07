@@ -1067,7 +1067,7 @@ def fake_body(args, logs, out):
         page(app, "releases", "LOADED rollout")
         must_show(app, "v0.2.0", "pending")
         app.screenshot(os.path.join(out, "14-releases.png"))
-        # ---- the Finance page (TAX-PLAN.md §15): figures, returns, a filing after Confirm ----
+        # ---- the Finance page (PRICES.md §33): figures, returns, a filing after Confirm ----
         page(app, "finance", "LOADED finance-summary", "LOADED finance-deadlines")
         must_show(app, "EUR 109.78", "OSS return", "EUR 10,000")
         app.screenshot(os.path.join(out, "14b-finance.png"))

@@ -16,7 +16,7 @@
 //! `TURSO_DATABASE`: node Turso tokens are renewed before they end. Without them only the block
 //! secrets are sealed ahead.
 //!
-//! The payment providers (`azlin_token::providers`, iso/docs/PAYMENTS-SETUP.md): the var `PROVIDERS`
+//! The payment providers (`azlin_token::providers`, PRICES.md §13): the var `PROVIDERS`
 //! names them with their mode (`stripe:test,gocardless:test`), the secrets
 //! `PROVIDER_<ID>_SECRET_KEY` and `PROVIDER_<ID>_WEBHOOK_SECRET` are their API keys and webhook
 //! secrets, the vars `PROVIDER_STRIPE_PUBLIC` and `PROVIDER_STRIPE_FIELDS_PAGE` Stripe's

@@ -32,7 +32,7 @@ fn a_day_that_is_no_date_does_not_parse() {
 
 #[test]
 fn a_payment_at_23_30_utc_on_31_march_is_booked_in_the_first_quarter() {
-    // TAX-PLAN §6: the UTC day decides, although it is 1 April in Berlin.
+    // PRICES §21: the UTC day decides, although it is 1 April in Berlin.
     let paid = Day::from_unix(1_774_999_800);
     assert_eq!(paid.to_string(), "2026-03-31");
     assert_eq!(paid.quarter(), Quarter::new(2026, 1));
@@ -43,7 +43,7 @@ fn a_payment_at_23_30_utc_on_31_march_is_booked_in_the_first_quarter() {
 fn weekdays_count_from_monday() {
     assert_eq!(Day(0).weekday(), 3, "1970-01-01 was a Thursday");
     assert_eq!(d("2026-10-10").weekday(), 5, "a Saturday");
-    assert_eq!(d("2026-10-31").weekday(), 5, "a Saturday (TAX-PLAN §9)");
+    assert_eq!(d("2026-10-31").weekday(), 5, "a Saturday (PRICES §24)");
     assert_eq!(d("2027-01-10").weekday(), 6, "a Sunday");
     assert_eq!(d("2026-10-12").weekday(), 0, "a Monday");
 }

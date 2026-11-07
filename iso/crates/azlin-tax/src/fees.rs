@@ -1,5 +1,5 @@
-//! What a payment costs at each provider, ours and the merchants of record (CHECKOUT-PLAN.md §1.2,
-//! TAX-PLAN.md §14): list prices for a German merchant, rounded half up to the cent once.
+//! What a payment costs at each provider, ours and the merchants of record (PRICES.md §7.1,
+//! PRICES.md §32): list prices for a German merchant, rounded half up to the cent once.
 
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,7 @@ impl Route {
         Route::AppStore,
     ];
 
-    /// The merchants of record of TAX-PLAN.md §14.
+    /// The merchants of record of PRICES.md §32.
     pub const MOR: [Route; 4] = [
         Route::StripeManagedPayments,
         Route::Paddle,
@@ -110,7 +110,7 @@ pub fn fee(route: Route, gross: Cents) -> Cents {
 }
 
 /// The gross revenue a month above which doing the VAT ourselves by `ours` costs less than
-/// selling through `mor`, when doing it ourselves costs `yearly_cost` more a year (TAX-PLAN.md
+/// selling through `mor`, when doing it ourselves costs `yearly_cost` more a year (PRICES.md
 /// §14): `yearly_cost x price / (12 x (fee(mor) - fee(ours)))`. `None` when the merchant of record
 /// is not dearer per payment.
 #[must_use]

@@ -3,8 +3,7 @@
 This is the one status document of `iso/`, `apps/azctl/` and `local/`: what the system is, what is built and
 proven, what is left in order, and the design decisions it is built on. The storage design itself (the cluster
 map, placement, parity, the ack rule, repair, the disk lifecycle, the on-disk layout, the growth stages, the
-costs) is [monetization5.md](../planning/monetization5.md); the decisions of
-[DECISIONS-2026-10-14](../planning/research/DECISIONS-2026-10-14.md) and later beat anything older. Every open
+costs) is [architecture.md](../planning/architecture.md); its decisions beat anything older. Every open
 item, row by row, is in [notes/LEDGER.md](../notes/LEDGER.md) (ids like ST-09 are its rows; ids like B01 or M33
 are rows of the readiness audit [notes/audits/ENTERPRISE27.md](../notes/audits/ENTERPRISE27.md)). When this file and the code
 disagree, the code wins and this file is the one to fix.
@@ -37,7 +36,7 @@ registry-file gate matched every `remove_file(` line, and a few blind-written te
 the merges:** the Linux unit tests (colima), the AzCtl app and its tests, the regeneration of `docs/COMMANDS.md`, a
 release build, the chaos catalogues and the e2e suites.
 
-**The review loop** (the full count is [notes/audits/REVIEW-LOOP-2026-11-04.md](../notes/audits/REVIEW-LOOP-2026-11-04.md)):
+**The review loop** (the live register is `notes/audits/closeout-2026-11/ISSUES.tsv`):
 the fresh review (REVIEW28) has **never run**. Product code was last reviewed at `0198acea` (REVIEW27) and `76e0a82d`
 (ARCH27's class audits); since then iso and apps changed by +130k/-21k lines (the refactor wave alone +87k/-15k), so a
 review today would still find MAJOR findings, mostly in code of the last 48 hours. The position: reviews done ->
@@ -135,7 +134,7 @@ round (section 3.1) runs everything again.
 | Off-site audit (read back, gaps written again) and the restore announced to clients | built, never run (ST-26, ST-27) | `s3d/offsite_audit.rs`, `s3d/offsite.rs` |
 | Control database backup: the servers named in `turso_export_nodes` export it daily into the off-site copy, encrypted to the operator (B10); `azctl backup export`, `drill`, `restore`; AzCtl's Backups step | `backup` proven with a throwaway secrets repo; the server's daily export built, not run | `s3d/turso_export.rs`, `ctl/backup.rs` |
 | Unpaid drives: writable 14 days, read-only 90 days, then locked (day 104); the manual archive to one offline disk and back (`azctl archive`) | built; the archive cycle has not run end to end; no AzCtl page | `azlin-token`, `ctl/archive.rs` |
-| Client-side coding (mode a, P7), configurable k+m (ST-30) | designed only | monetization5 §3.2 |
+| Client-side coding (mode a, P7), configurable k+m (ST-30) | designed only | architecture.md §2.6, §2.10 |
 
 **How it was proven:**
 - **Process stack, stage 0** (`azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12`): the E2E
@@ -203,7 +202,7 @@ one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the s
 
 ## 3. What is open, in order
 
-The goal is about 100 paying users on one rented server ([roadmap-v1.md](../planning/roadmap-v1.md)); the owner's
+The goal is about 100 paying users on one rented server ([architecture.md](../planning/architecture.md) §11); the owner's
 focus is a system that works, is secure and keeps its backups.
 
 ### 3.1 Before the server, on the local stack
@@ -220,9 +219,9 @@ focus is a system that works, is secure and keeps its backups.
    pulled disk, EIO, throttle, latency, stage 1' with three VMs, netem, datacenter loss, the upgrade gate, the
    restore as of a time, and the x86 image booted as the T640.
 4. **Delete the block store** (ST-09): make stage 0 the default of `azctl dev up` and `local/up.sh`, move the
-   remaining suites onto the map, then remove the block code (monetization5 §11.4).
+   remaining suites onto the map, then remove the block code (architecture.md §9.1).
 5. **Payments:** each adapter, and the pay site's Stripe card page (`crates/azlin-token/pages/`), against its
-   provider's test mode once the accounts exist ([PAYMENTS-SETUP.md](docs/PAYMENTS-SETUP.md)); renewal in
+   provider's test mode once the accounts exist ([PRICES.md](docs/PRICES.md) §13); renewal in
    AzDrive (azul).
 6. **Prices:** which ladder to sign is the owner's call; the ladder function's stage costs are placeholders
    (FT-01, FT-02, [PRICES.md](docs/PRICES.md)).
@@ -233,7 +232,7 @@ focus is a system that works, is secure and keeps its backups.
 ### 3.2 Needs the owner
 
 - **The server:** ask the provider about HBA mode, the disk and SSD models, virtual media, traffic and adding
-  disks (monetization5 §0.3), then rent it. Then capture its profile (`azctl profile capture`), the P0
+  disks (architecture.md O16), then rent it. Then capture its profile (`azctl profile capture`), the P0
   measurements ([STORE-V2-P0.md](docs/STORE-V2-P0.md)), burn-in, a soak and a restore drill on it, and the first
   real kexec (ST-11). The sequence is [RUNBOOKS.md](docs/RUNBOOKS.md) "The first server (stage 0)".
 - **The off-site target:** any WebDAV server at a provider other than the server's (D-05,
@@ -251,7 +250,7 @@ focus is a system that works, is secure and keeps its backups.
 ### 3.3 After the first 100 users
 
 The GC's Bloom sweep (the rest of P6), client-side coding (mode a, P7), three datacenters (P8, stage 1'),
-configurable k+m per cluster (ST-30): monetization5 §8.6, §3.2, §9.
+configurable k+m per cluster (ST-30): architecture.md §2.10, §2.16.
 
 ## 4. The design around the store
 
@@ -275,7 +274,7 @@ configurable k+m per cluster (ST-30): monetization5 §8.6, §3.2, §9.
 | 2 | 3 datacenters x 2 servers | 2 / 1 / 1 | 1 datacenter, or any 2 servers |
 | 3 | 3 datacenters x 3 servers | 2 / 1 / 1 | as stage 2; a lost server rebuilds inside its datacenter |
 
-Two servers is skipped: 4+2 with at most two shards per server needs three. monetization5 §9 has the numbers.
+Two servers is skipped: 4+2 with at most two shards per server needs three. architecture.md §2.17 has the numbers.
 
 ### 4.2 Writes, reads, metadata
 
@@ -350,7 +349,7 @@ A change needs the owner's decision and a line here. Code and docs cite these nu
 | D16 | Faster transfers come from parallel multipart uploads and ranged downloads; device-to-device sync over iroh later |
 | D17 | Compression and encryption on the client only, on by default: whole-file transforms, then per-1-MiB-segment compression, then XChaCha20-Poly1305 with a random key per file and random object keys. Savings are advertised per file type and per user, never as a general factor |
 | D18 | Each bucket holds an encrypted metadata repository (a write-ahead log updated by compare-and-swap); devices sync it with conditional GETs. No List, no server logic |
-| D19 | Payment methods come from the registry per country (azul `examples/azul-pay-methods`, [PAYMENT-METHODS.md](docs/PAYMENT-METHODS.md)): cards, SEPA direct debit, local methods, vouchers, cash by post. Payment details are entered on the provider's own page or fields, never in our code |
+| D19 | Payment methods come from the registry per country (azul `examples/azul-pay-methods`, [PRICES.md](docs/PRICES.md)): cards, SEPA direct debit, local methods, vouchers, cash by post. Payment details are entered on the provider's own page or fields, never in our code |
 | D20 | Credentials live in `drives.json` (nothing secret) and the OS keyring (the secrets) |
 | D21 | No caching of drive objects at the edge; public links get their own proxied hostname |
 | D22 | No customer-facing database; clients use S3 only |

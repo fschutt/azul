@@ -1,8 +1,8 @@
-//! The standard VAT rates of the 27 member states with their effective dates (TAX-PLAN.md §4).
+//! The standard VAT rates of the 27 member states with their effective dates (PRICES.md §20).
 //!
 //! Storage is an electronically supplied service at the standard rate everywhere (Annex I point
 //! (1) of Implementing Regulation 282/2011). The table starts on 2023-01-01; every later row is a
-//! change with its source (the keys of TAX-PLAN.md's Sources). A new row is added, reviewed like
+//! change with its source (the keys of PRICES.md's Sources). A new row is added, reviewed like
 //! any code, before a change takes effect; `azctl finance rates --check` compares it with TEDB.
 
 use serde::Serialize;
@@ -111,7 +111,7 @@ fn changes() -> Vec<RateChange> {
 }
 
 /// The changes of `country`'s rate that take effect after `from` and on or before `to`: what a
-/// period paid on `from` and running until `to` straddles (TAX-PLAN.md §6).
+/// period paid on `from` and running until `to` straddles (PRICES.md §22).
 #[must_use]
 pub fn changes_within(country: Country, from: Day, to: Day) -> Vec<RateChange> {
     let VatArea::Eu(ms) = country::vat_area(country) else {

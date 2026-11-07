@@ -25,7 +25,7 @@ use azlin_proto::control::rows::row_status;
 
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
 
-/// Azlin's own VAT records (iso/docs/TAX-PLAN.md §13), applied after [`SCHEMA_SQL`].
+/// Azlin's own VAT records (iso/docs/PRICES.md §31), applied after [`SCHEMA_SQL`].
 pub const TAX_SQL: &str = include_str!("../../../../schema/tax.sql");
 
 /// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.

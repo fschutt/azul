@@ -1,7 +1,7 @@
 //! Days, months, quarters and years (UTC), and the German working days a deadline moves to.
 //!
 //! The payment side stores days only (D37; AZLINSEC17 keeps day starts in UTC), so a booking's day
-//! is the UTC calendar day of its payment (TAX-PLAN.md §6) and every period is a range of days.
+//! is the UTC calendar day of its payment (PRICES.md §22) and every period is a range of days.
 
 use std::fmt;
 

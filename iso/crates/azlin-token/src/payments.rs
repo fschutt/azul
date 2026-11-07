@@ -581,7 +581,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         return Err(Response::error(400, "cash_unavailable", why));
     }
     let amount = priced.amount;
-    // TAX-PLAN §3: the evidence and the VAT the order screen shows; a blocked country stops here
+    // PRICES §18: the evidence and the VAT the order screen shows; a blocked country stops here
     let vat = crate::tax::provisional(
         &svc.db,
         req,
@@ -1334,7 +1334,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
             CheckoutStatusWire::Unknown
         }
     };
-    // TAX-PLAN §7: the receipt's fields once the sale is booked
+    // PRICES §22: the receipt's fields once the sale is booked
     let receipt = crate::tax::receipt(&svc.db, id).await.map_err(db_err)?;
     if let Some(receipt) = receipt {
         match serde_json::from_value::<ReceiptWire>(receipt) {

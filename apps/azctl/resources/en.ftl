@@ -2503,6 +2503,7 @@ azctl-alerts-expire-tip = Ends the silence now; what it held back goes out at th
 ## Help
 azctl-help-section-using = Using AzCtl
 azctl-help-section-happen = What can happen
+azctl-help-section-architecture = Architecture
 
 ## Facts in rows (the run-on sentences, split)
 azctl-connections-signups = Signups (24 h)

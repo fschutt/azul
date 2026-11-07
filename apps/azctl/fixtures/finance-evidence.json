@@ -5,4 +5,4 @@
   {"seq":3,"day":"2026-10-05","kind":"sale","checkout_id":"ck_2026-10-05_499","country":"FR","scheme":"oss","rate_permille":200,"gross_cents":499,"net_cents":416,"vat_cents":83,"month":"2026-10","quarter":"2026-Q4","corrects_period":null,"evidence":"FR,DE,LT","rule":"declared_fallback","conflict":true,"service":"Azlin Storage 1TB, 1 month","provider_ref":null}],
  "blocked":[{"seq":4,"day":"2026-10-06","kind":"sale","checkout_id":"ck_2026-10-06_4990","country":"GB","scheme":"non_eu","rate_permille":0,"gross_cents":4990,"net_cents":4990,"vat_cents":0,"month":"2026-10","quarter":"2026-Q4","corrects_period":null,"evidence":"GB,GB,GB","rule":"two_items","conflict":false,"service":"Azlin Storage 1TB, 12 months","provider_ref":null}],
  "rules":{"declared_fallback":1,"two_items":3},
- "notes":["Two of three country codes decide; under our uniform prices the declared country is the fallback when all differ (TAX-PLAN.md §3)."]}
+ "notes":["Two of three country codes decide; under our uniform prices the declared country is the fallback when all differ (PRICES.md §19)."]}

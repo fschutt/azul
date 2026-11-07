@@ -20,6 +20,18 @@ fn every_part_has_a_title_in_both_languages() {
     azul_appkit::l10n::set_locale("en-US");
 }
 
+/// The third part is the architecture document, the same in every language.
+#[test]
+fn the_third_part_is_the_architecture() {
+    assert_eq!(crate::pages::HELP_SECTIONS[ARCHITECTURE_SECTION].title, "azctl-help-section-architecture");
+    assert!(ARCHITECTURE.starts_with("# Azlin architecture"));
+    for locale in ["en-US", "de-DE"] {
+        azul_appkit::l10n::set_locale(locale);
+        assert_eq!(markdown(ARCHITECTURE_SECTION), ARCHITECTURE);
+    }
+    azul_appkit::l10n::set_locale("en-US");
+}
+
 /// The Help page sends the operator to a page or a button, never to an azctl command in a
 /// terminal.
 #[test]

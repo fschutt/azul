@@ -101,7 +101,7 @@ the lossy case.
   directly; `azctl test client --iroh` passes them as `AZLIN_IROH_NODE` / `AZLIN_IROH_ADDR`.
 - Not yet: the binary size and idle CPU with the feature on real hardware (the image binaries build with it,
   below); relay or hole-punched reachability from another network (the default stays n0's public relays: no
-  Azlin relay is hosted, DECISIONS-2026-10-15); CPU and MB/s numbers for §9.
+  Azlin relay is hosted, owner); CPU and MB/s numbers for §9.
 
 ## 3. Integrating AzDrive: the `azcloud-api` crate
 

@@ -1,4 +1,4 @@
-//! Booking a payment event (TAX-PLAN.md §2, §3, §6): a paid event with its checkout's facts and
+//! Booking a payment event (PRICES.md §18, §18, §21): a paid event with its checkout's facts and
 //! evidence becomes a journal entry with its scheme, country, rate, split and periods; a reversal
 //! becomes the mirrored entry.
 //!
@@ -33,7 +33,7 @@ pub struct SaleInput {
     pub tier: String,
     pub months: i64,
     pub evidence: Evidence,
-    /// A business buyer's VAT ID; `None` for consumers (everyone without one, TAX-PLAN.md §1).
+    /// A business buyer's VAT ID; `None` for consumers (everyone without one, PRICES.md §17).
     pub business_vat_id: Option<String>,
     /// The reference of the VIES check that confirmed `business_vat_id`. Reverse charge needs
     /// it: an ID nobody confirmed is booked as the consumer's sale it may be, with its VAT
@@ -48,14 +48,14 @@ pub struct SaleInput {
 /// What a booking depends on besides the sale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Context {
-    /// The day the OSS registration took effect (TAX-PLAN.md §2); `None`: the EUR 10,000
+    /// The day the OSS registration took effect (PRICES.md §18); `None`: the EUR 10,000
     /// threshold applies.
     pub oss_since: Option<Day>,
     /// The cross-border EU B2C totals before this sale.
     pub totals: YearTotals,
 }
 
-/// Books a sale (TAX-PLAN.md §2 table): a German buyer or one under the threshold at German VAT,
+/// Books a sale (PRICES.md §18 table): a German buyer or one under the threshold at German VAT,
 /// another EU consumer at that member state's rate through the OSS, an EU business with a VAT ID
 /// by reverse charge, everyone else outside German VAT.
 #[must_use]
@@ -95,7 +95,7 @@ pub fn book_sale_with(s: &SaleInput, ctx: &Context, registered: &[(Country, u32)
     entry
 }
 
-/// A consumer's sale in `country` (TAX-PLAN.md §2): Germany, another member state (under the
+/// A consumer's sale in `country` (PRICES.md §18): Germany, another member state (under the
 /// threshold at German VAT, else through the OSS), or outside the EU VAT area. Without any
 /// evidence it is booked in Germany, for review.
 fn consumer(

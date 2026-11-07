@@ -1,4 +1,4 @@
-//! The garbage collection's delete queues (M31, OD10; monetization5 §8.6).
+//! The garbage collection's delete queues (M31, OD10; planning/architecture.md §2.16).
 //!
 //! The metadata group knows exactly which chunks nobody references any more. A purge, a part
 //! sent again or an aborted upload drops a placed chunk's last reference and queues it in

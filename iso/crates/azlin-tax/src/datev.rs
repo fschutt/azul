@@ -1,11 +1,11 @@
-//! The DATEV-Format "Buchungsstapel" for the tax advisor (TAX-PLAN.md §12): format version 700,
+//! The DATEV-Format "Buchungsstapel" for the tax advisor (PRICES.md §30): format version 700,
 //! category 21, format version 13, 125 columns; `;`-separated, quoted text, decimal comma, CRLF,
 //! Windows-1252. One batch never spans two fiscal years (the Belegdatum carries no year).
 //!
 //! The header layout and the column headings follow DATEV's own sample files as copied by
 //! `@seamless-engineering/datev-extf` 0.1.0 (MIT, checked against DATEV's material on
 //! 2026-09-25). The accounts and tax keys are settings whose defaults the advisor must confirm
-//! (TAX-PLAN.md §16 item 15); the first export goes through a test import.
+//! (PRICES.md §35.2 item 15); the first export goes through a test import.
 
 use serde::{Deserialize, Serialize};
 

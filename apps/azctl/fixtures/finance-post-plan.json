@@ -1,4 +1,4 @@
 {"contract":1,"command":"finance post","env":"dev","at":1791590400,
  "action":"finance post","dry_run":true,"summary":"Post 2 payment event(s) into the tax journal",
- "steps":["book every paid and reversal event after the journal's last one, in order, sealed into the hash chain (TAX-PLAN.md §11)","the token server's tick does the same on its own; this catches up"],
+ "steps":["book every paid and reversal event after the journal's last one, in order, sealed into the hash chain (PRICES.md §29)","the token server's tick does the same on its own; this catches up"],
  "warnings":[],"costs_money":false,"destructive":false,"done":false,"details":{"pending":2},"result":null}

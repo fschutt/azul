@@ -6,7 +6,7 @@ real disks. This is the list to run on the rented Dell T640 (12 x 16 TB SATA HDD
 kernel and the date.
 
 None of it has run yet: the server is not rented, and its hardware profile (`t640-x86-v4-xfs12disk`) is a
-draft until it is captured on the machine ([../STATUS.md](../STATUS.md) §3.2). Until then the defaults are the estimates of monetization5 §5.7, §7 and §9.2.
+draft until it is captured on the machine ([../STATUS.md](../STATUS.md) §3.2). Until then the defaults are the estimates of planning/architecture.md §2.13, §2.15 and §2.17.
 
 ## Setup
 

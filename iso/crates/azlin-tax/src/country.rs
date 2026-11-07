@@ -1,4 +1,4 @@
-//! Country codes (ISO 3166-1 alpha-2) and the EU VAT area (Art. 6 and 7 VAT Directive; TAX-PLAN.md
+//! Country codes (ISO 3166-1 alpha-2) and the EU VAT area (Art. 6 and 7 VAT Directive; PRICES.md
 //! §4). Evidence, rates and returns all work from these two letters, never from an address (D37).
 
 use std::fmt;

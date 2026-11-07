@@ -1,4 +1,4 @@
-//! `azctl finance` (iso/docs/TAX-PLAN.md §15): Azlin's own VAT from the tax journal - revenue by
+//! `azctl finance` (iso/docs/PRICES.md §33): Azlin's own VAT from the tax journal - revenue by
 //! period and country, the UStVA's Kennzahlen, the OSS return and its BZSt CSV, the DATEV batch
 //! for the tax advisor, the evidence check, the rates table and its check against TEDB, the
 //! filing calendar with the amounts to pay, the costs, and a revenue-vs-cost projection against
@@ -53,7 +53,7 @@ pub struct FinanceConfig {
     pub jurisdictions: super::abroad::JurisdictionsConfig,
 }
 
-/// How the returns are filed (TAX-PLAN.md §9).
+/// How the returns are filed (PRICES.md §27).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilingConfig {
@@ -75,7 +75,7 @@ impl Default for FilingConfig {
     }
 }
 
-/// The costs besides the servers azctl reads from the server providers' APIs (TAX-PLAN.md §15).
+/// The costs besides the servers azctl reads from the server providers' APIs (PRICES.md §33).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CostConfig {
@@ -299,7 +299,7 @@ pub fn prepaid_of(filings: &[FiledRow], year: i64) -> Cents {
 }
 
 /// What was declared for each member state and quarter: every filed OSS return's lines and the
-/// corrections it filed (what a later correction's CSV row needs, TAX-PLAN.md §9). A quarter
+/// corrections it filed (what a later correction's CSV row needs, PRICES.md §27). A quarter
 /// recorded twice counts once, its newest row.
 pub fn declared_from(filings: &[FiledRow]) -> Vec<Declared> {
     let mut out = Vec::new();
@@ -413,7 +413,7 @@ fn deadline_row(
     }
 }
 
-/// The upcoming deadlines (TAX-PLAN.md §9) with their amounts and whether they were filed.
+/// The upcoming deadlines (PRICES.md §27) with their amounts and whether they were filed.
 pub fn deadline_rows(
     today: Day,
     cfg: &FinanceConfig,
@@ -433,7 +433,7 @@ pub fn oss_since(settings: &BTreeMap<String, String>) -> Option<Day> {
     settings.get("oss_since").and_then(|v| Day::parse(v))
 }
 
-/// A country's checkout policy: its `policy:<CC>` setting, else the launch default (TAX-PLAN.md
+/// A country's checkout policy: its `policy:<CC>` setting, else the launch default (PRICES.md
 /// §8).
 pub fn policy_of(settings: &BTreeMap<String, String>, country: Country) -> foreign::Policy {
     let key = format!("{}{country}", azlin_token::tax::POLICY_PREFIX);
@@ -456,7 +456,7 @@ pub struct SummaryDoc {
     pub vat_cents: Cents,
     pub sales: usize,
     pub reversals: usize,
-    /// Sales whose evidence needs the advisor's look (TAX-PLAN.md §3).
+    /// Sales whose evidence needs the advisor's look (PRICES.md §19).
     pub review: usize,
     pub conflicts: usize,
     /// The EUR 10,000 and EUR 100,000 thresholds.
@@ -469,7 +469,7 @@ pub struct SummaryDoc {
     pub notes: Vec<String>,
 }
 
-/// The summary of `year` (TAX-PLAN.md §15).
+/// The summary of `year` (PRICES.md §33).
 pub fn summary_doc(
     entries: &[Entry],
     year: i64,
@@ -487,14 +487,14 @@ pub fn summary_doc(
          days and provider references, never a name, an email, an address or a drive."
             .to_string(),
         "azctl prepares the returns; you file them in Mein ELSTER and the BZSt portal and pay \
-         (TAX-PLAN.md §10). Not legal or tax advice: TAX-PLAN.md §16 lists what the tax advisor \
+         (PRICES.md §28). Not legal or tax advice: PRICES.md §35.2 lists what the tax advisor \
          must confirm."
             .to_string(),
     ];
     if since.is_none() {
         notes.push(
             "No OSS registration recorded: EU consumers are taxed in Germany while the EUR \
-             10,000 threshold holds (`finance settings --oss-since YYYY-MM-DD`, TAX-PLAN.md §2)."
+             10,000 threshold holds (`finance settings --oss-since YYYY-MM-DD`, PRICES.md §18)."
                 .to_string(),
         );
     }
@@ -528,7 +528,7 @@ pub fn summary_doc(
 }
 
 /// Every country outside the EU we sold to in the last 12 months, against its threshold and its
-/// window (TAX-PLAN.md §8).
+/// window (PRICES.md §24).
 fn foreign_statuses(
     entries: &[Entry],
     today: Day,
@@ -586,7 +586,7 @@ pub struct UstvaDoc {
     pub by_settlement: Vec<i64>,
 }
 
-/// The UStVA of `period` (TAX-PLAN.md §9) with only Kz 66 given for the purchase side.
+/// The UStVA of `period` (PRICES.md §27) with only Kz 66 given for the purchase side.
 #[cfg(test)]
 pub fn ustva_doc(
     entries: &[Entry],
@@ -842,7 +842,7 @@ pub struct OssDoc {
     pub notes: Vec<String>,
 }
 
-/// The OSS return of `quarter` (TAX-PLAN.md §9).
+/// The OSS return of `quarter` (PRICES.md §27).
 pub fn oss_doc(
     entries: &[Entry],
     quarter: Quarter,
@@ -864,7 +864,7 @@ pub fn oss_doc(
         format!(
             "Transfer EUR {total} to the Bundeskasse with the return's reference number and the \
              period so that it arrives by {due}: this deadline does not move off weekends \
-             (TAX-PLAN.md §9). Then record it: finance filed oss {quarter} --reference ..."
+             (PRICES.md §27). Then record it: finance filed oss {quarter} --reference ..."
         ),
     ];
     if ret.nil {
@@ -1210,14 +1210,14 @@ pub struct EvidenceDoc {
     pub review: Vec<EntryRow>,
     /// Sales where an item named another country.
     pub conflicts: Vec<EntryRow>,
-    /// Sales booked in a country we block (a manipulated checkout; refund by hand, TAX-PLAN.md §8).
+    /// Sales booked in a country we block (a manipulated checkout; refund by hand, PRICES.md §24).
     pub blocked: Vec<EntryRow>,
     /// Sales per resolution rule.
     pub rules: BTreeMap<String, usize>,
     pub notes: Vec<String>,
 }
 
-/// The evidence of the sales of the last `days` days (TAX-PLAN.md §3, §8).
+/// The evidence of the sales of the last `days` days (PRICES.md §19, §23).
 pub fn evidence_doc(
     entries: &[Entry],
     today: Day,
@@ -1253,11 +1253,11 @@ pub fn evidence_doc(
         rules,
         notes: vec![
             "Two of three country codes decide; under our uniform prices the declared country is \
-             the fallback when all differ (TAX-PLAN.md §3). Review these with the tax advisor \
+             the fallback when all differ (PRICES.md §19). Review these with the tax advisor \
              periodically (§16 item 4)."
                 .to_string(),
             "A sale in a blocked country means a manipulated checkout: refund it at the provider \
-             (TAX-PLAN.md §8)."
+             (PRICES.md §24)."
                 .to_string(),
         ],
     }
@@ -1275,7 +1275,7 @@ pub struct RateLine {
     pub source: String,
 }
 
-/// A prepaid sale whose period straddles a rate change of its country (TAX-PLAN.md §6).
+/// A prepaid sale whose period straddles a rate change of its country (PRICES.md §22).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct StraddleRow {
     pub seq: i64,
@@ -1563,7 +1563,7 @@ pub fn journal_vat(entries: &[Entry], today: Day) -> Option<u32> {
 
 /// The projection of `cfg.project` with `o` applied, priced by `ladder` (the active signed one),
 /// against `monthly_costs` (servers and items) and the configured compliance and per-TB costs
-/// (TAX-PLAN.md §14, §15).
+/// (PRICES.md §32, §30).
 pub fn project_doc(
     cfg: &FinanceConfig,
     o: &ProjectOverrides,
@@ -1645,7 +1645,7 @@ pub fn project_doc(
             money::euros(costs.compliance_yearly_cents)
         ),
         "The merchant-of-record rows sell the same months through Stripe Managed Payments, \
-         Paddle, Polar or Creem: their fees instead of ours and no compliance cost (TAX-PLAN.md \
+         Paddle, Polar or Creem: their fees instead of ours and no compliance cost (PRICES.md \
          §14)."
             .to_string(),
     ];
@@ -1685,7 +1685,7 @@ pub fn deadlines_doc(
         deadlines: deadline_rows(today, cfg, settings, entries, filings),
         notes: vec![
             "The UStVA's 10th and the ZM's 25th move to the next working day (§ 108 (3) AO); the \
-             OSS return and its payment at the end of the month do not (TAX-PLAN.md §9)."
+             OSS return and its payment at the end of the month do not (PRICES.md §27)."
                 .to_string(),
             "Record each filing with `finance filed <kind> <period> --reference ..`: later OSS \
              corrections need the figures as filed."
@@ -1984,7 +1984,7 @@ pub async fn datev(ctl: &Ctl, from: &str, to: &str, file: &str) -> anyhow::Resul
         notes: vec![
             "A DATEV-Format Buchungsstapel (EXTF 700, format version 13, Windows-1252): the \
              advisor imports it. The accounts and tax keys are finance.toml's [datev]: confirm \
-             them with the advisor and test-import the first batch (TAX-PLAN.md §12)."
+             them with the advisor and test-import the first batch (PRICES.md §30)."
                 .to_string(),
         ],
     })
@@ -2162,7 +2162,7 @@ pub async fn post(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
     let mut a = Action::new("finance post", dry_run, summary);
     a.steps.push(
         "book every paid and reversal event after the journal's last one, in order, sealed into \
-         the hash chain (TAX-PLAN.md §11)"
+         the hash chain (PRICES.md §29)"
             .into(),
     );
     let tick = "the token server's tick does the same on its own; this catches up";
@@ -2826,7 +2826,7 @@ pub async fn set_settings(
         act.warnings.push(
             "the OSS registration's first day: from it every EU consumer's sale is taxed in the \
              buyer's country (the EUR 10,000 threshold is waived, binding for two calendar \
-             years; TAX-PLAN.md §2). Register at the BZSt first."
+             years; PRICES.md §18). Register at the BZSt first."
                 .into(),
         );
     }

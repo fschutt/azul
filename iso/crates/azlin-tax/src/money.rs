@@ -1,5 +1,5 @@
 //! Cents, the VAT inside a gross price, and the number formats the returns and DATEV want
-//! (TAX-PLAN.md §5).
+//! (PRICES.md §21).
 
 use serde::{Deserialize, Serialize};
 
@@ -161,7 +161,7 @@ pub fn vat_in_gross(gross: Cents, permille: u32) -> Cents {
     div_round(i128::from(gross) * rate, 1000 + rate) as Cents
 }
 
-/// `gross` split at `permille` (TAX-PLAN.md §5): the VAT rounded, the net the rest.
+/// `gross` split at `permille` (PRICES.md §21): the VAT rounded, the net the rest.
 #[must_use]
 pub fn split_gross(gross: Cents, permille: u32) -> Split {
     let vat = vat_in_gross(gross, permille);

@@ -1,6 +1,6 @@
 use super::*;
 
-/// TAX-PLAN §14's table: price, then the fee by our card route, our SEPA route, Stripe Managed
+/// PRICES §29's table: price, then the fee by our card route, our SEPA route, Stripe Managed
 /// Payments, Paddle, Polar Starter (EU card) and Creem.
 const TABLE: [(Cents, [Cents; 6]); 12] = [
     (99, [26, 21, 30, 55, 56, 44]),
@@ -39,7 +39,7 @@ fn every_fee_matches_the_plans_table() {
 fn the_other_routes_follow_their_formulas() {
     assert_eq!(fee(Route::StripeSepa, 99), 35);
     assert_eq!(fee(Route::StripeSepa, 34990), 35);
-    // PayPal's micropayment rate wins on small amounts only (CHECKOUT-PLAN §1.2)
+    // PayPal's micropayment rate wins on small amounts only (PRICES §7.2)
     assert_eq!(fee(Route::PaypalMicro, 99), 14);
     assert_eq!(fee(Route::PaypalStandard, 99), 42);
     assert_eq!(fee(Route::PaypalMicro, 2990), 158);

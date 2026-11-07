@@ -10,7 +10,7 @@ fn d(s: &str) -> Day {
 
 #[test]
 fn every_member_state_has_its_standard_rate_on_10_october_2026() {
-    // TAX-PLAN §4, the Your Europe table "Last checked: 13/07/2026" and the dated changes.
+    // PRICES §19, the Your Europe table "Last checked: 13/07/2026" and the dated changes.
     let want = [
         ("AT", 200),
         ("BE", 210),
@@ -117,7 +117,7 @@ fn the_changes_after_a_day_come_in_date_order() {
     let want = "FI 2024-09-01, SK 2025-01-01, EE 2025-07-01, RO 2025-08-01";
     assert_eq!(days.join(", "), want);
     let none = changes_after(d("2026-10-10"));
-    assert!(none.is_empty(), "none enacted (TAX-PLAN §4)");
+    assert!(none.is_empty(), "none enacted (PRICES §19)");
 }
 
 #[test]

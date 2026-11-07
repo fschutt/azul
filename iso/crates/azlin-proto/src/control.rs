@@ -911,7 +911,7 @@ pub struct ControlSnapshot {
     /// map lists. Their buckets, long-lived keys, shares, revocations, link blocks and block
     /// secrets are in the fields above, beside this block's: one metadata group holds every bucket
     /// of the cluster, so its leader stamps their quota wherever it stands, and every server of
-    /// the cluster fronts S3 for them (monetization5.md §8.3). None in a cluster of one block, and
+    /// the cluster fronts S3 for them (planning/architecture.md §2.16). None in a cluster of one block, and
     /// in a cache from before.
     #[serde(default)]
     pub cluster_blocks: Vec<ClusterBlock>,

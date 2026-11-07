@@ -908,7 +908,7 @@ fn the_checkout_answer_carries_its_receipt_and_a_failing_journal_is_a_503() {
 }
 
 /// A French consumer's card payments under checkout `ck_fr`, before any OSS registration: what
-/// the EUR 10,000 threshold decides (TAX-PLAN.md §2).
+/// the EUR 10,000 threshold decides (PRICES.md §18).
 fn french_consumer(events: Vec<Paid>) -> Journal {
     let j = Journal::new();
     j.checkout("ck_fr", 12, "FR", "FR");

@@ -1,7 +1,7 @@
 # Getting started
 
 Everything here runs from `iso/` of `fschutt/azul-apps`. The programs are described in
-[../README.md](../README.md); the storage design is [monetization5.md](../../planning/monetization5.md), what
+[../README.md](../README.md); the storage design is [architecture.md](../../planning/architecture.md), what
 is built and proven [../STATUS.md](../STATUS.md). Commands are listed in full in [COMMANDS.md](COMMANDS.md).
 
 ## 1. Build

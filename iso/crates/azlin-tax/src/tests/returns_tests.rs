@@ -92,7 +92,7 @@ fn the_ustva_puts_german_sales_in_kz_81_oss_and_non_eu_in_kz_45_and_businesses_i
     assert_eq!((september.kz81_euros, september.kz81_tax_cents), (4, 76));
 }
 
-/// TAX-PLAN §9's OSS example: AT, FR (one sale reversed in the quarter, one of the quarter before
+/// PRICES §24's OSS example: AT, FR (one sale reversed in the quarter, one of the quarter before
 /// reversed now), GR, and a German and a Swiss sale that stay out.
 fn quarter_four() -> Vec<Entry> {
     let fr_q3 = sale("FR,FR,FR", 4990, "2026-09-10");

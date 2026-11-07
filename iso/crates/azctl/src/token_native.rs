@@ -933,7 +933,7 @@ mod tests {
         );
     }
 
-    /// The value form is documented (PAYMENTS-SETUP: the Stripe CLI's `whsec_` on the command line)
+    /// The value form is documented (PRICES.md §13: the Stripe CLI's `whsec_` on the command line)
     /// and a base64 key holds '/': neither is a path.
     #[test]
     fn c6_1_the_value_form_still_works() {

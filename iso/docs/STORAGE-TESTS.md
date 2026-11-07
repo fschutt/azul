@@ -1,7 +1,7 @@
 # Storage tests: the v1 store
 
 How the store is tested, layer by layer: what each test injects, what must hold afterwards, how to
-run it, and what is not covered yet. The stages are those of monetization5.md section 9: stage 0 is
+run it, and what is not covered yet. The stages are those of planning/architecture.md sections 2.10 and 2.17: stage 0 is
 one server with 4+2 over its 12 disks (the failure domain is the disk) and an off-site copy of the
 ciphertext over WebDAV; then three servers in three datacenters, three of two, three of three. Every scenario also checks that its fault did not fail
 silently: the event it causes must reach Turso (`node_events`), and where the fault needs a

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-description = "Azlin's own VAT: evidence, rates, the journal, returns, the DATEV export, projections (iso/docs/TAX-PLAN.md)"
+description = "Azlin's own VAT: evidence, rates, the journal, returns, the DATEV export, projections (iso/docs/PRICES.md)"
 
 # Pure: no I/O, no clock, no network. Callers pass the day in. Builds for the Worker (wasm32) too.
 [dependencies]

@@ -1,4 +1,4 @@
-//! The filing calendar (TAX-PLAN.md §9): the UStVA on the 10th after its period (a month later
+//! The filing calendar (PRICES.md §27): the UStVA on the 10th after its period (a month later
 //! with the Dauerfristverlängerung), moved to the next working day (§ 108 (3) AO); the OSS return
 //! and its payment at the end of the month after the quarter, never moved; the ZM on the 25th day
 //! after the quarter; the annual VAT return on 31 July of the following year. For a company also

@@ -334,7 +334,7 @@ pub enum RaftRequest {
         cap_bytes: u64,
         inner: Box<RaftRequest>,
     },
-    /// The garbage collection's end of its delete queues (M31, monetization5 §8.6): the rows of
+    /// The garbage collection's end of its delete queues (M31, planning/architecture.md §2.16): the rows of
     /// `deletes` (chunks nobody references, refcount 0) and `orphans` (sessions that ended
     /// without a commit) queued before `before` go. Every server dropped their shards long
     /// before (it does so within minutes of the row); a server that was down all that time

@@ -4,7 +4,7 @@ Everything under `iso/` is the storage node (a bootable image whose one program 
 tool `azctl` (CLI and library), the token server and the Cloudflare Workers. Servers with about 12 HDDs boot the
 image; a signed cluster map places every chunk's 4+2 shards across their disks; the first stage is one server
 with an off-site copy. What it is, what works, what is open and the design decisions: [STATUS.md](STATUS.md).
-The storage design: [monetization5.md](../planning/monetization5.md).
+The storage design, with every decision and its reason: [architecture.md](../planning/architecture.md).
 
 | Program | Built as | What |
 |---|---|---|
@@ -124,12 +124,7 @@ Every suite: [docs/TESTING.md](docs/TESTING.md); the v1 store's catalogue: [docs
 | [STORE-V2-P0.md](docs/STORE-V2-P0.md) | what to measure on the real server before the store's defaults are fixed |
 | [FULLSIM.md](docs/FULLSIM.md) | the whole product on one machine: buying, storing and reading back with AzDrive |
 | [HARDCODED.md](docs/HARDCODED.md) | values fixed in code, and what replaces them on the local stack |
-| [PRICES.md](docs/PRICES.md) | signed price ladders, price locks, the capacity gate |
-| [CHECKOUT-PLAN.md](docs/CHECKOUT-PLAN.md) | payment providers, the in-app checkout, the provider adapters |
-| [PAYMENT-METHODS.md](docs/PAYMENT-METHODS.md) | payment methods per country and the methods registry |
-| [PAYMENTS-SETUP.md](docs/PAYMENTS-SETUP.md) | setting up the payment providers: sandbox, test mode, live |
-| [TAX-PLAN.md](docs/TAX-PLAN.md) | VAT, returns and bookkeeping without a merchant of record |
-| [TAX-COUNTRIES.md](docs/TAX-COUNTRIES.md) | the tax rules per jurisdiction behind `jurisdictions.toml` |
+| [PRICES.md](docs/PRICES.md) | everything with money: the signed price table, price locks, the capacity gate, costs, payment providers and methods, setting them up, the checkout, VAT, the tax rules per jurisdiction behind `jurisdictions.toml`, returns and the books |
 | [REVIEW27-TESTS.md](docs/REVIEW27-TESTS.md) | the storage v1 review's findings and their regression tests |
 | [REVIEW-2026-10.md](docs/REVIEW-2026-10.md) | the October security and privacy review (F1-F37), each finding with its fix |
 | [REVIEW-AZCTL-2026-10.md](docs/REVIEW-AZCTL-2026-10.md) | the October review of azctl and the workspace's duplications |

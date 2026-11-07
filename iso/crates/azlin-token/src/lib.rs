@@ -1190,7 +1190,7 @@ impl<H: HttpPost> Service<H> {
             .apply_schema(SCHEMA_SQL)
             .await
             .map_err(|e| e.to_string())?;
-        // TAX-PLAN §13: the tax tables
+        // PRICES §28: the tax tables
         tax::ensure_tables(&self.db)
             .await
             .map_err(|e| e.to_string())?;
@@ -1205,7 +1205,7 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, the tax
-    /// journal (TAX-PLAN §11), sealed signups past their 30 days, the drive pool (D37), its own
+    /// journal (PRICES §26), sealed signups past their 30 days, the drive pool (D37), its own
     /// events past theirs, the reports, the upkeep, the certificates, the providers' reconcile.
     /// Only the scheduler runs it ([`SchedulerToken`]): a request that ran it would wait for
     /// all of it, outbound calls included.
@@ -1274,7 +1274,7 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = archive::lock_lapsed(self, now).await {
             fail(format!("expiry: {}", error_code(&e)));
         }
-        // TAX-PLAN §11: the payment events into the journal, at most a tick behind; a run that
+        // PRICES §26: the payment events into the journal, at most a tick behind; a run that
         // fails, or events that stay behind, reach the watcher (REVIEW28 T2-4)
         for what in tax::tick(&self.db, now).await {
             fail(what);
