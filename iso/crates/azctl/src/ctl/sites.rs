@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::operation::{self, OpKind, Operation};
 use super::ops::Ops;
 use super::out::{self, Action};
 use super::target::{self, Claim, Intent, Target, TargetKind, Targets};
@@ -236,13 +237,22 @@ pub async fn placements(ops: &Ops) -> anyhow::Result<Vec<Placement>> {
 /// The block new buckets go to: the best score among the local, non-draining blocks with weight > 0
 /// (§7.3: the block with the most free space; §7.14: scaled by the site preference).
 pub async fn pick_block(ops: &Ops, exclude: Option<i64>) -> anyhow::Result<Block> {
-    placements(ops)
-        .await?
-        .into_iter()
-        .filter(|p| p.score() >= 0 && Some(p.block.id) != exclude)
+    let ps = placements(ops).await?;
+    best_block(&ps, exclude.as_slice())
+        .map(|p| p.block.clone())
+        .ok_or_else(|| anyhow::anyhow!(NO_BLOCK_TAKES_BUCKETS))
+}
+
+const NO_BLOCK_TAKES_BUCKETS: &str =
+    "no block takes new buckets (every block drains, has weight 0, or is an overflow block)";
+
+/// The placement that takes new buckets best (the highest score, none that drains), except the
+/// blocks `not`. Pure: a drain's plan asks it with the draining site's own blocks left out, so it
+/// needs no flag in the database to tell them apart.
+pub fn best_block<'a>(ps: &'a [Placement], not: &[i64]) -> Option<&'a Placement> {
+    ps.iter()
+        .filter(|p| p.score() >= 0 && !not.contains(&p.block.id))
         .max_by_key(|p| p.score())
-        .map(|p| p.block)
-        .ok_or_else(|| anyhow::anyhow!("no block takes new buckets (every block drains, has weight 0, or is an overflow block)"))
 }
 
 pub fn placement_text(ps: &[Placement]) -> String {
@@ -398,7 +408,12 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
 
 /// `site drain <name> [--move] [--finish]`: the site takes no new buckets; `--move` moves every bucket
 /// of its blocks to the best other block (copy + switch, §7.10); `--finish` deletes the old copies
-/// once the 7 days are over (or with `--yes`). Without `--move` only the plan is printed.
+/// once the 7 days are over (or with `--yes`). Without `--move` or `--finish` only the plan is
+/// printed and nothing is changed: the site is not marked draining (REVIEW28 C2-12 - it was, and
+/// `bucket create` stopped placing there while the output said "plan only").
+///
+/// A run holds the site's lease (`site-drain:<site>`) from its first change to its end and goes on
+/// from one bucket to the next only while it is its own (X-AR1-7); a plan holds none.
 pub async fn drain(
     ops: &Ops,
     name: &str,
@@ -407,16 +422,42 @@ pub async fn drain(
     yes: bool,
 ) -> anyhow::Result<()> {
     let ctl = &ops.ctl;
-    set_draining(ctl, name, true).await?;
+    site_by_name(ctl, name).await?;
+    let op =
+        Operation::begin_unless_plan(ctl, OpKind::SiteDrain, name, !(do_move || finish)).await?;
+    let done = drain_held(ops, name, do_move, finish, yes, op.as_ref()).await;
+    operation::end(op).await;
+    done
+}
+
+/// [`drain`] under its lease (`op`: none for the plan).
+async fn drain_held(
+    ops: &Ops,
+    name: &str,
+    do_move: bool,
+    finish: bool,
+    yes: bool,
+    op: Option<&Operation>,
+) -> anyhow::Result<()> {
+    let ctl = &ops.ctl;
+    if do_move || finish {
+        set_draining(ctl, name, true).await?;
+    }
     let ps = placements(ops).await?;
     let here: Vec<&Placement> = ps
         .iter()
         .filter(|p| p.sites.iter().any(|s| s == name))
         .collect();
+    let here_ids: Vec<i64> = here.iter().map(|p| p.block.id).collect();
     let moves = pending_moves(ctl).await?;
     let buckets = ctl.buckets(None).await?;
     say!(
-        "site {name} drains: no new buckets go to {}",
+        "site {name} {}: no new buckets go to {}",
+        if do_move || finish {
+            "drains"
+        } else {
+            "would drain"
+        },
         if here.is_empty() {
             "it (no block has a node there)".to_string()
         } else {
@@ -426,6 +467,8 @@ pub async fn drain(
                 .join(", ")
         }
     );
+    // the best block outside the site: its own blocks are left out by id, whether or not the site
+    // is marked draining yet
     let mut plan: Vec<(Bucket, Block)> = Vec::new();
     for p in &here {
         for b in buckets
@@ -435,10 +478,12 @@ pub async fn drain(
             if moves.contains_key(&b.name) {
                 continue;
             }
-            match pick_block(ops, Some(p.block.id)).await {
-                Ok(dst) if !dst.sites_overlap(&here) => plan.push((b.clone(), dst)),
-                Ok(dst) => say!("  {}: the best destination {} is at the draining site too; add capacity elsewhere first", b.name, dst.name),
-                Err(e) => say!("  {}: {e}", b.name),
+            match best_block(&ps, &here_ids) {
+                Some(dst) => plan.push((b.clone(), dst.block.clone())),
+                None => say!(
+                    "  {}: no block outside {name} takes new buckets; add capacity elsewhere first",
+                    b.name
+                ),
             }
         }
     }
@@ -466,7 +511,7 @@ pub async fn drain(
         );
     }
     if !do_move && !finish {
-        say!("(plan only; `--move` moves the buckets, `--finish` deletes the old copies)");
+        say!("(plan only, nothing was changed; `--move` marks the site draining and moves the buckets, `--finish` deletes the old copies)");
         return Ok(());
     }
     if do_move {
@@ -479,11 +524,14 @@ pub async fn drain(
             "cancelled"
         );
         for (b, dst) in &plan {
+            // between buckets: a run whose lease went to another stops before the next move
+            operation::still(op)?;
             fleet::bucket_move(ctl, &b.name, &dst.name, false, true).await?;
         }
     }
     if finish {
         for (b, (old, _)) in pending_here {
+            operation::still(op)?;
             let to = ctl
                 .buckets(None)
                 .await?
@@ -503,16 +551,6 @@ pub async fn drain(
         }
     }
     Ok(())
-}
-
-trait SitesOverlap {
-    fn sites_overlap(&self, here: &[&Placement]) -> bool;
-}
-
-impl SitesOverlap for Block {
-    fn sites_overlap(&self, here: &[&Placement]) -> bool {
-        here.iter().any(|p| p.block.id == self.id)
-    }
 }
 
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
@@ -896,12 +934,32 @@ pub struct MoveOpts {
 /// with their labels), reboots and waits for `/health`. The node catches up from the Raft log; repair
 /// fetches only what was written while it was away. Without `--keep-data` the slot refills from the
 /// peers like `node replace`.
+///
+/// A run holds the node's lease (`node-provision:<node>`, shared with `node provision`) from its
+/// first read to its end, and goes on from one step to the next only while it is its own
+/// (X-AR1-7); a plan holds none.
 pub async fn node_move(
     cfg: &CtlConfig,
     env: &str,
     ops: &Ops,
     api: &providers::Api,
     o: MoveOpts,
+) -> anyhow::Result<Action> {
+    let op =
+        Operation::begin_unless_plan(&ops.ctl, OpKind::NodeProvision, &o.node, o.dry_run).await?;
+    let done = node_move_held(cfg, env, ops, api, o, op.as_ref()).await;
+    operation::end(op).await;
+    done
+}
+
+/// [`node_move`] under its lease (`op`: none for a plan).
+async fn node_move_held(
+    cfg: &CtlConfig,
+    env: &str,
+    ops: &Ops,
+    api: &providers::Api,
+    o: MoveOpts,
+    op: Option<&Operation>,
 ) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
     let n = ctl.node_by_name(&o.node).await?;
@@ -1037,6 +1095,8 @@ pub async fn node_move(
         o.node
     );
     anyhow::ensure!(confirm(&format!("{}?", a.summary), o.yes)?, "cancelled");
+    // the question may have waited for hours
+    operation::still(op)?;
     let mut p = out::Progress::new();
     // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
     let drained = match admin_post(ops, &n, "/admin/drain", serde_json::json!({})).await {
@@ -1060,21 +1120,37 @@ pub async fn node_move(
         Ok(r) => r,
         Err(e) => {
             if drained {
-                match admin_post(ops, &n, "/admin/undrain", serde_json::json!({})).await {
-                    Ok(_) => p.did(format!(
-                        "undid the drain: {} serves again on its old server",
-                        o.node
-                    )),
-                    Err(u) => p.next(format!(
-                        "{} stays drained ({u:#}): run the move again, or POST /admin/undrain at its admin port",
-                        o.node
-                    )),
+                // only a run whose lease is still its own puts the node back: one that lost it
+                // leaves the node to the run that has the move now
+                let mine = match op {
+                    Some(op) => op.own(ctl, Vec::new()).await.is_ok(),
+                    None => true,
+                };
+                if !mine {
+                    p.next(format!(
+                        "{} stays drained: another run holds the move of {} now",
+                        o.node, o.node
+                    ));
+                } else {
+                    match admin_post(ops, &n, "/admin/undrain", serde_json::json!({})).await {
+                        Ok(_) => p.did(format!(
+                            "undid the drain: {} serves again on its old server",
+                            o.node
+                        )),
+                        Err(u) => p.next(format!(
+                            "{} stays drained ({u:#}): run the move again, or POST /admin/undrain at its admin port",
+                            o.node
+                        )),
+                    }
                 }
             }
             return Err(p.fail(e));
         }
     };
     let ip = ready.ip.clone();
+    // the nodes row is the move's point of no return: it changes only while the lease is this
+    // run's (a stalled run that another took over writes nothing)
+    p.check(operation::still(op))?;
     // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll (signed,
     // AZLINSEC17 fix 5: a node row no generation signed is refused)
     let r = ctl
@@ -1400,3 +1476,7 @@ async fn move_to_server(
         moved_path,
     })
 }
+
+#[cfg(test)]
+#[path = "sites_tests.rs"]
+mod tests;

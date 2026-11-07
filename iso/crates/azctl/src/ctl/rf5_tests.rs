@@ -10,6 +10,7 @@ use azlin_proto::master::MasterKey;
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::rowsig;
 
+use super::super::operation::{OpKind, Operation};
 use super::*;
 
 fn master() -> MasterKey {
@@ -929,15 +930,43 @@ fn finish_never_deletes_on_the_block_the_row_names() {
 }
 
 /// A stand-in S3 endpoint for a block: it records each request (method and path with its
-/// query) and answers a listing with `keys` (emptied by a DeleteObjects), or 500 to every
-/// listing when `lists` is false.
+/// query) and answers a listing with `keys` (at most `max-keys` of them), a DeleteObjects with a
+/// `Deleted` entry per key it removed (or an `Error` per key, see [`Mock::refuse_deletes`]), or 500
+/// to every listing when `lists` is false and to everything else.
 struct MockS3 {
     url: String,
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    keys: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+type Hook = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// When a stand-in runs its [`Mock::hook`].
+enum When {
+    /// At the first request that is not a listing.
+    FirstOther,
+    /// At the request with this number (the first is 1).
+    Request(usize),
+}
+
+/// How a stand-in block behaves beyond the plain one.
+#[derive(Default)]
+struct Mock {
+    /// DeleteObjects answers an `<Error>` for each key and deletes none, as the node does under
+    /// its delete rate limit and a recovery lockdown's delete pause.
+    refuse_deletes: bool,
+    /// Runs once, to its end, before the stand-in answers the request it is tied to; every other
+    /// request waits for it (a lease taken over by another run between two requests of this one).
+    hook: Option<(When, Hook)>,
 }
 
 impl MockS3 {
     async fn start(keys: &[&str], lists: bool) -> MockS3 {
+        MockS3::start_with(keys, lists, Mock::default()).await
+    }
+
+    async fn start_with(keys: &[&str], lists: bool, mock: Mock) -> MockS3 {
+        use azlin_proto::s3req::{xml_all, xml_unescape};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -945,13 +974,16 @@ impl MockS3 {
         let keys = std::sync::Arc::new(std::sync::Mutex::new(
             keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
         ));
+        let refuse = mock.refuse_deletes;
+        let hook = std::sync::Arc::new(tokio::sync::Mutex::new(mock.hook));
         let log = seen.clone();
+        let shared_keys = keys.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     return;
                 };
-                let (log, keys) = (log.clone(), keys.clone());
+                let (log, keys, hook) = (log.clone(), shared_keys.clone(), hook.clone());
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -985,13 +1017,38 @@ impl MockS3 {
                         }
                         buf.extend_from_slice(&chunk[..n]);
                     }
+                    let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
                     let line = head.lines().next().unwrap_or("").to_string();
                     let mut parts = line.split(' ');
                     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-                    log.lock().unwrap().push(format!("{method} {path}"));
-                    let (status, body) = if method == "GET" && path.contains("list-type=2") {
+                    let ordinal = {
+                        let mut seen = log.lock().unwrap();
+                        seen.push(format!("{method} {path}"));
+                        seen.len()
+                    };
+                    let is_list = method == "GET" && path.contains("list-type=2");
+                    {
+                        let mut slot = hook.lock().await;
+                        let due = match &*slot {
+                            Some((When::FirstOther, _)) => !is_list,
+                            Some((When::Request(n), _)) => *n == ordinal,
+                            None => false,
+                        };
+                        if due {
+                            if let Some((_, run)) = slot.take() {
+                                run.await;
+                            }
+                        }
+                    }
+                    let (status, answer) = if is_list {
                         if lists {
-                            let held = keys.lock().unwrap().clone();
+                            let max: usize = path
+                                .split(['?', '&'])
+                                .find_map(|kv| kv.strip_prefix("max-keys="))
+                                .and_then(|n| n.parse().ok())
+                                .unwrap_or(1000);
+                            let held: Vec<String> =
+                                keys.lock().unwrap().iter().take(max).cloned().collect();
                             let contents: String = held
                                 .iter()
                                 .map(|k| format!("<Contents><Key>{k}</Key><ETag>\"e\"</ETag><Size>1</Size><LastModified>2026-01-01T00:00:00.000Z</LastModified></Contents>"))
@@ -1001,20 +1058,36 @@ impl MockS3 {
                             (500, "<Error><Code>InternalError</Code></Error>".to_string())
                         }
                     } else if method == "POST" && path.contains("delete") {
-                        keys.lock().unwrap().clear();
-                        (200, "<DeleteResult></DeleteResult>".to_string())
+                        let asked: Vec<String> = xml_all(&body, "Key")
+                            .into_iter()
+                            .map(xml_unescape)
+                            .collect();
+                        if refuse {
+                            let errors: String = asked
+                                .iter()
+                                .map(|k| format!("<Error><Key>{k}</Key><Code>SlowDown</Code><Message>slow down</Message></Error>"))
+                                .collect();
+                            (200, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult>{errors}</DeleteResult>"))
+                        } else {
+                            keys.lock().unwrap().retain(|k| !asked.contains(k));
+                            let done: String = asked
+                                .iter()
+                                .map(|k| format!("<Deleted><Key>{k}</Key></Deleted>"))
+                                .collect();
+                            (200, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult>{done}</DeleteResult>"))
+                        }
                     } else {
                         (500, "<Error><Code>InternalError</Code></Error>".to_string())
                     };
                     let reply = format!(
-                        "HTTP/1.1 {status} X\r\ncontent-type: application/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
                     );
                     let _ = sock.write_all(reply.as_bytes()).await;
                 });
             }
         });
-        MockS3 { url, seen }
+        MockS3 { url, seen, keys }
     }
 
     /// The DeleteObjects calls it took.
@@ -1025,6 +1098,11 @@ impl MockS3 {
             .iter()
             .filter(|r| r.starts_with("POST") && r.contains("delete"))
             .count()
+    }
+
+    /// The keys it holds now.
+    fn held(&self) -> Vec<String> {
+        self.keys.lock().unwrap().clone()
     }
 }
 
@@ -1171,6 +1249,339 @@ fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_co
             .await
             .unwrap();
         assert!(knob.is_empty(), "the move's knob ends");
+    });
+}
+
+/// REVIEW28 C1-1: a move that stalled, whose lease another run took over, must not clean up what
+/// it started. When this run first asks the destination for anything but a listing, another run
+/// takes the lease (it ended while this one slept); this run's pass then fails, and its cleanup -
+/// which deleted every object of the destination, the live bucket of the run that switched - reads
+/// the lease first and deletes nothing, on either block, and leaves the knob.
+#[test]
+fn c1_1_a_move_whose_lease_another_run_took_deletes_nothing_on_the_destination() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let src = MockS3::start(&["a"], true).await;
+        let db = ctl.client.clone();
+        let taken: Hook = Box::pin(async move {
+            db.execute(
+                "update leases set holder = 'run-2', until = cast(strftime('%s','now') as integer) + 900 where name = 'bucket-move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        });
+        // "a" is on both blocks (a resumed move: the mark is checked on the destination, which
+        // fails the pass), "live" only on the destination
+        let dst = MockS3::start_with(
+            &["a", "live"],
+            true,
+            Mock {
+                hook: Some((When::FirstOther, taken)),
+                ..Mock::default()
+            },
+        )
+        .await;
+        let (b1, _) = ctl
+            .block_create("b1", &src.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let _ = ctl
+            .block_create("b2", &dst.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b2", false, true)
+            .await
+            .expect_err("the pass broke off");
+        let said = format!("{e:#}");
+        assert!(said.contains("nothing switched"), "{said}");
+        assert!(said.contains("the destination was left alone"), "{said}");
+        assert_eq!(
+            dst.deletes(),
+            0,
+            "the live bucket: {:?}",
+            dst.seen.lock().unwrap()
+        );
+        assert_eq!(src.deletes(), 0, "{:?}", src.seen.lock().unwrap());
+        assert_eq!(dst.held(), ["a", "live"], "nothing was removed there");
+        let knob = ctl
+            .client
+            .query(
+                "select value from node_config where key = 'bucket_move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(knob.len(), 1, "the knob stays: it is the other run's now");
+        let lease = ctl
+            .client
+            .query(
+                "select holder from leases where name = 'bucket-move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            lease.first().map(|r| r.str("holder")).as_deref(),
+            Some("run-2"),
+            "the run that lost the lease gave back only its own"
+        );
+    });
+}
+
+/// REVIEW28 C1-5: a 200 answer to DeleteObjects is not "deleted": the node answers 200 with an
+/// `Error` per key when it refuses them (its rate limit, a lockdown's delete pause). The old
+/// `delete_all` counted the keys it sent and listed the same ones again for ever; now only the keys
+/// the answer names count, ten batches in a row that delete nothing end the call with the first
+/// refusal named, and the knob of the move stays.
+#[test]
+fn c1_5_a_finish_gives_up_on_a_node_that_refuses_every_key_and_keeps_the_knob() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let row_block = MockS3::start(&[], true).await;
+        let old_block = MockS3::start_with(
+            &["a", "b"],
+            true,
+            Mock {
+                refuse_deletes: true,
+                ..Mock::default()
+            },
+        )
+        .await;
+        let (b1, _) = ctl
+            .block_create("b1", &row_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, _) = ctl
+            .block_create("b2", &old_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let value =
+            azlin_proto::control::bucket_move_value(b2.id, azinit::util::now() - 8 * 86_400, b1.id);
+        ctl.node_config_set("bucket_move:d-x", &value)
+            .await
+            .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
+            .await
+            .expect_err("the node refuses every key");
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("10 batches in a row deleted nothing"),
+            "{said}"
+        );
+        assert!(
+            said.contains("SlowDown") && said.contains("\"a\""),
+            "{said}"
+        );
+        assert_eq!(
+            old_block.deletes(),
+            10,
+            "{:?}",
+            old_block.seen.lock().unwrap()
+        );
+        assert_eq!(old_block.held(), ["a", "b"]);
+        let knob = ctl
+            .client
+            .query(
+                "select 1 from node_config where key = 'bucket_move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            knob.len(),
+            1,
+            "an old copy that is still there keeps its knob"
+        );
+        assert!(
+            row_block.seen.lock().unwrap().is_empty(),
+            "the row's block was asked"
+        );
+    });
+}
+
+/// REVIEW28 C1-1 (RF22): the proof of a destructive step is made again before each batch. A
+/// finish with 150 keys on the old copy loses its lease while the first batch of 100 is in flight:
+/// that batch is the most one request can add, and no second batch follows.
+#[test]
+fn c1_1_a_finish_that_loses_its_lease_between_two_batches_deletes_no_further_batch() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let keys: Vec<String> = (0..150).map(|i| format!("k{i:03}")).collect();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let db = ctl.client.clone();
+        let taken: Hook = Box::pin(async move {
+            db.execute(
+                "update leases set holder = 'run-2', until = cast(strftime('%s','now') as integer) + 900 where name = 'bucket-move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        });
+        let row_block = MockS3::start(&[], true).await;
+        // the requests of a finish: the listing (1), the first DeleteObjects (2) - the lease goes
+        // while it is answered -, and the listing of the second batch would be the third
+        let old_block = MockS3::start_with(
+            &refs,
+            true,
+            Mock {
+                hook: Some((When::Request(2), taken)),
+                ..Mock::default()
+            },
+        )
+        .await;
+        let (b1, _) = ctl
+            .block_create("b1", &row_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, _) = ctl
+            .block_create("b2", &old_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let value =
+            azlin_proto::control::bucket_move_value(b2.id, azinit::util::now() - 8 * 86_400, b1.id);
+        ctl.node_config_set("bucket_move:d-x", &value)
+            .await
+            .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
+            .await
+            .expect_err("the lease went to another run");
+        assert!(
+            format!("{e:#}").contains("held by another run now"),
+            "{e:#}"
+        );
+        assert_eq!(
+            old_block.deletes(),
+            1,
+            "{:?}",
+            old_block.seen.lock().unwrap()
+        );
+        assert_eq!(old_block.held().len(), 50, "the second batch was not sent");
+    });
+}
+
+/// REVIEW28 X-AR1-15: the knob's time becomes the switch's in the switch's own transaction, with
+/// the bucket's row and its drive. A switch that is refused (the lease went to another run) leaves
+/// the row, the drive and the knob as they were - the old copy's 7 days never count from a switch
+/// that did not happen - and the same transaction under the run's own lease writes all three.
+#[test]
+fn x_ar1_15_the_switch_writes_the_row_the_drive_and_the_knob_together_or_none() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        drive(&ctl).await;
+        let (b2, _) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let start = azlin_proto::control::bucket_move_value(1, 1_000, b2.id);
+        ctl.node_config_set("bucket_move:d-x", &start)
+            .await
+            .unwrap();
+        let switched = azinit::util::now();
+        let moved = azlin_proto::control::bucket_move_value(1, switched, b2.id);
+        let state = |ctl: &Ctl| {
+            let db = ctl.client.clone();
+            async move {
+                let row = rowsig::read_bucket(&db, "d-x").await.unwrap().unwrap();
+                let drive = db
+                    .query("select block_id from drives where id = 'd_x'", vec![])
+                    .await
+                    .unwrap();
+                let knob = db
+                    .query(
+                        "select value, version from node_config where key = 'bucket_move:d-x'",
+                        vec![],
+                    )
+                    .await
+                    .unwrap();
+                let k = knob.first().unwrap();
+                (
+                    row.bucket.block_id,
+                    drive.first().unwrap().i64("block_id"),
+                    k.str("value"),
+                    k.i64("version"),
+                )
+            }
+        };
+        let b2_id = b2.id;
+        let write = |op: Operation, version: i64| {
+            let ctl_client = &ctl;
+            let moved = moved.clone();
+            async move {
+                let tx = super::super::fleet::switch_tx(
+                    &op,
+                    "d-x",
+                    b2_id,
+                    rowsig::config_stmt(&master(), "bucket_move:d-x", &moved, version, switched),
+                );
+                let w = ctl_client
+                    .bucket_change_with("d-x", &tx, |x, _| {
+                        super::super::fleet::switch_row(x, b2_id)
+                    })
+                    .await
+                    .unwrap();
+                op.end().await;
+                w
+            }
+        };
+        let (_, _, _, version) = state(&ctl).await;
+        // the lease belongs to another run: nothing of the transaction is written
+        let op = Operation::begin(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .unwrap();
+        exec(
+            &ctl,
+            "update leases set holder = 'run-2' where name = 'bucket-move:d-x'",
+        )
+        .await;
+        let refused = write(op, version).await;
+        assert!(
+            matches!(refused, rowsig::BucketWrite::Refused(_)),
+            "{refused:?}"
+        );
+        let (block, drive_block, knob, _) = state(&ctl).await;
+        assert_eq!((block, drive_block), (1, 1), "row and drive stay");
+        assert_eq!(knob, start, "the knob keeps the move's start");
+        // the run's own lease: row, drive and knob move together
+        exec(&ctl, "delete from leases where name = 'bucket-move:d-x'").await;
+        let op = Operation::begin(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .unwrap();
+        let written = write(op, version).await;
+        assert!(
+            matches!(written, rowsig::BucketWrite::Written { .. }),
+            "{written:?}"
+        );
+        let (block, drive_block, knob, _) = state(&ctl).await;
+        assert_eq!((block, drive_block), (b2.id, b2.id));
+        assert_eq!(knob, moved, "the knob's time is the switch's");
     });
 }
 

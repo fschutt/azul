@@ -1282,7 +1282,7 @@ const SOURCE_TEXT_ALLOWS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/fleet.rs",
         SOURCE_TEXT,
-        2,
+        1,
         WHY_TEXT,
     ),
     Allow::exactly(

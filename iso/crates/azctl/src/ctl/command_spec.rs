@@ -219,7 +219,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         .on(NODE)
         .plan()
         .lease("node-provision"),
-    destructive("node move").on(NODE).plan(),
+    destructive("node move")
+        .on(NODE)
+        .plan()
+        .lease("node-provision"),
     change("node set-site").on(NODE),
     change("node sync-datacenters").on(ENV).plan(),
     destructive("node reset").on(NODE).plan(),

@@ -20,7 +20,7 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/drill.rs", 2),
     ("azctl/src/ctl/drives.rs", 3),
     ("azctl/src/ctl/fatimg.rs", 3),
-    ("azctl/src/ctl/fleet.rs", 11),
+    ("azctl/src/ctl/fleet.rs", 9),
     ("azctl/src/ctl/image.rs", 3),
     ("azctl/src/ctl/incident.rs", 3),
     ("azctl/src/ctl/mapedit.rs", 1),
@@ -178,4 +178,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 4),
 ];
-pub const WIDER_LEFT: usize = 582;
+pub const WIDER_LEFT: usize = 580;

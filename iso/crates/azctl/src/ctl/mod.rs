@@ -67,6 +67,8 @@ pub mod node_admin;
 pub mod node_logs;
 pub mod offsite;
 pub mod ops;
+// one destructive run at a time, and the proof that it is still the one (the lease of a long command)
+pub mod operation;
 pub mod out;
 pub mod overflow;
 pub mod payments;
@@ -2450,7 +2452,7 @@ pub enum SiteCmd {
         #[arg(long, default_value_t = 50)]
         others: i64,
     },
-    /// No new buckets at this site; --move moves its buckets to the best other block, --finish deletes the old copies.
+    /// Plans a site's drain, changing nothing; --move marks the site draining (no new buckets) and moves its buckets to the best other block, --finish deletes the old copies.
     Drain {
         name: String,
         #[arg(long = "move")]

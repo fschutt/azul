@@ -6,15 +6,16 @@ use std::path::Path;
 
 use azlin_proto::args;
 use azlin_proto::control::{Block, Node};
-use azlin_proto::hrana::Stmt;
+use azlin_proto::hrana::{Check, Stmt, Tx};
 use azlin_proto::node_toml::{Dev, Ports, Tls};
-use azlin_proto::s3req::S3Client;
+use azlin_proto::s3req::{xml_all, xml_text, xml_unescape, S3Client};
 use azlin_proto::units::{ByteSize, PartPlan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::operation::{self, OpKind, Operation, Owned};
 use super::out::{self, Action, Progress};
 use super::providers::{self, Api, Capability, Configured, RentedServer, ServerKind};
 use super::target::{self, Claim, Claimed, Intent, Target, TargetKind, Targets};
@@ -1038,6 +1039,10 @@ pub async fn boot_rescue(
 /// virtual server first and the positional is its name. With `--dry-run` the plan: which server
 /// (its IP from the provider's server list, a read), the node it becomes, the provider calls, the
 /// image and the disks - nothing is registered, ordered or written.
+///
+/// A run holds the node's lease (`node-provision:<name>`, shared with `node move`: the finish of a
+/// stopped provision is a move of the same node) from its first read to its end, so two operators
+/// never register, reset and format for one node at once (X-AR1-7); a plan holds none.
 pub async fn provision(
     cfg: &CtlConfig,
     env: &str,
@@ -1045,9 +1050,20 @@ pub async fn provision(
     api: &Api,
     o: ProvisionOpts,
 ) -> anyhow::Result<Action> {
+    let op =
+        Operation::begin_unless_plan(ctl, OpKind::NodeProvision, &node_name(&o), o.dry_run).await?;
     let mut p = Progress::new();
-    let r = provision_steps(cfg, env, ctl, api, o, &mut p).await;
+    let r = provision_steps(cfg, env, ctl, api, o, &mut p, op.as_ref()).await;
+    operation::end(op).await;
     p.check(r)
+}
+
+/// The name the node gets: `--name`, else the virtual server's name, else `n<server number>`.
+fn node_name(o: &ProvisionOpts) -> String {
+    o.name.clone().unwrap_or_else(|| match o.create {
+        Some(_) => o.server.clone(),
+        None => format!("n{}", o.server),
+    })
 }
 
 /// Who holds `slot` of block `block_id`, except the node `replacing` names (`node replace`: its
@@ -1189,13 +1205,44 @@ impl Fence {
 
     /// The node's rows gone in one transaction, then every block it held rekeyed.
     pub async fn run(&self, ctl: &Ctl, p: &mut Progress) -> anyhow::Result<()> {
-        ctl.client
-            .transaction(&remove_node_stmts(self.node.id))
-            .await?;
+        self.run_under(ctl, p, None).await
+    }
+
+    /// [`Fence::run`] of a replace that holds its lease (`op`).
+    pub async fn run_under(
+        &self,
+        ctl: &Ctl,
+        p: &mut Progress,
+        op: Option<&Operation>,
+    ) -> anyhow::Result<()> {
+        self.remove_under(ctl, p, op).await?;
+        self.rekey(ctl, p).await
+    }
+
+    /// The node's rows gone in one transaction. The removal is the replace's point of no return:
+    /// it is written only while the replace's lease is this run's, checked in the removal's own
+    /// transaction. An error here means the rows are still there.
+    pub async fn remove_under(
+        &self,
+        ctl: &Ctl,
+        p: &mut Progress,
+        op: Option<&Operation>,
+    ) -> anyhow::Result<()> {
+        let mut removal = Tx::new();
+        if let Some(op) = op {
+            removal.check(op.held(), "the replace's lease is not this run's any more");
+        }
+        removal.extend(remove_node_stmts(self.node.id));
+        ctl.client.commit(&removal).await?;
         p.did(format!(
             "fenced {}: removed from block {} slot {}, its rows are gone (it refuses S3 and stops copying; the peers drop it from Raft on their next poll)",
             self.node.name, self.block.name, self.node.slot
         ));
+        Ok(())
+    }
+
+    /// Every block the node held rekeyed, its own first (after [`Fence::remove_under`]).
+    pub async fn rekey(&self, ctl: &Ctl, p: &mut Progress) -> anyhow::Result<()> {
         // M11: the fenced node keeps the old box key; the block gets a new one first
         let r = p.check(ctl.block_rekey(&self.block).await)?;
         p.did(format!(
@@ -1314,6 +1361,7 @@ async fn provision_steps(
     api: &Api,
     o: ProvisionOpts,
     p: &mut Progress,
+    op: Option<&Operation>,
 ) -> anyhow::Result<Action> {
     let block = ctl.block_by_name(&o.block).await?;
     // RC11: refused before anything is ordered or wiped
@@ -1342,10 +1390,7 @@ async fn provision_steps(
         ),
         None => None,
     };
-    let name = o.name.clone().unwrap_or_else(|| match o.create {
-        Some(_) => o.server.clone(),
-        None => format!("n{}", o.server),
-    });
+    let name = node_name(&o);
     // a provision that stopped after the node's row (its seed kept, before its node.toml) is
     // run again into the same slot and finished from the kept seed (TESTREVIEW27 rf5_tests.rs:940:
     // the run again was refused - its name and slot taken - and `node move` needs a node.toml)
@@ -1683,6 +1728,9 @@ async fn provision_steps(
     }
     let media = super::image::media(ctl, &image.image_slug, &image.version, "disk").await?;
     anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
+    // the question may have waited for hours: the run goes on only while its lease is its own,
+    // here and before each step that cannot be taken back
+    operation::still(op)?;
     // the server is claimed again on what the destructive calls below act on: the plan's read
     // may be minutes old
     let claim = resolve_server(
@@ -1704,6 +1752,7 @@ async fn provision_steps(
             o.server
         ));
     }
+    operation::still(op)?;
     let box_key = ctl.block_key(&block.name)?;
     let net = server_net(api, &provider, &server, &ip, o.ipv6.as_deref()).await;
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
@@ -1806,12 +1855,14 @@ async fn provision_steps(
         node.id,
         toml_path.display()
     );
+    operation::still(op)?;
     let rescue = boot_rescue(api, &provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     let detail = format!("{name}: {} rescue + reset", claim.words());
     if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
         a.warnings.push(w);
     }
+    operation::still(op)?;
     let boot_args = super::profiles::get(&target)?.boot_args;
     let unverified = flash(
         &claim,
@@ -1837,6 +1888,7 @@ async fn provision_steps(
         boot.device
     ));
     p.next(format!("azctl status {}", block.name));
+    operation::still(op)?;
     let (probe, pin) = health_probe(&hostname, &ip, &tls, has_cert(ctl, &block).await);
     say!("provisioned; waiting for {probe} ...");
     wait_health_at(&probe, pin, 600).await?;
@@ -1994,29 +2046,29 @@ pub async fn replace(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let lease = if dry_run {
-        None
-    } else {
-        Some(
-            ctl.take_lease(&format!("node-replace:{old}"), REPLACE_LEASE_SECS)
-                .await?,
-        )
-    };
+    let op = Operation::begin_unless_plan(ctl, OpKind::NodeReplace, old, dry_run).await?;
     let done = replace_held(
-        cfg, env, ctl, api, old, new_server, provider, boot, data_disks, meta_disk, cancel_old,
-        dry_run, yes,
+        cfg,
+        env,
+        ctl,
+        api,
+        old,
+        new_server,
+        provider,
+        boot,
+        data_disks,
+        meta_disk,
+        cancel_old,
+        dry_run,
+        yes,
+        op.as_ref(),
     )
     .await;
-    if let Some(l) = lease {
-        l.release().await;
-    }
+    operation::end(op).await;
     done
 }
 
-/// How long a node replace's lease lasts without a renewal: a crashed run's ends then.
-const REPLACE_LEASE_SECS: i64 = 30 * 60;
-
-/// [`replace`] under its lease.
+/// [`replace`] under its lease (`op`: none for a plan).
 #[allow(clippy::too_many_arguments)]
 async fn replace_held(
     cfg: &CtlConfig,
@@ -2032,6 +2084,7 @@ async fn replace_held(
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
+    op: Option<&Operation>,
 ) -> anyhow::Result<Action> {
     let o = ctl.node_by_name(old).await?;
     let block = ctl
@@ -2090,18 +2143,11 @@ async fn replace_held(
     }
     anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with {}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot, server_words(&planned, &new)), yes)?, "cancelled");
     let mut p = Progress::new();
-    // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
-    // does not answer, which is fine
-    match super::ops::Ops::new(cfg.clone(), env.to_string()) {
-        Ok(ops) => match super::sites::admin_post(&ops, &o, "/admin/drain", json!({})).await {
-            Ok(_) => say!("{old}: drained"),
-            Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
-        },
-        Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
-    }
     // the cluster's other blocks whose key the old node holds (REVIEW27 R03), read before its
     // rows go; ARCH27 K3-6: everything the steps after the removal need is checked before it,
     // so a missing key or a cancelled unlock stops the run while the old node is still in place
+    // - and before the drain, so a failed read leaves the node serving, not drained with no undo
+    // (REVIEW28 C1-6)
     let fence = Fence::read(ctl, &o, &block).await?;
     // and the command that finishes the run is known before the first step that cannot be
     // undone: a failure after the removal names the rekeys (and the blocks the old node held,
@@ -2118,12 +2164,59 @@ async fn replace_held(
         !cert,
     );
     p.next(format!("{} && {finish}", rekeys.join(" && ")));
+    // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
+    // does not answer, which is fine
+    let ops = super::ops::Ops::new(cfg.clone(), env.to_string());
+    let drained = match &ops {
+        Ok(ops) => match super::sites::admin_post(ops, &o, "/admin/drain", json!({})).await {
+            Ok(_) => {
+                say!("{old}: drained");
+                true
+            }
+            Err(e) => {
+                say!("{old}: not drained ({e:#}); replaced anyway");
+                false
+            }
+        },
+        Err(e) => {
+            say!("{old}: not drained ({e:#}); replaced anyway");
+            false
+        }
+    };
     // the old rows leave together so the slot is free; the nodes' poll turns this into a Raft
     // membership change (old out, new in) once the new row fills the slot again (RC12). M11: the
-    // old node keeps the block's box key; the block gets a new one before the newcomer
-    fence.run(ctl, &mut p).await?;
+    // old node keeps the block's box key; the block gets a new one before the newcomer. Until
+    // the removal is written the old node is the node: a stop before it undrains it again.
+    let removed = match operation::still(op) {
+        Ok(()) => fence.remove_under(ctl, &mut p, op).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = removed {
+        if let (true, Ok(ops)) = (drained, &ops) {
+            // only a run whose lease is still its own puts the node back: one that lost it leaves
+            // the node to the run that has the replace now
+            let mine = match op {
+                Some(op) => op.own(ctl, Vec::new()).await.is_ok(),
+                None => true,
+            };
+            if !mine {
+                p.next(format!(
+                    "{old} stays drained: another run holds the replace of {old} now"
+                ));
+            } else {
+                match super::sites::admin_post(ops, &o, "/admin/undrain", json!({})).await {
+                    Ok(_) => p.did(format!("undid the drain: {old} serves again")),
+                    Err(u) => p.next(format!(
+                        "{old} stays drained ({u:#}): run the replace again, or POST /admin/undrain at its admin port"
+                    )),
+                }
+            }
+        }
+        return Err(p.fail(e));
+    }
+    fence.rekey(ctl, &mut p).await?;
     p.next(finish);
-    let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p).await;
+    let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p, op).await;
     let provisioned = p.check(r)?;
     let mut cancelled = false;
     if cancel_old {
@@ -2785,6 +2878,7 @@ async fn copy_pass(
     since: Option<i64>,
     sweep: Option<i64>,
     mark: &(String, String),
+    op: Option<&Operation>,
 ) -> anyhow::Result<PassStats> {
     use futures::StreamExt;
     let mut a = Lister::new(http, src);
@@ -2819,6 +2913,9 @@ async fn copy_pass(
             }
         }
         if batch.len() >= 64 || (order.is_none() && !batch.is_empty()) {
+            // a run that stalled past its lease writes no further batch on the destination: the
+            // run that took over would find its objects deleted and overwritten (REVIEW28 C1-1)
+            operation::still(op)?;
             let work = std::mem::take(&mut batch);
             let results = futures::stream::iter(work)
                 .map(|(st, o, cond)| async move {
@@ -3154,7 +3251,7 @@ async fn sweep_until_done(
             why = e;
             continue;
         }
-        match copy_pass(http, sc, dc, None, Some(freeze_at), mark).await {
+        match copy_pass(http, sc, dc, None, Some(freeze_at), mark, None).await {
             Ok(p) => {
                 let end = "delete from node_config where key = ?";
                 if let Err(e) = ctl.client.execute(end, args![freeze_knob]).await {
@@ -3259,16 +3356,11 @@ pub async fn bucket_move(
     finish: bool,
     yes: bool,
 ) -> anyhow::Result<()> {
-    let lease = ctl
-        .take_lease(&format!("bucket-move:{bucket}"), MOVE_LEASE_SECS)
-        .await?;
-    let done = bucket_move_held(ctl, bucket, to, finish, yes, &lease).await;
-    lease.release().await;
+    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
+    let done = bucket_move_held(ctl, bucket, to, finish, yes, &op).await;
+    op.end().await;
     done
 }
-
-/// How long a bucket move's lease lasts without a renewal: a crashed run's ends then.
-const MOVE_LEASE_SECS: i64 = 15 * 60;
 
 /// [`bucket_move`] under its lease.
 async fn bucket_move_held(
@@ -3277,7 +3369,7 @@ async fn bucket_move_held(
     to: &str,
     finish: bool,
     yes: bool,
-    lease: &super::control::HeldLease,
+    op: &Operation,
 ) -> anyhow::Result<()> {
     let b = ctl
         .buckets(None)
@@ -3295,7 +3387,8 @@ async fn bucket_move_held(
     let http = super::testing::http_client();
     let now = azinit::util::now;
     let knob = format!("bucket_move:{bucket}");
-    let pending = ctl
+    // the knob as the database has it now: the text is what the cleanup compares against
+    let pending_text = ctl
         .rows(
             "select value from node_config where key = ?",
             args![knob.clone()],
@@ -3303,7 +3396,10 @@ async fn bucket_move_held(
         .await?
         .first()
         .and_then(|r| r.get("value"))
-        .and_then(|v| azlin_proto::control::parse_bucket_move(v));
+        .cloned();
+    let pending = pending_text
+        .as_deref()
+        .and_then(azlin_proto::control::parse_bucket_move);
     // a switched move whose sweep is not done runs it first: never dropped, and its old copy
     // (what the sweep reads) is not deleted before (OD21)
     let swept = run_pending_sweep(ctl, bucket).await?;
@@ -3312,8 +3408,8 @@ async fn bucket_move_held(
     }
     if finish {
         // the old copy, 7 days after the switch
-        let (old_block_id, moved_at) = match pending {
-            Some((old, at, _)) if old != b.block_id => (old, at),
+        let (old_block_id, moved_at, raw) = match (pending, &pending_text) {
+            (Some((old, at, _)), Some(raw)) if old != b.block_id => (old, at, raw.clone()),
             _ => anyhow::bail!("no finished move of {bucket} to clean up"),
         };
         anyhow::ensure!(
@@ -3326,9 +3422,34 @@ async fn bucket_move_held(
             .find(|x| x.id == old_block_id)
             .ok_or_else(|| anyhow::anyhow!("old block"))?;
         let c = move_client(ctl, &master, old, bucket);
-        let n = delete_all(&http, &c, now).await?;
+        // the old copy goes only while the row still names another block than the one it is on
+        // and the knob is the one read above; the proof is made again before each batch
+        let still_old = || {
+            vec![
+                (
+                    Check::Absent(
+                        "select 1 from buckets where name = ? and block_id = ?".into(),
+                        args![bucket, old_block_id],
+                    ),
+                    "the bucket's row names the old block: its copy there is the live one"
+                        .to_string(),
+                ),
+                (
+                    Check::Exists(
+                        "select 1 from node_config where key = ? and value = ?".into(),
+                        args![knob.clone(), raw.clone()],
+                    ),
+                    "the move's knob is not the one this run read".to_string(),
+                ),
+            ]
+        };
+        let proof = op.own(ctl, still_old()).await?;
+        let n = delete_all(&http, &c, now, ctl, &proof, &still_old).await?;
         ctl.client
-            .execute("delete from node_config where key = ?", args![knob])
+            .execute(
+                "delete from node_config where key = ? and value = ?",
+                args![knob.clone(), raw.clone()],
+            )
             .await?;
         ctl.log_done(
             "ctl",
@@ -3379,16 +3500,16 @@ async fn bucket_move_held(
     ctl.node_config_set(&knob, &started_knob).await?;
     // the move's write freeze: its own knob, never the row's read-only state (OD21)
     let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
-    let mut frozen = false;
+    let mut frozen_value: Option<String> = None;
     let result: anyhow::Result<(PassStats, i64, i64)> = async {
         wait_incoming(&http, &dc, 120).await?;
         // 2. passes while the source takes writes
         let mut total = PassStats::default();
         let mut since: Option<i64> = None;
         for pass in 1..=MOVE_MAX_PASSES {
-            anyhow::ensure!(!lease.lost(), "the move's lease was lost to another run");
+            op.still()?;
             let began = server_time(&http, &sc).await;
-            let p = copy_pass(&http, &sc, &dc, since, None, &mark).await?;
+            let p = copy_pass(&http, &sc, &dc, since, None, &mark, Some(op)).await?;
             say!(
                 "  pass {pass}: {} copied ({}), {} deleted, {} changed meanwhile",
                 p.copied,
@@ -3411,13 +3532,14 @@ async fn bucket_move_held(
         // The freeze's time is the source's, read before it begins (a late write counts from it).
         // A node replaced by an older release meanwhile holds it (nothing switched yet).
         wait_move_protocol(ctl, &both, &names).await?;
-        anyhow::ensure!(!lease.lost(), "the move's lease was lost to another run");
+        op.still()?;
         let freeze_at = server_time(&http, &sc).await;
         let value = azlin_proto::control::bucket_freeze_value(src.id, freeze_at);
-        frozen = true;
+        frozen_value = Some(value.clone());
         ctl.node_config_set(&freeze_knob, &value).await?;
         tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
-        let p = copy_pass(&http, &sc, &dc, since, None, &mark).await?;
+        op.still()?;
+        let p = copy_pass(&http, &sc, &dc, since, None, &mark, Some(op)).await?;
         say!(
             "  final pass (writes paused): {} copied, {} deleted, {} deleted on {} meanwhile",
             p.copied,
@@ -3439,31 +3561,74 @@ async fn bucket_move_held(
     let (mut total, freeze_at, _) = match result {
         Ok(r) => r,
         Err(e) => {
-            // nothing switched: the freeze ends, the partial copy goes
-            if frozen {
-                if let Err(u) = ctl
-                    .client
-                    .execute(
-                        "delete from node_config where key = ?",
-                        args![freeze_knob.clone()],
-                    )
-                    .await
-                {
-                    say!("  could not end the write pause of {bucket}: {u:#} (the knob {freeze_knob} stays: delete it from node_config)");
+            // nothing switched: the freeze ends and the partial copy goes - but only while this
+            // run still owns the move. A run that stalled and lost its lease to another run that
+            // switched meanwhile would otherwise delete the live bucket on the destination
+            // (REVIEW28 C1-1): the lease row, the bucket's row naming the source and the knob
+            // being the value this run wrote are read in one transaction, before each batch.
+            let mine = || {
+                vec![
+                    (
+                        Check::Exists(
+                            "select 1 from buckets where name = ? and block_id = ?".into(),
+                            args![bucket, src.id],
+                        ),
+                        "the bucket's row no longer names the source block".to_string(),
+                    ),
+                    (
+                        Check::Exists(
+                            "select 1 from node_config where key = ? and value = ?".into(),
+                            args![knob.clone(), started_knob.clone()],
+                        ),
+                        "the move's knob is not the value this run wrote".to_string(),
+                    ),
+                ]
+            };
+            let left_alone = match op.own(ctl, mine()).await {
+                Ok(proof) => {
+                    if let Some(value) = &frozen_value {
+                        // the pause ends only when it is the one this run wrote
+                        if let Err(u) = ctl
+                            .client
+                            .execute(
+                                "delete from node_config where key = ? and value = ?",
+                                args![freeze_knob.clone(), value.clone()],
+                            )
+                            .await
+                        {
+                            say!("  could not end the write pause of {bucket}: {u:#} (the knob {freeze_knob} stays: delete it from node_config)");
+                        }
+                    }
+                    match delete_all(&http, &dc, now, ctl, &proof, &mine).await {
+                        Ok(n) => say!("  deleted the partial copy on {} ({n} objects)", dst.name),
+                        Err(d) => say!("  the partial copy on {} stays: {d:#}", dst.name),
+                    }
+                    if let Err(k) = ctl
+                        .client
+                        .execute(
+                            "delete from node_config where key = ? and value = ?",
+                            args![knob.clone(), started_knob.clone()],
+                        )
+                        .await
+                    {
+                        say!("  the knob {knob} stays: {k}");
+                    }
+                    None
                 }
-            }
-            match delete_all(&http, &dc, now).await {
-                Ok(n) => say!("  deleted the partial copy on {} ({n} objects)", dst.name),
-                Err(d) => say!("  the partial copy on {} stays: {d:#}", dst.name),
-            }
-            if let Err(k) = ctl
-                .client
-                .execute("delete from node_config where key = ?", args![knob.clone()])
-                .await
-            {
-                say!("  the knob {knob} stays: {k}");
-            }
-            let detail = format!("{bucket}: {} -> {}: {e:#}", src.name, dst.name);
+                Err(lost) => {
+                    say!("  another run owns {bucket}'s move ({lost}): nothing was deleted on {}, the knobs stay", dst.name);
+                    Some(lost.to_string())
+                }
+            };
+            let detail = format!(
+                "{bucket}: {} -> {}: {e:#}{}",
+                src.name,
+                dst.name,
+                left_alone
+                    .as_ref()
+                    .map(|why| format!("; the destination was left alone: {why}"))
+                    .unwrap_or_default()
+            );
             if let Some(w) = ctl
                 .log_done("ctl", "bucket-move-failed", Some(&detail))
                 .await
@@ -3471,8 +3636,11 @@ async fn bucket_move_held(
                 say!("  {w}");
             }
             return Err(e.context(format!(
-                "bucket move {bucket}: nothing switched, {} is unchanged",
-                src.name
+                "bucket move {bucket}: nothing switched, {} is unchanged{}",
+                src.name,
+                left_alone
+                    .map(|why| format!("; the destination was left alone: {why}"))
+                    .unwrap_or_default()
             )));
         }
     };
@@ -3480,12 +3648,31 @@ async fn bucket_move_held(
     // (AZLINSEC17 F30); the knob's time becomes the switch (the 7 days count from here)
     // the row and the drive in one transaction, only while this run holds the move (K2-8)
     let dst_id = dst.id;
-    let mut with = azlin_proto::hrana::Tx::new();
-    with.check(lease.held(), "the move's lease was lost to another run")
-        .push(azlin_proto::hrana::Stmt::new(
-            "update drives set block_id = ? where bucket = ?",
-            args![dst.id, bucket],
-        ));
+    // the knob's time becomes the switch, in the switch's own transaction: a switch that fails
+    // leaves the knob at the move's start, so the 7 days never count from a switch that did not
+    // happen (X-AR1-15)
+    let switched = now();
+    let knob_version = ctl
+        .client
+        .query(
+            "select version from node_config where key = ?",
+            args![knob.clone()],
+        )
+        .await?
+        .first()
+        .map(|r| r.i64("version"));
+    let with = switch_tx(
+        op,
+        bucket,
+        dst_id,
+        azlin_proto::rowsig::config_stmt(
+            &master,
+            &knob,
+            &azlin_proto::control::bucket_move_value(src.id, switched, dst.id),
+            knob_version.unwrap_or(0),
+            switched,
+        ),
+    );
     match ctl
         .bucket_change_with(bucket, &with, |x, _| switch_row(x, dst_id))
         .await?
@@ -3496,12 +3683,6 @@ async fn bucket_move_held(
             anyhow::bail!("bucket move {bucket}: not switched: {why}")
         }
     }
-    let switched = now();
-    ctl.node_config_set(
-        &knob,
-        &azlin_proto::control::bucket_move_value(src.id, switched, dst.id),
-    )
-    .await?;
     // 5. writes the source committed after the freeze began (they started before it), and its
     // deletes since the final pass: tried until done; not done, it stays pending in the freeze's
     // knob and the next `bucket move` of the bucket runs it (never dropped, OD21)
@@ -3559,20 +3740,115 @@ async fn bucket_move_held(
     Ok(())
 }
 
-async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> anyhow::Result<u64> {
+/// The switch's transaction beside the bucket's row: the lease check, the drive following its
+/// bucket (AZLINSEC17 F30), and the move's knob with the switch's time (`knob`: its signed
+/// statement). One transaction, only while the run holds the move (K2-8): a switch that does not
+/// happen leaves the knob at the move's start, so the 7 days of the old copy never count from it
+/// (X-AR1-15).
+pub(crate) fn switch_tx(op: &Operation, bucket: &str, dst_id: i64, knob: Stmt) -> Tx {
+    let mut with = Tx::new();
+    with.check(op.held(), "the move's lease was lost to another run")
+        .push(Stmt::new(
+            "update drives set block_id = ? where bucket = ?",
+            args![dst_id, bucket],
+        ))
+        .push(knob);
+    with
+}
+
+/// Keys deleted in one batch.
+const DELETE_PAGE: u32 = 100;
+/// Batches in a row that delete nothing before [`delete_all`] gives up.
+const DELETE_STUCK_PAGES: u32 = 10;
+/// The wait between such batches: the node's delete rate window (ten seconds) passes in all of
+/// them. None in a test, which would wait twenty seconds for a node that refuses every key.
+const DELETE_STUCK_PAUSE: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 0 } else { 2 });
+
+/// What a DeleteObjects answer says (S3's `DeleteResult`, asked with `Quiet=false`): the keys it
+/// deleted, and the keys it refused with their codes. A 200 is not "deleted": the node answers 200
+/// with an `Error` entry per key it could not delete (the rate limit, a recovery lockdown's delete
+/// pause).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DeleteResult {
+    deleted: Vec<String>,
+    refused: Vec<(String, String)>,
+}
+
+fn parse_delete_result(xml: &str) -> DeleteResult {
+    DeleteResult {
+        deleted: xml_all(xml, "Deleted")
+            .into_iter()
+            .filter_map(|d| xml_text(d, "Key").map(xml_unescape))
+            .collect(),
+        refused: xml_all(xml, "Error")
+            .into_iter()
+            .map(|e| {
+                (
+                    xml_text(e, "Key").map(xml_unescape).unwrap_or_default(),
+                    xml_text(e, "Code").map(xml_unescape).unwrap_or_default(),
+                )
+            })
+            .collect(),
+    }
+}
+
+impl DeleteResult {
+    /// Why a batch deleted nothing, in words.
+    fn why(&self) -> String {
+        match self.refused.first() {
+            Some((key, code)) => format!(
+                "{} key(s) refused, the first {key:?}: {}",
+                self.refused.len(),
+                if code.is_empty() { "no code" } else { code }
+            ),
+            None => "the answer names no key as deleted".to_string(),
+        }
+    }
+}
+
+/// Every object of the bucket at `c`, deleted in batches of [`DELETE_PAGE`], and how many were
+/// deleted. It deletes under a proof ([`Owned`]): the run's lease and `checks` are read again before
+/// each batch (REVIEW28 C1-1, RF22), so a run that lost the lease between two batches deletes no
+/// further one; and it counts only the keys the node says it deleted: a batch the node refused
+/// key by key is tried again after [`DELETE_STUCK_PAUSE`], and [`DELETE_STUCK_PAGES`] in a row end the call with
+/// the first refusal named (REVIEW28 C1-5: it listed the same keys and sent them again for ever).
+async fn delete_all(
+    http: &reqwest::Client,
+    c: &S3Client,
+    now: fn() -> i64,
+    ctl: &Ctl,
+    own: &Owned<'_>,
+    checks: &dyn Fn() -> Vec<(Check, String)>,
+) -> anyhow::Result<u64> {
     let mut n = 0;
+    let mut stuck = 0u32;
     loop {
+        own.reprove(ctl, checks()).await?;
         let (st, _, body) =
-            super::testing::send(http, c.list_v2(now(), "", None, 1000, None, None)).await?;
+            super::testing::send(http, c.list_v2(now(), "", None, DELETE_PAGE, None, None)).await?;
         anyhow::ensure!(st == 200, "list: {st}");
         let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
         if page.contents.is_empty() {
             return Ok(n);
         }
         let keys: Vec<String> = page.contents.iter().map(|o| o.key.clone()).collect();
-        let (dst, _, _) = super::testing::send(http, c.delete_objects(now(), &keys)).await?;
-        anyhow::ensure!(dst == 200, "delete: {dst}");
-        n += keys.len() as u64;
+        let (code, _, answer) = super::testing::send(http, c.delete_objects(now(), &keys)).await?;
+        anyhow::ensure!(code == 200, "delete: {code}");
+        let result = parse_delete_result(&String::from_utf8_lossy(&answer));
+        n += result.deleted.len() as u64;
+        if result.deleted.is_empty() {
+            stuck += 1;
+            anyhow::ensure!(
+                stuck < DELETE_STUCK_PAGES,
+                "{}: {stuck} batches in a row deleted nothing ({})",
+                c.endpoint,
+                result.why()
+            );
+            tokio::time::sleep(DELETE_STUCK_PAUSE).await;
+        } else {
+            stuck = 0;
+        }
     }
 }
 
@@ -3642,6 +3918,12 @@ mod move_tests {
         assert_eq!(rows, vec![("d-x".to_string(), "1:1000".to_string(), 2)]);
     }
 
+    /// fleet.rs as text, for the tests that pin the order of its steps (the one `include_str!` of
+    /// this file).
+    fn fleet_source() -> &'static str {
+        include_str!("fleet.rs")
+    }
+
     /// ARCH27 K3-6: a node replace checks every key its steps after the removal need (the token
     /// master, each rekeyed block's key and that it may be sealed to) and names the command that
     /// finishes it - the rekeys and the provisioning - before the old node's rows are removed.
@@ -3652,7 +3934,7 @@ mod move_tests {
     /// before it runs it.
     #[test]
     fn k3_6_a_replace_checks_its_keys_and_names_its_finish_before_the_removal() {
-        let source = include_str!("fleet.rs");
+        let source = fleet_source();
         let start = source.find("pub async fn replace(").expect("replace");
         let body = &source[start..];
         let end = body[1..]
@@ -3663,10 +3945,11 @@ mod move_tests {
             body.find(needle)
                 .unwrap_or_else(|| panic!("replace no longer has {needle}"))
         };
-        let removal = at("fence.run(ctl, &mut p)");
+        let removal = at("fence.remove_under(ctl, &mut p, op)");
         for before in ["Fence::read(ctl, &o, &block)", "p.next(format!("] {
             assert!(at(before) < removal, "{before} after the removal");
         }
+
         // the fence reads and checks before it removes anything
         let read = source
             .find("pub async fn read(ctl: &Ctl, node: &Node")
@@ -3689,6 +3972,40 @@ mod move_tests {
         assert!(
             !read_body.contains("transaction("),
             "Fence::read changes nothing"
+        );
+    }
+
+    /// REVIEW28 C1-6: `node replace` drained the old node, then read its fence; a failed read (a
+    /// missing key, a cancelled unlock) left the node drained with no undo and no hint. The fence
+    /// is read first, the drain follows, and a removal that does not happen undoes the drain - only
+    /// for a run whose lease is still its own.
+    #[test]
+    fn c1_6_a_replace_reads_its_fence_before_it_drains_and_undoes_the_drain_if_the_removal_fails() {
+        let source = fleet_source();
+        let start = source.find("async fn replace_held(").expect("replace_held");
+        let body = &source[start..];
+        let end = body.find("\npub fn datacenter_of").expect("its end");
+        let body = &body[..end];
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("replace_held no longer has {needle}"))
+        };
+        let read = at("Fence::read(ctl, &o, &block)");
+        let drain = at("/admin/drain");
+        let removal = at("fence.remove_under(ctl, &mut p, op)");
+        let own = at("op.own(ctl, Vec::new())");
+        let undo = at("/admin/undrain");
+        assert!(
+            read < drain,
+            "the old node is drained before its fence is read"
+        );
+        assert!(
+            drain < removal,
+            "the drain follows the fence's read, the removal follows both"
+        );
+        assert!(
+            removal < own && own < undo,
+            "a failed removal undoes the drain, once the lease is proved to be this run's"
         );
     }
 
@@ -3728,16 +4045,20 @@ mod move_tests {
         assert!(unpinned_key(&[], Some("SHA256:x"))
             .unwrap_err()
             .contains("none"));
-        // the flash checks it after the public image and before node.toml goes over
-        let src = include_str!("fleet.rs");
+        // the flash checks it after the public image and before node.toml goes over. Read without
+        // its white space, so a rustfmt that breaks a line differently moves nothing, and each
+        // needle must be found: a miss was `unwrap_or(0)`, which made "image < check" true for
+        // any text (REVIEW28 C1-TS2)
+        let src = fleet_source();
         let body = src.split("pub fn flash(").nth(1).unwrap();
-        let image = body.find("copy_image\n        .args(&opts)").unwrap_or(0);
-        let check = body
-            .find("unpinned_key(&seen, host_key)")
-            .expect("flash checks the key");
-        let toml = body
-            .find("copy_toml\n        .args(&opts)")
-            .expect("node.toml copy");
+        let flat: String = body.split_whitespace().collect();
+        let at = |needle: &str| {
+            flat.find(needle)
+                .unwrap_or_else(|| panic!("flash no longer has {needle}"))
+        };
+        let image = at("copy_image.args(&opts)");
+        let check = at("unpinned_key(&seen,host_key)");
+        let toml = at("copy_toml.args(&opts)");
         assert!(
             image < check && check < toml,
             "after the image, before node.toml"
@@ -3983,6 +4304,37 @@ mod move_tests {
             None
         );
         assert_eq!(sweep_step(None, None, frozen), None);
+    }
+
+    /// REVIEW28 C1-5: a 200 DeleteObjects answer says per key what happened; only the keys it
+    /// names as deleted count, and the first refusal is what a batch that deleted nothing reports.
+    #[test]
+    fn c1_5_a_delete_answer_is_read_per_key() {
+        let xml = "<?xml version=\"1.0\"?><DeleteResult>\
+            <Deleted><Key>a</Key></Deleted>\
+            <Deleted><Key>b&amp;c</Key></Deleted>\
+            <Error><Key>d</Key><Code>SlowDown</Code><Message>wait</Message></Error>\
+            </DeleteResult>";
+        let r = parse_delete_result(xml);
+        assert_eq!(r.deleted, vec!["a".to_string(), "b&c".to_string()]);
+        assert_eq!(r.refused, vec![("d".to_string(), "SlowDown".to_string())]);
+        // an answer that names nothing deleted is a batch that did nothing, said in words
+        let empty = parse_delete_result("<DeleteResult></DeleteResult>");
+        assert!(empty.deleted.is_empty() && empty.refused.is_empty());
+        assert!(
+            empty.why().contains("names no key as deleted"),
+            "{}",
+            empty.why()
+        );
+        let refused = parse_delete_result(
+            "<DeleteResult><Error><Key>k</Key><Code>AccessDenied</Code></Error><Error><Key>l</Key><Code>AccessDenied</Code></Error></DeleteResult>",
+        );
+        assert!(
+            refused.why().contains("2 key(s) refused"),
+            "{}",
+            refused.why()
+        );
+        assert!(refused.why().contains("AccessDenied"), "{}", refused.why());
     }
 
     /// TESTREVIEW27 (fleet.rs:3364): a key the old block still has from before the freeze, which

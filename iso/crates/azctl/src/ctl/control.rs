@@ -139,50 +139,32 @@ pub struct Ctl {
 }
 
 /// A lease this run holds ([`Ctl::take_lease`]), renewed in the background until it is released
-/// or dropped.
+/// or dropped. It only holds: the runs that judge whether they still hold it, and prove it before a
+/// destructive step, are [`super::operation::Operation`]s (RF22; the token master's rotation moves
+/// there with its lane).
 pub struct HeldLease {
     pub lease: azlin_proto::lease::Lease,
     db: ControlClient,
-    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     renewal: tokio::task::JoinHandle<()>,
 }
 
 impl HeldLease {
     fn keep(lease: azlin_proto::lease::Lease, db: ControlClient, ttl: i64) -> HeldLease {
-        let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (l, d, gone) = (lease.clone(), db.clone(), lost.clone());
+        let (l, d) = (lease.clone(), db.clone());
         let every = std::time::Duration::from_secs(u64::try_from(ttl / 3).unwrap_or(1).max(1));
         let renewal = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(every).await;
                 match l.renew(&d, ttl).await {
                     Ok(true) => {}
-                    // another run took it after it ended: this run's writes stop
-                    Ok(false) => {
-                        gone.store(true, std::sync::atomic::Ordering::SeqCst);
-                        return;
-                    }
+                    // another run took it after it ended: nothing left to renew
+                    Ok(false) => return,
                     // the database did not answer: try again at the next turn
                     Err(_) => {}
                 }
             }
         });
-        HeldLease {
-            lease,
-            db,
-            lost,
-            renewal,
-        }
-    }
-
-    /// Whether the lease was lost (another run holds it now): the operation stops.
-    pub fn lost(&self) -> bool {
-        self.lost.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// The check that it is still held, for a write of the operation's transaction.
-    pub fn held(&self) -> Check {
-        self.lease.held()
+        HeldLease { lease, db, renewal }
     }
 
     /// Gives it up.
