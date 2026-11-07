@@ -404,4 +404,94 @@ mod tests {
         let off = disable_steps(&status());
         assert!(off.iter().any(|s| s.contains("already off")), "{off:#?}");
     }
+
+    // ---- C1-TS8: `enable` and `disable` themselves, on a database ---------------------------------
+
+    /// `f` with the stand-in database (the control schema applied), the token master in the
+    /// environment and no provider configured.
+    fn with_ctl<F, Fut>(f: F)
+    where
+        F: FnOnce(CtlConfig, Ctl) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+        super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            f(CtlConfig::default(), ctl).await
+        });
+    }
+
+    async fn failover_row(ctl: &Ctl) -> Option<String> {
+        ctl.rows(
+            "select value from node_config where key = ?",
+            args![FAILOVER_DOMAIN_KEY],
+        )
+        .await
+        .unwrap()
+        .first()
+        .and_then(|r| r.get("value").cloned())
+    }
+
+    /// REVIEW28 C1-TS8: the old test read the order of `enable_steps`' sentences; `enable` itself ran
+    /// nowhere. The signed row that tells clients about the domain is the LAST step, so it is
+    /// written only after the records and the certificate: here the environment has no DNS provider
+    /// (the records cannot be made), `enable` refuses, says what to set, and tells no client.
+    #[test]
+    fn c1_ts8_enable_refuses_without_a_provider_and_tells_no_client() {
+        with_ctl(|cfg, ctl| async move {
+            let e = enable(&cfg, "trial", &ctl, false)
+                .await
+                .expect_err("no DNS provider for the failover domain");
+            assert_eq!(out::kind_of(&e), out::NOT_CONFIGURED, "{e:#}");
+            assert!(format!("{e:#}").contains("azctl providers add"), "{e:#}");
+            assert_eq!(
+                failover_row(&ctl).await,
+                None,
+                "clients were told about a domain with no records"
+            );
+            let logged = ctl
+                .rows(
+                    "select count(*) as n from rollout_log where action = 'failover-enable'",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(logged[0]["n"], "0");
+        });
+    }
+
+    /// `disable` clears the signed row (empty) and logs it; a second `disable` changes nothing.
+    #[test]
+    fn c1_ts8_disable_clears_the_signed_row_once() {
+        with_ctl(|cfg, ctl| async move {
+            ctl.node_config_set(FAILOVER_DOMAIN_KEY, "azlin-dns-failover.com")
+                .await
+                .unwrap();
+            let a = disable(&cfg, "trial", &ctl, false).await.expect("disabled");
+            assert_eq!(a.result["changed"], true, "{:?}", a.result);
+            assert_eq!(failover_row(&ctl).await.as_deref(), Some(""));
+            let again = disable(&cfg, "trial", &ctl, false).await.expect("again");
+            assert_eq!(again.result["changed"], false, "{:?}", again.result);
+            let logged = ctl
+                .rows(
+                    "select count(*) as n from rollout_log where action = 'failover-disable'",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(logged[0]["n"], "1", "one switch, one row");
+            // a plan changes nothing
+            ctl.node_config_set(FAILOVER_DOMAIN_KEY, "azlin-dns-failover.com")
+                .await
+                .unwrap();
+            let plan = disable(&cfg, "trial", &ctl, true).await.expect("a plan");
+            assert!(plan.dry_run);
+            assert_eq!(
+                failover_row(&ctl).await.as_deref(),
+                Some("azlin-dns-failover.com")
+            );
+        });
+    }
 }

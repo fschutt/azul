@@ -611,13 +611,13 @@ const G1_ROOTS: [Root; 4] = [
 
 /// Where `execute_many(` stands and where a write's result is dropped, per file, measured with the
 /// gate's own needles (2026-11-05, after the one-Tx conversions of cash reject, the pool slot and
-/// the refund's undo; 74 after the token-reuse revocation became one Tx, X-COORD-5): 74 calls in 32
-/// files and 7 dropped results in 4. Each `why` begins with its
+/// the refund's undo; 74 after the token-reuse revocation became one Tx, X-COORD-5; 69 after the
+/// archive's export and verify became one Tx each and its three single log lines `execute`, round 30
+/// B30-OPS-B): 69 calls in 31 files and 7 dropped results in 4. Each `why` begins with its
 /// group (safe, independent on purpose, convert); a conversion edits its file's count down in its
 /// own commit.
 const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/alerts.rs", EXECUTE_MANY, 5, "safe: a batch of one statement (silence insert, silence expire, the test page); independent on purpose: a mute is its delete and its insert, and a lost insert un-mutes, which pages (fails safe)"),
-    Allow::exactly("iso/crates/azctl/src/ctl/archive.rs", EXECUTE_MANY, 5, "convert: the export's state update with its log line (1194) and the verify's with its log line (1336) are one Tx each (archive state + log pairs); safe: a batch of one log line"),
     Allow::exactly("iso/crates/azctl/src/ctl/audit.rs", EXECUTE_MANY, 1, "safe: three reads in one pipeline"),
     Allow::exactly("iso/crates/azctl/src/ctl/control.rs", EXECUTE_MANY, 7, "safe: a batch of one (record_version, a new access key's row) and idempotent passes whose re-run finishes them (the target-column copy, sealing, signing and re-signing in chunks of 100)"),
     Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the delete-objects log line)"),

@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use azlin_proto::args;
 use azlin_proto::creds::Perms;
-use azlin_proto::hrana::Row;
+use azlin_proto::hrana::{Row, Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 use azlin_proto::s3req::{parse_list_v2, xml_text, ListedObject, S3Client};
@@ -205,10 +205,54 @@ impl ObjectWriter {
     }
 }
 
-/// BLAKE3 and size of a file, read in pieces.
-pub fn hash_file(path: &Path) -> anyhow::Result<(u64, String)> {
-    let mut f =
-        std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+/// A file opened to be read back from the MEDIUM, not from the operating system's file cache, and
+/// whether that worked (REVIEW28 C1-18). The export wrote the bytes and synced them; a verify that
+/// reads them back through the cache can pass although the offline disk holds other bytes, and its
+/// MAC is what `release-live` drops the live copy on. macOS: `F_NOCACHE` on the descriptor. Linux:
+/// the file's cached pages are dropped (`POSIX_FADV_DONTNEED`) before the first read. Elsewhere (and
+/// when the call fails) the read is the plain one and the answer says so: the verify's document
+/// carries a warning then.
+fn open_uncached(path: &Path) -> std::io::Result<(std::fs::File, bool)> {
+    let f = std::fs::File::open(path)?;
+    let bypassed = bypass_page_cache(&f);
+    Ok((f, bypassed))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn bypass_page_cache(f: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: F_NOCACHE takes an int flag and touches no memory of ours; the descriptor is open
+    // for the length of the call.
+    unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) != -1 }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn bypass_page_cache(f: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: posix_fadvise reads no memory of ours; it drops the clean cached pages of the file.
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) == 0 }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn bypass_page_cache(_: &std::fs::File) -> bool {
+    false
+}
+
+/// A whole file read from the medium ([`open_uncached`]) and whether the cache was bypassed.
+fn read_uncached(path: &Path) -> std::io::Result<(Vec<u8>, bool)> {
+    let (mut f, bypassed) = open_uncached(path)?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    Ok((bytes, bypassed))
+}
+
+/// BLAKE3 and size of a file, read in pieces from the medium ([`open_uncached`]), and whether the
+/// file cache was bypassed.
+pub fn hash_file(path: &Path) -> anyhow::Result<(u64, String, bool)> {
+    let (mut f, bypassed) =
+        open_uncached(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut size = 0u64;
@@ -220,7 +264,7 @@ pub fn hash_file(path: &Path) -> anyhow::Result<(u64, String)> {
         hasher.update(&buf[..n]);
         size += n as u64;
     }
-    Ok((size, hasher.finalize().to_hex().to_string()))
+    Ok((size, hasher.finalize().to_hex().to_string(), bypassed))
 }
 
 /// Writes a file new and to the disk.
@@ -309,6 +353,9 @@ pub fn finish_archive(
 pub struct Checked {
     pub summary: Summary,
     pub manifest: Manifest,
+    /// Every file was read from the medium, not through the operating system's file cache
+    /// ([`open_uncached`]); false where that is not possible, and then the read-back proves less.
+    pub from_the_medium: bool,
 }
 
 /// Reads the archive at `root` back: its summary signed by one of `trusted` (Ed25519 public keys,
@@ -316,8 +363,12 @@ pub struct Checked {
 /// manifest says, the counts the summary's. Every problem found, not only the first.
 pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<String>> {
     let mut problems = Vec::new();
+    let medium = std::cell::Cell::new(true);
     let read = |name: &str| -> Result<Vec<u8>, String> {
-        std::fs::read(root.join(name)).map_err(|e| format!("{name}: {e}"))
+        let (bytes, bypassed) =
+            read_uncached(&root.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        medium.set(medium.get() && bypassed);
+        Ok(bytes)
     };
     let summary: Summary = match read(SUMMARY).and_then(|b| {
         serde_json::from_slice(&b).map_err(|e| format!("{SUMMARY} does not read: {e}"))
@@ -381,17 +432,26 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
             continue;
         }
         match hash_file(&root.join(object_file(o.n))) {
-            Ok((size, hash)) if size == o.size && hash == o.blake3 => {}
-            Ok((size, _)) if size != o.size => problems.push(format!(
-                "{:?}: {size} bytes on disk, {} in the manifest",
-                o.key, o.size
-            )),
-            Ok(_) => problems.push(format!("{:?}: its bytes are not the ones exported", o.key)),
+            Ok((size, hash, bypassed)) => {
+                medium.set(medium.get() && bypassed);
+                if size != o.size {
+                    problems.push(format!(
+                        "{:?}: {size} bytes on disk, {} in the manifest",
+                        o.key, o.size
+                    ));
+                } else if hash != o.blake3 {
+                    problems.push(format!("{:?}: its bytes are not the ones exported", o.key));
+                }
+            }
             Err(e) => problems.push(format!("{:?}: {e}", o.key)),
         }
     }
     if problems.is_empty() {
-        Ok(Checked { summary, manifest })
+        Ok(Checked {
+            summary,
+            manifest,
+            from_the_medium: medium.get(),
+        })
     } else {
         Err(problems)
     }
@@ -1207,25 +1267,21 @@ pub async fn export(
         "{} objects, {} bytes to disk {label} ({path}); manifest {}",
         summary.objects, summary.bytes, summary.manifest_blake3
     );
-    ctl.client
-        .execute_many(&[
-            azlin_proto::hrana::Stmt::new(
-                "update drive_archives set disk_label = ?, disk_path = ?, exported_at = ?, exported_by = ?, objects = ?, bytes = ?, manifest_blake3 = ?, verified_at = null, mac = null where drive = ? and locked_at = ?",
-                args![
-                    label.clone(),
-                    path.clone(),
-                    day,
-                    by.clone(),
-                    i64::try_from(summary.objects).unwrap_or(i64::MAX),
-                    i64::try_from(summary.bytes).unwrap_or(i64::MAX),
-                    summary.manifest_blake3.clone(),
-                    drive,
-                    a.locked_at
-                ],
-            ),
-            azlin_proto::stmts::lockdown_log(drive, t, "archive_exported", &by, Some(&detail)),
-        ])
-        .await?;
+    record_export(
+        ctl,
+        drive,
+        a.locked_at,
+        &ExportRecord {
+            label: &label,
+            path: &path,
+            day,
+            by: &by,
+            summary: &summary,
+            at: t,
+            detail: &detail,
+        },
+    )
+    .await?;
     ctl.log_done("ctl", "archive-export", Some(drive)).await;
     action.finish(json!({
         "objects": summary.objects,
@@ -1235,6 +1291,104 @@ pub async fn export(
         "disk_label": label,
     }));
     Ok(action)
+}
+
+/// What `archive export` records about the copy it made.
+struct ExportRecord<'a> {
+    label: &'a str,
+    path: &'a str,
+    day: i64,
+    by: &'a str,
+    summary: &'a Summary,
+    at: i64,
+    detail: &'a str,
+}
+
+/// The export's index row and its line in the drive's log, in ONE transaction (REVIEW28 X-AR1-14,
+/// X-DELTA-MONEY-APPS-11): written as two statements, a run that ended between them left the
+/// index naming a copy whose log line was missing, and the log line is what `incident drive` and
+/// the review read. An archive row that is not there any more (or whose `locked_at` moved) writes
+/// nothing: it is refused, not logged as done.
+async fn record_export(
+    ctl: &Ctl,
+    drive: &str,
+    locked_at: i64,
+    e: &ExportRecord<'_>,
+) -> anyhow::Result<()> {
+    let mut tx = Tx::new();
+    tx.cas(
+        azlin_proto::hrana::Stmt::new(
+            "update drive_archives set disk_label = ?, disk_path = ?, exported_at = ?, exported_by = ?, objects = ?, bytes = ?, manifest_blake3 = ?, verified_at = null, mac = null where drive = ? and locked_at = ?",
+            args![
+                e.label,
+                e.path,
+                e.day,
+                e.by,
+                i64::try_from(e.summary.objects).unwrap_or(i64::MAX),
+                i64::try_from(e.summary.bytes).unwrap_or(i64::MAX),
+                e.summary.manifest_blake3.clone(),
+                drive,
+                locked_at
+            ],
+        ),
+        "the archive row of the drive changed meanwhile",
+    );
+    tx.push(azlin_proto::stmts::lockdown_log(
+        drive,
+        e.at,
+        "archive_exported",
+        e.by,
+        Some(e.detail),
+    ));
+    commit_record(ctl, drive, &tx).await
+}
+
+/// What `archive verify` records about the copy it read back whole.
+struct VerifiedRecord<'a> {
+    path: &'a str,
+    day: i64,
+    mac: &'a str,
+    manifest_blake3: &'a str,
+    by: &'a str,
+    at: i64,
+    detail: &'a str,
+}
+
+/// The verification (the index row's MAC over what was read back) and its log line, in ONE
+/// transaction, and only while the row still names the manifest that was read.
+async fn record_verified(
+    ctl: &Ctl,
+    drive: &str,
+    locked_at: i64,
+    v: &VerifiedRecord<'_>,
+) -> anyhow::Result<()> {
+    let mut tx = Tx::new();
+    tx.cas(
+        azlin_proto::hrana::Stmt::new(
+            "update drive_archives set disk_path = ?, verified_at = ?, mac = ? where drive = ? and locked_at = ? and manifest_blake3 = ?",
+            args![v.path, v.day, v.mac, drive, locked_at, v.manifest_blake3],
+        ),
+        "the archive row of the drive changed meanwhile",
+    );
+    tx.push(azlin_proto::stmts::lockdown_log(
+        drive,
+        v.at,
+        "archive_verified",
+        v.by,
+        Some(v.detail),
+    ));
+    commit_record(ctl, drive, &tx).await
+}
+
+async fn commit_record(ctl: &Ctl, drive: &str, tx: &Tx) -> anyhow::Result<()> {
+    match ctl.client.commit(tx).await {
+        Ok(_) => Ok(()),
+        Err(TxError::Refused(why)) => Err(out::err(
+            out::REFUSED,
+            format!("drive {drive}: {why}; nothing was written, run it again"),
+        )),
+        Err(TxError::Failed(e)) => Err(e.into()),
+    }
 }
 
 /// `archive verify <drive> [--from <dir>]`: the archive read back - the summary's signature by
@@ -1274,6 +1428,11 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
         Err(p) => p.clone(),
     };
     if let Ok(c) = &checked {
+        if !c.from_the_medium {
+            action.warnings.push(
+                "this read-back went through the operating system's file cache on this computer: it proves what was written, not that the offline disk holds it. Verify again after the disk was unplugged and plugged in".to_string(),
+            );
+        }
         if c.manifest.drive != f.drive || c.manifest.bucket != f.bucket {
             problems.push(format!(
                 "the archive is drive {}'s, not {drive}'s",
@@ -1308,16 +1467,14 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
             a.disk_label.as_deref().unwrap_or("?"),
             root.display()
         );
-        let logged = ctl
-            .client
-            .execute_many(&[azlin_proto::stmts::lockdown_log(
-                drive,
-                now(),
-                "archive_verify_failed",
-                &operator(),
-                Some(&detail),
-            )])
-            .await;
+        let line = azlin_proto::stmts::lockdown_log(
+            drive,
+            now(),
+            "archive_verify_failed",
+            &operator(),
+            Some(&detail),
+        );
+        let logged = ctl.client.execute(&line.sql, line.args).await;
         if let Err(e) = logged {
             why.push_str(&format!(
                 " (the drive's log line of it was not written: {e:#})"
@@ -1349,15 +1506,21 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     let by = operator();
     let detail =
         format!("{objects} objects, {bytes} bytes on disk {label} ({path}) read back whole");
-    ctl.client
-        .execute_many(&[
-            azlin_proto::hrana::Stmt::new(
-                "update drive_archives set disk_path = ?, verified_at = ?, mac = ? where drive = ? and locked_at = ? and manifest_blake3 = ?",
-                args![path.clone(), day, mac, drive, a.locked_at, c.summary.manifest_blake3.clone()],
-            ),
-            azlin_proto::stmts::lockdown_log(drive, t, "archive_verified", &by, Some(&detail)),
-        ])
-        .await?;
+    record_verified(
+        ctl,
+        drive,
+        a.locked_at,
+        &VerifiedRecord {
+            path: &path,
+            day,
+            mac: &mac,
+            manifest_blake3: &c.summary.manifest_blake3,
+            by: &by,
+            at: t,
+            detail: &detail,
+        },
+    )
+    .await?;
     ctl.log_done("ctl", "archive-verify", Some(drive)).await;
     if a.released_at.is_none() {
         action
@@ -1490,15 +1653,9 @@ pub async fn release_live(
         text.trim()
     );
     // the archive row says so since the claim; the log line marks the drop done
-    ctl.client
-        .execute_many(&[azlin_proto::stmts::lockdown_log(
-            drive,
-            t,
-            "archive_released",
-            &by,
-            Some(&detail),
-        )])
-        .await?;
+    // the marker is written AFTER the purge it vouches for (the claim before it is the intent)
+    let line = azlin_proto::stmts::lockdown_log(drive, t, "archive_released", &by, Some(&detail));
+    ctl.client.execute(&line.sql, line.args).await?;
     ctl.log_done("ctl", "archive-release-live", Some(drive))
         .await;
     action.finish(json!({"released": true, "node": text.trim()}));
@@ -1699,15 +1856,8 @@ pub async fn import(
         c.manifest.objects.len(),
         from.display()
     );
-    ctl.client
-        .execute_many(&[azlin_proto::stmts::lockdown_log(
-            drive,
-            t,
-            "archive_imported",
-            &by,
-            Some(&detail),
-        )])
-        .await?;
+    let line = azlin_proto::stmts::lockdown_log(drive, t, "archive_imported", &by, Some(&detail));
+    ctl.client.execute(&line.sql, line.args).await?;
     ctl.log_done("ctl", "archive-import", Some(drive)).await;
     action.finish(json!({"objects": c.manifest.objects.len(), "opened": true}));
     Ok(action)

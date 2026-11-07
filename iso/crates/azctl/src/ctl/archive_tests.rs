@@ -981,3 +981,279 @@ fn x_ar1_19_a_verified_export_cannot_be_built_from_words() {
         "X-AR1-19: a field of the proof is public"
     );
 }
+
+// ---- X-AR1-14, X-DELTA-MONEY-APPS-11: an archive's state and its log line are one transaction ------
+
+/// A database with an archive row of drive `d_x` (locked at 100) and the root of the test folder's
+/// summary.
+async fn an_archive_row(ctl: &Ctl) {
+    ctl.apply_schema().await.unwrap();
+    ctl.client
+        .execute(
+            "insert into drive_archives(drive, bucket, locked_at, period_until, state, manifest_blake3) values('d_x', 'b-x', 100, 50, 'locked', 'the-manifest')",
+            vec![],
+        )
+        .await
+        .unwrap();
+}
+
+async fn count_log(ctl: &Ctl, action: &str) -> String {
+    ctl.rows(
+        "select count(*) as n from lockdown_log where action = ?",
+        args![action],
+    )
+    .await
+    .unwrap()[0]["n"]
+        .clone()
+}
+
+/// The export's index row and its log line were two statements: a run that ended between them (a
+/// database that refused the second) left the index naming a copy with no log line. One
+/// transaction now; and a row that moved writes nothing.
+#[test]
+fn x_ar1_14_the_exports_index_row_and_its_log_line_are_one_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        an_archive_row(&ctl).await;
+        let root = tempfile::tempdir().unwrap();
+        let summary = write(root.path(), &[("a.txt", b"hello")]);
+        let record = ExportRecord {
+            label: "AZCOLD1",
+            path: "/mnt/cold1/d_x",
+            day: DAY,
+            by: "ctl:test",
+            summary: &summary,
+            at: 200,
+            detail: "1 objects",
+        };
+        let label = |ctl: &Ctl| {
+            let c = ctl.client.clone();
+            async move {
+                c.query(
+                    "select disk_label from drive_archives where drive = 'd_x'",
+                    vec![],
+                )
+                .await
+                .unwrap()
+                .first()
+                .and_then(|r| r.opt_str("disk_label"))
+            }
+        };
+        // a database that refuses the log line
+        ctl.client
+            .execute(
+                "create trigger refuse_log before insert on lockdown_log begin select raise(abort, 'refused by the test'); end",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let e = record_export(&ctl, "d_x", 100, &record)
+            .await
+            .expect_err("the log line is refused");
+        assert!(format!("{e:#}").contains("refused by the test"), "{e:#}");
+        assert_eq!(
+            label(&ctl).await,
+            None,
+            "X-AR1-14: the index names a copy whose log line was refused"
+        );
+        ctl.client
+            .execute("drop trigger refuse_log", vec![])
+            .await
+            .unwrap();
+        // an archive row that moved (another locked_at): nothing is written, nothing is logged
+        let e = record_export(&ctl, "d_x", 999, &record)
+            .await
+            .expect_err("the row is not there");
+        assert_eq!(
+            crate::ctl::out::kind_of(&e),
+            crate::ctl::out::REFUSED,
+            "{e:#}"
+        );
+        assert_eq!(
+            count_log(&ctl, "archive_exported").await,
+            "0",
+            "a lie was logged"
+        );
+        // both land
+        record_export(&ctl, "d_x", 100, &record)
+            .await
+            .expect("recorded");
+        assert_eq!(label(&ctl).await.as_deref(), Some("AZCOLD1"));
+        assert_eq!(count_log(&ctl, "archive_exported").await, "1");
+    });
+}
+
+/// The same for the verification: the index row's MAC and the log line stand together or not at
+/// all, and only for the manifest that was read back.
+#[test]
+fn x_ar1_14_the_verifications_mac_and_its_log_line_are_one_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        an_archive_row(&ctl).await;
+        let record = |manifest: &'static str| VerifiedRecord {
+            path: "/mnt/cold1/d_x",
+            day: DAY,
+            mac: "the-mac",
+            manifest_blake3: manifest,
+            by: "ctl:test",
+            at: 300,
+            detail: "1 objects read back whole",
+        };
+        let verified = |ctl: &Ctl| {
+            let c = ctl.client.clone();
+            async move {
+                c.query(
+                    "select verified_at from drive_archives where drive = 'd_x'",
+                    vec![],
+                )
+                .await
+                .unwrap()
+                .first()
+                .and_then(|r| r.opt_i64("verified_at"))
+            }
+        };
+        ctl.client
+            .execute(
+                "create trigger refuse_log before insert on lockdown_log begin select raise(abort, 'refused by the test'); end",
+                vec![],
+            )
+            .await
+            .unwrap();
+        record_verified(&ctl, "d_x", 100, &record("the-manifest"))
+            .await
+            .expect_err("the log line is refused");
+        assert_eq!(
+            verified(&ctl).await,
+            None,
+            "X-AR1-14: the row was verified though its log line was refused"
+        );
+        ctl.client
+            .execute("drop trigger refuse_log", vec![])
+            .await
+            .unwrap();
+        // another manifest than the one that was read back: nothing
+        record_verified(&ctl, "d_x", 100, &record("another-manifest"))
+            .await
+            .expect_err("not the manifest read back");
+        assert_eq!(count_log(&ctl, "archive_verified").await, "0");
+        record_verified(&ctl, "d_x", 100, &record("the-manifest"))
+            .await
+            .expect("recorded");
+        assert_eq!(verified(&ctl).await, Some(DAY));
+        assert_eq!(count_log(&ctl, "archive_verified").await, "1");
+    });
+}
+
+// ---- C1-18: the read-back is from the medium, not the page cache -----------------------------------
+
+/// REVIEW28 C1-18: the verify's read-back went through the operating system's file cache, so it
+/// could pass although the offline disk held other bytes than were written. `hash_file` and the
+/// reads of the summary and the manifest open the file with the cache bypassed where the platform
+/// can (macOS `F_NOCACHE`, Linux `POSIX_FADV_DONTNEED`), and an archive that read back whole says
+/// whether it did. Behaviour unchanged: the same size and BLAKE3.
+#[test]
+fn c1_18_the_read_back_gives_the_same_bytes_and_says_whether_it_came_from_the_medium() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let path = dir.path().join("object");
+    std::fs::write(&path, &bytes).unwrap();
+    let (size, hash, bypassed) = hash_file(&path).expect("read");
+    assert_eq!(size, bytes.len() as u64);
+    assert_eq!(hash, blake3::hash(&bytes).to_hex().to_string());
+    // the platforms that can bypass the cache did
+    assert_eq!(
+        bypassed,
+        cfg!(any(target_os = "macos", target_os = "linux")),
+        "the cache was bypassed exactly where the platform can"
+    );
+    // a missing file is the error it was
+    assert!(hash_file(&dir.path().join("absent")).is_err());
+    // an archive that reads back whole says where its bytes came from
+    write(dir.path(), &[("a", b"alpha"), ("b", b"beta")]);
+    let checked = check_archive(dir.path(), &trusted()).expect("whole");
+    assert_eq!(checked.from_the_medium, bypassed);
+}
+
+/// REVIEW28 C1-TS9: the no-delete test above reads archive.rs as text (a lexer scan with an
+/// allow-list). This is its oracle in behaviour: every table that holds a customer's data refuses a
+/// DELETE (a trigger), and the archive's writers - the export's and the verification's records, the
+/// unverify, the claim of the drop - run and delete nothing. A writer that deleted a row of the
+/// drive, its bucket, its archive index or its long-lived keys would be refused by the database and
+/// fail here.
+#[test]
+fn c1_ts9_the_archive_writers_delete_nothing_of_the_customers() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        an_archive_row(&ctl).await;
+        ctl.client
+            .execute(
+                "insert into drives(id, bucket, block_id, tier, quota_bytes, status, created_at) values('d_x', 'b-x', 1, 'personal', 1, 'archived', 1)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        for table in [
+            "drives",
+            "buckets",
+            "drive_archives",
+            "access_keys",
+            "drive_tokens",
+        ] {
+            ctl.client
+                .execute(
+                    &format!("create trigger no_delete_{table} before delete on {table} begin select raise(abort, 'the archive deleted a customer row'); end"),
+                    vec![],
+                )
+                .await
+                .unwrap();
+        }
+        let root = tempfile::tempdir().unwrap();
+        let summary = write(root.path(), &[("a.txt", b"hello")]);
+        record_export(
+            &ctl,
+            "d_x",
+            100,
+            &ExportRecord {
+                label: "AZCOLD1",
+                path: "/mnt/cold1/d_x",
+                day: DAY,
+                by: "ctl:test",
+                summary: &summary,
+                at: 200,
+                detail: "1 objects",
+            },
+        )
+        .await
+        .expect("the export is recorded without a delete");
+        unverify(&ctl, "d_x", 100)
+            .await
+            .expect("unverify deletes nothing");
+        record_verified(
+            &ctl,
+            "d_x",
+            100,
+            &VerifiedRecord {
+                path: "/mnt/cold1/d_x",
+                day: DAY,
+                mac: "the-mac",
+                manifest_blake3: &summary.manifest_blake3,
+                by: "ctl:test",
+                at: 300,
+                detail: "read back whole",
+            },
+        )
+        .await
+        .expect("the verification is recorded without a delete");
+        claim_release(&ctl, "d_x", 100, (DAY, "the-mac"), 400)
+            .await
+            .expect("the claim of the drop deletes nothing");
+        let kept = ctl
+            .rows("select count(*) as n from drive_archives", vec![])
+            .await
+            .unwrap();
+        assert_eq!(kept[0]["n"], "1");
+    });
+}
