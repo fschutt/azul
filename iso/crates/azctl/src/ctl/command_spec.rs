@@ -518,9 +518,36 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("jwt"),
 ];
 
-/// The actions of the GUI's typed calls that have no command of their own (their other
-/// actions are rows of [`COMMANDS`]): named in `api`'s `call_mut` and nowhere in the clap tree.
+/// The actions of the GUI's typed calls that have no command of their own (their other actions are
+/// rows of [`COMMANDS`]): named in `api`'s `call` and nowhere in the clap tree. Every typed call
+/// names a row (OPS-CMD-21), a read as well as a change: the row says what the call does, and the
+/// driver, live's question and the lease follow from it. A typed-only row is used by some `call`
+/// (`every_typed_function_names_a_row_of_the_table`).
 pub const TYPED: &[CommandSpec] = &[
+    // reads the windows make: a Stop drops them at their await, live asks nothing
+    read("setup status"),
+    read("setup encryption"),
+    read("approval request"),
+    read("map editor"),
+    read("golive boot"),
+    read("golive workers"),
+    read("golive payments"),
+    read("golive backups"),
+    read("golive drill show"),
+    // changes of this computer only (its files, its configuration, its keychain)
+    local("setup connect").on(CONFIG).plan(),
+    local("setup ci-token").on(CONFIG),
+    local("map edit").on(MAP),
+    local("golive save-media"),
+    local("golive save-config-disk"),
+    local("golive cert-check").on(CONFIG),
+    local("golive worker-setting").on(CONFIG),
+    local("golive payments-mode").on(CONFIG),
+    local("golive payments-public").on(CONFIG),
+    // changes of the environment: a database made at a provider (before the environment has an
+    // audit trail, so live asks and writes no row), a secret made in the shared store
+    change("setup turso-create").on(ENV).plan().asks(),
+    change("golive cash-key").on(SECRETS),
     change("golive worker deploy").on(CLOUD).plan(),
     change("golive webhook-test").on(CLOUD),
     change("golive drill").on(ENV).plan(),
@@ -531,6 +558,18 @@ pub const TYPED: &[CommandSpec] = &[
 #[must_use]
 pub fn spec_of(path: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().chain(TYPED.iter()).find(|c| c.path == path)
+}
+
+/// What a typed call of `action` does, as the driver must know it ([`crate::ctx::block_on_value`]):
+/// the row's effect, a read for a plan (it changes nothing), and a change for an action that has
+/// no row (it is refused inside, and is not dropped on the way).
+#[must_use]
+pub(super) fn effect_of(action: &str, plan: bool) -> Effect {
+    match spec_of(action) {
+        Some(_) if plan => Effect::Read,
+        Some(row) => row.effect,
+        None => Effect::Change,
+    }
 }
 
 // ---- the gate ------------------------------------------------------------------------------------

@@ -186,7 +186,7 @@ fn without_qemu_vm_mode_says_why_in_plain_words() {
 
 /// The window's Deploy, map Apply and Restore ran a typed call that wrote no audit row in live,
 /// where `azctl map apply --yes` writes one first and stops when the trail refuses it (M13). A
-/// `call_mut` in live gets the row before its closure runs: no control database is configured for
+/// `call` of a change in live gets the row before its closure runs: no control database is configured for
 /// live in this run, so the row cannot be written, and the closure never runs.
 #[test]
 fn c2_1_a_typed_change_in_live_stops_when_the_audit_trail_cannot_be_reached_and_never_runs() {
@@ -195,7 +195,7 @@ fn c2_1_a_typed_change_in_live_stops_when_the_audit_trail_cannot_be_reached_and_
     let (io, _, _) = io_in(dir.path());
     let ran = Arc::new(AtomicBool::new(false));
     let seen = ran.clone();
-    let answer: Result<(), Failure> = call_mut(
+    let answer: Result<(), Failure> = call(
         io,
         Some("live"),
         "golive worker deploy",
@@ -223,7 +223,7 @@ fn c2_1_a_typed_plan_in_live_and_a_typed_change_in_trial_run_without_an_audit_ro
     let dir = tempfile::tempdir().unwrap();
     for (env, dry_run) in [("live", true), ("trial", false)] {
         let (io, _, _) = io_in(dir.path());
-        let answer: Result<&str, Failure> = call_mut(
+        let answer: Result<&str, Failure> = call(
             io,
             Some(env),
             "golive worker deploy",
@@ -240,7 +240,7 @@ fn c2_1_a_typed_plan_in_live_and_a_typed_change_in_trial_run_without_an_audit_ro
 fn c2_1_a_typed_change_the_table_does_not_know_does_not_run() {
     let dir = tempfile::tempdir().unwrap();
     let (io, _, _) = io_in(dir.path());
-    let answer: Result<(), Failure> = call_mut(
+    let answer: Result<(), Failure> = call(
         io,
         Some("trial"),
         "golive launch-everything",
@@ -249,6 +249,50 @@ fn c2_1_a_typed_change_the_table_does_not_know_does_not_run() {
     );
     let e = answer.expect_err("no row");
     assert_eq!(e.kind, kinds::REFUSED, "{e:?}");
+}
+
+// ---- X-DELTA-OPS-CMD-21: every typed call names a row ------------------------------------------------
+
+/// OPS-CMD-21: `golive_cash_key` called itself local and passed nothing, so a click in LIVE made a
+/// key in the shared secrets store with no question and no audit row. It names its row (a change)
+/// now, and live's gate runs before its body: no control database is configured for live in this
+/// run, so the audit row cannot be written (the trail's own words, "no Turso URL for env live")
+/// and no key is made. The old call answered with the secrets store's error, never the trail's.
+#[test]
+fn ops_cmd_21_a_typed_call_that_called_itself_local_is_gated_in_live_by_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let f = golive_cash_key(io, Some("live")).expect_err("the audit trail cannot be reached");
+    assert!(
+        matches!(f.kind.as_str(), kinds::NOT_CONFIGURED | kinds::REFUSED),
+        "{f:?}"
+    );
+    assert!(
+        f.message.contains("no Turso URL for env live"),
+        "the gate must run before the body: {f:?}"
+    );
+}
+
+/// A typed call of a row that does not exist does not run, whatever it would have declared for
+/// itself: a read and a local change need a row now too.
+#[test]
+fn ops_cmd_21_a_typed_read_or_local_change_the_table_does_not_know_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    for dry_run in [false, true] {
+        let (io, _, _) = io_in(dir.path());
+        let answer: Result<(), Failure> = call(
+            io,
+            Some("trial"),
+            "golive show-everything",
+            dry_run,
+            |_, _, _| async move { Ok(()) },
+        );
+        assert_eq!(
+            answer.expect_err("no row").kind,
+            kinds::REFUSED,
+            "dry_run {dry_run}"
+        );
+    }
 }
 
 // ---- OPS-CMD-2: Stop, through the typed call the GUI makes ---------------------------------------------
@@ -278,7 +322,7 @@ fn ops_cmd_2_a_stopped_typed_change_ends_itself_at_its_checkpoint_and_reports_wh
     let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
     let cleaned = Arc::new(AtomicBool::new(false));
     let seen = cleaned.clone();
-    let answer: Result<(), Failure> = call_mut(
+    let answer: Result<(), Failure> = call(
         io,
         Some("trial"),
         "profile register",
@@ -313,7 +357,7 @@ fn ops_cmd_2_a_stopped_typed_change_ends_itself_at_its_checkpoint_and_reports_wh
     );
 }
 
-/// The same for a change of this computer (`call_local`), which the old driver dropped too.
+/// The same for a change of this computer (a `config set` row), which the old driver dropped too.
 #[test]
 fn ops_cmd_2_a_stopped_local_change_is_not_dropped_either() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -322,12 +366,18 @@ fn ops_cmd_2_a_stopped_local_change_is_not_dropped_either() {
     let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
     let cleaned = Arc::new(AtomicBool::new(false));
     let seen = cleaned.clone();
-    let answer: Result<(), Failure> = call_local(io, Some("trial"), move |_, _| async move {
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        let stopped = crate::ctx::checkpoint();
-        seen.store(true, Ordering::SeqCst);
-        stopped
-    });
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "config set",
+        false,
+        move |_, _, _| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let stopped = crate::ctx::checkpoint();
+            seen.store(true, Ordering::SeqCst);
+            stopped
+        },
+    );
     setter.join().unwrap();
     assert!(cleaned.load(Ordering::SeqCst), "dropped at its await");
     assert_eq!(answer.expect_err("stopped").kind, CANCELLED_KIND);
@@ -344,11 +394,17 @@ fn ops_cmd_2_a_stopped_typed_read_is_still_dropped_at_its_next_await() {
     let went_on = Arc::new(AtomicBool::new(false));
     let seen = went_on.clone();
     let started = std::time::Instant::now();
-    let answer: Result<(), Failure> = call_read(io, Some("trial"), move |_, _| async move {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        seen.store(true, Ordering::SeqCst);
-        Ok(())
-    });
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "status",
+        false,
+        move |_, _, _| async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+    );
     setter.join().unwrap();
     let f = answer.expect_err("dropped");
     assert_eq!(f.kind, CANCELLED_KIND, "{f:?}");
@@ -365,7 +421,7 @@ fn ops_cmd_2_the_plan_of_a_typed_change_is_dropped_like_a_read() {
     let (io, _, _) = io_in(dir.path());
     let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
     let started = std::time::Instant::now();
-    let answer: Result<(), Failure> = call_mut(
+    let answer: Result<(), Failure> = call(
         io,
         Some("trial"),
         "profile register",

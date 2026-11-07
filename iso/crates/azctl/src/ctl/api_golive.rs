@@ -31,7 +31,7 @@ pub use super::workers::{
 /// A payment provider's mode (`test`, `live`): its own switch, not the environment's.
 pub use azlin_token::providers::Mode as PayMode;
 
-use super::api::{call_local, call_mut, call_read, secrets_env, Action, Failure};
+use super::api::{call, secrets_env, Action, Failure};
 use super::target::{Target, TargetKind, Targets};
 use crate::ctx::Io;
 
@@ -44,7 +44,7 @@ fn now() -> i64 {
 /// The servers of `env` with a node.toml on this computer, and those that wait for their first
 /// start. Reads files only.
 pub fn golive_boot(io: Io, env: Option<&str>) -> Result<BootDoc, Failure> {
-    call_read(io, env, |_, env| async move {
+    call(io, env, "golive boot", false, |_, env, _| async move {
         Ok(super::golive::boot_doc(&env))
     })
 }
@@ -65,10 +65,16 @@ pub fn golive_save_media(
         artifact.to_string(),
         dest.to_path_buf(),
     );
-    call_local(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env).await?;
-        super::golive::save_image_media(&ctl, &slug, &version, &artifact, &dest).await
-    })
+    call(
+        io,
+        env,
+        "golive save-media",
+        false,
+        move |cfg, env, _| async move {
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            super::golive::save_image_media(&ctl, &slug, &version, &artifact, &dest).await
+        },
+    )
 }
 
 /// The config disk of `server` saved to `dest`.
@@ -79,16 +85,20 @@ pub fn golive_save_config_disk(
     dest: &Path,
 ) -> Result<SavedMedia, Failure> {
     let (server, dest) = (server.to_string(), dest.to_path_buf());
-    call_local(io, env, move |_, env| async move {
-        super::golive::save_config_disk(&env, &server, &dest, now())
-    })
+    call(
+        io,
+        env,
+        "golive save-config-disk",
+        false,
+        move |_, env, _| async move { super::golive::save_config_disk(&env, &server, &dest, now()) },
+    )
 }
 
 // ---- certificates -----------------------------------------------------------------------------------------
 
 /// The servers' own certificates as `env` has them set up.
 pub fn golive_cert_state(io: Io, env: Option<&str>) -> Result<CertState, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "cert status", false, |cfg, env, _| async move {
         secrets_env(&env);
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::cert_state(&cfg, &env, &ctl).await
@@ -103,16 +113,22 @@ pub fn golive_cert_check(
     zone: Option<&str>,
 ) -> Result<CertSetupDoc, Failure> {
     let zone = zone.map(str::to_string);
-    call_local(io, env, move |mut cfg, env| async move {
-        secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env).await?;
-        super::golive::cert_check(&mut cfg, &env, &ctl, zone.as_deref()).await
-    })
+    call(
+        io,
+        env,
+        "golive cert-check",
+        false,
+        move |mut cfg, env, _| async move {
+            secrets_env(&env);
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            super::golive::cert_check(&mut cfg, &env, &ctl, zone.as_deref()).await
+        },
+    )
 }
 
 /// Switches the servers' own certificates on; its plan (`dry_run`) checks the records first.
 pub fn golive_cert_enable(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "cert setup",
@@ -129,7 +145,7 @@ pub fn golive_cert_enable(io: Io, env: Option<&str>, dry_run: bool) -> Result<Ac
 
 /// The token server's and the watcher's state at Cloudflare and in the secrets store.
 pub fn golive_workers(io: Io, env: Option<&str>) -> Result<WorkersDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "golive workers", false, |cfg, env, _| async move {
         secrets_env(&env);
         Ok(super::workers::status(&cfg, &env).await)
     })
@@ -142,7 +158,7 @@ pub fn golive_worker_push(
     worker: Worker,
     dry_run: bool,
 ) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "secrets push",
@@ -164,7 +180,7 @@ pub fn golive_worker_deploy(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let bundle = bundle.map(Path::to_path_buf);
-    call_mut(
+    call(
         io,
         env,
         "golive worker deploy",
@@ -186,30 +202,36 @@ pub fn golive_worker_setting(
     value: &str,
 ) -> Result<Action, Failure> {
     let (name, value) = (name.to_string(), value.to_string());
-    call_local(io, env, move |mut cfg, env| async move {
-        cfg.set(
-            &format!("envs.{env}.worker_vars.{}.{name}", worker.name()),
-            &value,
-        )?;
-        cfg.save()?;
-        let mut a = Action::new(
-            "golive worker setting",
-            false,
-            format!(
-                "{name} of the {} is kept; it takes effect at its next deploy",
-                worker.name()
-            ),
-        );
-        a.finish(serde_json::json!({ "worker": worker.name(), "name": name }));
-        Ok(a)
-    })
+    call(
+        io,
+        env,
+        "golive worker-setting",
+        false,
+        move |mut cfg, env, _| async move {
+            cfg.set(
+                &format!("envs.{env}.worker_vars.{}.{name}", worker.name()),
+                &value,
+            )?;
+            cfg.save()?;
+            let mut a = Action::new(
+                "golive worker setting",
+                false,
+                format!(
+                    "{name} of the {} is kept; it takes effect at its next deploy",
+                    worker.name()
+                ),
+            );
+            a.finish(serde_json::json!({ "worker": worker.name(), "name": name }));
+            Ok(a)
+        },
+    )
 }
 
 // ---- DNS --------------------------------------------------------------------------------------------------
 
 /// The DNS records made to match the control database; the plan lists every change.
 pub fn golive_dns_sync(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "lb sync",
@@ -224,7 +246,7 @@ pub fn golive_dns_sync(io: Io, env: Option<&str>, dry_run: bool) -> Result<Actio
 
 /// The servers' reverse DNS; the plan lists every address and its name.
 pub fn golive_dns_rdns(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "dns rdns",
@@ -241,10 +263,16 @@ pub fn golive_dns_rdns(io: Io, env: Option<&str>, dry_run: bool) -> Result<Actio
 
 /// The payment providers' setup of `env`.
 pub fn golive_payments(io: Io, env: Option<&str>) -> Result<PaymentsDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
-        secrets_env(&env);
-        Ok(super::paysetup::doc(&cfg, &env))
-    })
+    call(
+        io,
+        env,
+        "golive payments",
+        false,
+        |cfg, env, _| async move {
+            secrets_env(&env);
+            Ok(super::paysetup::doc(&cfg, &env))
+        },
+    )
 }
 
 /// Switches provider `id` on in `mode` (`test`, `live`) or off (`None`).
@@ -255,31 +283,47 @@ pub fn golive_payments_mode(
     mode: Option<&str>,
 ) -> Result<Action, Failure> {
     let (id, mode) = (id.to_string(), mode.map(str::to_string));
-    call_local(io, env, move |mut cfg, env| async move {
-        super::paysetup::set_mode(&mut cfg, &env, &id, mode.as_deref())
-    })
+    call(
+        io,
+        env,
+        "golive payments-mode",
+        false,
+        move |mut cfg, env, _| async move {
+            super::paysetup::set_mode(&mut cfg, &env, &id, mode.as_deref())
+        },
+    )
 }
 
 /// Keeps Stripe's publishable key.
 pub fn golive_payments_public(io: Io, env: Option<&str>, key: &str) -> Result<Action, Failure> {
     let key = key.to_string();
-    call_local(io, env, move |mut cfg, env| async move {
-        super::paysetup::set_public(&mut cfg, &env, &key)
-    })
+    call(
+        io,
+        env,
+        "golive payments-public",
+        false,
+        move |mut cfg, env, _| async move { super::paysetup::set_public(&mut cfg, &env, &key) },
+    )
 }
 
 /// Makes and stores the cash-by-post codes' key (refused when one is stored).
 pub fn golive_cash_key(io: Io, env: Option<&str>) -> Result<Action, Failure> {
-    call_local(io, env, |cfg, env| async move {
-        secrets_env(&env);
-        super::paysetup::cash_key(&cfg, &env)
-    })
+    call(
+        io,
+        env,
+        "golive cash-key",
+        false,
+        |cfg, env, _| async move {
+            secrets_env(&env);
+            super::paysetup::cash_key(&cfg, &env)
+        },
+    )
 }
 
 /// Sends the token server a test webhook of provider `id`.
 pub fn golive_webhook_test(io: Io, env: Option<&str>, id: &str) -> Result<WebhookTest, Failure> {
     let id = id.to_string();
-    call_mut(
+    call(
         io,
         env,
         "golive webhook-test",
@@ -295,7 +339,7 @@ pub fn golive_webhook_test(io: Io, env: Option<&str>, id: &str) -> Result<Webhoo
 
 /// The backups of the control database: here, off site, the schedule, the last drill.
 pub fn golive_backups(io: Io, env: Option<&str>) -> Result<BackupsDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "golive backups", false, |cfg, env, _| async move {
         secrets_env(&env);
         Ok(super::backup::backups_doc(&cfg, &env).await)
     })
@@ -303,7 +347,7 @@ pub fn golive_backups(io: Io, env: Option<&str>) -> Result<BackupsDoc, Failure> 
 
 /// An export now, into the scheduled exports' folder and, when a target is set, off site.
 pub fn golive_backup_now(io: Io, env: Option<&str>) -> Result<ExportDoc, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "backup export",
@@ -323,7 +367,7 @@ pub fn golive_backup_now(io: Io, env: Option<&str>) -> Result<ExportDoc, Failure
 
 /// The newest export here, opened and checked table by table (kept as the last drill).
 pub fn golive_backup_drill(io: Io, env: Option<&str>) -> Result<DrillReport, Failure> {
-    call_read(io, env, |_, env| async move {
+    call(io, env, "backup drill", false, |_, env, _| async move {
         secrets_env(&env);
         let file = super::backup::newest_here(&env).ok_or_else(|| {
             super::out::err(
@@ -353,7 +397,7 @@ pub fn golive_backup_restore(
     // golive_tests.rs:56); nor the same name holding other bytes since (prices_tests.rs:457)
     let named = file.map(Path::to_path_buf);
     let expected = sha256.map(str::to_string);
-    call_mut(
+    call(
         io,
         env,
         "backup restore",
@@ -469,20 +513,32 @@ pub fn golive_backup_schedule(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let at = at.to_string();
-    call_local(io, env, move |mut cfg, env| async move {
-        let keep = azlin_proto::units::Days::new(keep_days);
-        super::backup::schedule_set(&mut cfg, &env, &at, keep, dry_run)
-    })
+    call(
+        io,
+        env,
+        "backup schedule",
+        dry_run,
+        move |mut cfg, env, _| async move {
+            let keep = azlin_proto::units::Days::new(keep_days);
+            super::backup::schedule_set(&mut cfg, &env, &at, keep, dry_run)
+        },
+    )
 }
 
 // ---- the restore drill ------------------------------------------------------------------------------------
 
 /// The drill under way, the last one, and the servers it can run on.
 pub fn golive_drill(io: Io, env: Option<&str>) -> Result<DrillDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env).await?;
-        super::drill::doc(&env, &ctl).await
-    })
+    call(
+        io,
+        env,
+        "golive drill show",
+        false,
+        |cfg, env, _| async move {
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            super::drill::doc(&env, &ctl).await
+        },
+    )
 }
 
 /// What a step of the drill does, in the plan's words.
@@ -552,7 +608,7 @@ pub fn golive_drill_step(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let node = node.map(str::to_string);
-    call_mut(
+    call(
         io,
         env,
         "golive drill",
@@ -611,7 +667,7 @@ pub fn golive_vouchers(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (r, pdf) = (r.clone(), pdf.to_path_buf());
-    call_mut(
+    call(
         io,
         env,
         "voucher issue",

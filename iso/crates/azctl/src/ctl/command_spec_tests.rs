@@ -56,7 +56,10 @@ fn every_leaf_command_has_a_spec() {
     assert_eq!(rows.len(), COMMANDS.len(), "a command has two rows");
 }
 
-/// The typed-only actions are not commands of the clap tree and do not repeat a row.
+/// The typed-only actions are not commands of the clap tree and do not repeat a row. They are rows
+/// of every effect now (OPS-CMD-21): a typed read and a typed change of this computer name a row
+/// too, so the driver, live and the lease follow from the table and not from a class the function
+/// declares for itself.
 #[test]
 fn the_typed_only_actions_are_no_commands_and_no_repeats() {
     let paths: BTreeSet<String> = clap_leaves().into_iter().map(|(p, _)| p).collect();
@@ -68,12 +71,11 @@ fn the_typed_only_actions_are_no_commands_and_no_repeats() {
             t.path
         );
         assert!(seen.insert(t.path), "{} twice", t.path);
-        assert!(
-            t.effect.changes(),
-            "{}: a typed action that changes nothing needs no row",
-            t.path
-        );
     }
+    // all five effects are there, and the ones that only read hold no lease
+    assert!(TYPED.iter().any(|t| t.effect == Effect::Read));
+    assert!(TYPED.iter().any(|t| t.effect == Effect::Local));
+    assert!(TYPED.iter().any(|t| t.effect.changes()));
 }
 
 /// C1-10: a command that changes something outside this computer asks in live, and one that does
@@ -304,29 +306,39 @@ fn a_plan_is_read_from_the_dry_run_flag_of_the_leaf() {
     assert!(!plan_asked(&without));
 }
 
-// ---- the typed calls (REVIEW28 C2-1) --------------------------------------------------------------
+// ---- the typed calls (REVIEW28 C2-1, X-DELTA-OPS-CMD-21) --------------------------------------------
 
-/// The call a typed function of `api.rs` / `api_golive.rs` makes, by the classes of the table.
-const CLASSES: [&str; 3] = ["call_read", "call_local", "call_mut"];
+/// The call a typed function of `api.rs` / `api_golive.rs` makes: the one, which names a row.
+const CALL: &str = "call";
 
-/// Functions that take an `io` and delegate to a sibling that classifies.
+/// Functions that take an `io` and delegate to a sibling that calls.
 const DELEGATES: [&str; 1] = ["approver_remove"];
 
-/// C2-1: a typed function that changes something wrote no audit row in live, where the command
-/// line writes one first (`map apply`, a worker Deploy, a Restore from the window left none). Now
-/// each says what it is: `call_read`, `call_local` or `call_mut` (which takes the table's gate);
-/// the unaudited call is reached through those three and nowhere else, so a new function cannot
-/// compile its way around the question. The source is read as the lexer sees it, not as text.
-#[test]
-fn every_mutating_api_function_is_classified() {
-    use azlin_proto::pins::source::{items, lex, without_tests};
+/// What the functions of one typed source say: per function, the row it names (the string literal
+/// in the third argument of `call(io, env, "<row>", ..)`), the strings of the helpers that choose
+/// the row (`approver_edit_action`), and the identifiers the function calls.
+struct Typed {
+    /// `(file, function, the row literal)`.
+    calls: Vec<(String, String, String)>,
+    /// The rows the approver helpers return.
+    helper_rows: BTreeSet<String>,
+    /// The functions the scan saw that make a typed call.
+    functions: usize,
+}
 
-    let mut actions: BTreeSet<String> = BTreeSet::new();
-    let mut classified = 0usize;
-    for (file, src) in [
-        ("api.rs", include_str!("api.rs")),
-        ("api_golive.rs", include_str!("api_golive.rs")),
-    ] {
+/// Reads the typed sources as the lexer sees them, not as text, and checks the shape every typed
+/// function has: only `call` reaches the unaudited call (once), no other function reaches it, a
+/// function makes at most one typed call, and one that takes an `Io` calls, begins its run itself
+/// (pairing a phone, the local report) or delegates to a sibling that calls.
+fn scan_typed(sources: &[(&str, &str)]) -> Typed {
+    use azlin_proto::pins::source::{items, lex, without_tests, Tok};
+
+    let mut seen = Typed {
+        calls: Vec::new(),
+        helper_rows: BTreeSet::new(),
+        functions: 0,
+    };
+    for (file, src) in sources {
         let toks = without_tests(&lex(src));
         for item in items(&toks) {
             let t = &item.toks;
@@ -336,19 +348,17 @@ fn every_mutating_api_function_is_classified() {
                     .count()
             };
             let at = format!("{file}: {}", item.name);
-            // the three wrappers, and only they, call the unaudited one
-            if CLASSES.contains(&item.name.as_str()) {
+            // `call`, and only it, calls the unaudited one
+            if item.name == CALL {
                 assert_eq!(calls("call_unaudited"), 1, "{at}");
                 continue;
             }
             assert_eq!(calls("call_unaudited"), 0, "{at} calls the unaudited call");
-            let own = CLASSES.iter().map(|c| calls(c)).sum::<usize>();
+            let own = calls(CALL);
             assert!(own <= 1, "{at} makes {own} typed calls");
             let takes_io = t
                 .windows(3)
                 .any(|w| w[0].is_ident("io") && w[1].is_punct(':') && w[2].is_ident("Io"));
-            // a function that runs without a configuration (pairing a phone, the local report)
-            // begins its run itself
             let begins = t.windows(4).any(|w| {
                 w[0].is_ident("begin")
                     && w[1].is_punct('(')
@@ -358,34 +368,110 @@ fn every_mutating_api_function_is_classified() {
             if takes_io {
                 assert!(
                     own == 1 || begins || DELEGATES.contains(&item.name.as_str()),
-                    "{at} takes an Io and says neither read, local nor mut"
+                    "{at} takes an Io and makes no typed call"
                 );
             }
-            classified += own;
-            // the action a `call_mut` names is a row of the table
+            seen.functions += own;
+            // `call(io, env, "<row>", ..)`: the row is the third argument
             for w in t.windows(8) {
-                if w[0].is_ident("call_mut") {
-                    if let azlin_proto::pins::source::Tok::Str(a) = &w[6] {
-                        actions.insert(a.clone());
+                if w[0].is_ident(CALL) && w[1].is_punct('(') {
+                    if let Tok::Str(a) = &w[6] {
+                        seen.calls
+                            .push((file.to_string(), item.name.clone(), a.clone()));
                     }
                 }
             }
-            // the actions the approver helpers return
+            // the rows the approver helpers return
             if item.name.starts_with("approver_") && item.name.ends_with("_action") {
-                actions.extend(item.strings().map(str::to_string));
+                seen.helper_rows.extend(item.strings().map(str::to_string));
             }
         }
     }
+    seen
+}
+
+/// C2-1, OPS-CMD-21: a typed function that changes something wrote no audit row in live, where the
+/// command line writes one first (`map apply`, a worker Deploy, a Restore from the window left
+/// none); and 30 of them declared "local" for themselves at a call that passed nothing. Now every
+/// typed function makes the one `call` and names a row of the table (a command's, or a typed-only
+/// one), whatever it does: the row says what it does. The unaudited call is reached through `call`
+/// and nowhere else, so a new function cannot compile its way around the question, and a typed-only
+/// row nobody calls is a row left behind.
+#[test]
+fn every_typed_function_names_a_row_of_the_table() {
+    let seen = scan_typed(&[
+        ("api.rs", include_str!("api.rs")),
+        ("api_golive.rs", include_str!("api_golive.rs")),
+    ]);
     assert!(
-        classified > 70,
-        "the scan saw only {classified} typed calls"
+        seen.functions > 70,
+        "the scan saw only {} typed calls",
+        seen.functions
     );
-    assert!(actions.len() > 20, "the scan saw only {actions:?}");
-    for a in &actions {
+    let mut rows: BTreeSet<&str> = seen.calls.iter().map(|c| c.2.as_str()).collect();
+    rows.extend(seen.helper_rows.iter().map(String::as_str));
+    assert!(rows.len() > 60, "the scan saw only {rows:?}");
+    for row in &rows {
+        assert!(
+            spec_of(row).is_some(),
+            "`call` names `{row}`: no row of the command table has that path"
+        );
+    }
+    // a typed-only row is used by a call
+    for t in TYPED {
+        assert!(
+            rows.contains(t.path),
+            "the typed-only row `{}` is named by no `call`",
+            t.path
+        );
+    }
+    // the rows of the approver helpers are changes
+    for a in &seen.helper_rows {
         assert!(
             spec_of(a).is_some_and(|s| s.effect.changes()),
-            "call_mut names `{a}`: no changing row of the command table has that path"
+            "the approver helper names `{a}`: no changing row"
         );
+    }
+}
+
+/// OPS-CMD-21, the scanner's own proof: a function that calls the unaudited call, makes two typed
+/// calls, or takes an `Io` and calls nothing is refused, and a well-formed one is read.
+#[test]
+fn ops_cmd_21_the_typed_scanner_refuses_a_function_that_skips_the_one_call() {
+    let ok =
+        "pub fn status(io: Io, env: Option<&str>) -> R { call(io, env, \"status\", false, f) }\n\
+              fn call() { call_unaudited(a) }\n";
+    let seen = scan_typed(&[("x.rs", ok)]);
+    assert_eq!(
+        seen.calls,
+        [(
+            "x.rs".to_string(),
+            "status".to_string(),
+            "status".to_string()
+        )]
+    );
+    for (bad, why) in [
+        (
+            "pub fn a(io: Io) -> R { call_unaudited(io, f) }\nfn call() { call_unaudited(a) }\n",
+            "calls the unaudited call",
+        ),
+        (
+            "pub fn a(io: Io) -> R { call(io, None, \"status\", false, f); call(io, None, \"status\", false, g) }\nfn call() { call_unaudited(a) }\n",
+            "makes 2 typed calls",
+        ),
+        (
+            "pub fn a(io: Io) -> R { other(io) }\nfn call() { call_unaudited(a) }\n",
+            "makes no typed call",
+        ),
+    ] {
+        let caught = std::panic::catch_unwind(|| {
+            scan_typed(&[("x.rs", bad)]);
+        });
+        let payload = caught
+            .err()
+            .unwrap_or_else(|| panic!("the scanner accepted a function that {why}"));
+        let said = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(said.contains(why), "{why}: {said}");
     }
 }
 
@@ -403,6 +489,45 @@ fn x_delta_ops_cmd_7_the_restore_asks_and_writes_its_audit_row_after_the_restore
         "an audit row before the restore is overwritten by it, and a new database cannot take one"
     );
     assert_eq!(row.lease, Some("restore"));
+}
+
+/// OPS-CMD-21: what a typed call does comes from its ROW, not from a class the function declares:
+/// the driver drops a read and nothing else when a run is stopped, and a plan is a read. A call with
+/// no row is a change (refused inside, and not dropped on the way).
+#[test]
+fn ops_cmd_21_a_typed_call_takes_its_effect_from_the_row() {
+    for (action, effect) in [
+        ("status", Effect::Read),
+        ("setup status", Effect::Read),
+        ("config set", Effect::Local),
+        ("golive save-media", Effect::Local),
+        ("profile register", Effect::Change),
+        ("setup turso-create", Effect::Change),
+        ("golive cash-key", Effect::Change),
+        ("node provision", Effect::Destructive),
+        ("payments refund", Effect::Money),
+        ("golive launch-everything", Effect::Change),
+    ] {
+        assert_eq!(effect_of(action, false), effect, "{action}");
+        if spec_of(action).is_some() {
+            assert_eq!(
+                effect_of(action, true),
+                Effect::Read,
+                "{action}: a plan reads"
+            );
+        } else {
+            assert_eq!(effect_of(action, true), Effect::Change, "{action}: no row");
+        }
+    }
+    // the rows that used to be `call_local` and are not local at all
+    for action in ["setup turso-create", "golive cash-key"] {
+        let row = spec(action);
+        assert!(row.effect.changes(), "{action} changes the environment");
+        assert!(
+            !row.effect.droppable(),
+            "{action} is never dropped by a Stop"
+        );
+    }
 }
 
 // ---- the arms that still guard themselves ----------------------------------------------------------

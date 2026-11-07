@@ -126,14 +126,14 @@ impl Failure {
 
 /// `f` as one run with `io`: what [`crate::run`] does before a ctl command (the HTTP client, the
 /// dev port base, the configuration), then `f` with the configuration and the environment it
-/// works on (`env`, else the configured default).
-///
-/// Reached only through [`call_read`], [`call_local`] and [`call_mut`]: every typed function says
-/// which of the three it is, and `every_mutating_api_function_is_classified` reads the sources to
-/// see that none calls this one (REVIEW28 C2-1: the typed calls skipped the question and the audit
-/// row the command line writes before a live change). `effect` is what the call does: only a
-/// read is dropped at an await when the run is stopped, every other call ends itself at its next
+/// works on (`env`, else the configured default). `effect` is what the call does: only a read is
+/// dropped at an await when the run is stopped, every other call ends itself at its next
 /// checkpoint (OPS-CMD-2).
+///
+/// Reached only through [`call`]: a typed function names the row of the command table it is the
+/// typed twin of, and `every_typed_function_names_a_row_of_the_table` reads the sources to see
+/// that none calls this one (REVIEW28 C2-1: the typed calls skipped the question and the audit
+/// row the command line writes before a live change).
 fn call_unaudited<T, F>(
     io: Io,
     env: Option<&str>,
@@ -166,38 +166,15 @@ where
     })
 }
 
-/// A call that reads: it changes nothing anywhere (a plan, a document, a probe).
-pub(super) fn call_read<T, F>(
-    io: Io,
-    env: Option<&str>,
-    f: impl FnOnce(super::config::CtlConfig, String) -> F,
-) -> Result<T, Failure>
-where
-    F: std::future::Future<Output = anyhow::Result<T>>,
-{
-    call_unaudited(io, env, Effect::Read, f)
-}
-
-/// A call that changes this computer's files, its keychain or its configuration and nothing
-/// else, or that sets an environment up before it has an audit trail (`setup connect`,
-/// `setup turso-create`): no row is written, there is none to write it to.
-pub(super) fn call_local<T, F>(
-    io: Io,
-    env: Option<&str>,
-    f: impl FnOnce(super::config::CtlConfig, String) -> F,
-) -> Result<T, Failure>
-where
-    F: std::future::Future<Output = anyhow::Result<T>>,
-{
-    call_unaudited(io, env, Effect::Local, f)
-}
-
-/// A call that changes the environment, for the command `action` of the command table
-/// ([`super::command_spec`]): in live its audit row is written first and no row means no change
-/// (M13), as the command line does; `dry_run` is a plan, which writes nothing. The window showed
-/// the plan and the person confirmed, so no question is asked. `f` gets the proof that the gate
-/// was passed ([`Admitted`]).
-pub(super) fn call_mut<T, F>(
+/// A typed call, for the command `action` of the command table ([`super::command_spec`]): the one
+/// call every typed function makes (OPS-CMD-21; it replaced `call_read`, `call_local` and
+/// `call_mut`, whose class each function declared for itself). The ROW says what the call does
+/// ([`Effect`]), and what that means for a Stop (the driver drops only a read at an await), for
+/// live (a change is asked, and its audit row is written first and no row means no change, M13, as
+/// the command line does) and for the lease; `dry_run` is a plan, which reads and writes nothing.
+/// The window showed the plan and the person confirmed, so no question is asked. `f` gets the
+/// proof that the gate was passed ([`Admitted`]). An action with no row does not run.
+pub(super) fn call<T, F>(
     io: Io,
     env: Option<&str>,
     action: &'static str,
@@ -207,17 +184,15 @@ pub(super) fn call_mut<T, F>(
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
-    // what the row says the call does; a plan reads. An action with no row is refused inside, and
-    // is not dropped on the way
-    let effect = match super::command_spec::spec_of(action) {
-        Some(_) if dry_run => Effect::Read,
-        Some(row) => row.effect,
-        None => Effect::Change,
-    };
-    call_unaudited(io, env, effect, move |cfg, env| async move {
-        let admitted = super::command_spec::admit_typed(&cfg, &env, action, dry_run).await?;
-        f(cfg, env, admitted).await
-    })
+    call_unaudited(
+        io,
+        env,
+        super::command_spec::effect_of(action, dry_run),
+        move |cfg, env| async move {
+            let admitted = super::command_spec::admit_typed(&cfg, &env, action, dry_run).await?;
+            f(cfg, env, admitted).await
+        },
+    )
 }
 
 /// The command of the table an approver edit is.
@@ -252,7 +227,7 @@ pub use super::schema::{Gated as SchemaChange, VERSION as SCHEMA_VERSION};
 /// `status` (every block), or `status <block>` with the nodes' own live figures.
 pub fn status(io: Io, env: Option<&str>, block: Option<&str>) -> Result<StatusDoc, Failure> {
     let block = block.map(str::to_string);
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "status", false, |cfg, env, _| async move {
         let ops = super::ops_for(&cfg, &env).await?;
         ops.status_report(block.as_deref()).await
     })
@@ -260,7 +235,7 @@ pub fn status(io: Io, env: Option<&str>, block: Option<&str>) -> Result<StatusDo
 
 /// `image list`: every image in Turso and the one being prepared on this computer.
 pub fn images(io: Io, env: Option<&str>) -> Result<ImagesDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "image list", false, |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::image::list_doc(&ctl).await
     })
@@ -268,10 +243,16 @@ pub fn images(io: Io, env: Option<&str>) -> Result<ImagesDoc, Failure> {
 
 /// `alert silence list`: the silences in force.
 pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env).await?;
-        super::alerts::silence_list(&ctl).await
-    })
+    call(
+        io,
+        env,
+        "alerts silence list",
+        false,
+        |cfg, env, _| async move {
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            super::alerts::silence_list(&ctl).await
+        },
+    )
 }
 
 // ---- secrets ------------------------------------------------------------------------------------
@@ -286,10 +267,16 @@ pub(super) fn secrets_env(env: &str) {
 
 /// `secrets init [--local] --dry-run`: the plan, nothing made.
 pub fn secrets_init_plan(io: Io, env: Option<&str>, local: bool) -> Result<Action, Failure> {
-    call_read(io, env, move |cfg, env| async move {
-        secrets_env(&env);
-        super::secrets::init_plan(&cfg, local)
-    })
+    call(
+        io,
+        env,
+        "secrets init",
+        true,
+        move |cfg, env, _| async move {
+            secrets_env(&env);
+            super::secrets::init_plan(&cfg, local)
+        },
+    )
 }
 
 /// `secrets init [--local]`: the identity in the keychain and the repo laid out. A new
@@ -298,16 +285,22 @@ pub fn secrets_init_plan(io: Io, env: Option<&str>, local: bool) -> Result<Actio
 /// answer is the hand-over: the key is handed out again by every run until one of them returns it
 /// (a run that stopped after it stored the identity, X-DELTA-OPS-CMD-3), and this one has.
 pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsInit, Failure> {
-    call_local(io, env, move |mut cfg, env| async move {
-        secrets_env(&env);
-        let done = super::secrets::init(&mut cfg, local)?;
-        if done.recovery.is_some() {
-            if let Err(e) = super::secrets::recovery_handed_over() {
-                errln!("warning: {e:#}");
+    call(
+        io,
+        env,
+        "secrets init",
+        false,
+        move |mut cfg, env, _| async move {
+            secrets_env(&env);
+            let done = super::secrets::init(&mut cfg, local)?;
+            if done.recovery.is_some() {
+                if let Err(e) = super::secrets::recovery_handed_over() {
+                    errln!("warning: {e:#}");
+                }
             }
-        }
-        Ok(done)
-    })
+            Ok(done)
+        },
+    )
 }
 
 // ---- setting an environment up ----------------------------------------------------------------------
@@ -315,7 +308,7 @@ pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsIni
 /// What `env` has set up, for a Setup page: the control database (asked once), the secrets
 /// store (each file opened once), the keys, what is encrypted. Changes nothing.
 pub fn setup_status(io: Io, env: Option<&str>) -> Result<SetupDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "setup status", false, |cfg, env, _| async move {
         secrets_env(&env);
         Ok(super::setup::status(&cfg, &env).await)
     })
@@ -330,16 +323,22 @@ pub fn setup_connect(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let url = url.to_string();
-    call_local(io, env, move |mut cfg, env| async move {
-        let token = crate::ctx::var(SECRET_VAR).ok();
-        super::setup::connect(&mut cfg, &env, &url, token.as_deref(), dry_run)
-    })
+    call(
+        io,
+        env,
+        "setup connect",
+        dry_run,
+        move |mut cfg, env, _| async move {
+            let token = crate::ctx::var(SECRET_VAR).ok();
+            super::setup::connect(&mut cfg, &env, &url, token.as_deref(), dry_run)
+        },
+    )
 }
 
 /// Creates the control database's missing tables and columns (`schema apply`); its plan
 /// (`dry_run`) lists them and changes nothing.
 pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "schema apply",
@@ -354,7 +353,7 @@ pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Ac
 /// Makes the environment's first cluster-map key (`map key init`); its plan (`dry_run`) unlocks
 /// nothing and changes nothing.
 pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "map key init",
@@ -369,29 +368,45 @@ pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Ac
 /// What is encrypted in the environment, each thing checked ([`EncryptionDoc`]). Changes
 /// nothing, unlocks nothing.
 pub fn setup_encryption(io: Io, env: Option<&str>) -> Result<EncryptionDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
-        secrets_env(&env);
-        Ok(super::setup::encryption_status(&cfg, &env).await)
-    })
+    call(
+        io,
+        env,
+        "setup encryption",
+        false,
+        |cfg, env, _| async move {
+            secrets_env(&env);
+            Ok(super::setup::encryption_status(&cfg, &env).await)
+        },
+    )
 }
 
 /// Changes the setting `key` of azctl's configuration to `value`, checked as `config set` checks
 /// it, and keeps it.
 pub fn setup_config_set(io: Io, key: &str, value: &str) -> Result<Action, Failure> {
     let (key, value) = (key.to_string(), value.to_string());
-    call_local(io, None, move |mut cfg, _env| async move {
-        super::setup::config_set(&mut cfg, &key, &value)
-    })
+    call(
+        io,
+        None,
+        "config set",
+        false,
+        move |mut cfg, _env, _| async move { super::setup::config_set(&mut cfg, &key, &value) },
+    )
 }
 
 /// Keeps this computer's GitHub token for the image build ([`CI_TOKEN`], the one importing a CI
 /// run reads too); it comes in the run's
 /// [`SECRET_VAR`].
 pub fn setup_ci_token(io: Io) -> Result<Action, Failure> {
-    call_local(io, None, |_cfg, _env| async move {
-        let token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
-        super::setup::ci_token_set(&token)
-    })
+    call(
+        io,
+        None,
+        "setup ci-token",
+        false,
+        |_cfg, _env, _| async move {
+            let token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+            super::setup::ci_token_set(&token)
+        },
+    )
 }
 
 /// Starts the image build of the release `tag` in CI (`profile`: one hardware type, none for
@@ -403,7 +418,7 @@ pub fn setup_ci_build(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (tag, profile) = (tag.to_string(), profile.map(str::to_string));
-    call_mut(
+    call(
         io,
         None,
         "setup ci-build",
@@ -426,14 +441,20 @@ pub fn setup_release_prepare(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (tag, floor, min_from) = (tag.to_string(), floor.to_string(), min_from.to_string());
-    call_local(io, None, move |_cfg, _env| async move {
-        super::release::prepare_action(&tag, &floor, &min_from, approvers_min, dry_run)
-    })
+    call(
+        io,
+        None,
+        "release prepare",
+        dry_run,
+        move |_cfg, _env, _| async move {
+            super::release::prepare_action(&tag, &floor, &min_from, approvers_min, dry_run)
+        },
+    )
 }
 
 /// `profile list`: every hardware type of this version with its registration and its servers.
 pub fn profiles(io: Io, env: Option<&str>) -> Result<Vec<ProfileView>, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "profile list", false, |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::profiles::list(&ctl).await
     })
@@ -448,7 +469,7 @@ pub fn profile_register(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let slugs = slugs.to_vec();
-    call_mut(
+    call(
         io,
         env,
         "profile register",
@@ -486,7 +507,7 @@ pub fn silence_add(
 ) -> Result<Action, Failure> {
     let (matchers, duration, reason) =
         (matchers.to_vec(), duration.to_string(), reason.to_string());
-    call_mut(
+    call(
         io,
         env,
         "alerts silence add",
@@ -500,7 +521,7 @@ pub fn silence_add(
 
 /// A test alert: the watcher sends it through every channel it has on its next run.
 pub fn alert_test(io: Io, env: Option<&str>) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "alerts test",
@@ -525,30 +546,36 @@ pub fn setup_turso_create(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (org, database, group) = (org.to_string(), database.to_string(), group.to_string());
-    call_local(io, env, move |mut cfg, env| async move {
-        let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
-        if api_token.trim().is_empty() && !dry_run {
-            return Err(super::out::err(
-                super::out::USAGE,
-                "the Platform API token is missing",
-            ));
-        }
-        let p = azlin_token::upkeep::TursoPlatform {
-            api_token: api_token.trim().into(),
-            org: org.trim().to_string(),
-            database: database.trim().to_string(),
-            // a stand-in for Turso's Platform API (the tests', a local one)
-            base: super::env::var(super::env::Env::of(&env), "AZLIN_TURSO_PLATFORM_API"),
-        };
-        super::setup::turso_create(&mut cfg, &env, &p, group.trim(), dry_run).await
-    })
+    call(
+        io,
+        env,
+        "setup turso-create",
+        dry_run,
+        move |mut cfg, env, _| async move {
+            let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+            if api_token.trim().is_empty() && !dry_run {
+                return Err(super::out::err(
+                    super::out::USAGE,
+                    "the Platform API token is missing",
+                ));
+            }
+            let p = azlin_token::upkeep::TursoPlatform {
+                api_token: api_token.trim().into(),
+                org: org.trim().to_string(),
+                database: database.trim().to_string(),
+                // a stand-in for Turso's Platform API (the tests', a local one)
+                base: super::env::var(super::env::Env::of(&env), "AZLIN_TURSO_PLATFORM_API"),
+            };
+            super::setup::turso_create(&mut cfg, &env, &p, group.trim(), dry_run).await
+        },
+    )
 }
 
 /// Stores the secret `key` (`file.key`) of the environment in the secrets store; its value comes
 /// in the run's [`SECRET_VAR`].
 pub fn setup_secret_set(io: Io, env: Option<&str>, key: &str) -> Result<Action, Failure> {
     let key = key.to_string();
-    call_mut(
+    call(
         io,
         env,
         "secrets set",
@@ -569,7 +596,7 @@ pub fn provider_types() -> Vec<&'static ProviderType> {
 
 /// `providers list`: the environment's providers (ctl.toml only, never the keychain).
 pub fn providers_list(io: Io, env: Option<&str>) -> Result<ProvidersListDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "providers list", false, |cfg, env, _| async move {
         Ok(super::providers::configured::list_doc(&cfg, &env))
     })
 }
@@ -605,12 +632,18 @@ pub fn provider_add(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (name, kind) = (name.to_string(), kind.to_string());
-    call_local(io, env, move |mut cfg, env| async move {
-        secrets_env(&env);
-        let mut values = fields;
-        values.extend(secret_fields()?);
-        super::providers::configured::add(&mut cfg, &env, &name, &kind, &values, dry_run)
-    })
+    call(
+        io,
+        env,
+        "providers add",
+        dry_run,
+        move |mut cfg, env, _| async move {
+            secrets_env(&env);
+            let mut values = fields;
+            values.extend(secret_fields()?);
+            super::providers::configured::add(&mut cfg, &env, &name, &kind, &values, dry_run)
+        },
+    )
 }
 
 /// `providers set <name>`: fields changed (an empty one cleared), the secret ones (in
@@ -623,12 +656,18 @@ pub fn provider_set(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let name = name.to_string();
-    call_local(io, env, move |mut cfg, env| async move {
-        secrets_env(&env);
-        let mut values = fields;
-        values.extend(secret_fields()?);
-        super::providers::configured::set(&mut cfg, &env, &name, &values, dry_run)
-    })
+    call(
+        io,
+        env,
+        "providers set",
+        dry_run,
+        move |mut cfg, env, _| async move {
+            secrets_env(&env);
+            let mut values = fields;
+            values.extend(secret_fields()?);
+            super::providers::configured::set(&mut cfg, &env, &name, &values, dry_run)
+        },
+    )
 }
 
 /// `providers remove <name>`: out of this computer's configuration; its secrets stay.
@@ -639,24 +678,36 @@ pub fn provider_remove(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let name = name.to_string();
-    call_local(io, env, move |mut cfg, env| async move {
-        super::providers::configured::remove(&mut cfg, &env, &name, dry_run)
-    })
+    call(
+        io,
+        env,
+        "providers remove",
+        dry_run,
+        move |mut cfg, env, _| async move {
+            super::providers::configured::remove(&mut cfg, &env, &name, dry_run)
+        },
+    )
 }
 
 /// `providers status`: every server provider's servers next to ours.
 pub fn providers_status(io: Io, env: Option<&str>) -> Result<ProvidersStatusDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env).await?;
-        let api = super::providers::Api::new(cfg.clone(), env.clone(), false);
-        super::providers::status_doc(&api, &ctl).await
-    })
+    call(
+        io,
+        env,
+        "providers status",
+        false,
+        |cfg, env, _| async move {
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            let api = super::providers::Api::new(cfg.clone(), env.clone(), false);
+            super::providers::status_doc(&api, &ctl).await
+        },
+    )
 }
 
 /// `secrets list`: the secrets store's files with when each last changed, and why the history
 /// could not be read when it could not.
 pub fn secrets_list(io: Io, env: Option<&str>) -> Result<SecretsListDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "secrets list", false, |cfg, env, _| async move {
         secrets_env(&env);
         super::secrets::list_doc(&cfg)
     })
@@ -665,7 +716,7 @@ pub fn secrets_list(io: Io, env: Option<&str>) -> Result<SecretsListDoc, Failure
 /// Stores several secrets of the environment in one run; they come in the run's [`SECRET_VAR`]
 /// as a JSON object of `file.key` to value.
 pub fn setup_secrets_set(io: Io, env: Option<&str>) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "secrets set",
@@ -681,9 +732,13 @@ pub fn setup_secrets_set(io: Io, env: Option<&str>) -> Result<Action, Failure> {
 /// The release keys of this computer and this version, and the environment's approvers.
 /// Unlocks nothing.
 pub fn release_keys(io: Io, env: Option<&str>) -> Result<ReleaseKeysDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
-        Ok(super::setup::release_keys(&cfg, &env).await)
-    })
+    call(
+        io,
+        env,
+        "release key status",
+        false,
+        |cfg, env, _| async move { Ok(super::setup::release_keys(&cfg, &env).await) },
+    )
 }
 
 /// Makes the development release key with its shares: share B sealed into the file `share_b`,
@@ -696,15 +751,21 @@ pub fn release_key_new(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (share_b, share_c) = (share_b.to_string(), share_c.to_string());
-    call_local(io, None, move |_cfg, _env| async move {
-        let values = crate::ctx::var(SECRET_VAR).ok();
-        super::setup::release_key_new(&share_b, &share_c, values.as_deref(), dry_run)
-    })
+    call(
+        io,
+        None,
+        "release key new",
+        dry_run,
+        move |_cfg, _env, _| async move {
+            let values = crate::ctx::var(SECRET_VAR).ok();
+            super::setup::release_key_new(&share_b, &share_c, values.as_deref(), dry_run)
+        },
+    )
 }
 
 /// Ends the silence `id` now: what it held back pages on the watcher's next run.
 pub fn silence_expire(io: Io, env: Option<&str>, id: i64) -> Result<Action, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "alerts silence expire",
@@ -725,7 +786,7 @@ pub fn setup_map_key_rotate(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let cluster = cluster.to_string();
-    call_mut(
+    call(
         io,
         env,
         "map key rotate",
@@ -791,7 +852,7 @@ pub fn gb(mb: u64) -> String {
 /// `dev status --quick` body). A start this machine cannot hold is refused before anything starts.
 pub fn dev_up(io: Io, req: &UpRequest) -> Result<Action, Failure> {
     let req = req.clone();
-    call_local(io, None, |_, _| async move {
+    call(io, None, "dev up", false, |_, _, _| async move {
         let choice = req.choice()?;
         let opts = super::devsim::up_opts(&choice, !req.vms, None);
         super::devenv::up_sized(opts, &choice.sizing, false).await
@@ -803,7 +864,7 @@ pub fn dev_up(io: Io, req: &UpRequest) -> Result<Action, Failure> {
 /// stderr as they happen.
 pub fn dev_disk_add(io: Io, node: &str, size: Option<&str>) -> Result<DiskAdded, Failure> {
     let (node, size) = (node.to_string(), size.map(str::to_string));
-    call_local(io, None, |_, _| async move {
+    call(io, None, "dev disk add", false, |_, _, _| async move {
         let size = super::devsim::parse_disk_size(size.as_deref())?;
         super::devsim::disk_add(&node, size).await
     })
@@ -812,7 +873,7 @@ pub fn dev_disk_add(io: Io, node: &str, size: Option<&str>) -> Result<DiskAdded,
 /// `dev rebalance`: one look at how the data of the running environment moves (the GUI polls
 /// it and keeps a [`Tracker`] for the rate and the time to go).
 pub fn rebalance(io: Io) -> Result<RebalanceDoc, Failure> {
-    call_read(io, None, |_, _| async move {
+    call(io, None, "dev rebalance", false, |_, _, _| async move {
         super::rebalance::rebalance().await
     })
 }
@@ -824,15 +885,19 @@ pub fn rebalance_watch(
     every: std::time::Duration,
     on: impl FnMut(&RebalanceView) -> bool,
 ) -> Result<(), Failure> {
-    call_read(io, None, move |_, _| async move {
-        super::rebalance::watch(every, on).await
-    })
+    call(
+        io,
+        None,
+        "dev rebalance",
+        false,
+        move |_, _, _| async move { super::rebalance::watch(every, on).await },
+    )
 }
 
 /// `dev node add [--dc <dc>]`: one more server joins the v1 store's cluster map.
 pub fn dev_node_add(io: Io, dc: Option<&str>) -> Result<NodeAdded, Failure> {
     let dc = dc.map(str::to_string);
-    call_local(io, None, |_, _| async move {
+    call(io, None, "dev node", false, |_, _, _| async move {
         super::devsim::node_add(dc.as_deref()).await
     })
 }
@@ -841,10 +906,16 @@ pub fn dev_node_add(io: Io, dc: Option<&str>) -> Result<NodeAdded, Failure> {
 /// operator confirmed (the GUI asks before it calls this without `dry_run`).
 pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Result<Action, Failure> {
     let (node, disk) = (node.to_string(), disk.to_string());
-    call_local(io, None, |cfg, _| async move {
-        let ops = super::ops_for(&cfg, super::dev::DEV_ENV).await?;
-        super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
-    })
+    call(
+        io,
+        None,
+        "dev disk evacuate",
+        dry_run,
+        |cfg, _, _| async move {
+            let ops = super::ops_for(&cfg, super::dev::DEV_ENV).await?;
+            super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
+        },
+    )
 }
 
 // ---- the approvers, pairing a phone, asking it --------------------------------------------------
@@ -865,7 +936,7 @@ pub fn setup_approver_change(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let op = op.clone();
-    call_mut(
+    call(
         io,
         env,
         approver_op_action(&op),
@@ -889,7 +960,7 @@ pub const APPROVAL_TTL_SECS: azlin_proto::units::Secs = azlin_pair::APPROVAL_TTL
 /// The current approver list (walked from the genesis), the phones paired with this computer,
 /// this computer's id and name.
 pub fn approvers(io: Io, env: Option<&str>) -> Result<ApproversDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "approvers list", false, |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::approvers::approvers(&ctl).await
     })
@@ -905,7 +976,7 @@ pub fn approver_add(
     cosign: Cosign,
 ) -> Result<ApproverOutcome, Failure> {
     let edit = ApproverEdit::Add(record.clone());
-    call_mut(
+    call(
         io,
         env,
         "approvers add",
@@ -935,7 +1006,7 @@ pub fn approver_change(
     edit: ApproverEdit,
     cosign: Cosign,
 ) -> Result<ApproverOutcome, Failure> {
-    call_mut(
+    call(
         io,
         env,
         approver_edit_action(&edit),
@@ -998,10 +1069,16 @@ pub fn approval_request(
     env: Option<&str>,
     ask: AskFor,
 ) -> Result<ApprovalSession, Failure> {
-    let prepared = call_read(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env).await?;
-        super::approvers::prepare(&ctl, &ask).await
-    })?;
+    let prepared = call(
+        io,
+        env,
+        "approval request",
+        false,
+        move |cfg, env, _| async move {
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            super::approvers::prepare(&ctl, &ask).await
+        },
+    )?;
     ApprovalSession::start(prepared).map_err(|e| Failure::of(&e))
 }
 
@@ -1026,7 +1103,9 @@ pub use crate::localstack::{
 /// why), in order, on its port. Nothing starts.
 pub fn stack_plan(io: Io, req: &StackRequest) -> Result<LocalStack, Failure> {
     let req = req.clone();
-    call_local(io, None, |_, _| async move { super::stack::plan(&req) })
+    call(io, None, "dev stack up", true, |_, _, _| async move {
+        super::stack::plan(&req)
+    })
 }
 
 /// `dev stack up`: every part of `req`'s plan in order, the operator's first steps, the check
@@ -1034,14 +1113,14 @@ pub fn stack_plan(io: Io, req: &StackRequest) -> Result<LocalStack, Failure> {
 /// status (with the check's outcome).
 pub fn stack_up(io: Io, req: &StackRequest) -> Result<StackStatus, Failure> {
     let req = req.clone();
-    call_local(io, None, |cfg, _| async move {
+    call(io, None, "dev stack up", false, |cfg, _, _| async move {
         super::stack::up(&cfg, &req).await
     })
 }
 
 /// `dev stack down`: every part stops; the data stays until the next start.
 pub fn stack_down(io: Io) -> Result<Action, Failure> {
-    call_local(io, None, |_, _| async move {
+    call(io, None, "dev stack down", false, |_, _, _| async move {
         super::devenv::down(false, false, true).await
     })
 }
@@ -1049,38 +1128,58 @@ pub fn stack_down(io: Io) -> Result<Action, Failure> {
 /// `dev stack wipe`: its plan (`dry_run`), or the run the person confirmed (the GUI asks for the
 /// typed word before it calls this without `dry_run`): every part stops and the state goes.
 pub fn stack_wipe(io: Io, dry_run: bool) -> Result<Action, Failure> {
-    call_local(io, None, move |_, _| async move {
-        super::devenv::down(true, dry_run, true).await
-    })
+    call(
+        io,
+        None,
+        "dev stack wipe",
+        dry_run,
+        move |_, _, _| async move { super::devenv::down(true, dry_run, true).await },
+    )
 }
 
 /// `dev stack status`: each part's state from its processes; `ask`: each part that runs is asked
 /// whether it answers.
 pub fn stack_status(io: Io, ask: bool) -> Result<StackStatus, Failure> {
-    call_read(io, None, move |_, _| async move {
-        Ok(super::stack::status(ask).await)
-    })
+    call(
+        io,
+        None,
+        "dev stack status",
+        false,
+        move |_, _, _| async move { Ok(super::stack::status(ask).await) },
+    )
 }
 
 /// `dev stack restart <part>`: the part again, with what it started with; the status after.
 pub fn stack_restart(io: Io, part: Component) -> Result<StackStatus, Failure> {
-    call_local(io, None, move |_, _| async move {
-        super::stack::restart(part).await?;
-        Ok(super::stack::status(false).await)
-    })
+    call(
+        io,
+        None,
+        "dev stack restart",
+        false,
+        move |_, _, _| async move {
+            super::stack::restart(part).await?;
+            Ok(super::stack::status(false).await)
+        },
+    )
 }
 
 /// `dev stack check`: "Check it works", step by step.
 pub fn stack_check(io: Io) -> Result<CheckOutcome, Failure> {
-    call_local(io, None, |_, _| async move { super::stack::check().await })
+    call(io, None, "dev stack check", false, |_, _, _| async move {
+        super::stack::check().await
+    })
 }
 
 /// `dev stack open-azdrive --profile a|b`: AzDrive as a test profile on the running stack, its
 /// secrets in the profile's keyring file.
 pub fn open_azdrive(io: Io, profile: TestProfile) -> Result<Action, Failure> {
-    call_local(io, None, move |_, _| async move {
-        super::stack::open_azdrive(profile, false)
-    })
+    call(
+        io,
+        None,
+        "dev stack open-azdrive",
+        false,
+        move |_, _, _| async move { super::stack::open_azdrive(profile, false) },
+    )
 }
 
 // ---- the cluster-map editor -----------------------------------------------------------------------
@@ -1092,7 +1191,7 @@ pub const DEFAULT_LINK_BYTES_PER_SEC: u64 = super::map::DEFAULT_LINK_BYTES_PER_S
 /// as a picture, the rules with what each survives, the space, the changes, the steps, what
 /// stands in the way. Reads Turso; changes nothing.
 pub fn map_editor(io: Io, env: Option<&str>) -> Result<EditorDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "map editor", false, |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::load(&ctl, &env, None).await
     })
@@ -1103,7 +1202,7 @@ pub fn map_editor(io: Io, env: Option<&str>) -> Result<EditorDoc, Failure> {
 /// as [`EditorDoc::refused`].
 pub fn map_edit(io: Io, env: Option<&str>, edit: &Edit) -> Result<EditorDoc, Failure> {
     let edit = edit.clone();
-    call_local(io, env, move |cfg, env| async move {
+    call(io, env, "map edit", false, move |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::edit(&ctl, &env, &edit).await
     })
@@ -1118,7 +1217,7 @@ pub fn map_preview(
     link_bytes_per_sec: Option<u64>,
 ) -> Result<Preview, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
-    call_read(io, env, move |cfg, env| async move {
+    call(io, env, "map plan", false, move |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::preview_of(&ctl, &env, link).await
     })
@@ -1135,7 +1234,7 @@ pub fn map_apply(
 ) -> Result<Action, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
     let planned = planned.map(String::from);
-    call_mut(
+    call(
         io,
         env,
         "map apply",
@@ -1150,7 +1249,7 @@ pub fn map_apply(
 /// `env`'s cluster-map key on this computer; with `create`, made when there is none. Reading
 /// the key store may ask the operator, so a window calls this only on a button.
 pub fn map_key(io: Io, env: Option<&str>, create: bool) -> Result<KeyState, Failure> {
-    call_mut(
+    call(
         io,
         env,
         "map key init",
@@ -1165,7 +1264,7 @@ pub fn map_key(io: Io, env: Option<&str>, create: bool) -> Result<KeyState, Fail
 /// One look at how `env`'s data moves after a change: the local environment's nodes, else the
 /// servers' heartbeats. The caller keeps a [`Tracker`] for the rate and the time to go.
 pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "map progress", false, |cfg, env, _| async move {
         if super::env::Env::of(&env).is_dev() {
             return super::rebalance::rebalance().await;
         }
@@ -1180,7 +1279,7 @@ pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> 
 /// every locked one with its archive row, the operator's next step and whether it is a task; and
 /// the one honest contact line (there is none).
 pub fn archive_list(io: Io, env: Option<&str>) -> Result<ReviewDoc, Failure> {
-    call_read(io, env, |cfg, env| async move {
+    call(io, env, "archive list", false, |cfg, env, _| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
         super::archive::review(&ctl).await
     })
@@ -1202,7 +1301,7 @@ pub fn archive_export(
         to.to_path_buf(),
         label.map(str::to_string),
     );
-    call_mut(
+    call(
         io,
         env,
         "archive export",
@@ -1222,7 +1321,7 @@ pub fn archive_verify(
     from: Option<&std::path::Path>,
 ) -> Result<Action, Failure> {
     let (drive, from) = (drive.to_string(), from.map(std::path::Path::to_path_buf));
-    call_mut(
+    call(
         io,
         env,
         "archive verify",
@@ -1243,7 +1342,7 @@ pub fn archive_release_live(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let drive = drive.to_string();
-    call_mut(
+    call(
         io,
         env,
         "archive release-live",
@@ -1265,7 +1364,7 @@ pub fn archive_import(
     dry_run: bool,
 ) -> Result<Action, Failure> {
     let (drive, from) = (drive.to_string(), from.to_path_buf());
-    call_mut(
+    call(
         io,
         env,
         "archive import",
