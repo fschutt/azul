@@ -929,6 +929,15 @@ pub struct ControlSnapshot {
 pub struct FrozenBytes {
     pub bucket: String,
     pub sealed: String,
+    /// The node that recorded it and signed the record ([`crate::nodesig::FrozenRecord`]), and when,
+    /// on its clock; none on a row from before the signature columns, and on one a writer made.
+    #[serde(default)]
+    pub node_id: Option<i64>,
+    #[serde(default)]
+    pub at: Option<i64>,
+    /// Its signature (base64), checked by [`crate::nodesig::judge_frozen`].
+    #[serde(default)]
+    pub sig: Option<String>,
 }
 
 /// Another block of a node's cluster ([`ControlSnapshot::cluster_blocks`]).

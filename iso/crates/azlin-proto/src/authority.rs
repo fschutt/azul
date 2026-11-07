@@ -268,7 +268,7 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
         table: "bucket_frozen",
         used: None,
         basis: Basis::Open("B2-6"),
-        why: "the node unseals the bytes of a freeze and takes them as the cutoff of an owner's index commits, though nobody verifies the row: the leader is to sign it as a nodesig::FrozenRecord, the node to check the signer against the cluster's signed nodes rows, and a leader to delete and rewrite a row that does not verify (X-AR2-A9; B30-N-NODE, B30-N-STATUS)",
+        why: "the node unseals the bytes of a freeze and takes them as the cutoff of an owner's index commits, though nobody judges the row: the leader signs its rows (nodesig::frozen_insert) and the poll reads the signature, but the install is still to keep only nodesig::judge_frozen's verified rows - the signer's key comes from the cluster's signed nodes rows, which the snapshot holds for the node's own block only - and the leader is to delete and rewrite a refused row (X-AR2-A9; B30-N-NODE, B30-N-STATUS)",
     },
     Allow {
         table: "restore_requests",
@@ -801,11 +801,12 @@ pub const TABLES: &[Table] = &[
         &[],
         &[Use::Alert],
     ),
-    // The columns exist (node_id, sig) and the type is nodesig::FrozenRecord; the leader does not
-    // sign its rows and the node does not check them yet (B30-N-NODE, B30-N-STATUS): until it does
-    // the row is a value a node reads and trusts that no verified signature covers, which is what
-    // UNSIGNED_ACTED_ON says. The commit that signs and checks them empties this list and deletes
-    // the allowance (the gate fails once B2-6 is closed in the register).
+    // The columns exist (node_id, sig), the type is nodesig::FrozenRecord, the leader signs what it
+    // records and the poll reads it; the node does not judge the rows yet (nodesig::judge_frozen,
+    // B30-N-NODE, B30-N-STATUS): until it does the row is a value a node reads and trusts that no
+    // verified signature covers, which is what UNSIGNED_ACTED_ON says. The commit that judges them
+    // empties this list and deletes the allowance (the gate fails once B2-6 is closed in the
+    // register).
     row(
         "bucket_frozen",
         GRANTS_ALL_NONE,

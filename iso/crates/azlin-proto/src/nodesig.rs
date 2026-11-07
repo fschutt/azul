@@ -15,6 +15,7 @@
 //! messages byte for byte and implement the trait over their own payloads; `bucket_frozen` is the first
 //! row born this way ([`FrozenRecord`]).
 
+use crate::hrana::Stmt;
 use crate::keys::{ed, Seed};
 use crate::rowsig::Msg;
 
@@ -128,11 +129,14 @@ pub fn keyed_message(table: &str, node_id: u64, key: &str, at: i64, body: &str) 
 /// A `bucket_frozen` row (REVIEW28 B2-6): the bytes of a read-only bucket at its freeze (decimal,
 /// sealed to the bucket's block key), recorded by the node that leads the metadata group. An owner's
 /// index commits on a frozen drive may go a fixed allowance past them, so a row any node token could
-/// write was a quota line any node token could set. The node is to read a row only when it is signed
-/// by a node of its cluster, for that bucket, with these bytes at that time, and the leader is to
-/// delete and rewrite a row that does not verify (X-AR2-A9). This is the type and the message; the
-/// leader's writer and the node's reader are B30-N-NODE's and B30-N-STATUS's, and until they land
-/// the matrix lists the table in `UNSIGNED_ACTED_ON` under B2-6.
+/// write was a quota line any node token could set. The leader signs what it records
+/// ([`frozen_insert`], called by azinit's `frozen_stmts`) and the node's poll reads the signature
+/// ([`crate::control::FrozenBytes`]). The node is to count a row only when [`judge_frozen`] takes it
+/// - signed by a node of its cluster, for that bucket, with these bytes at that time - and the leader
+/// is to delete and rewrite a row it refuses (X-AR2-A9). Wiring the judge into the node's install
+/// needs the signer's key: the snapshot holds the `nodes` rows of the node's own block only, and the
+/// leader may stand in another block of the cluster. That, and the rewrite, are B30-N-NODE's; until
+/// they land the matrix lists the table in `UNSIGNED_ACTED_ON` under B2-6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenRecord {
     /// The node that recorded it.
@@ -160,6 +164,107 @@ impl NodeReport for FrozenRecord {
             &self.sealed,
         )
     }
+}
+
+/// The statement the leader records a freeze with: `bucket`'s stored bytes sealed to its block's
+/// key, as node `node_id` says it at `at` on its clock, with its signature over the
+/// [`FrozenRecord`]. Written once (`insert or ignore`): a row already there is judged by
+/// [`judge_frozen`], and the leader deletes one that does not verify and records again.
+#[must_use]
+pub fn frozen_insert(seed: &Seed, node_id: u64, bucket: &str, sealed: &str, at: i64) -> Stmt {
+    let record = FrozenRecord {
+        node_id,
+        bucket: bucket.to_string(),
+        sealed: sealed.to_string(),
+        at,
+    };
+    let sig = NodeSigned::sign(record, seed).sig().to_string();
+    Stmt::new(
+        "insert or ignore into bucket_frozen(bucket, sealed, at, node_id, sig) values(?1, ?2, ?3, ?4, ?5)",
+        crate::args![
+            bucket,
+            sealed,
+            at,
+            i64::try_from(node_id).unwrap_or(-1),
+            sig
+        ],
+    )
+}
+
+/// Why a `bucket_frozen` row is not taken ([`judge_frozen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrozenRefused {
+    /// The row has no signer, time or signature: a row from before the columns, or a writer's.
+    Unsigned,
+    /// The row names a node whose key the reader does not know (it is none of the cluster's signed
+    /// `nodes` rows).
+    UnknownSigner,
+    /// The signature does not verify under the named node's key, or the row names another node.
+    Signature(Refused),
+}
+
+impl std::fmt::Display for FrozenRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrozenRefused::Unsigned => f.write_str("the record carries no signature"),
+            FrozenRefused::UnknownSigner => {
+                f.write_str("the record is signed by a node the cluster does not list")
+            }
+            FrozenRefused::Signature(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+/// The verdict on the `bucket_frozen` rows a node read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrozenJudged {
+    /// The rows a node of the cluster signed, as signed: the only ones whose bytes count.
+    pub verified: Vec<crate::control::FrozenBytes>,
+    /// The bucket of each row that does not verify, and why: the leader deletes the row and
+    /// records the freeze again (X-AR2-A9), and nobody counts its bytes meanwhile.
+    pub refused: Vec<(String, FrozenRefused)>,
+}
+
+/// Judges the `bucket_frozen` rows `rows`: each is taken only when it names the node that signed it
+/// (`node_id`), the time (`at`) and a signature, `signer_key` knows that node's `sign_pubkey` (the
+/// reader looks it up in the cluster's master-signed `nodes` rows), and the signature verifies over
+/// the bucket, the sealed bytes, the time and the node ([`FrozenRecord`]). So a row any node token
+/// could write - a forged cutoff, another node's row claimed as the leader's, a row moved to another
+/// bucket, bytes swapped under a good signature - is refused.
+pub fn judge_frozen(
+    rows: &[crate::control::FrozenBytes],
+    signer_key: impl Fn(u64) -> Option<String>,
+) -> FrozenJudged {
+    let mut out = FrozenJudged::default();
+    for row in rows {
+        let (Some(node), Some(at), Some(sig)) = (
+            row.node_id.and_then(|n| u64::try_from(n).ok()),
+            row.at,
+            row.sig.as_deref(),
+        ) else {
+            out.refused
+                .push((row.bucket.clone(), FrozenRefused::Unsigned));
+            continue;
+        };
+        let Some(key) = signer_key(node) else {
+            out.refused
+                .push((row.bucket.clone(), FrozenRefused::UnknownSigner));
+            continue;
+        };
+        let record = FrozenRecord {
+            node_id: node,
+            bucket: row.bucket.clone(),
+            sealed: row.sealed.clone(),
+            at,
+        };
+        match NodeSigned::new(record, sig).verify(node, &key) {
+            Ok(_) => out.verified.push(row.clone()),
+            Err(why) => out
+                .refused
+                .push((row.bucket.clone(), FrozenRefused::Signature(why))),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

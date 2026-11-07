@@ -1241,7 +1241,7 @@ impl Control {
         // last poll saw.
         let frozen = match c
             .query(
-                &format!("select bucket_frozen.bucket as bucket, bucket_frozen.sealed as sealed from bucket_frozen join buckets on buckets.name = bucket_frozen.bucket where buckets.block_id in ({held})"),
+                &format!("select bucket_frozen.bucket as bucket, bucket_frozen.sealed as sealed, bucket_frozen.at as at, bucket_frozen.node_id as node_id, bucket_frozen.sig as sig from bucket_frozen join buckets on buckets.name = bucket_frozen.bucket where buckets.block_id in ({held})"),
                 vec![],
             )
             .await
@@ -1251,6 +1251,11 @@ impl Control {
                 .map(|r| azlin_proto::control::FrozenBytes {
                     bucket: r.str("bucket"),
                     sealed: r.str("sealed"),
+                    // the leader's signature (B2-6): read here, judged where the rows are used
+                    // (azlin_proto::nodesig::judge_frozen); none on a row from before the columns
+                    at: r.opt_i64("at"),
+                    node_id: r.opt_i64("node_id"),
+                    sig: r.opt_str("sig"),
                 })
                 .collect(),
             Err(e) => {

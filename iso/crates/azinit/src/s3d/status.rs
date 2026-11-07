@@ -2223,9 +2223,14 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
         else {
             continue;
         };
-        stmts.push(Stmt::new(
-            "insert or ignore into bucket_frozen(bucket, sealed, at) values(?1, ?2, ?3)",
-            args![bucket, sealed, t],
+        // the record is signed with this node's identity (B2-6): the node id and the signature
+        // ride with the bytes, so a reader can tell the leader's row from one any node token wrote
+        stmts.push(azlin_proto::nodesig::frozen_insert(
+            &node.cfg.seed,
+            node.node_id,
+            &bucket,
+            &sealed,
+            t,
         ));
     }
     for bucket in thawed {
