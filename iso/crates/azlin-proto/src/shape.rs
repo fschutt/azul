@@ -97,6 +97,8 @@ pub const OVERRIDES: &[Override] = &[
     o("dev-virtual-disks", Dim::Storage, Source::Dev("virtual_disks"), "off", "the data disks are a hypervisor's virtual disks: no SMART, no vendor model"),
     o("dev-admin-token-lifetime", Dim::Security, Source::Dev("admin_token_lifetime_secs"), "the admin token's lifetime", "the expired-token scenario shortens it (a dev build only, never below the minimum)"),
     o("dev-read-slots", Dim::Transport, Source::Dev("read_slots"), "the write slots (8 to 256)", "R24 lowers the GET slots to fill the bound with a few stalled readers"),
+    o("dev-start-step-budget", Dim::Timing, Source::Dev("start_step_budget_secs"), "20 min per step of the start", "the slowstart drill shortens the budget to see a step that hangs end the process with exit 70"),
+    o("dev-start-delay", Dim::Timing, Source::Dev("start_delay_secs"), "none", "the slowstart drill pauses the start after the snapshots check, longer than init's old liveness grace"),
     // ---- node.toml outside [dev] ----
     o("ntp-off", Dim::Clock, Source::Toml("ntp"), "the public pool and the anycast fallbacks", "a local VM keeps its host's clock (`[\"off\"]`; a release build ignores it and says so)"),
     o("bind", Dim::Transport, Source::Toml("bind"), "0.0.0.0 in the image", "process mode binds the loopback"),

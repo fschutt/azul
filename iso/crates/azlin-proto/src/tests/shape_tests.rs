@@ -86,6 +86,8 @@ fn every_dev_field_is_registered() {
         virtual_disks: true,
         admin_token_lifetime_secs: Some(Secs::new(1)),
         read_slots: Some(1),
+        start_step_budget_secs: Some(Secs::new(1)),
+        start_delay_secs: Some(Secs::new(1)),
     };
     let wire = serde_json::to_value(&dev).unwrap();
     let fields: BTreeSet<String> = wire.as_object().unwrap().keys().cloned().collect();
@@ -96,7 +98,7 @@ fn every_dev_field_is_registered() {
             _ => None,
         })
         .collect();
-    assert_eq!(fields.len(), 15, "{fields:?}");
+    assert_eq!(fields.len(), 17, "{fields:?}");
     assert_eq!(rows, fields, "[dev] fields and OVERRIDES' Dev rows differ");
     // each field set to a sentinel reads as active, and the default Dev reads as none
     let mut n = production();

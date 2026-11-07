@@ -1865,7 +1865,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // a step of the start that lasts past its budget ends the process, as the probe used to; the
     // first step has its budget too (the control plane's first polls)
     status::start_step(status::FIRST_START_STEP);
-    let watch = StartWatch::begin();
+    let watch = StartWatch::begin(start_step_budget(&cfg.dev));
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -2053,6 +2053,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // a snapshot damaged or lost on one device comes back from the other's copy
     status::start_step("checking the snapshots");
     sm.heal_snapshots();
+    // the slowstart drill (a dev node's `[dev] start_delay_secs`): a start that lasts longer than
+    // init's old liveness grace, with its admin port answering all the while
+    if let Some(delay) = cfg.dev.start_delay_secs {
+        log::warn!(target: "azlin::started", "[dev] start_delay_secs: the start pauses here for {} s", delay.get());
+        tokio::time::sleep(Duration::from_secs(delay.get())).await;
+    }
     status::start_step("starting Raft");
     let raft = RaftNode::start(
         node_id,
@@ -2698,25 +2704,41 @@ const START_STEP_BUDGET: Duration = Duration::from_secs(20 * 60);
 /// rollback, as any exit before), never "the environment" (EX_TEMPFAIL, 75).
 const EXIT_START_HUNG: i32 = crate::contract::exit::EX_SOFTWARE;
 
-/// Ends the process when a step of the start lasts past [`START_STEP_BUDGET`]: a thread that looks
-/// every 5 seconds until the start is over ([`StartWatch::done`]) or fails (dropped).
+/// How often the watch looks at the step the start is at.
+const START_WATCH_EVERY: Duration = Duration::from_secs(5);
+
+/// The budget one step of the start runs under: node.toml's `[dev] start_step_budget_secs` (a
+/// release build drops `[dev]` before it gets here, [`dev_knobs`]), else [`START_STEP_BUDGET`].
+fn start_step_budget(dev: &Dev) -> Duration {
+    dev.start_step_budget_secs
+        .map_or(START_STEP_BUDGET, |secs| Duration::from_secs(secs.get()))
+}
+
+/// Ends the process when a step of the start lasts past its budget ([`START_STEP_BUDGET`], or the
+/// dev knob's): a thread that looks every [`START_WATCH_EVERY`] until the start is over
+/// ([`StartWatch::done`]) or fails (dropped).
 struct StartWatch(Arc<AtomicBool>);
 
 impl StartWatch {
-    fn begin() -> StartWatch {
+    fn begin(budget: Duration) -> StartWatch {
+        StartWatch::begin_with(budget, START_WATCH_EVERY)
+    }
+
+    /// [`StartWatch::begin`], looking every `every` (a test's own).
+    fn begin_with(budget: Duration, every: Duration) -> StartWatch {
         let over = Arc::new(AtomicBool::new(false));
         let looking = over.clone();
         let spawned = std::thread::Builder::new()
             .name("start-budget".into())
             .spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::sleep(every);
                 if looking.load(Ordering::Relaxed) {
                     return;
                 }
-                if let Some(step) = status::start_overdue(START_STEP_BUDGET) {
+                if let Some(step) = status::start_overdue(budget) {
                     let said = format!(
-                        "the start has been at \"{step}\" for more than {} minutes: ending the process",
-                        START_STEP_BUDGET.as_secs() / 60
+                        "the start has been at \"{step}\" for more than {} s (its budget): ending the process",
+                        budget.as_secs()
                     );
                     log::error!(target: "azlin::started", "{said}");
                     eprintln!("{said}");
@@ -4793,6 +4815,72 @@ mod tests {
             self_url("https://203.0.113.10", true, local),
             ("https://203.0.113.10".to_string(), None),
             "an address has no name to pin: the public URL as it is"
+        );
+    }
+
+    /// REVIEW28 B7-2 (the slowstart drill's knobs): a step of the start has 20 minutes unless a dev
+    /// node's `[dev] start_step_budget_secs` says otherwise; a release build drops the knob with the
+    /// rest of `[dev]` (`dev_knobs`), so no node.toml of production shortens the budget or pauses the
+    /// start with `start_delay_secs`.
+    #[test]
+    fn b7_2_the_start_budget_is_twenty_minutes_unless_a_dev_node_says_otherwise() {
+        assert_eq!(start_step_budget(&Dev::default()), START_STEP_BUDGET);
+        assert_eq!(START_STEP_BUDGET, Duration::from_secs(20 * 60));
+        let knobs = Dev {
+            start_step_budget_secs: Some(azlin_proto::units::Secs::new(20)),
+            start_delay_secs: Some(azlin_proto::units::Secs::new(150)),
+            ..Default::default()
+        };
+        assert_eq!(start_step_budget(&knobs), Duration::from_secs(20));
+        // a release build keeps neither
+        let (kept, dropped) = dev_knobs(knobs.clone(), false);
+        assert!(dropped);
+        assert_eq!(start_step_budget(&kept), START_STEP_BUDGET);
+        assert_eq!(kept.start_delay_secs, None);
+        // a dev build keeps both
+        assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
+    }
+
+    /// The variable that makes [`b7_2_start_watch_child`] act.
+    const WATCH_CHILD: &str = "AZLIN_START_WATCH_TEST_CHILD";
+
+    /// The child half of [`b7_2_a_step_past_its_budget_ends_the_process_with_the_release_s_exit_code`]:
+    /// nothing unless [`WATCH_CHILD`] is set. Then the start is at a step, the watch looks every 20 ms
+    /// with a budget of 50 ms, and the process must end with 70 long before the sleep is over.
+    #[test]
+    fn b7_2_start_watch_child() {
+        if std::env::var_os(WATCH_CHILD).is_none() {
+            return;
+        }
+        status::start_step("a step that hangs");
+        let _watch = StartWatch::begin_with(Duration::from_millis(50), Duration::from_millis(20));
+        std::thread::sleep(Duration::from_secs(30));
+        println!("the watch did not end the process");
+    }
+
+    /// REVIEW28 B7-2 / X-AR4-1: a step of the start that lasts past its budget ends the process with
+    /// exit 70 (EX_SOFTWARE), which init counts toward its rollback as the release's fault, never as
+    /// the environment's (75). Run in a process of its own: the watch exits the process. Mutation
+    /// check, written down and run by hand: exit 75 in the watch and the class assertion fails.
+    #[test]
+    fn b7_2_a_step_past_its_budget_ends_the_process_with_the_release_s_exit_code() {
+        let exe = std::env::current_exe().expect("this test binary");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "s3d::tests::b7_2_start_watch_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(WATCH_CHILD, "1")
+            .output()
+            .expect("the child runs");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(70), "{:?}: {said}", out.status);
+        assert!(!said.contains("did not end the process"), "{said}");
+        assert_eq!(
+            crate::contract::exit::ExitClass::of(out.status.code()),
+            crate::contract::exit::ExitClass::ReleaseFault
         );
     }
 

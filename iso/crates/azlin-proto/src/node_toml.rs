@@ -698,6 +698,16 @@ pub struct Dev {
     /// chaos scenario lowers it to fill the bound with a few stalled readers.
     #[serde(default)]
     pub read_slots: Option<usize>,
+    /// How long one step of s3d's start may last before the process ends itself with exit 70
+    /// (default 20 minutes, `s3d::START_STEP_BUDGET`): the `slowstart` drill shortens it to see a
+    /// step that hangs ended, and counted toward the rollback as the release's fault.
+    #[serde(default)]
+    pub start_step_budget_secs: Option<crate::units::Secs>,
+    /// A pause in s3d's start, after the snapshots are checked (none by default): the `slowstart`
+    /// drill sets it longer than init's old liveness grace (60 s and 90 s), and the node must reach
+    /// serving with no `liveness:` line, because its admin port answers for the whole start.
+    #[serde(default)]
+    pub start_delay_secs: Option<crate::units::Secs>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: the public pool. A provider's own
@@ -882,6 +892,29 @@ mod tests {
         assert_eq!((p.enabled, p.admin_anyone), (true, false));
         assert!(p.warnings.is_empty());
         assert_eq!(named.policy(false), p);
+    }
+
+    /// REVIEW28 B7-2 (the slowstart drill): the two start knobs are additive. A node.toml without
+    /// them (every file written before) reads as none, one with them reads their seconds, and they
+    /// survive a round trip through `to_toml`.
+    #[test]
+    fn b7_2_the_start_knobs_default_to_none_and_read_their_seconds() {
+        const SEED: &str = "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let base = format!("node_id = 1\nseed = \"{SEED}\"\ncontrol_token = \"t\"\n");
+        let old = NodeToml::parse(&format!("{base}[dev]\npoll_interval_secs = 2\n")).unwrap();
+        assert_eq!(old.dev.start_step_budget_secs, None);
+        assert_eq!(old.dev.start_delay_secs, None);
+        let set = NodeToml::parse(&format!(
+            "{base}[dev]\nstart_step_budget_secs = 20\nstart_delay_secs = 150\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            set.dev.start_step_budget_secs,
+            Some(crate::units::Secs::new(20))
+        );
+        assert_eq!(set.dev.start_delay_secs, Some(crate::units::Secs::new(150)));
+        let back = NodeToml::parse(&set.to_toml()).unwrap();
+        assert_eq!(back.dev, set.dev);
     }
 
     #[test]
