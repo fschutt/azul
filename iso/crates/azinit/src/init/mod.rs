@@ -1217,8 +1217,9 @@ admin = 9100
         ));
     }
 
-    /// node.toml that does not parse is found all the same: logship reads what it can of the text,
-    /// s3d is not started, and nothing looks again.
+    /// node.toml that does not parse, and stayed so for [`config_source::UNPARSEABLE_FOR`] of looks
+    /// (a copy still being written is looked at again), is found all the same: logship reads what it
+    /// can of the text, s3d is not started, and nothing looks again.
     #[test]
     fn a_node_toml_that_does_not_parse_is_found_and_has_no_node() {
         let found = config_source::Found {

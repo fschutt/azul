@@ -13,10 +13,15 @@
 //!    nothing is found, which is what keeps its lease), and the cloud's metadata service.
 //!
 //! It settles when node.toml is found, wherever, and [`ConfigSource::take`] hands it over. A node.toml
-//! that does not parse is found too (logship reads what it can of it); fixing it is the operator's,
-//! with a new file, not a retry.
+//! that does not parse is looked at again for [`UNPARSEABLE_FOR`]: a file that is being written
+//! (a stick the operator is copying it to, a FAT write that was not atomic) is caught half done by
+//! a look at 1 Hz, and settling on it ended the boot without s3d until a reboot (X-DELTA-NODE-INIT-7).
+//! One that stays the same that long is the operator's wrong file: it is found as it is (logship
+//! reads what it can of it and reports), and fixing it is a new file, not a retry.
 
 use std::time::{Duration, Instant};
+
+use azlin_proto::node_toml::NodeToml;
 
 use super::config::{self, Looked, Source};
 use super::net;
@@ -34,6 +39,9 @@ pub const LOCAL_ONLY: u32 = 5;
 pub const NET_AGAIN: Duration = Duration::from_secs(30 * 60);
 /// How long the boot waits for one look at the disks (the look goes on after that).
 const LOCAL_LIMIT: Duration = Duration::from_secs(120);
+/// How long a node.toml that does not parse must stay the same, look after look, before it is taken
+/// as it is: a copy that is still being written changes (or is complete) within seconds.
+pub const UNPARSEABLE_FOR: Duration = Duration::from_secs(30);
 
 /// The network the metadata path brought up.
 #[derive(Debug, Default)]
@@ -74,6 +82,8 @@ pub struct ConfigSource<S> {
     /// The network the metadata path brought up, and when.
     net: Option<(NetUp, Instant)>,
     found: Option<Found>,
+    /// A node.toml that does not parse, and since when the looks have seen exactly this text.
+    unparseable: Option<(String, Instant)>,
     /// What the looks saw on the way, said once.
     once: Once,
 }
@@ -86,8 +96,40 @@ impl<S: Sources> ConfigSource<S> {
             looks: 0,
             net: None,
             found: None,
+            unparseable: None,
             once: Once::default(),
         }
+    }
+
+    /// Whether the text a look found is taken now: one that parses is; one that does not is looked
+    /// at again until the looks have seen exactly this text for [`UNPARSEABLE_FOR`].
+    fn takes(&mut self, source: Source, text: &str, now: Instant) -> bool {
+        let why = match NodeToml::parse(text) {
+            Ok(_) => {
+                self.unparseable = None;
+                return true;
+            }
+            Err(why) => why,
+        };
+        let since = match &self.unparseable {
+            Some((seen, at)) if seen == text => *at,
+            _ => {
+                self.unparseable = Some((text.to_string(), now));
+                now
+            }
+        };
+        if now.saturating_duration_since(since) >= UNPARSEABLE_FOR {
+            initwarn!("node.toml from {source:?} does not parse ({why}) and has not changed for {} s: taken as it is", UNPARSEABLE_FOR.as_secs());
+            return true;
+        }
+        self.say_once(
+            &format!(
+                "node.toml from {source:?} does not parse yet ({why}): looked at again for {} s before it is taken as it is",
+                UNPARSEABLE_FOR.as_secs()
+            ),
+            now,
+        );
+        false
     }
 
     /// node.toml once it was found.
@@ -109,12 +151,15 @@ impl<S: Sources> ConfigSource<S> {
         self.looks = self.looks.saturating_add(1);
         match self.sources.local() {
             Looked::Found(source, text) => {
-                self.found = Some(Found {
-                    source,
-                    text,
-                    net: None,
-                });
-                return Progress::Settled;
+                if self.takes(source, &text, now) {
+                    self.found = Some(Found {
+                        source,
+                        text,
+                        net: None,
+                    });
+                    return Progress::Settled;
+                }
+                return Progress::Waiting(WAITING);
             }
             Looked::Nothing(notes) => {
                 for note in notes {
@@ -134,9 +179,11 @@ impl<S: Sources> ConfigSource<S> {
             self.net = Some((self.sources.network(), now));
         }
         if let Some((source, text)) = self.sources.metadata() {
-            let net = self.net.take().map(|(n, _)| n);
-            self.found = Some(Found { source, text, net });
-            return Progress::Settled;
+            if self.takes(source, &text, now) {
+                let net = self.net.take().map(|(n, _)| n);
+                self.found = Some(Found { source, text, net });
+                return Progress::Settled;
+            }
         }
         Progress::Waiting(WAITING)
     }
@@ -222,6 +269,13 @@ mod tests {
         }
     }
 
+    /// A node.toml that parses (the smallest: the seed of bytes 1..=32 and a token).
+    fn valid(node_id: u32) -> String {
+        format!(
+            "node_id = {node_id}\nseed = \"base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\"\ncontrol_token = \"t\"\n"
+        )
+    }
+
     const QUICK: Pace = Pace {
         window: Duration::from_secs(120),
         quick: Duration::from_millis(1),
@@ -256,7 +310,7 @@ mod tests {
                 nothing(),
                 nothing(),
                 nothing(),
-                Looked::Found(Source::Esp, "node_id = 7\n".into()),
+                Looked::Found(Source::Esp, valid(7)),
             ]),
             ..Fake::default()
         };
@@ -264,7 +318,7 @@ mod tests {
         assert_eq!(run(&mut source), Ok(()));
         let found = source.take().expect("node.toml was found");
         assert_eq!(found.source, Source::Esp);
-        assert_eq!(found.text, "node_id = 7\n");
+        assert_eq!(found.text, valid(7));
         assert!(found.net.is_none(), "node.toml's own network is configured");
         assert_eq!(source.sources.local_calls, 4, "one look per tick");
         assert_eq!(
@@ -314,7 +368,7 @@ mod tests {
     fn node_toml_from_the_metadata_service_brings_its_network_and_one_from_a_disk_does_not() {
         let t0 = Instant::now();
         let fake = Fake {
-            metadatas: VecDeque::from([None, Some((Source::Metadata, "node_id = 3\n".into()))]),
+            metadatas: VecDeque::from([None, Some((Source::Metadata, valid(3)))]),
             ..Fake::default()
         };
         let mut source = ConfigSource::new(fake);
@@ -341,7 +395,7 @@ mod tests {
                 nothing(),
                 nothing(),
                 nothing(),
-                Looked::Found(Source::Esp, "node_id = 3\n".into()),
+                Looked::Found(Source::Esp, valid(3)),
             ]),
             ..Fake::default()
         };
@@ -367,7 +421,7 @@ mod tests {
             locals: VecDeque::from([
                 Looked::Unavailable("the disk worker is busy".into()),
                 Looked::Unavailable("the disk worker is busy".into()),
-                Looked::Found(Source::FwCfg, "node_id = 1\n".into()),
+                Looked::Found(Source::FwCfg, valid(1)),
             ]),
             ..Fake::default()
         };
@@ -394,5 +448,89 @@ mod tests {
         );
         assert_eq!(source.sources.local_calls, 3);
         assert_eq!(source.take().map(|f| f.source), Some(Source::FwCfg));
+    }
+    /// X-DELTA-NODE-INIT-7: the look settled on any non-blank text, so a node.toml caught half
+    /// written (a stick the operator is copying it to, read at 1 Hz from t=0; a FAT write is not
+    /// atomic) ended the boot without s3d until a reboot. A file that does not parse is looked at
+    /// again; the same look finding it complete takes it.
+    #[test]
+    fn x_delta_node_init_7_a_node_toml_caught_half_written_is_looked_at_again() {
+        let t0 = Instant::now();
+        let whole = valid(7);
+        let half = whole.get(..whole.len() - 20).expect("a prefix").to_string();
+        assert!(NodeToml::parse(&half).is_err(), "the premise: a cut file");
+        let fake = Fake {
+            locals: VecDeque::from([
+                Looked::Found(Source::Esp, half.clone()),
+                Looked::Found(Source::Esp, half[..half.len() / 2].to_string()),
+                Looked::Found(Source::Esp, whole.clone()),
+            ]),
+            ..Fake::default()
+        };
+        let mut source = ConfigSource::new(fake);
+        assert_eq!(source.tick_at(t0), Progress::Waiting(WAITING));
+        assert!(source.take().is_none(), "a half file is not taken");
+        assert_eq!(
+            source.tick_at(t0 + Duration::from_secs(1)),
+            Progress::Waiting(WAITING),
+            "and a file that is still being written starts its time over"
+        );
+        assert_eq!(
+            source.tick_at(t0 + Duration::from_secs(2)),
+            Progress::Settled
+        );
+        let found = source.take().expect("the whole file");
+        assert_eq!(found.text, whole);
+        assert_eq!(found.source, Source::Esp);
+    }
+
+    /// X-DELTA-NODE-INIT-7: the operator's wrong file (it does not parse and stays the same) is
+    /// taken after [`UNPARSEABLE_FOR`], as it always was: logship reads what it can of it and
+    /// reports, and the node does not wait for ever. Any change of the text starts the time over;
+    /// the metadata service's text is judged the same.
+    #[test]
+    fn x_delta_node_init_7_a_node_toml_that_stays_wrong_is_taken_as_it_is_after_the_time() {
+        let t0 = Instant::now();
+        let wrong = "node_id = seven\n".to_string();
+        let fake = Fake {
+            locals: (0..4)
+                .map(|_| Looked::Found(Source::Esp, wrong.clone()))
+                .collect(),
+            ..Fake::default()
+        };
+        let mut source = ConfigSource::new(fake);
+        assert_eq!(source.tick_at(t0), Progress::Waiting(WAITING));
+        assert_eq!(
+            source.tick_at(t0 + UNPARSEABLE_FOR - Duration::from_secs(1)),
+            Progress::Waiting(WAITING)
+        );
+        assert_eq!(
+            source.tick_at(t0 + UNPARSEABLE_FOR),
+            Progress::Settled,
+            "unchanged for the time: taken as it is"
+        );
+        assert_eq!(source.take().map(|f| f.text), Some(wrong));
+        // a text that changes under the looks never gets there
+        let fake = Fake {
+            locals: (0..6)
+                .map(|i| Looked::Found(Source::Esp, format!("node_id = {i}x\n")))
+                .collect(),
+            ..Fake::default()
+        };
+        let mut source = ConfigSource::new(fake);
+        for i in 0..6u64 {
+            let p = source.tick_at(t0 + Duration::from_secs(i * 20));
+            assert_eq!(p, Progress::Waiting(WAITING), "look {i}");
+        }
+        assert!(source.take().is_none());
+        // the metadata service's text: a whole one is taken at once, a wrong one waits
+        let mut source = ConfigSource::new(Fake {
+            metadatas: VecDeque::from([Some((Source::Metadata, "node_id = x\n".into()))]),
+            ..Fake::default()
+        });
+        for i in 0..=u64::from(LOCAL_ONLY) {
+            source.tick_at(t0 + Duration::from_secs(i));
+        }
+        assert!(source.take().is_none(), "a wrong metadata text waits too");
     }
 }
