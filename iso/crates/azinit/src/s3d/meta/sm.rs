@@ -447,7 +447,8 @@ fn verify_info(snap_dir: &Path, info_file: &str) -> Option<(SnapInfo, VerifiedSn
 
 impl StateMachine {
     pub fn open(db_path: &Path, snap_dir: &Path) -> std::io::Result<StateMachine> {
-        let db = MetaDb::open(db_path).map_err(io_err)?;
+        // a full disk keeps its kind: the start says so ([`open_error`])
+        let db = MetaDb::open(db_path).map_err(meta_io)?;
         std::fs::create_dir_all(snap_dir)?;
         Ok(StateMachine {
             db: Arc::new(Mutex::new(db)),
@@ -864,6 +865,26 @@ fn meta_io(e: MetaError) -> std::io::Error {
         }
         _ => io_err(e),
     }
+}
+
+/// The start's open of meta.db failed with `e`: when the disk under `dir` has no room - SQLite said
+/// so, or the filesystem has less than [`META_FREE_MIN`] ([`classify`]) - the error says what it is
+/// and the way out. A release that adds a table to meta.db writes at its first start (SQLite needs a
+/// free page for it), so on a full SSD that start fails; the node goes back to the previous release
+/// (a release not promoted yet is rolled back after a few failed starts), and the upgrade can come
+/// again once there is room (X-DELTA-NODE-INIT-28). Any other error is returned as it came.
+pub fn open_error(dir: &Path, e: std::io::Error) -> std::io::Error {
+    let e = classify(e, room(dir));
+    if e.kind() != std::io::ErrorKind::StorageFull {
+        return e;
+    }
+    std::io::Error::new(
+        std::io::ErrorKind::StorageFull,
+        format!(
+            "{e}: the metadata disk at {} has no room for what this start writes (a release that adds a table to meta.db writes at its first start); free space there and the start goes on",
+            dir.display()
+        ),
+    )
 }
 
 /// Whether a snapshot of `db_len` bytes fits where the snapshots go, before a byte of it is
@@ -1473,6 +1494,38 @@ mod tests {
             meta_io(MetaError::Encoding("x".into())).kind(),
             std::io::ErrorKind::StorageFull
         );
+    }
+
+    /// X-DELTA-NODE-INIT-28: the first start of a release that adds a table to meta.db writes, and
+    /// on an SSD with no free page SQLite answers "database or disk is full" - which the open turned
+    /// into a plain error, so the node exited 1 with nothing to say what to do. `StateMachine::open`
+    /// keeps the full disk's kind and the start's error names the disk and the way out; an error
+    /// that is not the disk's is returned as it came. RED by reasoning: `open_error` does not
+    /// exist, and `open` reported a full disk as `Other`.
+    #[test]
+    fn x_delta_node_init_28_a_start_on_a_full_metadata_disk_says_so_and_what_to_do() {
+        use rusqlite::ffi;
+        let dir = tempfile::tempdir().unwrap();
+        // the open's mapping: SQLite's full disk keeps its kind (the same `meta_io` the open now uses)
+        let full = meta_io(MetaError::Sql(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_FULL),
+            None,
+        )));
+        assert_eq!(full.kind(), std::io::ErrorKind::StorageFull);
+        let said = open_error(dir.path(), full);
+        assert_eq!(said.kind(), std::io::ErrorKind::StorageFull);
+        let text = said.to_string();
+        assert!(
+            text.contains(&dir.path().display().to_string()) && text.contains("free space there"),
+            "{text}"
+        );
+        // another error, with room on the disk, stays what it is
+        let other = open_error(dir.path(), std::io::Error::other("permission denied"));
+        assert_eq!(other.kind(), std::io::ErrorKind::Other);
+        assert_eq!(other.to_string(), "permission denied");
+        // a real open of a meta.db still works and still reports what is wrong with a path
+        let ok = StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots"));
+        assert!(ok.is_ok());
     }
 
     /// The error of a snapshot build that failed.

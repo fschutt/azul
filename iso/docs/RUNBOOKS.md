@@ -480,6 +480,13 @@ RELEASES.md has the whole flow: build, prepare, sign (the owner's computer), app
 fails a new release resets into the previous slot by itself (D5). Formats are versioned; fixes go forward, never a
 downgrade.
 
+**Room on the metadata SSD comes first.** The leader of a metadata group refuses every proposal while its own metadata
+disk is nearly full (`disk_full`, the `meta-disk-full` page): the whole group takes no new writes until that disk has
+room or another node leads, and the other nodes' disks do not matter. A release that adds a table to meta.db also
+writes at its first start, and SQLite needs a free page for it: on a full SSD that start fails ("database or disk is
+full", the error names the disk), the node goes back to the previous release, and the upgrade can come again once there
+is room. So free space on the metadata SSD of the leader (and of every node a rollout reaches) before `rollout start`.
+
 ## A `meet.azlin.io` release is wrong
 
 The public meet service is a Worker on Azlin's Cloudflare account, deployed from AzCtl (after unit A2).

@@ -833,7 +833,7 @@ impl RaftNode {
             .filter(|f| *f < META_FREE_MIN)
         {
             let why = format!(
-                "the metadata disk is full ({free} bytes free at {}): nothing new is logged until there is room",
+                "the metadata disk is full ({free} bytes free at {}): nothing new is logged until there is room (this node leads its group, so the whole group takes no new writes until there is room here or another node leads)",
                 self.sm.db_path.display()
             );
             if self.full_told.swap(true, Ordering::Relaxed) {
@@ -2250,6 +2250,12 @@ mod tests {
             assert!(
                 matches!(&r, Err(ProposeError::NotProposed(why)) if why.contains("the metadata disk is full")),
                 "{what} was not refused on a full disk: {r:?}"
+            );
+            // X-DELTA-NODE-INIT-28: the leader's refusal says it is the whole group that takes no
+            // writes (a follower's full disk costs the group nothing), not only this node
+            assert!(
+                matches!(&r, Err(ProposeError::NotProposed(why)) if why.contains("the whole group takes no new writes")),
+                "{what}: the refusal does not say that the group is read-only: {r:?}"
             );
         }
         {

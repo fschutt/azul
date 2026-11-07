@@ -2101,7 +2101,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         &meta_dir.join("snapshots"),
         snap_mirror.as_deref(),
         purged,
-    )?;
+    )
+    .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone());
     if opened != meta::sm::MetaOpened::Kept {
