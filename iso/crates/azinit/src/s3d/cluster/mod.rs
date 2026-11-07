@@ -62,15 +62,38 @@ pub enum ClusterError {
 /// K6 (ARCH27 RF2): which failures of an RPC leave it surely undone at the peer. Not sent, an
 /// unknown node and a 4xx (refused before anything ran) are definite. A request sent with no
 /// answer (a timeout, a connection that broke off, the blackhole fault), an answer that does not
-/// decode, and a 5xx may have taken effect.
+/// decode, and a 5xx may have taken effect. This is [`Classified::failure`]'s sorting, asked.
 impl azlin_proto::outcome::MayHaveApplied for ClusterError {
     fn may_have_applied(&self) -> bool {
+        azlin_proto::outcome::Classified::failure(self).may_have_applied()
+    }
+}
+
+/// The one classifier of a cluster failure (ARCH28 RF13 step 4): what it says about the request
+/// and about the peer, from this one exhaustive `match`. `NoAnswer` is the only failure that may
+/// have applied; `Rejected` is the only one that may drop a payload (nothing drops one on a
+/// cluster failure today, so the arms below answer "no" until a consumer needs the licence).
+///
+/// A status is sorted as `HranaError::Http` sorts it (a test holds the two to each other): the
+/// statuses that say the request itself is wrong are `Rejected`, "not now" is `Busy`, a 5xx is
+/// `NoAnswer`, and any other answer (401 and 403 for a key the peer does not pin, a 404 from a
+/// release that lacks the route, anything below 400) judged nothing about the payload.
+impl azlin_proto::outcome::Classified for ClusterError {
+    fn failure(&self) -> azlin_proto::outcome::Failure {
+        use azlin_proto::outcome::Failure;
         match self {
-            ClusterError::Unsent(_) | ClusterError::UnknownNode(_) => false,
-            ClusterError::Remote(status, _) => *status >= 500,
+            // the request never left
+            ClusterError::Unsent(_) | ClusterError::UnknownNode(_) => Failure::NotSent,
+            // it left and no usable answer came back
             ClusterError::Unreachable(_) | ClusterError::Timeout(_) | ClusterError::Decode(_) => {
-                true
+                Failure::NoAnswer
             }
+            ClusterError::Remote(status, _) => match *status {
+                400 | 413 | 414 | 415 | 422 => Failure::Rejected,
+                408 | 425 | 429 => Failure::Busy,
+                500.. => Failure::NoAnswer,
+                _ => Failure::Denied,
+            },
         }
     }
 }
@@ -499,5 +522,79 @@ mod tests {
         let resp = |n: usize| reqwest::Response::from(http::Response::new(vec![1u8; n]));
         assert_eq!(read_capped(resp(10), 10).await.unwrap().len(), 10);
         assert!(read_capped(resp(11), 10).await.is_err());
+    }
+
+    /// ARCH28 RF13 step 4: a cluster failure is sorted once, by `Classified`, and the three
+    /// questions every consumer asks follow from the sorting: may it have applied
+    /// (`MayHaveApplied`, which asks the classifier), may a compensation run (`Undoable`), may a
+    /// payload be dropped (`Judged`). A row for every variant and for each class of status; the
+    /// old `may_have_applied` answers (`false` for not sent, an unknown node and every status
+    /// below 500, `true` for the rest) are the third column. (RED not run: on the old code
+    /// `ClusterError` is not `Classified`, so the test does not compile.)
+    #[test]
+    fn rf13_a_cluster_failure_is_sorted_once_and_every_variant_has_its_row() {
+        use azlin_proto::outcome::{Classified, Failure, Judged, MayHaveApplied, Undoable};
+        let remote = |status: u16| ClusterError::Remote(status, "why".into());
+        let rows: Vec<(ClusterError, Failure, bool)> = vec![
+            (
+                ClusterError::Unsent("refused".into()),
+                Failure::NotSent,
+                false,
+            ),
+            (ClusterError::UnknownNode(3), Failure::NotSent, false),
+            (
+                ClusterError::Unreachable("reset".into()),
+                Failure::NoAnswer,
+                true,
+            ),
+            (ClusterError::Timeout("rpc".into()), Failure::NoAnswer, true),
+            (
+                ClusterError::Decode("short".into()),
+                Failure::NoAnswer,
+                true,
+            ),
+            // the request itself is wrong: a body past the cap, a bad shape
+            (remote(400), Failure::Rejected, false),
+            (remote(413), Failure::Rejected, false),
+            (remote(422), Failure::Rejected, false),
+            // not now
+            (remote(408), Failure::Busy, false),
+            (remote(429), Failure::Busy, false),
+            // the caller (a key the peer does not pin), a route the release lacks, an answer
+            // of another class: nothing was judged about the payload
+            (remote(401), Failure::Denied, false),
+            (remote(403), Failure::Denied, false),
+            (remote(404), Failure::Denied, false),
+            (remote(409), Failure::Denied, false),
+            (remote(204), Failure::Denied, false),
+            (remote(302), Failure::Denied, false),
+            // a front or the peer's own fault: it may have applied
+            (remote(500), Failure::NoAnswer, true),
+            (remote(502), Failure::NoAnswer, true),
+            (remote(503), Failure::NoAnswer, true),
+            (remote(599), Failure::NoAnswer, true),
+        ];
+        for (e, want, applied_before) in rows {
+            assert_eq!(e.failure(), want, "{e}");
+            assert_eq!(e.may_have_applied(), applied_before, "{e}");
+            assert_eq!(e.may_have_applied(), want.may_have_applied(), "{e}");
+            assert_eq!(Undoable::of(&e).is_some(), !applied_before, "{e}");
+            assert_eq!(Judged::of(&e).is_some(), want.drops_payload(), "{e}");
+        }
+    }
+
+    /// ARCH28 RF13 step 4, rule 25: the cluster client and the database client sort a status the
+    /// same way, from two matches that must not drift apart: every status, one input.
+    #[test]
+    fn rf13_the_cluster_and_the_database_sort_a_status_alike() {
+        use azlin_proto::hrana::HranaError;
+        use azlin_proto::outcome::Classified;
+        for status in 100u16..=599 {
+            assert_eq!(
+                ClusterError::Remote(status, String::new()).failure(),
+                HranaError::Http(status, String::new()).failure(),
+                "status {status}"
+            );
+        }
     }
 }
