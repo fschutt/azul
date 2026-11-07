@@ -208,11 +208,6 @@ pub const ADVISORY_ALLOWS: &[(&str, Use, &str)] = &[
         Use::Suppress,
         "X-AR2-A2: an unsigned event row explains another node's silence",
     ),
-    (
-        "bucket_frozen",
-        Use::Authorize,
-        "B2-6, X-AR2-A9: an unsigned frozen-bytes row authorizes the index quota",
-    ),
 ];
 
 /// The tables with a column a reader acts on that no signature covers, and the finding.
@@ -745,7 +740,7 @@ pub const TABLES: &[Table] = &[
     row(
         "bucket_frozen",
         GRANTS_ALL_NONE,
-        Auth::Advisory,
+        Auth::NodeSigned,
         &[],
         &[Use::Authorize],
     ),

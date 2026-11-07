@@ -187,8 +187,8 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
         "allowances for uses that are gone: take them out: {paid:?}"
     );
     assert!(
-        ADVISORY_ALLOWS.len() <= 4,
-        "ADVISORY_ALLOWS only shrinks (4 at the start of round 30)"
+        ADVISORY_ALLOWS.len() <= 3,
+        "ADVISORY_ALLOWS only shrinks (4 at the start of round 30; bucket_frozen left it with its signature)"
     );
     for (t, _, why) in ADVISORY_ALLOWS {
         assert!(why.contains(|c: char| c.is_ascii_digit()), "{t}: {why}");

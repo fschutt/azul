@@ -181,8 +181,8 @@ fn a_node_stamp_judged_on_another_clock_has_a_twin_or_a_named_finding() {
         );
     }
     assert!(
-        PAIR_ALLOWS.len() <= 11,
-        "PAIR_ALLOWS only shrinks (11 at the start of round 30)"
+        PAIR_ALLOWS.len() <= 3,
+        "PAIR_ALLOWS only shrinks (11 at the start of round 30, 3 after the receipts of the schema batch: only node_status's stamps are left)"
     );
 }
 

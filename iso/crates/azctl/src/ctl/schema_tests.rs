@@ -397,7 +397,7 @@ fn migration_2_replaces_the_frozen_profile_trigger_of_a_version_1_database() {
             "{}",
             trigger().await
         );
-        assert_eq!(version(&ctl).await, 2);
+        assert_eq!(version(&ctl).await, VERSION, "every step after 1 ran");
     });
 }
 
@@ -564,6 +564,427 @@ fn rf12_squash_a_database_of_a_later_epoch_is_refused_as_newer() {
         assert!(msg.contains("newer") && msg.contains("update"), "{msg}");
         assert_eq!(version(&ctl).await, 1, "nothing was migrated");
     });
+}
+
+// ---- version 3: the one schema batch of round 30 (B30-T-SCHEMA, ARCH28 Q35) ---------------------
+
+/// control.sql as version 2 had it: what a database of version 2 was made from. Never edited
+/// (REVIEW28 T2-12): [`FIXTURES`] pins its hash.
+const V2_SQL: &str = include_str!("../../../../schema/fixtures/control-v2.sql");
+
+/// The schema each fixture holds: `(version, its text, the hash control.sql had at that version)`.
+/// A step is tested from the fixture of the version before it: when VERSION goes up, the control.sql
+/// of the old version is copied to `schema/fixtures/control-v<old>.sql` and listed here.
+const FIXTURES: &[(i64, &str, &str)] = &[(
+    2,
+    V2_SQL,
+    "cb1a7c0b68bdbb03020574070371e3b40ab7b2e3e0cb16c96afe4552a4c4ec16",
+)];
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a database's schema is, in lines that do not depend on how it came to be: every table as its
+/// columns (sorted: `alter table add column` puts a new one last, control.sql may put it anywhere) with
+/// their type, null rule, default and place in the key, whether it counts up, its foreign keys; every
+/// index, trigger and view as its statement with the white space squashed.
+async fn shape(ctl: &Ctl) -> Vec<String> {
+    let objects = ctl
+        .client
+        .query(
+            "select type, name, sql from sqlite_master where name not like 'sqlite_%' order by type, name",
+            vec![],
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    for o in objects.iter() {
+        let (kind, name, sql) = (o.str("type"), o.str("name"), o.str("sql"));
+        if kind != "table" {
+            out.push(format!("{kind} {name}: {}", squash(&sql)));
+            continue;
+        }
+        let info = ctl
+            .client
+            .query(&format!("pragma table_info({name})"), vec![])
+            .await
+            .unwrap();
+        let mut columns: Vec<String> = info
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {} notnull={} default={:?} key={}",
+                    c.str("name"),
+                    c.str("type").to_ascii_lowercase(),
+                    c.i64("notnull"),
+                    c.opt_str("dflt_value"),
+                    c.i64("pk")
+                )
+            })
+            .collect();
+        columns.sort();
+        let keys = ctl
+            .client
+            .query(&format!("pragma foreign_key_list({name})"), vec![])
+            .await
+            .unwrap();
+        let mut keys: Vec<String> = keys
+            .iter()
+            .map(|k| format!("{} -> {}({})", k.str("from"), k.str("table"), k.str("to")))
+            .collect();
+        keys.sort();
+        out.push(format!(
+            "table {name}: {} | counts up: {} | references: {}",
+            columns.join("; "),
+            sql.to_ascii_lowercase().contains("autoincrement"),
+            keys.join(", ")
+        ));
+    }
+    out
+}
+
+/// REVIEW28 T2-12: a changed trigger or index reaches an existing database only if its migration
+/// drops it, and nothing compared a database that went through the steps with one made fresh. The
+/// fixture of the version before is the database as it was; the steps and control.sql's additive apply
+/// bring it to the schema a fresh one has, object for object.
+#[test]
+fn t2_12_a_database_migrated_from_version_2_has_the_schema_a_fresh_one_has() {
+    let migrated = Arc::new(Mutex::new(Vec::new()));
+    let fresh = Arc::new(Mutex::new(Vec::new()));
+    let dir = tempfile::tempdir().unwrap();
+    let out = migrated.clone();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.client.apply_schema(V2_SQL).await.unwrap();
+        ctl.client.apply_schema(TAX_SQL).await.unwrap();
+        ctl.client
+            .execute(
+                "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, 2, 1)",
+                azlin_proto::args![EPOCH],
+            )
+            .await
+            .unwrap();
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 2 });
+        *out.lock().unwrap() = shape(&ctl).await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let out = fresh.clone();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        *out.lock().unwrap() = shape(&ctl).await;
+    });
+    let (migrated, fresh) = (migrated.lock().unwrap(), fresh.lock().unwrap());
+    assert!(
+        fresh.len() > 200,
+        "the listing reads the schema: {} objects",
+        fresh.len()
+    );
+    let only_in = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|x| !b.contains(x)).cloned().collect()
+    };
+    let (extra, missing) = (only_in(&migrated, &fresh), only_in(&fresh, &migrated));
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "a database migrated from version 2 differs from a fresh one.\nonly in the migrated one: {extra:#?}\nonly in the fresh one: {missing:#?}"
+    );
+}
+
+/// The fixtures are what they claim: each is the control.sql of its version (its hash is the pin it was
+/// made at), and the newest step starts from a fixture, so a step cannot be written without the schema
+/// it starts from.
+#[test]
+fn t2_12_every_step_starts_from_a_fixture_that_is_never_edited() {
+    for (version, sql, pin) in FIXTURES {
+        assert_eq!(
+            schema_hash(sql),
+            *pin,
+            "schema/fixtures/control-v{version}.sql was edited: it is the schema of version {version}, as it was"
+        );
+    }
+    assert_eq!(
+        FIXTURES.last().map(|(v, _, _)| *v),
+        Some(VERSION - 1),
+        "VERSION is {VERSION}: the control.sql of version {} goes to schema/fixtures/control-v{}.sql and into FIXTURES, with a test like t2_12_a_database_migrated_from_version_2_has_the_schema_a_fresh_one_has for its step",
+        VERSION - 1,
+        VERSION - 1
+    );
+}
+
+fn statement_of(sql: &str, table: &str) -> String {
+    split_sql(sql)
+        .into_iter()
+        .find(|s| table_of(s).as_deref() == Some(table))
+        .unwrap_or_else(|| panic!("no create table {table}"))
+        .replacen("if not exists ", "", 1)
+}
+
+/// Migration 003 makes `nodes` and `canary_runs` again with the very statements control.sql has, so
+/// the two cannot drift apart (a table made here and one made there are the same table).
+#[test]
+fn migration_3_makes_the_two_tables_as_control_sql_makes_them() {
+    let step = STEPS.iter().find(|(v, _)| *v == 3).unwrap().1;
+    for table in ["nodes", "canary_runs"] {
+        assert_eq!(
+            statement_of(step, table),
+            statement_of(SCHEMA_SQL, table),
+            "{table}: migration 003 and control.sql say different things"
+        );
+    }
+    // and nothing else is made again: a table the step does not name is left alone
+    let made: Vec<String> = split_sql(step).iter().filter_map(|s| table_of(s)).collect();
+    assert_eq!(made, ["nodes", "canary_runs"]);
+}
+
+/// REVIEW28 C1-17: `node replace` deletes the newest node and the replacement took its id, with the
+/// status, the events, the inventory and the map seat that id stood for. An id is never given again.
+#[test]
+fn c1_17_the_id_of_a_deleted_node_is_not_given_to_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.client
+            .execute("insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)", vec![])
+            .await
+            .unwrap();
+        let node = |slot: i64| {
+            format!("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, {slot}, 'n{slot}', 's', 'b', 'a:1', 'http://n', 1)")
+        };
+        for slot in 0..3 {
+            ctl.client.execute(&node(slot), vec![]).await.unwrap();
+        }
+        // node replace: the newest goes, its replacement is made
+        ctl.client
+            .execute("delete from nodes where slot = 2", vec![])
+            .await
+            .unwrap();
+        ctl.client.execute(&node(2), vec![]).await.unwrap();
+        let ids: Vec<i64> = ctl
+            .client
+            .query("select id from nodes order by id", vec![])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.i64("id"))
+            .collect();
+        assert_eq!(
+            ids,
+            [1, 2, 4],
+            "the replacement of node 3 is node 4, not node 3 again"
+        );
+    });
+}
+
+/// REVIEW28 B1-3: the canary's key was the second of the round alone, so the round of a second canary
+/// bucket (or another block's leader) finishing in the same second took the first one's row by
+/// `insert or replace` - and with it the evidence of damage.
+#[test]
+fn b1_3_two_canary_rounds_of_one_second_both_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let round = "insert or replace into canary_runs(at, bucket, ok, written, verified, lost, wrong, unreadable, detail) values(1790000100, ?, ?, 4, 4, ?, 0, 0, null)";
+        ctl.client
+            .execute(round, azlin_proto::args!["azlin-canary-a", 0i64, 2i64])
+            .await
+            .unwrap();
+        ctl.client
+            .execute(round, azlin_proto::args!["azlin-canary-b", 1i64, 0i64])
+            .await
+            .unwrap();
+        let rows = ctl
+            .client
+            .query(
+                "select bucket, ok, lost from canary_runs order by bucket",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let seen: Vec<(String, i64, i64)> = rows
+            .iter()
+            .map(|r| (r.str("bucket"), r.i64("ok"), r.i64("lost")))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("azlin-canary-a".to_string(), 0, 2),
+                ("azlin-canary-b".to_string(), 1, 0)
+            ],
+            "the damaged round of bucket a is still there beside the green one of bucket b"
+        );
+        // a bucket's own round of the same second is the same round: written again, it replaces
+        ctl.client
+            .execute(round, azlin_proto::args!["azlin-canary-a", 1i64, 0i64])
+            .await
+            .unwrap();
+        let n = ctl
+            .client
+            .query("select count(*) as n from canary_runs", vec![])
+            .await
+            .unwrap();
+        assert_eq!(n.first().unwrap().i64("n"), 2);
+    });
+}
+
+/// The rows a version 2 database holds come through step 3 as they were: the nodes with their ids
+/// (the next one is above the highest), the canary rounds, the drives with the version and MAC they now
+/// have room for.
+#[test]
+fn migration_3_keeps_the_rows_of_the_tables_it_makes_again() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.client.apply_schema(V2_SQL).await.unwrap();
+        ctl.client.apply_schema(TAX_SQL).await.unwrap();
+        for sql in [
+            "insert into schema_meta(id, epoch, version, applied_at) values(1, 1, 2, 1)",
+            "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)",
+            "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at, version, sig, datacenter) values(2, 1, 0, 'n2', 's', 'b', 'a:1', 'http://n', 1, 7, 'SIG', 'dc1')",
+            "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(5, 1, 1, 'n5', 's', 'b', 'a:1', 'http://n', 1)",
+            "insert into canary_runs(at, bucket, ok, written, verified, lost, wrong, unreadable, detail) values(1790000100, 'azlin-canary-a', 0, 4, 4, 2, 0, 0, 'lost k1')",
+            D1,
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 2 });
+        let nodes = ctl
+            .client
+            .query(
+                "select id, name, version, sig, datacenter from nodes order by id",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let seen: Vec<(i64, String, i64, String, String)> = nodes
+            .iter()
+            .map(|r| {
+                (
+                    r.i64("id"),
+                    r.str("name"),
+                    r.i64("version"),
+                    r.str("sig"),
+                    r.str("datacenter"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (2, "n2".to_string(), 7, "SIG".to_string(), "dc1".to_string()),
+                (5, "n5".to_string(), 0, String::new(), String::new())
+            ],
+            "the nodes keep their ids and their signed columns"
+        );
+        ctl.client
+            .execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 2, 'n6', 's', 'b', 'a:1', 'http://n', 1)", vec![])
+            .await
+            .unwrap();
+        let next = ctl
+            .client
+            .query("select max(id) as id from nodes", vec![])
+            .await
+            .unwrap();
+        assert_eq!(next.first().unwrap().i64("id"), 6, "above the highest id");
+        let rounds = ctl
+            .client
+            .query(
+                "select bucket, at, lost, detail, received_at from canary_runs",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rounds.len(), 1);
+        let r = rounds.first().unwrap();
+        assert_eq!(
+            (r.str("bucket"), r.i64("at"), r.i64("lost"), r.str("detail")),
+            (
+                "azlin-canary-a".to_string(),
+                1790000100,
+                2,
+                "lost k1".to_string()
+            )
+        );
+        assert!(
+            r.opt_i64("received_at").is_none(),
+            "a round from before has no receipt"
+        );
+        let drive = ctl
+            .client
+            .query("select version, mac from drives where id = 'd1'", vec![])
+            .await
+            .unwrap();
+        let d = drive.first().unwrap();
+        assert_eq!(d.i64("version"), 0, "a drive from before is at version 0");
+        assert!(
+            d.opt_str("mac").is_none(),
+            "and has no MAC until the re-signing run"
+        );
+    });
+}
+
+/// The columns the batch added are in a fresh schema, with the types and defaults the code writes
+/// them with.
+#[test]
+fn the_batch_added_receipts_node_signatures_and_drive_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for (table, column, ty) in [
+            ("node_events", "received_at", "integer"),
+            ("node_boot", "received_at", "integer"),
+            ("disk_health", "received_at", "integer"),
+            ("canary_runs", "received_at", "integer"),
+            ("quota_usage", "received_at", "integer"),
+            ("bucket_frozen", "node_id", "integer"),
+            ("bucket_frozen", "sig", "text"),
+            ("drives", "version", "integer"),
+            ("drives", "mac", "text"),
+        ] {
+            let info = ctl
+                .client
+                .query(&format!("pragma table_info({table})"), vec![])
+                .await
+                .unwrap();
+            let col = info
+                .iter()
+                .find(|c| c.str("name") == column)
+                .unwrap_or_else(|| panic!("{table}.{column} is not in the schema"));
+            assert_eq!(col.str("type").to_ascii_lowercase(), ty, "{table}.{column}");
+        }
+        // a drive made without a version is at version 0 and has no MAC
+        ctl.client.execute(D1, vec![]).await.unwrap();
+        let d = ctl
+            .client
+            .query("select version, mac from drives where id = 'd1'", vec![])
+            .await
+            .unwrap();
+        assert_eq!(d.first().unwrap().i64("version"), 0);
+        assert!(d.first().unwrap().opt_str("mac").is_none());
+        // the restore queue's window has its index (REVIEW28 X-AR2-A4: every signed request of the
+        // window is read, whatever its status)
+        let ix = ctl
+            .client
+            .query(
+                "select name from sqlite_master where type = 'index' and name = 'restore_requests_window'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(ix.len(), 1);
+    });
+}
+
+/// REVIEW28 X-AR1-24: the comment on `restore_requests.status` omitted `refused`, which the leader
+/// writes for a request it will not run.
+#[test]
+fn x_ar1_24_the_comment_on_the_restore_status_names_every_status_the_leader_writes() {
+    let line = SCHEMA_SQL
+        .lines()
+        .find(|l| {
+            l.contains("requested_at integer not null, status text not null default 'queued'")
+        })
+        .expect("the status column of restore_requests");
+    for status in ["queued", "running", "done", "failed", "refused"] {
+        assert!(line.contains(status), "{status} is not in: {line}");
+    }
 }
 
 /// ARCH27 C44 (OPSEC27 M51): an older local database is kept with `vacuum into` before it is

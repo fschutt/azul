@@ -54,17 +54,20 @@ pub const FIRST: i64 = 1;
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count), written by the
 /// test `rf12_pin_control_sql_schema_hash` under `UPDATE_PINS=1`, never by hand.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "cb1a7c0b68bdbb03020574070371e3b40ab7b2e3e0cb16c96afe4552a4c4ec16";
+pub const SCHEMA_SHA256: &str = "3bae3ca69c6a2ff5927f65fb0db96a1bc0eecb17f820c5a442fc883058f4b157";
 
 /// The (epoch, version) [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 2);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 3);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
-pub const STEPS: &[(i64, &str)] = &[(2, include_str!("../../../../schema/migrations/002.sql"))];
+pub const STEPS: &[(i64, &str)] = &[
+    (2, include_str!("../../../../schema/migrations/002.sql")),
+    (3, include_str!("../../../../schema/migrations/003.sql")),
+];
 
 /// What a database says about its schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

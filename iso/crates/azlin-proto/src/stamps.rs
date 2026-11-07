@@ -2,8 +2,8 @@
 //! against. A time stored in the control database was written by one clock (a node's, the
 //! operator's computer, a Worker's, the database's own) and is judged by another, and nothing said
 //! which: `block_stats.at` was a node's stamp read against the Worker's `now - window` (REVIEW28
-//! P2-7), `node_events.at` still is, and a node 70 minutes behind pages its firewall problem 70
-//! minutes late (B2-7, X-C3). The type machinery for this exists ([`crate::units::UnixSecs`] with
+//! P2-7), `node_events.at` was, and a node 70 minutes behind pages its firewall problem 70
+//! minutes late (B2-7, X-C3): the report tables now carry `received_at`, the database's own stamp. The type machinery for this exists ([`crate::units::UnixSecs`] with
 //! its clock tag, [`crate::control::Heard`], [`crate::control::DB_NOW_SQL`]); what was missing is
 //! the statement, per column, of whose clock it is. [`STAMPS`] is that statement.
 //!
@@ -67,23 +67,9 @@ const fn s(
 /// finding or refactor step that ends it. The set of such rows in [`STAMPS`] is exactly this list
 /// (a debt is neither hidden nor kept after it is paid), and it only goes down.
 pub const PAIR_ALLOWS: &[(&str, &str)] = &[
-    ("node_events.at", "B2-7 (RF17 step 4: received_at)"),
-    ("node_boot.started_at", "B2-7 (RF17 step 4: received_at)"),
-    ("node_boot.updated_at", "B2-7 (RF17 step 4: received_at)"),
-    ("disk_health.at", "B2-7 (RF17 step 4: received_at)"),
-    ("canary_runs.at", "B2-7, B1-3 (RF17 step 4: received_at)"),
-    ("quota_usage.at", "B2-7 (RF17 step 4: received_at)"),
     ("node_status.started_at", "X-AR2-C3 (RF17 step 3: spans)"),
     ("node_status.last_scrub_at", "X-AR2-C3 (RF17 step 3: spans)"),
     ("node_status.token_until", "X-AR2-C3 (RF17 step 3: spans)"),
-    (
-        "node_logs.at",
-        "B2-7 (RF17 step 4: received_at; azctl node logs allows a SKEW today)",
-    ),
-    (
-        "node_logs.last_at",
-        "B2-7 (RF17 step 4: received_at; azctl node logs allows a SKEW today)",
-    ),
 ];
 
 /// Every integer time column of `iso/schema/control.sql`.
@@ -210,15 +196,17 @@ pub const STAMPS: &[Stamp] = &[
         "at",
         Stamper::Node,
         &[Stamper::Worker, Stamper::Operator],
-        None,
+        Some("received_at"),
     ),
+    s("node_events", "received_at", Stamper::Db, &[], None),
     s(
         "disk_health",
         "at",
         Stamper::Node,
         &[Stamper::Worker, Stamper::Operator],
-        None,
+        Some("received_at"),
     ),
+    s("disk_health", "received_at", Stamper::Db, &[], None),
     s("event_rollups", "first_at", Stamper::Node, &[], None),
     s("event_rollups", "last_at", Stamper::Node, &[], None),
     s("stats_rollups", "at", Stamper::Db, &[], None),
@@ -263,13 +251,8 @@ pub const STAMPS: &[Stamp] = &[
         None,
     ),
     s("service_status", "token_until", Stamper::Worker, &[], None),
-    s(
-        "canary_runs",
-        "at",
-        Stamper::Node,
-        &[Stamper::Worker, Stamper::Operator],
-        None,
-    ),
+    s("canary_runs", "at", Stamper::Db, &[], None),
+    s("canary_runs", "received_at", Stamper::Db, &[], None),
     s(
         "authority_requests",
         "received_at",
@@ -364,7 +347,14 @@ pub const STAMPS: &[Stamp] = &[
     ),
     s("price_drafts", "updated_at", Stamper::Operator, &[], None),
     s("price_rates", "updated_at", Stamper::Operator, &[], None),
-    s("quota_usage", "at", Stamper::Node, &[Stamper::Worker], None),
+    s(
+        "quota_usage",
+        "at",
+        Stamper::Node,
+        &[Stamper::Worker],
+        Some("received_at"),
+    ),
+    s("quota_usage", "received_at", Stamper::Db, &[], None),
     s("bucket_frozen", "at", Stamper::Node, &[], None),
     s("capacity_refusals", "day", Stamper::Calendar, &[], None),
     s("capacity_status", "at", Stamper::Worker, &[], None),
@@ -468,17 +458,31 @@ pub const STAMPS: &[Stamp] = &[
         "started_at",
         Stamper::Node,
         &[Stamper::Worker],
-        None,
+        Some("received_at"),
     ),
     s(
         "node_boot",
         "updated_at",
         Stamper::Node,
         &[Stamper::Worker],
-        None,
+        Some("received_at"),
     ),
-    s("node_logs", "at", Stamper::Node, &[Stamper::Db], None),
-    s("node_logs", "last_at", Stamper::Node, &[Stamper::Db], None),
+    s("node_boot", "received_at", Stamper::Db, &[], None),
+    s(
+        "node_logs",
+        "at",
+        Stamper::Node,
+        &[Stamper::Db],
+        Some("received_at"),
+    ),
+    s(
+        "node_logs",
+        "last_at",
+        Stamper::Node,
+        &[Stamper::Db],
+        Some("received_at"),
+    ),
+    s("node_logs", "received_at", Stamper::Db, &[], None),
     s("cluster_maps", "created_at", Stamper::Operator, &[], None),
     s("map_keys", "activated_at", Stamper::Operator, &[], None),
     s("map_keys", "created_at", Stamper::Operator, &[], None),

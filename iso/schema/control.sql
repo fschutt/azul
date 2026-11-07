@@ -12,7 +12,8 @@ create table if not exists blocks (
   created_at integer not null,
   sig text);                            -- AZLINSEC17: a token-master generation's signature (rowsig.rs)
 create table if not exists nodes (
-  id integer primary key, block_id integer not null references blocks(id),
+  id integer primary key autoincrement,  -- never reused (REVIEW28 C1-17): after `node replace` deleted the newest node its replacement took the same id and inherited its status, events, inventory and map seat
+  block_id integer not null references blocks(id),
   slot integer not null,                -- 0..k+m-1
   name text not null,
   sign_pubkey text not null,            -- Ed25519 (identity, internal mTLS)
@@ -231,12 +232,14 @@ create table if not exists reports (
   decided_at integer, decision text, statement_sent_at integer,      -- Art. 17 statement of reasons
   appeal_at integer, appeal_decision text);                           -- internal complaint handling
 create table if not exists node_events (       -- warnings, errors, notable info (§7.8); raw for 3 days
-  id integer primary key, node_id integer not null, at integer not null,
-  level text not null, kind text not null, message text not null, count integer not null default 1);
+  id integer primary key, node_id integer not null, at integer not null,   -- at: the node's clock
+  level text not null, kind text not null, message text not null, count integer not null default 1,
+  received_at integer);                 -- when this database took the row, by its own clock (REVIEW28 B2-7): readers age an event by coalesce(received_at, at), never by a node's clock; null on rows from before
 create index if not exists node_events_at on node_events(at);
 create table if not exists disk_health (       -- hourly SMART snapshot per disk
-  node_id integer not null, disk text not null, at integer not null, healthy integer not null,
+  node_id integer not null, disk text not null, at integer not null, healthy integer not null,   -- at: the node's clock
   reallocated integer, pending integer, temp_c integer, power_on_hours integer, io_errors integer,
+  received_at integer,                  -- when this database took the row, by its own clock (REVIEW28 B2-7); null on rows from before
   primary key (node_id, disk, at));
 create table if not exists event_rollups (     -- one row per day, node, level and kind; kept 1 year
   day text not null, node_id integer not null, level text not null, kind text not null,
@@ -290,13 +293,15 @@ create table if not exists service_status (      -- the control plane's own hear
   service text primary key,                      -- token-server | watcher
   reported_at integer not null,
   token_until integer);                          -- when its Turso token ends
-create table if not exists canary_runs (         -- azctl canary: one row per round; kept 30 days
-  at integer primary key,                        -- when the round finished (unix seconds)
+create table if not exists canary_runs (         -- azctl canary: one row per round and bucket; kept 30 days
+  at integer not null,                           -- when this database took the round (unix seconds, its own clock, REVIEW28 B1-3); rows from before: when the round finished, by the writer's clock
   bucket text not null,                          -- the canary's bucket
   ok integer not null,                           -- 1: everything read back as written
   written integer not null, verified integer not null,
   lost integer not null, wrong integer not null, unreadable integer not null,
-  detail text);                                  -- the first problems, for whoever reads the page
+  detail text,                                   -- the first problems, for whoever reads the page
+  received_at integer,                           -- the same moment (null on rows from before)
+  primary key (bucket, at));                     -- two canary buckets of a block, or two blocks' leaders, finishing in one second keep both rounds (the key was `at` alone and the second `insert or replace` took the first's evidence, damage included)
 create table if not exists authority_requests (   -- law enforcement / court orders (D50)
   id integer primary key, received_at integer not null, authority text not null,
   legal_basis text not null, scope text not null,         -- what was asked for (drive / link / object ids)
@@ -364,7 +369,9 @@ create table if not exists drives (            -- drive side: no payer informati
   lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
   ban_reason text, ban_until integer,                      -- CONTRACT ban v1: shown to the user; the grace's end
   ban_mac text,                                            -- a token master's MAC of (id, ban_reason, ban_until): rowsig::ban_msg
-  created_at integer not null, deleted_at integer);
+  created_at integer not null, deleted_at integer,
+  version integer not null default 0,                      -- WO-1 / RC5: the row's version, one more with every change (rowsig::update_drive)
+  mac text);                                               -- a token master's MAC of (id, bucket, block_id, tier, quota_bytes, status, period_until, version) (rowsig::drive_msg): what the unpaid hold, the credentials and the lockdown's end decide with; null on rows from before the re-signing run
 create table if not exists drive_tokens (      -- refresh-token families (§4.9): rotated on every use
   family text primary key, drive text not null references drives(id), member text not null,
   current_hash text not null, generation integer not null default 0,
@@ -471,13 +478,16 @@ create table if not exists price_rates (       -- the operator's exchange rates 
   date text not null, source text not null,                -- the rate's day and who published it
   updated_at integer not null);
 create table if not exists quota_usage (       -- the leader node of each block, hourly: its buckets grouped by quota
-  block_id integer not null, at integer not null,          -- at: the hour's start
+  block_id integer not null, at integer not null,          -- at: the hour's start, by the leader's clock
   quota_bytes integer not null, buckets integer not null, stored_bytes integer not null,
+  received_at integer,                                     -- when this database took the row, by its own clock (REVIEW28 B2-7); null on rows from before
   primary key (block_id, at, quota_bytes));
 create table if not exists bucket_frozen (     -- CONTRACT27: a read-only bucket's stored bytes when it turned read-only, written once by its block's leader, dropped when it takes writes again
   bucket text primary key,
   sealed text not null,                                    -- the bytes (decimal), sealed to the bucket's block key: no bucket's usage in the clear
-  at integer not null);                                    -- when the leader recorded it
+  at integer not null,                                     -- when the leader recorded it
+  node_id integer,                                         -- RF19 / REVIEW28 B2-6: the node that recorded it (a node of the bucket's block or cluster, in the signed nodes rows)
+  sig text);                                               -- ... and its identity key's signature over (bucket, sealed, at, node_id) (azlin_proto::nodesig); a node reads a row only when it verifies, so a token that can write the table cannot set a drive's index allowance
 create table if not exists capacity_refusals ( -- checkouts refused because a tier did not fit: demand while it is closed
   day integer not null, tier text not null, n integer not null default 0,
   primary key (day, tier));
@@ -523,7 +533,7 @@ create index if not exists device_keys_drive on device_keys(drive);
 create unique index if not exists device_keys_drive_pubkey on device_keys(drive, pubkey);
 create table if not exists restore_requests (  -- "restore the drive as of ..." (D38); the nodes work the queue
   id text primary key, bucket text not null, prefix text not null, as_of integer not null,
-  requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed
+  requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed | refused (a report; the leader's own replica decides what ran)
   done_at integer, objects integer, error text,
   sig text);                            -- AZLINSEC17: the leader applies only signed requests
 create table if not exists share_grants (     -- S14: a prefix of an owner's bucket shared with another drive
@@ -560,6 +570,7 @@ create table if not exists node_boot (         -- one row per node and boot: how
   last_error text,                             -- init's newest warning (scrubbed)
   clock_ok integer not null default 0,         -- 1 once the clock was set (earlier times are the RTC's)
   lines integer not null default 0, dropped integer not null default 0,
+  received_at integer,                         -- when this database took the row's last write, by its own clock (REVIEW28 B2-7): started_at and updated_at are the node's clock, their difference is the boot's span
   primary key (node_id, boot_id));
 create index if not exists node_boot_updated on node_boot(node_id, updated_at);
 create table if not exists node_logs (         -- the node's log ring (kernel, init, s3d, logship) in chunks
@@ -568,6 +579,7 @@ create table if not exists node_logs (         -- the node's log ring (kernel, i
   at integer not null, last_at integer not null,    -- unix seconds of its first and last line
   level text not null,                         -- the worst line in it: error | warn | info | debug
   lines text not null,                         -- NDJSON {"s","t","k","src","l","m"}, scrubbed (init/scrub.rs)
+  received_at integer,                         -- when this database took the chunk, by its own clock (REVIEW28 B2-7): `azctl node logs --since` counts from it; null on chunks from before
   primary key (node_id, boot_id, seq));
 create index if not exists node_logs_at on node_logs(at);
 
@@ -632,6 +644,7 @@ create index if not exists revocations_created on revocations(created_at);     -
 create index if not exists access_keys_bucket on access_keys(bucket);          -- every node's poll
 create index if not exists link_blocks_bucket on link_blocks(bucket);          -- every node's poll
 create index if not exists restore_requests_queue on restore_requests(status, requested_at);  -- leaders, every 3 s
+create index if not exists restore_requests_window on restore_requests(requested_at);        -- leaders: every signed request of the window, whatever its status (REVIEW28 X-AR2-A4)
 create index if not exists share_grants_bucket on share_grants(bucket);              -- every node's poll
 create index if not exists share_grants_grantee on share_grants(grantee_drive);      -- a drive's shares
 create index if not exists disk_health_at on disk_health(at);                  -- the watcher

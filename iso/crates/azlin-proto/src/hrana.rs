@@ -424,8 +424,10 @@ pub const SCHEMA_EPOCH: i64 = 1;
 /// The schema version this build writes and expects: `schema_meta`'s `version` after `azctl
 /// schema apply`. Bump it with every change of control.sql (the steps are in azctl's
 /// `ctl/schema.rs`); azctl's `VERSION` is this one, so the server that compares a database with
-/// it and the tool that migrates the database to it cannot disagree.
-pub const SCHEMA_VERSION: i64 = 2;
+/// it and the tool that migrates the database to it cannot disagree. Version 3 is the one schema
+/// batch of round 30 (ARCH28 Q35: the receipts, the signed `bucket_frozen`, the key of
+/// `canary_runs`, `drives`' version and MAC, an id of `nodes` that is never reused).
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
 /// step 5): found, absent - the table is not there, so no row of it was ever written - or
