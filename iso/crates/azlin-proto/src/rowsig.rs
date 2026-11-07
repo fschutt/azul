@@ -2451,6 +2451,17 @@ pub async fn update_drive_in<H: HttpPost>(
     Err(conflict(&format!("drive {id}")))
 }
 
+/// [`update_drive_in`] with nothing around the drive's update.
+pub async fn update_drive<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    held: &[MasterKey],
+    id: &str,
+    change: impl Fn(&mut DriveFields) -> bool,
+) -> Result<DriveWrite, HranaError> {
+    update_drive_in(db, master, held, id, &Tx::new(), &Tx::new(), change).await
+}
+
 /// [`update_drive_in`] with only a `before`.
 pub async fn update_drive_with<H: HttpPost>(
     db: &Client<H>,

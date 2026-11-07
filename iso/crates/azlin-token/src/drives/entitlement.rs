@@ -4,10 +4,10 @@
 //! lockdown's end leaves the hold - and whoever could write the control database set a far
 //! `period_until` and kept a lapsed drive writable.
 //!
-//! - **Writers** change the row through [`change_in`] (read, judge, write at the next version, all
+//! - **Writers** change the row through [`change`] (read, judge, write at the next version, all
 //!   compare-and-set on the version) or, where the change belongs in a transaction of their own with
-//!   other signed rows, build the update with [`azlin_proto::rowsig::DriveRow::step`] from a row they
-//!   read ([`read`]) and push it with [`Tx::cas`] ([`MOVED`] its reason).
+//!   other rows, build the update with [`azlin_proto::rowsig::DriveRow::step`] from a row they read
+//!   ([`read`]) and push it with `Tx::cas` ([`MOVED`] its reason).
 //! - **Readers** check the MAC where they act ([`read`], [`super::find_drive`]): a row that does not
 //!   verify is refused (500, logged), never read as what it says, and never MAC'd again - writing a
 //!   MAC over what a writer left would make the forgery genuine.
@@ -16,7 +16,7 @@
 //!   bucket meanwhile ([`hold_unverified`]) - the row itself left exactly as it is.
 
 use azlin_proto::control::ReadOnlyWhy;
-use azlin_proto::hrana::{HttpPost, Tx};
+use azlin_proto::hrana::HttpPost;
 use azlin_proto::rowsig::{self, DriveFields, DriveRead, DriveRow, DriveTrust, DriveWrite};
 use azlin_proto::units::{ByteSize, Secs, UnixSecs, WorkerClock};
 
@@ -143,36 +143,24 @@ pub(crate) async fn standing<H: HttpPost>(
     })
 }
 
-/// [`rowsig::update_drive_in`] with the server's masters: the drive `id` changed by `change` (which
-/// says whether to write) in one transaction with `before` and `after`. A record that does not verify
-/// is an error ([`unverified`]), never written.
-pub(crate) async fn change_in<H: HttpPost>(
-    svc: &Service<H>,
-    now: UnixSecs<WorkerClock>,
-    id: &str,
-    before: &Tx,
-    after: &Tx,
-    change: impl Fn(&mut DriveFields) -> bool,
-) -> Result<DriveWrite, Response> {
-    let master = svc.current_master().await?;
-    let held = svc.verifying_masters(now.get()).await?;
-    let done = rowsig::update_drive_in(&svc.db, &master, &held, id, before, after, change)
-        .await
-        .map_err(db_err)?;
-    if let DriveWrite::Unverified(trust) = &done {
-        return Err(unverified(id, *trust));
-    }
-    Ok(done)
-}
-
-/// [`change_in`] with nothing around the drive's update.
+/// [`rowsig::update_drive`] with the server's masters: the drive `id` changed by `change` (which
+/// says whether to write) in one transaction, a compare-and-set on the version read and read again
+/// when it moved. A record that does not verify is an error ([`unverified`]), never written.
 pub(crate) async fn change<H: HttpPost>(
     svc: &Service<H>,
     now: UnixSecs<WorkerClock>,
     id: &str,
     change: impl Fn(&mut DriveFields) -> bool,
 ) -> Result<DriveWrite, Response> {
-    change_in(svc, now, id, &Tx::new(), &Tx::new(), change).await
+    let master = svc.current_master().await?;
+    let held = svc.verifying_masters(now.get()).await?;
+    let done = rowsig::update_drive(&svc.db, &master, &held, id, change)
+        .await
+        .map_err(db_err)?;
+    if let DriveWrite::Unverified(trust) = &done {
+        return Err(unverified(id, *trust));
+    }
+    Ok(done)
 }
 
 /// A time of the Worker's clock (a `period_until`, a `now`) as the typed field holds it.
