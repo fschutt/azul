@@ -9593,7 +9593,14 @@ mod tests {
         vol.sync().unwrap();
         // shard 1 is taken out as a stray: its needle is voided in place
         let volume = shard_volume::volume_path(&dir, 1);
-        shard_volume::void_needle(&volume, at[1].0, &at[1].1).unwrap();
+        shard_volume::void_needle(
+            &azinit::s3d::store::Faults::default(),
+            "harness",
+            &volume,
+            at[1].0,
+            &at[1].1,
+        )
+        .unwrap();
         let live: Vec<u8> = live_shards(disk.path())
             .unwrap()
             .iter()
