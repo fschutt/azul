@@ -2077,15 +2077,19 @@ impl S3 for AzlinS3 {
             let prefix = input.prefix.clone().unwrap_or_default();
             self.prefix_in_scope(&cx, &prefix)?;
             let max = input.max_uploads.unwrap_or(1000).clamp(0, 1000) as usize;
+            let markers = (
+                input.key_marker.as_deref(),
+                input.upload_id_marker.as_deref(),
+            );
             let rows = self
                 .node
-                .uploads_list(&input.bucket, &prefix, max + 1)
+                .uploads_list(&input.bucket, &prefix, markers, max + 1)
                 .await
                 .map_err(|e| self.unread(&cx, e))?;
-            let truncated = rows.len() > max;
-            let uploads: Vec<MultipartUpload> = rows
+            let page = upload_page(&rows, max);
+            let uploads: Vec<MultipartUpload> = page
+                .shown
                 .iter()
-                .take(max)
                 .map(|(id, key, at)| MultipartUpload {
                     upload_id: Some(id.clone()),
                     key: Some(key.clone()),
@@ -2096,7 +2100,11 @@ impl S3 for AzlinS3 {
             Ok(S3Response::new(ListMultipartUploadsOutput {
                 bucket: Some(input.bucket),
                 prefix: Some(prefix),
-                is_truncated: Some(truncated),
+                key_marker: input.key_marker.clone(),
+                upload_id_marker: input.upload_id_marker.clone(),
+                is_truncated: Some(page.next.is_some()),
+                next_key_marker: page.next.map(|(_, key)| key.to_string()),
+                next_upload_id_marker: page.next.map(|(id, _)| id.to_string()),
                 max_uploads: Some(max as i32),
                 uploads: Some(uploads),
                 ..Default::default()
@@ -2105,6 +2113,29 @@ impl S3 for AzlinS3 {
         .await;
         self.done(&cx, r)
     }
+}
+
+/// One page of ListMultipartUploads, cut from the rows read after the markers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UploadPage<'a> {
+    /// The uploads shown, at most `max` of them.
+    pub shown: &'a [(String, String, i64)],
+    /// When more follow, the `(upload id, key)` of the last upload shown: the next page's
+    /// `NextUploadIdMarker` and `NextKeyMarker`.
+    pub next: Option<(&'a str, &'a str)>,
+}
+
+/// The page `max` uploads wide of `rows`, which were read one past it (`max + 1` after the markers):
+/// the uploads to show, and, if a row was left over, the markers that continue after the last upload
+/// shown. A listing that says it is truncated without them lets a client read the same first page
+/// for ever (REVIEW28 B6-8).
+pub(crate) fn upload_page(rows: &[(String, String, i64)], max: usize) -> UploadPage<'_> {
+    let shown = rows.get(..max).unwrap_or(rows);
+    let next = (rows.len() > max)
+        .then(|| shown.last())
+        .flatten()
+        .map(|(id, key, _)| (id.as_str(), key.as_str()));
+    UploadPage { shown, next }
 }
 
 /// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants). The second

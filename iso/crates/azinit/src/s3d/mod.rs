@@ -579,17 +579,28 @@ impl Node {
             .await
     }
 
+    /// The unfinished uploads under `prefix` after the markers, at most `max`
+    /// ([`meta::db::MetaDb::uploads`]).
     pub async fn uploads_list(
         &self,
         bucket: &str,
         prefix: &str,
+        markers: (Option<&str>, Option<&str>),
         max: usize,
     ) -> Result<Vec<(String, String, i64)>, ReadFailed> {
         let (bucket, prefix) = (bucket.to_string(), prefix.to_string());
+        let (key_marker, id_marker) =
+            (markers.0.map(str::to_string), markers.1.map(str::to_string));
         self.sm
             .read(move |db| {
-                db.uploads(&bucket, &prefix, max)
-                    .map_err(|e| ReadFailed(format!("the drive's unfinished uploads: {e}")))
+                db.uploads(
+                    &bucket,
+                    &prefix,
+                    key_marker.as_deref(),
+                    id_marker.as_deref(),
+                    max,
+                )
+                .map_err(|e| ReadFailed(format!("the drive's unfinished uploads: {e}")))
             })
             .await
     }

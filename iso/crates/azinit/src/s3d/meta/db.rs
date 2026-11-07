@@ -1469,28 +1469,37 @@ impl MetaDb {
         read_upload(tx, bucket, upload_id, false)
     }
 
+    /// The unfinished uploads of `bucket` under `prefix` as `(upload id, key, created at)`, in (key,
+    /// upload id) order, at most `max`, after the markers (S3's `key-marker` and `upload-id-marker`,
+    /// the last upload the previous page showed): with a key marker alone, the keys after it; with
+    /// both, also the later uploads of the marker's own key. An upload-id marker without a key
+    /// marker names nothing and is ignored (REVIEW28 B6-8: the markers were ignored, and every page
+    /// was the first).
     pub fn uploads(
         &self,
         bucket: &str,
         prefix: &str,
+        key_marker: Option<&str>,
+        upload_id_marker: Option<&str>,
         max: usize,
     ) -> Result<Vec<(String, String, i64)>> {
         let row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, i64)> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         };
-        let found = match prefix_end(prefix) {
-            Some(end) => {
-                let mut st = self.conn.prepare("select upload_id, key, created_at from uploads where bucket=?1 and key >= ?2 and key < ?3 order by key, upload_id limit ?4")?;
-                let rows = st.query_map(params![bucket, prefix, end, max as i64], row)?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            }
-            None => {
-                let mut st = self.conn.prepare("select upload_id, key, created_at from uploads where bucket=?1 and key >= ?2 order by key, upload_id limit ?3")?;
-                let rows = st.query_map(params![bucket, prefix, max as i64], row)?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            }
-        };
-        Ok(found)
+        // NULL parameters switch a bound or a marker off: no end above the prefix, no marker
+        let end = prefix_end(prefix);
+        let id_marker = key_marker.and(upload_id_marker);
+        let mut st = self.conn.prepare(
+            "select upload_id, key, created_at from uploads where bucket = ?1 and key >= ?2 \
+             and (?3 is null or key < ?3) \
+             and (?4 is null or key > ?4 or (key = ?4 and ?5 is not null and upload_id > ?5)) \
+             order by key, upload_id limit ?6",
+        )?;
+        let rows = st.query_map(
+            params![bucket, prefix, end, key_marker, id_marker, max as i64],
+            row,
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// The chunk's row. A row that does not read or decode is [`Read::Failed`], never absent
@@ -4978,7 +4987,7 @@ mod tests {
                 at: 60,
             };
             apply(&mut db, 30, create);
-            let ups = db.uploads("b", "a/", 100).unwrap();
+            let ups = db.uploads("b", "a/", None, None, 100).unwrap();
             assert_eq!(ups.len(), 1, "{ups:?}");
             assert_eq!(ups[0].1, odd);
         });
@@ -5292,6 +5301,106 @@ mod tests {
         );
         assert_eq!(apply(&mut db, 6, open(5, 50)), RaftResponse::Ok);
         assert_eq!(apply(&mut db, 7, open(6, 1)), RaftResponse::QuotaExceeded);
+    }
+
+    /// REVIEW28 B6-8 (ARCH28 RF30 4e, page conformance): ListMultipartUploads ignored `key-marker` and
+    /// `upload-id-marker` and never returned the next markers, though it said it was truncated: a
+    /// drive with more unfinished uploads than a page could list the first page and no other. The
+    /// pages of EVERY size from 1 to one past the list add up to the whole list, each upload once and
+    /// in order, with the markers the handler's page hands back. Keys with several uploads cut at
+    /// every place: between keys, inside a key (the upload-id marker), and after a key with one.
+    /// RED by reasoning: the old query took no markers, so every page was the first and the pager
+    /// never ended.
+    #[test]
+    fn b6_8_every_page_size_lists_the_unfinished_uploads_once_each_with_the_markers() {
+        use crate::s3d::s3::upload_page;
+        use azlin_proto::page::{assert_pages_cover, Cursor, Keyed, Page};
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Up {
+            key: String,
+            id: String,
+        }
+        impl Keyed for Up {
+            // the sort order of the listing: key, then upload id
+            type Key = (String, String);
+            fn key(&self) -> Self::Key {
+                (self.key.clone(), self.id.clone())
+            }
+        }
+        let mut db = MetaDb::open_memory().unwrap();
+        let made = [
+            ("a", "u1"),
+            ("a", "u2"),
+            ("a", "u3"),
+            ("b", "u1"),
+            ("c/x", "u1"),
+            ("c/x", "u2"),
+            ("c/y", "u1"),
+            ("d", "u9"),
+        ];
+        for (n, (key, id)) in made.iter().enumerate() {
+            let create = RaftRequest::MultipartCreate {
+                bucket: "b".into(),
+                key: (*key).into(),
+                upload_id: (*id).into(),
+                content_type: None,
+                user_meta: vec![],
+                at: 100 + n as i64,
+            };
+            apply(&mut db, 1 + n as u64, create);
+        }
+        // another bucket's upload and one outside the prefix are in the table and in no listing
+        let other = RaftRequest::MultipartCreate {
+            bucket: "other".into(),
+            key: "a".into(),
+            upload_id: "u0".into(),
+            content_type: None,
+            user_meta: vec![],
+            at: 1,
+        };
+        apply(&mut db, 99, other);
+        let whole = |prefix: &str| -> Vec<Up> {
+            db.uploads("b", prefix, None, None, 1000)
+                .unwrap()
+                .into_iter()
+                .map(|(id, key, _)| Up { key, id })
+                .collect()
+        };
+        for prefix in ["", "c/"] {
+            let all = whole(prefix);
+            assert_eq!(all.len(), if prefix.is_empty() { made.len() } else { 3 });
+            let lister = |after: Option<Cursor<(String, String)>>, size: usize| {
+                let (key_marker, id_marker) = match &after {
+                    Some(c) => (Some(c.key().0.as_str()), Some(c.key().1.as_str())),
+                    None => (None, None),
+                };
+                let rows = db
+                    .uploads("b", prefix, key_marker, id_marker, size + 1)
+                    .unwrap();
+                let page = upload_page(&rows, size);
+                let items: Vec<Up> = page
+                    .shown
+                    .iter()
+                    .map(|(id, key, _)| Up {
+                        key: key.clone(),
+                        id: id.clone(),
+                    })
+                    .collect();
+                // the markers the handler returns are the last upload shown
+                if let (Some((id, key)), Some(last)) = (page.next, items.last()) {
+                    assert_eq!((key, id), (last.key.as_str(), last.id.as_str()));
+                }
+                let next = page.next.and(items.last()).map(Cursor::after);
+                Page { items, next }
+            };
+            assert_pages_cover(lister, &all).unwrap_or_else(|e| panic!("prefix {prefix:?}: {e}"));
+        }
+        // an upload-id marker without a key marker names nothing: ignored
+        let ignored = db.uploads("b", "", None, Some("u2"), 1000).unwrap();
+        assert_eq!(ignored.len(), made.len());
+        // a key marker alone skips all of that key's uploads
+        let after_a = db.uploads("b", "", Some("a"), None, 1000).unwrap();
+        assert_eq!(after_a.first().map(|r| r.1.as_str()), Some("b"));
     }
 
     /// A bucket's purge forgets what its shares stored.
