@@ -643,6 +643,63 @@ fn c2_4_node_move_onto_another_nodes_server_is_refused_before_the_question_and_t
     });
 }
 
+/// C2-4 at its third site, `node replace <old> <server>`: the server another node sits on is a
+/// refusal in the plan (a warning, as `node provision`'s) and stops the run with "<old> stays in
+/// its slot", before the old node is drained, fenced or removed and before the provider is
+/// written to.
+#[test]
+fn c2_4_node_replace_onto_another_nodes_server_is_refused_before_the_old_node_leaves() {
+    with_fleet(|ctl, cfg, api| async move {
+        let n1 = ctl.node_by_name("n1").await.unwrap();
+        ctl.node_change(n1.id, |row| row.profile = Some("kvm-x86-v3-virtio".into()))
+            .await
+            .unwrap();
+        let replace = |dry_run: bool| {
+            let (cfg, ctl, api) = (&cfg, &ctl, &api);
+            async move {
+                fleet::replace(
+                    cfg,
+                    "trial",
+                    ctl,
+                    api,
+                    "n1",
+                    "2345003",
+                    Some("dedicated"),
+                    Some("/dev/sda".into()),
+                    vec!["/dev/sdb".into()],
+                    None,
+                    false,
+                    false,
+                    dry_run,
+                    true,
+                )
+                .await
+            }
+        };
+        let plan = replace(true).await.expect("a plan is a document");
+        assert!(plan.dry_run, "{plan:?}");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("node n3's") && w.ends_with("the run refuses")),
+            "{:?}",
+            plan.warnings
+        );
+        let e = replace(false).await.expect_err("the run refuses");
+        assert_eq!(crate::ctl::out::kind_of(&e), crate::ctl::out::REFUSED);
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("n1 stays in its slot") && said.contains("node n3's"),
+            "{said}"
+        );
+        assert!(
+            ctl.node_by_name("n1").await.is_ok(),
+            "the old node's rows are still there"
+        );
+        no_write_reached_the_provider(&api);
+    });
+}
+
 /// LANE-1-1: the disks a move needs are named in the plan as refusals, as `node provision`'s plan
 /// does, not raised as an error before the plan exists.
 #[test]
