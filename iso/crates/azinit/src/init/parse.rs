@@ -193,32 +193,67 @@ pub fn sntp_request(transmit: u64) -> [u8; 48] {
 
 /// One NTP era: the 32-bit seconds wrap on 2036-02-07.
 const NTP_ERA: i64 = 1 << 32;
-/// A sane local clock refuses an answer this far from it (a dead RTC battery reads 1970 or the
-/// firmware's build date: before [`TIME_FLOOR`], so then any answer counts).
+/// The first sync of a boot refuses an answer this far from a clock that looks sane (a dead RTC
+/// battery reads 1970 or the firmware's build date: before [`TIME_FLOOR`], so then any answer
+/// counts).
 const SANE_WINDOW_SECS: u64 = 366 * 86_400;
+/// How far from the clock an answer may be once SNTP has set it in this boot: an hour. A clock
+/// drifts by seconds in the 30 minutes between two syncs; a bigger step is a falseticker or an
+/// attacker, and each sync stepped from the clock the one before had moved, so the one window of
+/// a year let an on-path attacker walk the clock a year a time (REVIEW28 B7-7).
+pub const MAX_RUNNING_STEP: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
+
+/// Which rule judges an SNTP answer against the local clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// SNTP has not set the clock yet in this boot: a clock below [`TIME_FLOOR`] (a dead RTC)
+    /// takes any plausible time, a clock that looks sane one within a year.
+    Boot,
+    /// SNTP set the clock in this boot: an answer more than [`MAX_RUNNING_STEP`] away is refused.
+    Running,
+}
+
+/// Why an SNTP answer is not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SntpReject {
+    /// Not the answer to our request, or not a good one (the words say which).
+    Bad(&'static str),
+    /// A good answer whose time (Unix seconds) is further from the clock than the [`Step`] allows.
+    TooFar { theirs: i64 },
+}
+
+impl std::fmt::Display for SntpReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SntpReject::Bad(why) => f.write_str(why),
+            SntpReject::TooFar { theirs } => write!(f, "{theirs} is too far from the clock"),
+        }
+    }
+}
 
 /// The server's transmit time (Unix seconds) of an SNTP answer to the request that carried
-/// `sent`, judged against the local clock `local`.
-pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str> {
-    let head = buf.get(0..48).ok_or("short reply")?;
+/// `sent`, judged against the local clock `local` by the rule `step` names.
+pub fn sntp_reply(buf: &[u8], sent: u64, local: i64, step: Step) -> Result<i64, SntpReject> {
+    let bad = SntpReject::Bad;
+    let head = buf.get(0..48).ok_or(bad("short reply"))?;
     let (Some(&flags), Some(&stratum)) = (head.first(), head.get(1)) else {
-        return Err("short reply");
+        return Err(bad("short reply"));
     };
     let (leap, version, mode) = (flags >> 6, (flags >> 3) & 7, flags & 7);
     if leap == 3 {
-        return Err("the server is not synchronised (leap indicator 3)");
+        return Err(bad("the server is not synchronised (leap indicator 3)"));
     }
     if !(1..=4).contains(&version) {
-        return Err("not an NTP version 1-4 answer");
+        return Err(bad("not an NTP version 1-4 answer"));
     }
     if mode != 4 {
-        return Err("not a server answer (mode)");
+        return Err(bad("not a server answer (mode)"));
     }
     if stratum == 0 {
-        return Err("kiss-o'-death");
+        return Err(bad("kiss-o'-death"));
     }
     if stratum > 15 {
-        return Err("the server is not synchronised (stratum)");
+        return Err(bad("the server is not synchronised (stratum)"));
     }
     let word = |at: usize| {
         head.get(at..at + 8)
@@ -226,19 +261,24 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str
             .map(u64::from_be_bytes)
     };
     if word(24) != Some(sent) {
-        return Err("not the answer to our request (originate timestamp)");
+        return Err(bad("not the answer to our request (originate timestamp)"));
     }
-    let transmit = word(40).ok_or("short reply")?;
+    let transmit = word(40).ok_or(bad("short reply"))?;
     if transmit == 0 {
-        return Err("no transmit time");
+        return Err(bad("no transmit time"));
     }
     let mut unix = (transmit >> 32) as i64 - NTP_UNIX_OFFSET;
     if unix < TIME_FLOOR {
         // before 2026 cannot be: the seconds wrapped (era 1, from 2036-02-07)
         unix += NTP_ERA;
     }
-    if local >= TIME_FLOOR && unix.abs_diff(local) >= SANE_WINDOW_SECS {
-        return Err("a year or more away from the clock");
+    let off = unix.abs_diff(local);
+    let too_far = match step {
+        Step::Boot => local >= TIME_FLOOR && off >= SANE_WINDOW_SECS,
+        Step::Running => off > MAX_RUNNING_STEP.get(),
+    };
+    if too_far {
+        return Err(SntpReject::TooFar { theirs: unix });
     }
     Ok(unix)
 }
@@ -260,14 +300,19 @@ pub fn ntp_unix_nanos(ts: u64) -> i128 {
 /// answer [`sntp_reply`] accepts. The fraction of the second was dropped (ARCH27 K8-7): every
 /// node ran up to a second behind. A server that leaves its receive time out gives its transmit
 /// time for both.
-pub fn sntp_reply_times(buf: &[u8], sent: u64, local: i64) -> Result<(i128, i128), &'static str> {
-    sntp_reply(buf, sent, local)?;
+pub fn sntp_reply_times(
+    buf: &[u8],
+    sent: u64,
+    local: i64,
+    step: Step,
+) -> Result<(i128, i128), SntpReject> {
+    sntp_reply(buf, sent, local, step)?;
     let word = |at: usize| {
         buf.get(at..at + 8)
             .and_then(|b| <[u8; 8]>::try_from(b).ok())
             .map(u64::from_be_bytes)
     };
-    let transmit = ntp_unix_nanos(word(40).ok_or("short reply")?);
+    let transmit = ntp_unix_nanos(word(40).ok_or(SntpReject::Bad("short reply"))?);
     let received = match word(32) {
         Some(0) | None => transmit,
         Some(r) => ntp_unix_nanos(r),
@@ -691,7 +736,7 @@ mod tests {
         // received at .5 s, sent at .75 s
         b[32..40].copy_from_slice(&at(1 << 31));
         b[40..48].copy_from_slice(&at(3 << 30));
-        let (received, transmit) = sntp_reply_times(&b, sent, 0).unwrap();
+        let (received, transmit) = sntp_reply_times(&b, sent, 0, Step::Boot).unwrap();
         let whole = i128::from(T2026) * NANOS;
         assert_eq!(received, whole + 500_000_000);
         assert_eq!(transmit, whole + 750_000_000);
@@ -699,13 +744,13 @@ mod tests {
         let set = answer_time(received, transmit, std::time::Duration::from_millis(300));
         assert_eq!(set, whole + 775_000_000);
         assert_eq!(
-            sntp_reply(&b, sent, 0),
+            sntp_reply(&b, sent, 0, Step::Boot),
             Ok(T2026),
             "the whole seconds alone"
         );
         // no receive time: the transmit time for both, and the whole round trip is network
         b[32..40].copy_from_slice(&[0; 8]);
-        let (received, transmit) = sntp_reply_times(&b, sent, 0).unwrap();
+        let (received, transmit) = sntp_reply_times(&b, sent, 0, Step::Boot).unwrap();
         assert_eq!(received, transmit);
         assert_eq!(
             answer_time(received, transmit, std::time::Duration::from_millis(40)),
@@ -717,38 +762,41 @@ mod tests {
     fn an_sntp_answer_counts_only_as_the_answer_to_our_request() {
         let sent = 0x1122_3344_5566_7788;
         let ok = answer(0x24, 2, sent, T2026);
-        assert_eq!(sntp_reply(&ok, sent, 0), Ok(T2026));
+        assert_eq!(sntp_reply(&ok, sent, 0, Step::Boot), Ok(T2026));
         assert!(
-            sntp_reply(&ok, sent ^ 1, 0).is_err(),
+            sntp_reply(&ok, sent ^ 1, 0, Step::Boot).is_err(),
             "originate is not ours"
         );
         assert!(
-            sntp_reply(&answer(0x24, 0, sent, T2026), sent, 0).is_err(),
+            sntp_reply(&answer(0x24, 0, sent, T2026), sent, 0, Step::Boot).is_err(),
             "kiss-o'-death"
         );
         assert!(
-            sntp_reply(&answer(0x24, 16, sent, T2026), sent, 0).is_err(),
+            sntp_reply(&answer(0x24, 16, sent, T2026), sent, 0, Step::Boot).is_err(),
             "unsynchronised"
         );
         assert!(
-            sntp_reply(&answer(0xE4, 2, sent, T2026), sent, 0).is_err(),
+            sntp_reply(&answer(0xE4, 2, sent, T2026), sent, 0, Step::Boot).is_err(),
             "LI 3"
         );
         assert!(
-            sntp_reply(&answer(0x23, 2, sent, T2026), sent, 0).is_err(),
+            sntp_reply(&answer(0x23, 2, sent, T2026), sent, 0, Step::Boot).is_err(),
             "mode 3, not 4"
         );
         assert!(
-            sntp_reply(&answer(0x25, 2, sent, T2026), sent, 0).is_err(),
+            sntp_reply(&answer(0x25, 2, sent, T2026), sent, 0, Step::Boot).is_err(),
             "broadcast mode"
         );
         assert!(
-            sntp_reply(&answer(0x04, 2, sent, T2026), sent, 0).is_err(),
+            sntp_reply(&answer(0x04, 2, sent, T2026), sent, 0, Step::Boot).is_err(),
             "version 0"
         );
         let mut zero = ok;
         zero[40..48].copy_from_slice(&[0; 8]);
-        assert!(sntp_reply(&zero, sent, 0).is_err(), "no transmit time");
+        assert!(
+            sntp_reply(&zero, sent, 0, Step::Boot).is_err(),
+            "no transmit time"
+        );
     }
 
     #[test]
@@ -757,20 +805,91 @@ mod tests {
         // 2040: the 32-bit NTP seconds wrapped in February 2036
         let t2040 = 2_208_988_800;
         assert_eq!(
-            sntp_reply(&answer(0x24, 1, sent, t2040), sent, 0),
+            sntp_reply(&answer(0x24, 1, sent, t2040), sent, 0, Step::Boot),
             Ok(t2040)
         );
         // a sane local clock refuses an answer a year or more away from it; an insane one takes it
-        assert!(sntp_reply(&answer(0x24, 1, sent, t2040), sent, T2026).is_err());
+        assert!(sntp_reply(&answer(0x24, 1, sent, t2040), sent, T2026, Step::Boot).is_err());
         assert_eq!(
-            sntp_reply(&answer(0x24, 1, sent, T2026 + 3600), sent, T2026),
+            sntp_reply(
+                &answer(0x24, 1, sent, T2026 + 3600),
+                sent,
+                T2026,
+                Step::Boot
+            ),
             Ok(T2026 + 3600)
         );
         assert_eq!(
-            sntp_reply(&answer(0x24, 1, sent, T2026), sent, 12),
+            sntp_reply(&answer(0x24, 1, sent, T2026), sent, 12, Step::Boot),
             Ok(T2026),
             "the RTC lost its battery"
         );
+    }
+
+    /// REVIEW28 B7-7: a clock SNTP set in this boot follows an answer no further than an hour; the
+    /// first sync of a boot keeps its window of a year (a dead RTC takes any time). A day's step
+    /// was accepted by every sync.
+    #[test]
+    fn b7_7_a_running_clock_refuses_a_step_of_a_day() {
+        let sent = 7;
+        let at = |unix: i64| answer(0x24, 1, sent, unix);
+        let day = 86_400;
+        for (off, ok) in [
+            (0, true),
+            (3600, true),
+            (-3600, true),
+            (3601, false),
+            (-3601, false),
+            (day, false),
+            (-day, false),
+        ] {
+            let got = sntp_reply(&at(T2026 + off), sent, T2026, Step::Running);
+            assert_eq!(got.is_ok(), ok, "off by {off} s: {got:?}");
+            if !ok {
+                assert_eq!(
+                    got,
+                    Err(SntpReject::TooFar {
+                        theirs: T2026 + off
+                    })
+                );
+            }
+        }
+        // the first sync of a boot: a day is fine, a year is not (the old rule), a dead RTC takes any
+        assert_eq!(
+            sntp_reply(&at(T2026 + day), sent, T2026, Step::Boot),
+            Ok(T2026 + day)
+        );
+        assert!(matches!(
+            sntp_reply(&at(T2026 + 400 * day), sent, T2026, Step::Boot),
+            Err(SntpReject::TooFar { .. })
+        ));
+        assert_eq!(
+            sntp_reply(&at(T2026 + 400 * day), sent, 12, Step::Boot),
+            Ok(T2026 + 400 * day)
+        );
+    }
+
+    /// 30 syncs of +300 days, each stepping from the clock the one before moved: before, every one
+    /// was inside the year's window and the clock walked 25 years; now only the first sync of the
+    /// boot moves it that far.
+    #[test]
+    fn b7_7_the_clock_cannot_be_walked_a_year_at_a_time() {
+        let sent = 7;
+        let (mut clock, mut taken) = (T2026, 0);
+        for i in 0..30 {
+            let step = if taken == 0 {
+                Step::Boot
+            } else {
+                Step::Running
+            };
+            let theirs = answer(0x24, 1, sent, clock + 300 * 86_400);
+            if let Ok(t) = sntp_reply(&theirs, sent, clock, step) {
+                clock = t;
+                taken += 1;
+            }
+            assert!(taken <= 1, "sync {i}");
+        }
+        assert_eq!(clock, T2026 + 300 * 86_400);
     }
 
     #[test]
@@ -780,7 +899,9 @@ mod tests {
             let buf = rng.bytes(96);
             let sent = rng.next_u64();
             let local = rng.next_u64() as i64;
-            let _ = sntp_reply(&buf, sent, local);
+            for step in [Step::Boot, Step::Running] {
+                let _ = sntp_reply(&buf, sent, local, step);
+            }
         }
         for _ in 0..5_000 {
             let mut b = [0u8; 48];
@@ -791,7 +912,7 @@ mod tests {
             b[1] = 1 + (rng.next_u64() % 15) as u8;
             let sent = rng.next_u64();
             b[24..32].copy_from_slice(&sent.to_be_bytes());
-            if let Ok(t) = sntp_reply(&b, sent, 0) {
+            if let Ok(t) = sntp_reply(&b, sent, 0, Step::Boot) {
                 assert!(t >= TIME_FLOOR, "{t} before the floor");
             }
         }

@@ -424,6 +424,20 @@ fn own_addresses(
     v
 }
 
+/// Waits until the clock is set (`status::clock_ok`) or [`sntp::FIRST_SYNC`] has passed since
+/// `began`, feeding the watchdog. Returns at once when SNTP is off.
+fn wait_for_clock(began: std::time::Instant) {
+    while !status::clock_ok() && began.elapsed() < sntp::FIRST_SYNC {
+        watchdog::alive();
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if !status::clock_ok() {
+        initwarn!(
+            "sntp: no agreeing servers yet; s3d starts with the hardware clock, SNTP goes on"
+        );
+    }
+}
+
 /// PID 1's entry point. `--run=<n>` in `args` means init re-executed itself after a panic.
 pub fn main(args: &[String]) {
     let run = args
@@ -528,16 +542,14 @@ pub fn main(args: &[String]) {
     if off_ignored {
         initwarn!("sntp: node.toml ntp = [\"off\"] is for a local VM: a release build keeps time");
     }
+    // the clock is set on a thread of its own: the disks, the firewall's retries and the rest of
+    // the boot do not wait for it (REVIEW28 X-AR4-30); s3d does, below
+    let sntp_began = std::time::Instant::now();
     if ntp.is_empty() {
         initlog!("sntp: off (node.toml); keeping the hardware clock");
         status::set_clock_ok();
     } else {
-        if sntp::sync(&ntp, Duration::from_secs(90)) {
-            status::set_clock_ok();
-        } else {
-            initwarn!("sntp: no server answered; continuing with the hardware clock");
-        }
-        sntp::thread(ntp.clone());
+        sntp::start(ntp.clone());
     }
     status::set_phase(status::TIME);
 
@@ -564,6 +576,10 @@ pub fn main(args: &[String]) {
 
     let mut s3d: Option<supervisor::Supervisor> = None;
     if let Some(n) = node {
+        // s3d starts with the clock SNTP set, or when the first sync's window is over: TLS to Turso
+        // and to the other nodes needs a right clock, and a start without one only ends in an exit
+        // of the environment that is tried again
+        wait_for_clock(sntp_began);
         let mut s = supervisor::Supervisor::s3d(NODE_TOML, &data_dirs);
         s.start();
         // s3d's admin port speaks TLS with the node's identity key: the one probe loop pins it

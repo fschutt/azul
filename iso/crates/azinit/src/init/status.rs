@@ -106,6 +106,11 @@ pub fn set_clock_ok() {
     update(|s| s.clock_ok = true);
 }
 
+/// Whether the clock was set in this boot (SNTP answered, or SNTP is off).
+pub fn clock_ok() -> bool {
+    read(|s| s.clock_ok).unwrap_or(false)
+}
+
 /// Records init's newest warning (scrubbed already), cut to 500 characters.
 pub fn note_error(msg: &str) {
     let short: String = msg.chars().take(500).collect();

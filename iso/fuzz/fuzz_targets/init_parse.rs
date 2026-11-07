@@ -23,8 +23,10 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     for local in [0, 1_790_000_000, i64::MAX, i64::MIN] {
-        if let Ok(t) = parse::sntp_reply(data, word(24), local) {
-            assert!(t >= parse::TIME_FLOOR);
+        for step in [parse::Step::Boot, parse::Step::Running] {
+            if let Ok(t) = parse::sntp_reply(data, word(24), local, step) {
+                assert!(t >= parse::TIME_FLOOR);
+            }
         }
     }
     let _ = parse::xfs_label(data);
