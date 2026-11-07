@@ -59,6 +59,7 @@ pub mod mutants;
 pub mod needle;
 pub mod netops;
 pub mod node_toml;
+pub mod nodesig;
 pub mod order;
 pub mod outcome;
 pub mod page;

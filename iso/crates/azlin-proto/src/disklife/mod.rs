@@ -20,9 +20,9 @@ pub mod parse;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{ed, Seed};
+use crate::keys::Seed;
+use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::placement::DiskState;
-use crate::rowsig::Msg;
 
 use self::burnin::Progress;
 use self::health::DiskHealth;
@@ -163,14 +163,30 @@ pub struct DiskRow {
     pub updated_at: i64,
 }
 
-/// What a `disk_states` row's signature covers.
+/// What a `disk_states` row's signature covers: the common layout of a node-signed row
+/// ([`crate::nodesig::keyed_message`], the disk's tag the key).
 pub fn row_msg(node_id: u64, tag: &str, updated_at: i64, body: &str) -> Vec<u8> {
-    Msg::new("disk_states")
-        .int(i64::try_from(node_id).unwrap_or(-1))
-        .text(tag)
-        .int(updated_at)
-        .text(body)
-        .bytes()
+    crate::nodesig::keyed_message("disk_states", node_id, tag, updated_at, body)
+}
+
+/// A `disk_states` row's signed payload ([`NodeReport`]; the message is [`row_msg`]).
+struct DiskStateReport<'a> {
+    node_id: u64,
+    tag: &'a str,
+    updated_at: i64,
+    body: &'a str,
+}
+
+impl NodeReport for DiskStateReport<'_> {
+    const TABLE: &'static str = "disk_states";
+
+    fn node_id(&self) -> u64 {
+        self.node_id
+    }
+
+    fn message(&self) -> Vec<u8> {
+        row_msg(self.node_id, self.tag, self.updated_at, self.body)
+    }
 }
 
 /// A signed `disk_states` row: the body as JSON and the node key's signature over [`row_msg`].
@@ -188,10 +204,17 @@ impl DiskRow {
     /// The row signed with the node's key.
     pub fn sign(&self, seed: &Seed) -> Result<SignedRow, String> {
         let body = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        let sig = ed::sign_b64(
-            &seed.identity(),
-            &row_msg(self.node_id, &self.tag, self.updated_at, &body),
-        );
+        let sig = NodeSigned::sign(
+            DiskStateReport {
+                node_id: self.node_id,
+                tag: &self.tag,
+                updated_at: self.updated_at,
+                body: &body,
+            },
+            seed,
+        )
+        .sig()
+        .to_string();
         Ok(SignedRow {
             node_id: self.node_id,
             tag: self.tag.clone(),
@@ -213,12 +236,22 @@ impl SignedRow {
                 MAX_ROW_BYTES = MAX_ROW_BYTES.get()
             ));
         }
-        ed::verify_b64(
-            sign_pubkey,
-            &row_msg(self.node_id, &self.tag, self.updated_at, &self.body),
-            &self.sig,
+        NodeSigned::new(
+            DiskStateReport {
+                node_id: self.node_id,
+                tag: &self.tag,
+                updated_at: self.updated_at,
+                body: &self.body,
+            },
+            self.sig.as_str(),
         )
-        .map_err(|_| "the row's signature does not verify under the node's key".to_string())?;
+        .verify(self.node_id, sign_pubkey)
+        .map_err(|why| match why {
+            Refused::BadSignature => {
+                "the row's signature does not verify under the node's key".to_string()
+            }
+            Refused::NamesAnotherNode => "the row names another node".to_string(),
+        })?;
         let row: DiskRow = serde_json::from_str(&self.body).map_err(|e| format!("the row: {e}"))?;
         if row.node_id != self.node_id || row.tag != self.tag {
             return Err("the row's body names another disk".to_string());

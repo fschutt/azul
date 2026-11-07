@@ -18,7 +18,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{ed, Seed};
+use crate::keys::Seed;
+use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::rowsig::Msg;
 
 /// A node's inventory JSON may be at most this long; a reader refuses longer ones unparsed.
@@ -266,6 +267,32 @@ pub fn inventory_msg(
         .bytes()
 }
 
+/// What a `node_inventory` row's signature covers, as a [`NodeReport`] (the message is
+/// [`inventory_msg`], byte for byte).
+struct InventoryReport<'a> {
+    node_id: u64,
+    reported_at: i64,
+    body: &'a str,
+    serials_sealed: Option<&'a str>,
+}
+
+impl NodeReport for InventoryReport<'_> {
+    const TABLE: &'static str = "node_inventory";
+
+    fn node_id(&self) -> u64 {
+        self.node_id
+    }
+
+    fn message(&self) -> Vec<u8> {
+        inventory_msg(
+            self.node_id,
+            self.reported_at,
+            self.body,
+            self.serials_sealed,
+        )
+    }
+}
+
 impl InventoryRow {
     /// The node's signed row of `inv`.
     pub fn sign(
@@ -274,16 +301,21 @@ impl InventoryRow {
         serials_sealed: Option<String>,
     ) -> Result<InventoryRow, String> {
         let body = serde_json::to_string(inv).map_err(|e| e.to_string())?;
-        let msg = inventory_msg(
-            inv.node_id,
-            inv.reported_at,
-            &body,
-            serials_sealed.as_deref(),
-        );
+        let sig = NodeSigned::sign(
+            InventoryReport {
+                node_id: inv.node_id,
+                reported_at: inv.reported_at,
+                body: &body,
+                serials_sealed: serials_sealed.as_deref(),
+            },
+            seed,
+        )
+        .sig()
+        .to_string();
         Ok(InventoryRow {
             node_id: inv.node_id,
             reported_at: inv.reported_at,
-            sig: ed::sign_b64(&seed.identity(), &msg),
+            sig,
             body,
             serials_sealed,
         })
@@ -298,14 +330,21 @@ impl InventoryRow {
                 MAX_INVENTORY_BYTES = MAX_INVENTORY_BYTES.get()
             ));
         }
-        let msg = inventory_msg(
-            self.node_id,
-            self.reported_at,
-            &self.body,
-            self.serials_sealed.as_deref(),
-        );
-        ed::verify_b64(sign_pubkey, &msg, &self.sig).map_err(|_| {
-            "the report's signature does not verify under the node's key".to_string()
+        NodeSigned::new(
+            InventoryReport {
+                node_id: self.node_id,
+                reported_at: self.reported_at,
+                body: &self.body,
+                serials_sealed: self.serials_sealed.as_deref(),
+            },
+            self.sig.as_str(),
+        )
+        .verify(self.node_id, sign_pubkey)
+        .map_err(|why| match why {
+            Refused::BadSignature => {
+                "the report's signature does not verify under the node's key".to_string()
+            }
+            Refused::NamesAnotherNode => "the report names another node".to_string(),
         })?;
         let inv: Inventory =
             serde_json::from_str(&self.body).map_err(|e| format!("the report: {e}"))?;
@@ -593,11 +632,25 @@ impl BurnInRecord {
 
     /// The node's signature (base64).
     pub fn sign(&self, seed: &Seed) -> String {
-        ed::sign_b64(&seed.identity(), &self.msg())
+        NodeSigned::sign(self, seed).sig().to_string()
     }
 
     pub fn verifies(&self, sign_pubkey: &str, sig: &str) -> bool {
-        ed::verify_b64(sign_pubkey, &self.msg(), sig).is_ok()
+        NodeSigned::new(self, sig)
+            .verify(self.node_id, sign_pubkey)
+            .is_ok()
+    }
+}
+
+impl NodeReport for BurnInRecord {
+    const TABLE: &'static str = "burnin_records";
+
+    fn node_id(&self) -> u64 {
+        self.node_id
+    }
+
+    fn message(&self) -> Vec<u8> {
+        self.msg()
     }
 }
 

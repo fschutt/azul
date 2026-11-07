@@ -15,7 +15,8 @@ use super::csr::{Csr, MAX_CSR_BYTES};
 use crate::args;
 use crate::control::valid_domain;
 use crate::hrana::Stmt;
-use crate::keys::{ed, Seed};
+use crate::keys::Seed;
+use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::rowsig::Msg;
 
 /// The signed `node_config` key whose value lists the domains nodes get certificates in
@@ -91,6 +92,34 @@ pub fn request_msg(
         .bytes()
 }
 
+/// A `tls_requests` row's signed payload ([`NodeReport`]; the message is [`request_msg`]).
+struct RequestReport<'a> {
+    node_id: i64,
+    csr_pem: &'a str,
+    key_sha256: &'a str,
+    names: &'a str,
+    created_at: i64,
+}
+
+impl NodeReport for RequestReport<'_> {
+    const TABLE: &'static str = "tls_requests";
+
+    fn node_id(&self) -> u64 {
+        // a negative id is no node: it matches none
+        u64::try_from(self.node_id).unwrap_or(u64::MAX)
+    }
+
+    fn message(&self) -> Vec<u8> {
+        request_msg(
+            self.node_id,
+            self.csr_pem,
+            self.key_sha256,
+            self.names,
+            self.created_at,
+        )
+    }
+}
+
 impl TlsRequest {
     /// The row for `csr_pem`, signed with the node's key; refused when the CSR does not carry
     /// exactly `names`.
@@ -109,10 +138,18 @@ impl TlsRequest {
             .map(|n| n.to_ascii_lowercase())
             .collect::<Vec<_>>()
             .join(",");
-        let sig = ed::sign_b64(
-            &seed.identity(),
-            &request_msg(node_id, csr_pem, &key_sha256, &names, created_at),
-        );
+        let sig = NodeSigned::sign(
+            RequestReport {
+                node_id,
+                csr_pem,
+                key_sha256: &key_sha256,
+                names: &names,
+                created_at,
+            },
+            seed,
+        )
+        .sig()
+        .to_string();
         Ok(TlsRequest {
             node_id,
             csr_pem: csr_pem.to_string(),
@@ -138,15 +175,25 @@ impl TlsRequest {
         if self.csr_pem.len() > MAX_CSR_PEM_BYTES.to_usize() || self.names.len() > 4096 {
             return Err("the request row is too long".into());
         }
-        let msg = request_msg(
-            self.node_id,
-            &self.csr_pem,
-            &self.key_sha256,
-            &self.names,
-            self.created_at,
-        );
-        ed::verify_b64(sign_pubkey, &msg, &self.sig)
-            .map_err(|_| "the request's signature does not verify under the node's key")?;
+        let node =
+            u64::try_from(self.node_id).map_err(|_| "the request names no node".to_string())?;
+        NodeSigned::new(
+            RequestReport {
+                node_id: self.node_id,
+                csr_pem: &self.csr_pem,
+                key_sha256: &self.key_sha256,
+                names: &self.names,
+                created_at: self.created_at,
+            },
+            self.sig.as_str(),
+        )
+        .verify(node, sign_pubkey)
+        .map_err(|why| match why {
+            Refused::BadSignature => {
+                "the request's signature does not verify under the node's key".to_string()
+            }
+            Refused::NamesAnotherNode => "the request names another node".to_string(),
+        })?;
         let csr = Csr::from_pem(&self.csr_pem)?;
         if csr.key_sha256() != self.key_sha256 {
             return Err("the CSR's key is not the one the row names".into());

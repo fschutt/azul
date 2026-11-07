@@ -1,0 +1,164 @@
+//! What a node signs with its identity key (RF19 step 3, REVIEW28 X-AR2-A8, B2-6): one type for the
+//! rows of the control database that are the node's own word and that a reader must be able to tell
+//! from a row any other node's token wrote.
+//!
+//! Turso grants are per table and per verb, never per row, so any node token can write any row of a
+//! node-writable table. A row that a reader decides with must carry the writing node's signature
+//! over the table's message, and the reader must check it against that node's key
+//! (`nodes.sign_pubkey`, itself a master-signed row) and against the node the row names. Four tables
+//! did it, each with its own copy of the pattern - `node_inventory` and `burnin_records`
+//! ([`crate::inventory`]), `disk_states` ([`crate::disklife`]), `tls_requests` ([`crate::acme::node`])
+//! - and a fifth table was a fifth copy. [`NodeReport`] is what a table says (its name, the node, the
+//! bytes the signature covers) and [`NodeSigned`] the one place a node signs it and a reader opens
+//! it: the report comes out of [`NodeSigned::verify`] only when the signature verifies under the key
+//! the reader names AND the report names the node whose key it is. The four older tables keep their
+//! messages byte for byte and implement the trait over their own payloads; `bucket_frozen` is the first
+//! row born this way ([`FrozenRecord`]).
+
+use crate::keys::{ed, Seed};
+use crate::rowsig::Msg;
+
+/// What a node says in one row of one table.
+pub trait NodeReport {
+    /// The table the row lives in. Every message starts with it (`Msg::new(TABLE)`), so a signature
+    /// over a row of one table is no signature over a row of another.
+    const TABLE: &'static str;
+
+    /// The node the report names.
+    fn node_id(&self) -> u64;
+
+    /// The bytes the signature covers: the table's tag and every field a reader acts on, typed and in
+    /// a fixed order ([`Msg`]).
+    fn message(&self) -> Vec<u8>;
+}
+
+impl<R: NodeReport + ?Sized> NodeReport for &R {
+    const TABLE: &'static str = R::TABLE;
+
+    fn node_id(&self) -> u64 {
+        (**self).node_id()
+    }
+
+    fn message(&self) -> Vec<u8> {
+        (**self).message()
+    }
+}
+
+/// Why a node-signed row is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The signature does not verify under the key the reader holds for the node (or there is no
+    /// signature).
+    BadSignature,
+    /// The signature verifies, but the row names another node than the one whose key it is: node 2
+    /// signing a row about node 3 (or node 3 saying it is node 2) is no word of node 3's.
+    NamesAnotherNode,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refused::BadSignature => "the signature does not verify under the node's key",
+            Refused::NamesAnotherNode => "the row names another node than the key that signed it",
+        })
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A report with its node's signature (base64, Ed25519 over [`NodeReport::message`]). The report is
+/// private: the only way out is [`NodeSigned::verify`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSigned<T> {
+    report: T,
+    sig: String,
+}
+
+impl<T: NodeReport> NodeSigned<T> {
+    /// `report`, signed with the node's identity key (`seed.identity()`, the key behind
+    /// `nodes.sign_pubkey`).
+    pub fn sign(report: T, seed: &Seed) -> NodeSigned<T> {
+        let sig = ed::sign_b64(&seed.identity(), &report.message());
+        NodeSigned { report, sig }
+    }
+
+    /// A report and the signature a row carried: nothing is believed until [`NodeSigned::verify`].
+    pub fn new(report: T, sig: impl Into<String>) -> NodeSigned<T> {
+        NodeSigned {
+            report,
+            sig: sig.into(),
+        }
+    }
+
+    /// The signature, base64.
+    pub fn sig(&self) -> &str {
+        &self.sig
+    }
+
+    /// The report as the row says it, for a message that names it (a log line, the node it claims).
+    /// It is not authenticated: decide with [`NodeSigned::verify`]'s answer only.
+    pub fn claimed(&self) -> &T {
+        &self.report
+    }
+
+    /// The report, when `sign_pubkey` is the key of node `node_id` and the signature verifies under it
+    /// and the report names that node.
+    pub fn verify(self, node_id: u64, sign_pubkey: &str) -> Result<T, Refused> {
+        ed::verify_b64(sign_pubkey, &self.report.message(), &self.sig)
+            .map_err(|_| Refused::BadSignature)?;
+        if self.report.node_id() != node_id {
+            return Err(Refused::NamesAnotherNode);
+        }
+        Ok(self.report)
+    }
+}
+
+/// The message of the common layout of a node-signed row: the table's tag, the node, the row's key,
+/// the node's time of it and its body. `disk_states` is exactly this (`key` = the disk's tag, `body` =
+/// the JSON); [`FrozenRecord`] is.
+pub fn keyed_message(table: &str, node_id: u64, key: &str, at: i64, body: &str) -> Vec<u8> {
+    Msg::new(table)
+        .int(i64::try_from(node_id).unwrap_or(-1))
+        .text(key)
+        .int(at)
+        .text(body)
+        .bytes()
+}
+
+/// A `bucket_frozen` row (REVIEW28 B2-6): the bytes of a read-only bucket at its freeze (decimal,
+/// sealed to the bucket's block key), recorded by the node that leads the metadata group. An owner's
+/// index commits on a frozen drive may go a fixed allowance past them, so a row any node token could
+/// write was a quota line any node token could set. The node reads a row only when it is signed by a
+/// node of its cluster, for that bucket, with these bytes at that time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrozenRecord {
+    /// The node that recorded it.
+    pub node_id: u64,
+    pub bucket: String,
+    /// The sealed bytes, as stored.
+    pub sealed: String,
+    /// When it recorded them, on its clock.
+    pub at: i64,
+}
+
+impl NodeReport for FrozenRecord {
+    const TABLE: &'static str = "bucket_frozen";
+
+    fn node_id(&self) -> u64 {
+        self.node_id
+    }
+
+    fn message(&self) -> Vec<u8> {
+        keyed_message(
+            Self::TABLE,
+            self.node_id,
+            &self.bucket,
+            self.at,
+            &self.sealed,
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/nodesig_tests.rs"]
+mod tests;
