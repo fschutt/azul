@@ -802,7 +802,11 @@ fn node_toml_pair() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let path = dir.path().join("node.toml");
     let at = path.to_str().expect("a path");
-    let me = rustix::process::getuid().as_raw();
+    // the user and group of the test: chown to one's own is allowed to everyone
+    let me = (
+        rustix::process::getuid().as_raw(),
+        rustix::process::getgid().as_raw(),
+    );
     let logship_reads = |path: &std::path::Path| -> Option<ShipConfig> {
         let text = crate::util::safe_fs::read_regular_string(path, 1 << 20).expect("logship reads");
         ship_config(&text)
@@ -812,7 +816,7 @@ fn node_toml_pair() {
     install_node_toml_as(at, &text, me).expect("init installs node.toml");
     let meta = std::fs::metadata(&path).expect("it is there");
     assert_eq!(meta.permissions().mode() & 0o777, 0o400);
-    assert_eq!(meta.uid(), me);
+    assert_eq!((meta.uid(), meta.gid()), me);
     assert_eq!(std::fs::read_to_string(&path).expect("reads"), text);
 
     // 2. s3d takes the whole of it
@@ -874,7 +878,10 @@ fn node_toml_pair() {
     );
     crate::init::hand_to_s3d(at, me).expect("init gives the rewritten file to s3d");
     let meta = std::fs::metadata(&path).expect("it is there");
-    assert_eq!((meta.permissions().mode() & 0o777, meta.uid()), (0o400, me));
+    assert_eq!(
+        (meta.permissions().mode() & 0o777, meta.uid(), meta.gid()),
+        (0o400, me.0, me.1)
+    );
     assert_eq!(
         crate::s3d::load_node_toml(&path)
             .expect("s3d takes the rewritten file")

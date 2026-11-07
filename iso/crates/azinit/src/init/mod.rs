@@ -135,23 +135,31 @@ fn prepare_run_dirs() {
 /// only root can read it while it is incomplete, and then it is given to s3d's user, read-only
 /// (0400).
 fn install_node_toml(text: &str) -> std::io::Result<()> {
-    install_node_toml_as(NODE_TOML, text, supervisor::S3D_UID)
+    install_node_toml_as(NODE_TOML, text, S3D_OWNER)
 }
 
-/// [`install_node_toml`] for the file `path`, given to the user `owner`.
-pub(crate) fn install_node_toml_as(path: &str, text: &str, owner: u32) -> std::io::Result<()> {
+/// s3d's user and group (they are the same number): who owns node.toml in `/run/azlin`.
+const S3D_OWNER: (u32, u32) = (supervisor::S3D_UID, supervisor::S3D_UID);
+
+/// [`install_node_toml`] for the file `path`, given to `owner` (user, group).
+pub(crate) fn install_node_toml_as(
+    path: &str,
+    text: &str,
+    owner: (u32, u32),
+) -> std::io::Result<()> {
     crate::util::durable::DurableFile::secret(std::path::Path::new(path))
         .replace(text.as_bytes())?;
     hand_to_s3d(path, owner)
 }
 
-/// Gives the node.toml at `path` to s3d's user `owner`, read-only (0400): s3d and logship read it,
-/// and neither can change it - a change goes through init ([`config::answer_node_toml_changes`]).
-/// The one place that says who owns node.toml and with which mode: the install at boot and the
-/// rewrite for a change s3d asked for both end here.
-pub(crate) fn hand_to_s3d(path: &str, owner: u32) -> std::io::Result<()> {
+/// Gives the node.toml at `path` to s3d's user and group `owner`, read-only (0400): s3d and
+/// logship read it, and neither can change it - a change goes through init
+/// ([`config::answer_node_toml_changes`]). The one place that says who owns node.toml and with
+/// which mode: the install at boot and the rewrite for a change s3d asked for both end here (the
+/// image passes [`S3D_OWNER`]; a test passes its own).
+pub(crate) fn hand_to_s3d(path: &str, owner: (u32, u32)) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    sys::chown(path, owner, owner)?;
+    sys::chown(path, owner.0, owner.1)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
 }
 

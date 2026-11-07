@@ -537,7 +537,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     let n = crate::s3d::admin::answer_requests(dir, &targets, None);
     // answer_requests wrote a new root-owned /run/azlin/node.toml. s3d must be able to read it,
     // but not change it.
-    if let Err(e) = super::hand_to_s3d(super::NODE_TOML, super::supervisor::S3D_UID) {
+    if let Err(e) = super::hand_to_s3d(super::NODE_TOML, super::S3D_OWNER) {
         crate::initwarn!(
             "{}: {e}: s3d may not read the changed node.toml",
             super::NODE_TOML
