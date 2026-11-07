@@ -456,3 +456,252 @@ fn a_drive_retaining_80_mib_against_64_mib_is_held_to_48_mib() {
         "one byte past the line"
     );
 }
+
+// ---- REVIEW28 B1-7: the retained bytes are a counter, not a sum --------------------------------------
+
+/// The counter the apply keeps and the sum it must equal.
+fn retained_pair(db: &MetaDb) -> (u64, u64) {
+    (
+        db.retained(B).required("retained").unwrap(),
+        db.retained_summed(B).required("retained").unwrap(),
+    )
+}
+
+/// Whether the bucket has a counter row.
+fn has_counter(db: &MetaDb) -> bool {
+    db.conn
+        .query_row(
+            "select count(*) from bucket_retained where bucket = ?1",
+            [B],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+fn delete_at(key: &str, at: i64) -> RaftRequest {
+    RaftRequest::Delete {
+        bucket: B.into(),
+        key: key.into(),
+        at,
+        if_match: None,
+    }
+}
+
+/// B1-7: each owner write summed the drive's retained versions twice - once at the front's quota
+/// check and once in the leader's seal - over as many index entries as the drive has retained
+/// versions (14 days of an index file that is rewritten every few seconds). The apply keeps the
+/// bucket's retained bytes where a version becomes retained (an overwrite, a delete, a restore
+/// that replaces the current one) and where a retained one goes (a retention page, a purge), and
+/// the read is one row. Step by step, and the counter equals the sum after each. (RED not run:
+/// on the old code there is no counter row and no `retained_summed`, so it does not compile.)
+#[test]
+fn b1_7_the_retained_counter_follows_every_way_a_version_becomes_retained_or_goes() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert!(written(&apply(&mut db, 1, put("a", 4 * MIB, quota()))));
+    assert!(!has_counter(&db), "nothing is retained yet");
+    assert_eq!(retained_pair(&db), (0, 0));
+    // an overwrite retains the version it replaces
+    assert!(written(&apply(&mut db, 2, put("a", 6 * MIB, quota()))));
+    assert!(has_counter(&db));
+    assert_eq!(retained_pair(&db), (4 * MIB, 4 * MIB));
+    // a delete retains the live one
+    apply(&mut db, 3, delete_at("a", 10));
+    assert_eq!(retained_pair(&db), (10 * MIB, 10 * MIB));
+    // a delete of what is not there retains nothing more
+    apply(&mut db, 4, delete_at("a", 11));
+    assert_eq!(retained_pair(&db), (10 * MIB, 10 * MIB));
+    // a restore brings the latest version back and retains the one it replaces (none live here)
+    let restore = |as_of: i64, at: i64| RaftRequest::Restore {
+        bucket: B.into(),
+        prefix: String::new(),
+        as_of,
+        at,
+    };
+    assert!(matches!(
+        apply(&mut db, 5, restore(100, 20)),
+        RaftResponse::Restored { objects: 1 }
+    ));
+    assert_eq!(retained_pair(&db), (10 * MIB, 10 * MIB));
+    // an overwrite of the restored version retains it too
+    assert!(written(&apply(&mut db, 6, put("a", MIB, quota()))));
+    assert_eq!(retained_pair(&db), (16 * MIB, 16 * MIB));
+    // a retention page purges what was deleted before its cutoff and gives its bytes back; the
+    // version replaced at 0 (the puts carry no time) and the one deleted at 10 go
+    let page = |cutoff: i64| RaftRequest::RetentionPage {
+        at: 1_000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![(B.into(), cutoff)],
+        limit: 100,
+    };
+    apply(&mut db, 7, page(11));
+    assert_eq!(retained_pair(&db).0, retained_pair(&db).1);
+    // everything retained goes at a late cutoff; a live version stays and counts nothing
+    apply(&mut db, 8, page(10_000));
+    assert_eq!(retained_pair(&db), (0, 0));
+    assert!(has_counter(&db), "a counter at 0 is a counter");
+    assert_eq!(
+        db.object(B, "a", false).unwrap().map(|m| m.size.get()),
+        Some(MIB),
+        "the live version stays"
+    );
+    // a purge of the bucket takes its counter row with it
+    apply(&mut db, 9, delete_at("a", 12));
+    assert_eq!(retained_pair(&db), (MIB, MIB));
+    apply(
+        &mut db,
+        10,
+        RaftRequest::BucketPurge {
+            bucket: B.into(),
+            at: 13,
+        },
+    );
+    assert!(!has_counter(&db), "a purged bucket keeps no counter");
+    assert_eq!(retained_pair(&db), (0, 0));
+}
+
+/// B1-7: the read is the counter's row and not the sum over the bucket's versions: with the
+/// objects table gone the retained bytes still answer, and a counter that was set to another
+/// number is what is read until the next open repairs it. A bucket with no counter row (nothing
+/// was ever retained, or its rows were written by something that is not the apply) is summed.
+#[test]
+fn b1_7_the_read_is_the_counter_and_not_a_sum_over_the_versions() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert!(written(&apply(&mut db, 1, put("a", 4 * MIB, quota()))));
+    assert!(written(&apply(&mut db, 2, put("a", 4 * MIB, quota()))));
+    assert_eq!(db.retained(B).required("retained").unwrap(), 4 * MIB);
+    db.conn
+        .execute(
+            "update bucket_retained set bytes = 123 where bucket = ?1",
+            [B],
+        )
+        .unwrap();
+    assert_eq!(
+        db.retained(B).required("retained").unwrap(),
+        123,
+        "the counter is what is read"
+    );
+    assert_eq!(
+        db.retained_summed(B).required("retained").unwrap(),
+        4 * MIB,
+        "the sum is the definition it must equal"
+    );
+    db.conn.execute_batch("drop table objects").unwrap();
+    assert_eq!(
+        db.retained(B).required("retained").unwrap(),
+        123,
+        "no version was read"
+    );
+    assert!(
+        db.retained_summed(B).required("retained").is_err(),
+        "and the sum does read them"
+    );
+    // a bucket nothing ever retained in is summed, and a sum that cannot be read is a failure
+    assert!(db.retained("other").required("retained").is_err());
+}
+
+/// B1-7: the counter is derived, so the open checks it against the rows and repairs what is
+/// wrong - a release from before the counter, rows written by something that is not the apply,
+/// a bug - and writes nothing when it is right (a start on a full disk must still open).
+#[test]
+fn b1_7_the_open_repairs_the_counter_and_writes_nothing_when_it_is_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.db");
+    {
+        let mut db = MetaDb::open(&path).unwrap();
+        assert!(written(&apply(&mut db, 1, put("a", 3 * MIB, quota()))));
+        assert!(written(&apply(&mut db, 2, put("a", 3 * MIB, quota()))));
+        assert_eq!(retained_pair(&db), (3 * MIB, 3 * MIB));
+        assert!(
+            !sync_retained(&db.conn).unwrap(),
+            "right already: nothing written"
+        );
+        // wrong, absent, and a bucket the rows name and the counter does not
+        db.conn
+            .execute("update bucket_retained set bytes = 1", [])
+            .unwrap();
+        db.conn
+            .execute(
+                "insert into objects(bucket, key, version, size, etag, created_at, chunks, deleted_at) values('other', 'k', 1, 700, 'e', 1, x'', 5)",
+                [],
+            )
+            .unwrap();
+    }
+    let db = MetaDb::open(&path).unwrap();
+    assert_eq!(retained_pair(&db), (3 * MIB, 3 * MIB), "repaired");
+    assert_eq!(db.retained("other").required("retained").unwrap(), 700);
+    let rows: i64 = db
+        .conn
+        .query_row("select count(*) from bucket_retained", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 2, "one row per bucket that retains");
+    assert!(
+        !sync_retained(&db.conn).unwrap(),
+        "and then nothing to write"
+    );
+}
+
+/// B1-7, the property: whatever order puts, deletes, restores, retention pages and purges come in,
+/// the counter equals the sum after every entry. A small deterministic generator, 400 entries
+/// over five keys; the times only go up, as the leader's do.
+#[test]
+fn b1_7_the_counter_equals_the_sum_after_any_run_of_entries() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut ever_retained = false;
+    for step in 1..=400u64 {
+        let now = 10 + i64::try_from(step).unwrap();
+        let key = format!("k{}", next(5));
+        let req = match next(10) {
+            0..=3 => RaftRequest::Put {
+                bucket: B.into(),
+                key,
+                meta: ObjectMeta {
+                    size: azlin_proto::units::ByteSize::new(100 * (1 + next(9))),
+                    etag: "e".into(),
+                    created_at: now,
+                    ..Default::default()
+                },
+                if_match: None,
+                if_none_match_any: false,
+                quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+            },
+            4 | 5 => delete_at(&key, now),
+            6 => RaftRequest::Restore {
+                bucket: B.into(),
+                prefix: String::new(),
+                as_of: i64::try_from(next(step) + 10).unwrap(),
+                at: now,
+            },
+            7 | 8 => RaftRequest::RetentionPage {
+                at: now,
+                uploads_before: 0,
+                cold_before: 0,
+                purge: vec![(B.into(), i64::try_from(next(step) + 10).unwrap())],
+                limit: u32::try_from(1 + next(4)).unwrap(),
+            },
+            _ if next(8) == 0 => RaftRequest::PurgeBucketPage {
+                bucket: B.into(),
+                at: now,
+                limit: u32::try_from(1 + next(6)).unwrap(),
+            },
+            _ => RaftRequest::Noop,
+        };
+        let what = format!("{req:?}");
+        apply(&mut db, step, req);
+        let (counted, summed) = retained_pair(&db);
+        ever_retained |= summed > 0;
+        assert_eq!(counted, summed, "step {step}: {what}");
+    }
+    assert!(
+        ever_retained,
+        "the run never retained anything: it proves nothing"
+    );
+}

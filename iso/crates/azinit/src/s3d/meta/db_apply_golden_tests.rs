@@ -434,13 +434,21 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
     ]
 }
 
-/// BLAKE3 of `resp` and of every table of `db`, each table's rows in a fixed order.
+/// The tables that are not state of the log but counters derived from it: `bucket_retained` is
+/// kept by the apply from `objects` and rebuilt at every open, no replica compares it with
+/// another's, and the pinned digests are of what the log decides (REVIEW28 B1-7).
+const DERIVED_TABLES: &str = "'bucket_retained'";
+
+/// BLAKE3 of `resp` and of every table of `db` but the derived ones ([`DERIVED_TABLES`]), each
+/// table's rows in a fixed order.
 fn digest(db: &MetaDb, resp: &RaftResponse) -> String {
     let mut h = blake3::Hasher::new();
     h.update(&postcard::to_allocvec(resp).unwrap());
     let tables: Vec<String> = db
         .conn
-        .prepare("select name from sqlite_master where type = 'table' order by name")
+        .prepare(&format!(
+            "select name from sqlite_master where type = 'table' and name not in ({DERIVED_TABLES}) order by name"
+        ))
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()

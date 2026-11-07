@@ -13,6 +13,12 @@
 //! `purges` (purged versions in order, for the off-site copy), `chunk_shards` (each placed chunk's
 //! acknowledged shards, for the check) and `liveness` (the overlay the servers and the leader
 //! report: what is up, down or in maintenance).
+//!
+//! `bucket_retained` is not state of the log: it is a counter DERIVED from `objects` (the bytes of
+//! each bucket's deleted and overwritten versions), kept by the apply where a version becomes
+//! retained or a retained one is purged, and checked against the rows at every open
+//! ([`sync_retained`]). Nothing reads it but [`MetaDb::retained`], and no replica compares it with
+//! another's, so it is no protocol (REVIEW28 B1-7).
 
 use std::path::Path;
 
@@ -76,6 +82,7 @@ create table if not exists missing(slot integer not null, chunk_id blob not null
 create table if not exists garbage(slot integer not null, disk text not null, volume integer not null,
   bytes integer not null, primary key(slot, disk, volume));
 create table if not exists bucket_usage(bucket text primary key, bytes integer not null, objects integer not null);
+create table if not exists bucket_retained(bucket text primary key, bytes integer not null);
 create table if not exists sessions(id blob primary key, bucket text not null, nonce blob not null,
   reserved integer not null, chunk_limit integer not null, created_at integer not null,
   expires_at integer not null, state integer not null default 0, result blob, writer text,
@@ -270,6 +277,42 @@ fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Makes the retained-bytes counter equal what the rows say (the bytes of each bucket's deleted and
+/// overwritten versions): the counter is derived and kept by the apply, and this is what repairs
+/// it at open when something else changed `objects` in between (a release from before the
+/// counter, a bug). It writes only when the two differ, so a start on a full disk still opens.
+/// Whether the counter had to be rewritten.
+fn sync_retained(conn: &Connection) -> Result<bool> {
+    let by_bucket = |sql: &str| -> Result<std::collections::BTreeMap<String, i64>> {
+        let mut st = conn.prepare(sql)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let (bucket, bytes) = row?;
+            // a bucket with nothing retained and one the counter holds at 0 are the same
+            if bytes != 0 {
+                out.insert(bucket, bytes);
+            }
+        }
+        Ok(out)
+    };
+    let rows = by_bucket(
+        "select bucket, coalesce(sum(size), 0) from objects where deleted_at is not null group by bucket",
+    )?;
+    let kept = by_bucket("select bucket, bytes from bucket_retained")?;
+    if rows == kept {
+        return Ok(false);
+    }
+    conn.execute_batch(
+        "begin;
+         delete from bucket_retained;
+         insert into bucket_retained(bucket, bytes)
+           select bucket, coalesce(sum(size), 0) from objects where deleted_at is not null group by bucket;
+         commit;",
+    )?;
+    Ok(true)
+}
+
 /// What a bucket retains beyond its quota (OD28, n25): its deleted and overwritten versions
 /// (trash, versions) do not count toward the quota during their retention, but only up to 1x
 /// the quota; the bytes past that count, so a drive that writes and deletes over and over is
@@ -422,6 +465,7 @@ impl MetaDb {
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
+        sync_retained(&conn)?;
         Ok(MetaDb { conn })
     }
 
@@ -898,6 +942,10 @@ impl MetaDb {
                 }
                 tx.execute("delete from bucket_usage where bucket=?1", params![bucket])?;
                 tx.execute("delete from share_usage where bucket=?1", params![bucket])?;
+                tx.execute(
+                    "delete from bucket_retained where bucket=?1",
+                    params![bucket],
+                )?;
                 RaftResponse::Purged { objects, bytes }
             }
             RaftRequest::Restore {
@@ -980,6 +1028,10 @@ impl MetaDb {
                 if left > 0 {
                     tx.execute("delete from bucket_usage where bucket=?1", params![bucket])?;
                     tx.execute("delete from share_usage where bucket=?1", params![bucket])?;
+                    tx.execute(
+                        "delete from bucket_retained where bucket=?1",
+                        params![bucket],
+                    )?;
                 }
                 RaftResponse::PurgedPage {
                     objects,
@@ -2034,9 +2086,30 @@ impl MetaDb {
         Read::lookup(r).map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
     }
 
-    /// What `bucket` retains: its deleted and overwritten versions not purged yet (OD28), summed
-    /// over the `objects_retained` index (the bucket's retained rows only).
+    /// What `bucket` retains: its deleted and overwritten versions not purged yet (OD28). From the
+    /// counter the apply keeps (`bucket_retained`, one row per bucket that has had retained
+    /// versions: a point read, where the sum over the bucket's retained rows costs as many index
+    /// entries as it has, twice for every write of a drive, REVIEW28 B1-7); for a bucket with no
+    /// counter row, the sum itself ([`MetaDb::retained_summed`]), which is the definition.
     pub fn retained(&self, bucket: &str) -> Read<u64> {
+        let kept: std::result::Result<Option<i64>, rusqlite::Error> = self
+            .conn
+            .query_row(
+                "select bytes from bucket_retained where bucket=?1",
+                params![bucket],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional();
+        match kept {
+            Ok(Some(n)) => Read::Found(u64::try_from(n).unwrap_or(0)),
+            Ok(None) => self.retained_summed(bucket),
+            Err(e) => Read::Failed(format!("the retained bytes of {bucket}: {e}")),
+        }
+    }
+
+    /// What `bucket` retains, summed over the `objects_retained` index (the bucket's retained
+    /// rows only): what the counter must equal.
+    pub fn retained_summed(&self, bucket: &str) -> Read<u64> {
         let n = self.conn.query_row(
             "select coalesce(sum(size), 0) from objects where bucket=?1 and deleted_at is not null",
             params![bucket],
@@ -3047,9 +3120,30 @@ fn insert_object(
 }
 
 fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
+    // a live version is retained from now on: its bytes join the bucket's counter (one that was
+    // retained already is not counted twice)
+    let live: Option<i64> = tx
+        .query_row(
+            "select size from objects where bucket=?1 and key=?2 and version=?3 and deleted_at is null",
+            params![bucket, key, version as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
     tx.execute(
         "update objects set deleted_at=?1 where bucket=?2 and key=?3 and version=?4",
         params![at, bucket, key, version as i64],
+    )?;
+    if let Some(size) = live {
+        adjust_retained(tx, bucket, size)?;
+    }
+    Ok(())
+}
+
+/// The bucket's retained bytes change by `bytes` (the counter of [`MetaDb::retained`]).
+fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()> {
+    tx.execute(
+        "insert into bucket_retained(bucket, bytes) values(?1,?2) on conflict(bucket) do update set bytes = max(0, bytes + ?2)",
+        params![bucket, bytes],
     )?;
     Ok(())
 }
@@ -3439,11 +3533,23 @@ fn purge_rows(
     let mut bytes = 0u64;
     let n = rows.len() as u64;
     for (bucket, key, version, chunks, size) in rows {
+        // a retained version leaves the bucket's counter with its row
+        let retained: bool = tx
+            .query_row(
+                "select deleted_at is not null from objects where bucket=?1 and key=?2 and version=?3",
+                params![bucket, key, version],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         release_chunks(tx, &dec::<Vec<[u8; 16]>>(&chunks)?, &bucket, at)?;
         tx.execute(
             "delete from objects where bucket=?1 and key=?2 and version=?3",
             params![bucket, key, version],
         )?;
+        if retained {
+            adjust_retained(tx, &bucket, -size)?;
+        }
         tx.execute(
             "insert into purges(bucket, key, version, at) values(?1,?2,?3,?4)",
             params![bucket, key, version, at],
