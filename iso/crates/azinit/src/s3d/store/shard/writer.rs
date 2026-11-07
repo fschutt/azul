@@ -442,7 +442,11 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
         let mut paths: Vec<&PathBuf> = voided.iter().map(|v| &v.path).collect();
         paths.sort();
         paths.dedup();
-        if let Err(e) = paths.into_iter().try_for_each(|p| sync_file(p.as_path())) {
+        let (faults, label) = (&st.faults, st.label.as_str());
+        if let Err(e) = paths
+            .into_iter()
+            .try_for_each(|p| sync_file(faults, label, p.as_path()))
+        {
             failure = Some(format!("fdatasync of a voided needle: {e}"));
         }
     }
@@ -741,7 +745,7 @@ fn forget(
     let path = volume_path(&st.dir, e.volume);
     if let Some(h) = header_at(&path, e.offset)? {
         if h.pg == key.pg && h.chunk == key.chunk && h.pos == key.pos && !h.is_void() {
-            void_needle_unsynced(&path, e.offset, &h)?;
+            void_needle_unsynced(&st.faults, &st.label, &path, e.offset, &h)?;
         }
     }
     voided.push(Voided {

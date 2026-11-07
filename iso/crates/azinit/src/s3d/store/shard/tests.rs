@@ -999,6 +999,68 @@ async fn a_receipted_delete_survives_a_power_cut_on_a_disk_that_does_not_lie() {
     assert_eq!(&got[..], &payload(&kept, 0, 5_000)[..]);
 }
 
+/// X-DELTA-NODE-DATA-25: a forget rewrites a needle's header (`void`) with a plain `pwrite` and
+/// syncs it with a plain `fdatasync`, outside the fault layer, so no power cut, lying disk or write
+/// error ever acted on it and the tracker could not see a void answered before its sync. The
+/// rewrite is a write of the disk now: a power cut armed for the next write fires at it. RED by
+/// reasoning: on the old code the armed cut waits for a write that never comes through the fault
+/// layer, the forget is answered `Ok(true)`, and the assertion that it failed does not hold.
+#[tokio::test]
+async fn x_delta_node_data_25_the_void_rewrite_is_a_write_of_the_fault_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    let store = ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+    let c = chunk(73);
+    put(&store, 1, c, 0, 5_000).await;
+    faults.arm_power_cut(PowerCut::default());
+    let forgotten = store.forget(1, &skey(c, 0), None).await;
+    assert!(
+        forgotten.is_err(),
+        "the cut armed for the next write did not meet the void rewrite: {forgotten:?}"
+    );
+}
+
+/// X-DELTA-NODE-DATA-25 (the follow-up of REVIEW28 B6-2's void gap): a forget answered is a
+/// void that was synced first. The tracker reads no unsynced file at the moment of the answer, a
+/// power cut takes nothing, and after the reopen the shard is still absent while its neighbour
+/// reads. A writer that answers a forget before it syncs the voided volume (the `voided` sync
+/// dropped from `commit`, or taken through a plain `fdatasync`) leaves the volume's tail
+/// recorded: the first assertion fails.
+#[tokio::test]
+async fn x_delta_node_data_25_a_forgotten_shard_stays_forgotten_after_a_power_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    faults.set_track_unsynced(true);
+    let (bad, kept) = (chunk(74), chunk(75));
+    {
+        let store =
+            ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+        put(&store, 1, bad, 0, 5_000).await;
+        put(&store, 1, kept, 0, 5_000).await;
+        assert!(
+            store.forget(1, &skey(bad, 0), None).await.unwrap(),
+            "voided"
+        );
+        assert_eq!(
+            faults.status().unsynced_files,
+            0,
+            "the forget was answered before the voided needle was synced"
+        );
+        let cuts = faults.power_cut(&PowerCut::default());
+        assert!(
+            cuts.is_empty(),
+            "the power cut found writes no fdatasync covered: {cuts:?}"
+        );
+    }
+    let store = open(dir.path(), &[1], cfg());
+    assert!(
+        store.has(Some(1), &skey(bad, 0)).await.unwrap().is_none(),
+        "the forgotten shard came back with the power"
+    );
+    let (_, got) = store.get(Some(1), &skey(kept, 0), None).await.unwrap();
+    assert_eq!(&got[..], &payload(&kept, 0, 5_000)[..]);
+}
+
 /// A read that hits a bad sector is an I/O error, never other bytes.
 #[tokio::test]
 async fn a_bad_sector_under_a_shard_is_an_error_never_other_bytes() {

@@ -142,7 +142,7 @@ pub fn recover(
         let mut voided = 0u64;
         let end = scan(&path, from, verify_from, |found| {
             if !found.intact && !found.header.is_void() {
-                void_needle(&path, found.offset, &found.header)?;
+                void_needle(faults, label, &path, found.offset, &found.header)?;
                 voided += 1;
                 crate::event!(
                     log::Level::Warn,

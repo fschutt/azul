@@ -432,27 +432,45 @@ pub fn header_at(path: &Path, offset: u64) -> io::Result<Option<ShardHeader>> {
 }
 
 /// Marks the needle at `offset` of the volume at `path` void ([`FLAG_VOID`]): its header is
-/// rewritten with the flag and synced. A scan found its payload broken; the mark makes every later
+/// rewritten with the flag and synced, both through the fault layer of disk `label` as every
+/// other write of the disk is. A scan found its payload broken; the mark makes every later
 /// scan of the volume reach the same decision.
-pub fn void_needle(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
-    void_needle_unsynced(path, offset, header)?;
-    sync_file(path)
+pub fn void_needle(
+    faults: &Faults,
+    label: &str,
+    path: &Path,
+    offset: u64,
+    header: &ShardHeader,
+) -> io::Result<()> {
+    void_needle_unsynced(faults, label, path, offset, header)?;
+    sync_file(faults, label, path)
 }
 
 /// [`void_needle`] without its `fdatasync`: the writer voids a batch's needles and then syncs
-/// each volume once ([`sync_file`]) before the index drops their rows.
-pub fn void_needle_unsynced(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
+/// each volume once ([`sync_file`]) before the index drops their rows. The rewrite goes through
+/// `Faults::rewrite_at`, so the fault layer fails it on a dead disk, fires an armed power cut at
+/// it and records the file as written and not yet synced: a test reads the tracker at the moment
+/// of the answer (X-DELTA-NODE-DATA-25: it was a plain `pwrite`, outside all of that).
+pub fn void_needle_unsynced(
+    faults: &Faults,
+    label: &str,
+    path: &Path,
+    offset: u64,
+    header: &ShardHeader,
+) -> io::Result<()> {
     let file = open_with(path, OpenOptions::new().write(true))?;
     let void = ShardHeader {
         flags: header.flags | FLAG_VOID,
         ..header.clone()
     };
-    write_at(&file, &void.encode(), offset)
+    faults.rewrite_at(label, path, &file, offset, &void.encode())
 }
 
-/// `fdatasync` of the file at `path`.
-pub fn sync_file(path: &Path) -> io::Result<()> {
-    fdatasync(&open_with(path, OpenOptions::new().write(true))?)
+/// `fdatasync` of the file at `path`, through the fault layer of disk `label` (a lying disk
+/// answers without it, and the tracker forgets the file's unsynced tail only on a real one).
+pub fn sync_file(faults: &Faults, label: &str, path: &Path) -> io::Result<()> {
+    let file = open_with(path, OpenOptions::new().write(true))?;
+    faults.sync(label, path, &file)
 }
 
 /// Opens a volume to read (never following a symlink).
@@ -528,20 +546,6 @@ pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     let mut r = f;
     r.seek(SeekFrom::Start(offset))?;
     r.read_exact(buf)
-}
-
-/// Writes all of `buf` at `offset` without moving a file position (`pwrite`).
-#[cfg(unix)]
-fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    f.write_all_at(buf, offset)
-}
-
-#[cfg(not(unix))]
-fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
-    let mut w = f;
-    w.seek(SeekFrom::Start(offset))?;
-    w.write_all(buf)
 }
 
 /// How a file is about to be read, for [`advise`].

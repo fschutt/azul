@@ -933,3 +933,77 @@ fn rf15_the_counters_tell_a_spike_from_the_base_delay_and_an_error_from_a_flip()
     flip.write_at("d0", &path, &f, 64, &[0u8; 16]).unwrap();
     assert_eq!(kinds(&flip), (2, 0, 0, 0, 2));
 }
+
+/// X-DELTA-NODE-DATA-25: a void needle's header is rewritten inside the file, not appended. It goes
+/// through the fault layer as any write (a dead disk fails it) and is recorded as not synced until
+/// a real sync, so a test sees an answer sent first; a power cut does not take the file back to
+/// the rewrite's offset (the shards after it were synced long ago), and one that follows an append
+/// takes the file back to the append, as before. RED by reasoning: `rewrite_at` does not exist on
+/// the old code, where the void was a plain `pwrite` the tracker never saw.
+#[test]
+fn x_delta_node_data_25_an_in_place_rewrite_is_recorded_until_a_real_sync_and_a_cut_keeps_the_file()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v1.dat");
+    let faults = Faults::default();
+    faults.set_track_unsynced(true);
+    faults.write_at("d0", &path, &f, 0, &[1u8; 8192]).unwrap();
+    faults.sync("d0", &path, &f).unwrap();
+    assert_eq!(faults.status().unsynced_files, 0);
+
+    // a rewrite inside the synced part: recorded, and a real sync clears it
+    faults
+        .rewrite_at("d0", &path, &f, 4096, &[9u8; 16])
+        .unwrap();
+    assert_eq!(
+        faults.status().unsynced_files,
+        1,
+        "the rewrite is not synced"
+    );
+    faults.sync("d0", &path, &f).unwrap();
+    assert_eq!(faults.status().unsynced_files, 0, "a real sync covers it");
+
+    // a cut with only a rewrite unsynced takes nothing: the 8192 synced bytes stay
+    faults
+        .rewrite_at("d0", &path, &f, 4096, &[8u8; 16])
+        .unwrap();
+    let cuts = faults.power_cut(&PowerCut::default());
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    assert_eq!(
+        (cuts[0].was, cuts[0].now, cuts[0].synced),
+        (
+            ByteSize::new(8192),
+            ByteSize::new(8192),
+            ByteSize::new(8192)
+        ),
+        "{cuts:?}"
+    );
+    assert_eq!(
+        read_all(&path).len(),
+        8192,
+        "the cut kept the shards after the rewrite"
+    );
+
+    // an append no sync covered, then a rewrite: the cut goes back to the append
+    let faults = Faults::default();
+    faults.set_track_unsynced(true);
+    faults
+        .write_at("d0", &path, &f, 8192, &[2u8; 4096])
+        .unwrap();
+    faults.rewrite_at("d0", &path, &f, 0, &[7u8; 16]).unwrap();
+    let cuts = faults.power_cut(&PowerCut::default());
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    assert_eq!(cuts[0].now, ByteSize::new(8192), "{cuts:?}");
+    assert_eq!(read_all(&path).len(), 8192);
+
+    // the fault layer is in the way of a rewrite as of any write
+    let dead = only(DiskFault {
+        removed: true,
+        ..Default::default()
+    });
+    assert!(dead.rewrite_at("d0", &path, &f, 0, &[1u8; 16]).is_err());
+    assert_eq!(
+        dead.status().disks.get("d0").map(|d| d.failed_writes),
+        Some(1)
+    );
+}

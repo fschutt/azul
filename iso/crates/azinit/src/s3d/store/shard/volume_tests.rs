@@ -262,7 +262,7 @@ fn a_broken_needle_marked_void_keeps_the_walk_going_and_holds_no_shard() {
     poke(&path, ob + shard_payload_at(20_000) + 5, b"torn");
     let (found, _) = all(&path, 0, 0);
     assert!(!found[1].intact);
-    void_needle(&path, ob, &found[1].header).unwrap();
+    void_needle(&Faults::default(), "d0", &path, ob, &found[1].header).unwrap();
     let (found, end) = all(&path, 0, 0);
     assert_eq!(found.len(), 3, "the walk goes on past it");
     assert!(found[1].header.is_void());

@@ -101,6 +101,15 @@ struct Live {
     flips: u64,
 }
 
+/// Where a tracked write leaves a file's synced length when no sync covers it.
+#[derive(Debug, Clone, Copy)]
+enum Reach {
+    /// It extends the file from `offset`: a cut takes the file back there.
+    Append,
+    /// It replaces bytes inside the file: a cut takes nothing ([`Faults::rewrite_at`]).
+    InPlace,
+}
+
 /// What one write does on a faulty disk.
 #[derive(Debug)]
 enum WritePlan {
@@ -564,9 +573,39 @@ impl Faults {
     }
 
     /// Writes `buf` at `offset` of `file` (the file at `path` on `disk`) the way the faulty disk
-    /// would: whole, not at all, in part, somewhere else, or with a bit flipped.
+    /// would: whole, not at all, in part, somewhere else, or with a bit flipped. An append: if no
+    /// sync covers it, a power cut takes the file back to `offset`.
     pub fn write_at(
         &self,
+        disk: &str,
+        path: &Path,
+        file: &File,
+        offset: u64,
+        buf: &[u8],
+    ) -> io::Result<()> {
+        self.write_reaching(Reach::Append, disk, path, file, offset, buf)
+    }
+
+    /// [`Faults::write_at`] for bytes that replace others inside the file (a void needle's
+    /// header). The fault layer treats it as every other write (a dead disk fails it, an armed
+    /// power cut fires at it, a torn or misdirected one acts on it) and records the file as not
+    /// synced until a real sync, so the tracker shows an answer sent first. A power cut does not
+    /// undo it: the tracker keeps no old bytes, and a cut back to `offset` would take the shards
+    /// that follow, which were synced long ago.
+    pub fn rewrite_at(
+        &self,
+        disk: &str,
+        path: &Path,
+        file: &File,
+        offset: u64,
+        buf: &[u8],
+    ) -> io::Result<()> {
+        self.write_reaching(Reach::InPlace, disk, path, file, offset, buf)
+    }
+
+    fn write_reaching(
+        &self,
+        reach: Reach,
         disk: &str,
         path: &Path,
         file: &File,
@@ -601,9 +640,11 @@ impl Faults {
             .unwrap_or((WritePlan::Normal, false));
         let tracked = lying || self.track.load(Ordering::Relaxed);
         if tracked && !matches!(plan, WritePlan::Fail(_)) {
-            let at = match &plan {
-                WritePlan::Misdirect { to } => (*to).min(offset),
-                _ => offset,
+            let at = match (&plan, reach) {
+                // nothing to cut back to: the file keeps its length, and is only recorded
+                (_, Reach::InPlace) => u64::MAX,
+                (WritePlan::Misdirect { to }, Reach::Append) => (*to).min(offset),
+                (_, Reach::Append) => offset,
             };
             self.unsynced
                 .lock()
@@ -835,6 +876,8 @@ fn cut_file(path: &Path, synced: u64, torn: bool, rng: &mut u64) -> Cut {
         let was = f.metadata()?.len();
         cut.was = azlin_proto::units::ByteSize::new(was);
         let durable = synced.min(was);
+        // a file only rewritten in place has no length to go back to: the whole of it survives
+        cut.synced = azlin_proto::units::ByteSize::new(durable);
         let mut keep = durable;
         if torn && was > durable {
             let extra = next_random(rng) % (was - durable).saturating_add(1);
