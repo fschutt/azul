@@ -4,7 +4,10 @@
 //! its floor once the grace has passed, done within its total, no bigger than its maximum - and
 //! ends it with the first thing that fails. The S3 front wraps every request body in it (a PUT's
 //! stream and the XML bodies s3s reads whole alike), the cluster port reads its RPC bodies through
-//! [`collect_metered`], and the admin port's `collect_capped` is the same idea with the size alone.
+//! [`collect_metered`], and a body read for its size alone - the admin port's, a peer's or a
+//! provider's answer through `read_capped` - is the same reader under [`capped`]: a body that
+//! declares more than its cap is refused before a byte is read, one that does not say is cut at
+//! the frame that passes it (REVIEW28 X-AR4-20).
 //!
 //! The meter has no clock inside; the wrapper counts on tokio's clock, so a test that pauses time
 //! drives it without a sleep. The clock it counts on ([`Clock`]) runs only while the node waits for
@@ -19,7 +22,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use azlin_proto::budget::{Budget, Meter, Over};
-use azlin_proto::units::{ByteSize, Millis};
+use azlin_proto::units::{ByteSize, Millis, Secs};
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt;
@@ -133,6 +136,8 @@ pub struct Metered<B> {
     tick: Pin<Box<tokio::time::Sleep>>,
     /// The body ended, or went over its budget and said so once: it is over.
     ended: bool,
+    /// The length the body declares was looked at (before its first frame).
+    sized: bool,
     /// Set when the body goes over its budget.
     flag: CutFlag,
     /// Told once, when the body goes over its budget (a counter, a log line).
@@ -148,6 +153,7 @@ impl<B> Metered<B> {
             clock: Clock::stopped(),
             tick: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now() + TICK)),
             ended: false,
+            sized: false,
             flag: CutFlag::default(),
             report: None,
         }
@@ -199,6 +205,15 @@ where
         let this = &mut *self;
         if this.ended {
             return Poll::Ready(None);
+        }
+        // A body that says up front that it is longer than the budget allows is refused before
+        // its first byte is read: the declared branch (a `Content-Length`); the streamed branch,
+        // for a body that does not say or lies, is the running total in `Meter::took`.
+        if !this.sized {
+            this.sized = true;
+            if ByteSize::new(this.inner.size_hint().lower()) > this.meter.budget().max {
+                return this.cut(Over::TooBig);
+            }
         }
         // the reader is back: the time since it was handed the last frame was its own
         this.clock.go();
@@ -285,11 +300,28 @@ where
     }
 }
 
+/// The budget of a body read for its size alone: at most `max` bytes, no limit of time and no
+/// floor of its own (the reader's caller bounds the time, as the admin port does with a timeout
+/// around the read). What `collect_capped` and `read_capped` read under, so that a body is capped
+/// by the one reader, [`Metered`], whatever carries it (REVIEW28 X-AR4-20).
+pub const fn capped(max: ByteSize) -> Budget {
+    Budget {
+        // no limit: the idle limit is a time, and the caller bounds it
+        idle: Secs::new(u64::MAX),
+        total: None,
+        floor: None,
+        window: Secs::new(60),
+        grace: Secs::new(60),
+        max,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azlin_proto::units::{Secs, Throughput};
+    use azlin_proto::units::Throughput;
     use futures::StreamExt;
+    use http_body_util::Full;
 
     /// A body of the frames `frames` (each after its pause), then the end, or silence for good.
     fn scripted(
@@ -501,6 +533,67 @@ mod tests {
         assert!(body.frame().await.is_none());
         assert_eq!(TOLD.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(flag.get(), Some(Over::Idle));
+    }
+
+    /// A body that declares a length, and never sends a frame (polling it is recorded).
+    struct Declared {
+        len: u64,
+        polled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Body for Declared {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            self.polled.store(true, std::sync::atomic::Ordering::SeqCst);
+            Poll::Pending
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(self.len)
+        }
+    }
+
+    /// REVIEW28 X-AR4-20 (the acceptance gate `one_read_capped_has_both_branches`): the one reader
+    /// of a capped body has both branches and a test of each against the same function. A body
+    /// that DECLARES more than its cap is refused before its first byte is read (the body here
+    /// is never polled); one that does not say, or lies, is cut at the frame that passes the cap
+    /// by the running total; one that fits, either way, arrives whole.
+    #[tokio::test]
+    async fn one_read_capped_has_both_branches() {
+        let cap = capped(ByteSize::new(100));
+        // the declared branch
+        let polled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let declared = Declared {
+            len: 101,
+            polled: polled.clone(),
+        };
+        assert_eq!(
+            collect_metered(declared, cap).await,
+            Err(BodyError::Over(Over::TooBig))
+        );
+        assert!(
+            !polled.load(std::sync::atomic::Ordering::SeqCst),
+            "a body that declares too much is refused before a byte is read"
+        );
+        // the streamed branch: three frames of 40 say nothing of their total
+        let frames = |n: usize| (0..n).map(|_| (Duration::ZERO, vec![1u8; 40])).collect();
+        let streamed = collect_metered(scripted(frames(3), false), cap).await;
+        assert_eq!(streamed, Err(BodyError::Over(Over::TooBig)), "120 > 100");
+        let fits = collect_metered(scripted(frames(2), false), cap).await;
+        assert_eq!(fits.map(|b| b.len()), Ok(80));
+        // exactly the cap fits, declared or streamed
+        let exact = Full::new(Bytes::from(vec![0u8; 100]));
+        assert_eq!(collect_metered(exact, cap).await.map(|b| b.len()), Ok(100));
+        let over = Full::new(Bytes::from(vec![0u8; 101]));
+        assert_eq!(
+            collect_metered(over, cap).await,
+            Err(BodyError::Over(Over::TooBig))
+        );
     }
 
     /// The body's own error is told apart from a budget's.

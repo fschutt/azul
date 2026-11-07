@@ -845,7 +845,7 @@ const MAX_ADMIN_CONNECTIONS: usize = 64;
 /// within `limit` (408 after), so a slow trickle cannot hold the connection.
 pub async fn admin_body<B>(body: B, limit: Duration) -> Result<Bytes, (StatusCode, String)>
 where
-    B: http_body::Body<Data = Bytes>,
+    B: http_body::Body<Data = Bytes> + Unpin,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     match tokio::time::timeout(limit, super::cluster::collect_capped(body, ADMIN_BODY_MAX)).await {

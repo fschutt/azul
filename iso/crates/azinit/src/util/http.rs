@@ -212,21 +212,27 @@ pub const HRANA_BODY_MAX: usize = 64 * 1024 * 1024;
 /// The largest S3 answer `send_signed` reads (a cold bundle is 32 MiB, a remote chunk 4 MiB).
 pub const S3_BODY_MAX: usize = 128 * 1024 * 1024;
 
-/// Reads an answer up to `cap` bytes; past it an error (the `Content-Length` checked first).
-pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<bytes::Bytes, String> {
+/// Reads an answer up to `cap` bytes; past it an error (the `Content-Length` checked first, then
+/// the running total of what streams in, by the one reader of the node's bodies,
+/// [`super::budget::collect_metered`]).
+pub async fn read_capped(resp: reqwest::Response, cap: usize) -> Result<bytes::Bytes, String> {
+    use super::budget::{capped, collect_metered, BodyError};
     if let Some(n) = resp.content_length() {
         if n > cap as u64 {
             return Err(format!("an answer of {n} bytes, over {cap}"));
         }
     }
-    let mut buf = bytes::BytesMut::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        if buf.len().saturating_add(chunk.len()) > cap {
-            return Err(format!("an answer over {cap} bytes"));
+    let body = http::Response::from(resp).into_body();
+    match collect_metered(body, capped(azlin_proto::units::ByteSize::of_len(cap))).await {
+        Ok(all) => Ok(all),
+        Err(BodyError::Over(azlin_proto::budget::Over::TooBig)) => {
+            Err(format!("an answer over {cap} bytes"))
         }
-        buf.extend_from_slice(&chunk);
+        Err(BodyError::Over(other)) => {
+            Err(format!("the answer went over its budget: {}", other.name()))
+        }
+        Err(BodyError::Broken(why)) => Err(why),
     }
-    Ok(buf.freeze())
 }
 
 /// The largest answer of an API azctl or a node asks (a provider, GitHub, a node's admin

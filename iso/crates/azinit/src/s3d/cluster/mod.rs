@@ -29,13 +29,13 @@ use azlin_proto::raft::Locator;
 use azlin_proto::rpc;
 use azlin_proto::units::{deadline_for, ByteSize, Secs, Throughput};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use tokio::net::TcpListener;
 
 use super::control::Control;
-pub use crate::util::budget::{collect_metered, BodyError};
+pub use crate::util::budget::{capped, collect_metered, BodyError};
 use crate::util::serve::{self, serve_conn, ConnLimits, Permits};
 pub use caller::Peer;
 pub use tls::Pins;
@@ -186,15 +186,19 @@ impl BodyError {
     }
 }
 
-/// Reads a body up to `cap` bytes; past it, an error.
+/// Reads a body up to `cap` bytes; past it, an error. The size alone: no time of its own (the
+/// caller bounds it, as the admin port does), read by the one reader of the node's bodies
+/// ([`collect_metered`]) under [`capped`], with both its branches - a body that declares more is
+/// refused before a byte is read, one that does not say is cut at the frame that passes the cap.
 pub async fn collect_capped<B>(body: B, cap: usize) -> Result<Bytes, String>
 where
-    B: http_body::Body<Data = Bytes>,
+    B: http_body::Body<Data = Bytes> + Unpin,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    match http_body_util::Limited::new(body, cap).collect().await {
-        Ok(c) => Ok(c.to_bytes()),
-        Err(e) => Err(e.to_string()),
+    match collect_metered(body, capped(ByteSize::of_len(cap))).await {
+        Ok(all) => Ok(all),
+        Err(BodyError::Over(Over::TooBig)) => Err(format!("more than {cap} bytes")),
+        Err(other) => Err(other.to_string()),
     }
 }
 
@@ -517,6 +521,21 @@ mod tests {
         assert_eq!(collect_capped(small, 100).await.unwrap().len(), 100);
         let big = Full::new(Bytes::from(vec![7u8; 101]));
         assert!(collect_capped(big, 100).await.is_err(), "one byte too many");
+        // REVIEW28 X-AR4-20: a body that does not say its length is cut by the running total, with
+        // the same words as one that declares too much (both are `collect_metered`'s branches)
+        let frames = |n: usize| {
+            let parts: Vec<Result<http_body::Frame<Bytes>, std::convert::Infallible>> = (0..n)
+                .map(|_| Ok(http_body::Frame::data(Bytes::from(vec![7u8; 40]))))
+                .collect();
+            http_body_util::StreamBody::new(futures::stream::iter(parts))
+        };
+        assert_eq!(collect_capped(frames(2), 100).await.unwrap().len(), 80);
+        let cut = collect_capped(frames(3), 100).await.unwrap_err();
+        let declared = collect_capped(Full::new(Bytes::from(vec![7u8; 101])), 100)
+            .await
+            .unwrap_err();
+        assert_eq!(cut, "more than 100 bytes", "the streamed branch");
+        assert_eq!(declared, cut, "the declared branch says the same");
         const {
             assert!(
                 RPC_BODY_MAX >= 64 * 1024 * 1024,
