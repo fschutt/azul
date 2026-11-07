@@ -139,7 +139,7 @@ pub fn keyed_message(
 /// write was a quota line any node token could set. The leader signs what it records
 /// ([`frozen_insert`], called by azinit's `frozen_stmts`) and the node's poll reads the signature
 /// ([`crate::control::FrozenBytes`]). The node is to count a row only when [`judge_frozen`] takes it
-/// - signed by a node of its cluster, for that bucket, with these bytes at that time - and the leader
+/// (signed by a node of its cluster, for that bucket, with these bytes at that time), and the leader
 /// is to delete and rewrite a row it refuses (X-AR2-A9). Wiring the judge into the node's install
 /// needs the signer's key: the snapshot holds the `nodes` rows of the node's own block only, and the
 /// leader may stand in another block of the cluster. That, and the rewrite, are B30-N-NODE's; until
