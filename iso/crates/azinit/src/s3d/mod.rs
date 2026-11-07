@@ -1357,6 +1357,7 @@ impl Drop for MarkGuard<'_> {
 /// was checked as text only).
 async fn propose_arm<L, LF, P, PF>(
     body: &[u8],
+    unread: Option<raft::Unread>,
     authorize: impl FnOnce(&RaftRequest) -> Result<(), (StatusCode, String)>,
     leader: L,
     node_id: u64,
@@ -1374,6 +1375,17 @@ where
         return Err(bad(
             "a proposal names its request id beside the entry, never inside it",
         ));
+    }
+    // A node that holds no membership - no core runs here, or its core has not reported yet - tells a
+    // member of the group from a stranger no better than it leads: it is not the leader, whoever
+    // forwards. `authorize` would refuse the member as a stranger with a 403 and a `cluster_identity`
+    // event ("compromised?"), and the forwarder would call that an internal error
+    // (X-DELTA-NODE-INIT-27). Not the leader is the truthful answer; the forwarder asks again.
+    if let Some(why) = unread {
+        log::info!(target: "azlin::raft", "a forwarded proposal reached a node that holds no membership ({}): not the leader", why.why());
+        return Ok(Bytes::from(rpc::encode(&ProposeReply::NotLeader {
+            leader: leader().await,
+        })));
     }
     authorize(&request)?;
     let reply = if leader().await != Some(node_id) {
@@ -1516,10 +1528,14 @@ impl Node {
                 // version now, a GcDone { before: i64::MAX } empty every delete queue, a
                 // Restore tombstone a drive's newer writes), a server's report only from that
                 // server, anything else only from a server of this group
-                let members = self.raft.members();
+                let (members, unread) = match self.raft.membership() {
+                    raft::Membership::Read(m) => (m.into_keys().collect::<Vec<u64>>(), None),
+                    raft::Membership::Unread(why) => (Vec::new(), Some(why)),
+                };
                 let caller = self.caller_node(peer);
                 propose_arm(
                     &body,
+                    unread,
                     |request| {
                         cluster::caller::authorize(
                             &self.refusals,
@@ -4610,6 +4626,7 @@ mod tests {
             async move {
                 propose_arm(
                     &body,
+                    None,
                     authorize,
                     || std::future::ready(leader),
                     1,
@@ -4646,6 +4663,87 @@ mod tests {
             "{reply:?}"
         );
         assert_eq!(proposed.borrow().len(), 1, "not proposed off the leader");
+    }
+
+    /// X-DELTA-NODE-INIT-27: `RaftNode::members()` was the third reader of "unread" and returned an
+    /// empty set for a node with no core (or a core that has not reported yet), so `authorize`
+    /// refused a member's forwarded proposal as a stranger's - 403 and an Error-level
+    /// `cluster_identity` event ("compromised?") - and the forwarder took the 403 for an internal
+    /// error. A node that holds no membership answers NotLeader (the leader it knows, none) before the
+    /// authority table is asked, and proposes nothing; with a membership read, the table speaks as
+    /// before. RED by reasoning: `propose_arm` takes no `unread` on the old code, which asked
+    /// `authorize` first (the second half of this test, with `None`, is that behaviour).
+    #[tokio::test]
+    async fn x_delta_node_init_27_a_node_that_holds_no_membership_is_not_the_leader_not_a_refuser()
+    {
+        use std::cell::{Cell, RefCell};
+        let asked = Cell::new(0);
+        let proposed = RefCell::new(Vec::new());
+        let refuse_as_stranger = |_: &RaftRequest| {
+            asked.set(asked.get() + 1);
+            Err((
+                StatusCode::FORBIDDEN,
+                "no server of this metadata group".to_string(),
+            ))
+        };
+        let write = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 0,
+            if_match: None,
+        };
+        let body = rpc::Propose::encode_with_id(&write, [7; 16]);
+        for why in [raft::Unread::NoCore, raft::Unread::Empty] {
+            let reply = propose_arm(
+                &body,
+                Some(why),
+                refuse_as_stranger,
+                || std::future::ready(None),
+                1,
+                |r, id| {
+                    proposed.borrow_mut().push((r.kind(), id));
+                    std::future::ready(Ok(RaftResponse::Ok))
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{why:?}: answered {e:?}, not NotLeader"));
+            let reply: ProposeReply = rpc::decode(&reply).unwrap();
+            assert!(
+                matches!(reply, ProposeReply::NotLeader { leader: None }),
+                "{why:?}: {reply:?}"
+            );
+        }
+        assert_eq!(
+            asked.get(),
+            0,
+            "the authority table was not asked of a node without a membership"
+        );
+        assert!(proposed.borrow().is_empty());
+        // a node that read its membership asks the table, as before: the refusal is the table's
+        let e = propose_arm(
+            &body,
+            None,
+            refuse_as_stranger,
+            || std::future::ready(Some(1)),
+            1,
+            |_, _| std::future::ready(Ok(RaftResponse::Ok)),
+        )
+        .await
+        .expect_err("the table refuses");
+        assert_eq!(e.0, StatusCode::FORBIDDEN);
+        assert_eq!(asked.get(), 1);
+        // a body that does not decode is a 400 on either kind of node
+        let bad_body = propose_arm(
+            b"not a proposal",
+            Some(raft::Unread::NoCore),
+            refuse_as_stranger,
+            || std::future::ready(None),
+            1,
+            |_, _| std::future::ready(Ok(RaftResponse::Ok)),
+        )
+        .await
+        .expect_err("garbage");
+        assert_eq!(bad_body.0, StatusCode::BAD_REQUEST);
     }
 
     /// The gate's self-test: every needle finds its planted line, and not in a test module, a

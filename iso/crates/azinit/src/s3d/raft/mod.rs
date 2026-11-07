@@ -195,7 +195,7 @@ pub(crate) enum Unread {
 
 impl Unread {
     /// Why, for a refusal's text.
-    fn why(self) -> &'static str {
+    pub(crate) fn why(self) -> &'static str {
         match self {
             Unread::NoCore => "no Raft core runs on this node",
             Unread::Empty => "its core has reported no membership yet",
@@ -800,16 +800,6 @@ impl RaftNode {
 
     pub async fn leader(&self) -> Option<u64> {
         self.handle()?.current_leader().await
-    }
-
-    /// The nodes of this metadata group as this node's membership has them: voters and
-    /// learners, each of which applies the log.
-    pub fn members(&self) -> std::collections::BTreeSet<u64> {
-        self.metrics()
-            .membership_config
-            .nodes()
-            .map(|(id, _)| *id)
-            .collect()
     }
 
     #[allow(deprecated)]
