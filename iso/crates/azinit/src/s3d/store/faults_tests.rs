@@ -1007,3 +1007,40 @@ fn x_delta_node_data_25_an_in_place_rewrite_is_recorded_until_a_real_sync_and_a_
         Some(1)
     );
 }
+
+/// X-DELTA-NODE-DATA-25: the writer asks the fault layer at the moment it answers; with tracking
+/// on, the layer keeps the most files that were still unsynced then. A test reads it after the
+/// reply without racing the writer's thread, which sends the reply and is done with the tracker.
+#[test]
+fn x_delta_node_data_25_the_layer_keeps_what_was_unsynced_when_an_answer_went_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v1.dat");
+    let faults = Faults::default();
+    // nothing tracked: nothing to say
+    faults.answering();
+    assert_eq!(faults.unsynced_at_answer(), 0);
+    faults.set_track_unsynced(true);
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    faults.sync("d0", &path, &f).unwrap();
+    faults.answering();
+    assert_eq!(
+        faults.unsynced_at_answer(),
+        0,
+        "synced first: an answer that rests on it"
+    );
+    // a write no sync covered, then an answer: one file was unsynced, and the record stays
+    faults
+        .write_at("d0", &path, &f, 4096, &[2u8; 4096])
+        .unwrap();
+    faults.answering();
+    assert_eq!(faults.unsynced_at_answer(), 1);
+    faults.sync("d0", &path, &f).unwrap();
+    faults.answering();
+    assert_eq!(
+        faults.unsynced_at_answer(),
+        1,
+        "the most there was, not the last"
+    );
+    faults.clear();
+    assert_eq!(faults.unsynced_at_answer(), 0, "clear starts over");
+}

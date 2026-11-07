@@ -950,6 +950,11 @@ async fn a_receipted_shard_survives_a_power_cut_on_a_disk_that_does_not_lie() {
             0,
             "the receipt went out while a write of its batch was in the page cache only"
         );
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "the receipt was answered while a write of its batch was not yet synced"
+        );
         let cuts = faults.power_cut(&PowerCut::default());
         assert!(
             cuts.is_empty(),
@@ -983,6 +988,11 @@ async fn a_receipted_delete_survives_a_power_cut_on_a_disk_that_does_not_lie() {
             faults.status().unsynced_files,
             0,
             "the delete was answered before its tombstone was synced"
+        );
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "the delete was answered while its tombstone was not yet synced"
         );
         let cuts = faults.power_cut(&PowerCut::default());
         assert!(
@@ -1045,6 +1055,11 @@ async fn x_delta_node_data_25_a_forgotten_shard_stays_forgotten_after_a_power_cu
             faults.status().unsynced_files,
             0,
             "the forget was answered before the voided needle was synced"
+        );
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "the forget was answered while the voided needle was not yet synced"
         );
         let cuts = faults.power_cut(&PowerCut::default());
         assert!(

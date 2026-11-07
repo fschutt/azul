@@ -482,6 +482,9 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
     for v in &voided {
         v.report(&st.label);
     }
+    // every receipt and delete below rests on the batch's syncs: the fault layer reads its tracker
+    // here, at the moment of the answer
+    st.faults.answering();
     for a in answers {
         a.send();
     }
@@ -939,6 +942,11 @@ mod tests {
             0,
             "a batch that spilled into a second volume was answered with a volume's tail unsynced"
         );
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "an answer of the batch went out while a volume's tail was not yet synced"
+        );
 
         // A delete alone: its tombstone is a write like the puts', and a batch of deletes is a
         // batch that wrote.
@@ -965,6 +973,11 @@ mod tests {
             faults.status().unsynced_files,
             0,
             "a delete was answered before its tombstone was synced"
+        );
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "the delete was answered while its tombstone was not yet synced"
         );
         let cuts = faults.power_cut(&PowerCut::default());
         assert!(

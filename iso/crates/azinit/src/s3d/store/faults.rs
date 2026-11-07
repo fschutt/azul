@@ -340,6 +340,9 @@ pub struct Faults {
     /// Per file written since its last real sync: the file's length at that sync, which is what
     /// survives a power cut. Volume files are append-only, so that length is all a cut needs.
     unsynced: Mutex<HashMap<PathBuf, u64>>,
+    /// The most files the tracker still held as written and not synced at the moment an answer
+    /// went out ([`Faults::answering`]).
+    answered_unsynced: AtomicU64,
     /// The armed crash point, if any ([`Faults::crash_point`]).
     crash_at: Mutex<Option<CrashArm>>,
     /// A power cut that fires right after the next tracked write, before any sync covers it
@@ -392,6 +395,7 @@ impl Faults {
         self.smart_report_due.store(false, Ordering::Relaxed);
         self.disk_sample_due.store(false, Ordering::Relaxed);
         self.corrupt_parity.store(0, Ordering::Relaxed);
+        self.answered_unsynced.store(0, Ordering::Relaxed);
         self.any.store(false, Ordering::SeqCst);
     }
 
@@ -725,6 +729,30 @@ impl Faults {
                 .remove(path);
         }
         Ok(())
+    }
+
+    /// A disk's writer is about to answer a batch: every receipt and every delete it hands out
+    /// rests on the batch's writes being synced. With tracking on, the files still recorded as
+    /// unsynced are counted here and the most of them is kept ([`Faults::unsynced_at_answer`]), so
+    /// a test sees an answer that went out first without racing the writer's thread for the
+    /// tracker (X-DELTA-NODE-DATA-25).
+    pub fn answering(&self) {
+        if !self.any.load(Ordering::Relaxed) {
+            return;
+        }
+        let held = self
+            .unsynced
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
+        self.answered_unsynced
+            .fetch_max(u64::try_from(held).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// The most files that were unsynced when an answer went out, since the last
+    /// [`Faults::clear`]: 0 when every answer came after its batch's syncs (and tracking was on).
+    pub fn unsynced_at_answer(&self) -> u64 {
+        self.answered_unsynced.load(Ordering::Relaxed)
     }
 
     /// Records writes since the last real sync on every disk, so [`Faults::power_cut`] can take
