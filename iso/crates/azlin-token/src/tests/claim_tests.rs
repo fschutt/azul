@@ -81,6 +81,30 @@ fn a_pool_drive_is_made_with_its_claim_ticket_s_hash_and_a_master_s_mac() {
         rowsig::mac_ok(&[master()], &msg, Some(arg(&claims, 2).as_str())),
         "{claims}"
     );
+    // WO-1: the drive's entitlement carries its MAC from the first row, at version 1
+    let row = insert("drives");
+    let fields = rowsig::DriveFields {
+        id: arg(&row, 0),
+        bucket: arg(&row, 1),
+        tier: arg(&row, 3),
+        quota_bytes: azlin_proto::units::ByteSize::from_i64(arg(&row, 4).parse().unwrap_or(-1))
+            .unwrap_or_default(),
+        status: arg(&row, 5),
+        period_until: arg(&row, 6)
+            .parse()
+            .ok()
+            .map(azlin_proto::units::UnixSecs::new),
+    };
+    assert_eq!((fields.id.as_str(), fields.status.as_str()), (drive.as_str(), "pool"));
+    assert!(fields.period_until.is_some(), "a pool drive has a period: {row}");
+    assert!(
+        rowsig::mac_ok(
+            &[master()],
+            &rowsig::drive_msg(&fields, 1),
+            Some(arg(&row, 8).as_str())
+        ),
+        "the pool drive's row is MAC'd: {row}"
+    );
 }
 
 /// Drive `d_x` (as `rows` has it) with its claims row: `claims` taken, until `until`, MAC'd

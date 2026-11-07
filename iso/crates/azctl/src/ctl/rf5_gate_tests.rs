@@ -49,6 +49,24 @@ const RULES: &[Rule] = &[
         helpers: &["azlin-token/src/payments.rs"],
     },
     Rule {
+        what: "a drive's entitlement (tier, quota, status, period_until) is written only through \
+               rowsig's DriveRow::step and drive_insert, which MAC it and compare-and-set the \
+               version read (WO-1)",
+        // the columns the MAC covers, however the statement names them first; `set version = 1`
+        // (the adoption of a row from before the MACs) and the other MACs of the row are not
+        needles: &[
+            "update drives set tier",
+            "update drives set status",
+            "update drives set period_until",
+            "update drives set quota_bytes",
+            "into drives(",
+            "into drives values",
+            "into drives select",
+        ],
+        upserts: &["into drives"],
+        helpers: &["azlin-proto/src/rowsig.rs"],
+    },
+    Rule {
         what: "a token-master generation is written once, never replaced (K2-9)",
         // replaced by `insert or replace`, an update, or an upsert of the insert (TESTREVIEW27
         // rf5_gate_tests.rs:35: only the first was a needle)
@@ -236,6 +254,18 @@ const ALLOWS: &[Allow] = &[
         2,
         "rowsig's compare-and-set (BucketRow::change) and resign_all's re-signature of a row's \
          own version (K1-1)",
+    ),
+    Allow::exactly(
+        "iso/crates/azlin-proto/src/rowsig.rs",
+        "update drives set tier",
+        1,
+        "DriveRow::step: the one update of a drive's entitlement, MAC'd and a compare-and-set on the version (WO-1)",
+    ),
+    Allow::exactly(
+        "iso/crates/azlin-proto/src/rowsig.rs",
+        "into drives(",
+        1,
+        "drive_insert: a new drive row, MAC'd at version 1 (WO-1)",
     ),
     Allow::exactly(
         "iso/crates/azlin-token/src/payments.rs",
@@ -581,7 +611,8 @@ const G1_ROOTS: [Root; 4] = [
 
 /// Where `execute_many(` stands and where a write's result is dropped, per file, measured with the
 /// gate's own needles (2026-11-05, after the one-Tx conversions of cash reject, the pool slot and
-/// the refund's undo): 75 calls in 32 files and 7 dropped results in 4. Each `why` begins with its
+/// the refund's undo; 74 after the token-reuse revocation became one Tx, X-COORD-5): 74 calls in 32
+/// files and 7 dropped results in 4. Each `why` begins with its
 /// group (safe, independent on purpose, convert); a conversion edits its file's count down in its
 /// own commit.
 const G1_ALLOWS: &[Allow] = &[
@@ -608,7 +639,7 @@ const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azlin-proto/src/hrana.rs", EXECUTE_MANY, 4, "safe: the definition itself, query's batch of one, and apply_schema's `create table if not exists` and idempotent statements in chunks of 40"),
     Allow::exactly("iso/crates/azlin-proto/src/rowsig.rs", EXECUTE_MANY, 5, "safe: a batch of one (config_stmt) and the re-signature passes in chunks of 100 (idempotent, a re-run finishes them)"),
     Allow::exactly("iso/crates/azlin-proto/src/watcher.rs", EXECUTE_MANY, 4, "independent on purpose: the watcher's bookkeeping batches (marks, page updates: a failing batch costs the marks, not the notices); safe: a batch of one (open_stmt)"),
-    Allow::exactly("iso/crates/azlin-token/src/drives.rs", EXECUTE_MANY, 2, "independent on purpose: plan_family's family and member upserts (idempotent) and the token-reuse response (revoke the family, write the revocation, log: every statement must run even if one fails; T1-3 puts the revocation first)"),
+    Allow::exactly("iso/crates/azlin-token/src/drives.rs", EXECUTE_MANY, 1, "independent on purpose: plan_family's family and member upserts (idempotent); the token-reuse revocation is one Tx with its MAC and its log line since X-COORD-5, no longer a list of independent statements"),
     Allow::exactly("iso/crates/azlin-token/src/lib.rs", EXECUTE_MANY, 3, "independent on purpose: the tick's own rows - the events of its problems, the retention sweeps ('each on its own: a table an older database lacks fails alone') and service_status; a failure is logged or paged and the next tick repeats them"),
     Allow::exactly("iso/crates/azlin-token/src/payments.rs", EXECUTE_MANY, 3, "safe: an ensure-table statement and one statement (signup_handoff's schema step, webhook_seen's read, webhook_applied's insert or ignore)"),
     Allow::exactly("iso/crates/azlin-token/src/providers/routes.rs", EXECUTE_MANY, 1, "independent on purpose: the provider_objects links of a checkout (each an insert or ignore)"),

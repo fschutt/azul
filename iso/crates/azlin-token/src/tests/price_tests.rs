@@ -401,7 +401,7 @@ fn a_voucher_of_whole_months_redeems_without_a_price_and_one_of_an_amount_waits_
     let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
     assert!(
         sql.iter()
-            .any(|s| s.contains("update drives set period_until")),
+            .any(|s| s.contains("update drives set tier = ?, quota_bytes = ?, status = ?, period_until")),
         "{sql:#?}"
     );
     let mut answers = rows("owner", false);

@@ -141,12 +141,16 @@ fn a_refresh_past_the_grace_makes_the_drive_read_only_logs_it_and_deletes_nothin
         })
         .collect();
     assert_eq!(n.last(), Some(&(3, "read_only".to_string())), "{body}");
-    let written = writes(&seen);
+    // the drive's row, MAC'd and written over the version the refresh read (WO-1)
+    let marked = crate::drives::pending_tests::steps(&sent);
+    assert_eq!(
+        marked.iter().map(|m| m.status.as_str()).collect::<Vec<_>>(),
+        vec!["read_only"],
+        "{marked:?}"
+    );
     assert!(
-        written
-            .iter()
-            .any(|w| w.contains("set status = 'read_only'")),
-        "{written:#?}"
+        writes(&seen).iter().all(|w| !w.contains("deleted_at")),
+        "nothing marked deleted"
     );
     assert!(
         logged_actions(&sent).iter().any(|a| a == "read_only"),
@@ -314,6 +318,10 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         "quota_bytes = ",
         "status = 'read_only'",
         "set status = 'archived'",
+        // the same steps made on the drive's MAC'd row (WO-1: `DriveRow::step`)
+        "status = \"read_only\"",
+        "status = \"retired\"",
+        "status = ARCHIVED",
         ".lock_archived()",
         // a read-only hold on the bucket row (K1-1: each writer its own reason)
         "holds.hold(",
@@ -331,19 +339,14 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("ban.rs", "b.ban_until = Some(until)"),
         // the unban takes the deletion mark away again (ban_tests)
         ("ban.rs", "b.deleted_at = None"),
-        // a read of the drive's state, nothing written
-        ("drives.rs", "select 1 from drives where id = ? and status = 'read_only'"),
-        // a pool drive nobody took: it never held data (pool.rs's own tests)
-        (
-            "pool.rs",
-            "status = 'retired', deleted_at = ? where id = ? and status = 'pool'",
-        ),
+        // a pool drive nobody took: it never held data (pool.rs's own tests); its row MAC'd as
+        // retired (a compare-and-set on the version read), then marked deleted with it
+        ("pool.rs", "status = \"retired\".into()"),
+        ("pool.rs", "\"update drives set deleted_at = ? where id = ?\""),
         ("pool.rs", "b.deleted_at = Some(at)"),
-        // unpaid past the grace: read-only, never deleted (the tests above)
-        (
-            "drives.rs",
-            "set status = 'read_only' where id = ? and status = 'active'",
-        ),
+        // unpaid past the grace: read-only, never deleted (the tests above); the drive's row MAC'd
+        // as read-only, a compare-and-set on the version read (a refresh's, the tick's)
+        ("drives.rs", "status = \"read_only\".into()"),
         // the tick that turns those drives read-only on the server, and their bucket with them,
         // whether or not a device refreshes; guarded by the period, nothing deleted (M22,
         // unpaid_tests)
@@ -354,14 +357,14 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         // unpaid past the read-only time: locked, guarded by its period, its bucket locked for
         // everyone but the operator who moves its files to offline storage; nothing deleted, its
         // owner who proves it and pays gets it back (expiry_tests, archive_tests)
-        (
-            "archive.rs",
-            "update drives set status = 'archived' where id = ? and status in ('active', 'read_only') and period_until = ?",
-        ),
+        ("archive.rs", "status = ARCHIVED.into()"),
         ("archive.rs", "holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)"),
         // the unpaid period's own hold on the bucket, with the drive's step or while the drive is
         // still unpaid as the transaction finds it (unpaid_tests, policy_tests, pending_tests)
         ("drives.rs", "holds.hold(ReadOnlyWhy::Unpaid)"),
+        // a drive whose record does not verify holds its bucket unpaid: nothing of the row is
+        // believed, and the row itself is left as it is (WO-1, entitlement_tests)
+        ("drives/entitlement.rs", "holds.hold(ReadOnlyWhy::Unpaid)"),
         // a pending recovery lockdown's freeze, lifted when it ends (pending_tests)
         ("drives.rs", "holds.hold(ReadOnlyWhy::LockdownPending)"),
         // the dev switch that simulates an unpaid period, on dev servers only
@@ -369,14 +372,8 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         // the drive's own tier change on a redeem: a bigger tier at once, a smaller one only at
         // the period end and when the stored bytes fit, the bucket taking the tier's quota
         // (tier_change_tests)
-        (
-            "blind.rs",
-            "update drives set tier = ?, quota_bytes = ?, period_until = ?, status = 'active' where id = ? and tier = ?",
-        ),
-        (
-            "blind.rs",
-            "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ?",
-        ),
+        // (the drive's row MAC'd with the new tier and its quota, over the version read)
+        ("blind.rs", "f.quota_bytes = drives::entitlement::quota(quota_new)"),
         ("blind.rs", "b.quota_bytes = azlin_proto::units::ByteSize::from_i64(q)"),
         // a share the grantee accepted takes its cap from the grantee's own quota, and gives it
         // back when it ends: the grantee's choice, never a deletion (share_tests)

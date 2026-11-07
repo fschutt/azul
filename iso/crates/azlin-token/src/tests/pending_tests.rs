@@ -86,6 +86,63 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
     ]
 }
 
+/// The needle of the read the token server makes of ONE drive to act on its entitlement (WO-1:
+/// `rowsig::read_drive`, which the tick and the writers use), apart from `find_drive`'s read
+/// (`from drives d`): a script that answers the drive for a handler answers this one separately.
+pub(crate) const READ_DRIVE: &str = "from drives d where d.id";
+
+/// What the database answers to that read ([`READ_DRIVE`]) for drive `d_x` in `status`, paid until
+/// `period_until`: its entitlement, unsigned (a row from before the MACs).
+pub(crate) fn entitled(status: &str, period_until: i64) -> (&'static str, Vec<Row>) {
+    let row: Row = vec![
+        ("id", json!("d_x")),
+        ("bucket", json!("d-x")),
+        ("tier", json!("100GB")),
+        ("quota_bytes", json!(1)),
+        ("status", json!(status)),
+        ("period_until", json!(period_until)),
+    ];
+    (READ_DRIVE, vec![row])
+}
+
+/// One update of a drive's entitlement as `DriveRow::step` writes it (WO-1: MAC'd, a
+/// compare-and-set on the version it was read at), decoded from the statement as it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub tier: String,
+    pub quota_bytes: i64,
+    pub status: String,
+    pub period_until: Option<i64>,
+    /// The version it writes.
+    pub version: i64,
+    pub drive: String,
+    /// The version it applies to.
+    pub was: i64,
+}
+
+/// The entitlement updates among `sent` (the statements with their arguments), in order.
+pub(crate) fn steps(sent: &std::sync::Mutex<Vec<serde_json::Value>>) -> Vec<Step> {
+    let sent = sent.lock().unwrap();
+    let text = |s: &serde_json::Value, i: usize| s["args"][i]["value"].as_str().map(String::from);
+    let int = |s: &serde_json::Value, i: usize| text(s, i).and_then(|v| v.parse::<i64>().ok());
+    sent.iter()
+        .filter(|s| {
+            s["sql"].as_str().is_some_and(|q| {
+                q.starts_with("update drives set tier = ?, quota_bytes = ?, status = ?, period_until = ?, version = ?, mac = ?")
+            })
+        })
+        .map(|s| Step {
+            tier: text(s, 0).unwrap_or_default(),
+            quota_bytes: int(s, 1).unwrap_or(-1),
+            status: text(s, 2).unwrap_or_default(),
+            period_until: int(s, 3),
+            version: int(s, 4).unwrap_or(-1),
+            drive: text(s, 6).unwrap_or_default(),
+            was: int(s, 7).unwrap_or(-1),
+        })
+        .collect()
+}
+
 /// A call with the family's token.
 pub(crate) fn call(method: &str, path: &str, body: &str) -> Request {
     Request {

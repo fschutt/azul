@@ -133,13 +133,16 @@ fn the_rotation_is_the_refresh_s_last_write() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let seen = std::sync::Mutex::new(probe.seen());
     let written = writes(&seen);
-    assert!(
-        written.iter().any(|s| s.contains("status = 'active'")),
-        "{written:#?}"
-    );
-    assert!(
-        written.iter().any(|s| s.contains("status = 'read_only'")),
-        "{written:#?}"
+    // the drive's row (MAC'd, WO-1): active first, then read-only over the version that wrote it
+    let sent = std::sync::Mutex::new(probe.sent());
+    let steps = crate::drives::pending_tests::steps(&sent);
+    assert_eq!(
+        steps
+            .iter()
+            .map(|s| (s.status.as_str(), s.was, s.version))
+            .collect::<Vec<_>>(),
+        vec![("active", 0, 1), ("read_only", 1, 2)],
+        "{steps:?}"
     );
     let last = written.last().expect("writes");
     assert!(

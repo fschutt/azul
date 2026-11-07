@@ -7,7 +7,9 @@ use super::*;
 use azlin_proto::keys::BoxKey;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, logged_actions, rows, rows_of, writes, T};
+use crate::drives::pending_tests::{
+    body_of, call, entitled, logged_actions, rows, rows_of, steps, writes, T,
+};
 use crate::tests::{ready, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
@@ -32,8 +34,22 @@ fn sql_of(s: &J) -> &str {
     s["sql"].as_str().unwrap_or("")
 }
 
+/// [`steps`] over statements already copied out of the mutex.
+fn steps_of(sent: &[J]) -> Vec<crate::drives::pending_tests::Step> {
+    steps(&std::sync::Mutex::new(sent.to_vec()))
+}
+
 fn answers(found: Vec<Row>) -> Vec<(&'static str, Vec<Row>)> {
     let mut a = rows("owner", false);
+    // the tick judges the drive as its MAC vouches for it (WO-1), read by its id: the database
+    // answers that read with what the due row says of the drive
+    let status = found.first().map_or(String::new(), |r| {
+        r.iter()
+            .find(|(c, _)| *c == "status")
+            .and_then(|(_, v)| v.as_str().map(String::from))
+            .unwrap_or_default()
+    });
+    a.insert(0, entitled(&status, PERIOD));
     a.insert(0, (DUE, found));
     a
 }
@@ -55,16 +71,20 @@ fn an_unpaid_drive_past_its_grace_turns_read_only_at_the_tick_without_any_refres
         json!(cutoff.to_string()),
         "{query}"
     );
-    // the drive row, guarded by its period: one paid meanwhile stays active
-    let mark = sent
-        .iter()
-        .find(|s| sql_of(s).starts_with("update drives set status = 'read_only'"))
-        .expect("the drive is marked read-only");
-    assert!(sql_of(mark).contains("period_until = ?"), "{mark}");
+    // the drive row, MAC'd and guarded by the version it was read at: one paid meanwhile moved the
+    // version and stays active (WO-1)
+    let marks = steps_of(&sent);
+    assert_eq!(marks.len(), 1, "the drive is marked read-only: {marks:?}");
+    let mark = &marks[0];
     assert_eq!(
-        mark["args"][1]["value"],
-        json!(PERIOD.to_string()),
-        "{mark}"
+        (
+            mark.status.as_str(),
+            mark.period_until,
+            mark.was,
+            mark.version
+        ),
+        ("read_only", Some(PERIOD), 0, 1),
+        "{mark:?}"
     );
     // the bucket row, signed: read-only because unpaid, which every key of it meets on the node
     let bucket = sent
@@ -140,10 +160,8 @@ fn answers_frozen(found: Vec<Row>, reason: &str) -> Vec<(&'static str, Vec<Row>)
 fn a_bucket_the_operator_froze_keeps_its_reason_while_the_drive_turns_read_only() {
     let (svc, _, sent) = scripted_sent(answers_frozen(vec![due("active", true)], "operator"));
     assert!(ready(read_only_lapsed(&svc, T)).is_ok());
+    assert_eq!(steps(&sent).len(), 1, "the drive is marked read-only");
     let sent = sent.lock().unwrap().clone();
-    assert!(sent
-        .iter()
-        .any(|s| sql_of(s).starts_with("update drives set status = 'read_only'")));
     let bucket = sent
         .iter()
         .find(|s| sql_of(s).starts_with("update buckets set"))

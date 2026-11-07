@@ -1,5 +1,6 @@
 //! Redeeming a period token: the spend and the month it buys are one change, the month is
-//! counted by the database from the row as it stands, a banned drive spends nothing, and the
+//! made from the row as it was read and written against its version (the row is MAC'd, WO-1), a
+//! banned drive spends nothing, and the
 //! same token presented again by the same drive gets the same answer. The repeats and the
 //! failures that must leave a token or a voucher unspent run on Turso's SQL in
 //! `tests/repeats_sqlite_tests.rs`.
@@ -7,7 +8,7 @@
 use super::*;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, rows, T};
+use crate::drives::pending_tests::{body_of, call, rows, steps, T};
 use crate::tests::{ready, scripted_failing, Row};
 
 /// One issuer key for every test here: generating an RSA key is slow.
@@ -59,12 +60,16 @@ fn extended(committed: &std::sync::Mutex<Vec<String>>) -> bool {
         .lock()
         .unwrap()
         .iter()
-        .any(|q| q.starts_with("update drives set period_until"))
+        .any(|q| q.starts_with(STEP))
 }
+
+/// The start of the drive's entitlement update (`DriveRow::step`).
+const STEP: &str = "update drives set tier = ?, quota_bytes = ?, status = ?, period_until = ?";
 
 #[test]
 fn a_redeemed_token_extends_the_period_and_is_spent_in_the_same_change() {
-    let until = T + 61 * 86_400;
+    // the drive is paid until T + 30 days: the month is added to that
+    let until = T + 60 * 86_400;
     let (svc, _, _, committed) = scripted_failing(answers(until), vec![]);
     let r = ready(svc.handle(redeem(&token()), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -75,41 +80,45 @@ fn a_redeemed_token_extends_the_period_and_is_spent_in_the_same_change() {
     assert!(spent(&committed) && extended(&committed));
 }
 
-/// Two tokens redeemed at once both count: the new end is computed by the database from the
-/// row as it is when the statement runs, never written as a value read before.
+/// Two tokens redeemed at once both count: the new end is made from the row as it was read and
+/// written as a compare-and-set on its version (the row is MAC'd, WO-1), in the same transaction
+/// as the spend. The other redemption moved the version, so this one reads the row again; neither
+/// month is lost (the race itself runs on SQLite, `repeats_sqlite_tests.rs`).
 #[test]
-fn the_month_is_added_by_the_database_not_written_as_a_value_read_earlier() {
+fn the_month_is_added_to_the_row_as_read_and_written_against_its_version() {
     let (svc, _, sent, _) = scripted_failing(answers(T), vec![]);
     let r = ready(svc.handle(redeem(&token()), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    let sent = sent.lock().unwrap();
-    let update = sent
-        .iter()
-        .find(|s| {
-            s["sql"]
-                .as_str()
-                .is_some_and(|q| q.starts_with("update drives set period_until"))
-        })
-        .expect("the extension");
-    let sql = update["sql"].as_str().unwrap();
-    // computed from the row as it stands: from tomorrow for a lapsed drive, from its old period
-    // end for a locked one (whose time kept unpaid is paid first)
-    assert!(
-        sql.contains("else max(coalesce(period_until, 0), ?) end + ?"),
-        "{sql}"
-    );
-    assert!(
-        sql.contains(
-            "when status in ('archived', 'restore_pending') then coalesce(period_until, 0)"
-        ),
-        "{sql}"
-    );
+    let moved = steps(&sent);
+    assert_eq!(moved.len(), 1, "{moved:?}");
     let tomorrow = azlin_proto::time::day_start(T) + 86_400;
-    assert_eq!(update["args"][0]["value"], json!(tomorrow.to_string()));
+    // from the later of tomorrow and the period end (T + 30 days here), a month of 30 days
+    let from = (T + 30 * 86_400).max(tomorrow);
     assert_eq!(
-        update["args"][1]["value"],
-        json!("2592000"),
-        "a month of 30 days"
+        (
+            moved[0].period_until,
+            moved[0].status.as_str(),
+            moved[0].was,
+            moved[0].version
+        ),
+        (Some(from + 2_592_000), "active", 0, 1),
+        "{moved:?}"
+    );
+    // the spend first, then the drive, in one transaction: the version compared by the update
+    let sent = sent.lock().unwrap();
+    let order: Vec<&str> = sent
+        .iter()
+        .filter_map(|s| s["sql"].as_str())
+        .filter(|q| q.starts_with("insert into period_tokens") || q.starts_with(STEP))
+        .collect();
+    assert_eq!(order.len(), 2, "{order:?}");
+    assert!(
+        order[0].starts_with("insert into period_tokens"),
+        "{order:?}"
+    );
+    assert!(
+        order[1].ends_with("where id = ? and version = ?"),
+        "{order:?}"
     );
 }
 
@@ -161,7 +170,8 @@ fn a_voucher_s_days_are_added_by_the_database_too() {
         ("voided", json!(0)),
     ];
     let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
-    let until = T + 75 * 86_400;
+    // paid until T + 30 days, a month more
+    let until = T + 60 * 86_400;
     let mut a = answers(until);
     a.push(("from vouchers where code_hash", vec![voucher]));
     let (svc, _, sent, _) = scripted_failing(a, vec![]);
@@ -171,16 +181,9 @@ fn a_voucher_s_days_are_added_by_the_database_too() {
         body_of(&r)["period_until"],
         json!(azlin_proto::time::rfc3339(until))
     );
-    let sent = sent.lock().unwrap();
-    let update = sent
-        .iter()
-        .filter_map(|s| s["sql"].as_str())
-        .find(|q| q.starts_with("update drives set period_until"))
-        .expect("the extension");
-    assert!(
-        update.contains("else max(coalesce(period_until, 0), ?) end + ?"),
-        "{update}"
-    );
+    let moved = steps(&sent);
+    assert_eq!(moved.len(), 1, "the extension: {moved:?}");
+    assert_eq!((moved[0].period_until, moved[0].was), (Some(until), 0));
 }
 
 /// K10: the well-known test vouchers (`AZLIN-TEST-1M`, `AZLIN-TEST-EUR10`) redeem only on a dev
@@ -202,8 +205,7 @@ fn k10_the_test_vouchers_are_invalid_on_a_server_that_is_no_dev_server() {
         let sent = sent.lock().unwrap();
         let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
         assert!(
-            !sql.iter()
-                .any(|q| q.starts_with("update drives set period_until")),
+            !sql.iter().any(|q| q.starts_with(STEP)),
             "{code}: no day added: {sql:?}"
         );
     }
@@ -241,7 +243,7 @@ fn k10_a_server_with_dev_on_a_public_base_url_refuses_the_test_vouchers() {
             .unwrap()
             .iter()
             .filter_map(|s| s["sql"].as_str())
-            .any(|q| q.starts_with("update drives set period_until"));
+            .any(|q| q.starts_with(STEP));
         if dev_left_on {
             assert_eq!(r.status, 200, "{base}: {}", body_of(&r));
             assert!(added, "{base}: the month is added");

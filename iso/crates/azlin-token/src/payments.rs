@@ -1768,16 +1768,8 @@ async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: K
             "a voucher's kept answer holds a family",
         ));
     };
-    let until = svc
-        .db
-        .query(
-            "select period_until from drives where id = ?",
-            args![d.id.clone()],
-        )
-        .await
-        .map_err(db_err)?
-        .first()
-        .and_then(|r| r.opt_i64("period_until"));
+    // the period as the drive's MAC vouches for it (WO-1), not as the first try's load had it
+    let until = drives::load_drive(svc, &d.id).await?.period_until;
     body["period_until"] = json!(until.map(azlin_proto::time::rfc3339));
     // the unpaid hold lifted, and only it: a pending lockdown or an operator's freeze holds on
     // (K1-1, K2-23)
@@ -1842,8 +1834,10 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             // Spent, its days added and its answer kept in one transaction: a failure leaves the
             // voucher unspent, a voucher spent meanwhile adds nothing (the guard on its spend).
             // From a day's start (D37): a lapsed drive's new period says nothing finer than the
-            // day; the days are added by the database to the row as it stands, so a period token
-            // redeemed at the same time is not overwritten.
+            // day. The drive's row is MAC'd (WO-1): its new period is made here from the row as it
+            // was read and written with a compare-and-set on its version, in the same transaction
+            // as the spend - a period token redeemed at the same time moved the version, and this
+            // one reads the row again, so neither is overwritten.
             let spend: Vec<Stmt> = hash
                 .iter()
                 .map(|h| {
@@ -1853,34 +1847,49 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     )
                 })
                 .collect();
-            let guard = if spend.is_empty() {
-                Guard::Always
-            } else {
-                Guard::Changed
-            };
-            let until_at = spend.len() + 1;
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-            let add = vec![
-                crate::archive::add_period(&id, tomorrow, days.secs()),
-                Stmt::new(
-                    "select period_until from drives where id = ?",
-                    args![id.clone()],
-                ),
-            ];
             let added = json!({"months_added": days.get() / 30, "days_added": days.get()});
             let kept = Kept::Answer {
                 status: 200,
                 body: added.clone(),
             };
-            let until = match once.commit(svc, spend, guard, add, &kept, now).await? {
-                Committed::Written(rows) => rows
-                    .get(until_at)
-                    .and_then(|r| r.first())
-                    .and_then(|r| r.opt_i64("period_until"))
-                    .unwrap_or(tomorrow.saturating_add(days.secs().to_i64())),
-                Committed::Repeat(kept) => return voucher_again(svc, &d, kept).await,
-                Committed::GuardFailed => return Err(voucher_invalid()),
-            };
+            let mut paid_until = None;
+            for _ in 0..azlin_proto::rowsig::CAS_TRIES {
+                let Some(read) =
+                    drives::entitlement::read(svc, &id, drives::entitlement::day(now)).await?
+                else {
+                    return Err(Response::error(404, "no_such_drive", "unknown drive"));
+                };
+                let master = svc.current_master().await?;
+                let (after, step) = read.row.step(&master, |f| {
+                    crate::archive::add_period(f, tomorrow, days.secs())
+                });
+                // the drive first, then the spend its guard follows
+                let mut before = Tx::new();
+                before.cas(step, drives::entitlement::MOVED);
+                before.extend(spend.iter().cloned());
+                let guard = if spend.is_empty() {
+                    Guard::Always
+                } else {
+                    Guard::Changed
+                };
+                match once
+                    .commit_why(svc, before, guard, vec![], &kept, now)
+                    .await?
+                {
+                    (Committed::Written(_), _) => {
+                        paid_until = after.period_until.map(|t| t.get());
+                        break;
+                    }
+                    (Committed::Repeat(kept), _) => return voucher_again(svc, &d, kept).await,
+                    // the drive moved after the read: read again
+                    (Committed::GuardFailed, Some(why)) if why == drives::entitlement::MOVED => {}
+                    (Committed::GuardFailed, _) => return Err(voucher_invalid()),
+                }
+            }
+            let until = paid_until.ok_or_else(|| {
+                Response::error(503, "try_again", "the drive kept changing; try again")
+            })?;
             if crate::archive::is_locked(&d.status) {
                 // a locked drive stays locked until it is proven and paid through the day it
                 // was locked; then it comes back
@@ -1989,10 +1998,12 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 } else {
                     Guard::Changed
                 };
-                let period = vec![Stmt::new(
-                    "update drives set period_until = ? where id = ?",
-                    args![until, drive.id.clone()],
-                )];
+                // the drive's period (MAC'd, WO-1): made from the row the pick read and written with
+                // a compare-and-set on its version, right after the slot's claim
+                let master = svc.current_master().await?;
+                let (_, period) = drive.row().step(&master, |f| {
+                    f.period_until = Some(drives::entitlement::day(until))
+                });
                 let generation = token
                     .split('.')
                     .nth(1)
@@ -2004,12 +2015,13 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     status: 201,
                     body: json!({ "drive": drive.id }),
                 };
-                // the slot first, then the spend its guard follows
+                // the slot first, then the drive's period, then the spend its guard follows
                 let mut before = Tx::new();
                 picked.claim(&mut before);
+                before.cas(period, drives::entitlement::MOVED);
                 before.extend(spend);
                 match once
-                    .commit_why(svc, before, guard, period, &kept, now)
+                    .commit_why(svc, before, guard, Vec::new(), &kept, now)
                     .await?
                 {
                     (Committed::Written(_), _) => {}
@@ -2018,8 +2030,13 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     (Committed::Repeat(found), _) => {
                         return drives::signup_again(svc, &once, found, now).await;
                     }
-                    // another approval or voucher took the slot between the pick and the commit
-                    (Committed::GuardFailed, Some(why)) if why == pool::SLOT_TAKEN => continue,
+                    // another approval or voucher took the slot between the pick and the commit,
+                    // or the drive's row moved after the pick: the next pick reads it again
+                    (Committed::GuardFailed, Some(why))
+                        if why == pool::SLOT_TAKEN || why == drives::entitlement::MOVED =>
+                    {
+                        continue
+                    }
                     // the voucher was spent meanwhile
                     (Committed::GuardFailed, _) => return Err(voucher_invalid()),
                 }

@@ -1,0 +1,342 @@
+//! The drive's entitlement on the token server's side (WO-1, REVIEW-CONTROL RC5): its tier, quota,
+//! status and the day it is paid until carry a MAC ([`azlin_proto::rowsig::DriveRow`]), because they
+//! decide whether the unpaid hold goes on its bucket, what a refresh answers with and how a
+//! lockdown's end leaves the hold - and whoever could write the control database set a far
+//! `period_until` and kept a lapsed drive writable.
+//!
+//! - **Writers** change the row through [`change_in`] (read, judge, write at the next version, all
+//!   compare-and-set on the version) or, where the change belongs in a transaction of their own with
+//!   other signed rows, build the update with [`azlin_proto::rowsig::DriveRow::step`] from a row they
+//!   read ([`read`]) and push it with [`Tx::cas`] ([`MOVED`] its reason).
+//! - **Readers** check the MAC where they act ([`read`], [`super::find_drive`]): a row that does not
+//!   verify is refused (500, logged), never read as what it says, and never MAC'd again - writing a
+//!   MAC over what a writer left would make the forgery genuine.
+//! - **The tick** finds the rows no reader reaches ([`sweep`]): a plant that hides a lapsed drive from
+//!   the selects of the unpaid hold is found by the MAC, and the drive takes the unpaid hold on its
+//!   bucket meanwhile ([`hold_unverified`]) - the row itself left exactly as it is.
+
+use azlin_proto::control::ReadOnlyWhy;
+use azlin_proto::hrana::{HttpPost, Tx};
+use azlin_proto::rowsig::{self, DriveFields, DriveRead, DriveRow, DriveTrust, DriveWrite};
+use azlin_proto::units::{ByteSize, Secs, UnixSecs, WorkerClock};
+
+use crate::{db_err, row_err, Response, Service};
+
+/// Why a transaction that changes a drive is refused when the drive changed after it was read.
+pub(crate) const MOVED: &str = "the drive changed meanwhile";
+
+/// The line and the answer for a drive whose record cannot be acted on. The drive is refused, not
+/// corrected: whoever left the row left it so.
+pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
+    let why = match trust {
+        DriveTrust::Forged => "its record's MAC does not verify",
+        DriveTrust::Unsigned => "its record has no MAC and MACs are required",
+        DriveTrust::Signed => "its record verifies",
+    };
+    crate::log_err(&format!("drive {id}: {why}; refused"));
+    Response::error(500, "internal", "the drive's record is inconsistent")
+}
+
+/// The `select` columns that carry the rollout's knob ([`rowsig::DRIVE_MAC_REQUIRED_KEY`]): for a
+/// query that passes the key as `?1`, in the same read as the row.
+pub(crate) const KNOB_COLUMNS: &str = "(select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig";
+
+/// The row `row` of a select of a drive (`id, bucket, tier, quota_bytes, status, period_until,
+/// version, mac` and [`KNOB_COLUMNS`]) as its MAC vouches for it: refused ([`unverified`]) when it
+/// does not verify. A loader without a clock: the masters are the ones the ban beside it is checked
+/// with (`Service::config`).
+pub(crate) fn verified<H: HttpPost>(
+    svc: &Service<H>,
+    row: &azlin_proto::hrana::Row<'_>,
+    id: &str,
+) -> Result<DriveRow, Response> {
+    let entitlement = DriveRow::of(row).map_err(row_err)?;
+    let held = svc.config().masters();
+    let knob = row
+        .opt_str("req_value")
+        .map(|v| (v, row.i64("req_version"), row.opt_str("req_sig")));
+    let trust = entitlement.trust(&held);
+    if !trust.allows(rowsig::drive_mac_required_from(&held, knob)) {
+        return Err(unverified(id, trust));
+    }
+    Ok(entitlement)
+}
+
+/// What a read of a drive found.
+pub(crate) enum Checked {
+    /// No such drive (or it is deleted).
+    Gone,
+    /// Its record verifies (or is unsigned while MACs are not required).
+    Verified(DriveRead),
+    /// Its record does not: nothing may be believed of it.
+    Unverified(DriveTrust),
+}
+
+/// The drive `id`: its fields, version and MAC, and whether its MAC lets them be read as they say.
+pub(crate) async fn check<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: UnixSecs<WorkerClock>,
+) -> Result<Checked, Response> {
+    let held = svc.verifying_masters(now.get()).await?;
+    let Some(read) = rowsig::read_drive(&svc.db, &held, id)
+        .await
+        .map_err(db_err)?
+    else {
+        return Ok(Checked::Gone);
+    };
+    let trust = read.row.trust(&held);
+    Ok(if trust.allows(read.required) {
+        Checked::Verified(read)
+    } else {
+        Checked::Unverified(trust)
+    })
+}
+
+/// [`check`] where a record that does not verify is an error ([`unverified`]): none when there is
+/// no such drive.
+pub(crate) async fn read<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: UnixSecs<WorkerClock>,
+) -> Result<Option<DriveRead>, Response> {
+    match check(svc, id, now).await? {
+        Checked::Gone => Ok(None),
+        Checked::Verified(read) => Ok(Some(read)),
+        Checked::Unverified(trust) => Err(unverified(id, trust)),
+    }
+}
+
+/// What a drive's entitlement says to the end of a lockdown's notice: whether the bucket keeps its
+/// unpaid hold, and the check that the drive is still as it was read.
+pub(crate) struct Standing {
+    /// Read-only for being unpaid - or not to be believed: a record that does not verify is no
+    /// payment, so the hold stays.
+    pub unpaid: bool,
+    /// The drive is still at the version read; none when there is no record to hold to.
+    pub unchanged: Option<azlin_proto::hrana::Check>,
+}
+
+/// The drive `id`'s [`Standing`], read as its MAC vouches for it.
+pub(crate) async fn standing<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: UnixSecs<WorkerClock>,
+) -> Result<Standing, Response> {
+    Ok(match check(svc, id, now).await? {
+        Checked::Gone => Standing {
+            unpaid: false,
+            unchanged: None,
+        },
+        Checked::Verified(read) => Standing {
+            unpaid: read.row.fields.status == "read_only",
+            unchanged: Some(read.row.unchanged()),
+        },
+        Checked::Unverified(trust) => {
+            // said in the log; the hold stays and the sweep pages
+            let _ = unverified(id, trust);
+            Standing {
+                unpaid: true,
+                unchanged: None,
+            }
+        }
+    })
+}
+
+/// [`rowsig::update_drive_in`] with the server's masters: the drive `id` changed by `change` (which
+/// says whether to write) in one transaction with `before` and `after`. A record that does not verify
+/// is an error ([`unverified`]), never written.
+pub(crate) async fn change_in<H: HttpPost>(
+    svc: &Service<H>,
+    now: UnixSecs<WorkerClock>,
+    id: &str,
+    before: &Tx,
+    after: &Tx,
+    change: impl Fn(&mut DriveFields) -> bool,
+) -> Result<DriveWrite, Response> {
+    let master = svc.current_master().await?;
+    let held = svc.verifying_masters(now.get()).await?;
+    let done = rowsig::update_drive_in(&svc.db, &master, &held, id, before, after, change)
+        .await
+        .map_err(db_err)?;
+    if let DriveWrite::Unverified(trust) = &done {
+        return Err(unverified(id, *trust));
+    }
+    Ok(done)
+}
+
+/// [`change_in`] with nothing around the drive's update.
+pub(crate) async fn change<H: HttpPost>(
+    svc: &Service<H>,
+    now: UnixSecs<WorkerClock>,
+    id: &str,
+    change: impl Fn(&mut DriveFields) -> bool,
+) -> Result<DriveWrite, Response> {
+    change_in(svc, now, id, &Tx::new(), &Tx::new(), change).await
+}
+
+/// A time of the Worker's clock (a `period_until`, a `now`) as the typed field holds it.
+pub(crate) fn day(n: i64) -> UnixSecs<WorkerClock> {
+    UnixSecs::new(n)
+}
+
+/// A tier's quota as the typed field holds it (a negative one is no size: 0, which the node's
+/// quota gate reads as no room).
+pub(crate) fn quota(n: i64) -> ByteSize {
+    ByteSize::from_i64(n).unwrap_or_default()
+}
+
+/// A drive whose record does not verify takes the unpaid hold on its bucket - the signed hold the
+/// nodes enforce, the bucket named by the id (the row's own `bucket` column is the forgery's) - and
+/// the row stays exactly as it is: MAC'd again it would be genuine. What the caller returns is the
+/// failure that pages: the tick's error events are what the watcher counts.
+pub(crate) async fn hold_unverified<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    trust: DriveTrust,
+) -> Response {
+    let failure = unverified(id, trust);
+    let Some(bucket) = azlin_proto::control::drive_bucket(id) else {
+        return failure;
+    };
+    // already held: not signed again every tick (a signed row is a new version)
+    let held = match rowsig::read_bucket(&svc.db, &bucket).await {
+        Ok(Some(row)) => row.holds.has(ReadOnlyWhy::Unpaid),
+        Ok(None) => return failure,
+        Err(e) => {
+            crate::log_err(&format!(
+                "drive {id}: its bucket did not read to hold it: {}",
+                crate::error_code(&db_err(e))
+            ));
+            return failure;
+        }
+    };
+    if !held {
+        let hold = |_: &mut azlin_proto::control::Bucket,
+                    holds: &mut azlin_proto::control::Holds| {
+            holds.hold(ReadOnlyWhy::Unpaid)
+        };
+        if let Err(e) = super::change_bucket(svc, &bucket, hold).await {
+            crate::log_err(&format!(
+                "drive {id}: the unpaid hold did not go on its bucket: {}",
+                crate::error_code(&e)
+            ));
+        }
+    }
+    failure
+}
+
+/// How many drive rows a tick's slice of the table holds at most: the id space is cut by the
+/// characters after `d_` into slices of about this many rows.
+pub(crate) const SLICE_ROWS: i64 = 1000;
+/// The tick's period, in seconds: which slice is read follows from it, so the whole table is read
+/// over [`slices`] ticks with no state kept between them.
+pub(crate) const TICK: Secs = Secs::new(300);
+/// The alphabet of an id after `d_` (lowercase base32, RFC 4648).
+const ID_CHARS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// How many slices a table of `rows` drives is read in when a slice holds `per` rows: one, then 32,
+/// then 1024 (the first one and two characters of the id).
+pub(crate) fn slices(rows: i64, per: i64) -> i64 {
+    let per = per.max(1);
+    if rows <= per {
+        1
+    } else if rows <= 32 * per {
+        32
+    } else {
+        1024
+    }
+}
+
+/// The ids `[from, to)` of slice `n` of `of` (`n` taken modulo `of`): `of` is 1, 32 or 1024.
+pub(crate) fn slice_bounds(n: i64, of: i64) -> (String, String) {
+    let n = n.rem_euclid(of.max(1));
+    let prefix: String = match of {
+        32 => vec![ID_CHARS[n as usize % 32] as char]
+            .into_iter()
+            .collect(),
+        1024 => [
+            ID_CHARS[(n / 32) as usize % 32],
+            ID_CHARS[(n % 32) as usize],
+        ]
+        .iter()
+        .map(|c| *c as char)
+        .collect(),
+        _ => String::new(),
+    };
+    // '~' sorts after every character of an id
+    (format!("d_{prefix}"), format!("d_{prefix}~"))
+}
+
+/// The tick's read of the drives' records (WO-1): the slice of the table that is this tick's, every
+/// row checked against its MAC. A row that does not verify takes the unpaid hold on its bucket
+/// ([`hold_unverified`]) and is the tick's failure, once per row; rows with no MAC while MACs are
+/// not required yet are counted in one line. A plant that moves a lapsed drive's period out or makes
+/// it active hides the drive from the selects of the unpaid hold and the lock; the MAC does not hide it.
+/// Failures go into `out`; an error is a read that did not run.
+pub(crate) async fn sweep<H: HttpPost>(
+    svc: &Service<H>,
+    now: UnixSecs<WorkerClock>,
+    out: &mut super::Sweep,
+) -> Result<(), Response> {
+    sweep_in(svc, now, out, SLICE_ROWS).await
+}
+
+/// [`sweep`] with slices of `per` rows (the tests cut a small table into slices).
+pub(crate) async fn sweep_in<H: HttpPost>(
+    svc: &Service<H>,
+    now: UnixSecs<WorkerClock>,
+    out: &mut super::Sweep,
+    per: i64,
+) -> Result<(), Response> {
+    let total = svc
+        .db
+        .query(
+            "select count(*) as n from drives where deleted_at is null",
+            vec![],
+        )
+        .await
+        .map_err(db_err)?
+        .first()
+        .map(|r| r.int("n").map_err(row_err))
+        .transpose()?
+        .unwrap_or(0);
+    let of = slices(total, per);
+    let (from, to) = slice_bounds((now.get() / TICK.to_i64()) % of, of);
+    let held = svc.verifying_masters(now.get()).await?;
+    let required = rowsig::drive_mac_required(&svc.db, &held)
+        .await
+        .map_err(db_err)?;
+    let rows = svc
+        .db
+        .query(
+            "select * from drives where deleted_at is null and id >= ? and id < ? order by id limit 5000",
+            azlin_proto::args![from, to],
+        )
+        .await
+        .map_err(db_err)?;
+    let mut unsigned = 0usize;
+    for r in rows.iter() {
+        let row = match DriveRow::of(&r) {
+            Ok(row) => row,
+            Err(e) => {
+                out.note("a drive's record does not read", Err(row_err(e)));
+                continue;
+            }
+        };
+        match row.trust(&held) {
+            DriveTrust::Signed => {}
+            DriveTrust::Unsigned if !required => unsigned += 1,
+            trust => {
+                let failure = hold_unverified(svc, &row.fields.id, trust).await;
+                out.note("a drive's record does not verify", Err(failure));
+            }
+        }
+    }
+    if unsigned > 0 {
+        crate::log_err(&format!(
+            "{unsigned} drive record(s) of this slice have no MAC yet: `azctl secrets sign-rows` MACs them and requires MACs"
+        ));
+    }
+    Ok(())
+}

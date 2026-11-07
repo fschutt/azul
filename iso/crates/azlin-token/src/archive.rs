@@ -152,40 +152,52 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 // ---- the lock --------------------------------------------------------------------------------
 
 /// The unpaid drives whose read-only time is over (the documented expiry: writable 14 days after
-/// the period, then read-only for 90): locked, once. The drive row first, guarded by its period
+/// the period, then read-only for 90): locked, once. The drive row first, guarded by its version
 /// so a drive paid meanwhile stays open, in one transaction with its row in the archive's index
 /// (no date: the archive is one offline copy, and no time of keeping is promised; nothing
 /// deletes it on its own, the owner 2026-10-29) and a line in its log; then its bucket row,
 /// signed, which makes the
 /// nodes serve it to nobody but the operator. A drive whose bucket did not take the lock (a
 /// failure in between) is found again and its bucket locked. Nothing is deleted. Run by the
-/// tick, a hundred at a time.
+/// tick, a hundred at a time. Each drive is judged as its MAC vouches for it (WO-1): the
+/// select only names the candidates.
 pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - LOCK_AFTER_SECS;
-    let sql = "select d.id, d.bucket, d.status, d.period_until from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
+    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     // one drive that cannot be locked does not hold the others back (MONEY-APPS-14)
     let mut sweep = drives::Sweep::default();
     for r in due.iter() {
-        let done = lock_one(svc, &r, now).await;
+        let done = match r.text("id") {
+            Ok(id) => lock_one(svc, &id, now).await,
+            Err(e) => Err(crate::row_err(e)),
+        };
         sweep.note("an unpaid drive's lock failed", done);
     }
     sweep.end()
 }
 
-/// One drive of [`lock_lapsed`]'s query.
-async fn lock_one<H: HttpPost>(
-    svc: &Service<H>,
-    r: &azlin_proto::hrana::Row<'_>,
-    now: i64,
-) -> Result<(), Response> {
-    let (id, bucket) = (
-        r.text("id").map_err(crate::row_err)?,
-        r.text("bucket").map_err(crate::row_err)?,
-    );
-    if !is_locked(&r.text("status").map_err(crate::row_err)?) {
-        let period_until = r.int("period_until").map_err(crate::row_err)?;
-        let locked = lock_rows(&svc.db, &id, &bucket, period_until, now)
+/// One drive of [`lock_lapsed`]'s query, as its MAC vouches for it: a record that does not verify
+/// is locked by nobody (its bucket takes the unpaid hold, [`drives::entitlement::hold_unverified`]).
+async fn lock_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
+    let read = match drives::entitlement::check(svc, id, drives::entitlement::day(now)).await? {
+        drives::entitlement::Checked::Gone => return Ok(()),
+        drives::entitlement::Checked::Verified(read) => read,
+        drives::entitlement::Checked::Unverified(trust) => {
+            return Err(drives::entitlement::hold_unverified(svc, id, trust).await)
+        }
+    };
+    let f = &read.row.fields;
+    if !is_locked(&f.status) {
+        // the read-only time over, on the period the MAC vouches for
+        let lapsed = matches!(f.status.as_str(), "active" | "read_only")
+            && f.period_until
+                .is_some_and(|p| p.get() < now - LOCK_AFTER_SECS);
+        if !lapsed {
+            return Ok(());
+        }
+        let master = svc.current_master().await?;
+        let locked = lock_rows(&svc.db, &master, &read.row, now)
             .await
             .map_err(db_err)?;
         if !locked {
@@ -193,32 +205,32 @@ async fn lock_one<H: HttpPost>(
         }
     }
     // the lock's own hold (K1-1): an operator's freeze or a lockdown under it holds on
-    drives::change_bucket(svc, &bucket, |_, holds| {
+    drives::change_bucket(svc, &f.bucket, |_, holds| {
         holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)
     })
     .await
 }
 
-/// The drive row's lock, its archive row and its log line in one transaction: all of them, or
-/// none when the drive was paid meanwhile (its period moved). Whether it locked.
+/// The drive row's lock (MAC'd, a compare-and-set on the version read), its archive row and its
+/// log line in one transaction: all of them, or none when the drive changed meanwhile (it was paid:
+/// its period moved). Whether it locked.
 async fn lock_rows<H: HttpPost>(
     db: &Client<H>,
-    drive: &str,
-    bucket: &str,
-    period_until: i64,
+    master: &MasterKey,
+    row: &rowsig::DriveRow,
     now: i64,
 ) -> Result<bool, HranaError> {
+    let (drive, bucket) = (row.fields.id.as_str(), row.fields.bucket.as_str());
+    let period_until = row.fields.period_until.map_or(0, |p| p.get());
     let locked_at = period_until + LOCK_AFTER_SECS;
     let detail = format!(
         "unpaid since {}: locked on {} and its files are moved to one offline copy; paying restores them (its owner proves the drive is theirs first)",
         azlin_proto::time::rfc3339(period_until),
         azlin_proto::time::rfc3339(locked_at),
     );
+    let (_, lock) = row.step(master, |f| f.status = ARCHIVED.into());
     let stmts = [
-        Stmt::new(
-            "update drives set status = 'archived' where id = ? and status in ('active', 'read_only') and period_until = ?",
-            args![drive, period_until],
-        ),
+        lock,
         Stmt::new(
             "insert or ignore into drive_archives(drive, bucket, locked_at, period_until, state) select ?, ?, ?, ?, 'locked' where changes() = 1",
             args![drive, bucket, locked_at, period_until],
@@ -240,15 +252,26 @@ pub(crate) fn logged_if_changed(drive: &str, now: i64, action: &str, detail: &st
 
 // ---- paying for a locked drive ---------------------------------------------------------------
 
-/// The statement that adds `period` to a drive's period. A locked drive's days count from its
-/// old period end, so the time it was kept unpaid is paid first, and it stays locked; any other
-/// drive's count from `tomorrow` when its period ran out, and it is open again. One statement,
-/// so a lock and a payment at the same moment never meet halfway.
-pub fn add_period(drive: &str, tomorrow: i64, period: azlin_proto::units::Secs) -> Stmt {
-    Stmt::new(
-        "update drives set period_until = case when status in ('archived', 'restore_pending') then coalesce(period_until, 0) else max(coalesce(period_until, 0), ?) end + ?, status = case when status in ('archived', 'restore_pending') then status else 'active' end where id = ?",
-        args![tomorrow, period.to_i64(), drive],
-    )
+/// Adds `period` to a drive's period (WO-1: the drive's row is MAC'd, so the sum is made here on the
+/// row as it was read and written with a compare-and-set on its version, not by the database on the
+/// row as it stands). A locked drive's days count from its old period end, so the time it was kept
+/// unpaid is paid first, and it stays locked; any other drive's count from `tomorrow` when its period
+/// ran out, and it is open again. The same arithmetic as the statement it replaced, which a test runs
+/// beside it in SQLite.
+pub fn add_period(f: &mut rowsig::DriveFields, tomorrow: i64, period: azlin_proto::units::Secs) {
+    let current = f.period_until.map_or(0, |t| t.get());
+    let locked = is_locked(&f.status);
+    let from = if locked {
+        current
+    } else {
+        current.max(tomorrow)
+    };
+    f.period_until = Some(drives::entitlement::day(
+        from.saturating_add(period.to_i64()),
+    ));
+    if !locked {
+        f.status = "active".into();
+    }
 }
 
 /// Whether a payment may go to `drive` now: a locked drive comes back only to its owner, so the
@@ -298,9 +321,11 @@ pub async fn restore_due<H: HttpPost>(
     }
     if a.released_at.is_none() {
         let master = svc.current_master().await?;
+        let held = svc.verifying_masters(now).await?;
         let opened = reopen(
             &svc.db,
             &master,
+            &held,
             &Reopen {
                 drive: &drive.id,
                 bucket: &drive.bucket,
@@ -325,12 +350,14 @@ pub async fn restore_due<H: HttpPost>(
         a.disk_path.as_deref().unwrap_or("?"),
     );
     let day = azlin_proto::time::day_start(now);
-    // the drive row decides: the log line only with it, the archive row's request day only once
+    // the drive row decides (MAC'd, a compare-and-set on the version the checks above read): the log
+    // line only with it, the archive row's request day only once
+    let master = svc.current_master().await?;
+    let (_, pending) = drive
+        .row()
+        .step(&master, |f| f.status = RESTORE_PENDING.into());
     let stmts = [
-        Stmt::new(
-            "update drives set status = 'restore_pending' where id = ? and status = 'archived'",
-            args![id],
-        ),
+        pending,
         logged_if_changed(id, now, "restore_pending", &detail),
         Stmt::new(
             "update drive_archives set state = 'restore_pending', restore_requested_at = ? where drive = ? and locked_at = ? and state = 'locked'",
@@ -364,9 +391,14 @@ pub struct Reopen<'a> {
 /// one transaction (ARCH27 K3-3): never an active, paid drive whose bucket stays locked for good
 /// (a run again finds the drive open and stops). Whether it opened: not when its period moved
 /// meanwhile (asked again, it does), nor when its live copy was dropped meanwhile (`live`).
+///
+/// The drive's row is MAC'd (WO-1): it is read here, checked against `held` and written with
+/// `master`'s MAC in the same transaction, a compare-and-set on the version read - a row that moved
+/// (a payment, the tick) is read again, and a row whose MAC does not verify is an error, never opened.
 pub async fn reopen<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
+    held: &[MasterKey],
     it: &Reopen<'_>,
     by: &str,
     now: i64,
@@ -378,41 +410,62 @@ pub async fn reopen<H: HttpPost>(
         "back: its files on the servers, paid until {}",
         azlin_proto::time::rfc3339(until)
     );
-    let mut with = Tx::new();
-    with.push(Stmt::new(
-        "update drives set status = 'active', period_until = ? where id = ? and status in ('archived', 'restore_pending') and period_until = ?",
-        args![until, it.drive, it.period_until],
-    ))
-    .check(Check::Changed(1), "the drive changed meanwhile");
-    if it.live {
-        with.check(
-            Check::Exists(
-                "select 1 from drive_archives where drive = ? and locked_at = ? and released_at is null".into(),
-                args![it.drive, it.locked_at],
+    for _ in 0..rowsig::CAS_TRIES {
+        let Some(read) = rowsig::read_drive(db, held, it.drive).await? else {
+            return Ok(false);
+        };
+        let trust = read.row.trust(held);
+        if !trust.allows(read.required) {
+            return Err(HranaError::Protocol(format!(
+                "drive {}: its record does not verify ({trust:?}); not opened",
+                it.drive
+            )));
+        }
+        let f = &read.row.fields;
+        // the drive as the caller saw it: locked, its period where it was
+        if !is_locked(&f.status) || f.period_until.map(|p| p.get()) != Some(it.period_until) {
+            return Ok(false);
+        }
+        let (_, open) = read.row.step(master, |f| {
+            f.status = "active".into();
+            f.period_until = Some(drives::entitlement::day(until));
+        });
+        let mut with = Tx::new();
+        with.cas(open, drives::entitlement::MOVED);
+        if it.live {
+            with.check(
+                Check::Exists(
+                    "select 1 from drive_archives where drive = ? and locked_at = ? and released_at is null".into(),
+                    args![it.drive, it.locked_at],
+                ),
+                "its live copy was dropped meanwhile",
+            );
+        }
+        with.extend([
+            Stmt::new(
+                "update drive_archives set state = 'restored', restored_at = ?, restored_by = ? where drive = ? and locked_at = ?",
+                args![day, by, it.drive, it.locked_at],
             ),
-            "its live copy was dropped meanwhile",
-        );
-    }
-    with.extend([
-        Stmt::new(
-            "update drive_archives set state = 'restored', restored_at = ?, restored_by = ? where drive = ? and locked_at = ?",
-            args![day, by, it.drive, it.locked_at],
-        ),
-        azlin_proto::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
-    ]);
-    // the lock's hold and the unpaid one lifted (it is paid): an operator's freeze or a lockdown
-    // holds on (K1-1)
-    let unlock = |_: &mut azlin_proto::control::Bucket, holds: &mut azlin_proto::control::Holds| {
-        holds.lift(azlin_proto::control::ReadOnlyWhy::Archived);
-        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
-    };
-    match rowsig::update_bucket_with(db, master, it.bucket, &with, unlock).await? {
-        rowsig::BucketWrite::Written { .. } => Ok(true),
-        rowsig::BucketWrite::Refused(_) => Ok(false),
-        rowsig::BucketWrite::NoBucket => {
-            Err(HranaError::Protocol(format!("no bucket {}", it.bucket)))
+            azlin_proto::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
+        ]);
+        // the lock's hold and the unpaid one lifted (it is paid): an operator's freeze or a lockdown
+        // holds on (K1-1)
+        let unlock = |_: &mut azlin_proto::control::Bucket,
+                      holds: &mut azlin_proto::control::Holds| {
+            holds.lift(azlin_proto::control::ReadOnlyWhy::Archived);
+            holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
+        };
+        match rowsig::update_bucket_with(db, master, it.bucket, &with, unlock).await? {
+            rowsig::BucketWrite::Written { .. } => return Ok(true),
+            // the drive moved after the read: judged again
+            rowsig::BucketWrite::Refused(why) if why == drives::entitlement::MOVED => {}
+            rowsig::BucketWrite::Refused(_) => return Ok(false),
+            rowsig::BucketWrite::NoBucket => {
+                return Err(HranaError::Protocol(format!("no bucket {}", it.bucket)))
+            }
         }
     }
+    Err(rowsig::conflict(&format!("drive {}", it.drive)))
 }
 
 // ---- the owner's proof ----------------------------------------------------------------------
@@ -646,8 +699,9 @@ async fn checkout_credit<H: HttpPost>(
 /// The credit paid in: the checkout's issued months move on by it (those months come as no
 /// period token any more), the drive's period moves on from its old end, its log says how many
 /// months of a payment were credited - never which payment (D37). One transaction, the
-/// checkout's count compared: a checkout that changed meanwhile credits nothing (503: prove it
-/// again). The months credited.
+/// checkout's count compared and the drive's row (MAC'd, WO-1) compared on its version: a checkout
+/// that changed meanwhile credits nothing (503: prove it again); a drive that moved is read again.
+/// The months credited.
 async fn pay_in<H: HttpPost>(
     svc: &Service<H>,
     drive: &str,
@@ -661,23 +715,45 @@ async fn pay_in<H: HttpPost>(
         "{} month(s) of a payment credited to the time it was kept",
         credit.take
     );
-    let stmts = [
-        Stmt::new(
-            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and status = 'approved' and tokens_issued = ?",
-            args![credit.take, credit.checkout_id.clone(), credit.issued],
-        ),
-        Stmt::new(
-            "update drives set period_until = coalesce(period_until, 0) + ? where id = ? and status in ('archived', 'restore_pending') and changes() = 1",
-            args![credit.take * INSTALMENT_SECS, drive],
-        ),
-        logged_if_changed(drive, now, "archive_paid", &detail),
-    ];
-    let rows = svc.db.transaction(&stmts).await.map_err(db_err)?;
-    if rows.get(1).map_or(0, |r| r.affected_rows) != 1 {
+    let again = || {
         let why = "the payment or the drive changed meanwhile; prove it again";
-        return Err(Response::error(503, "try_again", why));
+        Response::error(503, "try_again", why)
+    };
+    const CHECKOUT_MOVED: &str = "the checkout changed meanwhile";
+    for _ in 0..rowsig::CAS_TRIES {
+        let Some(read) =
+            drives::entitlement::read(svc, drive, drives::entitlement::day(now)).await?
+        else {
+            return Err(again());
+        };
+        // only a locked drive is credited from its old end
+        if !is_locked(&read.row.fields.status) {
+            return Err(again());
+        }
+        let master = svc.current_master().await?;
+        let (_, step) = read.row.step(&master, |f| {
+            let from = f.period_until.map_or(0, |p| p.get());
+            let to = from.saturating_add(credit.take * INSTALMENT_SECS);
+            f.period_until = Some(drives::entitlement::day(to));
+        });
+        let mut tx = Tx::new();
+        tx.cas(
+            Stmt::new(
+                "update checkouts set tokens_issued = tokens_issued + ? where id = ? and status = 'approved' and tokens_issued = ?",
+                args![credit.take, credit.checkout_id.clone(), credit.issued],
+            ),
+            CHECKOUT_MOVED,
+        );
+        tx.cas(step, drives::entitlement::MOVED);
+        tx.push(logged_if_changed(drive, now, "archive_paid", &detail));
+        match svc.db.commit(&tx).await {
+            Ok(_) => return Ok(credit.take),
+            Err(TxError::Refused(why)) if why == drives::entitlement::MOVED => {}
+            Err(TxError::Refused(_)) => return Err(again()),
+            Err(TxError::Failed(e)) => return Err(db_err(e)),
+        }
     }
-    Ok(credit.take)
+    Err(again())
 }
 
 /// `POST /v1/drives/{id}/archive/proof` (the drive token, an [`ArchiveProof`]): one of the

@@ -200,8 +200,8 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
         "tables with an unsigned column that decides vs UNSIGNED_ACTED_ON"
     );
     assert!(
-        UNSIGNED_ACTED_ON.len() <= 2,
-        "UNSIGNED_ACTED_ON only shrinks (2 at the start of round 30)"
+        UNSIGNED_ACTED_ON.len() <= 1,
+        "UNSIGNED_ACTED_ON only shrinks (2 at the start of round 30; drives left it with its MAC, WO-1)"
     );
 }
 
@@ -264,7 +264,7 @@ fn a_table_with_a_signature_column_says_what_signs_it() {
                 || c.name.ends_with("_sig")
         });
         let row = table(&t.name).unwrap_or_else(|| panic!("{}", t.name));
-        if signed && row.name != "drives" {
+        if signed {
             assert!(
                 !matches!(row.auth, Auth::Advisory | Auth::RoleOnly),
                 "{}: has a signature column but is {:?}",

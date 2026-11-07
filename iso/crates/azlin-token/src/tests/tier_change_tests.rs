@@ -8,7 +8,7 @@ use super::*;
 use azlin_contract::{RedeemAnswer, RedeemRefusal, Rfc3339, StoredBytes};
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, rows, T};
+use crate::drives::pending_tests::{body_of, call, rows, steps, T};
 use crate::tests::{ready, scripted_failing, Row};
 
 const DAY: i64 = 86_400;
@@ -100,11 +100,6 @@ fn spent(committed: &std::sync::Mutex<Vec<String>>) -> bool {
         .any(|q| q.contains("into period_tokens"))
 }
 
-fn statement<'a>(sent: &'a [J], start: &str) -> Option<&'a J> {
-    sent.iter()
-        .find(|s| s["sql"].as_str().is_some_and(|q| q.starts_with(start)))
-}
-
 /// Without a price ladder the days are credited by the tiers' sizes: 100 GB's remaining days
 /// are a tenth as many of 1 TB.
 #[test]
@@ -131,15 +126,23 @@ fn a_bigger_tier_is_taken_at_once_with_the_remaining_days_credited() {
         Some(u32::try_from(credited / DAY).unwrap())
     );
     assert!(spent(&committed));
-    let sent = sent.lock().unwrap().clone();
-    let update = statement(&sent, "update drives set tier").expect("the change");
-    let sql = update["sql"].as_str().unwrap();
-    assert!(
-        sql.contains("where id = ? and tier = ?"),
-        "only from the tier it was: {sql}"
+    // the drive's row (MAC'd, WO-1): the new tier and quota, the credited period, open, written
+    // only over the version the plan was made from - and the plan itself only for the tier and the
+    // period the drive had (a drive that moved is a drive that changed)
+    let moved = steps(&sent);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(
+        (
+            moved[0].tier.as_str(),
+            moved[0].quota_bytes,
+            moved[0].status.as_str(),
+            moved[0].period_until,
+            moved[0].was
+        ),
+        ("1TB", 1000 * GB, "active", Some(until), 0),
+        "{moved:?}"
     );
-    assert_eq!(update["args"][0]["value"], json!("1TB"));
-    assert_eq!(update["args"][2]["value"], json!(until.to_string()));
+    let sent = sent.lock().unwrap().clone();
     // the bucket's quota follows, signed
     assert!(
         sent.iter().any(|s| s["sql"]
@@ -247,34 +250,34 @@ fn a_smaller_tier_that_fits_is_taken_at_the_period_end() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["tier"], "50GB");
     assert!(spent(&committed));
-    let sent = sent.lock().unwrap().clone();
-    let update = statement(&sent, "update drives set tier").expect("the change");
-    let sql = update["sql"].as_str().unwrap();
-    // the paid period's end, then the new tier's month, added by the database
-    assert!(
-        sql.contains("period_until = max(coalesce(period_until, 0), ?) + ?"),
-        "{sql}"
-    );
-    // TESTREVIEW27 (tier_change_tests.rs:220): the new tier's quota and one month from the end
-    // of the paid period, only over the drive as it was (a 100 GB drive)
-    let args: Vec<String> = update["args"]
-        .as_array()
-        .expect("arguments")
-        .iter()
-        .map(|a| a["value"].as_str().unwrap_or("").to_string())
-        .collect();
+    // TESTREVIEW27 (tier_change_tests.rs:220), WO-1: the paid period's end, then the new tier's
+    // month, made from the row as read (a 100 GB drive paid until T + 30 days) and written over its
+    // version: the new tier's quota and one month from the end of the paid period
+    let moved = steps(&sent);
+    assert_eq!(moved.len(), 1, "{moved:?}");
     let tomorrow = azlin_proto::time::day_start(near_end) + DAY;
+    assert!(
+        tomorrow < T + 30 * DAY,
+        "the paid period's end is the later"
+    );
     assert_eq!(
-        args,
-        [
-            "50GB".to_string(),
-            (50 * GB).to_string(),
-            tomorrow.to_string(),
-            "2592000".to_string(),
-            "d_x".to_string(),
-            "100GB".to_string(),
-        ],
-        "{update}"
+        (
+            moved[0].tier.as_str(),
+            moved[0].quota_bytes,
+            moved[0].status.as_str(),
+            moved[0].period_until,
+            moved[0].drive.as_str(),
+            moved[0].was
+        ),
+        (
+            "50GB",
+            50 * GB,
+            "active",
+            Some(T + 30 * DAY + 2_592_000),
+            "d_x",
+            0
+        ),
+        "{moved:?}"
     );
 }
 
@@ -321,13 +324,14 @@ fn a_token_of_another_tier_without_a_change_buys_its_worth() {
     let r = ready(svc.handle(redeem(&token("1TB")), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(spent(&committed));
-    let sent = sent.lock().unwrap().clone();
-    let update = statement(&sent, "update drives set period_until").expect("the credit");
+    let moved = steps(&sent);
+    assert_eq!(moved.len(), 1, "the credit: {moved:?}");
     assert_eq!(
-        update["args"][1]["value"],
-        json!((300 * DAY).to_string()),
-        "{update}"
+        moved[0].period_until,
+        Some(T + 30 * DAY + 300 * DAY),
+        "ten months' days, added to the paid period: {moved:?}"
     );
+    assert_eq!(moved[0].tier, "100GB", "the drive's own tier");
 }
 
 /// ARCH27 K1-3 (TESTREVIEW27 tier_change_tests.rs:163): the downgrade checked the held bytes
@@ -408,14 +412,9 @@ fn a_bigger_tier_credits_the_remaining_days_at_the_ladders_prices() {
         let r = ready(svc.handle(redeem(&body), now));
         assert_eq!(r.status, 200, "{}", body_of(&r));
         assert!(spent(&committed));
-        let sent = sent.lock().unwrap().clone();
-        let update = statement(&sent, "update drives set tier")
-            .expect("the change")
-            .clone();
-        let until: i64 = update["args"][2]["value"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .expect("the new period end");
+        let moved = steps(&sent);
+        assert_eq!(moved.len(), 1, "the change: {moved:?}");
+        let until: i64 = moved[0].period_until.expect("the new period end");
         (until, body_of(&r))
     };
     let tomorrow = azlin_proto::time::day_start(T) + DAY;

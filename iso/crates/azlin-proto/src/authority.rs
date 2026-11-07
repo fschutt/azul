@@ -270,12 +270,6 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
         basis: Basis::Open("X-AR2-A4"),
         why: "a node token can set a signed restore's status to done and the leader works only 'queued' rows; the leader is to decide from its replica (RF18, B30-N-OFFSITE)",
     },
-    Allow {
-        table: "drives",
-        used: None,
-        basis: Basis::Open("WO-1"),
-        why: "status, tier, quota_bytes and period_until decide the unpaid hold and carry no MAC (B30-T-SCHEMA)",
-    },
 ];
 
 /// Every table of `iso/schema/control.sql`, with what the roles hold on it today.
@@ -651,11 +645,14 @@ pub const TABLES: &[Table] = &[
         &[],
         &[Use::Authorize],
     ),
+    // WO-1: the entitlement (tier, quota, status, period_until) carries a MAC with the row's
+    // version (rowsig::drive_msg); the token server reads it only as that vouches for it and its
+    // tick reads the whole table against it (token/drives/entitlement.rs)
     row(
         "drives",
         GRANTS_NONE_NONE,
-        Auth::RoleOnly,
-        &["status", "tier", "quota_bytes", "period_until"],
+        Auth::MasterMac,
+        &[],
         &[Use::Authorize, Use::Money],
     ),
     row(

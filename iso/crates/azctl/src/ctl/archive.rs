@@ -572,16 +572,30 @@ pub struct Facts {
     pub archive: Option<ArchiveRow>,
 }
 
-const FACTS_SQL: &str = "select d.id, d.bucket, d.status, d.tier, d.quota_bytes, d.period_until, d.block_id, b.block_id as bucket_block, b.read_only as bucket_read_only, b.read_only_reason as bucket_reason, b.retention_days as bucket_retention, k.endpoint as block_endpoint from drives d left join buckets b on b.name = d.bucket left join blocks k on k.id = coalesce(b.block_id, d.block_id) where d.id = ? and d.deleted_at is null";
+const FACTS_SQL: &str = "select d.id, d.bucket, d.status, d.tier, d.quota_bytes, d.period_until, d.version, d.mac, d.block_id, b.block_id as bucket_block, b.read_only as bucket_read_only, b.read_only_reason as bucket_reason, b.retention_days as bucket_retention, k.endpoint as block_endpoint from drives d left join buckets b on b.name = d.bucket left join blocks k on k.id = coalesce(b.block_id, d.block_id) where d.id = ? and d.deleted_at is null";
 const ARCHIVE_SQL: &str =
     "select * from drive_archives where drive = ? order by locked_at desc limit 1";
 
-/// The facts of `drive`.
+/// The facts of `drive`. Its entitlement (status, tier, quota, period) is read only as its MAC
+/// vouches for it (WO-1): the steps that follow - an export, a check, the release that drops the
+/// live copy, an import - are decided from it, and a row a control-database writer changed is
+/// refused here, never acted on.
 pub async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<Facts> {
     let rows = ctl.client.query(FACTS_SQL, args![drive]).await?;
     let r = rows
         .first()
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))?;
+    let held = ctl.token_masters()?;
+    let trust = azlin_proto::rowsig::DriveRow::of(&r)?.trust(&held);
+    let required = azlin_proto::rowsig::drive_mac_required(&ctl.client, &held).await?;
+    if !trust.allows(required) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "drive {drive}: its record's MAC does not verify ({trust:?}); nothing is done on a record a database writer may have changed - find out who wrote it; `azctl secrets sign-rows` MACs the rows a held master vouched for"
+            ),
+        ));
+    }
     let archive = ctl.client.query(ARCHIVE_SQL, args![drive]).await?;
     Ok(Facts {
         drive: r.str("id"),
@@ -1641,6 +1655,7 @@ pub async fn import(
         );
         return Err(out::err(out::FAILED, why));
     }
+    let held = ctl.token_masters()?;
     let master = ctl.token_master()?;
     let t = now();
     let by = operator();
@@ -1653,7 +1668,7 @@ pub async fn import(
         // brought back and read back by this import
         live: false,
     };
-    let opened = azlin_token::archive::reopen(&ctl.client, &master, &it, &by, t).await?;
+    let opened = azlin_token::archive::reopen(&ctl.client, &master, &held, &it, &by, t).await?;
     if !opened {
         return Err(out::err(
             out::FAILED,

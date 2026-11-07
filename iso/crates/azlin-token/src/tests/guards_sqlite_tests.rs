@@ -7,7 +7,8 @@ use serde_json::json;
 
 use crate::drives::pending_tests::{body_of, call, T};
 use crate::sqlite_db::{
-    change_bucket, seed_drive, seed_second_drive, sqlite_service, unwritable_bucket, Sqlite,
+    change_bucket, seed_drive, seed_second_drive, seeded, signed_drive_sql,
+    sqlite_service, unwritable_bucket, Sqlite,
 };
 use crate::tests::ready;
 use azlin_proto::control::ReadOnlyWhy;
@@ -146,9 +147,11 @@ fn k2_18_a_payment_landing_before_the_refreshs_step_keeps_the_drive_writable() {
     let lapsed = T - 20 * DAY;
     seed_drive(&db, "active", lapsed, T);
     let paid = T + 30 * DAY;
+    // the payment is a signed write of the drive's row (WO-1): it moves the version the refresh's
+    // step is a compare-and-set on
     db.interleave(
-        "update drives set status = 'read_only'",
-        &format!("update drives set period_until = {paid} where id = 'd_x'"),
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("active", paid), 1),
     );
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -421,27 +424,53 @@ fn a_voided_or_spent_voucher_adds_no_days() {
     }
 }
 
-/// TESTREVIEW27 (archive_tests.rs:762, redeem_tests.rs:91): the period arithmetic as the
-/// database runs it. A locked drive's month counts from its old period end and it stays locked;
-/// a lapsed one counts from tomorrow and opens; a paid one adds to its period. A guarded step
-/// that changed nothing writes no log line.
+/// The statement `archive::add_period` was before WO-1: the database added the period to the row
+/// as it stood. It stays here as the ORACLE of the arithmetic that moved into Rust (the drive's row
+/// is MAC'd now, so the sum is made on the row as read and written with a compare-and-set).
+const ADD_PERIOD_SQL: &str = "update drives set period_until = case when status in ('archived', 'restore_pending') then coalesce(period_until, 0) else max(coalesce(period_until, 0), ?) end + ?, status = case when status in ('archived', 'restore_pending') then status else 'active' end where id = ?";
+
+/// TESTREVIEW27 (archive_tests.rs:762, redeem_tests.rs:91), WO-1: the period arithmetic as the
+/// database ran it ([`ADD_PERIOD_SQL`]) and as Rust makes it now, on every kind of drive. A locked
+/// drive's month counts from its old period end and it stays locked; a lapsed one counts from
+/// tomorrow and opens; a paid one adds to its period; none yet counts from tomorrow. A guarded
+/// step that changed nothing writes no log line.
 #[test]
-fn the_period_is_added_by_the_database_as_each_drive_stands() {
+fn the_period_is_added_in_rust_as_the_database_added_it() {
     let tomorrow = T + DAY;
     let month = 30 * DAY;
     for (status, was, want, after) in [
-        ("archived", T - 120 * DAY, T - 120 * DAY + month, "archived"),
-        ("read_only", T - 20 * DAY, tomorrow + month, "active"),
-        ("active", T + 10 * DAY, T + 10 * DAY + month, "active"),
+        ("archived", Some(T - 120 * DAY), T - 120 * DAY + month, "archived"),
+        ("restore_pending", Some(T - 100 * DAY), T - 100 * DAY + month, "restore_pending"),
+        ("archived", None, month, "archived"),
+        ("read_only", Some(T - 20 * DAY), tomorrow + month, "active"),
+        ("active", Some(T + 10 * DAY), T + 10 * DAY + month, "active"),
+        ("active", None, tomorrow + month, "active"),
+        ("pool", Some(T - 20 * DAY), tomorrow + month, "active"),
     ] {
+        // the database's way, the oracle
         let (svc, db) = sqlite_service();
-        seed_drive(&db, status, was, T);
-        let add =
-            crate::archive::add_period("d_x", tomorrow, azlin_proto::units::Days::new(30).secs());
-        ready(svc.db.execute(&add.sql, add.args)).unwrap();
-        assert_eq!(period(&db), want, "{status}");
-        let now = db.column("select status from drives where id = 'd_x'");
-        assert_eq!(now[0].as_deref(), Some(after), "{status}");
+        seed_drive(&db, status, was.unwrap_or(0), T);
+        if was.is_none() {
+            db.exec("update drives set period_until = null where id = 'd_x'");
+        }
+        ready(svc.db.execute(
+            ADD_PERIOD_SQL,
+            azlin_proto::args![tomorrow, month, "d_x"],
+        ))
+        .unwrap();
+        assert_eq!(period(&db), want, "{status} {was:?}: the oracle");
+        let by_sql = db.column("select status from drives where id = 'd_x'");
+        assert_eq!(by_sql[0].as_deref(), Some(after), "{status}: the oracle");
+        // Rust's way
+        let mut f = seeded(status, 0);
+        f.period_until = was.map(azlin_proto::units::UnixSecs::new);
+        crate::archive::add_period(&mut f, tomorrow, azlin_proto::units::Days::new(30).secs());
+        assert_eq!(
+            f.period_until.map(|p| p.get()),
+            Some(want),
+            "{status} {was:?}: the period"
+        );
+        assert_eq!(f.status, after, "{status} {was:?}: the status");
     }
     // a step guarded by a period that moved changes nothing, and logs nothing
     let (svc, db) = sqlite_service();
@@ -597,10 +626,7 @@ fn a_read_only_drive_paid_while_the_tick_ran_keeps_its_bucket_writable() {
     seed_drive(&db, "read_only", lapsed, T);
     db.interleave(
         "update buckets set",
-        &format!(
-            "update drives set status = 'active', period_until = {} where id = 'd_x'",
-            T + 30 * DAY
-        ),
+        &signed_drive_sql(&seeded("active", T + 30 * DAY), 1),
     );
     ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
     assert_eq!(
@@ -892,8 +918,8 @@ fn a_drive_paid_while_the_tick_ran_stays_writable() {
     let (svc, db) = sqlite_service();
     seed_drive(&db, "active", lapsed, T);
     db.interleave(
-        "update drives set status = 'read_only'",
-        &format!("update drives set period_until = {paid} where id = 'd_x'"),
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("active", paid), 1),
     );
     ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
     assert_eq!(period(&db), paid, "the payment landed meanwhile");
@@ -981,8 +1007,8 @@ fn a_drive_paid_while_the_tick_ran_is_not_locked() {
     let (svc, db) = sqlite_service();
     seed_drive(&db, "read_only", lapsed, T);
     db.interleave(
-        "update drives set status = 'archived'",
-        &format!("update drives set status = 'active', period_until = {paid} where id = 'd_x'"),
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("active", paid), 1),
     );
     ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
     assert_eq!(period(&db), paid, "the payment landed meanwhile");

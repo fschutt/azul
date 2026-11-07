@@ -672,6 +672,35 @@ pub(crate) fn seed_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
     ));
 }
 
+/// The entitlement [`seed_drive`] gives drive `d_x`: `status`, paid until `period_until`.
+pub(crate) fn seeded(status: &str, period_until: i64) -> azlin_proto::rowsig::DriveFields {
+    azlin_proto::rowsig::DriveFields {
+        id: "d_x".into(),
+        bucket: "d-x".into(),
+        tier: "100GB".into(),
+        quota_bytes: azlin_proto::units::ByteSize::from_i64(1i64 << 30).unwrap_or_default(),
+        status: status.into(),
+        period_until: Some(azlin_proto::units::UnixSecs::new(period_until)),
+    }
+}
+
+/// The SQL of the write that makes drive `d_x` look like `f` at `version`, MAC'd as the token
+/// server MACs it (WO-1): another request's change landing between a read and a write
+/// ([`Sqlite::interleave`]), or a drive row the server wrote earlier. A raw `update` of a row that
+/// has a version would leave a MAC that no longer verifies.
+pub(crate) fn signed_drive_sql(f: &azlin_proto::rowsig::DriveFields, version: i64) -> String {
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let mac = azlin_proto::rowsig::row_mac(&master, &azlin_proto::rowsig::drive_msg(f, version));
+    format!(
+        "update drives set tier = '{}', quota_bytes = {}, status = '{}', period_until = {}, version = {version}, mac = '{mac}' where id = '{}'",
+        f.tier,
+        f.quota_bytes.get(),
+        f.status,
+        f.period_until.map_or("null".to_string(), |p| p.get().to_string()),
+        f.id
+    )
+}
+
 /// A second drive `d_y` (bucket `d-y` on block 1, the block [`seed_drive`] made) in `status`, paid
 /// until `period_until`, with its owner's member: the rows as the server writes them, signed by the
 /// test server's master, at `t`. For the tests of a sweep over several drives.

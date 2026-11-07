@@ -398,7 +398,7 @@ fn x_ar1_8_an_aged_slot_taken_meanwhile_retires_nothing() {
     let (svc, db) = sqlite_service();
     aged_pool_x(&db, 0);
     db.interleave(
-        "update drives set status = 'retired'",
+        "update drives set tier = ?",
         "delete from drive_pool where slot = 'p_old'",
     );
     ready(pool::ensure_pools(&svc, T0));
@@ -407,6 +407,80 @@ fn x_ar1_8_an_aged_slot_taken_meanwhile_retires_nothing() {
         db.count("from drives where id = 'd_x' and status = 'pool'"),
         1,
         "the drive is still a pool drive"
+    );
+    assert_eq!(
+        db.count("from buckets where name = 'd-x' and deleted_at is not null"),
+        0
+    );
+}
+
+/// WO-1: a retired pool drive is a signed row (status `retired`, the version one more) with its
+/// deletion mark; the retirement of a drive whose record does not verify retires nothing - its slot,
+/// its drive and its bucket stay as they are, for the tick's sweep of the drives' records to page.
+#[test]
+fn wo_1_a_retired_pool_drive_is_a_signed_row_and_a_forged_one_is_left() {
+    use crate::drives::entitlement_tests::{row_of, trust};
+    use crate::sqlite_db::{seeded, signed_drive_sql};
+    let (svc, db) = sqlite_service();
+    aged_pool_x(&db, 0);
+    ready(pool::ensure_pools(&svc, T0));
+    retirement_holds(&db).expect("whole");
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("retired", 1, rowsig::DriveTrust::Signed)
+    );
+    // a pool drive MAC'd by the server whose tier a writer raised
+    let (svc, db) = sqlite_service();
+    aged_pool_x(&db, 0);
+    let day = today() - pool::POOL_MAX_AGE_DAYS.to_i64() - 1;
+    db.exec(&signed_drive_sql(
+        &seeded("pool", pool::pool_period_until(day)),
+        1,
+    ));
+    db.exec("update drives set tier = '10TB' where id = 'd_x'");
+    ready(pool::ensure_pools(&svc, T0));
+    assert_eq!(
+        db.count("from drive_pool where slot = 'p_old'"),
+        1,
+        "the slot stays"
+    );
+    assert_eq!(
+        db.count("from drives where id = 'd_x' and status = 'pool' and deleted_at is null"),
+        1,
+        "the drive is left as the writer left it"
+    );
+    assert_eq!(
+        db.count("from buckets where name = 'd-x' and deleted_at is not null"),
+        0
+    );
+}
+
+/// WO-1: a pool drive handed out between the retirement's read and its commit moved the drive's
+/// version: the retirement reads it again, finds no pool drive, and deletes only the slot nobody
+/// can use (the drive stays, signed as the hand-out left it).
+#[test]
+fn wo_1_a_pool_drive_handed_out_meanwhile_loses_only_its_slot() {
+    use crate::drives::entitlement_tests::{row_of, trust};
+    use crate::sqlite_db::{seeded, signed_drive_sql};
+    let (svc, db) = sqlite_service();
+    aged_pool_x(&db, 0);
+    let day = today() - pool::POOL_MAX_AGE_DAYS.to_i64() - 1;
+    let period = pool::pool_period_until(day);
+    db.exec(&signed_drive_sql(&seeded("pool", period), 1));
+    // its first refresh: active, a signed write at the next version
+    db.interleave(
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("active", period), 2),
+    );
+    ready(pool::ensure_pools(&svc, T0));
+    db.assert_spent();
+    assert_eq!(db.count("from drive_pool where slot = 'p_old'"), 0);
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("active", 2, rowsig::DriveTrust::Signed),
+        "the drive somebody holds is untouched"
     );
     assert_eq!(
         db.count("from buckets where name = 'd-x' and deleted_at is not null"),

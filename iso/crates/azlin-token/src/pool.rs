@@ -295,7 +295,21 @@ pub async fn provision<H: HttpPost>(
             read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
         };
         stmts.push(rowsig::bucket_insert(&master, &row));
-        stmts.push(Stmt::new("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'pool',?,?)", args![id.clone(), bucket, block_id, tier.clone(), quota, until, at]));
+        // the drive's entitlement is MAC'd from its first row (WO-1)
+        let fields = rowsig::DriveFields {
+            id: id.clone(),
+            bucket: bucket.clone(),
+            tier: tier.clone(),
+            quota_bytes: drives::entitlement::quota(quota),
+            status: "pool".into(),
+            period_until: Some(drives::entitlement::day(until)),
+        };
+        stmts.push(rowsig::drive_insert(
+            &master,
+            &fields,
+            block_id,
+            drives::entitlement::day(at),
+        ));
         // MAC'd like every family (AZLINSEC17 F25)
         let owner = FamilyRow {
             family,
@@ -495,7 +509,9 @@ async fn aged_page<H: HttpPost>(
 
 /// One aged slot, retired in one transaction: the slot taken (a `cas`: an approval, a voucher or
 /// another server's retirement that took it first refuses the whole), the drive retired while it is
-/// still a pool drive, and the bucket's deletion mark, signed, with them.
+/// still a pool drive (its row MAC'd, a compare-and-set on the version read: WO-1), and the bucket's
+/// deletion mark, signed, with them. A drive whose record does not verify is left as it is - the
+/// tick's sweep of the drives' records pages it.
 async fn retire_one<H: HttpPost>(
     svc: &Service<H>,
     slot: &str,
@@ -503,27 +519,49 @@ async fn retire_one<H: HttpPost>(
     bucket: &str,
     at: i64,
 ) -> Result<(), Response> {
-    let mut tx = Tx::new();
-    tx.cas(Stmt::new(DELETE_SLOT, args![slot]), SLOT_TAKEN);
-    tx.cas(
-        Stmt::new(
-            "update drives set status = 'retired', deleted_at = ? where id = ? and status = 'pool'",
+    for _ in 0..rowsig::CAS_TRIES {
+        let read = match drives::entitlement::check(svc, id, drives::entitlement::day(at)).await? {
+            drives::entitlement::Checked::Verified(read) => Some(read),
+            drives::entitlement::Checked::Gone => None,
+            drives::entitlement::Checked::Unverified(trust) => {
+                let _ = drives::entitlement::unverified(id, trust);
+                return Ok(());
+            }
+        };
+        // handed out meanwhile (or gone): a slot nobody can use goes alone, the drive stays
+        let Some(read) = read.filter(|r| r.row.fields.status == "pool") else {
+            return retire_refused(svc, slot, NOT_POOL).await;
+        };
+        let master = svc.current_master().await?;
+        let (_, retired) = read.row.step(&master, |f| f.status = "retired".into());
+        let mut tx = Tx::new();
+        tx.cas(Stmt::new(DELETE_SLOT, args![slot]), SLOT_TAKEN);
+        tx.cas(retired, drives::entitlement::MOVED);
+        tx.push(Stmt::new(
+            "update drives set deleted_at = ? where id = ?",
             args![at, id],
-        ),
-        NOT_POOL,
-    );
-    let written = drives::change_bucket_with(svc, bucket, &tx, |b, _| b.deleted_at = Some(at));
-    match written.await? {
-        BucketWrite::Written { .. } => Ok(()),
-        // no bucket row to mark (it is the slot and the drive that make a pool drive): the rest
-        // of the retirement still goes in
-        BucketWrite::NoBucket => match svc.db.commit(&tx).await {
-            Ok(_) => Ok(()),
-            Err(TxError::Refused(why)) => retire_refused(svc, slot, &why).await,
-            Err(e @ TxError::Failed(_)) => Err(tx_err(e)),
-        },
-        BucketWrite::Refused(why) => retire_refused(svc, slot, &why).await,
+        ));
+        let written = drives::change_bucket_with(svc, bucket, &tx, |b, _| b.deleted_at = Some(at));
+        match written.await? {
+            BucketWrite::Written { .. } => return Ok(()),
+            // no bucket row to mark (it is the slot and the drive that make a pool drive): the rest
+            // of the retirement still goes in
+            BucketWrite::NoBucket => match svc.db.commit(&tx).await {
+                Ok(_) => return Ok(()),
+                Err(TxError::Refused(why)) if why == drives::entitlement::MOVED => {}
+                Err(TxError::Refused(why)) => return retire_refused(svc, slot, &why).await,
+                Err(e @ TxError::Failed(_)) => return Err(tx_err(e)),
+            },
+            // the drive moved after the read (a first refresh handed it out): judged again
+            BucketWrite::Refused(why) if why == drives::entitlement::MOVED => {}
+            BucketWrite::Refused(why) => return retire_refused(svc, slot, &why).await,
+        }
     }
+    Err(Response::error(
+        503,
+        "try_again",
+        "a pool drive kept changing under its retirement",
+    ))
 }
 
 /// A retirement a check of its transaction refused: nothing of it was written. A slot taken

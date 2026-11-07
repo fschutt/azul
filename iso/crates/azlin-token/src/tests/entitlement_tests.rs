@@ -1,0 +1,643 @@
+//! WO-1 (REVIEW-CONTROL RC5, MONEY-APPS finding 1), on Turso's SQL: a drive's tier, quota, status and
+//! paid-until day carry a MAC and the row's version. Whoever could write the control database set a
+//! far `period_until` (or `status = 'active'`) and a lapsed drive was never held: free storage. The
+//! token server reads a drive only as its MAC vouches for it (a row that does not verify is refused
+//! and never MAC'd again), changes it only with a compare-and-set on its version, and its tick reads
+//! the whole table against the MACs, because a plant that hides a drive from the tick's selects is
+//! exactly what the selects cannot find. A child of `drives`, whose private helpers it reaches.
+
+use azlin_proto::control::ReadOnlyWhy;
+use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig::{self, DriveFields, DriveRow, DriveTrust};
+use serde_json::json;
+
+use super::entitlement;
+use crate::drives::pending_tests::{body_of, call, T};
+use crate::races_sqlite_tests::{master, one};
+use crate::sqlite_db::{
+    seed_drive, seed_second_drive, seeded, signed_drive_sql, sqlite_service, Sqlite,
+};
+use crate::tests::ready;
+use crate::{Response, Service};
+
+const DAY: i64 = 86_400;
+/// A period no payment made: what a writer sets to keep a lapsed drive "paid".
+const FAR: i64 = 9_999_999_999;
+
+/// Drive `d_x` as the token server wrote it (WO-1): in `status`, paid until `period_until`, its row
+/// at version 1 with the MAC of a master the server holds.
+fn signed(status: &str, period_until: i64) -> (Service<Sqlite>, Sqlite) {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, status, period_until, T);
+    db.exec(&signed_drive_sql(&seeded(status, period_until), 1));
+    (svc, db)
+}
+
+/// `GET /v1/drives/d_x` with the owner's token: what any request that loads the drive meets.
+fn info(svc: &Service<Sqlite>) -> Response {
+    ready(svc.handle(call("GET", "/v1/drives/d_x", ""), T))
+}
+
+/// The columns of `d_x`'s row a writer or the server changes, as stored.
+fn stored(db: &Sqlite) -> Vec<Option<String>> {
+    [
+        "status",
+        "period_until",
+        "version",
+        "mac",
+        "tier",
+        "quota_bytes",
+    ]
+    .iter()
+    .map(|c| one(db, &format!("select {c} from drives where id = 'd_x'")))
+    .collect()
+}
+
+/// `d_x`'s row as the database holds it, for the MAC to be checked.
+pub(crate) fn row_of(db: &Sqlite) -> DriveRow {
+    let text = |c: &str| one(db, &format!("select {c} from drives where id = 'd_x'"));
+    let int = |c: &str| text(c).and_then(|v| v.parse::<i64>().ok());
+    DriveRow {
+        fields: DriveFields {
+            id: "d_x".into(),
+            bucket: text("bucket").unwrap_or_default(),
+            tier: text("tier").unwrap_or_default(),
+            quota_bytes: azlin_proto::units::ByteSize::from_i64(int("quota_bytes").unwrap_or(-1))
+                .unwrap_or_default(),
+            status: text("status").unwrap_or_default(),
+            period_until: int("period_until").map(azlin_proto::units::UnixSecs::new),
+        },
+        version: int("version").unwrap_or(-1),
+        mac: text("mac"),
+    }
+}
+
+/// What the MAC of `d_x`'s row says of it under the test master.
+pub(crate) fn trust(db: &Sqlite) -> DriveTrust {
+    row_of(db).trust(&[master()])
+}
+
+/// `(read_only, read_only_reason)` of the bucket `d-x` the nodes read.
+fn bucket_state(db: &Sqlite) -> (String, Option<String>) {
+    (
+        one(db, "select read_only from buckets where name = 'd-x'").unwrap_or_default(),
+        one(
+            db,
+            "select read_only_reason from buckets where name = 'd-x'",
+        ),
+    )
+}
+
+fn bucket_version(db: &Sqlite) -> Option<String> {
+    one(db, "select version from buckets where name = 'd-x'")
+}
+
+// ---- readers: a row that does not verify is refused ------------------------------------------
+
+/// Every field the MAC covers, changed by a writer after the server MAC'd the row: the drive is
+/// refused (500, "inconsistent"), never read as what the row says - a lapsed read-only drive made
+/// `active`, its period moved out, its tier or quota raised - and the server writes nothing to put
+/// it right: a MAC over what a writer left would make the forgery genuine.
+#[test]
+fn wo_1_a_drive_row_a_writer_changed_is_refused_and_never_read_as_what_it_says() {
+    let lapsed = T - 20 * DAY;
+    let (svc, db) = signed("read_only", lapsed);
+    assert_eq!(
+        trust(&db),
+        DriveTrust::Signed,
+        "setup: the row as the server wrote it"
+    );
+    let r = info(&svc);
+    assert_eq!(r.status, 200, "the control: {}", body_of(&r));
+    for (what, forge) in [
+        ("status", "update drives set status = 'active'"),
+        ("period_until", "update drives set period_until = 9999999999"),
+        ("tier", "update drives set tier = '10TB'"),
+        (
+            "quota_bytes",
+            "update drives set quota_bytes = quota_bytes * 1000",
+        ),
+        ("version", "update drives set version = version + 1"),
+        ("a MAC cleared", "update drives set mac = null"),
+        (
+            "a MAC of nothing",
+            "update drives set mac = 'g0:0000000000000000000000000000000000000000000000000000000000000000'",
+        ),
+    ] {
+        let (svc, db) = signed("read_only", lapsed);
+        db.exec(&format!("{forge} where id = 'd_x'"));
+        let planted = stored(&db);
+        let r = info(&svc);
+        assert_eq!(r.status, 500, "{what}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "internal", "{what}");
+        assert_eq!(
+            stored(&db),
+            planted,
+            "{what}: the server does not MAC what a writer left"
+        );
+    }
+}
+
+/// The bucket column is covered too: a drive pointed at another drive's bucket opens nothing (the
+/// id names the bucket as well, RCONTROL17 RC5, and now the MAC does).
+#[test]
+fn wo_1_a_drive_pointed_at_another_bucket_is_refused() {
+    let (svc, db) = signed("active", T + 30 * DAY);
+    db.exec("update drives set bucket = 'd-other' where id = 'd_x'");
+    let r = info(&svc);
+    assert_eq!(r.status, 500, "{}", body_of(&r));
+}
+
+/// Rows from before the columns (version 0, no MAC) are served until the re-signing run MACs them
+/// and the rollout requires MACs (`drive_mac_required`, a signed `node_config` row): then an
+/// unsigned row is refused, and so is a row of the knob nobody signed - the strictest reading - or
+/// one a master the server does not hold signed.
+#[test]
+fn wo_1_rows_from_before_the_macs_are_served_until_the_rollout_requires_them() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    let key = rowsig::DRIVE_MAC_REQUIRED_KEY;
+    let r = info(&svc);
+    assert_eq!(
+        r.status,
+        200,
+        "a row from before the columns: {}",
+        body_of(&r)
+    );
+    let set = |value: &str, by: &MasterKey, at: i64| {
+        ready(rowsig::set_config(&svc.db, by, key, value, at)).expect("the knob is written")
+    };
+    set("0", &master(), T);
+    assert_eq!(info(&svc).status, 200, "the knob says not required");
+    set("1", &master(), T + 1);
+    let r = info(&svc);
+    assert_eq!(
+        r.status,
+        500,
+        "required, and the row has no MAC: {}",
+        body_of(&r)
+    );
+    set("0", &master(), T + 2);
+    assert_eq!(info(&svc).status, 200, "the rollout can go back");
+    // a writer's row of the knob: no signature, so it reads as required
+    db.exec(&format!(
+        "insert or replace into node_config(key, value, version, sig) values('{key}', '0', 1, null)"
+    ));
+    assert_eq!(
+        info(&svc).status,
+        500,
+        "a knob nobody signed reads as required"
+    );
+    // signed by a master this server does not hold: the same
+    set("0", &MasterKey::new(0, [9; 32]), T + 3);
+    assert_eq!(
+        info(&svc).status,
+        500,
+        "a knob an unknown master signed reads as required"
+    );
+    set("0", &master(), T + 4);
+    assert_eq!(info(&svc).status, 200, "a held master's word counts");
+}
+
+/// A row that never had a MAC but claims a version has lost it: a writer's (the server writes both
+/// together), refused whether or not MACs are required.
+#[test]
+fn wo_1_a_version_without_a_mac_is_a_writers() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    db.exec("update drives set version = 3 where id = 'd_x'");
+    assert_eq!(trust(&db), DriveTrust::Forged);
+    let r = info(&svc);
+    assert_eq!(r.status, 500, "{}", body_of(&r));
+}
+
+/// A share is made with a peer drive read the same way: a peer whose row a writer changed takes no
+/// share (and a peer as the server wrote it does).
+#[test]
+fn wo_1_a_peer_drive_whose_record_a_writer_changed_takes_no_share() {
+    for forged in [false, true] {
+        let (svc, db) = sqlite_service();
+        seed_drive(&db, "active", T + 30 * DAY, T);
+        seed_second_drive(&db, "active", T + 30 * DAY, T);
+        let mut peer = seeded("active", T + 30 * DAY);
+        peer.id = "d_y".into();
+        peer.bucket = "d-y".into();
+        db.exec(&signed_drive_sql(&peer, 1));
+        if forged {
+            db.exec("update drives set quota_bytes = quota_bytes * 1000 where id = 'd_y'");
+        }
+        let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "ro"}).to_string();
+        let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body), T));
+        if forged {
+            assert_eq!(r.status, 500, "{}", body_of(&r));
+            assert_eq!(db.count("from share_grants"), 0, "no grant is written");
+        } else {
+            assert_eq!(r.status, 201, "the control: {}", body_of(&r));
+            assert_eq!(db.count("from share_grants"), 1);
+        }
+    }
+}
+
+/// A family idle for 90 days is kept only while its drive is paid or in its grace or locked, and
+/// that is read from the MAC'd row: a period a writer set keeps no family, and a status a writer
+/// made `archived` neither.
+#[test]
+fn wo_1_a_period_a_writer_set_keeps_no_idle_family() {
+    let paid = |svc: &Service<Sqlite>| ready(super::paid_or_in_grace(svc, "d_x", T)).ok();
+    let (svc, _) = signed("active", T + 30 * DAY);
+    assert_eq!(paid(&svc), Some(true), "paid");
+    let (svc, _) = signed("read_only", T - 200 * DAY);
+    assert_eq!(paid(&svc), Some(false), "lapsed far past its grace");
+    let (svc, _) = signed("archived", T - 200 * DAY);
+    assert_eq!(paid(&svc), Some(true), "locked: it can still come back");
+    // a writer's changes
+    let (svc, db) = signed("read_only", T - 200 * DAY);
+    db.exec(&format!(
+        "update drives set period_until = {FAR} where id = 'd_x'"
+    ));
+    assert_eq!(paid(&svc), Some(false), "a far period nobody paid");
+    let (svc, db) = signed("read_only", T - 200 * DAY);
+    db.exec("update drives set status = 'archived' where id = 'd_x'");
+    assert_eq!(paid(&svc), Some(false), "a lock nobody made");
+}
+
+// ---- the tick: a plant that hides a drive from the selects ------------------------------------
+
+/// The plant of WO-1: an unpaid drive's period moved out (or its status made `active` while the
+/// select looks for lapsed ones) hides it from every select of the tick, which is how the unpaid
+/// hold never reached its bucket. The MAC does not hide it: the tick reads a slice of the whole
+/// table against the MACs, holds the bucket of a drive whose record does not verify (the signed
+/// hold the nodes enforce, the bucket named by the id), reports it as the tick's failure, and
+/// leaves the row exactly as the writer left it.
+#[test]
+fn wo_1_a_plant_that_hides_a_lapsed_drive_from_the_selects_is_found_by_the_sweep() {
+    let lapsed = T - 20 * DAY;
+    let (svc, db) = signed("active", lapsed);
+    db.exec(&format!(
+        "update drives set period_until = {FAR} where id = 'd_x'"
+    ));
+    let planted = stored(&db);
+    assert_eq!(bucket_state(&db).0, "0", "setup: the bucket takes writes");
+    let done = ready(crate::drives::read_only_lapsed(&svc, T));
+    assert!(done.is_err(), "the forged record is the tick's failure");
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string())),
+        "the drive's bucket is held unpaid meanwhile"
+    );
+    assert_eq!(
+        stored(&db),
+        planted,
+        "the row is left as the writer left it: MAC'd again it would be genuine"
+    );
+    assert_eq!(db.count("from lockdown_log where drive = 'd_x'"), 0);
+}
+
+/// The same drive found by the tick's own select (it IS lapsed and `active`) but whose record does
+/// not verify: not believed either - it is not marked read-only on the strength of a row a writer
+/// touched - but held, once.
+#[test]
+fn wo_1_a_drive_the_select_finds_but_whose_record_does_not_verify_is_held_not_corrected() {
+    let lapsed = T - 20 * DAY;
+    let (svc, db) = signed("active", lapsed);
+    db.exec("update drives set tier = '10TB' where id = 'd_x'");
+    let planted = stored(&db);
+    let before = bucket_version(&db);
+    let done = ready(crate::drives::read_only_lapsed(&svc, T));
+    assert!(done.is_err());
+    assert_eq!(
+        stored(&db),
+        planted,
+        "no step is taken on a record nobody vouches for"
+    );
+    assert_eq!(bucket_state(&db).0, "1", "its bucket is held");
+    let once = bucket_version(&db);
+    assert_ne!(once, before, "the hold is a signed write of the bucket");
+    // the next tick finds the hold there: the bucket is not signed again every five minutes
+    let done = ready(crate::drives::read_only_lapsed(&svc, T + 300));
+    assert!(done.is_err(), "still a failure the watcher counts");
+    assert_eq!(
+        bucket_version(&db),
+        once,
+        "a bucket held already is not written again"
+    );
+}
+
+/// A drive that is signed and lapsed goes the way it always went (the select, the signed step, the
+/// hold): the sweep says nothing of it.
+#[test]
+fn wo_1_a_signed_lapsed_drive_is_held_by_the_select_and_the_sweep_finds_nothing() {
+    let (svc, db) = signed("active", T - 20 * DAY);
+    ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("read_only", 2, DriveTrust::Signed),
+        "the step is a signed write at the next version"
+    );
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string()))
+    );
+}
+
+/// Rows from before the MACs are counted, not failed, while MACs are not required; once they are, an
+/// unsigned row is held like a forged one.
+#[test]
+fn wo_1_unsigned_rows_are_held_only_once_macs_are_required() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    assert!(out.end().is_ok(), "not required yet: counted in a line");
+    assert_eq!(bucket_state(&db).0, "0");
+    ready(rowsig::set_config(
+        &svc.db,
+        &master(),
+        rowsig::DRIVE_MAC_REQUIRED_KEY,
+        "1",
+        T,
+    ))
+    .expect("the knob");
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    assert!(
+        out.end().is_err(),
+        "required: an unsigned row fails the tick"
+    );
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string())),
+        "and its bucket is held"
+    );
+}
+
+/// The sweep reads one slice of the table a tick and every slice in turn: the slice follows the
+/// tick's time, no state is kept. Two forged drives (`d_x` and `d_y`, in the slices of `x` and `y`
+/// once a slice holds one row) are found on the ticks of their slices, not before.
+#[test]
+fn wo_1_the_sweep_reads_one_slice_a_tick_and_every_slice_in_turn() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    seed_second_drive(&db, "active", T - 20 * DAY, T);
+    db.exec(&signed_drive_sql(&seeded("active", T - 20 * DAY), 1));
+    let mut peer = seeded("active", T - 20 * DAY);
+    peer.id = "d_y".into();
+    peer.bucket = "d-y".into();
+    db.exec(&signed_drive_sql(&peer, 1));
+    // a writer hides both
+    db.exec(&format!("update drives set period_until = {FAR}"));
+    let held = |bucket: &str| {
+        one(
+            &db,
+            &format!("select read_only from buckets where name = '{bucket}'"),
+        ) == Some("1".to_string())
+    };
+    // the tick whose slice is `n` of 32 (a slice holds one row, so two rows are 32 slices)
+    let tick = |n: i64| {
+        let now = (T / 300 / 32) * 32 * 300 + n * 300;
+        let mut out = crate::drives::Sweep::default();
+        ready(entitlement::sweep_in(
+            &svc,
+            entitlement::day(now),
+            &mut out,
+            1,
+        ))
+        .expect("read");
+        out.end()
+    };
+    assert!(tick(0).is_ok(), "the slice of `a` holds neither");
+    assert!(!held("d-x") && !held("d-y"));
+    assert!(tick(23).is_err(), "the slice of `x` holds d_x");
+    assert!(held("d-x") && !held("d-y"), "only d_x so far");
+    assert!(tick(24).is_err(), "the slice of `y` holds d_y");
+    assert!(held("d-x") && held("d-y"), "every slice was read");
+}
+
+/// The slices cut the id space: every id falls in exactly one slice of 1, 32 or 1024, the slice is
+/// taken modulo the number of slices, and the number grows with the table.
+#[test]
+fn wo_1_the_slices_cover_every_id_once() {
+    use entitlement::{slice_bounds, slices, SLICE_ROWS};
+    assert_eq!(
+        [
+            slices(0, SLICE_ROWS),
+            slices(SLICE_ROWS, SLICE_ROWS),
+            slices(SLICE_ROWS + 1, SLICE_ROWS),
+            slices(32 * SLICE_ROWS, SLICE_ROWS),
+            slices(32 * SLICE_ROWS + 1, SLICE_ROWS),
+            slices(5, 0),
+        ],
+        [1, 1, 32, 32, 1024, 32],
+        "one slice, then 32, then 1024 (a slice of no rows is one row)"
+    );
+    let mut ids = Vec::new();
+    for first in ["a", "b", "m", "z", "2", "7"] {
+        for second in ["a", "k", "z", "2", "7"] {
+            ids.push(format!("d_{first}{second}rest"));
+        }
+    }
+    for of in [1, 32, 1024] {
+        for id in &ids {
+            let hits = (0..of)
+                .filter(|n| {
+                    let (from, to) = slice_bounds(*n, of);
+                    from.as_str() <= id.as_str() && id.as_str() < to.as_str()
+                })
+                .count();
+            assert_eq!(hits, 1, "{id} in {of} slices");
+        }
+    }
+    assert_eq!(slice_bounds(33, 32), slice_bounds(1, 32), "modulo");
+    assert_eq!(
+        slice_bounds(-1, 32),
+        slice_bounds(31, 32),
+        "modulo, never negative"
+    );
+}
+
+// ---- writers: every change of the entitlement is a signed step over the version read -----------
+
+/// A pool drive's first refresh is its first use: it counts as active from then on, in a MAC'd row
+/// at the next version. Before the MACs the status was a column any writer could set.
+#[test]
+fn wo_1_a_pool_drives_first_refresh_marks_it_active_in_a_signed_row() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "pool", T + 30 * DAY, T);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("active", 1, DriveTrust::Signed)
+    );
+}
+
+/// A refresh past the grace marks the drive read-only in a signed row and holds its bucket; a
+/// drive that is paid and signed keeps its row as it was.
+#[test]
+fn wo_1_a_refresh_past_the_grace_writes_a_signed_read_only_row() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("read_only", 1, DriveTrust::Signed)
+    );
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string()))
+    );
+    // paid and signed: a refresh reads it and writes nothing to it
+    let (svc, db) = signed("active", T + 30 * DAY);
+    let planted = stored(&db);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(stored(&db), planted, "a paid drive's row is not written");
+}
+
+/// Two months redeemed at once are two months. The month is added to the row as it was read and
+/// written over its version in the same transaction as the spend; the other redemption's month
+/// landed between the read and the write (a signed write at the next version), so this one's write
+/// changes no row, the transaction - its spend included - rolls back, and the row is read again.
+#[test]
+fn wo_1_two_months_redeemed_at_once_are_two_months() {
+    let (svc, db) = signed("active", T + 30 * DAY);
+    let body = crate::guards_sqlite_tests::period_token(&db).to_string();
+    db.interleave(
+        "insert into period_tokens",
+        &signed_drive_sql(&seeded("active", T + 60 * DAY), 2),
+    );
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/redeem", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    db.assert_spent();
+    let row = row_of(&db);
+    assert_eq!(
+        (
+            row.fields.period_until.map(|p| p.get()),
+            row.version,
+            trust(&db)
+        ),
+        (Some(T + 90 * DAY), 3, DriveTrust::Signed),
+        "the other month and this one"
+    );
+    assert_eq!(db.count("from period_tokens"), 1, "the token is spent once");
+}
+
+/// A voucher's days are added the same way: over the version read, in the transaction of the spend.
+#[test]
+fn wo_1_two_vouchers_redeemed_at_once_are_two_voucher_months() {
+    let (svc, db) = signed("active", T + 30 * DAY);
+    let code = azlin_proto::voucher::generate();
+    let n = azlin_proto::voucher::normalize(&code).expect("a code");
+    db.exec(&format!(
+        "insert into vouchers(code_hash, tier, months, value_cents, channel) values('{}', null, 1, 0, 'site')",
+        azlin_proto::voucher::hash(&n)
+    ));
+    db.interleave(
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("active", T + 60 * DAY), 2),
+    );
+    let body = json!({"code": code, "drive_id": "d_x"}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    db.assert_spent();
+    let row = row_of(&db);
+    assert_eq!(
+        (
+            row.fields.period_until.map(|p| p.get()),
+            row.version,
+            trust(&db)
+        ),
+        (Some(T + 90 * DAY), 3, DriveTrust::Signed)
+    );
+    assert_eq!(
+        db.count("from vouchers where redeemed = 1"),
+        1,
+        "spent once"
+    );
+}
+
+/// A drive made on the spot (the dev signup) is born with its MAC, the one the returned drive
+/// carries: the first request after it reads a verified row.
+#[test]
+fn wo_1_a_dev_drive_is_born_with_a_signed_row() {
+    let (svc, db) = sqlite_service();
+    db.exec(
+        "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9001', 'bk', 2, 1, 'local', 1)",
+    );
+    db.exec(
+        "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 1, 0, 'n1', 'sign1', 'box1', '10.0.0.1:7000', 'http://10.0.0.1:9000', '10.0.0.1', 100)",
+    );
+    let now = azlin_proto::control::DB_NOW_SQL;
+    db.exec(&format!(
+        "insert into node_status(node_id, ready, disk_used, disk_total, reported_at, received_at) values(1, 1, 5, 1000, {now} - 5, {now} - 5)"
+    ));
+    let (drive, _) = ready(super::create_drive(&svc, "100GB", false, 0, None, T)).expect("made");
+    let id = drive.id.clone();
+    let text = |c: &str| one(&db, &format!("select {c} from drives where id = '{id}'"));
+    assert_eq!(text("version"), Some("1".into()));
+    assert_eq!(
+        text("mac"),
+        drive.mac,
+        "the returned drive carries the row's MAC"
+    );
+    assert_eq!(drive.row().trust(&[master()]), DriveTrust::Signed);
+    // and a signed signup is read back by the next request
+    let loaded = ready(super::load_drive(&svc, &id)).expect("verified");
+    assert_eq!((loaded.version, loaded.mac), (1, drive.mac));
+}
+
+/// The dev switch that simulates an unpaid period writes a signed row too.
+#[test]
+fn wo_1_the_dev_switch_writes_a_signed_row() {
+    let (svc, db) = signed("active", T + 30 * DAY);
+    svc.cfg.lock().unwrap().dev = true;
+    for (on, status, version) in [(true, "read_only", 2), (false, "active", 3)] {
+        let body = json!({ "on": on }).to_string();
+        let r = ready(svc.handle(call("POST", "/v1/drives/d_x/read_only", &body), T));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        let row = row_of(&db);
+        assert_eq!(
+            (row.fields.status.as_str(), row.version, trust(&db)),
+            (status, version, DriveTrust::Signed),
+            "on = {on}"
+        );
+    }
+}
+
+/// The row a pool drive is retired in, a drive locked, a lock paid for and a drive reopened are
+/// covered where their flows are tested (`pool_gate_tests`, `guards_sqlite_tests`, `archive_tests`,
+/// `races_sqlite_tests`); here the lock, end to end on a signed row: the tick locks a drive whose
+/// record verifies, in a signed row, and a drive whose record does not is held and not locked.
+#[test]
+fn wo_1_the_lock_is_a_signed_step_and_a_forged_row_is_not_locked() {
+    let lapsed = T - 105 * DAY;
+    let (svc, db) = signed("read_only", lapsed);
+    crate::sqlite_db::change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Unpaid));
+    ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("archived", 2, DriveTrust::Signed)
+    );
+    assert_eq!(db.count("from drive_archives where drive = 'd_x'"), 1);
+    // a record a writer changed is not locked on its word
+    let (svc, db) = signed("read_only", T - 20 * DAY);
+    db.exec(&format!(
+        "update drives set period_until = {} where id = 'd_x'",
+        T - 105 * DAY
+    ));
+    let planted = stored(&db);
+    let done = ready(crate::archive::lock_lapsed(&svc, T));
+    assert!(done.is_err(), "its record does not verify");
+    assert_eq!(stored(&db), planted);
+    assert_eq!(
+        db.count("from drive_archives"),
+        0,
+        "nothing locked, nothing listed"
+    );
+    assert_eq!(bucket_state(&db).0, "1", "held unpaid meanwhile");
+}

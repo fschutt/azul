@@ -7,7 +7,7 @@
 use super::*;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{rows, T};
+use crate::drives::pending_tests::{entitled, rows, T};
 use crate::tests::{ready, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
@@ -33,6 +33,8 @@ fn sql_of(s: &J) -> &str {
 fn a_locked_drive_whose_bucket_missed_the_lock_gets_it_on_the_next_tick() {
     let mut a = rows("owner", false);
     a.insert(0, ("from drives d join buckets", vec![lapsed("archived")]));
+    // the tick judges the drive as its MAC vouches for it (WO-1), read by its id
+    a.insert(0, entitled("archived", PERIOD));
     let (svc, _, sent) = scripted_sent(a);
     assert!(ready(lock_lapsed(&svc, T)).is_ok());
     let sent = sent.lock().unwrap().clone();

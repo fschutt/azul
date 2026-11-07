@@ -162,6 +162,7 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     let opened = ready(crate::archive::reopen(
         &svc.db,
         &master(),
+        &[master()],
         &reopening(),
         "policy",
         T,
@@ -179,6 +180,7 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     let opened = ready(crate::archive::reopen(
         &svc.db,
         &master(),
+        &[master()],
         &reopening(),
         "policy",
         T,
@@ -192,6 +194,78 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
             Some("restored".into())
         )
     );
+}
+
+/// WO-1: the drive a restore opens is a signed row, written over the version read. A payment that
+/// moved the drive between the read and the write (a signed write at the next version) is read
+/// again: when it moved the period the restore was planned from the drive is not opened on the old
+/// plan (asked again with the new period, it is), and when the row moved with the same fields
+/// (a re-signing) the restore goes through at the next version.
+#[test]
+fn wo_1_a_reopened_drive_is_a_signed_row_and_a_moved_one_is_read_again() {
+    use crate::drives::entitlement_tests::{row_of, trust};
+    use crate::sqlite_db::{seeded, signed_drive_sql};
+    let held = [master()];
+    let reopen = |svc: &crate::Service<Sqlite>, it: &crate::archive::Reopen<'_>, at: i64| {
+        ready(crate::archive::reopen(
+            &svc.db,
+            &master(),
+            &held,
+            it,
+            "policy",
+            at,
+        ))
+    };
+    // as the server writes it: the unsigned row of a drive from before the MACs becomes a signed one
+    let (svc, db) = locked_drive();
+    assert_eq!(reopen(&svc, &reopening(), T).ok(), Some(true));
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("active", 1, rowsig::DriveTrust::Signed)
+    );
+    // moved with the same fields: read again, opened at the next version
+    let (svc, db) = locked_drive();
+    db.exec(&signed_drive_sql(&seeded("archived", T + 100 * DAY), 1));
+    db.interleave(
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("archived", T + 100 * DAY), 2),
+    );
+    assert_eq!(reopen(&svc, &reopening(), T).ok(), Some(true));
+    db.assert_spent();
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("active", 3, rowsig::DriveTrust::Signed)
+    );
+    // moved with a payment: not opened on the plan made from the old period; the plan made from
+    // the new one opens it
+    let (svc, db) = locked_drive();
+    db.exec(&signed_drive_sql(&seeded("archived", T + 100 * DAY), 1));
+    db.interleave(
+        "update drives set tier = ?",
+        &signed_drive_sql(&seeded("archived", T + 130 * DAY), 2),
+    );
+    assert_eq!(reopen(&svc, &reopening(), T).ok(), Some(false), "the old plan");
+    db.assert_spent();
+    assert_eq!(row_of(&db).fields.status, "archived");
+    let again = crate::archive::Reopen {
+        period_until: T + 130 * DAY,
+        ..reopening()
+    };
+    assert_eq!(reopen(&svc, &again, T + 60).ok(), Some(true), "the new plan");
+    let row = row_of(&db);
+    assert_eq!(
+        (row.fields.status.as_str(), row.version, trust(&db)),
+        ("active", 3, rowsig::DriveTrust::Signed)
+    );
+    // a record a writer changed is no drive to open
+    let (svc, db) = locked_drive();
+    db.exec(&signed_drive_sql(&seeded("archived", T + 100 * DAY), 1));
+    db.exec("update drives set tier = '10TB' where id = 'd_x'");
+    let failed = reopen(&svc, &reopening(), T);
+    assert!(failed.is_err(), "its record does not verify: {failed:?}");
+    assert_eq!(row_of(&db).fields.status, "archived", "left as it is");
 }
 
 /// ARCH27 K3-3 on Turso's SQL: a restore whose bucket write fails leaves the drive locked -
@@ -212,6 +286,7 @@ fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
     let failed = ready(crate::archive::reopen(
         &svc.db,
         &master(),
+        &[master()],
         &reopening(),
         "policy",
         T,
@@ -229,6 +304,7 @@ fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
     let opened = ready(crate::archive::reopen(
         &svc.db,
         &master(),
+        &[master()],
         &reopening(),
         "policy",
         T + 60,

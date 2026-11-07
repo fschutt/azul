@@ -745,6 +745,87 @@ fn once_the_new_token_was_used_the_old_one_is_a_reuse() {
     assert!(revoked(&db));
 }
 
+/// X-COORD-5 (FIXBACK-MONEY): the family a reuse revokes carries the MAC of its REVOKED state in
+/// the revoking statement itself, in one transaction with the signed revocation the nodes act on and
+/// the log line. The MAC was a call after the commit; a failure or a cut invocation there left a
+/// revoked row that still verified as the unrevoked one it was, and a control-database writer who
+/// cleared `revoked_at` brought the leaked family back (the MAC covers it). Here the old
+/// follow-up is made to fail: nothing is left to fail, and the row's MAC covers its revoked state
+/// and not the revived one.
+#[test]
+fn x_coord_5_the_family_a_reuse_revokes_carries_the_mac_of_its_revoked_state() {
+    let (svc, db) = holding("active", T + 30 * 86_400);
+    let r = ask(&svc, refresh_with(HELD), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let next = body_of(&r)["drive_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let r = ask(&svc, with_token("GET", "/v1/drives/d_x", &next), T + 5);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    db.fail_once(AFTER_THE_COMMIT);
+    let r = ask(&svc, refresh_with(HELD), T + 10);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "token_reuse");
+    assert!(revoked(&db), "the leaked family is cut off");
+    assert_eq!(
+        mac_covers(&db, "f_r"),
+        (true, false),
+        "the MAC is of the revoked state: clearing revoked_at breaks it"
+    );
+    assert_eq!(
+        db.count("from lockdown_log where action = 'token_reuse'"),
+        1,
+        "logged once"
+    );
+    assert_eq!(
+        db.count("from revocations where drive = 'd_x'"),
+        1,
+        "the nodes' signed revocation"
+    );
+}
+
+/// X-COORD-5: a family rotated between the reuse's read and its commit refuses the transaction (the
+/// check that none is left unrevoked) and the revocation is planned again: the family ends up
+/// revoked once, with the MAC of its revoked state, and the reuse is logged once.
+#[test]
+fn x_coord_5_a_family_rotated_meanwhile_is_revoked_at_the_replan() {
+    let (svc, db) = holding("active", T + 30 * 86_400);
+    let r = ask(&svc, refresh_with(HELD), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let next = body_of(&r)["drive_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let r = ask(&svc, with_token("GET", "/v1/drives/d_x", &next), T + 5);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    // the device refreshes with its new token between the reuse's read and its commit
+    let theirs = FamilyRow {
+        current_hash: crate::token_hash("dt_f_r.3.the-devices-next"),
+        generation: 3,
+        ..family(&db, "f_r")
+    };
+    let mac = rowsig::row_mac(&master(), &rowsig::family_msg(&theirs));
+    db.interleave(
+        "update drive_tokens set revoked_at",
+        &format!(
+            "update drive_tokens set current_hash = '{}', generation = 3, mac = '{mac}' where family = 'f_r'",
+            theirs.current_hash
+        ),
+    );
+    let r = ask(&svc, refresh_with(HELD), T + 10);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "token_reuse");
+    db.assert_spent();
+    assert!(revoked(&db));
+    assert_eq!(mac_covers(&db, "f_r"), (true, false));
+    assert_eq!(
+        db.count("from lockdown_log where action = 'token_reuse'"),
+        1,
+        "logged once, after the replan"
+    );
+}
+
 /// A grant asked with the token of a refresh whose answer was lost is the device's own, not a
 /// reuse: authenticated, nothing revoked.
 #[test]
@@ -831,7 +912,7 @@ fn a_rotation_that_finds_the_row_changed_spends_nothing() {
 #[test]
 fn a_failure_before_the_rotation_spends_nothing_and_says_so() {
     let (svc, db) = holding("pool", T + 30 * 86_400);
-    db.fail_once("update drives set status = 'active'");
+    db.fail_once("update drives set tier = ?");
     let r = ask(&svc, refresh_with(HELD), T);
     let body = body_of(&r);
     assert_eq!(r.status, 503, "{body}");
@@ -891,7 +972,7 @@ fn a_failure_while_the_month_is_granted_leaves_the_token_unspent() {
     let (svc, db) = paid_drive();
     let body = crate::guards_sqlite_tests::period_token(&db);
     let period = drive_period(&db);
-    db.fail_once("update drives set period_until");
+    db.fail_once("update drives set tier = ?");
     let r = ask(&svc, redeem_token(&body), T);
     assert_eq!(r.status, 503, "{}", body_of(&r));
     assert_eq!(db.count("from period_tokens"), 0, "the token unspent");
@@ -928,7 +1009,7 @@ fn a_voucher_whose_days_cannot_be_added_stays_unspent() {
         let body = json!({"code": code, "drive_id": "d_x"}).to_string();
         call("POST", "/v1/vouchers/redeem", &body)
     };
-    db.fail_once("update drives set period_until");
+    db.fail_once("update drives set tier = ?");
     let r = ask(&svc, on_drive(), T);
     assert_eq!(r.status, 503, "{}", body_of(&r));
     assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
@@ -1486,6 +1567,75 @@ fn x_delta_money_apps_13_a_family_made_after_the_read_is_revoked_at_the_replan()
         1,
         "once, after the replan"
     );
+}
+
+/// WO-1: the end of a recovery lockdown's notice keeps the drive's unpaid hold when the drive is
+/// unpaid, and the drive's standing is read as its MAC vouches for it. A writer who made the row
+/// `active` with a far period would lift the unpaid hold at the notice's end (the hand-over writes
+/// the hold only for a drive whose status says unpaid); a record that does not verify is no
+/// payment, so the hold stays, and the row is left as it is.
+#[test]
+fn wo_1_a_hand_over_on_a_drive_whose_record_was_changed_keeps_the_unpaid_hold() {
+    use crate::sqlite_db::{change_bucket, seeded, signed_drive_sql};
+    let unpaid = T - 20 * 86_400;
+    let (svc, db, _) = lockdown_pending();
+    // the drive is unpaid: read-only, its row MAC'd as the server writes it, its bucket held
+    db.exec(&signed_drive_sql(&seeded("read_only", unpaid), 1));
+    change_bucket(&svc, |_, h| h.hold(azlin_proto::control::ReadOnlyWhy::Unpaid));
+    // a writer makes it look paid
+    db.exec("update drives set status = 'active', period_until = 9999999999 where id = 'd_x'");
+    let planted = one(&db, "select mac from drives where id = 'd_x'");
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    assert_eq!(marker(&db), None, "the notice is over");
+    let held = holds(&db);
+    assert!(
+        held.contains("unpaid"),
+        "a record nobody vouches for is no payment: {held}"
+    );
+    assert!(!held.contains("lockdown_pending"), "{held}");
+    assert_eq!(
+        one(&db, "select mac from drives where id = 'd_x'"),
+        planted,
+        "the row is left as the writer left it"
+    );
+}
+
+/// WO-1: the same hand-over on a drive whose record verifies: unpaid keeps its hold, paid takes
+/// none; and a payment that lands between the read of the drive and the hand-over's commit (a
+/// signed write at the next version) is read again - the hold is not written from the stale read.
+#[test]
+fn wo_1_a_hand_over_reads_the_drive_it_ends_the_notice_on_and_again_when_it_moved() {
+    use crate::sqlite_db::{change_bucket, seeded, signed_drive_sql};
+    let unpaid = T - 20 * 86_400;
+    // unpaid and signed: the hold stays
+    let (svc, db, _) = lockdown_pending();
+    db.exec(&signed_drive_sql(&seeded("read_only", unpaid), 1));
+    change_bucket(&svc, |_, h| h.hold(azlin_proto::control::ReadOnlyWhy::Unpaid));
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    assert!(holds(&db).contains("unpaid"), "unpaid: {}", holds(&db));
+    assert!(!holds(&db).contains("lockdown_pending"));
+    // paid and signed: only the lockdown's own hold is lifted, no unpaid hold is written
+    let (svc, db, _) = lockdown_pending();
+    db.exec(&signed_drive_sql(&seeded("active", T + 30 * 86_400), 1));
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    assert!(!holds(&db).contains("unpaid"), "paid: {}", holds(&db));
+    assert!(!holds(&db).contains("lockdown_pending"));
+    // unpaid when read, paid when the hand-over commits: planned again without the hold
+    let (svc, db, _) = lockdown_pending();
+    db.exec(&signed_drive_sql(&seeded("read_only", unpaid), 1));
+    db.interleave(
+        "update drives set lockdown_pending_until = null",
+        &signed_drive_sql(&seeded("active", T + 30 * 86_400), 2),
+    );
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    db.assert_spent();
+    assert_eq!(marker(&db), None);
+    assert!(
+        !holds(&db).contains("unpaid"),
+        "paid meanwhile: the hold is planned again without it: {}",
+        holds(&db)
+    );
+    assert_eq!(logged(&db, "lockdown_completed"), 1, "once, after the replan");
 }
 
 /// REVIEW28 T1-3: a cancel is one transaction as well. Before, its batch cleared the marker first

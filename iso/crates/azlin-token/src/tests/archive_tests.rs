@@ -13,7 +13,7 @@ use azlin_proto::{keys, rowsig};
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, logged_actions, rows, writes, T};
+use crate::drives::pending_tests::{body_of, call, logged_actions, rows, steps, writes, T};
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
@@ -678,6 +678,7 @@ fn a_proof_naming_a_paid_checkout_credits_its_months_at_once_without_naming_it_i
     let r = prove(&svc, &proof_body(&kit(), &c, Some("ck_paid")), T + 10);
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let actions = logged_actions(&sent);
+    let moved = steps(&sent);
     let sent = sent.lock().unwrap().clone();
     let issued = sent
         .iter()
@@ -686,21 +687,29 @@ fn a_proof_naming_a_paid_checkout_credits_its_months_at_once_without_naming_it_i
     assert_eq!(issued["args"][0]["value"], json!("3"), "{issued}");
     assert_eq!(issued["args"][1]["value"], json!("ck_paid"), "{issued}");
     assert_eq!(issued["args"][2]["value"], json!("1"), "compared: {issued}");
-    let period = sent
-        .iter()
-        .find(|s| {
-            sql_of(s).starts_with("update drives set period_until = coalesce(period_until, 0) + ?")
-        })
-        .expect("the period moves on from its old end");
+    // the period moves on from its old end, the drive staying locked (its row MAC'd, WO-1), and
+    // only with the checkout: the same transaction refuses both when the checkout's count moved
+    assert_eq!(moved.len(), 1, "{moved:?}");
     assert_eq!(
-        period["args"][0]["value"],
-        json!((90 * DAY).to_string()),
-        "{period}"
+        (
+            moved[0].status.as_str(),
+            moved[0].period_until,
+            moved[0].was
+        ),
+        ("archived", Some(PERIOD + 90 * DAY), 0),
+        "{moved:?}"
     );
-    assert!(
-        sql_of(period).contains("changes() = 1"),
-        "only with the checkout: {period}"
+    let order: Vec<&str> = sent
+        .iter()
+        .map(sql_of)
+        .filter(|q| q.starts_with("update checkouts") || q.starts_with("update drives set tier"))
+        .collect();
+    assert_eq!(
+        order.len(),
+        2,
+        "the checkout's count first, then the drive: {order:?}"
     );
+    assert!(order[0].starts_with("update checkouts"), "{order:?}");
     assert!(actions.contains(&"archive_paid".to_string()), "{actions:?}");
     for s in &sent {
         if sql_of(s).starts_with("insert into lockdown_log") {
@@ -760,19 +769,43 @@ fn a_payment_on_a_locked_drive_before_the_proof_is_refused_and_spends_nothing() 
 
 #[test]
 fn a_month_on_a_locked_drive_counts_from_its_old_period_end_and_keeps_it_locked() {
-    let stmt = add_period("d_x", T + DAY, azlin_proto::units::Days::new(30).secs());
-    assert!(
-        stmt.sql
-            .contains("case when status in ('archived', 'restore_pending') then coalesce(period_until, 0) else max(coalesce(period_until, 0), ?) end + ?"),
-        "{}",
-        stmt.sql
+    let at = |status: &str, until: Option<i64>| azlin_proto::rowsig::DriveFields {
+        id: "d_x".into(),
+        bucket: "d-x".into(),
+        tier: "100GB".into(),
+        quota_bytes: azlin_proto::units::ByteSize::gib(1),
+        status: status.into(),
+        period_until: until.map(azlin_proto::units::UnixSecs::new),
+    };
+    let month = azlin_proto::units::Days::new(30).secs();
+    let after = |status: &str, until: Option<i64>| {
+        let mut f = at(status, until);
+        add_period(&mut f, T + DAY, month);
+        (f.status, f.period_until.map(|t| t.get()))
+    };
+    // locked: from the old end (the time kept is paid first), still locked
+    for status in ["archived", "restore_pending"] {
+        assert_eq!(
+            after(status, Some(PERIOD)),
+            (status.to_string(), Some(PERIOD + 30 * DAY)),
+            "{status}"
+        );
+    }
+    // lapsed: from tomorrow, open again; paid: added to the period
+    assert_eq!(
+        after("read_only", Some(PERIOD)),
+        ("active".into(), Some(T + DAY + 30 * DAY))
     );
-    assert!(
-        stmt.sql
-            .contains("status = case when status in ('archived', 'restore_pending') then status else 'active' end"),
-        "{}",
-        stmt.sql
+    assert_eq!(
+        after("active", Some(T + 10 * DAY)),
+        ("active".into(), Some(T + 40 * DAY))
     );
+    // no period yet: counted from tomorrow, or from 0 when locked
+    assert_eq!(
+        after("active", None),
+        ("active".into(), Some(T + DAY + 30 * DAY))
+    );
+    assert_eq!(after("archived", None), ("archived".into(), Some(30 * DAY)));
 }
 
 #[test]
@@ -817,9 +850,15 @@ fn proven_and_paid_a_drive_whose_files_left_the_servers_waits_for_the_operator()
     );
     let actions = logged_actions(&sent);
     let sent = sent.lock().unwrap().clone();
-    assert!(sent
-        .iter()
-        .any(|s| sql_of(s).starts_with("update drives set status = 'restore_pending'")));
+    let pending = crate::drives::pending_tests::steps(&std::sync::Mutex::new(sent.clone()));
+    assert_eq!(
+        pending
+            .iter()
+            .map(|p| p.status.as_str())
+            .collect::<Vec<_>>(),
+        vec!["restore_pending"],
+        "the drive waits for the operator (its row MAC'd, WO-1): {pending:?}"
+    );
     let log = sent
         .iter()
         .find(|s| {
@@ -861,15 +900,13 @@ fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing
     assert_eq!(wire, None, "open again");
     let actions = logged_actions(&sent);
     let sent = sent.lock().unwrap().clone();
-    let open = sent
-        .iter()
-        .find(|s| sql_of(s).starts_with("update drives set status = 'active', period_until = ?"))
-        .expect("the drive opens");
+    let opened = crate::drives::pending_tests::steps(&std::sync::Mutex::new(sent.clone()));
     let tomorrow = azlin_proto::time::day_start(T) + DAY;
+    assert_eq!(opened.len(), 1, "the drive opens: {opened:?}");
     assert_eq!(
-        open["args"][0]["value"],
-        json!((tomorrow + 30 * DAY).to_string()),
-        "the month paid beyond the three starts now: {open}"
+        (opened[0].status.as_str(), opened[0].period_until),
+        ("active", Some(tomorrow + 30 * DAY)),
+        "the month paid beyond the three starts now: {opened:?}"
     );
     let bucket = sent
         .iter()
