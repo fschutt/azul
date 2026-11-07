@@ -180,7 +180,7 @@ pub fn control_token_asked(body: &[u8]) -> Result<(String, u32, String), super::
         azlin_proto::admin_doc::parse_object(body).map_err(|e| {
             AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string()))
         })?;
-    let token = req.token.trim().to_string();
+    let token = req.token.expose().trim().to_string();
     if token.is_empty() || req.sig.is_empty() {
         return Err(AdminError::BadRequest(
             "token, gen and sig are needed".into(),

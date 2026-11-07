@@ -2166,8 +2166,11 @@ pub struct AllowDowngradeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct ControlTokenRequest {
-    /// The Turso token.
-    pub token: String,
+    /// The Turso token: a [`Secret`](crate::secret::Secret), so the derived `Debug` shows
+    /// `<redacted>` and the value is written only through `exposed` (ARCH27 RF10: the secret gate
+    /// reads a field named like a token; it held a plain `String` when the request became a type).
+    #[serde(serialize_with = "crate::secret::exposed")]
+    pub token: crate::secret::Secret<String>,
     /// The token-master generation that signed it.
     pub gen: u32,
     /// The signature, base64.

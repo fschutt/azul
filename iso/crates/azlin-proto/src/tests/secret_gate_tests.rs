@@ -371,6 +371,11 @@ const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
         "ConfigRequest",
         "control_token",
     ),
+    (
+        "iso/crates/azlin-proto/src/admin_doc.rs",
+        "ControlTokenRequest",
+        "token",
+    ),
     ("iso/crates/azinit/src/s3d/offsite.rs", "DavClient", "auth"),
     (
         "iso/crates/azinit/src/init/logship.rs",

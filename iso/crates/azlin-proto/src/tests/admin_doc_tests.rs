@@ -1071,6 +1071,12 @@ fn x_delta_node_data_18_the_control_token_request_is_typed_and_round_trips() {
     assert_eq!(wire, json!({"token": "eyJ.a.b", "gen": 3, "sig": "c2ln"}));
     let back: ControlTokenRequest = parse_object(wire.to_string().as_bytes()).unwrap();
     assert_eq!(back, sent);
+    // the token is a `Secret`: the derived `Debug` of the request (a log line, a panic message, an
+    // error chain) never shows it (the secret gate reads a field named like a token; it was a
+    // plain `String`)
+    let shown = format!("{sent:?}");
+    assert!(!shown.contains("eyJ.a.b"), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
     for bad in [
         json!({"token": "t", "gen": 3}),
         json!({"token": "t", "sig": "s"}),

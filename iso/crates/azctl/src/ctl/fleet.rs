@@ -585,7 +585,7 @@ pub async fn token_give(
     let msg = azlin_proto::master::control_token_message(n.id, &token);
     // the node's own type for it (X-DELTA-NODE-DATA-18): a key one side renames does not compile
     let body = serde_json::to_value(azlin_proto::admin_doc::ControlTokenRequest {
-        token: token.clone(),
+        token: token.clone().into(),
         gen: master.gen,
         sig: master.sign_row(&msg),
     })?;

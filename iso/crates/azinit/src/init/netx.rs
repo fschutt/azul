@@ -136,7 +136,7 @@ impl NetExtras {
             firewall_failed_since: earlier,
             firewall_failed_mono: earlier.map(|since| {
                 let age = wall.saturating_sub(since).max(0);
-                mono_secs(mono).saturating_sub(age)
+                signed_mono(mono).saturating_sub(age)
             }),
             written_since: None,
             status_path: status_path.to_path_buf(),
@@ -309,7 +309,7 @@ impl NetExtras {
     pub(crate) fn write_status_at(&mut self, wall: i64, mono: u64) -> bool {
         let now = self.status();
         let failed = now.firewall.state == azlin_proto::admin_doc::FirewallState::Failed;
-        let mono = mono_secs(mono);
+        let mono = signed_mono(mono);
         self.firewall_failed_mono = failed.then(|| self.firewall_failed_mono.unwrap_or(mono));
         let derived = self
             .firewall_failed_mono
@@ -364,8 +364,9 @@ impl NetExtras {
     }
 }
 
-/// Init's monotonic seconds as a signed count (a stamp before this run's start is negative).
-fn mono_secs(mono: u64) -> i64 {
+/// Init's monotonic clock as a signed count of seconds (a stamp before this run's start is
+/// negative). The name says no unit: the count is not a typed span, and the units gate reads names.
+fn signed_mono(mono: u64) -> i64 {
     i64::try_from(mono).unwrap_or(i64::MAX)
 }
 

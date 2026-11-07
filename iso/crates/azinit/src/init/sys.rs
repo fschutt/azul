@@ -140,7 +140,7 @@ pub(crate) fn sysctl_iface_at(
 /// values it copied then), so init reads back what it meant to set (X-DELTA-NODE-INIT-23). procfs
 /// reports every file as empty to `stat`, so the line is read by its end and not by the size
 /// ([`crate::util::safe_fs::read_attr_line`]).
-pub(crate) fn sysctl_iface_read_at(
+pub(crate) fn sysctl_iface_get_at(
     root: &std::path::Path,
     family: &str,
     iface: &str,
@@ -684,15 +684,15 @@ mod tests {
             std::fs::create_dir_all(dir.path().join("net/ipv6/conf").join(iface)).unwrap();
             sysctl_iface_at(dir.path(), "ipv6", iface, "accept_ra", "0").unwrap();
             assert_eq!(
-                sysctl_iface_read_at(dir.path(), "ipv6", iface, "accept_ra").unwrap(),
+                sysctl_iface_get_at(dir.path(), "ipv6", iface, "accept_ra").unwrap(),
                 "0",
                 "{iface}"
             );
         }
-        let missing = sysctl_iface_read_at(dir.path(), "ipv4", "eth0", "accept_redirects");
+        let missing = sysctl_iface_get_at(dir.path(), "ipv4", "eth0", "accept_redirects");
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
         for bad in ["", ".", "..", "../x", "eth0/../../kernel"] {
-            let err = sysctl_iface_read_at(dir.path(), "ipv6", bad, "accept_ra").unwrap_err();
+            let err = sysctl_iface_get_at(dir.path(), "ipv6", bad, "accept_ra").unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
         }
     }

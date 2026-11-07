@@ -406,7 +406,7 @@ struct ProcSys<'a>(&'a std::path::Path);
 
 impl IfaceSysctl for ProcSys<'_> {
     fn read(&mut self, family: &str, iface: &str, key: &str) -> std::io::Result<String> {
-        sys::sysctl_iface_read_at(self.0, family, iface, key)
+        sys::sysctl_iface_get_at(self.0, family, iface, key)
     }
     fn write(&mut self, family: &str, iface: &str, key: &str, value: &str) -> std::io::Result<()> {
         sys::sysctl_iface_at(self.0, family, iface, key, value)

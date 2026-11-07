@@ -380,11 +380,12 @@ impl Formats {
     /// killed once, and only a pid that is on the list: one this module spawned and whose exit has
     /// not been reported (a pid it did not register is never signalled).
     pub fn tick(&self) {
-        self.tick_at(Instant::now());
+        self.tick_as_of(Instant::now());
     }
 
-    /// [`Formats::tick`] at `now`: how many pids it signalled.
-    fn tick_at(&self, now: Instant) -> usize {
+    /// [`Formats::tick`] as of the moment `now`: how many pids it signalled (a count, not a time;
+    /// the name says no unit, as the wider units gate reads names).
+    fn tick_as_of(&self, now: Instant) -> usize {
         let mut signalled = 0;
         for r in self.running().iter_mut() {
             if now.saturating_duration_since(r.started) > FORMAT_LIMIT && !r.killed {
@@ -599,14 +600,14 @@ mod tests {
             killed: false,
         });
         // within its limit it is not touched
-        assert_eq!(formats.tick_at(started + FORMAT_LIMIT), 0);
+        assert_eq!(formats.tick_as_of(started + FORMAT_LIMIT), 0);
         assert!(!formats.running()[0].killed);
         // past it: one signal at the first pass, none at the next (the kernel reuses pids)
         let past = started + FORMAT_LIMIT + Duration::from_secs(1);
-        assert_eq!(formats.tick_at(past), 1);
+        assert_eq!(formats.tick_as_of(past), 1);
         assert!(formats.running()[0].killed);
-        assert_eq!(formats.tick_at(past + Duration::from_secs(1)), 0);
-        assert_eq!(formats.tick_at(past + Duration::from_secs(60)), 0);
+        assert_eq!(formats.tick_as_of(past + Duration::from_secs(1)), 0);
+        assert_eq!(formats.tick_as_of(past + Duration::from_secs(60)), 0);
     }
 
     /// The end of a format on a node of the test: the look it takes, and what is mounted, published

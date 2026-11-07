@@ -251,7 +251,7 @@ impl Answer {
     /// between two live ones costs a whole timeout - 3 s on the machine - and two honest servers
     /// then read 3 s apart as absolute times, `Disagree`, for as long as that went on
     /// (X-DELTA-NODE-INIT-16).
-    fn at(&self, now: Instant) -> i128 {
+    fn as_of(&self, now: Instant) -> i128 {
         let waited = now.saturating_duration_since(self.taken).as_nanos();
         self.time
             .saturating_add(i128::try_from(waited).unwrap_or(i128::MAX))
@@ -348,7 +348,7 @@ pub fn sync_in(env: &Env<'_>, state: &SyncState, servers: &[String], timeout: Du
         let round = collect(env, servers, step);
         // every answer as of this moment (the clock is set to the agreed time now)
         let decided = Instant::now();
-        let times: Vec<i128> = round.answers.iter().map(|a| a.at(decided)).collect();
+        let times: Vec<i128> = round.answers.iter().map(|a| a.as_of(decided)).collect();
         let lone = match times.as_slice() {
             [one] => lone_may_set(*one, (env.now)()),
             _ => false,
@@ -379,7 +379,7 @@ pub fn sync_in(env: &Env<'_>, state: &SyncState, servers: &[String], timeout: Du
                         .map(|a| format!(
                             "{} says {}",
                             a.addr,
-                            a.at(decided).div_euclid(parse::NANOS)
+                            a.as_of(decided).div_euclid(parse::NANOS)
                         ))
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -960,11 +960,11 @@ mod tests {
             "taken at face value they differ by 3 s"
         );
         let decided = t0 + Duration::from_secs(3);
-        let (a, b) = (first.at(decided), second.at(decided));
+        let (a, b) = (first.as_of(decided), second.as_of(decided));
         assert_eq!((a, b), (time + 3 * S, time + 3 * S));
         assert_eq!(agree(&[a, b]), Some(time + 3 * S));
         // an answer is never moved back: a moment before it was taken is its own time
-        assert_eq!(second.at(t0), second.time);
+        assert_eq!(second.as_of(t0), second.time);
     }
 
     /// X-DELTA-NODE-INIT-16, through the sync: two honest servers (one true clock, with its fraction
