@@ -279,6 +279,9 @@ impl Drop for Reservation<'_> {
 pub async fn admin_status(node: &Node) -> NodeAdminStatus {
     let m = node.raft.metrics();
     let (ready, reason) = node.is_ready();
+    // a node whose Raft core did not start says why here (this route is authenticated; /health
+    // stays the plain reason)
+    let reason = node.raft.explained(reason);
     let st = node.control.get();
     let (used, total) = node.store.usage();
     // shown as read: an unread count is MISSING_UNKNOWN (-1), an unread total null, never a 0;

@@ -1537,19 +1537,16 @@ impl Node {
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("GET", "/rpc/ping") => {
-                let m = self.raft.metrics();
                 let (ready, _) = self.is_ready();
                 let preparing = self.preparing.load(Ordering::Relaxed);
-                let p = rpc::Ping {
-                    node_id: self.node_id,
-                    release: self.release.clone(),
-                    leader: m.current_leader,
-                    term: m.current_term,
-                    applied: m.last_applied.map(|l| l.index).unwrap_or(0),
-                    ready: upgrade::ping_ready(ready, preparing),
-                    draining: self.draining.load(Ordering::Relaxed),
-                    protocol: azlin_proto::raft::PROTOCOL,
-                };
+                // the node's Raft, and whether a core runs at all (a peer must not read the empty
+                // state of a missing core as a node that never had a log)
+                let p = self.raft.ping(
+                    self.node_id,
+                    self.release.clone(),
+                    upgrade::ping_ready(ready, preparing),
+                    self.draining.load(Ordering::Relaxed),
+                );
                 Ok(Bytes::from(rpc::encode(&p)))
             }
             ("GET", "/rpc/gc") => Ok(Bytes::from(rpc::encode(&self.gc.swept_from()))),
@@ -2634,15 +2631,11 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
             .filter(|id| *id != node.node_id)
             .collect();
         let pings = futures::future::join_all(peers.iter().map(|p| node.cluster.ping(*p))).await;
+        // a peer without a core answers, but says nothing of its Raft: it did not answer as far as
+        // the decision goes (it may hold the block's history, and no second group forms beside it)
         let answers: Vec<Option<raft::PeerRaft>> = pings
             .into_iter()
-            .map(|r| {
-                r.ok().map(|p| raft::PeerRaft {
-                    term: p.term,
-                    applied: p.applied,
-                    has_leader: p.leader.is_some(),
-                })
-            })
+            .map(|r| r.ok().and_then(|p| raft::PeerRaft::of(&p)))
             .collect();
         // rows that do not fill the layout yet (a block being registered): nothing to decide
         let decision = if members.is_empty() {

@@ -516,6 +516,19 @@ impl PeerRaft {
     pub fn pristine(&self) -> bool {
         self.term == 0 && self.applied == 0 && !self.has_leader
     }
+
+    /// The Raft state a peer's ping carries; none when the peer has no core: it answers with the
+    /// empty term, applied index and leader of a core that is not there, which is not what a node
+    /// that never had a log has. Such a peer did not answer, as far as [`bootstrap_decision`] is
+    /// concerned: it may hold the block's history, so a newcomer waits for it instead of forming
+    /// a second group beside it (REVIEW28-delta X-DELTA-NODE-DATA-10).
+    pub fn of(ping: &azlin_proto::rpc::Ping) -> Option<PeerRaft> {
+        ping.core.then(|| PeerRaft {
+            term: ping.term,
+            applied: ping.applied,
+            has_leader: ping.leader.is_some(),
+        })
+    }
 }
 
 /// Decides what a node with an empty log does at start. `members` counts the block's node rows,
@@ -668,6 +681,16 @@ impl RaftNode {
         self.raft.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    /// A readiness `reason` with why no core runs, where none does: the operator reads it in
+    /// `/admin/status` (the authenticated route; `/health` stays the plain reason) and not only
+    /// in the one `meta_corrupt` event the failed start raised (REVIEW28-delta X-DELTA-NODE-DATA-10).
+    pub fn explained(&self, reason: String) -> String {
+        match self.last_start_error() {
+            Some(why) => format!("{reason}; this node's Raft core is not running: {why}"),
+            None => reason,
+        }
+    }
+
     /// Why the last start of a core failed; none while a core runs.
     pub fn last_start_error(&self) -> Option<String> {
         self.last_start_error
@@ -755,10 +778,16 @@ impl RaftNode {
     }
 
     pub fn metrics(&self) -> Metrics {
+        self.metrics_and_core().0
+    }
+
+    /// The metrics of the running core, and that one runs; none running: the initial metrics (no
+    /// leader, so the node is not ready) and `false`. One look at the handle, so the two are of
+    /// the same core.
+    fn metrics_and_core(&self) -> (Metrics, bool) {
         match self.handle() {
-            Some(raft) => raft.metrics().borrow().clone(),
-            // no leader, so the node is not ready
-            None => Metrics::new_initial(self.id),
+            Some(raft) => (raft.metrics().borrow().clone(), true),
+            None => (Metrics::new_initial(self.id), false),
         }
     }
 
@@ -853,6 +882,31 @@ impl RaftNode {
     /// Whether a core runs here: a node whose start failed has none until it starts again.
     pub fn has_core(&self) -> bool {
         self.handle().is_some()
+    }
+
+    /// What this node answers to `/rpc/ping` (REVIEW28-delta X-DELTA-NODE-DATA-10): its Raft as
+    /// the metrics have it, and whether a core runs at all, so that a peer does not read the empty
+    /// state of a missing core as a node that never had a log ([`PeerRaft::of`]). `ready` and
+    /// `draining` are the node's own (the upgrade gate reads them).
+    pub fn ping(
+        &self,
+        node_id: u64,
+        release: String,
+        ready: bool,
+        draining: bool,
+    ) -> azlin_proto::rpc::Ping {
+        let (m, core) = self.metrics_and_core();
+        azlin_proto::rpc::Ping {
+            node_id,
+            release,
+            leader: m.current_leader,
+            term: m.current_term,
+            applied: m.last_applied.map(|l| l.index).unwrap_or(0),
+            ready,
+            draining,
+            protocol: azlin_proto::raft::PROTOCOL,
+            core,
+        }
     }
 
     /// One round of questions: every other member is asked at once (3 s at most), a member that
@@ -2056,6 +2110,91 @@ mod tests {
         assert_eq!(
             bootstrap_decision(3, false, &[pristine(), pristine()], false),
             Bootstrap::Join
+        );
+    }
+
+    /// REVIEW28-delta X-DELTA-NODE-DATA-10: a node whose core did not start (B5-4: the same entry
+    /// fails on every replica) answered `/rpc/ping` with the empty term, applied index and leader
+    /// of a core that is not there, and a newcomer read that as a peer that never had a log: with
+    /// the others pristine too it formed a second group beside the real one (`Initialize`; the
+    /// off-site copy then started a new group id). Before B5-4 those nodes exited and did not
+    /// answer (`Wait`). The real producer (`RaftNode::ping`, over the wire) against the real
+    /// consumer (`PeerRaft::of` into `bootstrap_decision`). (RED not run: on the old code `Ping`
+    /// has no `core`, and the old reading of the same ping is `Initialize`.)
+    #[tokio::test]
+    async fn review28_delta_node_data_10_a_node_without_a_core_is_not_a_pristine_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, _log, _sm) = started_without_a_core(dir.path(), |_| {}).await;
+        assert!(!node.has_core());
+        let sent = node.ping(2, "1.6.0".into(), false, false);
+        let ping = azlin_proto::rpc::Ping::decode(&azlin_proto::rpc::encode(&sent)).unwrap();
+        assert!(!ping.core, "a node without a core says so");
+        assert_eq!(
+            (ping.term, ping.applied, ping.leader),
+            (0, 0, None),
+            "what a missing core's state looks like: pristine"
+        );
+        assert_eq!(PeerRaft::of(&ping), None, "it said nothing of its Raft");
+        // a newcomer next to such a peer (and another pristine one) waits; it forms nothing
+        assert_eq!(
+            bootstrap_decision(3, true, &[PeerRaft::of(&ping), pristine()], false),
+            Bootstrap::Wait
+        );
+        // the old reading of the same answer: a pristine peer, so a second group
+        let old = Some(PeerRaft {
+            term: ping.term,
+            applied: ping.applied,
+            has_leader: ping.leader.is_some(),
+        });
+        assert_eq!(
+            bootstrap_decision(3, true, &[old, pristine()], false),
+            Bootstrap::Initialize,
+            "why the field is read"
+        );
+        // and the operator can read why in /admin/status, not only in one event
+        let said = node.explained("no raft leader".into());
+        assert!(
+            said.starts_with("no raft leader; this node's Raft core is not running: ")
+                && said.len() > "no raft leader; this node's Raft core is not running: ".len(),
+            "{said}"
+        );
+        node.shutdown().await;
+    }
+
+    /// X-DELTA-NODE-DATA-10, the other side: a peer WITH a core that never had a log still reads
+    /// as pristine, so a new block forms as before; and a ping from a release before the field
+    /// reads as one with a core.
+    #[tokio::test]
+    async fn review28_delta_node_data_10_a_peer_with_a_core_reads_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        let sent = node.ping(1, "1.6.0".into(), true, false);
+        assert!(sent.core && sent.ready && !sent.draining);
+        assert_eq!(sent.protocol, azlin_proto::raft::PROTOCOL);
+        assert!(
+            PeerRaft::of(&sent).is_some(),
+            "a core answers with its state"
+        );
+        assert_eq!(
+            node.explained("no raft leader".into()),
+            "no raft leader",
+            "a node with a core adds nothing to its reason"
+        );
+        node.shutdown().await;
+        let fresh = azlin_proto::rpc::Ping {
+            core: true,
+            ..Default::default()
+        };
+        assert_eq!(PeerRaft::of(&fresh), pristine());
+        assert_eq!(
+            bootstrap_decision(
+                3,
+                true,
+                &[PeerRaft::of(&fresh), PeerRaft::of(&fresh)],
+                false
+            ),
+            Bootstrap::Initialize,
+            "every member answered with a core and none has a log: a new block"
         );
     }
 }

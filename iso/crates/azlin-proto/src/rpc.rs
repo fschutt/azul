@@ -105,10 +105,19 @@ pub struct Ping {
     pub applied: u64,
     pub ready: bool,
     pub draining: bool,
-    /// The Raft protocol the node speaks (`raft::PROTOCOL`), last: a release from before it
-    /// stops reading after `draining` and never sees it, and one that sent none reads as
+    /// The Raft protocol the node speaks (`raft::PROTOCOL`), after `draining`: a release from
+    /// before it stops reading there and never sees it, and one that sent none reads as
     /// `raft::PROTOCOL_BASE` ([`Ping::decode`]).
     pub protocol: u32,
+    /// Whether a Raft core runs on the node, last. A node whose core did not start stays up and
+    /// answers pings (it serves shards), but its `leader`, `term` and `applied` above are the
+    /// empty ones of a core that is not there, not those of a node that never had a log: a
+    /// newcomer that read them as "pristine" formed a second group beside the real one
+    /// (REVIEW28-delta X-DELTA-NODE-DATA-10). A release from before it never sees the field, and
+    /// one that sent none reads as `true` ([`Ping::decode`]): those releases ended the process
+    /// when their core did not start, so an answer from one is an answer of a core. `Default` is
+    /// `false`, the side that says nothing.
+    pub core: bool,
 }
 
 /// [`Ping`] as releases before the protocol field send it.
@@ -125,14 +134,22 @@ struct PingBase {
 
 impl Ping {
     /// A ping's answer from any release: one without the protocol speaks
-    /// `raft::PROTOCOL_BASE`.
+    /// `raft::PROTOCOL_BASE`, one without the `core` field has a core (the releases before it
+    /// ended the process when their core did not start).
     pub fn decode(b: &[u8]) -> Result<Ping, String> {
         let (base, rest): (PingBase, &[u8]) =
             postcard::take_from_bytes(b).map_err(|e| format!("decode: {e}"))?;
-        let protocol = if rest.is_empty() {
-            crate::raft::PROTOCOL_BASE
+        let (protocol, core) = if rest.is_empty() {
+            (crate::raft::PROTOCOL_BASE, true)
         } else {
-            postcard::from_bytes(rest).map_err(|e| format!("decode: {e}"))?
+            let (protocol, rest): (u32, &[u8]) =
+                postcard::take_from_bytes(rest).map_err(|e| format!("decode: {e}"))?;
+            let core = if rest.is_empty() {
+                true
+            } else {
+                postcard::from_bytes(rest).map_err(|e| format!("decode: {e}"))?
+            };
+            (protocol, core)
         };
         Ok(Ping {
             node_id: base.node_id,
@@ -143,6 +160,7 @@ impl Ping {
             ready: base.ready,
             draining: base.draining,
             protocol,
+            core,
         })
     }
 }
@@ -210,6 +228,7 @@ mod tests {
             ready: false,
             draining: true,
             protocol: 7,
+            core: true,
         };
         let back = Ping::decode(&encode(&new)).unwrap();
         assert_eq!(back.protocol, 7);
@@ -217,6 +236,63 @@ mod tests {
         let seen_by_old: OldPing = decode(&encode(&new)).unwrap();
         assert_eq!(seen_by_old.applied, 120);
         assert!(Ping::decode(&[1, 2]).is_err(), "a cut-off ping");
+    }
+
+    /// The ping as the releases between the protocol field and the core field encode it.
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct PingBeforeCore {
+        node_id: u64,
+        release: String,
+        leader: Option<u64>,
+        term: u64,
+        applied: u64,
+        ready: bool,
+        draining: bool,
+        protocol: u32,
+    }
+
+    /// REVIEW28-delta X-DELTA-NODE-DATA-10: a ping says whether a Raft core runs, after the
+    /// protocol. Releases from before it send nothing there and read as having a core (they ended
+    /// the process when theirs did not start); a release that does not know the field reads past
+    /// it; a node without a core says so, and `Default` says so too.
+    #[test]
+    fn review28_delta_node_data_10_a_ping_says_whether_a_core_runs_and_older_releases_read_past_it()
+    {
+        let mid = PingBeforeCore {
+            node_id: 3,
+            release: "1.5.0".into(),
+            leader: Some(1),
+            term: 7,
+            applied: 99,
+            ready: true,
+            draining: false,
+            protocol: 6,
+        };
+        let from_mid = Ping::decode(&encode(&mid)).unwrap();
+        assert_eq!((from_mid.protocol, from_mid.core), (6, true));
+        let coreless = Ping {
+            node_id: 2,
+            release: "1.6.0".into(),
+            leader: None,
+            term: 0,
+            applied: 0,
+            ready: false,
+            draining: false,
+            protocol: 7,
+            core: false,
+        };
+        let back = Ping::decode(&encode(&coreless)).unwrap();
+        assert!(!back.core, "a node without a core says so");
+        assert_eq!((back.protocol, back.node_id), (7, 2));
+        let seen_by_mid: PingBeforeCore = decode(&encode(&coreless)).unwrap();
+        assert_eq!((seen_by_mid.protocol, seen_by_mid.term), (7, 0));
+        let seen_by_base: OldPing = decode(&encode(&coreless)).unwrap();
+        assert_eq!(seen_by_base.node_id, 2);
+        // a core byte that is no bool is an answer that does not read
+        let mut torn = encode(&coreless);
+        *torn.last_mut().unwrap() = 9;
+        assert!(Ping::decode(&torn).is_err());
+        assert!(!Ping::default().core, "the default says nothing of a core");
     }
 
     /// RF4 (K2-3): a proposal carries its request id after the request. A leader of the release
