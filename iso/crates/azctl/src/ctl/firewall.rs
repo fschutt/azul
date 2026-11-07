@@ -14,8 +14,11 @@ use azlin_proto::admin_doc::FirewallState;
 use serde::Serialize;
 use serde_json::json;
 
+use azlin_proto::netops::Refusal;
+
 use super::config::CtlConfig;
 use super::control::Ctl;
+use super::env::Env;
 use super::out::{self, Action};
 use super::providers::adapter::FirewallNode;
 use super::providers::{self, Api};
@@ -118,9 +121,15 @@ pub async fn sync(
         (admin_from, "--admin-from".to_string())
     };
     // IPv4 ranges, written as the nodes write them: an IPv6 address or a name was `x/32` and went
-    // to the provider's API as it was (REVIEW28 C2-6)
-    let admin_from = azlin_proto::netops::admin_from(&admin_from)
-        .map_err(|e| out::err(out::USAGE, format!("{given}: {e}")))?;
+    // to the provider's API as it was (REVIEW28 C2-6). Read by the rule of the build the
+    // environment's nodes run: a release environment refuses half the internet or more, which its
+    // nodes would clear (B2-4). No range at all is not refused here: the plan says "nobody" and
+    // the run refuses below.
+    let admin_from = match Env::of(env).admin_from(&admin_from) {
+        Ok(from) => from.to_strings(),
+        Err(Refusal::Empty) => Vec::new(),
+        Err(e) => return Err(out::err(out::USAGE, format!("{given}: {e}"))),
+    };
     let blocks: Vec<_> = ctl
         .blocks()
         .await?
@@ -486,7 +495,7 @@ pub struct SetOpts {
 
 /// `o` checked: on or off, and the `admin_from` ranges as the nodes write them (none: each node
 /// keeps its own). A usage error names what is missing or wrong.
-pub fn set_usage(o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<String>>)> {
+pub fn set_usage(env: &str, o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<String>>)> {
     match (&o.node, &o.block) {
         (Some(_), Some(_)) => {
             return Err(out::err(out::USAGE, "--node <n> or --block <b>, not both"));
@@ -500,9 +509,13 @@ pub fn set_usage(o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<String>>)> {
     let enabled = o
         .enabled
         .ok_or_else(|| out::err(out::USAGE, "--enabled true (on) or --enabled false (off)"))?;
+    // by the rule of the build the environment's nodes run: a release node refuses an empty list
+    // and one of half the internet or more, so it is refused here, not after the request (B2-4)
     let admin_from = match &o.admin_from {
         Some(list) => Some(
-            azlin_proto::netops::admin_from(list)
+            Env::of(env)
+                .admin_from(list)
+                .map(|from| from.to_strings())
                 .map_err(|e| out::err(out::USAGE, format!("--admin-from: {e}")))?,
         ),
         None => None,
@@ -636,7 +649,7 @@ pub fn set_plan(
 /// `azctl firewall set`: the plan (`--dry-run`), else node by node the change and the wait,
 /// stopping at the first node whose firewall does not say it is on (or off).
 pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
-    let (enabled, admin_from) = set_usage(o)?;
+    let (enabled, admin_from) = set_usage(&ops.env, o)?;
     let nodes = match &o.node {
         Some(which) => {
             let all = ops.ctl.nodes(None).await?;
@@ -798,20 +811,21 @@ mod tests {
     #[test]
     fn firewall_set_names_one_node_or_one_block_on_or_off_and_takes_only_ipv4_ranges() {
         let one = set_opts(Some("n3"), None, Some(true), Some(&["198.51.100.7"]));
-        let (on, from) = set_usage(&one).unwrap();
+        let (on, from) = set_usage("trial", &one).unwrap();
         assert!(on);
         assert_eq!(from, Some(vec!["198.51.100.7/32".to_string()]));
         let block = set_opts(None, Some("b1"), Some(false), None);
-        assert_eq!(set_usage(&block).unwrap(), (false, None));
-        let both = set_usage(&set_opts(Some("n3"), Some("b1"), Some(true), None)).unwrap_err();
+        assert_eq!(set_usage("trial", &block).unwrap(), (false, None));
+        let both =
+            set_usage("trial", &set_opts(Some("n3"), Some("b1"), Some(true), None)).unwrap_err();
         assert!(both.to_string().contains("--node"), "{both}");
         assert_eq!(out::kind_of(&both), out::USAGE);
-        let neither = set_usage(&set_opts(None, None, Some(true), None));
+        let neither = set_usage("trial", &set_opts(None, None, Some(true), None));
         assert!(neither.is_err(), "which nodes?");
-        let unsaid = set_usage(&set_opts(Some("n3"), None, None, None)).unwrap_err();
+        let unsaid = set_usage("trial", &set_opts(Some("n3"), None, None, None)).unwrap_err();
         assert!(unsaid.to_string().contains("--enabled"), "{unsaid}");
         let named = set_opts(Some("n3"), None, Some(true), Some(&["office"]));
-        let bad = set_usage(&named).unwrap_err().to_string();
+        let bad = set_usage("trial", &named).unwrap_err().to_string();
         assert!(bad.contains("office"), "{bad}");
     }
 
@@ -880,6 +894,150 @@ mod tests {
             2,
             "a refused list changes nothing"
         );
+    }
+
+    /// REVIEW28 B2-4 (delta NODE-DATA 19), `config set`: a release environment refuses an
+    /// `admin_from` of half the internet or more when it is set, where its nodes would clear it
+    /// and close the admin port to everyone; the local stack takes it; an empty value unsets it
+    /// in both; a refused value changes nothing.
+    #[test]
+    fn x_delta_node_data_19_config_set_holds_admin_from_to_the_rule_of_the_environments_build() {
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.admin_from", "198.51.100.0/24").unwrap();
+        for wide in ["0.0.0.0/0", "0.0.0.0/1", "198.51.100.0/24, 128.0.0.0/1"] {
+            let e = cfg.set("envs.trial.admin_from", wide).expect_err(wide);
+            assert_eq!(out::kind_of(&e), out::USAGE, "{wide}");
+            let said = format!("{e:#}");
+            assert!(
+                said.contains("envs.trial.admin_from") && said.contains("half"),
+                "{wide}: {said}"
+            );
+        }
+        assert_eq!(
+            cfg.env_config("trial").admin_from,
+            ["198.51.100.0/24"],
+            "a refused list changes nothing"
+        );
+        cfg.set("envs.live.admin_from", "203.0.113.0/24").unwrap();
+        assert!(cfg.set("envs.live.admin_from", "0.0.0.0/0").is_err());
+        // the local stack's nodes are dev builds
+        cfg.set("envs.dev.admin_from", "0.0.0.0/0").unwrap();
+        assert_eq!(cfg.env_config("dev").admin_from, ["0.0.0.0/0"]);
+        // an empty value unsets, in a release environment too
+        cfg.set("envs.trial.admin_from", "").unwrap();
+        assert!(cfg.env_config("trial").admin_from.is_empty());
+    }
+
+    /// The same for `firewall sync`: the flag and the configured list are held to the rule of the
+    /// environment's build before a provider's API is asked; the plan of an unset list still says
+    /// "nobody" and the run refuses it (as before).
+    #[test]
+    fn x_delta_node_data_19_firewall_sync_refuses_half_the_internet_in_a_release_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::ctl::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.client
+                .apply_schema(crate::ctl::control::SCHEMA_SQL)
+                .await
+                .unwrap();
+            let cfg = CtlConfig::default();
+            let api = Api::new(cfg.clone(), "trial".into(), true);
+            for (env, from) in [("trial", "0.0.0.0/0"), ("live", "128.0.0.0/1")] {
+                let e = sync(&cfg, env, &ctl, &api, None, vec![from.into()], true)
+                    .await
+                    .expect_err(from);
+                assert_eq!(out::kind_of(&e), out::USAGE, "{from}");
+                assert!(format!("{e:#}").contains("half"), "{e:#}");
+            }
+            // the configured list is held to it too
+            let mut cfg = CtlConfig::default();
+            cfg.envs.entry("trial".into()).or_default().admin_from = vec!["0.0.0.0/0".into()];
+            let e = sync(&cfg, "trial", &ctl, &api, None, vec![], true)
+                .await
+                .expect_err("half the internet in the configuration");
+            let said = format!("{e:#}");
+            assert!(
+                said.contains("envs.trial.admin_from") && said.contains("half"),
+                "{said}"
+            );
+            // the local stack takes it; a narrow list is a plan
+            let dev = sync(
+                &cfg,
+                "dev",
+                &ctl,
+                &api,
+                None,
+                vec!["0.0.0.0/0".into()],
+                true,
+            )
+            .await
+            .expect("a dev build takes it");
+            assert_eq!(dev.details["admin_from"], json!(["0.0.0.0/0"]));
+            let plan = sync(
+                &cfg,
+                "trial",
+                &ctl,
+                &api,
+                None,
+                vec!["198.51.100.0/24".into()],
+                true,
+            )
+            .await
+            .expect("a narrow list");
+            assert_eq!(plan.details["admin_from"], json!(["198.51.100.0/24"]));
+            // no list at all: a plan that says nobody, as before
+            let none = sync(
+                &CtlConfig::default(),
+                "trial",
+                &ctl,
+                &api,
+                None,
+                vec![],
+                true,
+            )
+            .await
+            .expect("a plan");
+            assert_eq!(none.details["admin_from"], json!([]));
+        });
+    }
+
+    /// And `firewall set --admin-from`: a release environment refuses the empty list ("anyone")
+    /// and half the internet, before the request; the local stack takes both.
+    #[test]
+    fn x_delta_node_data_19_firewall_set_holds_its_list_to_the_rule_of_the_environments_build() {
+        let wide = set_opts(Some("n3"), None, Some(true), Some(&["0.0.0.0/0"]));
+        let anyone = set_opts(Some("n3"), None, Some(true), Some(&[]));
+        for (what, o) in [("half the internet", &wide), ("anyone", &anyone)] {
+            let e = set_usage("trial", o).expect_err(what);
+            assert_eq!(out::kind_of(&e), out::USAGE, "{what}");
+            assert!(format!("{e:#}").contains("--admin-from"), "{what}: {e:#}");
+            assert!(set_usage("live", o).is_err(), "{what}: live is a release");
+            assert!(set_usage("dev", o).is_ok(), "{what}: a dev build takes it");
+        }
+        // no --admin-from keeps each node's own
+        let keep = set_opts(Some("n3"), None, Some(true), None);
+        assert_eq!(set_usage("trial", &keep).unwrap(), (true, None));
+    }
+
+    /// The class: no site of azctl applies the dev rule by hand. `netops::admin_from()` is the
+    /// dev rule for callers that hold no `AdminFrom` yet; azctl's callers read a list for the
+    /// environment's build ([`Env::admin_from`]).
+    #[test]
+    fn x_delta_node_data_19_no_azctl_site_applies_the_dev_rule_by_hand() {
+        use azlin_proto::pins::gate::{Gate, Needle, Root};
+        Gate {
+            name: "netops::admin_from (the dev rule) in azctl",
+            roots: &[Root {
+                dir: "iso/crates/azctl/src",
+                min_files: 100,
+            }],
+            needles: vec![Needle::text(
+                "netops::admin_from(",
+                &["    let from = azlin_proto::netops::admin_from(&list)?;"],
+                &["    let from = Env::of(env).admin_from(&list)?;"],
+            )],
+            allows: &[],
+        }
+        .run();
     }
 
     /// REVIEW28 C2-7: a new list is held to the one who sets it. The plan says the node refuses a

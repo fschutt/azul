@@ -4286,18 +4286,25 @@ pub fn provision_firewall(
     admin_from: &[String],
     peers: Vec<String>,
 ) -> Result<azlin_proto::node_toml::Firewall, String> {
+    let nodes_run = super::env::Env::of(env);
     // an empty admin_from opens the admin port to everyone in a dev build, to nobody in a release
     // build (which also keeps the firewall on, OD6): never written outside the local stack
-    if admin_from.is_empty() && (enabled || !super::env::Env::of(env).is_dev()) {
+    if admin_from.is_empty() && (enabled || !nodes_run.is_dev()) {
         return Err(format!(
             "no envs.{env}.admin_from: a node's admin port is open only to the operator's ranges, \
              and a release build keeps its firewall on. Name where the operator works from \
              (`azctl config set envs.{env}.admin_from <cidr>`)"
         ));
     }
+    // read by the rule the node applies to it, for the build it runs (REVIEW28 B2-4, delta
+    // NODE-DATA 19): a list of half the internet or more reached node.toml as it was, release init
+    // cleared it, and the admin port was open to nobody until the rescue system rewrote the file
+    let from = nodes_run
+        .admin_from(admin_from)
+        .map_err(|r| format!("envs.{env}.admin_from: {r}"))?;
     Ok(azlin_proto::node_toml::Firewall {
         enabled,
-        admin_from: admin_from.to_vec(),
+        admin_from: from.to_strings(),
         peers,
     })
 }
@@ -4601,6 +4608,41 @@ mod move_tests {
         assert!(off.contains("admin_from"), "{off}");
         let local = provision_firewall(super::super::dev::DEV_ENV, false, &[], vec![]).unwrap();
         assert!(!local.enabled);
+    }
+
+    /// REVIEW28 B2-4 (delta NODE-DATA 19): provisioning wrote the list it was given, so
+    /// `0.0.0.0/0` reached node.toml, release init cleared it and the admin port was open to nobody
+    /// until the rescue system rewrote the file. A release environment refuses a list of half the
+    /// internet or more when the node is provisioned; the local stack, whose nodes are dev builds,
+    /// takes it; entries are written as the node writes them, and one that is no IPv4 range is
+    /// refused here, not by the node.
+    #[test]
+    fn x_delta_node_data_19_provisioning_holds_admin_from_to_the_rule_of_the_nodes_build() {
+        let peers = vec!["203.0.113.11".to_string()];
+        let wide = ["0.0.0.0/0".to_string()];
+        let e = provision_firewall("trial", true, &wide, peers.clone()).unwrap_err();
+        assert!(
+            e.contains("envs.trial.admin_from") && e.contains("half"),
+            "{e}"
+        );
+        // live is a release too
+        assert!(provision_firewall("live", true, &["128.0.0.0/1".into()], peers.clone()).is_err());
+        // the local stack's nodes are dev builds: the same list passes there
+        let dev = provision_firewall(super::super::dev::DEV_ENV, true, &wide, peers.clone())
+            .expect("a dev build takes it");
+        assert_eq!(dev.admin_from, ["0.0.0.0/0"]);
+        // written as the node writes it, whatever was configured
+        let fw = provision_firewall(
+            "trial",
+            true,
+            &["198.51.100.7".into(), "192.0.2.77/24".into()],
+            peers.clone(),
+        )
+        .unwrap();
+        assert_eq!(fw.admin_from, ["198.51.100.7/32", "192.0.2.0/24"]);
+        // a name is no range: refused here
+        let e = provision_firewall("trial", true, &["office".into()], peers).unwrap_err();
+        assert!(e.contains("office"), "{e}");
     }
 
     #[test]

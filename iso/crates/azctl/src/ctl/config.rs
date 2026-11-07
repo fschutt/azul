@@ -334,11 +334,22 @@ impl CtlConfig {
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
                     "admin_port" => e.admin_port = value.parse().ok(),
                     // IPv4 ranges, written as the nodes write them (REVIEW28 C2-6: a name or an
-                    // IPv6 address was kept and became `x/32` at the provider)
+                    // IPv6 address was kept and became `x/32` at the provider), read by the rule
+                    // of the build the environment's nodes run: a release environment refuses a
+                    // list of half the internet or more, which its nodes would clear and close
+                    // the admin port to everyone (B2-4). An empty value unsets it.
                     "admin_from" => {
-                        e.admin_from = azlin_proto::netops::admin_from(&list(value)).map_err(
-                            |m| super::out::err(super::out::USAGE, format!("{key}: {m}")),
-                        )?;
+                        let ranges = list(value);
+                        e.admin_from = if ranges.is_empty() {
+                            Vec::new()
+                        } else {
+                            Env::of(env)
+                                .admin_from(&ranges)
+                                .map(|from| from.to_strings())
+                                .map_err(|m| {
+                                    super::out::err(super::out::USAGE, format!("{key}: {m}"))
+                                })?
+                        };
                     }
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),

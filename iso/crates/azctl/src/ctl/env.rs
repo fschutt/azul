@@ -101,6 +101,27 @@ impl Env {
     pub fn is_trial(self) -> bool {
         self == Env::Trial
     }
+
+    /// The build the nodes of this environment run: the local stack runs dev builds, every other
+    /// environment release builds. What a release build refuses of a setting (an empty
+    /// `admin_from`, one that covers half the internet) is refused when it is made, not when
+    /// the node reads it (REVIEW28 B2-4; delta NODE-DATA 19).
+    #[must_use]
+    pub fn build(self) -> azlin_proto::netops::Build {
+        azlin_proto::netops::Build::of(self.is_dev())
+    }
+
+    /// `list` as the `admin_from` of this environment's nodes, read by the one rule
+    /// ([`azlin_proto::netops::AdminFrom::parse`]) for the build they run ([`Env::build`]).
+    ///
+    /// # Errors
+    /// What the rule refuses for that build, in its words.
+    pub fn admin_from(
+        self,
+        list: &[String],
+    ) -> Result<azlin_proto::netops::AdminFrom, azlin_proto::netops::Refusal> {
+        azlin_proto::netops::AdminFrom::parse(list, self.build())
+    }
 }
 
 impl fmt::Display for Env {
