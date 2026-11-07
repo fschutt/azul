@@ -33,7 +33,9 @@ use crate::util::exclusive::{Exclusive, Running};
 
 /// The names under which the disks' runs are single flight ([`DiskOps::one`]).
 const REBALANCE: &str = "rebalance";
-const RESCAN: &str = "rescan";
+/// The run is named as the request it makes to init: one spelling, the typed request's
+/// (X-DELTA-NODE-INIT-17: a second literal was flagged by the gate that keeps requests typed).
+const RESCAN: &str = crate::contract::requests::RESCAN;
 
 /// Where s3d asks init for mounts and unmounts (the image; process mode has no init).
 pub const REQUEST_DIR: &str = crate::contract::files::DISK_REQUESTS;

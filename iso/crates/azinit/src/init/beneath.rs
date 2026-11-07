@@ -471,11 +471,14 @@ mod tests {
         );
     }
 
-    /// Names that leave the tree are refused: `..`, an absolute path, an empty name.
+    /// Names that leave the tree are refused: `..`, an absolute path, an empty name, a lone `.`.
+    /// (`a/./b` is not among them: `Path::components` drops a `.` in the middle, as std documents,
+    /// so it is the name `a/b` inside the tree and no escape - X-DELTA-NODE-INIT-17 had it in the
+    /// list, and `create_new` of it failed with NotFound, not InvalidInput.)
     #[test]
     fn b7_10_a_name_that_leaves_the_tree_is_refused() {
-        let (_d, b) = tree();
-        for bad in ["../x", "a/../../x", "/etc/passwd", "", ".", "a/./b"] {
+        let (d, b) = tree();
+        for bad in ["../x", "a/../../x", "/etc/passwd", "", ".", "a/./../x"] {
             let rel = Path::new(bad);
             assert_eq!(
                 b.create_new(rel, false, 0o644).unwrap_err().kind(),
@@ -485,6 +488,15 @@ mod tests {
             assert!(b.remove_all(rel).is_err(), "{bad:?}");
             assert!(b.sub(rel).is_err(), "{bad:?}");
         }
+        // a `.` in the middle is dropped: the name is inside the tree, and made there
+        std::fs::create_dir(d.path().join("a")).unwrap();
+        b.create_new(Path::new("a/./b"), false, 0o644).unwrap();
+        assert!(d.path().join("a/b").is_file());
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "nothing else made"
+        );
     }
 
     /// The handle is bound to the directory it was opened on: s3d renames it and puts a symlink to

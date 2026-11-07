@@ -1311,19 +1311,27 @@ fn ar6_g3_every_registry_row_has_a_writer_that_writes_its_file_and_nothing_else(
             Writes::InTest(name) => named.push(name),
         }
     }
-    // the named tests are tests of this crate
-    use azlin_proto::pins::gate::{self, Root};
-    let files = gate::files(&[Root {
-        dir: "iso/crates/azinit/src",
-        min_files: 100,
-    }]);
+    // the named tests are tests of this crate: they live in modules only a test build compiles
+    // (`placed_tests.rs`, `pg/tests.rs`), which `gate::files` does not read - it lists what a build
+    // ships - so the files are those a TEST build compiles (X-DELTA-NODE-INIT-17)
+    use azlin_proto::pins::{gate, source};
+    let root = gate::repo().join("iso/crates/azinit/src/lib.rs");
+    let sources: Vec<String> = source::module_files(&root, true)
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
+        .collect();
+    assert!(
+        sources.len() >= 100,
+        "{} files of a test build",
+        sources.len()
+    );
     named.sort_unstable();
     named.dedup();
     assert!(!named.is_empty());
     for name in named {
         let needle = format!("fn {name}(");
         assert!(
-            files.iter().any(|f| f.source.contains(&needle)),
+            sources.iter().any(|src| src.contains(&needle)),
             "{name}: no such test in iso/crates/azinit/src"
         );
     }
