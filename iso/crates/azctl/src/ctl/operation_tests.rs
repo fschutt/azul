@@ -258,6 +258,27 @@ fn every_kind_of_run_is_a_lease_of_the_command_table() {
     }
 }
 
+/// X-DELTA-OPS-CMD-31: `OpKind::ALL` is the enumeration, whole and in order. `place` is an
+/// exhaustive match, so a kind added to the enum cannot be forgotten by it, and this test fails
+/// while `ALL` lacks it or lists it out of place: every registry keyed by `ALL` (the cut matrices
+/// of rf5_gate_tests, the leases of the command table, the begin sites) then sees the new kind.
+#[test]
+fn x_delta_ops_cmd_31_all_lists_every_kind_of_run_in_order() {
+    for (i, kind) in OpKind::ALL.iter().enumerate() {
+        assert_eq!(
+            kind.place(),
+            i,
+            "{kind:?} is not at its place in OpKind::ALL"
+        );
+    }
+    let last = OpKind::ALL.iter().map(|k| k.place()).max().expect("kinds");
+    assert_eq!(
+        OpKind::ALL.len(),
+        last + 1,
+        "a kind of run is missing from ALL"
+    );
+}
+
 /// A kind with no target (`token-master`, `rollout`) is its bare lease name, the name the command
 /// table and the runs before [`Operation`] used; one with a target adds it.
 #[test]
@@ -485,6 +506,27 @@ const DESTRUCTIVE: &[(&str, &str, &str)] = &[
         "Claimed",
     ),
     ("iso/crates/azctl/src/ctl/fleet.rs", "flash", "Claimed"),
+    // the old copy of a moved bucket, deleted batch by batch under the run's lease, and the Raft
+    // purge before it (`finish_purging` proves the lease with `own` before `/admin/purge-moved`)
+    // (X-DELTA-OPS-CMD-31)
+    ("iso/crates/azctl/src/ctl/fleet.rs", "delete_all", "Owned"),
+    (
+        "iso/crates/azctl/src/ctl/fleet.rs",
+        "finish_purging",
+        "Operation",
+    ),
+    // a reset and a rescue boot at a provider: the trait method every adapter implements takes the
+    // server the provider itself listed (`check_server` -> `RentedServer`), never an address typed
+    (
+        "iso/crates/azctl/src/ctl/providers/adapter.rs",
+        "reset",
+        "RentedServer",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/providers/adapter.rs",
+        "rescue",
+        "RentedServer",
+    ),
 ];
 
 #[test]
@@ -514,6 +556,69 @@ fn ar1_gate_destructive_functions_take_a_proof() {
             "{rel}: `{name}` destroys something and takes no `{witness}`"
         );
     }
+}
+
+/// Destructive functions that take NO proof, listed so that they are seen (X-DELTA-OPS-CMD-31): the
+/// registry above can only vouch for a function that takes a witness. A function moves to
+/// [`DESTRUCTIVE`] when it does; the list only shrinks.
+const WITHOUT_PROOF: &[(&str, &str, &str)] = &[
+    (
+        "iso/crates/azctl/src/ctl/fleet.rs",
+        "remove_under",
+        "takes `Option<&Operation>`: `Fence::run` removes a node's rows with no lease (`server add --replacing`, servers.rs)",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/fleet.rs",
+        "cancel_by_ip",
+        "cancels a server at the provider on the operator's `yes`; it takes no claim of the server, and `--cancel-old` can name the node's own",
+    ),
+];
+
+/// X-DELTA-OPS-CMD-31: the proof registry names what it lists. Every function of [`DESTRUCTIVE`] and
+/// of [`WITHOUT_PROOF`] exists in its file (a rename or a deletion fails here, not silently), the
+/// two lists share none, and the list without a proof only shrinks. It holds the functions the
+/// review found missing: the move's `delete_all` and `finish_purging`, the providers' `reset` and
+/// `rescue`, and the two that take no witness.
+#[test]
+fn x_delta_ops_cmd_31_the_proof_registry_lists_the_destructive_functions_it_found_missing() {
+    let files = gate::files(&[Root {
+        dir: "iso/crates/azctl/src",
+        min_files: 100,
+    }]);
+    for (rel, name, _) in DESTRUCTIVE.iter().chain(WITHOUT_PROOF) {
+        let file = files
+            .iter()
+            .find(|f| f.rel == *rel)
+            .unwrap_or_else(|| panic!("{rel} is not read"));
+        assert!(
+            params_of(&file.text, name).is_some(),
+            "{rel} has no function {name}: a renamed destructive function leaves the registry"
+        );
+    }
+    for (rel, name, why) in WITHOUT_PROOF {
+        assert!(
+            !DESTRUCTIVE.iter().any(|d| d.0 == *rel && d.1 == *name),
+            "{name} is in both lists"
+        );
+        assert!(why.len() > 30, "{name}: say why it takes no proof");
+    }
+    for want in [
+        "delete_all",
+        "finish_purging",
+        "reset",
+        "rescue",
+        "boot_rescue",
+        "flash",
+    ] {
+        assert!(
+            DESTRUCTIVE.iter().any(|d| d.1 == want),
+            "{want} destroys something and is not in the proof registry"
+        );
+    }
+    assert!(
+        WITHOUT_PROOF.len() <= 2,
+        "WITHOUT_PROOF only shrinks (2 when it was made, X-DELTA-OPS-CMD-31)"
+    );
 }
 
 /// A lease is taken through `Operation::begin` and nowhere else: `Ctl::take_lease` (the flag-judged
@@ -571,18 +676,11 @@ fn x_ar1_7_every_kind_of_run_is_begun_by_some_command() {
             })
             .sum()
     };
-    for (kind, name) in [
-        (OpKind::BucketMove, "BucketMove"),
-        (OpKind::NodeReplace, "NodeReplace"),
-        (OpKind::NodeProvision, "NodeProvision"),
-        (OpKind::SiteDrain, "SiteDrain"),
-        (OpKind::TokenMaster, "TokenMaster"),
-        (OpKind::Rollout, "Rollout"),
-        (OpKind::BlockRekey, "BlockRekey"),
-        (OpKind::Restore, "Restore"),
-    ] {
+    // the kinds are the enumeration's (`OpKind::ALL`), not a list of names written beside it
+    for kind in OpKind::ALL {
+        let name = format!("{kind:?}");
         assert!(
-            begins(name) > 0,
+            begins(&name) > 0,
             "no command begins {kind:?}: its lease is in the table and nothing takes it"
         );
     }

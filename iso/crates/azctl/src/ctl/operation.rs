@@ -72,6 +72,25 @@ impl OpKind {
         OpKind::Restore,
     ];
 
+    /// The place of the kind in [`OpKind::ALL`]. An exhaustive match: a kind added to the enum
+    /// does not compile in a test build until it has a place here, and the test that walks `ALL`
+    /// (`x_delta_ops_cmd_31_all_lists_every_kind_of_run_in_order`) fails until `ALL` holds it -
+    /// so every registry keyed by the enumeration (the cut matrices, the leases of the command
+    /// table, the begin sites) sees a new kind of run (X-DELTA-OPS-CMD-31).
+    #[cfg(test)]
+    pub(crate) const fn place(self) -> usize {
+        match self {
+            OpKind::BucketMove => 0,
+            OpKind::NodeReplace => 1,
+            OpKind::NodeProvision => 2,
+            OpKind::SiteDrain => 3,
+            OpKind::TokenMaster => 4,
+            OpKind::Rollout => 5,
+            OpKind::BlockRekey => 6,
+            OpKind::Restore => 7,
+        }
+    }
+
     /// The lease's name before its target: the `lease` of the commands that take it
     /// ([`super::command_spec::CommandSpec::lease`]).
     #[must_use]

@@ -822,3 +822,100 @@ fn ar1_gate_every_listed_operation_has_a_cut_test() {
         "CUT_DUE only shrinks (10 at the start of round 30, 8 after incident revoke and image upload)"
     );
 }
+
+// ---- X-DELTA-OPS-CMD-31: every KIND of run has a cut row ----------------------------------------------
+
+use crate::ctl::operation::OpKind;
+
+/// The cut matrices of the kinds of run that have no row in [`CUT_DUE`]: what each is to prove.
+/// [`CUT_DUE`] and [`CUT_COVERED`] list operations by name, so they could not discover a kind of run
+/// nobody listed: `node provision`, `node move`, `node replace` and `site drain` were neither
+/// covered nor due (X-DELTA-OPS-CMD-31). Only shrinks: the commit that writes a matrix moves its
+/// name to [`CUT_COVERED`].
+const KIND_DUE: &[(&str, &str)] = &[
+    ("node_provision", "node provision and node move: the node's row and its kept seed, the rescue boot, the flash; a cut after the row leaves a re-run that adopts it and a lease the next run can take (fleet.rs provision_steps, sites.rs move_to_server)"),
+    ("node_replace", "node replace: the old node's rows removed in one Tx under the lease, the blocks rekeyed, the newcomer provisioned; a cut after the removal names the rekeys that finish it (fleet.rs replace)"),
+    ("site_drain", "site drain --move: the draining mark, one bucket move per bucket, the undo; a cut between two moves keeps the list of what moved (sites.rs drain)"),
+    ("rollout", "rollout start and rollback: the desired_release writes across nodes under the lease; a rollback takes the lease over and the rollout stops (release.rs)"),
+    ("block_rekey", "block rekey: the new key sealed to every node of the block, then its secrets sealed again; a cut between them is finished by the same command (control.rs block_rekey)"),
+    ("restore", "backup restore into a new database and offsite restore of a server: the rows written, the audit row after them, the new tokens (backup.rs, offsite.rs)"),
+];
+
+/// The matrix that proves each KIND of run: one row per kind, keyed by the enumeration itself
+/// (`OpKind::ALL`). The name is in [`CUT_COVERED`] (a test runs it) or in [`CUT_DUE`] /
+/// [`KIND_DUE`] (nobody has written it yet). A kind added to the enum has no row, and
+/// `x_delta_ops_cmd_31_every_kind_of_run_has_a_cut_row` fails.
+const KIND_CUTS: &[(OpKind, &str)] = &[
+    (OpKind::BucketMove, "bucket_move"),
+    (OpKind::NodeReplace, "node_replace"),
+    (OpKind::NodeProvision, "node_provision"),
+    (OpKind::SiteDrain, "site_drain"),
+    (OpKind::TokenMaster, "rotate_resume"),
+    (OpKind::Rollout, "rollout"),
+    (OpKind::BlockRekey, "block_rekey"),
+    (OpKind::Restore, "restore"),
+];
+
+/// X-DELTA-OPS-CMD-31: the cut-matrix registry is derived from the enumeration of the kinds of run.
+/// Every `OpKind` has exactly one row, and the matrix it names is covered (in [`CUT_COVERED`] and
+/// run by a test) or due (in [`CUT_DUE`] or [`KIND_DUE`], and run by none); no row is of a kind that
+/// does not exist, and no two kinds share a matrix. The registry above lists operations by name
+/// and found none of these kinds.
+#[test]
+fn x_delta_ops_cmd_31_every_kind_of_run_has_a_cut_row() {
+    let calls = cut_calls();
+    let covered: BTreeSet<&str> = CUT_COVERED.iter().copied().collect();
+    let due: Vec<&str> = CUT_DUE
+        .iter()
+        .map(|d| d.0)
+        .chain(KIND_DUE.iter().map(|d| d.0))
+        .collect();
+    assert_eq!(
+        due.iter().collect::<BTreeSet<_>>().len(),
+        due.len(),
+        "a matrix is due twice (CUT_DUE and KIND_DUE)"
+    );
+    let mut named = BTreeSet::new();
+    for kind in OpKind::ALL {
+        let rows: Vec<&str> = KIND_CUTS
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, name)| *name)
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "{kind:?} has {} rows in KIND_CUTS: a kind of run is proved by cutting every request, or says which matrix is due",
+            rows.len()
+        );
+        let name = rows[0];
+        assert!(
+            named.insert(name),
+            "{kind:?}: `{name}` is another kind's matrix too"
+        );
+        match (covered.contains(name), due.contains(&name)) {
+            (true, false) => assert!(
+                calls.contains_key(name),
+                "{kind:?}: `{name}` is in CUT_COVERED and no test runs it"
+            ),
+            (false, true) => assert!(
+                !calls.contains_key(name),
+                "{kind:?}: `{name}` is tested already: move it from the due list to CUT_COVERED"
+            ),
+            (false, false) => panic!("{kind:?}: `{name}` is in neither CUT_COVERED nor a due list"),
+            (true, true) => panic!("{kind:?}: `{name}` is covered and due at once"),
+        }
+    }
+    assert_eq!(
+        KIND_CUTS.len(),
+        OpKind::ALL.len(),
+        "a row of a kind that does not exist"
+    );
+    for (name, what) in KIND_DUE {
+        assert!(what.len() > 40, "{name}: say what the matrix is to prove");
+    }
+    assert!(
+        KIND_DUE.len() <= 6,
+        "KIND_DUE only shrinks (6 when it was made, X-DELTA-OPS-CMD-31)"
+    );
+}
