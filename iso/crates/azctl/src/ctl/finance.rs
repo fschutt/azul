@@ -893,10 +893,18 @@ pub struct JournalDoc {
     pub entries: Vec<EntryRow>,
     /// Every entry in the journal.
     pub total: usize,
-    /// The whole chain verifies (TAX-PLAN.md §11).
+    /// The whole chain verifies (PRICES.md §29) and every anchor of a filing holds ([`anchor_problems`]).
     pub verified: bool,
     pub chain_error: Option<ChainError>,
     pub error: Option<String>,
+    /// The filings that carry an anchor (REVIEW28 T2-15): the audit key's signature over the
+    /// filing and the journal's head it covers.
+    #[serde(default)]
+    pub anchored: usize,
+    /// What the anchors find that the chain alone cannot: a cut tail, a rewrite with recomputed
+    /// hashes, a filing edited after it was signed, a key nobody registered.
+    #[serde(default)]
+    pub anchor_problems: Vec<String>,
 }
 
 /// The entries between `from` and `to`, and the check of the whole chain `all`.
@@ -911,7 +919,283 @@ pub fn journal_doc(all: &[Entry], from: Option<Day>, to: Option<Day>) -> Journal
         verified: verdict.is_ok(),
         chain_error: verdict.clone().err(),
         error: verdict.err().map(|e| e.to_string()),
+        anchored: 0,
+        anchor_problems: Vec::new(),
     }
+}
+
+// ---- the anchor of a filing (REVIEW28 T2-15) --------------------------------------------------
+//
+// The journal is a hash chain, and a chain proves only that its rows follow each other: a tail cut
+// off verifies, and so does a rewrite with the hashes computed again. Each filing therefore carries
+// an anchor: the operator's audit key's signature over the filing (kind, period, the hash of the
+// figures, the journal entry it covers, the day) and over the hash of that entry and of the books'
+// newest record, made when the return is recorded. `finance journal` checks them: a filing edited
+// after it was signed, an entry the filing covers that is gone or is another entry, and a key the
+// operators did not register are findings. The chain after the newest anchor is still only a chain;
+// the next filing anchors it.
+
+/// What the audit key signs for a filing: the kind, the period, the SHA-256 of the figures as
+/// stored, the journal entry the filing covers and that entry's hash, the day it was recorded and
+/// the newest record of the books journal (`seq`, `hash`); as one JSON array, hashed (hex), so no
+/// field runs into the next.
+#[must_use]
+pub fn filing_digest(
+    kind: &str,
+    period: &str,
+    figures: &str,
+    seq_to: i64,
+    filed_day: i64,
+    head: Option<&str>,
+    books: Option<(i64, &str)>,
+) -> String {
+    let body = json!([
+        "azlin-filing-anchor-v1",
+        kind,
+        period,
+        azlin_proto::hex(&azlin_proto::sha256(figures.as_bytes())),
+        seq_to,
+        head,
+        filed_day,
+        books.map(|(seq, hash)| json!([seq, hash])),
+    ]);
+    azlin_proto::hex(&azlin_proto::sha256(body.to_string().as_bytes()))
+}
+
+/// The anchor of a filing as it is stored: the key's id, the hashes it saw, its signature.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub v: u8,
+    /// The audit key's id (`operator_keys.key_id`).
+    pub key: String,
+    /// The hash of the journal entry `journal_seq_to` names; none for a filing that covers no entry.
+    pub head: Option<String>,
+    /// The newest record of the books journal when the filing was recorded: `[seq, hash]`.
+    pub books: Option<(i64, String)>,
+    pub sig: String,
+}
+
+/// A filing row as the anchor check reads it: the stored text of the figures, not their parse.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnchoredFiling {
+    pub id: i64,
+    pub kind: String,
+    pub period: String,
+    pub figures: String,
+    pub seq_to: i64,
+    pub filed_day: i64,
+    pub anchor: String,
+}
+
+/// The anchor of a filing about to be recorded, signed by `key`.
+fn anchor_for(
+    key: &super::audit::AuditKey,
+    r: &FilingRow,
+    figures: &str,
+    head: Option<String>,
+    books: Option<(i64, String)>,
+) -> String {
+    let digest = filing_digest(
+        &r.kind,
+        &r.period,
+        figures,
+        r.journal_seq_to,
+        r.filed_day.0,
+        head.as_deref(),
+        books.as_ref().map(|(seq, hash)| (*seq, hash.as_str())),
+    );
+    let anchor = Anchor {
+        v: 1,
+        key: key.id.clone(),
+        head,
+        books,
+        sig: key.sign(&digest),
+    };
+    json!(anchor).to_string()
+}
+
+/// What is wrong with the anchored `filings`, judged against the journal `entries`, the books
+/// journal's hash at each seq an anchor names (`books`) and the audit keys the operators
+/// registered (`keys`: id -> public half, base64). Empty: every anchor holds.
+#[must_use]
+pub fn anchor_problems(
+    filings: &[AnchoredFiling],
+    entries: &[Entry],
+    books: &BTreeMap<i64, String>,
+    keys: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in filings {
+        let what = format!("filing #{} ({} {})", f.id, f.kind, f.period);
+        let Ok(a) = serde_json::from_str::<Anchor>(&f.anchor) else {
+            out.push(format!("{what}: its anchor does not read"));
+            continue;
+        };
+        let Some(pubkey) = keys.get(&a.key) else {
+            out.push(format!(
+                "{what}: signed by audit key {}, which no operator registered",
+                a.key
+            ));
+            continue;
+        };
+        let digest = filing_digest(
+            &f.kind,
+            &f.period,
+            &f.figures,
+            f.seq_to,
+            f.filed_day,
+            a.head.as_deref(),
+            a.books.as_ref().map(|(seq, hash)| (*seq, hash.as_str())),
+        );
+        if azlin_proto::keys::ed::verify_b64(pubkey, digest.as_bytes(), &a.sig).is_err() {
+            out.push(format!(
+                "{what}: its anchor's signature does not verify: the row was changed after it was signed"
+            ));
+            continue;
+        }
+        if let Some(head) = &a.head {
+            match entries.iter().find(|e| e.seq == f.seq_to) {
+                None => out.push(format!(
+                    "{what}: the journal has no entry #{}, which the filing covers (a cut tail)",
+                    f.seq_to
+                )),
+                Some(e) if &e.hash != head => out.push(format!(
+                    "{what}: journal entry #{} is not the entry the filing saw (its hash is {}, the anchor says {head}): the journal was rewritten",
+                    f.seq_to, e.hash
+                )),
+                Some(_) => {}
+            }
+        }
+        if let Some((seq, hash)) = &a.books {
+            match books.get(seq) {
+                None => out.push(format!(
+                    "{what}: the books journal has no record #{seq}, which the filing saw (a cut tail)"
+                )),
+                Some(have) if have != hash => out.push(format!(
+                    "{what}: books record #{seq} is not the record the filing saw: the books were rewritten"
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    out
+}
+
+/// The anchored filings (`tax_filings.anchor` not null), oldest first; none for a database before
+/// the table or the column.
+async fn load_anchored(ctl: &Ctl) -> anyhow::Result<Vec<AnchoredFiling>> {
+    let sql = "select id, return_kind, period, figures, journal_seq_to, filed_day, anchor from tax_filings where anchor is not null order by id";
+    match ctl.client.query(sql, vec![]).await {
+        Ok(rows) => Ok(rows
+            .iter()
+            .map(|r| AnchoredFiling {
+                id: r.i64("id"),
+                kind: r.str("return_kind"),
+                period: r.str("period"),
+                figures: r.str("figures"),
+                seq_to: r.i64("journal_seq_to"),
+                filed_day: r.i64("filed_day"),
+                anchor: r.str("anchor"),
+            })
+            .collect()),
+        Err(e)
+            if missing_table(&e)
+                || e.kind() == Some(azlin_proto::hrana::StmtKind::NoSuchColumn) =>
+        {
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The hash of the journal entry `seq` (none for a filing that covers no entry, `seq` 0). An entry
+/// the journal does not have is an error: a filing is not recorded against a journal that lacks the
+/// entry it says it covers.
+async fn journal_hash_at(ctl: &Ctl, seq: i64) -> anyhow::Result<Option<String>> {
+    if seq <= 0 {
+        return Ok(None);
+    }
+    match ctl
+        .client
+        .query("select hash from tax_journal where seq = ?", args![seq])
+        .await
+    {
+        Ok(rows) => match rows.first() {
+            Some(r) => Ok(Some(r.str("hash"))),
+            None => Err(out::err(
+                out::REFUSED,
+                format!("the tax journal has no entry #{seq}, which this filing covers"),
+            )),
+        },
+        Err(e) if missing_table(&e) => Err(out::err(
+            out::REFUSED,
+            format!("the tax journal has no entry #{seq}, which this filing covers"),
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The books journal's newest record: `(seq, hash)`; none while there is no record or no table.
+async fn books_head(ctl: &Ctl) -> anyhow::Result<Option<(i64, String)>> {
+    let sql = "select seq, hash from books_journal order by seq desc limit 1";
+    match ctl.client.query(sql, vec![]).await {
+        Ok(rows) => Ok(rows.first().map(|r| (r.i64("seq"), r.str("hash")))),
+        Err(e) if missing_table(&e) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The audit keys the operators registered: id -> public half.
+async fn audit_keys(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, String>> {
+    match ctl
+        .client
+        .query("select key_id, pubkey from operator_keys", vec![])
+        .await
+    {
+        Ok(rows) => Ok(rows
+            .iter()
+            .map(|r| (r.str("key_id"), r.str("pubkey")))
+            .collect()),
+        Err(e) if missing_table(&e) => Ok(BTreeMap::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The anchors of the filings checked: how many, and what they find.
+async fn check_anchors(ctl: &Ctl, entries: &[Entry]) -> anyhow::Result<(usize, Vec<String>)> {
+    let filings = load_anchored(ctl).await?;
+    if filings.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let keys = audit_keys(ctl).await?;
+    // the books records the anchors name, by seq
+    let mut books = BTreeMap::new();
+    for f in &filings {
+        let Ok(a) = serde_json::from_str::<Anchor>(&f.anchor) else {
+            continue;
+        };
+        if let Some((seq, _)) = a.books {
+            if let std::collections::btree_map::Entry::Vacant(slot) = books.entry(seq) {
+                let rows = ctl
+                    .client
+                    .query("select hash from books_journal where seq = ?", args![seq])
+                    .await;
+                match rows {
+                    Ok(rows) => {
+                        if let Some(r) = rows.first() {
+                            slot.insert(r.str("hash"));
+                        }
+                    }
+                    Err(e) if missing_table(&e) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+    }
+    Ok((
+        filings.len(),
+        anchor_problems(&filings, entries, &books, &keys),
+    ))
 }
 
 // ---- finance evidence ------------------------------------------------------------------------
@@ -1715,7 +1999,15 @@ pub async fn journal(
     let from = from.map(day_arg).transpose()?;
     let to = to.map(day_arg).transpose()?;
     let all = load_journal(ctl, None, None).await?;
-    Ok(journal_doc(&all, from, to))
+    let mut doc = journal_doc(&all, from, to);
+    let (anchored, problems) = check_anchors(ctl, &all).await?;
+    doc.anchored = anchored;
+    if !problems.is_empty() {
+        doc.verified = false;
+        doc.error.get_or_insert_with(|| problems[0].clone());
+    }
+    doc.anchor_problems = problems;
+    Ok(doc)
 }
 
 /// `finance evidence [--days 90]`.
@@ -1979,18 +2271,41 @@ pub struct FilingRow {
 /// Writes the row, once. Tried three times like `log_done`; the insert holds only while no row of
 /// the same kind, period, figures, journal entry, day, reference and note exists, so an attempt
 /// whose answer was lost and that did apply is found again by the next one instead of written
-/// twice. (A corrected return with the same figures is another row by its own reference.) The
-/// payment day is not part of that key, so the row found must say the day `r` names
-/// ([`paid_day_recorded`]): an identical row without it is not a success of this call (REVIEW28-delta
-/// MONEY-APPS-5). The row's id.
+/// twice (and the unique index `tax_filings_once` refuses a second row of that key whatever its
+/// figures: the same filing with other figures is a refusal, not a second row). (A corrected return
+/// with the same figures is another row by its own reference.) The payment day is not part of that
+/// key, so the row found must say the day `r` names ([`paid_day_recorded`]): an identical row
+/// without it is not a success of this call (REVIEW28-delta MONEY-APPS-5). The row carries its
+/// anchor ([`anchor_for`], REVIEW28 T2-15): this environment's audit key signs it with the journal's
+/// hash at the entry it covers. The row's id.
 pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
     azlin_token::tax::ensure_tables(&ctl.client).await?;
     let figures = r.figures.to_string();
+    let anchor = {
+        let key = super::audit::audit_key(&ctl.env)?;
+        let head = journal_hash_at(ctl, r.journal_seq_to).await?;
+        let books = books_head(ctl).await?;
+        // the key's public half is registered before the row that names it: `finance journal`
+        // checks the anchor against `operator_keys`
+        let who = super::drives::operator();
+        ctl.client
+            .execute(
+                "insert or ignore into operator_keys(key_id, pubkey, name, added_at) values(?,?,?,?)",
+                args![
+                    key.id.clone(),
+                    key.pubkey.clone(),
+                    who.trim_start_matches("ctl:"),
+                    now()
+                ],
+            )
+            .await?;
+        anchor_for(&key, r, &figures, head, books)
+    };
     let same = "return_kind = ? and period = ? and figures = ? and journal_seq_to = ? \
                 and filed_day = ? and coalesce(reference, '') = ? and coalesce(note, '') = ?";
     let insert = format!(
         "insert into tax_filings(return_kind, period, figures, journal_seq_to, filed_day, \
-         reference, paid_day, note) select ?, ?, ?, ?, ?, ?, ?, ? where not exists \
+         reference, paid_day, note, anchor) select ?, ?, ?, ?, ?, ?, ?, ?, ? where not exists \
          (select 1 from tax_filings where {same})"
     );
     let find =
@@ -2019,7 +2334,8 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
             r.filed_day.0,
             r.reference.clone(),
             r.paid.map(|d| d.0),
-            r.note.clone()
+            r.note.clone(),
+            anchor.clone()
         ];
         row.extend(key());
         // the read-back is part of the attempt: a row that was written and whose id could not be
@@ -2036,6 +2352,17 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
                 return Err(anyhow::anyhow!(
                     "the filing was written and is not there to read"
                 ))
+            }
+            // the same filing is recorded already, with other figures: the unique key refuses it
+            // (and it would again), it is no outage to try three times
+            Err(e) if e.kind() == Some(azlin_proto::hrana::StmtKind::Unique) => {
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "a {} return for {} with this reference, day and journal entry is recorded already with other figures: a correction is recorded with its own reference (--corrected)",
+                        r.kind, r.period
+                    ),
+                ));
             }
             Err(e) => last = Some(e),
         }
@@ -2701,12 +3028,26 @@ pub fn journal_text(d: &JournalDoc) -> String {
             e.evidence
         ));
     }
-    let verdict = match &d.error {
+    let verdict = match &d.chain_error {
         None => "the chain verifies".to_string(),
         Some(e) => format!("THE CHAIN IS BROKEN: {e}"),
     };
     let (shown, total) = (d.entries.len(), d.total);
     out.push_str(&format!("{shown} of {total} entries; {verdict}\n"));
+    if d.anchored > 0 || !d.anchor_problems.is_empty() {
+        out.push_str(&format!(
+            "{} filing(s) anchored by the audit key: {}\n",
+            d.anchored,
+            if d.anchor_problems.is_empty() {
+                "every anchor holds".to_string()
+            } else {
+                format!("{} PROBLEM(S)", d.anchor_problems.len())
+            }
+        ));
+        for p in &d.anchor_problems {
+            out.push_str(&format!("  {p}\n"));
+        }
+    }
     out
 }
 

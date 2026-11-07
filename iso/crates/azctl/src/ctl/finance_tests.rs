@@ -1292,11 +1292,13 @@ fn c6_4_record_filed_writes_the_same_filing_once() {
     let dir = tempfile::tempdir().unwrap();
     super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
         ctl.apply_schema().await.unwrap();
+        // a return covers an entry of the journal (T2-15: it is anchored on that entry's hash)
+        put_journal(&ctl, &october()).await;
         let row = FilingRow {
             kind: "ustva".into(),
             period: "2025-10".into(),
             figures: json!({ "kz83_cents": 123 }),
-            journal_seq_to: 9,
+            journal_seq_to: 6,
             filed_day: d("2026-11-04"),
             reference: Some("T-1".into()),
             paid: None,
@@ -1308,11 +1310,12 @@ fn c6_4_record_filed_writes_the_same_filing_once() {
         let rows = filed_rows(&ctl).await;
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].figures, json!({ "kz83_cents": 123 }));
-        assert_eq!(rows[0].journal_seq_to, 9);
+        assert_eq!(rows[0].journal_seq_to, 6);
         assert_eq!(rows[0].reference.as_deref(), Some("T-1"));
-        // other figures are another filing
+        // other figures under their own reference are another filing
         let corrected = FilingRow {
             figures: json!({ "kz83_cents": 100 }),
+            reference: Some("T-2".into()),
             ..row
         };
         assert_ne!(record_filed(&ctl, &corrected).await.unwrap(), first);
@@ -1668,5 +1671,318 @@ fn c6_2_adding_the_payment_day_changes_the_one_row_after_every_cut() {
         )
         .await;
         assert!(ran.runs >= 6, "{ran:?}");
+    });
+}
+
+// ---- the anchor of a filing and the filing's own triggers (REVIEW28 T2-15) --------------------
+
+/// `entries` in the stand-in's `tax_journal`, as the token server booked them.
+async fn put_journal(ctl: &Ctl, entries: &[Entry]) {
+    azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+    let cols = azlin_token::tax::JOURNAL_COLUMNS;
+    let sql = format!(
+        "insert into tax_journal({}) values({})",
+        cols.join(", "),
+        ["?"; 27].join(", ")
+    );
+    for e in entries {
+        ctl.client
+            .execute(&sql, azlin_token::tax::entry_args(e, 0))
+            .await
+            .unwrap();
+    }
+}
+
+fn ustva_filing(figures: Value, reference: &str, seq: i64) -> FilingRow {
+    FilingRow {
+        kind: "ustva".into(),
+        period: "2026-10".into(),
+        figures,
+        journal_seq_to: seq,
+        filed_day: d("2026-11-04"),
+        reference: Some(reference.into()),
+        paid: None,
+        note: None,
+    }
+}
+
+/// The anchors of the filings of `ctl`, against its journal as it stands.
+async fn anchors_of(ctl: &Ctl) -> (usize, Vec<String>) {
+    let all = load_journal(ctl, None, None).await.unwrap();
+    check_anchors(ctl, &all).await.unwrap()
+}
+
+/// A filing recorded now carries the audit key's signature over itself and the hash of the journal
+/// entry it covers; `finance journal` finds every anchor holding, and says how many there are.
+#[test]
+fn t2_15_a_recorded_filing_is_anchored_by_the_audit_key() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let entries = october();
+        put_journal(&ctl, &entries).await;
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 123 }), "T-1", 6))
+            .await
+            .unwrap();
+        assert_eq!(anchors_of(&ctl).await, (1, Vec::new()));
+        let anchored = load_anchored(&ctl).await.unwrap();
+        let a: Anchor = serde_json::from_str(&anchored[0].anchor).unwrap();
+        assert_eq!(
+            a.head.as_deref(),
+            Some(entries[5].hash.as_str()),
+            "the hash of the entry the filing covers"
+        );
+        let doc = journal(&ctl, None, None).await.unwrap();
+        assert!(doc.verified && doc.anchored == 1 && doc.anchor_problems.is_empty());
+        assert!(
+            journal_text(&doc).contains("every anchor holds"),
+            "{}",
+            journal_text(&doc)
+        );
+    });
+}
+
+/// The chain alone cannot see a tail that was cut: the entries before it still follow each other.
+/// The filing says it covered entry 6.
+#[test]
+fn t2_15_a_cut_tail_of_the_journal_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        put_journal(&ctl, &october()).await;
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 123 }), "T-1", 6))
+            .await
+            .unwrap();
+        // whoever holds a write token drops the trigger and deletes the sale
+        for sql in [
+            "drop trigger tax_journal_no_delete",
+            "delete from tax_journal where seq > 4",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        let all = load_journal(&ctl, None, None).await.unwrap();
+        assert!(
+            journal::verify(&all).is_ok(),
+            "the shorter chain still verifies"
+        );
+        let (n, problems) = anchors_of(&ctl).await;
+        assert_eq!(n, 1);
+        assert!(
+            problems.len() == 1
+                && problems[0].contains("no entry #6")
+                && problems[0].contains("cut tail"),
+            "{problems:?}"
+        );
+        let doc = journal(&ctl, None, None).await.unwrap();
+        assert!(!doc.verified, "the doc says so");
+        assert!(
+            journal_text(&doc).contains("PROBLEM"),
+            "{}",
+            journal_text(&doc)
+        );
+    });
+}
+
+/// A rewrite of the newest entry with the hash computed again also verifies as a chain.
+#[test]
+fn t2_15_a_rewrite_with_recomputed_hashes_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let entries = october();
+        put_journal(&ctl, &entries).await;
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 123 }), "T-1", 6))
+            .await
+            .unwrap();
+        // the sixth entry again, with other figures, sealed on the fifth
+        let mut other = draft("DE,DE,DE", 99, 1, "2026-10-20");
+        other.checkout_id = "ck_rewritten".into();
+        let rewritten = seal(other, 6, &entries[4].hash);
+        for sql in [
+            "drop trigger tax_journal_no_delete",
+            "delete from tax_journal where seq = 6",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        put_journal(&ctl, &[rewritten]).await;
+        let all = load_journal(&ctl, None, None).await.unwrap();
+        assert!(
+            journal::verify(&all).is_ok(),
+            "the rewritten chain verifies"
+        );
+        let (_, problems) = anchors_of(&ctl).await;
+        assert!(
+            problems.len() == 1 && problems[0].contains("entry #6 is not the entry the filing saw"),
+            "{problems:?}"
+        );
+    });
+}
+
+/// A filing edited after it was signed (its figures), a key nobody registered, and an anchor that
+/// does not read.
+#[test]
+fn t2_15_an_edited_filing_an_unknown_key_and_a_garbled_anchor_are_found() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        put_journal(&ctl, &october()).await;
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 123 }), "T-1", 6))
+            .await
+            .unwrap();
+        ctl.client
+            .execute("drop trigger tax_filings_fill_only", vec![])
+            .await
+            .unwrap();
+        // the figures changed
+        ctl.client
+            .execute(
+                "update tax_filings set figures = '{\"kz83_cents\":1}'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let (_, problems) = anchors_of(&ctl).await;
+        assert!(
+            problems.len() == 1 && problems[0].contains("changed after it was signed"),
+            "{problems:?}"
+        );
+        // an anchor of a key no operator registered (the figures put back)
+        ctl.client
+            .execute(
+                "update tax_filings set figures = '{\"kz83_cents\":123}', anchor = replace(anchor, '\"key\":\"', '\"key\":\"00')",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let (_, problems) = anchors_of(&ctl).await;
+        assert!(
+            problems.len() == 1 && problems[0].contains("which no operator registered"),
+            "{problems:?}"
+        );
+        // garbage
+        ctl.client
+            .execute("update tax_filings set anchor = 'not json'", vec![])
+            .await
+            .unwrap();
+        let (_, problems) = anchors_of(&ctl).await;
+        assert!(
+            problems.len() == 1 && problems[0].contains("does not read"),
+            "{problems:?}"
+        );
+    });
+}
+
+/// The row is kept as it was filed (`tax_filings_fill_only`): only the payment day, the reference
+/// and the note it lacked are filled in; nothing else changes and nothing that was filled in.
+#[test]
+fn t2_15_a_filing_is_changed_only_by_filling_what_it_lacked() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        put_journal(&ctl, &october()).await;
+        let mut row = ustva_filing(json!({ "kz83_cents": 123 }), "T-1", 6);
+        row.paid = Some(d("2026-11-10"));
+        let id = record_filed(&ctl, &row).await.unwrap();
+        let try_update = |sql: String| {
+            let ctl = &ctl;
+            async move { ctl.client.execute(&sql, args![id]).await }
+        };
+        // changing what was filed, or what was filled in, is refused
+        for sql in [
+            "update tax_filings set figures = '{}' where id = ?",
+            "update tax_filings set period = '2026-11' where id = ?",
+            "update tax_filings set journal_seq_to = 4 where id = ?",
+            "update tax_filings set filed_day = 1 where id = ?",
+            "update tax_filings set anchor = null where id = ?",
+            "update tax_filings set paid_day = 1 where id = ?",
+            "update tax_filings set reference = 'T-9' where id = ?",
+            "update tax_filings set paid_day = null where id = ?",
+        ] {
+            let err = try_update(sql.to_string()).await.expect_err(sql);
+            assert!(
+                err.to_string().contains("kept as it was filed"),
+                "{sql}: {err}"
+            );
+        }
+        // what it lacked is filled in, once
+        try_update("update tax_filings set note = 'answer' where id = ?".into())
+            .await
+            .unwrap();
+        let err = try_update("update tax_filings set note = 'other' where id = ?".into())
+            .await
+            .expect_err("a note filled in is not changed");
+        assert!(err.to_string().contains("kept as it was filed"), "{err}");
+        // the same values written again are no change
+        try_update("update tax_filings set paid_day = paid_day, note = note where id = ?".into())
+            .await
+            .unwrap();
+    });
+}
+
+/// The same filing is one row (`tax_filings_once`): the same kind, period, journal entry, day and
+/// reference with other figures is refused, not a second row; with its own reference it is a
+/// correction.
+#[test]
+fn t2_15_the_same_filing_with_other_figures_is_refused_not_duplicated() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        put_journal(&ctl, &october()).await;
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 123 }), "T-1", 6))
+            .await
+            .unwrap();
+        let err = record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 999 }), "T-1", 6))
+            .await
+            .expect_err("a second row of the same key");
+        assert!(
+            format!("{err:#}").contains("recorded already with other figures"),
+            "{err:#}"
+        );
+        assert_eq!(filed_rows(&ctl).await.len(), 1);
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 999 }), "T-2", 6))
+            .await
+            .unwrap();
+        assert_eq!(filed_rows(&ctl).await.len(), 2);
+        assert_eq!(anchors_of(&ctl).await, (2, Vec::new()));
+    });
+}
+
+/// A filing that covers an entry the journal does not have is not recorded: it would be anchored
+/// on nothing.
+#[test]
+fn t2_15_a_filing_is_not_recorded_against_an_entry_the_journal_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        put_journal(&ctl, &october()).await;
+        let err = record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 1 }), "T-1", 9))
+            .await
+            .expect_err("entry 9 is not there");
+        assert!(format!("{err:#}").contains("no entry #9"), "{err:#}");
+        assert!(filed_rows(&ctl).await.is_empty());
+    });
+}
+
+/// A filing from before the anchor (no `anchor` column value) is read as it was, and the check
+/// counts only the anchored ones.
+#[test]
+fn t2_15_a_filing_from_before_the_anchor_is_left_out_of_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        put_journal(&ctl, &october()).await;
+        ctl.client
+            .execute(
+                "insert into tax_filings(return_kind, period, figures, journal_seq_to, filed_day) values('ustva', '2026-09', '{}', 3, 1)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(anchors_of(&ctl).await, (0, Vec::new()));
+        record_filed(&ctl, &ustva_filing(json!({ "kz83_cents": 1 }), "T-1", 6))
+            .await
+            .unwrap();
+        assert_eq!(anchors_of(&ctl).await, (1, Vec::new()));
+        assert_eq!(filed_rows(&ctl).await.len(), 2);
     });
 }

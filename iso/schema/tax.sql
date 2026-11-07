@@ -47,8 +47,17 @@ create table if not exists tax_filings (         -- what was filed (§9), with t
   filed_day integer not null,
   reference text,                                  -- the BZSt's reference number, the ELSTER transfer ticket
   paid_day integer,
-  note text);
+  note text,
+  anchor text);                                    -- REVIEW28 T2-15: the operator's audit key's signature over this filing (kind, period, the figures' hash, the journal entry it covers and that entry's hash, the books' head), with the key's id: the chain alone proves nothing about a cut tail or a rewrite with recomputed hashes, the anchor does for everything up to the entry it names (azctl finance journal checks it); null on rows from before
+create unique index if not exists tax_filings_once on tax_filings(return_kind, period, journal_seq_to, filed_day, coalesce(reference, ''), coalesce(note, '')) where anchor is not null;   -- the same filing is one row, also two attempts at once (record_filed's insert is idempotent by the same key); rows from before the anchor are outside it
 create trigger if not exists tax_filings_no_delete before delete on tax_filings begin select raise(abort, 'tax_filings are kept for 10 years'); end;
+create trigger if not exists tax_filings_fill_only before update on tax_filings
+  when new.id is not old.id or new.return_kind is not old.return_kind or new.period is not old.period or new.figures is not old.figures
+    or new.journal_seq_to is not old.journal_seq_to or new.filed_day is not old.filed_day or new.anchor is not old.anchor
+    or (old.paid_day is not null and new.paid_day is not old.paid_day)
+    or (old.reference is not null and new.reference is not old.reference)
+    or (old.note is not null and new.note is not old.note)
+  begin select raise(abort, 'a filing is kept as it was filed: only the payment day, the reference and the note it lacked are filled in (a correction is a new row)'); end;
 create table if not exists tax_settings (        -- the operator's choices the token server reads (§13)
   key text primary key,                            -- oss_since | taxation | ustva | extension | policy:<CC> | registered:<CC>
   value text not null,
