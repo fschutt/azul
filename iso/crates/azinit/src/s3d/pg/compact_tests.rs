@@ -778,3 +778,57 @@ async fn rf25_the_place_lives_as_long_as_the_task_that_holds_it() {
     assert_eq!(jobs.running(), None, "a panicked job kept the place");
     assert!(jobs.reserve(5).is_ok());
 }
+
+/// REVIEW28 B6-7: one disk's compact.json that did not read kept `interrupted` true for every disk
+/// (the loop slept 30 s and went on before ever reaching the night window), so no compaction started
+/// anywhere until an operator edited the file. Only a job that waits for its gate holds the loop
+/// in its resume pass; a damaged file blocks its own disk and no other. RED by reasoning: on the old
+/// code `interrupted` was `!waiting.is_empty() || !damaged.is_empty()`, and the first assertion fails.
+#[test]
+fn b6_7_a_damaged_job_file_blocks_its_own_disk_and_no_other() {
+    let damaged_only = Resumed {
+        damaged: vec![(3, "compact.json: torn".into())],
+        ..Default::default()
+    };
+    let after = after_resume(&damaged_only);
+    assert!(
+        !after.interrupted,
+        "a damaged file held the night compaction of every disk"
+    );
+    assert_eq!(after.damaged, [3].into_iter().collect());
+    // a job that waits for its gate still holds the loop in its resume pass
+    let waiting = Resumed {
+        waiting: vec![(5, "no survey".into())],
+        damaged: vec![(3, "torn".into())],
+        ..Default::default()
+    };
+    assert!(after_resume(&waiting).interrupted);
+    assert!(!after_resume(&Resumed::default()).interrupted);
+
+    // the pick: the disk with the most dead bytes over the threshold, never a damaged one
+    let sealed = [
+        (1, 100, 900),  // 90 % dead, 900 bytes
+        (2, 800, 200),  // 20 % dead: under the threshold
+        (3, 100, 9000), // the most dead of all, and damaged
+        (4, 10, 400),   // 97 % dead, 400 bytes
+        (5, 0, 0),      // nothing sealed
+    ];
+    let none = BTreeSet::new();
+    assert_eq!(
+        night_pick(&sealed, &none),
+        Some(3),
+        "without a damaged file the most dead wins"
+    );
+    let damaged: BTreeSet<DiskId> = [3].into_iter().collect();
+    assert_eq!(
+        night_pick(&sealed, &damaged),
+        Some(1),
+        "the damaged disk is left out, the next goes"
+    );
+    let all: BTreeSet<DiskId> = [1, 3, 4].into_iter().collect();
+    assert_eq!(
+        night_pick(&sealed, &all),
+        None,
+        "nothing else is over the threshold"
+    );
+}

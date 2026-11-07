@@ -1213,6 +1213,43 @@ fn night(node: &Node) -> Option<(u8, u8)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
+/// What the loop keeps from a pass that resumed the interrupted jobs.
+#[derive(Debug, PartialEq, Eq)]
+struct AfterResume {
+    /// Another resume pass is due: a job waits for the gate to let it go on, and no new job starts
+    /// before it does (K4-5).
+    interrupted: bool,
+    /// The disks whose job file does not read. They wait for an operator, and only they do
+    /// (REVIEW28 B6-7: one damaged file held `interrupted` true for every disk, so no night
+    /// compaction started anywhere, and on a full disk compaction is the way to get space back).
+    damaged: BTreeSet<DiskId>,
+}
+
+fn after_resume(r: &Resumed) -> AfterResume {
+    AfterResume {
+        interrupted: !r.waiting.is_empty(),
+        damaged: r.damaged.iter().map(|(d, _)| *d).collect(),
+    }
+}
+
+/// The disk the night compaction starts: the one with the most dead bytes in its sealed volumes,
+/// over [`azlin_proto::pghealth::COMPACT_DEAD_PERMILLE`] of them, that is not in `damaged`.
+/// `sealed` is each serving disk's (live, dead) bytes in sealed volumes.
+fn night_pick(sealed: &[(DiskId, u64, u64)], damaged: &BTreeSet<DiskId>) -> Option<DiskId> {
+    let permille = u64::from(azlin_proto::pghealth::COMPACT_DEAD_PERMILLE);
+    let mut best: Option<(u64, DiskId)> = None;
+    for (disk, live, dead) in sealed {
+        let total = live.saturating_add(*dead);
+        if damaged.contains(disk) || total == 0 {
+            continue;
+        }
+        if dead.saturating_mul(1000) / total > permille && best.is_none_or(|(b, _)| *dead > b) {
+            best = Some((*dead, *disk));
+        }
+    }
+    best.map(|(_, disk)| disk)
+}
+
 /// Compactions at night: every 10 minutes inside the window, while users are idle and nothing
 /// else compacts, the disk with the most dead bytes in its sealed volumes (over 30 %) is started.
 pub async fn schedule_loop(node: Arc<Node>) {
@@ -1221,6 +1258,8 @@ pub async fn schedule_loop(node: Arc<Node>) {
     let mut interrupted = true;
     let mut said = String::new();
     let mut said_damaged = String::new();
+    // the disks whose job file does not read: no compaction starts on them until an operator looks
+    let mut damaged_disks: BTreeSet<DiskId> = BTreeSet::new();
     loop {
         tokio::time::sleep(Duration::from_secs(if interrupted { 30 } else { 600 })).await;
         let Some(svc) = node.shards.get() else {
@@ -1259,7 +1298,9 @@ pub async fn schedule_loop(node: Arc<Node>) {
                 );
             }
             said_damaged = damaged;
-            interrupted = !r.waiting.is_empty() || !r.damaged.is_empty();
+            let after = after_resume(&r);
+            interrupted = after.interrupted;
+            damaged_disks = after.damaged;
             continue;
         }
         let t = now();
@@ -1269,7 +1310,7 @@ pub async fn schedule_loop(node: Arc<Node>) {
         if !azlin_proto::pghealth::in_window(t, from, to) || node.pg.budgets.active() {
             continue;
         }
-        let mut best: Option<(u64, DiskId)> = None;
+        let mut sealed: Vec<(DiskId, u64, u64)> = Vec::new();
         for disk in svc.store.serving_ids() {
             let Ok(vs) = svc.store.volumes(disk).await else {
                 continue;
@@ -1280,16 +1321,9 @@ pub async fn schedule_loop(node: Arc<Node>) {
                 .fold((0u64, 0u64), |(l, d), v| {
                     (l.saturating_add(v.live), d.saturating_add(v.dead))
                 });
-            let total = live.saturating_add(dead);
-            if total == 0 {
-                continue;
-            }
-            let permille = u64::from(azlin_proto::pghealth::COMPACT_DEAD_PERMILLE);
-            if dead.saturating_mul(1000) / total > permille && best.is_none_or(|(b, _)| dead > b) {
-                best = Some((dead, disk));
-            }
+            sealed.push((disk, live, dead));
         }
-        if let Some((_, disk)) = best {
+        if let Some(disk) = night_pick(&sealed, &damaged_disks) {
             let (pg, store) = (node.pg.clone(), svc.store.clone());
             match off_runtime(move || pg.start_compaction(store, &current.map, me, disk, t)).await {
                 Ok(_) => {}
