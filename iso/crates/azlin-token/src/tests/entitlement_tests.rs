@@ -511,6 +511,30 @@ fn wo_1_the_slices_cover_every_string_once() {
     );
 }
 
+/// Which slice a tick reads follows from the time - `(now / TICK) % slices` - so the whole table is
+/// read only if the Worker's cron fires once per `TICK`: fired every hour it would read twelve
+/// slices apart and, of 32, only every fourth one for ever (12 and 32 share a factor). The period
+/// is written in two places, the constant and the cron line of the Worker, and this ties them.
+#[test]
+fn wo_1_the_slice_period_is_the_workers_cron_period() {
+    let toml = include_str!("../../../../azworker/token/wrangler.toml");
+    let crons: Vec<&str> = toml
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("crons"))
+        .collect();
+    assert_eq!(crons.len(), 1, "one crons line: {crons:?}");
+    let tick = entitlement::TICK.to_i64();
+    assert_eq!(tick % 60, 0, "the cron's unit is the minute");
+    let every = format!("\"*/{} * * * *\"", tick / 60);
+    assert!(
+        crons[0].contains(&every),
+        "the Worker's cron fires every {} minutes: {}",
+        tick / 60,
+        crons[0]
+    );
+}
+
 // ---- writers: every change of the entitlement is a signed step over the version read -----------
 
 /// A pool drive's first refresh is its first use: it counts as active from then on, in a MAC'd row

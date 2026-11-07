@@ -223,8 +223,9 @@ pub(crate) async fn hold_unverified<H: HttpPost>(
 /// How many drive rows a tick's slice of the table holds at most: the id space is cut by the
 /// characters after `d_` into slices of about this many rows.
 pub(crate) const SLICE_ROWS: i64 = 1000;
-/// The tick's period, in seconds: which slice is read follows from it, so the whole table is read
-/// over [`slices`] ticks with no state kept between them.
+/// The tick's period, the Worker's cron (`crons` in azworker/token/wrangler.toml; the test
+/// `wo_1_the_slice_period_is_the_workers_cron_period` ties the two): which slice is read follows
+/// from the time, so the whole table is read over [`slices`] ticks with no state kept between them.
 pub(crate) const TICK: Secs = Secs::new(300);
 /// The alphabet of an id after `d_` (lowercase base32, RFC 4648), in the order a string sorts: the
 /// slices are the ranges between consecutive prefixes of it, so they cover every string whatever
