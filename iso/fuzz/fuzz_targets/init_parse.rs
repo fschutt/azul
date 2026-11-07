@@ -1,7 +1,8 @@
 #![no_main]
 //! init's parsers of what the network, the kernel and the disks hand PID 1 (DHCP replies, SNTP
 //! answers, /dev/kmsg records, superblock labels, /proc/self/mounts, input events, HTTP answers,
-//! node.toml addresses): no input panics. `parse.rs` is std only and included as it is.
+//! node.toml addresses, the firmware's boot entries): no input panics. `parse.rs` is std only and
+//! included as it is.
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../../crates/azinit/src/init/parse.rs"]
@@ -33,6 +34,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = parse::fat_label(data);
     let _ = parse::power_key_pressed(data);
     let _ = parse::http_ok_body(data);
+    let _ = parse::efi_boot_current(data);
+    let _ = parse::efi_boot_partition(data);
     if let Ok(s) = std::str::from_utf8(data) {
         let _ = parse::kmsg_record(s);
         let _ = parse::s3d_level(s);

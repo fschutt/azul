@@ -514,6 +514,119 @@ pub fn http_ok_body(resp: &[u8]) -> Option<&[u8]> {
     resp.get(end + 4..)
 }
 
+/// A partition as a boot entry's device path names it (its hard-drive node, UEFI 2.10 section
+/// 10.3.5.1): the partition's number and its place on the disk, in the firmware's logical blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootedPartition {
+    /// The partition number (1 for the first).
+    pub number: u32,
+    /// The first logical block of the partition.
+    pub first_block: u64,
+    /// The partition's length in logical blocks.
+    pub blocks: u64,
+}
+
+/// The GUID of the UEFI global variables, the suffix of the file name of `BootCurrent` and
+/// `Boot<n>` in efivarfs.
+pub const EFI_GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// The efivarfs file of `BootCurrent`.
+pub fn efi_boot_current_file() -> String {
+    format!("BootCurrent-{EFI_GLOBAL_GUID}")
+}
+
+/// The efivarfs file of boot entry `number` (`Boot0001-<guid>`: four upper-case hex digits).
+pub fn efi_boot_entry_file(number: u16) -> String {
+    format!("Boot{number:04X}-{EFI_GLOBAL_GUID}")
+}
+
+fn le_u16(b: &[u8], from: usize) -> Option<u16> {
+    let w = b.get(from..from.checked_add(2)?)?;
+    Some(u16::from_le_bytes([*w.first()?, *w.get(1)?]))
+}
+
+fn le_u32(b: &[u8], from: usize) -> Option<u32> {
+    let w = b.get(from..from.checked_add(4)?)?;
+    Some(u32::from_le_bytes([
+        *w.first()?,
+        *w.get(1)?,
+        *w.get(2)?,
+        *w.get(3)?,
+    ]))
+}
+
+fn le_u64(b: &[u8], from: usize) -> Option<u64> {
+    let lo = le_u32(b, from)?;
+    let hi = le_u32(b, from.checked_add(4)?)?;
+    Some(u64::from(lo) | (u64::from(hi) << 32))
+}
+
+/// The data of a variable read from efivarfs: the file starts with the variable's four bytes of
+/// attributes.
+fn efivar_data(file: &[u8]) -> Option<&[u8]> {
+    file.get(4..)
+}
+
+/// `BootCurrent`: the number of the boot entry the firmware started (a `u16` after the attributes).
+pub fn efi_boot_current(file: &[u8]) -> Option<u16> {
+    le_u16(efivar_data(file)?, 0)
+}
+
+/// The device path node type of the media nodes, and the subtype of a hard-drive node.
+const NODE_MEDIA: u8 = 0x04;
+const NODE_HARD_DRIVE: u8 = 0x01;
+/// The type of the end nodes that close a device path.
+const NODE_END: u8 = 0x7f;
+/// A hard-drive node: header (4), partition number (4), first block (8), blocks (8), signature (16),
+/// partition format (1), signature type (1).
+const HARD_DRIVE_NODE_LEN: usize = 42;
+
+/// The partition a boot entry (`Boot<n>` read from efivarfs) starts from: its first hard-drive node.
+/// An entry is an `EFI_LOAD_OPTION`: attributes (u32), the length of the file path list (u16), the
+/// description (UTF-16, NUL-terminated), the file path list (device path nodes: type, subtype,
+/// length u16 including these four bytes) and optional data. None when the entry names no
+/// hard-drive partition (a network or optical boot, a path of another shape) or does not parse:
+/// the caller takes that as "not known" and keeps its own choice.
+pub fn efi_boot_partition(file: &[u8]) -> Option<BootedPartition> {
+    let entry = efivar_data(file)?;
+    let list_len = usize::from(le_u16(entry, 4)?);
+    // the description: UTF-16 units to a NUL
+    let mut pos = 6usize;
+    loop {
+        let unit = le_u16(entry, pos)?;
+        pos = pos.checked_add(2)?;
+        if unit == 0 {
+            break;
+        }
+    }
+    let list = entry.get(pos..pos.checked_add(list_len)?)?;
+    let mut off = 0usize;
+    loop {
+        let kind = *list.get(off)?;
+        let sub = *list.get(off.checked_add(1)?)?;
+        let len = usize::from(le_u16(list, off.checked_add(2)?)?);
+        if kind == NODE_END {
+            return None;
+        }
+        // a node shorter than its own header would never advance
+        if len < 4 {
+            return None;
+        }
+        if kind == NODE_MEDIA && sub == NODE_HARD_DRIVE {
+            if len < HARD_DRIVE_NODE_LEN {
+                return None;
+            }
+            let node = list.get(off..off.checked_add(len)?)?;
+            return Some(BootedPartition {
+                number: le_u32(node, 4)?,
+                first_block: le_u64(node, 8)?,
+                blocks: le_u64(node, 16)?,
+            });
+        }
+        off = off.checked_add(len)?;
+    }
+}
+
 /// The level of one of s3d's stdout / stderr lines (`<rfc3339> <LEVEL> ...`, util/logging.rs), a
 /// panic message being an error.
 pub fn s3d_level(line: &str) -> &'static str {
@@ -1154,5 +1267,168 @@ mod tests {
         assert_eq!(next_data_label(&gap).as_deref(), Some("azlin-data1"));
         let full: Vec<String> = (0..100).map(|i| format!("azlin-data{i}")).collect();
         assert_eq!(next_data_label(&full), None);
+    }
+    // --- WO-11 (REVIEW-INIT I16): which partition the firmware booted from ---
+
+    /// An efivarfs file: the attributes, then the data.
+    fn efivar(data: &[u8]) -> Vec<u8> {
+        let mut f = 7u32.to_le_bytes().to_vec(); // NV | BS | RT
+        f.extend_from_slice(data);
+        f
+    }
+
+    /// A device path node.
+    fn node(kind: u8, sub: u8, body: &[u8]) -> Vec<u8> {
+        let mut n = vec![kind, sub];
+        n.extend_from_slice(&((body.len() + 4) as u16).to_le_bytes());
+        n.extend_from_slice(body);
+        n
+    }
+
+    /// `HD(number, GPT, <guid>, first, blocks)`.
+    fn hard_drive(number: u32, first: u64, blocks: u64) -> Vec<u8> {
+        let mut b = number.to_le_bytes().to_vec();
+        b.extend_from_slice(&first.to_le_bytes());
+        b.extend_from_slice(&blocks.to_le_bytes());
+        b.extend_from_slice(&[0xA5; 16]); // the partition's GUID
+        b.extend_from_slice(&[2, 2]); // GPT, signature is a GUID
+        node(NODE_MEDIA, NODE_HARD_DRIVE, &b)
+    }
+
+    /// An `EFI_LOAD_OPTION` as OVMF writes one for a disk: `PciRoot(0x0)/Pci(0x1,0x1)/Sata(..)/
+    /// HD(..)/\EFI\BOOT\BOOTX64.EFI`, the description "UEFI OS" and no optional data.
+    fn load_option(description: &str, nodes: &[Vec<u8>]) -> Vec<u8> {
+        let mut list: Vec<u8> = nodes.concat();
+        list.extend_from_slice(&node(NODE_END, 0xff, &[]));
+        let mut o = 1u32.to_le_bytes().to_vec(); // LOAD_OPTION_ACTIVE
+        o.extend_from_slice(&(list.len() as u16).to_le_bytes());
+        for u in description.encode_utf16().chain([0]) {
+            o.extend_from_slice(&u.to_le_bytes());
+        }
+        o.extend_from_slice(&list);
+        o
+    }
+
+    fn pci_root() -> Vec<u8> {
+        node(0x02, 0x01, &[0x41, 0xd0, 0x0a, 0x03, 0, 0, 0, 0]) // ACPI PciRoot(0)
+    }
+
+    fn pci(function: u8, device: u8) -> Vec<u8> {
+        node(0x01, 0x01, &[function, device])
+    }
+
+    fn boot_file() -> Vec<u8> {
+        let name: Vec<u8> = "\\EFI\\BOOT\\BOOTX64.EFI"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        node(NODE_MEDIA, 0x04, &name)
+    }
+
+    /// WO-11 `i16_the_booted_partition_is_read_from_a_boot_option`: a disk's boot entry names the
+    /// partition (number, first block, blocks) of its hard-drive node, whatever nodes come before it
+    /// and after it; `BootCurrent` names the entry. The blob follows UEFI 2.10 section 3.1.3
+    /// (EFI_LOAD_OPTION) and 10.3.5.1 (the hard-drive node) byte for byte; it is built here, not
+    /// captured from OVMF: a capture belongs in the VM drill with two AZLINESP disks.
+    #[test]
+    fn i16_the_booted_partition_is_read_from_a_boot_option() {
+        let entry = efivar(&load_option(
+            "UEFI OS",
+            &[
+                pci_root(),
+                pci(1, 1),
+                hard_drive(2, 4096, 524_288),
+                boot_file(),
+            ],
+        ));
+        assert_eq!(
+            efi_boot_partition(&entry),
+            Some(BootedPartition {
+                number: 2,
+                first_block: 4096,
+                blocks: 524_288
+            })
+        );
+        // a description of any length, even an empty one
+        let bare = efivar(&load_option("", &[hard_drive(1, 2048, 1_048_576)]));
+        assert_eq!(
+            efi_boot_partition(&bare),
+            Some(BootedPartition {
+                number: 1,
+                first_block: 2048,
+                blocks: 1_048_576
+            })
+        );
+        // BootCurrent: the entry number, after the attributes
+        assert_eq!(efi_boot_current(&efivar(&[0x01, 0x00])), Some(1));
+        assert_eq!(
+            efi_boot_current(&efivar(&0x2a1fu16.to_le_bytes())),
+            Some(0x2a1f)
+        );
+        // the file names efivarfs gives them
+        assert_eq!(
+            efi_boot_current_file(),
+            "BootCurrent-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+        );
+        assert_eq!(
+            efi_boot_entry_file(0x2a),
+            "Boot002A-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+        );
+    }
+
+    /// An entry that names no hard-drive partition, or does not parse, is "not known": a boot from
+    /// the network or from a CD (the first server boots from iDRAC's virtual CD), a path cut short, a
+    /// node that claims to be shorter than its own header, a hard-drive node that is too short.
+    #[test]
+    fn i16_an_entry_without_a_partition_or_cut_short_is_not_known() {
+        let cd = efivar(&load_option(
+            "UEFI: iDRAC Virtual CD",
+            &[
+                pci_root(),
+                pci(0, 0x1f),
+                node(0x04, 0x02, &[0; 20]),
+                boot_file(),
+            ],
+        ));
+        assert_eq!(
+            efi_boot_partition(&cd),
+            None,
+            "a CD-ROM node is no partition"
+        );
+        let good = efivar(&load_option("x", &[hard_drive(2, 4096, 524_288)]));
+        assert!(
+            efi_boot_partition(&good).is_some(),
+            "setup: the whole entry parses"
+        );
+        // every cut of a good entry is None, never a panic and never another partition
+        for cut in 0..good.len() {
+            assert_eq!(efi_boot_partition(&good[..cut]), None, "cut at {cut} bytes");
+        }
+        // a node whose length is shorter than its header would never advance
+        let list = [0x01u8, 0x01, 0x02, 0x00]; // length 2 < 4
+        let mut o = 1u32.to_le_bytes().to_vec();
+        o.extend_from_slice(&(list.len() as u16).to_le_bytes());
+        o.extend_from_slice(&[0, 0]);
+        o.extend_from_slice(&list);
+        assert_eq!(efi_boot_partition(&efivar(&o)), None);
+        // a hard-drive node of 20 bytes is not the 42 the specification gives it
+        let short = node(NODE_MEDIA, NODE_HARD_DRIVE, &[0; 16]);
+        assert_eq!(
+            efi_boot_partition(&efivar(&load_option("", &[short]))),
+            None
+        );
+        // no attributes, no data
+        assert_eq!(efi_boot_partition(&[]), None);
+        assert_eq!(efi_boot_current(&[1, 2, 3]), None);
+        assert_eq!(
+            efi_boot_current(&efivar(&[1])),
+            None,
+            "a u16 needs two bytes"
+        );
+        // a list length beyond the data
+        let mut long = load_option("", &[hard_drive(1, 2048, 8)]);
+        long[4] = 0xff;
+        assert_eq!(efi_boot_partition(&efivar(&long)), None);
     }
 }

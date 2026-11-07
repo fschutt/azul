@@ -10,12 +10,17 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use rustix::mount::MountFlags;
 
+use azlin_proto::units::ByteSize;
+
 use super::census::Census;
 use super::disks;
+use super::parse::BootedPartition;
 use super::sys::Bounded;
 
 pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/azlin/node.toml/raw";
@@ -68,6 +73,235 @@ trait Volumes {
     fn read_side(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume;
 }
 
+/// Which of the `AZLINESP` volumes the firmware booted from (WO-11, REVIEW-INIT I16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Booted {
+    /// Not known: this is no UEFI boot, or the boot entry names no partition (a CD, the network),
+    /// or it could not be read for good. The first volume is the main one, and every volume is
+    /// looked at.
+    Unknown,
+    /// Exactly one volume is the partition the boot entry names (index into the volumes): the
+    /// node's own ESP, and the only one looked at.
+    One(usize),
+    /// Several volumes are the partition the entry names - disks written from one image have one
+    /// layout - so the firmware's entry cannot tell them apart (indices, in device order). The
+    /// first of them is the main one, and every volume is looked at.
+    Ambiguous(Vec<usize>),
+    /// The entry names a partition that none of the volumes is.
+    Absent,
+}
+
+impl Booted {
+    /// The volume init mounts at [`ESP_MOUNT`].
+    fn main(&self) -> usize {
+        match self {
+            Booted::One(i) => *i,
+            Booted::Ambiguous(v) => v.first().copied().unwrap_or(0),
+            Booted::Unknown | Booted::Absent => 0,
+        }
+    }
+
+    /// Whether only the main volume is the node's own and the others are not looked at.
+    fn only_main(&self) -> bool {
+        matches!(self, Booted::One(_))
+    }
+}
+
+/// A volume's place on its disk, in bytes: sysfs counts 512-byte sectors, the firmware counts the
+/// disk's logical blocks, so both are brought to bytes before they are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Geometry {
+    /// The partition number (`/sys/class/block/<part>/partition`).
+    number: u64,
+    /// Where the partition starts on the disk.
+    start: ByteSize,
+    /// How long the partition is.
+    len: ByteSize,
+    /// The disk's logical block size: the firmware's unit.
+    block: ByteSize,
+}
+
+impl Geometry {
+    /// Whether this volume is the partition the boot entry `b` names.
+    fn is(&self, b: &BootedPartition) -> bool {
+        self.number == u64::from(b.number)
+            && self.block.checked_mul(b.first_block) == Some(self.start)
+            && self.block.checked_mul(b.blocks) == Some(self.len)
+    }
+}
+
+/// Which of the volumes (`geometries`, one per volume in device order, none where a volume's place
+/// is not known: a whole-disk FAT image has no partition) the boot entry `b` names.
+fn pick_booted(b: &BootedPartition, geometries: &[Option<Geometry>]) -> Booted {
+    let hits: Vec<usize> = geometries
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.is_some_and(|g| g.is(b)))
+        .map(|(i, _)| i)
+        .collect();
+    match hits.as_slice() {
+        [] => Booted::Absent,
+        [one] => Booted::One(*one),
+        _ => Booted::Ambiguous(hits),
+    }
+}
+
+/// efivarfs's mount point.
+const EFIVARS: &str = "/sys/firmware/efi/efivars";
+/// How long the read of the firmware's boot entry may take; a firmware service that hangs costs
+/// one stuck call, never the worker.
+const EFIVARS_LIMIT: Duration = Duration::from_secs(10);
+/// The most a boot entry is read for (entries are a few hundred bytes).
+const BOOT_ENTRY_CAP: u64 = 8192;
+/// How often the boot entry may fail to read before the volumes are chosen without it.
+const ENTRY_TRIES: u32 = 3;
+
+/// The partition the firmware booted from, once read: it does not change in this boot.
+static BOOTED: OnceLock<BootedPartition> = OnceLock::new();
+/// The reads of the boot entry that failed.
+static ENTRY_FAILS: AtomicU32 = AtomicU32::new(0);
+
+/// What reading the firmware's boot entry came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    /// The partition it names.
+    Partition(BootedPartition),
+    /// It names none: this is no UEFI boot, or the entry is a CD, the network or another shape.
+    Nothing,
+}
+
+/// The number as the first line of a sysfs file.
+fn sysfs_number(path: &std::path::Path) -> Option<u64> {
+    crate::util::safe_fs::read_regular_string(path, 64)
+        // policy: a sysfs file that does not read leaves the volume's place unknown, which the
+        // choice of the booted volume takes as "does not match" and says so
+        .ok()?
+        .trim()
+        .parse()
+        // policy: the same, for a value that is no number
+        .ok()
+}
+
+/// The place of the volume `dev` (`/dev/sda2`) on its disk, from sysfs; none for a device that is
+/// no partition (a whole-disk image) or whose files do not read.
+fn geometry_of(dev: &str) -> Option<Geometry> {
+    let name = dev.strip_prefix("/dev/")?;
+    let class = std::path::Path::new("/sys/class/block");
+    let part = class.join(name);
+    let disk = disks::parent_disk(name);
+    Some(Geometry {
+        number: sysfs_number(&part.join("partition"))?,
+        start: ByteSize::new(sysfs_number(&part.join("start"))?).checked_mul(512)?,
+        len: ByteSize::new(sysfs_number(&part.join("size"))?).checked_mul(512)?,
+        block: ByteSize::new(sysfs_number(
+            &class.join(disk).join("queue/logical_block_size"),
+        )?),
+    })
+}
+
+/// Reads `BootCurrent` and the entry it names from efivarfs, mounting it read-only first.
+fn read_boot_entry() -> Result<Entry, String> {
+    let dir = std::path::Path::new(EFIVARS);
+    if disks::mounted_as(EFIVARS, Some("efivarfs")) != Some(true) {
+        super::sys::mount(
+            "efivarfs",
+            EFIVARS,
+            "efivarfs",
+            MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+            "",
+        )
+        .map_err(|e| format!("mount efivarfs at {EFIVARS}: {e}"))?;
+    }
+    let read = |name: String| {
+        let path = dir.join(name);
+        match crate::util::safe_fs::read_regular(&path, BOOT_ENTRY_CAP) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    };
+    let Some(current) = read(super::parse::efi_boot_current_file())? else {
+        return Ok(Entry::Nothing);
+    };
+    let Some(number) = super::parse::efi_boot_current(&current) else {
+        return Err("BootCurrent is not a boot entry number".to_string());
+    };
+    let Some(entry) = read(super::parse::efi_boot_entry_file(number))? else {
+        // a transient entry the firmware made for a device (no variable behind it)
+        return Ok(Entry::Nothing);
+    };
+    Ok(super::parse::efi_boot_partition(&entry).map_or(Entry::Nothing, Entry::Partition))
+}
+
+/// The partition the firmware booted from: `Ok(None)` when there is none to name, `Err` when the
+/// entry could not be read (said by the caller).
+fn booted_partition() -> Result<Option<BootedPartition>, String> {
+    if let Some(b) = BOOTED.get() {
+        return Ok(Some(*b));
+    }
+    // a BIOS boot or a direct kernel boot has no variables
+    if !std::path::Path::new("/sys/firmware/efi").is_dir() {
+        return Ok(None);
+    }
+    match super::sys::run_bounded("efivars", "efivars", EFIVARS_LIMIT, read_boot_entry) {
+        Bounded::Done(Ok(Entry::Partition(b))) => Ok(Some(*BOOTED.get_or_init(|| b))),
+        Bounded::Done(Ok(Entry::Nothing)) => Ok(None),
+        Bounded::Done(Err(why)) => Err(why),
+        other => Err(other
+            .unanswered("the read of the firmware's boot entry", EFIVARS_LIMIT)
+            .unwrap_or_else(|| "the read of the firmware's boot entry did not finish".to_string())),
+    }
+}
+
+/// Which of the volumes `esps` the firmware booted from. `Err`: the boot entry could not be read
+/// (said, and the look is made again) for the first [`ENTRY_TRIES`] failures; after that the
+/// volumes are chosen without it, and `notes` says why.
+fn booted_among(esps: &[String], notes: &mut Vec<String>) -> Result<Booted, String> {
+    let entry = match booted_partition() {
+        Ok(entry) => entry,
+        Err(why) => {
+            let fails = ENTRY_FAILS
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1);
+            if fails < ENTRY_TRIES {
+                return Err(format!(
+                    "the firmware's boot entry could not be read ({why}); looked at again before a volume is chosen"
+                ));
+            }
+            notes.push(format!(
+                "the firmware's boot entry could not be read ({why}): the volume that booted is not known"
+            ));
+            return Ok(Booted::Unknown);
+        }
+    };
+    let Some(b) = entry else {
+        return Ok(Booted::Unknown);
+    };
+    let geometries: Vec<Option<Geometry>> = esps.iter().map(|d| geometry_of(d)).collect();
+    let booted = pick_booted(&b, &geometries);
+    match &booted {
+        Booted::Absent => notes.push(format!(
+            "the firmware booted partition {} at block {}, which is none of the AZLINESP volumes ({})",
+            b.number,
+            b.first_block,
+            esps.join(", ")
+        )),
+        Booted::Ambiguous(v) => notes.push(format!(
+            "{} AZLINESP volumes ({}) are the partition the firmware booted (number {}, block {}): disks written from one image have one layout, so the boot entry cannot tell them apart",
+            v.len(),
+            v.iter()
+                .filter_map(|i| esps.get(*i))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            b.number,
+            b.first_block
+        )),
+        Booted::One(_) | Booted::Unknown => {}
+    }
+    Ok(booted)
+}
+
 /// node.toml from fw_cfg or, failing that, a volume labelled `AZLINESP`. Neither needs the network.
 /// The main ESP is mounted read-only at [`ESP_MOUNT`] if it is not mounted yet. It touches the
 /// disks, so it runs on the disk worker, and it is made again and again until node.toml is found
@@ -80,22 +314,36 @@ pub fn local() -> Looked {
         }
     }
     let esps = Census::take().fat_volumes(azlin_proto::node_toml::labels::ESP);
-    node_toml_from(&esps, None, &mut System)
+    let mut notes = Vec::new();
+    // with one volume there is nothing to choose, and the firmware is not asked
+    let booted = if esps.len() > 1 {
+        match booted_among(&esps, &mut notes) {
+            Ok(b) => b,
+            Err(why) => return Looked::Unavailable(why),
+        }
+    } else {
+        Booted::Unknown
+    };
+    node_toml_from(&esps, &booted, notes, &mut System)
 }
 
-/// node.toml from the volumes `esps` (device paths, in device order). The main volume - the one
-/// firmware booted if that is known (`booted`, an index into `esps`), else the first - is read first.
-/// With the booted volume known, only it is read: it is the node's own, and a node.toml of another
-/// disk (an old boot disk moved with `node move --keep-data`) is another node's identity. Unknown,
-/// every volume is tried in turn: the first may hold none while a medium that enumerated beside it
-/// does (REVIEW28 B7-5).
-fn node_toml_from(esps: &[String], booted: Option<usize>, vols: &mut impl Volumes) -> Looked {
-    let mut notes = Vec::new();
-    let main = booted.unwrap_or(0);
+/// node.toml from the volumes `esps` (device paths, in device order). The main volume - the one the
+/// firmware booted if that is known, else the first - is read first, and is the one the upgrades
+/// use. With the booted volume known, only it is read: it is the node's own, and a node.toml of
+/// another disk (an old boot disk moved with `node move --keep-data`) is another node's identity.
+/// Unknown, every volume is tried in turn: the first may hold none while a medium that enumerated
+/// beside it does (REVIEW28 B7-5). `notes` are what the look saw before, and goes on to see.
+fn node_toml_from(
+    esps: &[String],
+    booted: &Booted,
+    mut notes: Vec<String>,
+    vols: &mut impl Volumes,
+) -> Looked {
+    let main = booted.main();
     let Some(main_dev) = esps.get(main) else {
         return Looked::Nothing(notes);
     };
-    if esps.len() > 1 && booted.is_none() {
+    if esps.len() > 1 && matches!(booted, Booted::Unknown | Booted::Absent) {
         notes.push(format!(
             "several AZLINESP volumes ({}): the firmware's boot entry does not say which one booted; node.toml is looked for on {main_dev} first, then on the others, and upgrades use {main_dev}",
             esps.join(", ")
@@ -106,7 +354,7 @@ fn node_toml_from(esps: &[String], booted: Option<usize>, vols: &mut impl Volume
         OnVolume::Without => {}
         OnVolume::Unreadable(why) => notes.push(why),
     }
-    if booted.is_some() {
+    if booted.only_main() {
         return Looked::Nothing(notes);
     }
     for (i, dev) in esps.iter().enumerate() {
@@ -544,7 +792,12 @@ admin = 9100
             ("/dev/sda2", OnVolume::Without),
             ("/dev/sdb1", OnVolume::Has("node_id = 7\n".into())),
         ]);
-        let looked = node_toml_from(&esps(&["/dev/sda2", "/dev/sdb1"]), None, &mut vols);
+        let looked = node_toml_from(
+            &esps(&["/dev/sda2", "/dev/sdb1"]),
+            &Booted::Unknown,
+            Vec::new(),
+            &mut vols,
+        );
         assert_eq!(looked, Looked::Found(Source::Esp, "node_id = 7\n".into()));
         assert_eq!(vols.calls, ["main:/dev/sda2", "side:/dev/sdb1"]);
     }
@@ -560,9 +813,12 @@ admin = 9100
             ),
             ("/dev/sdb1", OnVolume::Without),
         ]);
-        let Looked::Nothing(notes) =
-            node_toml_from(&esps(&["/dev/sda2", "/dev/sdb1"]), None, &mut vols)
-        else {
+        let Looked::Nothing(notes) = node_toml_from(
+            &esps(&["/dev/sda2", "/dev/sdb1"]),
+            &Booted::Unknown,
+            Vec::new(),
+            &mut vols,
+        ) else {
             panic!("no node.toml on either volume");
         };
         assert_eq!(vols.calls, ["main:/dev/sda2", "side:/dev/sdb1"]);
@@ -581,16 +837,195 @@ admin = 9100
     fn b7_5_a_volume_without_the_file_and_no_volume_say_nothing() {
         let mut vols = Table::new(vec![("/dev/vda2", OnVolume::Without)]);
         assert_eq!(
-            node_toml_from(&esps(&["/dev/vda2"]), None, &mut vols),
+            node_toml_from(
+                &esps(&["/dev/vda2"]),
+                &Booted::Unknown,
+                Vec::new(),
+                &mut vols
+            ),
             Looked::Nothing(Vec::new())
         );
         assert_eq!(vols.calls, ["main:/dev/vda2"]);
         let mut none = Table::new(Vec::new());
         assert_eq!(
-            node_toml_from(&[], None, &mut none),
+            node_toml_from(&[], &Booted::Unknown, Vec::new(), &mut none),
             Looked::Nothing(Vec::new())
         );
         assert!(none.calls.is_empty());
+    }
+
+    fn geometry(number: u64, start_sectors: u64, sectors: u64, block: u64) -> Geometry {
+        Geometry {
+            number,
+            start: ByteSize::new(start_sectors * 512),
+            len: ByteSize::new(sectors * 512),
+            block: ByteSize::new(block),
+        }
+    }
+
+    /// WO-11 (REVIEW-INIT I16): the boot entry names a partition by number, first block and blocks
+    /// in the DISK's logical blocks; sysfs counts 512-byte sectors. A 4096-byte-block disk and a
+    /// 512-byte one are the same partition when the byte places agree, and not when the numbers
+    /// are read in the wrong unit.
+    #[test]
+    fn i16_a_volume_is_the_booted_partition_when_number_and_place_agree_in_bytes() {
+        // partition 2 at sector 4096 (2 MiB) of 1 GiB, on a 512-byte disk
+        let b512 = BootedPartition {
+            number: 2,
+            first_block: 4096,
+            blocks: 2_097_152,
+        };
+        assert!(geometry(2, 4096, 2_097_152, 512).is(&b512));
+        // the same bytes on a 4096-byte disk: the entry counts 8 times fewer blocks
+        let b4k = BootedPartition {
+            number: 2,
+            first_block: 512,
+            blocks: 262_144,
+        };
+        assert!(geometry(2, 4096, 2_097_152, 4096).is(&b4k));
+        assert!(
+            !geometry(2, 4096, 2_097_152, 512).is(&b4k),
+            "the wrong unit"
+        );
+        // another number, another start, another length
+        assert!(!geometry(1, 4096, 2_097_152, 512).is(&b512));
+        assert!(!geometry(2, 2048, 2_097_152, 512).is(&b512));
+        assert!(!geometry(2, 4096, 2_097_151, 512).is(&b512));
+        // a corrupt entry that overflows the byte count matches nothing, and does not panic
+        let huge = BootedPartition {
+            number: 2,
+            first_block: u64::MAX,
+            blocks: u64::MAX,
+        };
+        assert!(!geometry(2, 4096, 2_097_152, 4096).is(&huge));
+    }
+
+    /// WO-11 `i16_without_a_match_the_first_esp_is_kept_and_said`: no volume is the partition the
+    /// entry names - the first server's AZLINESP USB disk is a whole-disk image with no partition,
+    /// the booted disk's ESP is not labelled - so the first volume stays the main one and every
+    /// volume is looked at, with the note that says why.
+    #[test]
+    fn i16_without_a_match_the_first_esp_is_kept_and_said() {
+        let entry = BootedPartition {
+            number: 2,
+            first_block: 4096,
+            blocks: 2_097_152,
+        };
+        let usb = None; // a whole-disk FAT image: no partition, no geometry
+        let other = Some(geometry(1, 2048, 8, 512));
+        assert_eq!(pick_booted(&entry, &[usb, other]), Booted::Absent);
+        assert_eq!(pick_booted(&entry, &[]), Booted::Absent);
+        let mut vols = Table::new(vec![
+            ("/dev/sdb", OnVolume::Has("node_id = 3\n".into())),
+            ("/dev/sda1", OnVolume::Without),
+        ]);
+        let Looked::Found(Source::Esp, text) = node_toml_from(
+            &esps(&["/dev/sda1", "/dev/sdb"]),
+            &Booted::Absent,
+            Vec::new(),
+            &mut vols,
+        ) else {
+            panic!("node.toml is on the USB disk");
+        };
+        assert_eq!(text, "node_id = 3\n");
+        assert_eq!(
+            vols.calls,
+            ["main:/dev/sda1", "side:/dev/sdb"],
+            "the first is the main one, the other is looked at too"
+        );
+    }
+
+    /// WO-11: one volume is the booted partition: it is the main one even when it is not the first
+    /// by name, and it is the ONLY one read - a node.toml of another disk is another node's.
+    #[test]
+    fn i16_the_booted_volume_is_the_nodes_own_and_no_other_is_read() {
+        let entry = BootedPartition {
+            number: 2,
+            first_block: 4096,
+            blocks: 2_097_152,
+        };
+        let old = Some(geometry(2, 8192, 2_097_152, 512)); // the old boot disk's ESP: another place
+        let mine = Some(geometry(2, 4096, 2_097_152, 512));
+        let booted = pick_booted(&entry, &[old, mine]);
+        assert_eq!(booted, Booted::One(1));
+        let mut vols = Table::new(vec![
+            (
+                "/dev/sda2",
+                OnVolume::Has("node_id = 99 # the old node\n".into()),
+            ),
+            ("/dev/sdb2", OnVolume::Without),
+        ]);
+        let looked = node_toml_from(
+            &esps(&["/dev/sda2", "/dev/sdb2"]),
+            &booted,
+            Vec::new(),
+            &mut vols,
+        );
+        assert_eq!(
+            looked,
+            Looked::Nothing(Vec::new()),
+            "the old node's file is not taken"
+        );
+        assert_eq!(
+            vols.calls,
+            ["main:/dev/sdb2"],
+            "only the booted volume is read"
+        );
+        // its own file is found, and mounted as the main volume
+        let mut vols = Table::new(vec![
+            ("/dev/sda2", OnVolume::Has("node_id = 99\n".into())),
+            ("/dev/sdb2", OnVolume::Has("node_id = 7\n".into())),
+        ]);
+        assert_eq!(
+            node_toml_from(
+                &esps(&["/dev/sda2", "/dev/sdb2"]),
+                &booted,
+                Vec::new(),
+                &mut vols
+            ),
+            Looked::Found(Source::Esp, "node_id = 7\n".into())
+        );
+        assert_eq!(vols.calls, ["main:/dev/sdb2"]);
+    }
+
+    /// WO-11: disks written from one image have one layout, so two volumes match the entry; the
+    /// firmware cannot tell them apart. The first match is the main one, every volume is looked at,
+    /// and nothing pretends to know.
+    #[test]
+    fn i16_identical_layouts_are_ambiguous_and_the_first_match_is_the_main_one() {
+        let entry = BootedPartition {
+            number: 2,
+            first_block: 4096,
+            blocks: 2_097_152,
+        };
+        let same = Some(geometry(2, 4096, 2_097_152, 512));
+        let usb = None;
+        let booted = pick_booted(&entry, &[usb, same, same]);
+        assert_eq!(booted, Booted::Ambiguous(vec![1, 2]));
+        assert_eq!(booted.main(), 1);
+        assert!(!booted.only_main());
+        let mut vols = Table::new(vec![
+            ("/dev/sdb", OnVolume::Without),
+            ("/dev/sda2", OnVolume::Without),
+            ("/dev/sdc2", OnVolume::Has("node_id = 5\n".into())),
+        ]);
+        let looked = node_toml_from(
+            &esps(&["/dev/sdb", "/dev/sda2", "/dev/sdc2"]),
+            &booted,
+            Vec::new(),
+            &mut vols,
+        );
+        assert_eq!(looked, Looked::Found(Source::Esp, "node_id = 5\n".into()));
+        assert_eq!(
+            vols.calls[0], "main:/dev/sda2",
+            "the first match is the main volume"
+        );
+        assert_eq!(
+            vols.calls.len(),
+            3,
+            "and the others are read after it: {:?}",
+            vols.calls
+        );
     }
 
     /// `azlin/node.toml` of a mounted volume as the look reads it: the file, no file, an empty file

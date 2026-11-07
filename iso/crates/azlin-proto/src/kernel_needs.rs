@@ -11,7 +11,7 @@
 //!
 //! A row is added WITH its consumer: an entry read from nothing fails a build for no reason. The
 //! first rows to arrive with their fixes: `EFIVAR_FS` (init reads the boot entry through
-//! efivarfs, WO-11) and the options of the sysctls B7-13 found.
+//! efivarfs, WO-11; a row since init does) and the options of the sysctls B7-13 found.
 
 /// What needs the option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +91,7 @@ pub const NEEDS: &[Need] = &[
     on("VFAT_FS", Consumer::Mount("vfat on the ESP (init/config.rs, init/upgrade.rs)"), "node.toml and the slots"),
     on("PSTORE", Consumer::Mount("pstore (init/pstore.rs)"), "the kernel's own crash, read into the log at the next boot"),
     on("EFI_VARS_PSTORE", Consumer::Mount("pstore in the firmware's variable store (init/pstore.rs)"), "where the crash is kept"),
+    on("EFIVAR_FS", Consumer::Mount("efivarfs (init/config.rs: the ESP the firmware booted)"), "BootCurrent and the boot entry name the booted partition when several volumes are labelled AZLINESP (WO-11)"),
     // system calls and devices
     on("FILE_LOCKING", Consumer::Syscall("fcntl record locks: SQLite locks raft.db and meta.db"), "without them every s3d start ends in \"database is locked\""),
     on("EPOLL", Consumer::Syscall("epoll_wait (tokio)"), "the runtime polls with epoll"),
