@@ -351,6 +351,9 @@ impl ShardDisk {
             faults: faults.clone(),
             status: status.clone(),
             behind: false,
+            taken_out: azlin_proto::retry::CapWindow::new(),
+            up: Instant::now(),
+            cap_told: false,
         };
         let queue = JOB_QUEUE.min(budget_total as usize);
         let (jobs, handle) = writer::spawn(state, queue)?;
@@ -1184,8 +1187,10 @@ impl ShardStore {
                 .read_full(entry.volume, at, len, check.clone())
                 .await;
             if matches!(read, Err(ReadError::Corrupt(_))) {
-                // once more: bytes that fail their check twice are bad on the disk, not in passing
-                read = d.reader.read_full(entry.volume, at, len, check).await;
+                // once more, from the device: bytes that fail their check twice are bad on the
+                // disk, not in passing. A second buffered read of the same cached pages could not
+                // tell (REVIEW28 B6-6): the pages are dropped first.
+                read = d.reader.read_full_fresh(entry.volume, at, len, check).await;
                 if matches!(read, Err(ReadError::Corrupt(_))) {
                     self.take_out(&d, key, &entry).await;
                 }
@@ -1219,6 +1224,11 @@ impl ShardStore {
         {
             Ok(true) => self.damaged.notify_one(),
             Ok(false) => {}
+            // the cap on bad-shard take-outs is used up: the writer's event said so once, the read
+            // answers Corrupt and is served from the other shards
+            Err(e) if e.kind() == io::ErrorKind::QuotaExceeded => {
+                log::debug!(target: "azlin::shard_corrupt", "{}: {e}", d.label);
+            }
             Err(e) => crate::event!(
                 log::Level::Error,
                 "shard_corrupt",

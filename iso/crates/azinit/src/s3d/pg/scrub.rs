@@ -422,6 +422,10 @@ pub async fn step(
         {
             Ok(true) => out.forgotten = out.forgotten.saturating_add(1),
             Ok(false) => {}
+            // the writer's cap on bad-shard take-outs is used up (its own event said so): the rest
+            // of these findings are found again by a later round, and count toward the disk's
+            // drain advice either way (REVIEW28 B6-6)
+            Err(e) if e.kind() == io::ErrorKind::QuotaExceeded => break,
             Err(e) => crate::event!(
                 log::Level::Error,
                 "scrub",

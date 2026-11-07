@@ -1682,6 +1682,48 @@ async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_d
     assert!(store.is_failed(2));
 }
 
+/// REVIEW28 B6-6: "bytes that fail their check twice are bad on the disk, not in passing" - but the
+/// second read was another buffered `pread` of the same cached pages, so it separated an error after
+/// the cache from an error IN the cache, which a RAM error or a corrupted transfer puts there. The
+/// retry reads from the device now: it drops its range from the page cache first. One flipped bit in
+/// the first read (a transfer error) and the second read, from the device, is whole: the shard is
+/// served, nothing is taken out, and the reader counts one read that dropped the cache. RED by
+/// reasoning: on the old code the counter does not exist and the retry was a plain read.
+#[tokio::test]
+async fn b6_6_the_second_read_of_a_shard_that_failed_its_check_comes_from_the_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    let store = ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+    let c = chunk(131);
+    put(&store, 1, c, 0, 5_000).await;
+    let disk = store.disk(1).unwrap();
+    assert_eq!(disk.reader.fresh_reads(), 0);
+    faults.set(
+        "azlin-data1",
+        DiskFault {
+            bitflip_reads: 1,
+            ..Default::default()
+        },
+    );
+    let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    assert_eq!(
+        &got[..],
+        &payload(&c, 0, 5_000)[..],
+        "the retry from the device is whole"
+    );
+    assert_eq!(
+        disk.reader.fresh_reads(),
+        1,
+        "the retry did not drop the cached pages first"
+    );
+    // nothing was taken out: the shard is still live
+    assert!(store.has(Some(1), &skey(c, 0)).await.unwrap().is_some());
+    // an ordinary read does not drop the cache
+    let before = disk.reader.fresh_reads();
+    store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    assert_eq!(disk.reader.fresh_reads(), before);
+}
+
 /// REVIEW28 B6-5: `forget` was keyed by (shard key, hash), not by the place its caller found the
 /// shard bad at. The deep scrub scans a volume for minutes and acts on its findings afterwards; a
 /// client read of the same rotted shard took it out meanwhile and the engine rebuilt it on the same

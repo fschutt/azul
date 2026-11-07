@@ -20,7 +20,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use azlin_proto::needle::{shard_needle_size, ShardHeader, FLAG_TOMBSTONE};
+use azlin_proto::retry::{Attempt, Cap, CapWindow};
 use azlin_proto::shard::ShardKey;
+use azlin_proto::units::{Millis, Secs};
 use bytes::Bytes;
 use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
@@ -124,6 +126,21 @@ impl DiskStatus {
     }
 }
 
+/// The most shards a disk's writer voids as bad within a window (ARCH28 RF30 4d, the shard
+/// take-out's row of the reactions table). A shard that fails its check twice is voided, and a
+/// void is irreversible: the rebuild from the volumes skips void needles. A controller or a bus
+/// that corrupts transfers makes every read fail its check, and without a cap it voids every
+/// shard read in that minute, on every disk behind it - groups can end below 4 of 6 with the
+/// bytes intact on disk. 128 in 10 minutes is far above a rotting disk's finds (the scrub's
+/// legitimate bulk findings go on at this rate and still count toward the disk's drain advice);
+/// past it nothing more is voided until the window moves on, the read still answers Corrupt and
+/// is served from the other shards, and one event says why (REVIEW28 B6-6; the numbers are the
+/// owner's to change).
+pub(super) const TAKE_OUT_CAP: Cap = Cap {
+    per: Secs::new(600),
+    max: 128,
+};
+
 /// What the writer thread owns.
 pub(super) struct WriterState {
     /// The disk's label, for its faults and its log lines.
@@ -147,6 +164,12 @@ pub(super) struct WriterState {
     /// The last index commit failed: the next batch first brings the index in line with the
     /// volumes, so its repeat and conflict checks see every shard.
     pub behind: bool,
+    /// When the shards voided as bad were voided ([`TAKE_OUT_CAP`]).
+    pub taken_out: CapWindow,
+    /// When this writer started: the clock of [`WriterState::taken_out`], monotonic.
+    pub up: Instant,
+    /// The event for a capped window has been raised.
+    pub cap_told: bool,
 }
 
 /// Starts the writer thread. `queue` bounds the jobs waiting for it, next to the byte budget
@@ -757,6 +780,11 @@ fn forget(
     if at.is_some_and(|place| place != (e.volume, e.offset)) {
         return Ok(None);
     }
+    // a bad shard voided is gone for good: only so many a window (a copy moved home is the
+    // drain's normal work and counts for nothing)
+    if !moved {
+        take_out_allowed(st)?;
+    }
     let path = volume_path(&st.dir, e.volume);
     if let Some(h) = header_at(&path, e.offset)? {
         if h.pg == key.pg && h.chunk == key.chunk && h.pos == key.pos && !h.is_void() {
@@ -777,6 +805,43 @@ fn forget(
         offset: e.offset,
         len: e.len,
     }))
+}
+
+/// Counts one bad-shard take-out against [`TAKE_OUT_CAP`]: an error (kind `QuotaExceeded`, so a
+/// caller can tell it) once the window is full, and one event for the window.
+fn take_out_allowed(st: &mut WriterState) -> io::Result<()> {
+    let now = Millis::from_duration(st.up.elapsed());
+    match st.taken_out.attempt(TAKE_OUT_CAP, now) {
+        Attempt::Go => {
+            st.cap_told = false;
+            Ok(())
+        }
+        Attempt::Capped { retry_after } => {
+            if !st.cap_told {
+                st.cap_told = true;
+                crate::event!(
+                    log::Level::Error,
+                    "shard_corrupt",
+                    "{}: {} shards failed their check within {} s: this disk or its controller \
+                     corrupts reads. Nothing more is voided for {} s (reads of them answer \
+                     corrupt and are served from the other shards); look at the disk",
+                    st.label,
+                    TAKE_OUT_CAP.max,
+                    TAKE_OUT_CAP.per.get(),
+                    retry_after.get()
+                );
+            }
+            Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                format!(
+                    "{}: {} shards were voided as bad in {} s: no more until the window moves on",
+                    st.label,
+                    TAKE_OUT_CAP.max,
+                    TAKE_OUT_CAP.per.get()
+                ),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -812,6 +877,9 @@ mod tests {
             faults,
             status,
             behind: false,
+            taken_out: CapWindow::new(),
+            up: Instant::now(),
+            cap_told: false,
         }
     }
 
@@ -908,6 +976,99 @@ mod tests {
             0,
             "no batch was synced"
         );
+    }
+
+    /// REVIEW28 B6-6: a controller that corrupts transfers makes every read fail its check, twice, and
+    /// every shard read in that minute was voided - irreversibly, the rebuild skips void needles - on
+    /// every disk behind it. The writer voids at most TAKE_OUT_CAP.max shards as bad in a window and
+    /// answers the rest with a QuotaExceeded error; the shards stay live in the index, a moved copy
+    /// (the drain's normal work) counts for nothing. RED by reasoning: on the old code all
+    /// max + 5 shards are voided.
+    #[test]
+    fn b6_6_a_disk_that_corrupts_reads_has_only_so_many_shards_voided_a_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let cap = TAKE_OUT_CAP.max as usize;
+        let n = cap + 5;
+        let budget = Arc::new(Semaphore::new(2 * n + 8));
+        let faults = Arc::new(Faults::default());
+        let status = Arc::new(DiskStatus::default());
+        let payload_of = |id: u32| vec![(id % 251) as u8; 100];
+        let key_of = |id: u32| {
+            let c = chunk(id);
+            ShardKey {
+                pg: pg_of(&c),
+                chunk: c,
+                pos: 0,
+            }
+        };
+        let ids: Vec<u32> = (0..n as u32).map(|i| 40_000 + i).collect();
+        let moved_ids: Vec<u32> = (0..3u32).map(|i| 50_000 + i).collect();
+        // phase one: the shards are written (a shard put in a batch is left alone by a forget in it)
+        let (tx, rx) = std::sync::mpsc::sync_channel(2 * n);
+        let mut puts = Vec::new();
+        for id in ids.iter().chain(&moved_ids) {
+            let (job, answer) = put_job(*id, 100, &budget);
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            puts.push(answer);
+        }
+        drop(tx);
+        run(state(&shard_dir, faults.clone(), status.clone()), rx);
+        for mut a in puts {
+            assert!(
+                matches!(a.try_recv(), Ok(Ok(_))),
+                "setup: a shard was stored"
+            );
+        }
+        // phase two: n bad take-outs as a corrupting controller asks for them, then three moved copies
+        let (tx, rx) = std::sync::mpsc::sync_channel(2 * n);
+        let mut forgets = Vec::new();
+        for (id, moved) in ids
+            .iter()
+            .map(|i| (*i, false))
+            .chain(moved_ids.iter().map(|i| (*i, true)))
+        {
+            let (reply, answer) = oneshot::channel();
+            let job = Job::Forget {
+                key: key_of(id),
+                blake3: Some(*blake3::hash(&payload_of(id)).as_bytes()),
+                moved,
+                at: None,
+                permit: budget.clone().try_acquire_owned().unwrap(),
+                reply,
+            };
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            forgets.push((id, moved, answer));
+        }
+        drop(tx);
+        run(state(&shard_dir, faults, status), rx);
+        let mut voided = 0;
+        for (id, moved, mut answer) in forgets {
+            match answer.try_recv() {
+                Ok(Ok(true)) => voided += usize::from(!moved),
+                Ok(Err(e)) => {
+                    assert!(!moved, "a moved copy was refused: {e}");
+                    assert_eq!(e.kind(), io::ErrorKind::QuotaExceeded, "shard {id}: {e}");
+                }
+                other => assert!(
+                    moved && matches!(other, Ok(Ok(true))),
+                    "shard {id}: {other:?}"
+                ),
+            }
+        }
+        assert_eq!(voided, cap, "the cap on bad-shard take-outs");
+        // the index agrees: the first `cap` are gone, the last five live, the moved copies gone
+        let (index, _) = Index::open(&shard_dir.join("index.db"), IndexConfig::default()).unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            let live = index.live(&key_of(*id)).unwrap().is_some();
+            assert_eq!(live, i >= cap, "shard {i} of the take-outs");
+        }
+        for id in &moved_ids {
+            assert!(
+                index.live(&key_of(*id)).unwrap().is_none(),
+                "a moved copy stayed"
+            );
+        }
     }
 
     /// REVIEW28 B6-2 (K13): the batch's fdatasync through the writer's own loop, in the two shapes

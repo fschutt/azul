@@ -558,6 +558,9 @@ pub enum Hint {
     Sequential,
     /// Read the range into the page cache now: a reader will ask for it soon.
     WillNeed,
+    /// Drop the range's clean pages from the page cache: the next read of it comes from the
+    /// device (the second look at a shard that failed its check; REVIEW28 B6-6).
+    DontNeed,
 }
 
 /// Tells the kernel how `len` bytes at `offset` of `f` will be read (0: to the end of the file).
@@ -570,6 +573,7 @@ pub fn advise(f: &File, offset: u64, len: u64, hint: Hint) -> bool {
         Hint::Random => Advice::Random,
         Hint::Sequential => Advice::Sequential,
         Hint::WillNeed => Advice::WillNeed,
+        Hint::DontNeed => Advice::DontNeed,
     };
     match rustix::fs::fadvise(f, offset, std::num::NonZeroU64::new(len), advice) {
         Ok(()) => true,

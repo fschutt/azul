@@ -134,6 +134,8 @@ struct Counters {
     /// Microseconds the successful `pread`s took, counted finer than the milliseconds reported
     /// so that many short reads add up.
     read_us: AtomicU64,
+    /// `pread`s that dropped their range from the page cache first ([`Reader::read_full_fresh`]).
+    fresh: AtomicU64,
 }
 
 /// One read waiting in the queue.
@@ -144,6 +146,8 @@ struct Pending {
     len: u64,
     /// What to check.
     check: Check,
+    /// Read from the device, not the page cache ([`Reader::read_full_fresh`]).
+    fresh: bool,
     /// Gets the bytes or the error.
     reply: oneshot::Sender<Result<Read, ReadError>>,
 }
@@ -257,6 +261,33 @@ impl Reader {
         len: u64,
         check: Check,
     ) -> Result<Read, ReadError> {
+        self.read_queued(volume, offset, len, check, false).await
+    }
+
+    /// [`Reader::read_full`] from the device: the range is dropped from the page cache first, so
+    /// the bytes come off the disk and not from the cached pages. A shard that fails its check
+    /// once is read again this way: a second buffered read of the same cached pages cannot tell a
+    /// bad disk from bad bytes in the cache (a RAM error, a corrupted transfer), and a shard
+    /// voided on that belief is lost on the disk for good (REVIEW28 B6-6). With `O_DIRECT` every
+    /// read is from the device already.
+    pub async fn read_full_fresh(
+        &self,
+        volume: u32,
+        offset: u64,
+        len: u64,
+        check: Check,
+    ) -> Result<Read, ReadError> {
+        self.read_queued(volume, offset, len, check, true).await
+    }
+
+    async fn read_queued(
+        &self,
+        volume: u32,
+        offset: u64,
+        len: u64,
+        check: Check,
+        fresh: bool,
+    ) -> Result<Read, ReadError> {
         if len > MAX_RUN {
             return Err(ReadError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -280,6 +311,7 @@ impl Reader {
                     offset,
                     len,
                     check,
+                    fresh,
                     reply,
                 },
             );
@@ -306,6 +338,12 @@ impl Reader {
     /// Closes the reader's file of `volume` (its file was replaced or deleted).
     pub fn forget(&self, volume: u32) {
         locked(&self.shared.files).remove(&volume);
+    }
+
+    /// `pread`s that dropped their range from the page cache first, since the reader started.
+    #[cfg(test)]
+    pub fn fresh_reads(&self) -> u64 {
+        self.shared.counters.fresh.load(Ordering::Relaxed)
     }
 
     /// Reads waiting right now.
@@ -508,7 +546,10 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
         .fetch_add(run.len().saturating_sub(1) as u64, Ordering::Relaxed);
     // the time the disk took, its answer or its error: past the timeout the read timed out
     let asked = std::time::Instant::now();
-    let read = read_span(shared, volume, start, end);
+    // a run with one second look in it drops its range from the cache; the others in it are read
+    // again from the device too, which is cheap next to a wrong verdict on the one
+    let fresh = run.iter().any(|p| p.fresh);
+    let read = read_span(shared, volume, start, end, fresh);
     if asked.elapsed() >= shared.timeout {
         c.timeouts.fetch_add(1, Ordering::Relaxed);
     }
@@ -552,7 +593,13 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
 /// Reads `start..end` of `volume` with one `pread` and returns the bytes and the offset they
 /// start at: exactly the range, or with `O_DIRECT` the range widened to 4 KiB boundaries (which
 /// stays inside the needle, since needles are whole 4 KiB pages).
-fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(Bytes, u64)> {
+fn read_span(
+    shared: &Shared,
+    volume: u32,
+    start: u64,
+    end: u64,
+    fresh: bool,
+) -> io::Result<(Bytes, u64)> {
     if let Some(e) = shared.faults.read_error(&shared.label) {
         return Err(e);
     }
@@ -580,6 +627,14 @@ fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a read too large"))?;
     let align = if direct { ALIGN as usize } else { 1 };
     // O_DIRECT needs the buffer on a 4 KiB boundary too: take a little more and start inside it
+    if fresh {
+        // O_DIRECT has no cached pages to drop; a refusal of the hint changes nothing but this
+        // read's strength
+        if !direct {
+            advise(&file, base, stop.saturating_sub(base), Hint::DontNeed);
+        }
+        shared.counters.fresh.fetch_add(1, Ordering::Relaxed);
+    }
     let mut buf = vec![0u8; n + align - 1];
     let skew = (align - (buf.as_ptr() as usize % align)) % align;
     let dst = buf
