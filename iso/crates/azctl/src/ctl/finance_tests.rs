@@ -1406,6 +1406,137 @@ fn x_delta_money_apps_5_a_corrected_filing_repeated_with_a_payment_day_is_not_a_
     });
 }
 
+// ---- the commands that declare a sale in another currency, through their own entry points ------
+
+/// A German payer paid 261.99 zloty on `day` and Stripe settled 59.94 euros: the payment side's
+/// rows, posted into the tax journal by the token server's own function.
+async fn zloty_sale_posted(ctl: &Ctl, day: Day) {
+    azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+    let at = day.unix();
+    let insert = |sql: &'static str, a: Vec<azlin_proto::hrana::Value>| async move {
+        ctl.client.execute(sql, a).await.unwrap();
+    };
+    insert(
+        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, provider) values('ck_pl', '1TB', 'card', 12, 0, 'approved', 0, 'PLN', 'stripe')",
+        vec![],
+    )
+    .await;
+    for item in ["declared", "ip"] {
+        insert(
+            "insert into tax_evidence(checkout_id, item, country, day) values('ck_pl', ?, 'DE', 0)",
+            args![item],
+        )
+        .await;
+    }
+    insert(
+        "insert into payment_events(id, at, checkout_id, kind, amount_cents) values(1, ?, 'ck_pl', 'paid', 26199)",
+        args![at],
+    )
+    .await;
+    insert(
+        "insert into payment_fx(event_id, currency, charged_cents, eur_cents, settled_day) values(1, 'PLN', 26199, 5994, ?)",
+        args![at],
+    )
+    .await;
+    let posted = azlin_token::tax::post(&ctl.client, at + 3600)
+        .await
+        .unwrap();
+    assert_eq!(posted, 1);
+}
+
+/// The ECB's rates file with 4.30 zloty to the euro on `day`.
+fn zloty_rates(day: Day) -> String {
+    format!("<Cube><Cube time='{day}'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>")
+}
+
+/// `rates` as the entries a return is declared over.
+fn converted(raw: &[Entry], rates: &str) -> Vec<Entry> {
+    azlin_tax::fx::vat_view(raw, &ecb(rates)).entries
+}
+
+/// REVIEW28-delta MONEY-APPS-16: `finance annual` computed the year's VAT over the journal as it
+/// is (the euros the provider settled), while `finance filed ust_annual`, `ustva` and `summary`
+/// declare a sale in another currency at the rate § 16 (6) UStG names - c814a89d made `summary`
+/// and `deadlines` follow the returns and left this third reader. Through `annual_cmd`: the figures
+/// are those of the converted entries and not the journal's; rates that cannot be read give the
+/// journal as it is and a note that says so.
+#[test]
+fn x_delta_money_apps_16_the_annual_vat_is_computed_over_the_entries_the_returns_declare() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        zloty_sale_posted(&ctl, d("2025-10-20")).await;
+        let raw = load_journal(&ctl, None, None).await.unwrap();
+        assert_eq!(raw.len(), 1);
+        let rates = zloty_rates(d("2025-10-15"));
+        let annual_over = |entries: &[Entry]| {
+            serde_json::to_value(azlin_tax::annual::vat_annual(entries, &[], 2025, 0)).unwrap()
+        };
+        assert_ne!(
+            annual_over(&converted(&raw, &rates)),
+            annual_over(&raw),
+            "setup: the law's rate gives other figures than the settled euros"
+        );
+        ECB_FILE.with(|f| *f.borrow_mut() = Some(Ok(rates.clone())));
+        let doc = super::super::bookkeeping::annual_cmd(&ctl, "trial", Some(2025)).await;
+        ECB_FILE.with(|f| *f.borrow_mut() = None);
+        assert_eq!(
+            serde_json::to_value(&doc.unwrap().vat).unwrap(),
+            annual_over(&converted(&raw, &rates)),
+            "the year's VAT is the converted entries'"
+        );
+        // the rates cannot be read: the journal as it is, and the note says why
+        ECB_FILE.with(|f| *f.borrow_mut() = Some(Err("ECB: HTTP 503".to_string())));
+        let doc = super::super::bookkeeping::annual_cmd(&ctl, "trial", Some(2025)).await;
+        ECB_FILE.with(|f| *f.borrow_mut() = None);
+        let doc = doc.unwrap();
+        assert_eq!(serde_json::to_value(&doc.vat).unwrap(), annual_over(&raw));
+        assert!(
+            doc.notes
+                .iter()
+                .any(|n| n.contains("could not be read") && n.contains("HTTP 503")),
+            "{:?}",
+            doc.notes
+        );
+    });
+}
+
+/// REVIEW28-delta MONEY-APPS-16, the wiring C6-16's test left unproved: it drove `amounts_entries`
+/// and `deadline_rows`, so `summary()` computing over the raw journal again passed every test.
+/// Through `summary`: the deadlines' amounts are those of the converted entries, and the journal's
+/// settled euros give other ones.
+#[test]
+fn x_delta_money_apps_16_the_summary_s_deadlines_are_computed_over_the_entries_the_returns_declare()
+{
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        // today, so that the return of its period is among the upcoming deadlines
+        let today = Day::from_unix(now());
+        zloty_sale_posted(&ctl, today).await;
+        let raw = load_journal(&ctl, None, None).await.unwrap();
+        let rates = zloty_rates(today);
+        let rows = |entries: &[Entry]| {
+            deadline_rows(
+                today,
+                &load_config().unwrap(),
+                &BTreeMap::new(),
+                entries,
+                &[],
+            )
+            .into_iter()
+            .take(6)
+            .collect::<Vec<_>>()
+        };
+        let want = rows(&converted(&raw, &rates));
+        assert_ne!(want, rows(&raw), "setup: the amounts differ with the rate");
+        ECB_FILE.with(|f| *f.borrow_mut() = Some(Ok(rates)));
+        let doc = summary(&ctl, None).await;
+        ECB_FILE.with(|f| *f.borrow_mut() = None);
+        assert_eq!(doc.unwrap().deadlines, want);
+    });
+}
+
 // ---- a filing through every cut (REVIEW28 C6-2, C6-4; RF16) --------------------------------------
 
 use super::super::testing::cuts::{every_cut, in_world, Rig};

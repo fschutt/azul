@@ -722,6 +722,24 @@ pub fn ecb_file_for(oldest: Day, today: Day) -> &'static str {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test serves instead of the ECB's rates file: the file, or the failure (the commands
+    /// that declare a sale in another currency are tested through their own entry points,
+    /// REVIEW28-delta MONEY-APPS-16).
+    pub(crate) static ECB_FILE: std::cell::RefCell<Option<Result<String, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The ECB's rates file at `url`, at most `max` bytes: fetched now, or in a test what it set.
+async fn ecb_file(url: &str, max: usize) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(served) = ECB_FILE.with(|f| f.borrow().clone()) {
+        return served;
+    }
+    super::abroad::ecb_text(url, max).await
+}
+
 /// `entries` as the returns declare them: a sale in another currency at the rate § 16 (6) UStG
 /// names (azlin_tax::fx::vat_view), the ECB's rates fetched only when there is one.
 pub async fn vat_view_for(entries: &[Entry], today: Day) -> anyhow::Result<azlin_tax::fx::VatView> {
@@ -745,7 +763,7 @@ pub async fn vat_view_for(entries: &[Entry], today: Day) -> anyhow::Result<azlin
     } else {
         ECB_HIST_MAX
     };
-    let text = super::abroad::ecb_text(url, max)
+    let text = ecb_file(url, max)
         .await
         .map_err(|e| out::err(out::FAILED, e))?;
     let days = azul_pay_methods::currency::parse_ecb(&text)

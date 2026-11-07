@@ -981,17 +981,25 @@ pub async fn annual_cmd(ctl: &Ctl, env: &str, year: Option<i64>) -> anyhow::Resu
     let (ye, _) = b.yearend(year);
     let prepaid: Cents = finance::prepaid_of(&b.filings, year);
     let year_invoices: Vec<Invoice> = b.invoices.clone();
+    // the sales as the returns declare them (a sale in another currency at the rate the law
+    // names): the entries `finance filed ust_annual`, `ustva` and `summary` compute over. Over the
+    // journal's settled euros the year's VAT differed from the return that is filed (REVIEW28-delta
+    // MONEY-APPS-16); rates that cannot be read give the journal as it is and a note saying so
+    let (sales, fx_notes) =
+        finance::amounts_entries(finance::vat_view_for(&b.sales, b.today).await, &b.sales);
+    let mut notes = vec![
+        "Due by 31 July of the next year when filed without an advisor (§ 149 (2) AO), with \
+         the E-Bilanz (§ 5b EStG). Type the lines into Mein ELSTER (USt 2 A, KSt 1, GewSt 1 \
+         A) until the ERiC path sends them."
+            .into(),
+    ];
+    notes.extend(fx_notes);
     Ok(AnnualDoc {
         year,
-        vat: annual::vat_annual(&b.sales, &year_invoices, year, prepaid),
+        vat: annual::vat_annual(&sales, &year_invoices, year, prepaid),
         corporate: annual::corporate_tax_return(&ye),
         trade: annual::trade_tax_return(&ye, b.cfg.company.hebesatz_percent),
-        notes: vec![
-            "Due by 31 July of the next year when filed without an advisor (§ 149 (2) AO), with \
-             the E-Bilanz (§ 5b EStG). Type the lines into Mein ELSTER (USt 2 A, KSt 1, GewSt 1 \
-             A) until the ERiC path sends them."
-                .into(),
-        ],
+        notes,
     })
 }
 
