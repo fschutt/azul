@@ -489,6 +489,21 @@ writes at its first start, and SQLite needs a free page for it: on a full SSD th
 full", the error names the disk), the node goes back to the previous release, and the upgrade can come again once there
 is room. So free space on the metadata SSD of the leader (and of every node a rollout reaches) before `rollout start`.
 
+## A node's clock is refused (`time-sync`)
+
+init sets the clock from at least two time servers that agree. One server alone sets it only when it is within seconds
+of the clock or the clock is dead (older than the release's build date: any plausible answer then sets it). A clock that
+looks sane moves at most two days at the first sync of a boot and an hour after it. A step past that is refused, the sync
+fails for the rest of the boot, jobs that judge by the clock stay paused, and the boot log says `time_step_refused:
+<server> says <time> while this clock says <time>: more than <window> s away, the clock stays` (`azctl node logs <node>
+--boot`). Servers given by address in node.toml's `ntp` are asked before the names.
+
+1. **Which clock is wrong**: compare the times in that line with a clock you trust. Two servers that agree against a node
+   that is days off: the node's.
+2. **The node's**: correct its hardware clock (the BMC or the firmware setup; init does not write it) and reboot the node.
+   A hardware clock older than the release's build date needs nothing: the next boot takes any plausible answer.
+3. **The servers'**: name others in node.toml's `ntp`, preferably one by address, and reboot.
+
 ## A `meet.azlin.io` release is wrong
 
 The public meet service is a Worker on Azlin's Cloudflare account, deployed from AzCtl (after unit A2).

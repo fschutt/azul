@@ -266,6 +266,18 @@ struct Round {
     silent: Vec<String>,
 }
 
+/// The servers in the order they are asked: those named by an address first, then the names, each
+/// group in the order node.toml gives. An address needs no name lookup, so whoever answers the
+/// node's plain-UDP DNS (or sits on its path at boot) cannot supply its answer; asked after three
+/// names, a server given by address was never asked at all, because a round stops at
+/// [`SERVERS_ASKED`] answers (X-DELTA-NODE-INIT-16: "one IP-literal server in the agreeing set").
+fn asking_order(servers: &[String]) -> Vec<&String> {
+    let (literals, names): (Vec<&String>, Vec<&String>) = servers
+        .iter()
+        .partition(|s| s.trim().parse::<IpAddr>().is_ok());
+    literals.into_iter().chain(names).collect()
+}
+
 fn collect(env: &Env<'_>, servers: &[String], step: Step) -> Round {
     let mut round = Round {
         answers: Vec::new(),
@@ -273,7 +285,7 @@ fn collect(env: &Env<'_>, servers: &[String], step: Step) -> Round {
         silent: Vec::new(),
     };
     let mut asked: Vec<IpAddr> = Vec::new();
-    for server in servers {
+    for server in asking_order(servers) {
         let addrs = match (env.resolve)(server) {
             Ok(addrs) => addrs,
             Err(why) => {
@@ -665,6 +677,57 @@ mod tests {
         let round = collect(&env, &["pool.example.net".to_string()], Step::Boot);
         assert!(round.answers.is_empty());
         assert_eq!(round.silent, ["pool.example.net: no such host"]);
+    }
+
+    /// X-DELTA-NODE-INIT-16 ("one IP-literal server in the agreeing set"): a round stops at three
+    /// answers, so a server given by address and listed after names was never asked, and all three
+    /// answers came through the node's plain-UDP DNS. The addresses are asked first, the names after
+    /// them, each group in node.toml's order. Through `collect` with a resolver that records what it
+    /// is asked, so the order is the real one.
+    #[test]
+    fn x_delta_node_init_16_servers_given_by_address_are_asked_before_the_names() {
+        let asked = std::cell::RefCell::new(Vec::<String>::new());
+        let resolve = |name: &str| -> Result<Vec<SocketAddr>, String> {
+            asked.borrow_mut().push(name.to_string());
+            Err(format!("{name}: no such host"))
+        };
+        let set_time = |_: i128| Ok(());
+        let now = || 1_790_000_000i64;
+        let env = Env {
+            resolve: &resolve,
+            set_time: &set_time,
+            now: &now,
+            pause: &|| {},
+            answer_within: Duration::from_millis(10),
+        };
+        let servers: Vec<String> = [
+            "a.example.net",
+            "192.0.2.7",
+            "b.example.net",
+            "2001:db8::1",
+            "c.example.net",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let round = collect(&env, &servers, Step::Boot);
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "192.0.2.7",
+                "2001:db8::1",
+                "a.example.net",
+                "b.example.net",
+                "c.example.net"
+            ]
+        );
+        assert_eq!(round.silent.len(), 5, "each said");
+        // no address among them: the order is node.toml's
+        let names: Vec<String> = ["x.example.net", "y.example.net"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(asking_order(&names), names.iter().collect::<Vec<_>>());
+        assert!(asking_order(&[]).is_empty());
     }
 
     /// X-DELTA-NODE-INIT-15: the test above hands `collect` a closure and never enters `resolve()`, the
