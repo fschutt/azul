@@ -69,7 +69,7 @@ pub use azlin_proto::Secret;
 pub use azlin_proto::units::{ByteSize, Days, Secs};
 
 use super::command_spec::Admitted;
-use crate::ctx::{self, Halt, Io};
+use crate::ctx::{self, Effect, Halt, Io};
 
 /// The kind of a call's failure when its cancel flag stopped it (no error kind of the contract:
 /// a cancelled CLI run prints no document at all).
@@ -107,8 +107,14 @@ pub mod kinds {
 impl Failure {
     fn of(e: &anyhow::Error) -> Failure {
         let body = super::out::error_body(e).error;
+        // a change that was asked to stop and ended itself at a checkpoint (`ctx::checkpoint`) is
+        // a stop, with the record of what it did in `completed` and `next` (OPS-CMD-2)
         Failure {
-            kind: body.kind.to_string(),
+            kind: if ctx::was_cancelled(e) {
+                CANCELLED_KIND.to_string()
+            } else {
+                body.kind.to_string()
+            },
             message: body.message,
             completed: body.completed,
             next: body.next,
@@ -125,10 +131,13 @@ impl Failure {
 /// Reached only through [`call_read`], [`call_local`] and [`call_mut`]: every typed function says
 /// which of the three it is, and `every_mutating_api_function_is_classified` reads the sources to
 /// see that none calls this one (REVIEW28 C2-1: the typed calls skipped the question and the audit
-/// row the command line writes before a live change).
+/// row the command line writes before a live change). `effect` is what the call does: only a
+/// read is dropped at an await when the run is stopped, every other call ends itself at its next
+/// checkpoint (OPS-CMD-2).
 fn call_unaudited<T, F>(
     io: Io,
     env: Option<&str>,
+    effect: Effect,
     f: impl FnOnce(super::config::CtlConfig, String) -> F,
 ) -> Result<T, Failure>
 where
@@ -137,7 +146,7 @@ where
     let (_run, _entered) = ctx::begin(io);
     azinit::util::install_crypto_provider();
     let env = env.map(str::to_string);
-    let answer = ctx::block_on_value(async move {
+    let answer = ctx::block_on_value(effect, async move {
         super::http::init()?;
         super::dev::check_port_base()?;
         let cfg = super::config::CtlConfig::load()?;
@@ -166,7 +175,7 @@ pub(super) fn call_read<T, F>(
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
-    call_unaudited(io, env, f)
+    call_unaudited(io, env, Effect::Read, f)
 }
 
 /// A call that changes this computer's files, its keychain or its configuration and nothing
@@ -180,7 +189,7 @@ pub(super) fn call_local<T, F>(
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
-    call_unaudited(io, env, f)
+    call_unaudited(io, env, Effect::Local, f)
 }
 
 /// A call that changes the environment, for the command `action` of the command table
@@ -198,7 +207,14 @@ pub(super) fn call_mut<T, F>(
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
-    call_unaudited(io, env, move |cfg, env| async move {
+    // what the row says the call does; a plan reads. An action with no row is refused inside, and
+    // is not dropped on the way
+    let effect = match super::command_spec::spec_of(action) {
+        Some(_) if dry_run => Effect::Read,
+        Some(row) => row.effect,
+        None => Effect::Change,
+    };
+    call_unaudited(io, env, effect, move |cfg, env| async move {
         let admitted = super::command_spec::admit_typed(&cfg, &env, action, dry_run).await?;
         f(cfg, env, admitted).await
     })

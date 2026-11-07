@@ -286,9 +286,142 @@ fn a_checkpoint_is_free_until_the_run_is_cancelled_and_then_an_error() {
     cancel.store(true, Ordering::Relaxed);
     let e = checkpoint().expect_err("a cancelled run");
     assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+    // a typed error: the typed calls report it as a stop and nobody sorts it by its text
+    assert!(e.is::<Cancelled>(), "{e:#}");
     // another run, in the same process, is not cancelled by it
     drop(entered);
     let (other, _o, _e) = io();
     let (_run2, _entered2) = begin(other);
     checkpoint().expect("another run goes on");
+}
+
+// ---- the driver: only a read is dropped (OPS-CMD-2) ---------------------------------------------------
+
+/// A thread that sets `cancel` after `after`, as the GUI's Stop does.
+fn stop_after(cancel: Arc<AtomicBool>, after: Duration) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        cancel.store(true, Ordering::Relaxed);
+    })
+}
+
+/// OPS-CMD-2: a run that changes something is not dropped at an await when it is cancelled. It
+/// finishes the step it is in, asks the checkpoint, and ends itself with `Cancelled` after its
+/// cleanup arm ran - the arm that gives the lease back and writes the record of what was done. The
+/// old driver dropped every run at its next await (one test per effect: the driver reads it).
+#[test]
+fn ops_cmd_2_a_cancelled_change_is_not_dropped_at_an_await_it_ends_itself_at_its_checkpoint() {
+    for effect in [
+        Effect::Local,
+        Effect::Change,
+        Effect::Destructive,
+        Effect::Money,
+    ] {
+        let (io, _out, _err) = io();
+        let setter = stop_after(io.cancel.clone(), Duration::from_millis(100));
+        let (_run, entered) = begin(io);
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let seen = cleaned.clone();
+        let answer = block_on_value(effect, async move {
+            // parked at the await a provider call or a copy is when Stop is pressed
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let stopped = checkpoint();
+            // the cleanup arm: Operation::end and the record of what was done
+            seen.store(true, Ordering::SeqCst);
+            stopped.map(|()| 0)
+        });
+        drop(entered);
+        setter.join().unwrap();
+        assert!(
+            cleaned.load(Ordering::SeqCst),
+            "{effect:?}: the run was dropped at its await, its cleanup never ran"
+        );
+        match answer {
+            Err(Halt::Failed(e)) => assert!(e.is::<Cancelled>(), "{effect:?}: {e:#}"),
+            Err(Halt::Cancelled) => panic!("{effect:?}: dropped at its await"),
+            Ok(code) => panic!("{effect:?}: went on past its checkpoint ({code})"),
+        }
+    }
+}
+
+/// A read holds nothing half done: it is still dropped at its next await, and answers
+/// "cancelled", also when it would have waited a minute.
+#[test]
+fn ops_cmd_2_a_cancelled_read_is_still_dropped_at_its_next_await() {
+    let (io, _out, _err) = io();
+    let setter = stop_after(io.cancel.clone(), Duration::from_millis(100));
+    let (_run, entered) = begin(io);
+    let went_on = Arc::new(AtomicBool::new(false));
+    let seen = went_on.clone();
+    let started = std::time::Instant::now();
+    let answer = block_on_value(Effect::Read, async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        seen.store(true, Ordering::SeqCst);
+        Ok(0)
+    });
+    drop(entered);
+    setter.join().unwrap();
+    assert!(matches!(answer, Err(Halt::Cancelled)));
+    assert!(!went_on.load(Ordering::SeqCst));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// The CLI knows what its command does only after it parsed it: the run starts as a read, its row
+/// declares the effect, and from then on it is not dropped - and no later declaration turns it
+/// back into a read. Through `block_on`, the CLI's own driver: the error is the checkpoint's.
+#[test]
+fn ops_cmd_2_a_run_that_declares_a_change_after_it_started_is_not_dropped_and_stays_so() {
+    let (io, out, err) = io();
+    let setter = stop_after(io.cancel.clone(), Duration::from_millis(100));
+    let (_run, entered) = begin(io);
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let seen = cleaned.clone();
+    let code = block_on(async move {
+        declare_effect(Effect::Destructive);
+        // a later, careless declaration of a read does not loosen it
+        declare_effect(Effect::Read);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let stopped = checkpoint();
+        seen.store(true, Ordering::SeqCst);
+        stopped.map(|()| 0)
+    });
+    drop(entered);
+    setter.join().unwrap();
+    assert!(cleaned.load(Ordering::SeqCst), "dropped at its await");
+    assert_eq!(code, 1, "an error of the command, not a dropped run");
+    assert_eq!(err.text(), "error: cancelled\n");
+    assert!(out.text().is_empty());
+}
+
+/// The stop of a checkpoint is known by its type, with whatever context a command put around it,
+/// and an error that only says "cancelled" in words is not one (nobody sorts an error by its text).
+#[test]
+fn ops_cmd_2_a_stop_is_known_by_its_type_not_by_its_text() {
+    let (io, _out, _err) = io();
+    io.cancel.store(true, Ordering::Relaxed);
+    let (_run, entered) = begin(io);
+    let stop = checkpoint().expect_err("a cancelled run");
+    drop(entered);
+    assert!(was_cancelled(&stop));
+    assert!(was_cancelled(
+        &stop.context("registered n7").context("node provision")
+    ));
+    assert!(!was_cancelled(&anyhow::anyhow!("cancelled")));
+    assert!(!was_cancelled(&anyhow::anyhow!(
+        "the person said no: cancelled"
+    )));
+}
+
+/// The effects: only a read may be dropped.
+#[test]
+fn ops_cmd_2_only_a_read_is_droppable() {
+    assert!(Effect::Read.droppable());
+    for e in [
+        Effect::Local,
+        Effect::Change,
+        Effect::Destructive,
+        Effect::Money,
+    ] {
+        assert!(!e.droppable(), "{e:?}");
+    }
 }

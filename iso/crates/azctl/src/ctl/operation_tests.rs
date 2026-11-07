@@ -353,6 +353,102 @@ fn x_ar1_7_a_rollback_takes_the_rollouts_lease_over_and_the_rollout_stops() {
     });
 }
 
+/// How many rows the lease `name` has.
+async fn lease_rows(ctl: &Ctl, name: &str) -> usize {
+    ctl.client
+        .query(
+            "select 1 from leases where name = ?",
+            azlin_proto::args![name],
+        )
+        .await
+        .unwrap()
+        .len()
+}
+
+/// OPS-CMD-2 (the cancel driver, through the function every run goes through): a Stop that arrives
+/// while a destructive run waits on a provider did not stop the run, it DROPPED it at that await -
+/// `Operation::end` never ran, so the lease `node-provision:n7` stayed for its 30 minutes and the
+/// same operator's re-run was refused "held by another run", and the `Progress` record the window
+/// shows died with the future. A change is never dropped now: the wait ends, the run asks its
+/// checkpoint, ends with `Cancelled`, gives its lease back, and its error carries what it did and
+/// what finishes it.
+#[test]
+fn ops_cmd_2_a_stop_while_a_change_waits_gives_its_lease_back_and_keeps_its_record() {
+    use crate::ctl::out::{error_body, Progress};
+    use crate::ctx::{drive, Effect, Halt};
+    with_db(|ctl| async move {
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        let cancel = io.cancel.clone();
+        let (_run, entered) = crate::ctx::begin(io);
+        // Stop is pressed 150 ms in; the run is parked at the provider's answer until 600 ms
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let answer = drive(Effect::Destructive, async {
+            let op = Operation::begin(&ctl, OpKind::NodeProvision, "n7").await?;
+            let mut p = Progress::new();
+            p.did("registered n7 in slot 3 of b1");
+            p.next("azctl node move n7 2345004 --provider dedicated --yes");
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let stopped = p.check(super::checkpoint(Some(&op)));
+            // the cleanup arm every long command has: the lease goes back whatever happened
+            super::end(Some(op)).await;
+            stopped.map(|()| 0)
+        })
+        .await;
+        drop(entered);
+        let e = match answer {
+            Err(Halt::Failed(e)) => e,
+            Err(Halt::Cancelled) => panic!("the run was dropped at its await: no cleanup ran"),
+            Ok(code) => panic!("the run went past its checkpoint ({code})"),
+        };
+        assert!(crate::ctx::was_cancelled(&e), "{e:#}");
+        let body = error_body(&e).error;
+        assert_eq!(body.completed, ["registered n7 in slot 3 of b1"], "{e:#}");
+        assert_eq!(
+            body.next.as_deref(),
+            Some("azctl node move n7 2345004 --provider dedicated --yes")
+        );
+        assert_eq!(
+            lease_rows(&ctl, "node-provision:n7").await,
+            0,
+            "the stopped run kept its lease"
+        );
+        // the operator's re-run is not refused
+        Operation::begin(&ctl, OpKind::NodeProvision, "n7")
+            .await
+            .expect("the lease is free again")
+            .end()
+            .await;
+    });
+}
+
+/// The same stop for a READ: it holds nothing, so it is still dropped at its await, at once (a
+/// `status` that waits a minute for a node is answered in a few seconds).
+#[test]
+fn ops_cmd_2_a_stop_while_a_read_waits_still_drops_it_at_once() {
+    use crate::ctx::{drive, Effect, Halt};
+    with_db(|_ctl| async move {
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        let cancel = io.cancel.clone();
+        let (_run, entered) = crate::ctx::begin(io);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let began = std::time::Instant::now();
+        let answer = drive(Effect::Read, async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(0)
+        })
+        .await;
+        drop(entered);
+        assert!(matches!(answer, Err(Halt::Cancelled)));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    });
+}
+
 // ---- the gates ---------------------------------------------------------------------------------
 
 /// The tokens of the parameter list of `fn <name>` in `code`, none when there is no such function.

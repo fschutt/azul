@@ -638,14 +638,21 @@ pub enum WaitEnd {
     Ended,
     /// Neither within the time.
     TimedOut,
+    /// The run was told to stop: a start that changes this computer is not dropped at its await
+    /// (OPS-CMD-2), so its waits are where it stops.
+    Cancelled,
 }
 
 /// Waits until `url` answers with a success, while `alive` says the process that serves it
-/// runs: a process that ended never answers, so its wait ends at once.
+/// runs: a process that ended never answers, so its wait ends at once. A run that is told to
+/// stop ends it too ([`WaitEnd::Cancelled`]).
 pub async fn wait_http_while(url: &str, timeout: Duration, alive: impl Fn() -> bool) -> WaitEnd {
     let client = super::http::shared();
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
+        if crate::ctx::cancelled() {
+            return WaitEnd::Cancelled;
+        }
         let probe = client.get(url).timeout(Duration::from_secs(2));
         if let Ok(r) = probe.send().await {
             if r.status().is_success() {
@@ -662,6 +669,7 @@ pub async fn wait_http_while(url: &str, timeout: Duration, alive: impl Fn() -> b
     }
 }
 
+/// Whether `url` answered within `timeout`; `false` also when the run was told to stop meanwhile.
 pub async fn wait_http(url: &str, timeout: Duration) -> bool {
     wait_http_while(url, timeout, || true).await == WaitEnd::Answered
 }
@@ -3291,6 +3299,34 @@ mod tests {
         );
         let end = wait_http_while(&url, Duration::from_millis(700), || true).await;
         assert_eq!(end, WaitEnd::TimedOut, "a process that runs is waited for");
+    }
+
+    /// OPS-CMD-2: a start of the local stack is not dropped at its await any more (a stack that
+    /// is half started and forgotten is the harm of a Stop), so its waits are where a Stop is seen:
+    /// the wait of a run that was told to stop ends at once and says so, instead of waiting its
+    /// 15 minutes for a Worker.
+    #[tokio::test]
+    async fn ops_cmd_2_a_wait_of_a_run_that_was_told_to_stop_ends_at_once() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}/health");
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        io.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (_run, entered) = crate::ctx::begin(io);
+        let started = std::time::Instant::now();
+        let end = wait_http_while(&url, Duration::from_secs(600), || true).await;
+        let plain = wait_http(&url, Duration::from_secs(600)).await;
+        drop(entered);
+        assert_eq!(end, WaitEnd::Cancelled);
+        assert!(!plain, "a stopped wait did not answer");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "waited {:?}",
+            started.elapsed()
+        );
     }
 
     /// A VM that serves stage 0 (one server with its twelve data disks under 4+2) needs about

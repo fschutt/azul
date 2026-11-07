@@ -23,28 +23,10 @@ use super::config::{self, CtlConfig};
 use super::env::Env;
 use super::out;
 
-/// What a command does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effect {
-    /// Reads (and probes, and notifies); nothing an operator manages changes.
-    Read,
-    /// Changes this computer only: its files, its configuration, its keychain, the local stack.
-    Local,
-    /// Changes the environment: the control database, the nodes, a provider, the shared secrets.
-    Change,
-    /// Deletes, wipes or overwrites something that does not come back.
-    Destructive,
-    /// Spends money, books it, or changes what customers pay.
-    Money,
-}
-
-impl Effect {
-    /// Whether the command changes something outside this computer.
-    #[must_use]
-    pub const fn changes(self) -> bool {
-        matches!(self, Effect::Change | Effect::Destructive | Effect::Money)
-    }
-}
+/// What a command does: reads, changes this computer only, changes the environment, destroys
+/// something, or spends or books money. It lives with the run context, which the driver
+/// ([`crate::ctx::block_on_value`]) reads it from: only a read is dropped when its run is stopped.
+pub use crate::ctx::Effect;
 
 /// What the live environment demands of a command that changes something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -686,14 +668,16 @@ pub(super) async fn admit_cli(
             ),
         ));
     };
+    // the row also tells the driver what stopping this run may do to it: only a read is dropped
+    // at an await (a plan is one), a change ends itself at its next checkpoint (OPS-CMD-2)
+    let plan = plan_asked(matches);
+    crate::ctx::declare_effect(if plan { Effect::Read } else { spec.effect });
     if !spec.effect.changes() || spec.live == Live::Arm {
         return Ok(());
     }
     let cfg = CtlConfig::load()?;
     let env = super::env_of(&cfg, env)?;
-    admit(&cfg, &env, spec, yes, plan_asked(matches))
-        .await
-        .map(|_| ())
+    admit(&cfg, &env, spec, yes, plan).await.map(|_| ())
 }
 
 /// The question of a live change whose command writes its own audit row (after the change): asked

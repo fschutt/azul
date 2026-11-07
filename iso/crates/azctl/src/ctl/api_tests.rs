@@ -251,6 +251,135 @@ fn c2_1_a_typed_change_the_table_does_not_know_does_not_run() {
     assert_eq!(e.kind, kinds::REFUSED, "{e:?}");
 }
 
+// ---- OPS-CMD-2: Stop, through the typed call the GUI makes ---------------------------------------------
+
+/// A thread that sets the run's cancel flag after `after`, as the GUI's Stop does.
+fn stop_after(
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    after: std::time::Duration,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    })
+}
+
+/// OPS-CMD-2 (the library half of A1-2): a Stop while a typed change waits at an await did not
+/// stop it, it dropped it - the cleanup arm that gives the lease back never ran and the record of
+/// what had been done was never written, so the window said "cancelled" and knew nothing. The
+/// change is not dropped now: it finishes its step, ends itself at its next checkpoint, and the
+/// answer is a stop (kind `cancelled`) that carries what it did (`completed`) and what finishes it
+/// (`next`).
+#[test]
+fn ops_cmd_2_a_stopped_typed_change_ends_itself_at_its_checkpoint_and_reports_what_it_did() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let seen = cleaned.clone();
+    let answer: Result<(), Failure> = call_mut(
+        io,
+        Some("trial"),
+        "profile register",
+        false,
+        move |_, _, _| async move {
+            let mut p = crate::ctl::out::Progress::new();
+            p.did("the first hardware type is registered");
+            p.next("azctl profile register kvm-x86-v3-virtio");
+            // parked at the await a provider call or a database write is when Stop is pressed
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let stopped = p.check(crate::ctx::checkpoint());
+            // the cleanup arm: Operation::end
+            seen.store(true, Ordering::SeqCst);
+            stopped
+        },
+    );
+    setter.join().unwrap();
+    assert!(
+        cleaned.load(Ordering::SeqCst),
+        "the change was dropped at its await: its cleanup never ran"
+    );
+    let f = answer.expect_err("a stopped change");
+    assert_eq!(f.kind, CANCELLED_KIND, "{f:?}");
+    assert_eq!(
+        f.completed,
+        ["the first hardware type is registered"],
+        "the record of what was done: {f:?}"
+    );
+    assert_eq!(
+        f.next.as_deref(),
+        Some("azctl profile register kvm-x86-v3-virtio")
+    );
+}
+
+/// The same for a change of this computer (`call_local`), which the old driver dropped too.
+#[test]
+fn ops_cmd_2_a_stopped_local_change_is_not_dropped_either() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let seen = cleaned.clone();
+    let answer: Result<(), Failure> = call_local(io, Some("trial"), move |_, _| async move {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let stopped = crate::ctx::checkpoint();
+        seen.store(true, Ordering::SeqCst);
+        stopped
+    });
+    setter.join().unwrap();
+    assert!(cleaned.load(Ordering::SeqCst), "dropped at its await");
+    assert_eq!(answer.expect_err("stopped").kind, CANCELLED_KIND);
+}
+
+/// A read is still dropped at its next await: it holds nothing, and a Stop on a poll that waits a
+/// minute is answered at once.
+#[test]
+fn ops_cmd_2_a_stopped_typed_read_is_still_dropped_at_its_next_await() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let went_on = Arc::new(AtomicBool::new(false));
+    let seen = went_on.clone();
+    let started = std::time::Instant::now();
+    let answer: Result<(), Failure> = call_read(io, Some("trial"), move |_, _| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        seen.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    setter.join().unwrap();
+    let f = answer.expect_err("dropped");
+    assert_eq!(f.kind, CANCELLED_KIND, "{f:?}");
+    assert!(f.completed.is_empty(), "a read did nothing: {f:?}");
+    assert!(!went_on.load(Ordering::SeqCst));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// A plan of a change reads: it is dropped like a read, so a Stop on the window's plan does not
+/// wait for the plan's last request (the row says the call changes, the plan changes nothing).
+#[test]
+fn ops_cmd_2_the_plan_of_a_typed_change_is_dropped_like_a_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let started = std::time::Instant::now();
+    let answer: Result<(), Failure> = call_mut(
+        io,
+        Some("trial"),
+        "profile register",
+        true,
+        |_, _, _| async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(())
+        },
+    );
+    setter.join().unwrap();
+    assert_eq!(answer.expect_err("dropped").kind, CANCELLED_KIND);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
 // ---- X-DELTA-OPS-CMD-7: AzCtl's restore into a new database ---------------------------------------
 
 /// The window's disaster restore (`golive_backup_restore`) into a new, empty database: the old

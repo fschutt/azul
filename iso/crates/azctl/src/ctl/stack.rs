@@ -696,6 +696,9 @@ async fn wait_for(
     let log = dir.join(format!("{process}.log"));
     match dev::wait_http_while(url, wait, || dev::process_runs(dir, process)).await {
         dev::WaitEnd::Answered => Ok(()),
+        // a Stop reaches a start that changes this computer here (OPS-CMD-2): it is the stop of
+        // a checkpoint, not a part that failed to come up
+        dev::WaitEnd::Cancelled => Err(anyhow::Error::new(crate::ctx::Cancelled)),
         dev::WaitEnd::Ended => Err(anyhow::anyhow!(
             "{what} ended before it answered at {url}; its log says why: {}",
             log.display()

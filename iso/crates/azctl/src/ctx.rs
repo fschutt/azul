@@ -14,8 +14,10 @@
 //! - the children that are azctl again (the dev stack's servers, the scheduled jobs, the CLI
 //!   suites) start through [`self_command`]: the CLI is its own executable, the GUI its own
 //!   executable with `--cli`;
-//! - cancel: [`Io::cancel`] stops the command at its next await ([`block_on`]); the loops that
-//!   wait for minutes look at it between rounds ([`sleep`]);
+//! - cancel: [`Io::cancel`] stops a command that only reads at its next await
+//!   ([`block_on_value`]); a command that changes something is never dropped, it ends itself at
+//!   its next [`checkpoint`] with the record of what it did; the loops that wait for minutes look
+//!   at the flag between rounds ([`sleep`]);
 //! - the HTTP client and the `--json` state of `ctl::out` are per run.
 //!
 //! The context is a thread-local, set on the thread that calls [`crate::run`] and on every thread
@@ -44,6 +46,41 @@ pub const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// run returns without it.
 pub const SHUTDOWN: Duration = Duration::from_secs(2);
 
+/// What a command does, for what stopping it may do to it: the column of the command table
+/// (`ctl::command_spec`, one row per command and per typed call) that the driver
+/// ([`block_on_value`]) reads. Only a [`Effect::Read`] is dropped at an await when its run is
+/// stopped; every other effect finishes the step it is in and ends itself at its next
+/// [`checkpoint`] (REVIEW28 RF31; OPS-CMD-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Reads (and probes, and notifies); nothing an operator manages changes.
+    Read,
+    /// Changes this computer only: its files, its configuration, its keychain, the local stack.
+    Local,
+    /// Changes the environment: the control database, the nodes, a provider, the shared secrets.
+    Change,
+    /// Deletes, wipes or overwrites something that does not come back.
+    Destructive,
+    /// Spends money, books it, or changes what customers pay.
+    Money,
+}
+
+impl Effect {
+    /// Whether the command changes something outside this computer.
+    #[must_use]
+    pub const fn changes(self) -> bool {
+        matches!(self, Effect::Change | Effect::Destructive | Effect::Money)
+    }
+
+    /// Whether a stopped run of this effect may be dropped at its next await: a read only. Any
+    /// other run holds something half done (a lease, a drained node, a made file) that only the
+    /// command knows how to put down.
+    #[must_use]
+    pub const fn droppable(self) -> bool {
+        matches!(self, Effect::Read)
+    }
+}
+
 /// What one run of azctl is handed: its writers, its input, its cancel flag.
 pub struct Io {
     /// Where the command's document and a person's text go (the CLI: the process's stdout).
@@ -54,8 +91,10 @@ pub struct Io {
     /// The input a command reads lines from (a passphrase with `--passphrase-stdin`). `None`
     /// reads as an empty stream.
     pub stdin: Option<Box<dyn BufRead + Send>>,
-    /// Set from outside to stop the run: the command stops at its next await and the run returns
-    /// [`CANCELLED`].
+    /// Set from outside to stop the run. A command that only reads stops at its next await and
+    /// the run returns [`CANCELLED`]; a command that changes something goes on to its next
+    /// [`checkpoint`], ends there with the record of what it did ([`Cancelled`]) and releases
+    /// what it holds (the driver, [`block_on_value`]).
     pub cancel: Arc<AtomicBool>,
     /// Whether a person at a terminal answers questions. Without one, a command that would ask
     /// (a hidden passphrase, `init`'s prompts) fails with what to pass instead.
@@ -226,6 +265,9 @@ pub(crate) struct Run {
     /// The environment whose live gate this run passed (`ctl::command_spec`): an arm that still
     /// guards itself does not ask a second time.
     pub(crate) admitted: Mutex<Option<String>>,
+    /// What the run does, as far as the driver knows it ([`declare_effect`]): a run that is not a
+    /// read is not dropped when it is cancelled.
+    effect: Mutex<Effect>,
     /// The run's HTTP client (`ctl::http`): a client keeps its connections on the runtime that
     /// opened them, so one per run, never shared with a run whose runtime has ended.
     pub(crate) http: OnceLock<reqwest::Client>,
@@ -251,7 +293,23 @@ impl Run {
             degraded: AtomicBool::new(false),
             envelope: Mutex::new((None, None)),
             admitted: Mutex::new(None),
+            effect: Mutex::new(Effect::Read),
             http: OnceLock::new(),
+        }
+    }
+
+    /// Whether the run may be dropped at an await once it is cancelled. A lock that cannot be read
+    /// says no: nothing is dropped on a guess.
+    fn droppable(&self) -> bool {
+        self.effect.lock().is_ok_and(|e| e.droppable())
+    }
+
+    /// The run does `effect` ([`declare_effect`]): never loosened once it is not a read.
+    fn declare(&self, effect: Effect) {
+        if let Ok(mut e) = self.effect.lock() {
+            if e.droppable() {
+                *e = effect;
+            }
         }
     }
 }
@@ -557,20 +615,42 @@ pub fn cancelled() -> bool {
     current().cancel.load(Ordering::Relaxed)
 }
 
+/// The error of a [`checkpoint`]: the run was asked to stop and the command stopped itself. A
+/// typed error, so the typed calls report the stop as a stop ([`CANCELLED`], `api::CANCELLED_KIND`)
+/// together with what the command did before it, and nobody sorts it by its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
 /// A place where a command may give up: an error once the run was asked to stop, none before.
-/// The driver ([`block_on_value`]) drops a command's future at its next await, which a change in
-/// the middle of an external step must not suffer; a change that asks here before each step
-/// (`fleet::flash` before every copy and before the script, `wait_ssh` at each try) stops at a
-/// boundary it can describe, and never starts a step it was told not to (REVIEW28 RF31, library
-/// half).
+/// The driver ([`block_on_value`]) never drops a command that changes something at an await (a
+/// change in the middle of an external step must not suffer it); such a command asks here before
+/// each step (`fleet::flash` before every copy and before the script, `wait_ssh` at each try),
+/// stops at a boundary it can describe, and never starts a step it was told not to (REVIEW28
+/// RF31). The error is [`Cancelled`].
 ///
 /// # Errors
 /// The run was cancelled.
 pub fn checkpoint() -> anyhow::Result<()> {
     if cancelled() {
-        anyhow::bail!("cancelled");
+        return Err(anyhow::Error::new(Cancelled));
     }
     Ok(())
+}
+
+/// Tells the driver what the run does, once the run knows it (the CLI: after it parsed its
+/// command and found its row in the command table; a typed call passes its row's effect to
+/// [`block_on_value`]). A run that is not a read stays one that is not dropped: this never turns a
+/// run back into a read.
+pub(crate) fn declare_effect(effect: Effect) {
+    current().declare(effect);
 }
 
 /// Waits `d`, or less when the run is cancelled meanwhile: `true` when it was.
@@ -626,43 +706,66 @@ pub(crate) enum Halt {
     Failed(anyhow::Error),
 }
 
-/// Runs `f` to its end on a runtime of its own, or until the run is cancelled: its answer, or
-/// why there is none. No signal handler is installed: the CLI stops at ctrl-c because the
-/// process does, a program that links azctl stops a run with its cancel flag.
-pub(crate) fn block_on_value<T, F>(f: F) -> Result<T, Halt>
+/// Runs `f` to its end on a runtime of its own ([`drive`] inside it). A run of `effect`
+/// [`Effect::Read`] that is cancelled is dropped at its next await: its answer, or why there is
+/// none. Every other effect is never dropped: the command finishes the step it is in and ends
+/// itself at its next [`checkpoint`], with the error [`Cancelled`] and the record of what it did,
+/// and the caller finds the lease released and the record written (OPS-CMD-2). No signal handler
+/// is installed: the CLI stops at ctrl-c because the process does, a program that links azctl
+/// stops a run with its cancel flag.
+pub(crate) fn block_on_value<T, F>(effect: Effect, f: F) -> Result<T, Halt>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
     let run = current();
     let rt = runtime(&run).map_err(|e| Halt::Failed(anyhow::anyhow!("tokio runtime: {e}")))?;
-    let cancel = run.cancel.clone();
+    let result = rt.block_on(drive(effect, f));
+    // blocking work that does not stop (a read that never returns) is left behind, not waited for
+    rt.shutdown_timeout(SHUTDOWN);
+    result
+}
+
+/// The driver itself, for the runtime [`block_on_value`] builds (and for a test that already has
+/// one): `f` as a run of `effect`. The run's cancel flag is looked at every [`CANCEL_POLL`]; once it
+/// is set and the run may be dropped (a read, [`Effect::droppable`]), `f` is dropped at its next
+/// await and the answer is [`Halt::Cancelled`]. A run of any other effect is never dropped: it is
+/// polled to its end, and a flag set meanwhile reaches it only through its own [`checkpoint`]s.
+pub(crate) async fn drive<T, F>(effect: Effect, f: F) -> Result<T, Halt>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let run = current();
+    run.declare(effect);
     let watch = async move {
-        while !cancel.load(Ordering::Relaxed) {
+        // the flag is looked at every poll, the effect with it: a run that declared a change
+        // after it started (the CLI, once it knows its command) is not dropped from then on
+        while !(run.cancel.load(Ordering::Relaxed) && run.droppable()) {
             tokio::time::sleep(CANCEL_POLL).await;
         }
     };
-    let result = rt.block_on(async move {
-        tokio::select! {
-            biased;
-            () = watch => None,
-            r = f => Some(r),
-        }
-    });
-    // blocking work that does not stop (a read that never returns) is left behind, not waited for
-    rt.shutdown_timeout(SHUTDOWN);
-    match result {
-        None => Err(Halt::Cancelled),
-        Some(r) => r.map_err(Halt::Failed),
+    tokio::select! {
+        biased;
+        () = watch => Err(Halt::Cancelled),
+        r = f => r.map_err(Halt::Failed),
     }
+}
+
+/// Whether `e` is the stop of a run that ended itself at a [`checkpoint`] (its chain holds
+/// [`Cancelled`], whatever context the command put around it).
+#[must_use]
+pub fn was_cancelled(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Cancelled>())
 }
 
 /// [`block_on_value`] of a command: its exit code, [`CANCELLED`], or 1 with its error on the
 /// run's stderr, through the scrubber's secret rules as every error azctl shows (ARCH27 RF10).
+/// The CLI's command declares its effect once it has found its row ([`declare_effect`]); until it
+/// does, and for the server roles that have no row, the run is a read.
 pub(crate) fn block_on<F>(f: F) -> i32
 where
     F: std::future::Future<Output = anyhow::Result<i32>>,
 {
-    match block_on_value(f) {
+    match block_on_value(Effect::Read, f) {
         Ok(code) => code,
         Err(Halt::Cancelled) => CANCELLED,
         Err(Halt::Failed(e)) => {
