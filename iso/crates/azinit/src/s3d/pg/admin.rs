@@ -233,7 +233,7 @@ pub async fn handle(
             let req: CheckRequest = if body.is_empty() {
                 CheckRequest::default()
             } else {
-                match serde_json::from_slice(body) {
+                match azlin_proto::admin_doc::parse_object(body) {
                     Ok(r) => r,
                     Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
                 }
@@ -274,7 +274,7 @@ pub async fn handle(
             answer(StatusCode::OK, &doc)
         }
         ("POST", "/admin/pg/locate") => {
-            let b: LocateBody = match serde_json::from_slice(body) {
+            let b: LocateBody = match azlin_proto::admin_doc::parse_object(body) {
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -291,7 +291,7 @@ pub async fn handle(
             answer(StatusCode::OK, &doc)
         }
         ("POST", "/admin/pg/disk") => {
-            let b: PgDiskRequest = match serde_json::from_slice(body) {
+            let b: PgDiskRequest = match azlin_proto::admin_doc::parse_object(body) {
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -302,7 +302,7 @@ pub async fn handle(
             disk_shards(&members, &map, &b).await
         }
         ("POST", "/admin/pg/object") => {
-            let b: ObjectBody = match serde_json::from_slice(body) {
+            let b: ObjectBody = match azlin_proto::admin_doc::parse_object(body) {
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -337,7 +337,7 @@ pub async fn handle(
             )
         }
         ("POST", "/admin/pg/repair") => {
-            let b: RepairBody = match serde_json::from_slice(body) {
+            let b: RepairBody = match azlin_proto::admin_doc::parse_object(body) {
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -368,7 +368,7 @@ pub async fn handle(
             answer(StatusCode::OK, &OkAnswer { ok: true })
         }
         ("POST", "/admin/pg/scrub") => {
-            let b: ScrubBody = match serde_json::from_slice(body) {
+            let b: ScrubBody = match azlin_proto::admin_doc::parse_object(body) {
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -389,7 +389,7 @@ pub async fn handle(
         }
         ("POST", "/admin/pg/compact") => super::compact::admin(node, body).await,
         ("POST", "/admin/pg/index") => {
-            let b: ScrubBody = match serde_json::from_slice(body) {
+            let b: ScrubBody = match azlin_proto::admin_doc::parse_object(body) {
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };

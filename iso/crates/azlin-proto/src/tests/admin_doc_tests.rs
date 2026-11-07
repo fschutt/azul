@@ -1008,3 +1008,79 @@ fn rf27_the_route_table_is_consistent_and_parses_back() {
         );
     }
 }
+
+/// X-DELTA-NODE-DATA-17: serde reads a struct from an array as well (field by field, in order), so
+/// `[null]` was `{"vswitch": null}` - a removal - and `[true]` was `{"enabled": true}`. The reader
+/// of the admin API's bodies takes a JSON object and nothing else; the words say so; whitespace
+/// before the brace is JSON's.
+#[test]
+fn x_delta_node_data_17_a_body_is_a_json_object_or_it_is_refused() {
+    // the positional forms serde accepts, shown on the types: this is what `parse_object` is for
+    let positional: VswitchRequest = serde_json::from_slice(b"[null]").expect("serde takes it");
+    assert_eq!(positional.vswitch, Patch::Clear, "a removal from an array");
+    let positional: FirewallRequest = serde_json::from_slice(b"[true]").expect("serde takes it");
+    assert!(positional.enabled);
+    let positional: PurgeMovedRequest =
+        serde_json::from_slice(br#"["d-x", true]"#).expect("serde takes it");
+    assert_eq!(
+        (positional.bucket.as_str(), positional.early),
+        ("d-x", true)
+    );
+    // ... and the admin port's reader refuses all of them
+    for (what, body) in [
+        ("an array", b"[null]".as_slice()),
+        ("an array with a value", b"[true]"),
+        ("two positions", br#"["d-x", true]"#),
+        ("a bare null", b"null"),
+        ("a bare string", b"\"d-x\""),
+        ("a number", b"7"),
+        ("nothing", b""),
+        ("blanks", b" \n\t\r"),
+    ] {
+        let refused = parse_object::<PurgeMovedRequest>(body).expect_err(what);
+        assert!(
+            refused.to_string().contains("JSON object"),
+            "{what}: {refused}"
+        );
+    }
+    let refused = parse_object::<VswitchRequest>(b"[null]").expect_err("a removal from an array");
+    assert!(refused.to_string().contains("JSON object"), "{refused}");
+    // an object is serde's: with JSON's whitespace in front, a bad one stays serde's refusal
+    let ok: PurgeMovedRequest = parse_object(b" \n\t\r{\"bucket\":\"d-x\"}").unwrap();
+    assert_eq!((ok.bucket.as_str(), ok.early), ("d-x", false));
+    let removal: VswitchRequest = parse_object(br#"{"vswitch": null}"#).unwrap();
+    assert_eq!(
+        removal.vswitch,
+        Patch::Clear,
+        "the explicit null still removes"
+    );
+    let bad = parse_object::<PurgeMovedRequest>(br#"{"bucket": 5}"#).expect_err("a bucket of 5");
+    assert!(!bad.to_string().contains("JSON object"), "{bad}");
+}
+
+/// X-DELTA-NODE-DATA-18: the body of `POST /admin/control-token` is a type of `admin_doc` like the
+/// other eight: the three keys, typed, none optional; what azctl sends is what the node reads.
+#[test]
+fn x_delta_node_data_18_the_control_token_request_is_typed_and_round_trips() {
+    let sent = ControlTokenRequest {
+        token: "eyJ.a.b".into(),
+        gen: 3,
+        sig: "c2ln".into(),
+    };
+    let wire = serde_json::to_value(&sent).unwrap();
+    assert_eq!(wire, json!({"token": "eyJ.a.b", "gen": 3, "sig": "c2ln"}));
+    let back: ControlTokenRequest = parse_object(wire.to_string().as_bytes()).unwrap();
+    assert_eq!(back, sent);
+    for bad in [
+        json!({"token": "t", "gen": 3}),
+        json!({"token": "t", "sig": "s"}),
+        json!({"gen": 3, "sig": "s"}),
+        json!({"token": "t", "gen": "3", "sig": "s"}),
+        json!({"token": "t", "gen": 3, "sig": "s", "extra": 1}),
+    ] {
+        assert!(
+            parse_object::<ControlTokenRequest>(bad.to_string().as_bytes()).is_err(),
+            "{bad} was taken (the tests build with deny_unknown_fields)"
+        );
+    }
+}

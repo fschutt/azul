@@ -1124,7 +1124,7 @@ struct CompactBody {
 /// `POST /admin/pg/compact`: start or abort the compaction of a disk.
 pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
     let refuse = |status: StatusCode, why: String| (status, json!({ "error": why }).to_string());
-    let b: CompactBody = match serde_json::from_slice(body) {
+    let b: CompactBody = match azlin_proto::admin_doc::parse_object(body) {
         Ok(b) => b,
         Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
     };

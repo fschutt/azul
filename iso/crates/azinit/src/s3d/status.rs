@@ -547,13 +547,14 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
 }
 
 /// A POST body as its typed request (ARCH28 RF27, REVIEW28 X-AR2-A6): the types are in
-/// `azlin_proto::admin_doc`, shared with azctl. A body that does not parse - not JSON, the wrong
-/// shape, a key of the wrong type, a required one missing - is a 400 with serde's words scrubbed,
-/// never "the defaults": `{"bucket": 5}` was the bucket "" and an empty `early` before. A key this
-/// release does not know is tolerated (a newer azctl may send one; `deny_unknown_fields` is for the
-/// tests and `strict-docs` builds only).
+/// `azlin_proto::admin_doc`, shared with azctl. A body that does not parse - not JSON, not a JSON
+/// object (serde reads a struct from an array too: `[null]` was `{"vswitch": null}`,
+/// X-DELTA-NODE-DATA-17), the wrong shape, a key of the wrong type, a required one missing - is a 400
+/// with serde's words scrubbed, never "the defaults": `{"bucket": 5}` was the bucket "" and an empty
+/// `early` before. A key this release does not know is tolerated (a newer azctl may send one;
+/// `deny_unknown_fields` is for the tests and `strict-docs` builds only).
 fn request<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, AdminError> {
-    serde_json::from_slice(body)
+    azlin_proto::admin_doc::parse_object(body)
         .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))
 }
 
@@ -1401,9 +1402,11 @@ async fn dispatch(
         }
         Some(Route::Compact) => {
             let raw_secs = if super::s3::auth::test_hooks() {
-                serde_json::from_slice::<azlin_proto::admin_doc::CompactRequest>(&body)
-                    .ok()
-                    .and_then(|r| r.raw_secs)
+                azlin_proto::admin_doc::parse_object::<azlin_proto::admin_doc::CompactRequest>(
+                    &body,
+                )
+                .ok()
+                .and_then(|r| r.raw_secs)
             } else {
                 None
             };
@@ -1542,7 +1545,7 @@ async fn dispatch(
         Some(Route::Fault) if super::s3::auth::test_hooks() => {
             // a field the request does not know is refused: a misspelled fault is an error, not
             // a no-op that lets a scenario pass with nothing injected (ARCH27 K13)
-            let v: FaultRequest = match serde_json::from_slice(&body) {
+            let v: FaultRequest = match azlin_proto::admin_doc::parse_object(&body) {
                 Ok(v) => v,
                 Err(e) => return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
             };
@@ -4662,9 +4665,30 @@ mod tests {
                 other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
             }
         }
-        let newer: PurgeMovedRequest =
+        assert_unknown_keys_pass_over_in_a_shipped_build();
+    }
+
+    /// A key this release does not know - a newer azctl's - is passed over by `request` itself. The
+    /// node's request types refuse it under `strict-docs`, which azinit's dev-dependency on
+    /// azlin-proto turns on for every test build (X-DELTA-NODE-DATA-16: the two tests that read the
+    /// tolerance off the real types asserted what only a shipped build does), so the tolerance is
+    /// read on types of the test's own, shaped like the real ones.
+    fn assert_unknown_keys_pass_over_in_a_shipped_build() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Moved {
+            bucket: String,
+            #[serde(default)]
+            early: bool,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        struct Archived {
+            bucket: String,
+        }
+        let moved: Moved =
             request(br#"{"bucket":"d-x","early":false,"reason":"a newer azctl"}"#).unwrap();
-        assert_eq!(newer.bucket, "d-x");
+        assert_eq!((moved.bucket.as_str(), moved.early), ("d-x", false));
+        let archived: Archived = request(br#"{"bucket":"d-x","verify":true}"#).unwrap();
+        assert_eq!(archived.bucket, "d-x");
     }
 
     /// REVIEW28 X-AR2-A6, `POST /admin/purge-archived`: the live copy of a locked drive is dropped
@@ -4686,8 +4710,48 @@ mod tests {
                 other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(bad)),
             }
         }
-        let newer: PurgeArchivedRequest = request(br#"{"bucket":"d-x","verify":true}"#).unwrap();
-        assert_eq!(newer.bucket, "d-x");
+        assert_unknown_keys_pass_over_in_a_shipped_build();
+    }
+
+    /// X-DELTA-NODE-DATA-17: serde reads a derived struct from an ARRAY too, field by field in
+    /// order, so every object-shaped request type took its positional form: `["d-x", true]` was a
+    /// bucket and `early`, `[true]` was `cold-export`'s `all`, and `[null]` was a vswitch removal
+    /// (the explicit-null rule held for the object form only). Each of these is a valid positional
+    /// form of its type, and `request` - the reader every route uses - refuses all of them as "not
+    /// a JSON object"; whitespace before the brace is JSON's and is taken.
+    #[test]
+    fn x_delta_node_data_17_a_typed_body_that_is_an_array_is_refused() {
+        fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(body: &[u8]) {
+            match request::<T>(body) {
+                Err(AdminError::BadRequest(why)) => {
+                    assert!(why.contains("JSON object"), "{why}")
+                }
+                other => panic!("{:?} was taken: {other:?}", String::from_utf8_lossy(body)),
+            }
+        }
+        refused::<PurgeMovedRequest>(br#"["d-x", true]"#);
+        refused::<PurgeMovedRequest>(br#"["d-x"]"#);
+        refused::<PurgeArchivedRequest>(br#"["d-x"]"#);
+        refused::<ColdExportRequest>(b"[true]");
+        refused::<EvacuateRequest>(br#"["azlin-data3"]"#);
+        refused::<AdminTokenRequest>(br#"["ab"]"#);
+        refused::<KeyRequest>(br#"["d-x", "a/b"]"#);
+        refused::<azlin_proto::admin_doc::AllowDowngradeRequest>(br#"["v1", "permission"]"#);
+        refused::<azlin_proto::admin_doc::MasterKeysRequest>(br#"[["g1:abc"]]"#);
+        refused::<azlin_proto::admin_doc::VswitchRequest>(b"[null]");
+        refused::<azlin_proto::admin_doc::FirewallRequest>(b"[true]");
+        // a bare value is no object either, and so is nothing at all
+        refused::<PurgeMovedRequest>(b"null");
+        refused::<PurgeMovedRequest>(b"\"d-x\"");
+        refused::<PurgeMovedRequest>(b"5");
+        refused::<PurgeMovedRequest>(b"");
+        refused::<PurgeMovedRequest>(b"  \n");
+        // the object form, with JSON's whitespace in front of it, is taken as before
+        let all: ColdExportRequest = request(b" \n\t\r{\"all\":true}").unwrap();
+        assert!(all.all);
+        // the `/admin/cold-export` route's empty body is its own case, before the type is asked
+        assert!(!cold_export_request(b"").unwrap().all);
+        assert!(cold_export_request(b"[true]").is_err());
     }
 
     /// REVIEW28 X-AR2-A6, `POST /admin/cold-export`: `{"all": true}` includes what is not due, no

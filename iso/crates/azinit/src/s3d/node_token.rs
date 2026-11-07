@@ -169,9 +169,24 @@ pub fn given_ok(
         .map_err(|_| format!("the signature of generation {gen} does not verify"))
 }
 
-/// The string `k` of `v`; empty when it is not there.
-fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
-    v.get(k).and_then(|x| x.as_str()).unwrap_or_default()
+/// What `POST /admin/control-token` asks for, from its body (X-DELTA-NODE-DATA-18): the shared
+/// [`azlin_proto::admin_doc::ControlTokenRequest`], read as a JSON object. A missing key, one of
+/// another type and a body that is no JSON object are a 400 that says what serde saw (they were
+/// "empty" by `unwrap_or_default` of a `serde_json::Value`); an empty token or signature is a 400
+/// too. The token is trimmed.
+pub fn control_token_asked(body: &[u8]) -> Result<(String, u32, String), super::admin::AdminError> {
+    use super::admin::AdminError;
+    let req: azlin_proto::admin_doc::ControlTokenRequest =
+        azlin_proto::admin_doc::parse_object(body).map_err(|e| {
+            AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string()))
+        })?;
+    let token = req.token.trim().to_string();
+    if token.is_empty() || req.sig.is_empty() {
+        return Err(AdminError::BadRequest(
+            "token, gen and sig are needed".into(),
+        ));
+    }
+    Ok((token, req.gen, req.sig))
 }
 
 /// `POST /admin/control-token {"token": .., "gen": .., "sig": ..}` (M10, `azctl node token
@@ -182,19 +197,8 @@ fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
 /// goes into node.toml as a renewal does. When it ends, if it has an end.
 pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin::AdminError> {
     use super::admin::AdminError;
-    let v: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
-    let token = str_field(&v, "token").trim().to_string();
-    let sig = str_field(&v, "sig");
-    let gen = v
-        .get("gen")
-        .and_then(|g| g.as_u64())
-        .and_then(|g| u32::try_from(g).ok());
-    let (Some(gen), false, false) = (gen, token.is_empty(), sig.is_empty()) else {
-        return Err(AdminError::BadRequest(
-            "token, gen and sig are needed".into(),
-        ));
-    };
+    let (token, gen, sig) = control_token_asked(body)?;
+    let sig = sig.as_str();
     let Some(client) = node.control.client() else {
         return Err(AdminError::BadRequest(
             "this node has no control plane".into(),
@@ -306,6 +310,63 @@ mod tests {
     use azlin_proto::node_toml::NodeToml;
 
     use super::*;
+
+    /// X-DELTA-NODE-DATA-18, `POST /admin/control-token` through `control_token_asked` (the reader
+    /// `give` calls): the body was a `serde_json::Value` read with `unwrap_or_default`, the ninth
+    /// hand-parsed admin body, so a key of another type read as empty and the gate of the other eight
+    /// did not see it. It is `ControlTokenRequest` now: the three keys are needed and typed, the
+    /// token is trimmed, an empty token or signature and a body that is no object are a 400.
+    #[test]
+    fn x_delta_node_data_18_the_control_token_body_is_its_typed_request() {
+        use super::super::admin::AdminError;
+        let ok =
+            control_token_asked(br#"{"token": "  eyJ.a.b  ", "gen": 3, "sig": "c2ln"}"#).unwrap();
+        assert_eq!(ok, ("eyJ.a.b".to_string(), 3, "c2ln".to_string()));
+        for bad in [
+            r#"{}"#,
+            r#"{"token": "t", "gen": 3}"#,
+            r#"{"token": "t", "sig": "s"}"#,
+            r#"{"token": 7, "gen": 3, "sig": "s"}"#,
+            r#"{"token": "t", "gen": "3", "sig": "s"}"#,
+            r#"{"token": "t", "gen": -1, "sig": "s"}"#,
+            r#"{"token": "t", "gen": 4294967296, "sig": "s"}"#,
+            r#"["t", 3, "s"]"#,
+            r#"null"#,
+            r#""#,
+            r#"not json"#,
+        ] {
+            assert!(
+                matches!(
+                    control_token_asked(bad.as_bytes()),
+                    Err(AdminError::BadRequest(_))
+                ),
+                "{bad} was taken"
+            );
+        }
+        // empty parts are the old message
+        for empty in [
+            r#"{"token": "   ", "gen": 3, "sig": "s"}"#,
+            r#"{"token": "t", "gen": 3, "sig": ""}"#,
+        ] {
+            match control_token_asked(empty.as_bytes()) {
+                Err(AdminError::BadRequest(why)) => {
+                    assert_eq!(why, "token, gen and sig are needed")
+                }
+                other => panic!("{empty}: {other:?}"),
+            }
+        }
+        // the request azctl builds is the request the node reads
+        let sent = serde_json::to_vec(&azlin_proto::admin_doc::ControlTokenRequest {
+            token: "t".into(),
+            gen: 9,
+            sig: "s".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            control_token_asked(&sent).unwrap(),
+            ("t".to_string(), 9, "s".to_string())
+        );
+    }
 
     /// TESTREVIEW27 (node_token.rs:335, :290): give()'s check against an older token replayed.
     /// An older (or equally long) token is refused while the one in use still answers, and the

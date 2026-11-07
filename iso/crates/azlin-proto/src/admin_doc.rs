@@ -1895,6 +1895,26 @@ impl<T: Serialize> Serialize for Patch<T> {
     }
 }
 
+/// A POST body of the admin API as its typed request: a JSON OBJECT, read as `T`. serde reads a
+/// struct from an array as well, field by field in order, so the object-shaped types of this module
+/// took `[null]` for `{"vswitch": null}` (which removed the vSwitch: the explicit-null rule of
+/// [`Patch`] held for the object form only), `[true]` for `{"enabled": true}` and `["d-x", true]` for
+/// a bucket and `early` (X-DELTA-NODE-DATA-17). A body whose first byte, after JSON's whitespace, is
+/// not `{` is refused with the words "the body must be a JSON object"; a body that is an object is
+/// `serde_json::from_slice`'s. Every route that reads a typed body reads it through this (the
+/// boundary gate, `boundary_every_body_is_read_as_an_object`, fails on a bare `from_slice(body)`).
+pub fn parse_object<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, serde_json::Error> {
+    let first = body
+        .iter()
+        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+    if first != Some(&b'{') {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "the body must be a JSON object",
+        ));
+    }
+    serde_json::from_slice(body)
+}
+
 macro_rules! routes {
     ($($(#[$doc:meta])* $variant:ident = $method:literal $path:literal;)*) => {
         /// A route of the node's admin API (ARCH28 RF27 step 4, REVIEW28 X-AR4-6): the one table of
@@ -2133,6 +2153,21 @@ pub struct MasterKeysRequest {
 pub struct AllowDowngradeRequest {
     pub version: String,
     pub permission: String,
+}
+
+/// `POST /admin/control-token` (`azctl node token give`): a Turso token the operator hands the node,
+/// signed by a token-master generation the node trusts (`sig`, base64, over
+/// [`crate::master::control_token_message`] of the node and the token). All three are needed; the
+/// body was a `serde_json::Value` whose missing or mistyped keys were read as empty (X-DELTA-NODE-DATA-18).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ControlTokenRequest {
+    /// The Turso token.
+    pub token: String,
+    /// The token-master generation that signed it.
+    pub gen: u32,
+    /// The signature, base64.
+    pub sig: String,
 }
 
 /// One stored approver list of a pushed image (`approver_sets(seq, doc, sigs)`): the node walks

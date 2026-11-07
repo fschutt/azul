@@ -902,8 +902,8 @@ async fn uncounted_volumes(d: &DataDisk) -> u64 {
 
 /// `POST /admin/disks/burnin`: the checks, the wipe, the start. Errors are (HTTP status, why).
 pub async fn start_burnin(node: &Arc<Node>, body: &[u8]) -> Result<BurnInAnswer, (u16, String)> {
-    let req: BurnInRequest =
-        serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
+    let req: BurnInRequest = azlin_proto::admin_doc::parse_object(body)
+        .map_err(|e| (400, format!("the request: {e}")))?;
     match burnin_data_disk(node, &req).await {
         Err((404, _)) if req.format => start_format(node, &req).await,
         other => other,
@@ -1016,8 +1016,8 @@ pub async fn abort_burnin(
     node: &Arc<Node>,
     body: &[u8],
 ) -> Result<azlin_proto::admin_doc::BurnInAborting, (u16, String)> {
-    let req: AbortRequest =
-        serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
+    let req: AbortRequest = azlin_proto::admin_doc::parse_object(body)
+        .map_err(|e| (400, format!("the request: {e}")))?;
     let n = node.clone();
     let disks = blocking(move || data_disks(&n))
         .await

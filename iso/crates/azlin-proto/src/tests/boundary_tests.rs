@@ -27,11 +27,26 @@ const STATUS: &str = "iso/crates/azinit/src/s3d/status.rs";
 const PG_ADMIN: &str = "iso/crates/azinit/src/s3d/pg/admin.rs";
 /// The table of routes: the one file that writes the paths out.
 const ROUTE_TABLE: &str = "iso/crates/azlin-proto/src/admin_doc.rs";
-/// The files the admin port's requests are read in.
-const BOUNDARY: [&str; 3] = [
+/// The files the admin port's requests are read in. `node_token.rs` is the ninth: `POST
+/// /admin/control-token` was a `serde_json::Value` there, read with `unwrap_or_default`, and the gate
+/// listed three files (X-DELTA-NODE-DATA-18).
+const BOUNDARY: [&str; 4] = [
     "iso/crates/azinit/src/s3d/status.rs",
     "iso/crates/azinit/src/s3d/netops.rs",
     "iso/crates/azinit/src/s3d/admin.rs",
+    "iso/crates/azinit/src/s3d/node_token.rs",
+];
+/// The files a request body of the admin API is parsed in: the boundary's, and the disks' and the
+/// placement groups' routes (`disklife.rs`, `pg/admin.rs`, `pg/compact.rs`), which read typed bodies
+/// too.
+const BODY_FILES: [&str; 7] = [
+    "iso/crates/azinit/src/s3d/status.rs",
+    "iso/crates/azinit/src/s3d/netops.rs",
+    "iso/crates/azinit/src/s3d/admin.rs",
+    "iso/crates/azinit/src/s3d/node_token.rs",
+    "iso/crates/azinit/src/s3d/disklife.rs",
+    "iso/crates/azinit/src/s3d/pg/admin.rs",
+    "iso/crates/azinit/src/s3d/pg/compact.rs",
 ];
 
 /// The tokens of a file's code with their line numbers.
@@ -107,6 +122,54 @@ fn hand_parse(code: &str) -> Vec<usize> {
             .iter()
             .any(|(x, _)| x.is_ident("unwrap_or_default"));
         if into_value || defaults {
+            out.push(*line);
+        }
+    }
+    out
+}
+
+/// A request body handed to `serde_json::from_slice` as it is - `from_slice(body)`, `from_slice(&body)`,
+/// `from_slice::<T>(body)`: serde reads a struct from an array too (field by field, in order), so a
+/// body read this way is any JSON shape that fits the fields: `[null]` was `{"vswitch": null}` and
+/// removed the vSwitch (X-DELTA-NODE-DATA-17). `azlin_proto::admin_doc::parse_object` reads a body
+/// as a JSON object and is the reader of every route. A file (`from_slice(&bytes)`) is not a body.
+fn bare_body_parse(code: &str) -> Vec<usize> {
+    let t = tokens(code);
+    let mut out = Vec::new();
+    for (i, (tok, line)) in t.iter().enumerate() {
+        if !tok.is_ident("from_slice") {
+            continue;
+        }
+        let mut j = i + 1;
+        // an optional turbofish `::<T>`, to its matching `>`
+        let colons = t.get(j).is_some_and(|(x, _)| x.is_punct(':'))
+            && t.get(j + 1).is_some_and(|(x, _)| x.is_punct(':'))
+            && t.get(j + 2).is_some_and(|(x, _)| x.is_punct('<'));
+        if colons {
+            let mut depth = 0i32;
+            j += 2;
+            while let Some((x, _)) = t.get(j) {
+                if x.is_punct('<') {
+                    depth += 1;
+                } else if x.is_punct('>') {
+                    depth -= 1;
+                    if depth == 0 {
+                        j += 1;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+        }
+        if !t.get(j).is_some_and(|(x, _)| x.is_punct('(')) {
+            continue;
+        }
+        j += 1;
+        if t.get(j).is_some_and(|(x, _)| x.is_punct('&')) {
+            j += 1;
+        }
+        let body = t.get(j).is_some_and(|(x, _)| x.is_ident("body"));
+        if body && t.get(j + 1).is_some_and(|(x, _)| x.is_punct(')')) {
             out.push(*line);
         }
     }
@@ -409,6 +472,46 @@ fn boundary_no_request_body_is_read_by_hand() {
     );
     let found = gate::hits(&files, &needles);
     // none is left: every POST body of the admin port is a type of azlin_proto::admin_doc
+    let wrong = gate::judge(&found, &[]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// X-DELTA-NODE-DATA-17: no request body of the admin API is read with a bare `serde_json::from_slice`.
+/// serde reads a derived struct from an ARRAY too, positionally, so `POST /admin/vswitch` with `[null]`
+/// removed the vSwitch (the explicit-null rule of `Patch` held for the object form only), `[true]` was
+/// `/admin/firewall`'s `enabled` and `["d-x", true]` a bucket and `early`. Every body is read through
+/// `azlin_proto::admin_doc::parse_object`, which takes a JSON object and nothing else; a new route
+/// that reads its body with `from_slice(body)` fails here.
+#[test]
+fn boundary_every_body_is_read_as_an_object() {
+    let needles = vec![Needle::spanning(
+        "a request body read as any JSON shape",
+        bare_body_parse,
+        &[
+            "let r: Req = serde_json::from_slice(body).map_err(bad)?;".to_string(),
+            "let r = serde_json::from_slice(&body);".to_string(),
+            "let r = serde_json::from_slice::<Req>(&body).ok();".to_string(),
+            "let r = serde_json::from_slice::<a::b::Req<C>>(body);".to_string(),
+        ],
+        &[
+            "let r: Req = azlin_proto::admin_doc::parse_object(body).map_err(bad)?;".to_string(),
+            "let s = serde_json::from_slice::<NetStatus>(&bytes).map_err(|e| e.to_string());"
+                .to_string(),
+            "let h = serde_json::from_slice(&b).unwrap_or_else(|e| fallback(e));".to_string(),
+            "let r = serde_json::from_slice(body_of_file);".to_string(),
+        ],
+    )];
+    gate::self_test(&needles);
+    let files: Vec<Code> = gate::files(&AZINIT)
+        .into_iter()
+        .filter(|f| BODY_FILES.contains(&f.rel.as_str()))
+        .collect();
+    assert_eq!(
+        files.len(),
+        BODY_FILES.len(),
+        "the gate reads all of {BODY_FILES:?}"
+    );
+    let found = gate::hits(&files, &needles);
     let wrong = gate::judge(&found, &[]);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -256,7 +256,7 @@ pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, 
 /// rules of [`azlin_proto::netops::validate_vswitch`] refuse, is a 400 as before.
 pub fn vswitch_change(body: &[u8]) -> Result<VswitchChange, AdminError> {
     use azlin_proto::admin_doc::{Patch, VswitchRequest};
-    let req: VswitchRequest = serde_json::from_slice(body).map_err(|e| {
+    let req: VswitchRequest = azlin_proto::admin_doc::parse_object(body).map_err(|e| {
         AdminError::BadRequest(format!(
             "vswitch: {}",
             azlin_proto::scrub::serde_message(&e.to_string())
@@ -314,7 +314,7 @@ impl FirewallAsk {
 /// admin port until the rescue system rewrote node.toml: REVIEW28 B2-4). A release build keeps the
 /// firewall on (OD6, ENTERPRISE27 n10): a request that turns it off is refused.
 pub fn firewall_ask(body: &[u8], build: Build) -> Result<FirewallAsk, AdminError> {
-    let req: FirewallRequest = serde_json::from_slice(body).map_err(|e| {
+    let req: FirewallRequest = azlin_proto::admin_doc::parse_object(body).map_err(|e| {
         AdminError::BadRequest(format!(
             "firewall: {}",
             azlin_proto::scrub::serde_message(&e.to_string())
@@ -694,6 +694,46 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// X-DELTA-NODE-DATA-17, `POST /admin/vswitch` through `vswitch_change` (the reader `set_vswitch`
+    /// calls): serde reads `VswitchRequest` from an array too, positionally, so `[null]` was `{"vswitch":
+    /// null}` and REMOVED the vSwitch - the explicit-null rule of B2-11 held for the object form
+    /// only. Any body that is not an object is a 400 that says so; the object forms are unchanged.
+    #[test]
+    fn x_delta_node_data_17_a_vswitch_body_that_is_an_array_is_refused_and_removes_nothing() {
+        for body in [
+            r#"[null]"#,
+            r#"[{"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400}]"#,
+            r#" [null]"#,
+        ] {
+            match vswitch_change(body.as_bytes()) {
+                Err(AdminError::BadRequest(why)) => {
+                    assert!(why.contains("JSON object"), "{body}: {why}")
+                }
+                other => panic!("{body} was taken: {other:?}"),
+            }
+        }
+        // JSON's whitespace before the brace is taken, the explicit null still removes
+        assert_eq!(
+            vswitch_change(b" \n{\"vswitch\": null}").unwrap(),
+            VswitchChange::Remove
+        );
+    }
+
+    /// X-DELTA-NODE-DATA-17, `POST /admin/firewall` through `firewall_ask`: `[true]` was
+    /// `{"enabled": true}` (the one required field, read positionally).
+    #[test]
+    fn x_delta_node_data_17_a_firewall_body_that_is_an_array_is_refused() {
+        for body in ["[true]", r#"[true, ["198.51.100.7/32"]]"#, "[false]"] {
+            match firewall_ask(body.as_bytes(), Build::Dev) {
+                Err(AdminError::BadRequest(why)) => {
+                    assert!(why.contains("JSON object"), "{body}: {why}")
+                }
+                other => panic!("{body} was taken: {other:?}"),
+            }
+        }
+        assert!(firewall_ask(br#"{"enabled": true}"#, Build::Dev).is_ok());
     }
 
     /// REVIEW28 C2-7: a list that holds no range with the caller's address is refused unless the
