@@ -5982,6 +5982,71 @@ mod tests {
         );
     }
 
+    /// The answer of a pipeline whose one statement failed with `error`.
+    fn statement_error(error: &str) -> Result<(u16, Vec<u8>), String> {
+        let body = format!(
+            r#"{{"results":[{{"type":"error","error":{error}}},{{"type":"ok","response":{{"type":"close"}}}}]}}"#
+        );
+        Ok((200, body.into_bytes()))
+    }
+
+    /// X-DELTA-NODE-DATA-14, through the heartbeat's own send: a control database whose disk fails,
+    /// is full or read-only, or whose token may not write `node_events`, answers with a statement
+    /// error that is not about the row. Each of these was `Other`, so `Rejected`, so "the database
+    /// judged the rows", and the third beat dropped the batch - up to 60 events, the ones that explain
+    /// the outage. A dozen beats of each (the words of the engine, the same with only its code
+    /// and the code alone), and the event is still queued; a constraint it refuses still drops the batch on
+    /// the third beat (`a_batch_turso_refuses_is_dropped_on_the_third_beat_and_counted`).
+    #[tokio::test]
+    async fn x_delta_node_data_14_a_database_whose_disk_fails_keeps_the_events() {
+        let errors = [
+            r#"{"message":"SQLite error: disk I/O error","code":"SQLITE_IOERR"}"#,
+            r#"{"message":"SQLite error: database or disk is full","code":"SQLITE_FULL"}"#,
+            r#"{"message":"SQLite error: attempt to write a readonly database","code":"SQLITE_READONLY"}"#,
+            r#"{"message":"SQLite error: not authorized","code":"SQLITE_AUTH"}"#,
+            r#"{"message":"a wording no release of the server has said","code":"SQLITE_FULL"}"#,
+            r#"{"message":"SQLite error: database disk image is malformed"}"#,
+        ];
+        let script: Vec<Result<(u16, Vec<u8>), String>> = errors
+            .iter()
+            .flat_map(|e| (0..6).map(|_| statement_error(e)))
+            .collect();
+        let (db, requests) = Scripted::new(script);
+        let client = azlin_proto::hrana::Client::new(db, "libsql://db.example", None);
+        let queue = Mutex::new(EventQueue::default());
+        queue.lock().unwrap().push(err(
+            "disk_full",
+            "the metadata disk is full: the event the control database's refusal would have explained",
+        ));
+        for (beat, error) in errors
+            .iter()
+            .flat_map(|e| (0..6).map(move |_| e))
+            .enumerate()
+        {
+            let delivery = send_events(&client, &queue, 7, 60).await;
+            assert!(
+                matches!(delivery, Delivery::Waiting(_)),
+                "beat {beat} ({error}): {delivery:?}"
+            );
+            assert_eq!(
+                queue.lock().unwrap().len(),
+                1,
+                "beat {beat} ({error}): the event is still queued"
+            );
+        }
+        // the first good beat sends it, with nothing dropped on the way
+        assert!(matches!(
+            send_events(&client, &queue, 7, 60).await,
+            Delivery::Sent(1)
+        ));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 37);
+        assert!(
+            requests.iter().all(|r| !r.contains("events_dropped")),
+            "nothing was dropped"
+        );
+    }
+
     /// The other side of the same rule: Turso answers and refuses the rows (a statement of the
     /// batch fails), the batch is dropped on the third beat so that it does not stop every later
     /// event, and the next beat says how many went.

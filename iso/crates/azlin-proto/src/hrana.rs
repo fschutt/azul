@@ -460,7 +460,23 @@ pub enum StmtKind {
     /// its sibling `database table is locked`: the statement was refused before it looked at its
     /// rows, so nothing is judged and the same statement may work a moment later (RF13).
     Busy,
-    /// Any other statement error: another constraint, a full disk, a syntax error.
+    /// `database or disk is full` (SQLITE_FULL): the engine could not write, whatever the row (a
+    /// full disk judged nothing about the payload; X-DELTA-NODE-DATA-14).
+    Full,
+    /// `attempt to write a readonly database` (SQLITE_READONLY): the database, or the disk under
+    /// it, is read-only now - a replica, a remounted volume - and the same statement works again
+    /// when it is not.
+    ReadOnly,
+    /// The engine's I/O failed: `disk I/O error` (SQLITE_IOERR), `unable to open database file`
+    /// (SQLITE_CANTOPEN), `database disk image is malformed` (SQLITE_CORRUPT), `file is not a
+    /// database` (SQLITE_NOTADB). The disk under the database is at fault, not the row; a write
+    /// that hit it may or may not have reached the disk.
+    Io,
+    /// `not authorized` (SQLITE_AUTH), `access permission denied` (SQLITE_PERM): the token may not
+    /// do this to this table. A person has to act; the payload is fine.
+    Auth,
+    /// Any other statement error: another constraint, a syntax error. The statement itself was
+    /// judged and refused.
     Other,
 }
 
@@ -480,11 +496,55 @@ impl StmtKind {
         } else if m.contains("database is locked")
             || m.contains("database table is locked")
             || m.contains("sqlite_busy")
+            || m.contains("sqlite_locked")
         {
             StmtKind::Busy
+        } else if m.contains("database or disk is full") || m.contains("sqlite_full") {
+            StmtKind::Full
+        } else if m.contains("readonly database")
+            || m.contains("read-only database")
+            || m.contains("sqlite_readonly")
+        {
+            StmtKind::ReadOnly
+        } else if m.contains("not authorized")
+            || m.contains("authorization denied")
+            || m.contains("access permission denied")
+            || m.contains("sqlite_auth")
+            || m.contains("sqlite_perm")
+        {
+            StmtKind::Auth
+        } else if m.contains("disk i/o error")
+            || m.contains("unable to open database file")
+            || m.contains("database disk image is malformed")
+            || m.contains("file is not a database")
+            || m.contains("sqlite_ioerr")
+            || m.contains("sqlite_cantopen")
+            || m.contains("sqlite_corrupt")
+            || m.contains("sqlite_notadb")
+        {
+            StmtKind::Io
         } else {
             StmtKind::Other
         }
+    }
+}
+
+/// The text of a statement's error object `{"message", "code"}`: SQLite's message, and its code
+/// (`[SQLITE_FULL]`) after it when the server names one the message does not. [`StmtKind::of_message`]
+/// reads the kind from both, so a release of the server that words an error differently (the words
+/// are no contract) and one that leaves its code out are both classified (X-DELTA-NODE-DATA-14).
+fn error_text(error: &serde_json::Value, otherwise: &str) -> String {
+    let message = error
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or(otherwise);
+    match error
+        .get("code")
+        .and_then(|c| c.as_str())
+        .filter(|c| !c.is_empty() && !message.contains(c))
+    {
+        Some(code) => format!("{message} [{code}]"),
+        None => message.to_string(),
     }
 }
 
@@ -578,7 +638,14 @@ impl crate::outcome::Classified for HranaError {
                 _ => Failure::Denied,
             },
             HranaError::Stmt(msg, _) => match StmtKind::of_message(msg) {
-                StmtKind::Busy => Failure::Busy,
+                // "not now": refused before it looked at its rows, the same payload works later
+                StmtKind::Busy | StmtKind::Full | StmtKind::ReadOnly => Failure::Busy,
+                // the disk under the database failed: not the row's fault, and a write that hit it
+                // may have reached the disk - kept, and nothing is compensated meanwhile
+                StmtKind::Io => Failure::NoAnswer,
+                // the token may not: a person acts, the payload is fine
+                StmtKind::Auth => Failure::Denied,
+                // the statement was judged and refused
                 StmtKind::NoSuchTable
                 | StmtKind::NoSuchColumn
                 | StmtKind::DuplicateColumn
@@ -918,12 +985,12 @@ impl<H: HttpPost> Client<H> {
                 .get(i)
                 .ok_or_else(|| HranaError::Protocol("missing result".into()))?;
             if r.get("type").and_then(|t| t.as_str()) != Some("ok") {
-                let msg = r
-                    .pointer("/error/message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("unknown error");
+                let msg = r.get("error").map_or_else(
+                    || "unknown error".to_string(),
+                    |e| error_text(e, "unknown error"),
+                );
                 let failed = HranaError::Stmt(
-                    msg.to_string(),
+                    msg,
                     sql.split_whitespace()
                         .take(12)
                         .collect::<Vec<_>>()
@@ -1090,13 +1157,9 @@ impl<H: HttpPost> Client<H> {
             .and_then(|a| a.as_array())
             .cloned()
             .unwrap_or_default();
-        // the text of a step's error (its code is not read: an engine's wording is no contract)
-        let message = |e: &serde_json::Value, otherwise: &str| {
-            e.get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or(otherwise)
-                .to_string()
-        };
+        // the text of a step's error, its code after the message ([`error_text`]): an engine's
+        // wording is no contract, so the kind is read from the words and the code both
+        let message = error_text;
         // step 0 is BEGIN IMMEDIATE. When the database refuses it (a checkpoint holds the write
         // slot for longer than its busy timeout), no later step ran - each is conditioned on the one
         // before - and the ROLLBACK found no transaction: the BEGIN's own error, surely undone
@@ -1859,6 +1922,177 @@ mod tests {
             !HranaError::Stmt("UNIQUE constraint failed: t.x".into(), String::new())
                 .is_schema_gap()
         );
+    }
+
+    /// X-DELTA-NODE-DATA-14: a statement error that is not about the row used to be `Other`, so
+    /// `Rejected`, so "the database judged the rows": a control database whose disk failed, was full
+    /// or read-only, or whose token may not write `node_events`, made the node drop its queued
+    /// events after three beats - the ones that explain the outage. The kinds are read from the
+    /// engine's words AND from its code (the words are no contract, and a server may leave the code
+    /// out), full and read-only are "not now" (`Busy`), an I/O failure is "the disk's, and the write
+    /// may have reached it" (`NoAnswer`), a refused authorization needs a person (`Denied`); a
+    /// constraint, a syntax error and the rest stay the statement's own (`Rejected`).
+    #[test]
+    fn x_delta_node_data_14_a_statement_error_that_is_not_about_the_row_is_not_a_rejection() {
+        use crate::outcome::{Classified, Failure, Judged};
+        for (msg, kind, failure) in [
+            (
+                "SQLite error: database or disk is full",
+                StmtKind::Full,
+                Failure::Busy,
+            ),
+            (
+                "SQLite error: attempt to write a readonly database",
+                StmtKind::ReadOnly,
+                Failure::Busy,
+            ),
+            (
+                "SQLite error: disk I/O error",
+                StmtKind::Io,
+                Failure::NoAnswer,
+            ),
+            (
+                "SQLite error: unable to open database file",
+                StmtKind::Io,
+                Failure::NoAnswer,
+            ),
+            (
+                "SQLite error: database disk image is malformed",
+                StmtKind::Io,
+                Failure::NoAnswer,
+            ),
+            (
+                "SQLite error: not authorized",
+                StmtKind::Auth,
+                Failure::Denied,
+            ),
+            (
+                "SQLite error: authorization denied",
+                StmtKind::Auth,
+                Failure::Denied,
+            ),
+            // a server that words it otherwise and names the code (error_text puts it after)
+            (
+                "a wording no release has [SQLITE_FULL]",
+                StmtKind::Full,
+                Failure::Busy,
+            ),
+            ("x [SQLITE_IOERR_WRITE]", StmtKind::Io, Failure::NoAnswer),
+            ("x [SQLITE_CANTOPEN]", StmtKind::Io, Failure::NoAnswer),
+            (
+                "x [SQLITE_READONLY_DBMOVED]",
+                StmtKind::ReadOnly,
+                Failure::Busy,
+            ),
+            ("x [SQLITE_AUTH]", StmtKind::Auth, Failure::Denied),
+            ("x [SQLITE_PERM]", StmtKind::Auth, Failure::Denied),
+            ("x [SQLITE_LOCKED]", StmtKind::Busy, Failure::Busy),
+            // what stays the statement's own
+            (
+                "UNIQUE constraint failed: node_events.id",
+                StmtKind::Unique,
+                Failure::Rejected,
+            ),
+            (
+                "FOREIGN KEY constraint failed [SQLITE_CONSTRAINT]",
+                StmtKind::Other,
+                Failure::Rejected,
+            ),
+            (
+                "NOT NULL constraint failed: node_events.kind",
+                StmtKind::Other,
+                Failure::Rejected,
+            ),
+            (
+                "CHECK constraint failed: level [SQLITE_CONSTRAINT_CHECK]",
+                StmtKind::Other,
+                Failure::Rejected,
+            ),
+            (
+                "near \"selec\": syntax error [SQLITE_ERROR]",
+                StmtKind::Other,
+                Failure::Rejected,
+            ),
+        ] {
+            assert_eq!(StmtKind::of_message(msg), kind, "{msg}");
+            let e = HranaError::Stmt(msg.into(), "insert into node_events".into());
+            assert_eq!(e.failure(), failure, "{msg}");
+            assert_eq!(
+                Judged::of(&e).is_some(),
+                failure == Failure::Rejected,
+                "{msg}: only a statement the database judged may be dropped"
+            );
+            // through a pipeline of several statements the verdict is the failed statement's
+            let partial = HranaError::Partial {
+                at: 1,
+                of: 3,
+                cause: Box::new(e),
+            };
+            assert_eq!(partial.through_partial().failure(), failure, "{msg}");
+            assert_eq!(partial.kind(), Some(kind), "{msg}");
+        }
+    }
+
+    /// X-DELTA-NODE-DATA-14 through the pipeline: the error object's code reaches the caller's
+    /// classification even when the message is a wording nobody knows, and a message without a code
+    /// is classified by its words.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn x_delta_node_data_14_the_code_of_a_statement_error_is_read_too() {
+        use crate::outcome::{Classified, Failure, MayHaveApplied};
+        let close = r#"{"type":"ok","response":{"type":"close"}}"#;
+        let ok = r#"{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[],"affected_row_count":1}}}"#;
+        let two = [
+            Stmt::new("insert into node_events(x) values(1)", vec![]),
+            Stmt::new("insert into node_events(x) values(2)", vec![]),
+        ];
+        for (error, kind, failure) in [
+            (
+                r#"{"message":"the engine says something new","code":"SQLITE_FULL"}"#,
+                StmtKind::Full,
+                Failure::Busy,
+            ),
+            (
+                r#"{"message":"SQLite error: disk I/O error","code":"SQLITE_IOERR"}"#,
+                StmtKind::Io,
+                Failure::NoAnswer,
+            ),
+            (
+                r#"{"message":"SQLite error: not authorized"}"#,
+                StmtKind::Auth,
+                Failure::Denied,
+            ),
+            (
+                r#"{"message":"SQLite error: UNIQUE constraint failed: t.x","code":"SQLITE_CONSTRAINT_UNIQUE"}"#,
+                StmtKind::Unique,
+                Failure::Rejected,
+            ),
+        ] {
+            let answer =
+                pipeline_answer(&[ok, &format!(r#"{{"type":"error","error":{error}}}"#), close]);
+            let c = Client::new(Answers(answer), "http://127.0.0.1:8080", None);
+            let e = ready(c.execute_many(&two)).unwrap_err();
+            assert_eq!(e.kind(), Some(kind), "{error}: {e}");
+            assert_eq!(e.through_partial().failure(), failure, "{error}");
+            // the others ran: the call as a whole may have applied, whatever the failed one was
+            assert!(e.may_have_applied(), "{error}");
+        }
+        // a statement alone: Busy and Denied wrote nothing, an I/O failure may have
+        let one = |error: &str| {
+            let answer =
+                pipeline_answer(&[&format!(r#"{{"type":"error","error":{error}}}"#), close]);
+            let c = Client::new(Answers(answer), "http://127.0.0.1:8080", None);
+            ready(c.execute_many(&two[..1])).unwrap_err()
+        };
+        assert!(!one(r#"{"message":"x","code":"SQLITE_FULL"}"#).may_have_applied());
+        assert!(!one(r#"{"message":"x","code":"SQLITE_AUTH"}"#).may_have_applied());
+        assert!(one(r#"{"message":"x","code":"SQLITE_IOERR"}"#).may_have_applied());
+        // the code is shown after the message, once
+        let said = one(r#"{"message":"SQLite error: database or disk is full (SQLITE_FULL)","code":"SQLITE_FULL"}"#)
+            .to_string();
+        assert_eq!(said.matches("SQLITE_FULL").count(), 1, "{said}");
+        let said = one(r#"{"message":"SQLite error: x","code":"SQLITE_FULL"}"#).to_string();
+        assert!(said.contains("SQLite error: x [SQLITE_FULL]"), "{said}");
     }
 
     /// RF13 (REVIEW28 B2-3): every error of the database sorts into one `Failure` by the one
