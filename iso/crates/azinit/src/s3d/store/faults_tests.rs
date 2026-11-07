@@ -851,3 +851,85 @@ fn rf11_every_io_a_fault_changes_counts_as_a_hit() {
     // a disk without a fault has no entry to prove anything by
     assert_eq!(flip.status().disks.get("d1"), None);
 }
+
+/// ARCH28 RF15 step 4: `hits` counted a wait whatever made it, so a latency fault with spikes
+/// "fired" on its base delay alone and a scenario about spikes passed with no spike in the run.
+/// The counters are by kind now: waits, waits that carried a spike, I/Os answered with an error,
+/// flipped bits. RED by reasoning: on the old code there is no field to read; `hits` alone cannot
+/// tell the first case (five waits, no spike) from the second (five waits, five spikes).
+#[test]
+fn rf15_the_counters_tell_a_spike_from_the_base_delay_and_an_error_from_a_flip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v1.dat");
+    // (hits, delays, spikes, errors, flips) of disk d0
+    let kinds = |faults: &Faults| {
+        faults
+            .status()
+            .disks
+            .get("d0")
+            .map(|d| (d.hits, d.delays, d.spikes, d.errors, d.flips))
+            .unwrap()
+    };
+    let latency = |base: u64, per_million: u32, spike: u64| DiskFault {
+        latency: Some(Latency {
+            base_ms: Millis::new(base),
+            spike_per_million: per_million,
+            spike_ms: Millis::new(spike),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // the base delay waits, and a spike that never falls is not one
+    let base = only(latency(1, 0, 50));
+    for _ in 0..5 {
+        assert!(base.io_delay("d0").is_some());
+    }
+    assert_eq!(
+        kinds(&base),
+        (5, 5, 0, 0, 0),
+        "five waits, and none of them carried a spike"
+    );
+    // every I/O spikes
+    let spiky = only(latency(0, 1_000_000, 3));
+    for _ in 0..4 {
+        assert!(spiky.io_delay("d0").is_some());
+    }
+    assert_eq!(kinds(&spiky), (4, 4, 4, 0, 0));
+    // a spike of no length changes nothing: the base wait is the whole of it
+    let none = only(latency(1, 1_000_000, 0));
+    for _ in 0..2 {
+        assert!(none.io_delay("d0").is_some());
+    }
+    assert_eq!(kinds(&none), (2, 2, 0, 0, 0), "a spike of 0 ms is no spike");
+
+    // errors: a refused read, a refused write and a refused sync
+    let gone = only(DiskFault {
+        removed: true,
+        ..Default::default()
+    });
+    assert!(gone.read_error("d0").is_some());
+    assert!(gone.write_error("d0").is_some());
+    assert!(gone.sync("d0", &path, &f).is_err());
+    assert_eq!(kinds(&gone), (3, 0, 0, 3, 0));
+    // a torn write tells the caller an error after the part that landed
+    let torn = only(DiskFault {
+        torn_write: Some(TornWrite {
+            after_writes: 0,
+            keep_bytes: Some(ByteSize::new(2)),
+            crash: false,
+        }),
+        ..Default::default()
+    });
+    assert!(torn.write_at("d0", &path, &f, 0, &[1u8; 16]).is_err());
+    assert_eq!(kinds(&torn), (1, 0, 0, 1, 0));
+
+    // flips: one read, one write; neither is an error
+    let flip = only(DiskFault {
+        bitflip_reads: 1,
+        bitflip_writes: 1,
+        ..Default::default()
+    });
+    assert!(flip.take_bitflip("d0"));
+    flip.write_at("d0", &path, &f, 64, &[0u8; 16]).unwrap();
+    assert_eq!(kinds(&flip), (2, 0, 0, 0, 2));
+}

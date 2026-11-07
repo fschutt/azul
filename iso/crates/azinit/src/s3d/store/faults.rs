@@ -93,6 +93,12 @@ struct Live {
     /// I/Os the fault changed since it was set (failed, delayed, flipped, torn, misdirected,
     /// vanished, a sync it lied about): what a scenario proves its fault fired by (ARCH27 RF11).
     hits: u64,
+    /// The hits by kind, so a scenario proves the kind it set (ARCH28 RF15 step 4): waits, waits
+    /// that carried a latency spike, I/Os answered with an error, and flipped bits.
+    delays: u64,
+    spikes: u64,
+    errors: u64,
+    flips: u64,
 }
 
 /// What one write does on a faulty disk.
@@ -139,6 +145,7 @@ impl Live {
         }
         self.ios = self.ios.saturating_add(1);
         let mut ms = self.fault.slow_io_ms.map_or(0, Millis::get);
+        let mut spiked = false;
         if let Some(l) = self.fault.latency.clone() {
             ms = ms.saturating_add(l.base_ms.get());
             if l.jitter_ms.get() > 0 {
@@ -146,6 +153,7 @@ impl Live {
             }
             if self.roll(l.spike_per_million) {
                 ms = ms.saturating_add(l.spike_ms.get());
+                spiked = l.spike_ms.get() > 0;
             }
         }
         if let Some(s) = self.fault.slow_then_dead.clone() {
@@ -161,8 +169,26 @@ impl Live {
         let wait = (ms > 0).then(|| Duration::from_millis(ms.min(MAX_DELAY_MS.get())));
         if wait.is_some() {
             self.hits = self.hits.saturating_add(1);
+            self.delays = self.delays.saturating_add(1);
+            if spiked {
+                self.spikes = self.spikes.saturating_add(1);
+            }
         }
         wait
+    }
+
+    /// A read the fault answered with an error.
+    fn read_failed(&mut self) {
+        self.failed_reads = self.failed_reads.saturating_add(1);
+        self.errors = self.errors.saturating_add(1);
+        self.hits = self.hits.saturating_add(1);
+    }
+
+    /// A write the fault answered with an error.
+    fn write_failed(&mut self) {
+        self.failed_writes = self.failed_writes.saturating_add(1);
+        self.errors = self.errors.saturating_add(1);
+        self.hits = self.hits.saturating_add(1);
     }
 
     fn plan_write(&mut self, path: &Path, offset: u64, len: usize) -> WritePlan {
@@ -386,6 +412,10 @@ impl Faults {
                     failed_reads: l.failed_reads,
                     failed_writes: l.failed_writes,
                     hits: l.hits,
+                    delays: l.delays,
+                    spikes: l.spikes,
+                    errors: l.errors,
+                    flips: l.flips,
                 };
                 (label.clone(), st)
             })
@@ -460,8 +490,7 @@ impl Faults {
                 None
             };
             if e.is_some() {
-                l.failed_writes = l.failed_writes.saturating_add(1);
-                l.hits = l.hits.saturating_add(1);
+                l.write_failed();
             }
             e
         })
@@ -486,8 +515,7 @@ impl Faults {
                 None
             };
             if e.is_some() {
-                l.failed_reads = l.failed_reads.saturating_add(1);
-                l.hits = l.hits.saturating_add(1);
+                l.read_failed();
             }
             e
         })
@@ -513,8 +541,7 @@ impl Faults {
                 (eio_hits(&rule, path, offset, len) || l.roll(rule.per_million)).then(eio)
             };
             if failed.is_some() {
-                l.failed_reads = l.failed_reads.saturating_add(1);
-                l.hits = l.hits.saturating_add(1);
+                l.read_failed();
             }
             failed
         })
@@ -527,6 +554,7 @@ impl Faults {
             if l.fault.bitflip_reads > 0 {
                 l.fault.bitflip_reads -= 1;
                 l.hits = l.hits.saturating_add(1);
+                l.flips = l.flips.saturating_add(1);
                 true
             } else {
                 false
@@ -554,11 +582,19 @@ impl Faults {
         let (plan, lying) = self
             .with_disk(disk, |l| {
                 let plan = l.plan_write(path, offset, buf.len());
-                if matches!(plan, WritePlan::Fail(_)) {
-                    l.failed_writes = l.failed_writes.saturating_add(1);
-                }
-                if !matches!(plan, WritePlan::Normal) {
-                    l.hits = l.hits.saturating_add(1);
+                match plan {
+                    WritePlan::Normal => {}
+                    WritePlan::Fail(_) => l.write_failed(),
+                    // the caller is told an error after the part that landed
+                    WritePlan::Torn { .. } | WritePlan::Vanish { .. } => {
+                        l.hits = l.hits.saturating_add(1);
+                        l.errors = l.errors.saturating_add(1);
+                    }
+                    WritePlan::Flip { .. } => {
+                        l.hits = l.hits.saturating_add(1);
+                        l.flips = l.flips.saturating_add(1);
+                    }
+                    WritePlan::Misdirect { .. } => l.hits = l.hits.saturating_add(1),
                 }
                 (plan, l.fault.lying_fsync)
             })
@@ -627,6 +663,9 @@ impl Faults {
                 };
                 if !matches!(r, Ok(false)) {
                     l.hits = l.hits.saturating_add(1);
+                }
+                if r.is_err() {
+                    l.errors = l.errors.saturating_add(1);
                 }
                 r
             });

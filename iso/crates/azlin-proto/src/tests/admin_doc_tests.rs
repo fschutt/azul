@@ -218,6 +218,10 @@ fn full_status() -> NodeAdminStatus {
             failed_reads: 2,
             failed_writes: 0,
             hits: 11,
+            delays: 5,
+            spikes: 1,
+            errors: 2,
+            flips: 3,
         },
     );
     NodeAdminStatus {

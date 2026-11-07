@@ -1573,6 +1573,20 @@ pub struct DiskFaultState {
     /// no hit, so a fault on a disk nobody touched proves nothing.
     #[serde(default)]
     pub hits: u64,
+    /// The hits, by what the fault did (ARCH28 RF15 step 4): a scenario proves the KIND of fault it
+    /// set by the matching counter. `hits` alone let the base delay of a latency fault stand for
+    /// its spikes. I/Os that waited (a base delay, jitter, a spike or a `slow_then_dead` step).
+    #[serde(default)]
+    pub delays: u64,
+    /// The waits that carried a latency spike (`spike_per_million` fell and `spike_ms` is not 0).
+    #[serde(default)]
+    pub spikes: u64,
+    /// I/Os answered with an error: a refused read, write or sync, a torn write, a vanished disk.
+    #[serde(default)]
+    pub errors: u64,
+    /// Bits flipped in a read or in a write.
+    #[serde(default)]
+    pub flips: u64,
 }
 
 impl DiskFaultState {
