@@ -677,7 +677,7 @@ fn rollback_age(text: &str, now: UnixSecs<NodeClock>) -> Option<Secs> {
 }
 
 /// Called when s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within
-/// ten minutes). Decides with [`rollback_decision`] and returns how to go down, or None to stay;
+/// ten minutes, or `supervisor::HANG_STARTS` starts that hung within three hours). Decides with [`rollback_decision`] and returns how to go down, or None to stay;
 /// the reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to.
 /// When the node goes down for a rollback, the boot status says `rollback:<release>`.
 pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {

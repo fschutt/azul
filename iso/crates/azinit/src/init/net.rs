@@ -26,6 +26,24 @@ pub fn interfaces() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The interfaces of `nets` (node.toml's `[[net]]`) that get a static IPv6 address: they take
+/// their IPv6 from node.toml and not from a router advertisement, which is switched off on them
+/// (REVIEW28 B7-13, X-DELTA-NODE-DATA-26). An interface without one - a virtual server's, whose IPv6
+/// comes from the advertisement alone - keeps it.
+pub fn static_ipv6_interfaces(nets: &[Net]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in nets {
+        let v6 = n
+            .addr
+            .iter()
+            .any(|a| matches!(parse::static_addr(a), Ok((IpAddr::V6(_), _))));
+        if v6 && !out.contains(&n.iface) {
+            out.push(n.iface.clone());
+        }
+    }
+    out
+}
+
 pub fn link_up(iface: &str) -> io::Result<()> {
     let s = Inet4Ioctl::open()?;
     let mut req = Ifreq::new(iface);
@@ -395,6 +413,30 @@ const DHCP_TRIES: usize = 4;
 mod dhcp_tests {
     use super::*;
     use azlin_proto::units::Secs;
+
+    /// REVIEW28 X-DELTA-NODE-DATA-26: the interfaces that take their IPv6 from node.toml are the ones
+    /// with a static IPv6 address; a DHCP interface, one with IPv4 addresses only, and a virtual
+    /// server's whose IPv6 is the advertisement alone are not (router advertisements stay on them).
+    #[test]
+    fn x_delta_node_data_26_only_an_interface_with_a_static_ipv6_address_loses_router_advertisements(
+    ) {
+        let net = |iface: &str, dhcp: bool, addr: &[&str]| Net {
+            iface: iface.to_string(),
+            dhcp,
+            addr: addr.iter().map(|a| a.to_string()).collect(),
+            gateway4: None,
+            gateway6: None,
+        };
+        let nets = [
+            net("eth0", false, &["203.0.113.10/32", "2a01:4f8::2/64"]),
+            net("eth1", true, &[]),
+            net("eth2", false, &["203.0.113.11/32"]),
+            net("eth0", false, &["2a01:4f8::3/64"]),
+            net("eth3", false, &["not an address", "fe80::1/64"]),
+        ];
+        assert_eq!(static_ipv6_interfaces(&nets), ["eth0", "eth3"]);
+        assert!(static_ipv6_interfaces(&[]).is_empty());
+    }
 
     /// A fake link. It answers every packet it is sent, and fails its first `fail_sends` sends.
     struct Fake {

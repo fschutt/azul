@@ -277,10 +277,13 @@ pub const SYSCTLS: [(&str, &str); 25] = [
     // the SYN queue and turn real clients away (kernel/common.config CONFIG_SYN_COOKIES).
     ("net.ipv4.tcp_syncookies", "1"),
     // A node is a host, not a router: a redirect or a router advertisement from the wire
-    // (on-path or the same L2 segment) does not re-route it. Addresses and routes come from
-    // node.toml (static, or DHCP for IPv4) only. Loose reverse-path filtering: strict would break
-    // the asymmetric routing over the vSwitch's VLAN. `default` is for the interfaces made later
-    // (the VLAN link); this runs before the network is configured.
+    // (on-path or the same L2 segment) does not re-route it. Loose reverse-path filtering: strict
+    // would break the asymmetric routing over the vSwitch's VLAN. For IPv4 `default` reaches the
+    // interfaces that exist and those made later (the VLAN link). For IPv6 `all` and `default` reach
+    // only interfaces made AFTER the write (a NIC whose driver is built in registered before PID 1
+    // and copied its settings then): the interfaces that exist get their own writes
+    // ([`ipv6_per_interface`]). The rp_filter keys are written after the network is configured
+    // ([`SYSCTLS_AFTER_NETWORK`]).
     ("net.ipv4.conf.all.accept_redirects", "0"),
     ("net.ipv4.conf.default.accept_redirects", "0"),
     ("net.ipv6.conf.all.accept_redirects", "0"),
@@ -292,12 +295,72 @@ pub const SYSCTLS: [(&str, &str); 25] = [
     ("net.ipv6.conf.default.accept_ra", "0"),
 ];
 
-fn sysctls() {
-    for (k, v) in SYSCTLS {
+/// The keys of [`SYSCTLS`] init writes AFTER the network is configured, not at the start
+/// (REVIEW28 X-DELTA-NODE-DATA-6): with `rp_filter` set, the kernel calls a packet whose source it
+/// has no route to a martian, and a DHCP client with no address and no route has none to the
+/// server. init's client receives on a plain UDP socket (an AF_PACKET client would not see the
+/// check), so the offer was dropped and every node that takes its address from DHCP - virtual
+/// servers, the kernel boot test - stayed without one. With the lease applied the route to the
+/// server is there and the filter holds. `default` is for the interfaces made later (the VLAN link).
+pub const SYSCTLS_AFTER_NETWORK: [&str; 2] = [
+    "net.ipv4.conf.all.rp_filter",
+    "net.ipv4.conf.default.rp_filter",
+];
+
+/// [`SYSCTLS`] by when they are written: (at the start, after the network is configured).
+pub fn sysctl_phases() -> (
+    Vec<(&'static str, &'static str)>,
+    Vec<(&'static str, &'static str)>,
+) {
+    SYSCTLS
+        .iter()
+        .copied()
+        .partition(|(k, _)| !SYSCTLS_AFTER_NETWORK.contains(k))
+}
+
+/// The IPv6 settings of the interfaces `ifaces` (those that exist): no redirects on any, and no
+/// router advertisements on `static_v6` (the interfaces node.toml gives an IPv6 address; the others
+/// keep them - a virtual server's IPv6 is the advertisement alone), as `(interface, key, value)`.
+pub fn ipv6_per_interface(
+    ifaces: &[String],
+    static_v6: &[String],
+) -> Vec<(String, &'static str, &'static str)> {
+    let mut out = Vec::new();
+    for i in ifaces {
+        out.push((i.clone(), "accept_redirects", "0"));
+    }
+    for i in static_v6 {
+        out.push((i.clone(), "accept_ra", "0"));
+    }
+    out
+}
+
+/// Writes the IPv6 settings of [`ipv6_per_interface`].
+fn apply_ipv6_per_interface(plan: &[(String, &'static str, &'static str)]) {
+    for (iface, key, value) in plan {
+        if let Err(e) = sys::sysctl_iface("ipv6", iface, key, value) {
+            initwarn!("sysctl net.ipv6.conf.{iface}.{key}: {e}");
+        }
+    }
+}
+
+/// The settings that need the network: [`SYSCTLS_AFTER_NETWORK`].
+fn sysctls_after_network() {
+    for (k, v) in sysctl_phases().1 {
         if let Err(e) = sys::sysctl(k, v) {
             initwarn!("sysctl {k}: {e}");
         }
     }
+}
+
+fn sysctls() {
+    for (k, v) in sysctl_phases().0 {
+        if let Err(e) = sys::sysctl(k, v) {
+            initwarn!("sysctl {k}: {e}");
+        }
+    }
+    // the interfaces that exist now: IPv6 redirects off on each (`all` and `default` do not reach them)
+    apply_ipv6_per_interface(&ipv6_per_interface(&net::interfaces(), &[]));
     // the free-page floor, reclaim, the inode caches and writeback, scaled to the RAM
     let mem_total = crate::s3d::s3::limits::mem_total();
     for (k, v) in crate::s3d::memory::kernel::vm_settings(mem_total) {
@@ -571,6 +634,12 @@ pub fn main(args: &[String]) {
         .map(|n| (n.dns.clone(), n.ntp.clone()))
         .unwrap_or_default();
     let addresses = if !cfg.net_done {
+        // an interface node.toml gives an IPv6 address takes it from there: router advertisements
+        // are switched off on it BEFORE its link comes up (an advertisement heard first would stay)
+        apply_ipv6_per_interface(&ipv6_per_interface(
+            &[],
+            &net::static_ipv6_interfaces(node.map(|n| n.net.as_slice()).unwrap_or(&[])),
+        ));
         let (resolvers, leases) =
             net::configure(node.map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
         let addresses = own_addresses(node, &leases, &resolvers);
@@ -587,6 +656,8 @@ pub fn main(args: &[String]) {
     };
     log::keep_addresses(&addresses);
     status::set_phase(status::NET);
+    // the network is configured (the lease applied): the reverse-path filter can hold now
+    sysctls_after_network();
     if let Some(name) = node.map(|n| format!("n{}", n.node_id)) {
         if let Err(e) = sys::set_hostname(&name) {
             initwarn!("hostname {name}: {e}");
@@ -793,10 +864,11 @@ pub fn main(args: &[String]) {
                         jobs.format_ended(ended, status.exit_status() == Some(0));
                     }
                 }
-                // A crash-looping release rolls back to the other slot.
-                let failures = s3d.as_ref().map_or(0, |s| {
+                // A crash-looping release rolls back to the other slot: five failed starts in ten
+                // minutes, or three that hung in three hours (a hung start takes 20 minutes to end)
+                let crash_loop = s3d.as_ref().and_then(|s| {
                     s.crashes
-                        .count(azlin_proto::units::Secs::new(liveness::mono()))
+                        .rollback_due(azlin_proto::units::Secs::new(liveness::mono()))
                 });
                 // the next job, when the worker is free: a release s3d handed over first, then
                 // what s3d asked for, the end of a format, and the rollback
@@ -812,10 +884,7 @@ pub fn main(args: &[String]) {
                         jobs.requests(supervisor::S3D_UID, formats.clone());
                     } else if jobs.formats_waiting() {
                         jobs.format_done(supervisor::S3D_UID);
-                    } else if !rolled_back
-                        && s3d.is_some()
-                        && failures >= supervisor::CRASH_LOOP_STARTS
-                    {
+                    } else if let (false, Some(failures)) = (rolled_back, crash_loop) {
                         rolled_back = jobs.rollback(failures);
                     } else if disk_recs.due(now) {
                         // the disks again: a metadata SSD or a data disk that enumerated late, a
@@ -1143,6 +1212,67 @@ admin = 9100
         assert!(cfg.net_done);
         assert_eq!(cfg.resolvers, ["192.0.2.53"]);
         assert!(cfg.node.is_some());
+    }
+
+    /// REVIEW28 X-DELTA-NODE-DATA-6: `rp_filter` is not among the settings init writes at the
+    /// start - before the network is configured, with the filter on, the DHCP offer (received on a
+    /// plain UDP socket, from a server the interface has no route to yet) is a martian and every
+    /// DHCP node stays without an address - but among those it writes after the network is
+    /// configured, with the same values; and the two phases are all of `SYSCTLS`, once each.
+    #[test]
+    fn x_delta_node_data_6_the_reverse_path_filter_is_set_after_the_network_is_configured() {
+        let (early, late) = sysctl_phases();
+        assert!(
+            early.iter().all(|(k, _)| !k.contains("rp_filter")),
+            "{early:?}"
+        );
+        assert_eq!(
+            late,
+            [
+                ("net.ipv4.conf.all.rp_filter", "2"),
+                ("net.ipv4.conf.default.rp_filter", "2")
+            ]
+        );
+        assert_eq!(early.len() + late.len(), SYSCTLS.len(), "each key once");
+        for key in SYSCTLS_AFTER_NETWORK {
+            assert!(
+                SYSCTLS.iter().any(|(k, _)| *k == key),
+                "{key} is no sysctl of init's"
+            );
+        }
+        // the other hardening is at the start, before anything listens
+        assert!(early
+            .iter()
+            .any(|(k, v)| *k == "net.ipv4.tcp_syncookies" && *v == "1"));
+    }
+
+    /// REVIEW28 X-DELTA-NODE-DATA-26: the IPv6 writes of `all` and `default` do not reach a NIC that
+    /// registered before PID 1, so the interfaces that exist get their own: no redirects on any of
+    /// them, no router advertisements on those node.toml gives an IPv6 address (a virtual server's
+    /// IPv6 is the advertisement alone and keeps it).
+    #[test]
+    fn x_delta_node_data_26_the_ipv6_settings_reach_the_interfaces_that_exist() {
+        let ifaces = vec![
+            "eth0".to_string(),
+            "eth1".to_string(),
+            "eth0.100".to_string(),
+        ];
+        let plan = ipv6_per_interface(&ifaces, &["eth0".to_string()]);
+        let has = |i: &str, k: &str| {
+            plan.iter()
+                .any(|(pi, pk, v)| pi == i && *pk == k && *v == "0")
+        };
+        for i in &ifaces {
+            assert!(has(i, "accept_redirects"), "{i}");
+        }
+        assert!(
+            has("eth0", "accept_ra"),
+            "a static IPv6 address: no advertisements"
+        );
+        assert!(!has("eth1", "accept_ra"), "the others keep them");
+        assert!(!has("eth0.100", "accept_ra"));
+        assert_eq!(plan.len(), 4);
+        assert!(ipv6_per_interface(&[], &[]).is_empty());
     }
 
     #[test]

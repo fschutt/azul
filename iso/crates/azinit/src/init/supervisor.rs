@@ -142,7 +142,9 @@ pub fn vet_started(
     Started::Killed(why)
 }
 
-pub use crate::contract::exit::{CrashWindow, CRASH_LOOP_STARTS, CRASH_LOOP_WINDOW_SECS};
+pub use crate::contract::exit::{
+    CrashWindow, CRASH_LOOP_STARTS, CRASH_LOOP_WINDOW_SECS, HANG_STARTS, HANG_WINDOW_SECS,
+};
 
 /// How often an exit of the environment is said: once per this long, however often s3d restarts.
 const ENVIRONMENT_TOLD_EVERY: Duration = Duration::from_secs(600);
@@ -194,6 +196,9 @@ pub struct Supervisor {
     /// The failed starts of the last ten minutes (a crash-looping s3d rolls the release back). Only
     /// a fault of the release counts: see [`CrashWindow::record_exit`].
     pub crashes: CrashWindow,
+    /// init's liveness probe killed the running child ([`Supervisor::kill_hung`]): its exit is a
+    /// start that hung, counted in [`CrashWindow::record_hang`].
+    hung_kill: bool,
     /// When `s3d-environment-exit` was last said (it is said once per [`ENVIRONMENT_TOLD_EVERY`]).
     environment_told: Option<Instant>,
     /// The running child's start in [`super::liveness::mono`] seconds plus 1, or 0 when none runs.
@@ -237,6 +242,7 @@ impl Supervisor {
             last_start: Instant::now(),
             restart_at: None,
             crashes: CrashWindow::default(),
+            hung_kill: false,
             environment_told: None,
             started: Default::default(),
         }
@@ -338,8 +344,10 @@ impl Supervisor {
     /// The liveness probe found the child hung: SIGKILL; the reaper sees the exit and restarts it.
     pub fn kill_hung(&mut self) {
         if let Some(c) = self.child.as_ref() {
-            if let Err(e) = super::sys::kill(c.id() as i32, Signal::KILL) {
-                initwarn!("{}: SIGKILL: {e}", self.name);
+            match super::sys::kill(c.id() as i32, Signal::KILL) {
+                // its exit is a start that hung, whatever the signal looks like to the reaper
+                Ok(()) => self.hung_kill = true,
+                Err(e) => initwarn!("{}: SIGKILL: {e}", self.name),
             }
         }
     }
@@ -362,9 +370,12 @@ impl Supervisor {
         }
         self.failures = self.failures.saturating_add(1);
         let exit = status.exit_status();
-        let counted = self
-            .crashes
-            .record_exit(Secs::new(super::liveness::mono()), exit);
+        let at = Secs::new(super::liveness::mono());
+        let counted = self.crashes.record_exit(at, exit);
+        // killed by init for hanging: one more hung start (an exit 70 was recorded as one above)
+        if std::mem::take(&mut self.hung_kill) && exit != Some(crate::contract::exit::EX_SOFTWARE) {
+            self.crashes.record_hang(at);
+        }
         let code = match status.exit_status() {
             Some(c) => format!("exit {c}"),
             // waitpid runs without WUNTRACED, so a child that did not exit was killed by a signal.
@@ -562,6 +573,83 @@ mod tests {
         let out = cmd.output().expect("runs");
         let creds = proc_creds(&String::from_utf8_lossy(&out.stdout)).expect("reads");
         assert_eq!(privilege_problem(&creds, S3D_UID, true), None, "{creds:?}");
+    }
+
+    /// Reaps `child` (the test's own wait, so the status is the kernel's) and hands its exit to the
+    /// supervisor the way the main loop does.
+    fn exits(s: &mut Supervisor, child: std::process::Child) {
+        let pid = child.id() as i32;
+        s.child = Some(child);
+        let status = rustix::process::waitpid(
+            rustix::process::Pid::from_raw(pid),
+            rustix::process::WaitOptions::empty(),
+        )
+        .unwrap()
+        .expect("the child ended")
+        .1;
+        assert!(s.on_child_exit(pid, status), "it was the supervised child");
+    }
+
+    /// REVIEW28 X-DELTA-NODE-DATA-5, through the supervisor's own exit handling and the question the
+    /// main loop asks of it: a start that hangs ends with exit 70 after its budget, 20 minutes, so
+    /// the failures never sit five in ten minutes and the rollback of a release that hangs was
+    /// gone. Each exit 70 is a hung start now, and so is a child init's liveness probe killed
+    /// (`kill_hung`): three of them are a crash loop (`rollback_due`) while the failed-start count is
+    /// still three, under the old rule's five. A SIGKILL that was not init's (the OOM killer) is a
+    /// failed start and no hung one.
+    #[test]
+    fn x_delta_node_data_5_exit_70_and_a_liveness_kill_are_hung_starts_and_three_roll_back() {
+        let now = || Secs::new(super::super::liveness::mono());
+        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        for _ in 0..3 {
+            let child = Command::new("/bin/sh")
+                .args(["-c", "exit 70"])
+                .spawn()
+                .unwrap();
+            exits(&mut s, child);
+        }
+        assert_eq!(s.crashes.hang_count(now()), 3);
+        assert_eq!(
+            s.crashes.count(now()),
+            3,
+            "three failed starts: under the old rule's five"
+        );
+        assert_eq!(s.crashes.rollback_due(now()), Some(3));
+        // a child init killed for hanging
+        let mut k = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        for _ in 0..3 {
+            let child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            k.child = Some(child);
+            k.kill_hung();
+            let child = k.child.take().expect("still ours");
+            exits(&mut k, child);
+        }
+        assert_eq!(
+            k.crashes.hang_count(now()),
+            3,
+            "three kills of a hung start"
+        );
+        assert_eq!(k.crashes.rollback_due(now()), Some(3));
+        // a SIGKILL that was not init's: a failed start, not a hung one
+        let mut oom = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        for _ in 0..3 {
+            let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            child.kill().unwrap();
+            exits(&mut oom, child);
+        }
+        assert_eq!(oom.crashes.hang_count(now()), 0);
+        assert_eq!(oom.crashes.count(now()), 3);
+        assert_eq!(oom.crashes.rollback_due(now()), None);
+        // an exit of the environment is neither
+        let mut env = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        for _ in 0..3 {
+            let child = Command::new("/bin/sh")
+                .args(["-c", "exit 75"])
+                .spawn()
+                .unwrap();
+            exits(&mut env, child);
+        }
+        assert_eq!(env.crashes.rollback_due(now()), None);
     }
 
     #[test]

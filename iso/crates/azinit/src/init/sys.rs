@@ -93,7 +93,45 @@ pub fn sysctl(key: &str, value: &str) -> io::Result<()> {
 /// newline included: most keys accept it either way, but some (kernel.printk_devkmsg) count the
 /// newline and refuse a value without it.
 fn sysctl_at(root: &std::path::Path, key: &str, value: &str) -> io::Result<()> {
-    std::fs::write(root.join(key.replace('.', "/")), format!("{value}\n"))
+    write_sysctl(&root.join(key.replace('.', "/")), value)
+}
+
+/// The value as one line into the sysctl file `path`.
+fn write_sysctl(path: &std::path::Path, value: &str) -> io::Result<()> {
+    std::fs::write(path, format!("{value}\n"))
+}
+
+/// `echo value > /proc/sys/net/<family>/conf/<iface>/<key>`: a setting of one interface
+/// (`family` `ipv4` or `ipv6`). The interface's name is ONE path component whatever dots it has
+/// (`eth0.100` is a VLAN link; [`sysctl`] reads dots as slashes and would write `eth0/100`); a name
+/// with a slash, an empty one, `.` and `..` are refused.
+pub fn sysctl_iface(family: &str, iface: &str, key: &str, value: &str) -> io::Result<()> {
+    sysctl_iface_at(std::path::Path::new("/proc/sys"), family, iface, key, value)
+}
+
+/// [`sysctl_iface`] under `root` (the tests use a temporary directory).
+fn sysctl_iface_at(
+    root: &std::path::Path,
+    family: &str,
+    iface: &str,
+    key: &str,
+    value: &str,
+) -> io::Result<()> {
+    if iface.is_empty() || iface == "." || iface == ".." || iface.contains(['/', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{iface:?} is no interface name"),
+        ));
+    }
+    write_sysctl(
+        &root
+            .join("net")
+            .join(family)
+            .join("conf")
+            .join(iface)
+            .join(key),
+        value,
+    )
 }
 
 pub fn write_file(path: &str, value: &str) -> io::Result<()> {
@@ -595,5 +633,33 @@ mod tests {
         sysctl_at(dir.path(), "kernel.printk_devkmsg", "on").unwrap();
         let written = std::fs::read_to_string(dir.path().join("kernel/printk_devkmsg")).unwrap();
         assert_eq!(written, "on\n");
+    }
+
+    /// REVIEW28 X-DELTA-NODE-DATA-26: a setting of one interface goes to a path whose interface
+    /// component keeps its dots (`eth0.100`, a VLAN link: `sysctl`'s dots-as-slashes would write
+    /// `eth0/100`), and a name that is a path - a slash, `..`, empty - is refused, not written.
+    #[test]
+    fn x_delta_node_data_26_an_interface_setting_keeps_the_dots_of_its_name_and_refuses_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        for iface in ["eth0", "eth0.100"] {
+            std::fs::create_dir_all(dir.path().join("net/ipv6/conf").join(iface)).unwrap();
+            sysctl_iface_at(dir.path(), "ipv6", iface, "accept_ra", "0").unwrap();
+            let got = std::fs::read_to_string(
+                dir.path()
+                    .join("net/ipv6/conf")
+                    .join(iface)
+                    .join("accept_ra"),
+            )
+            .unwrap();
+            assert_eq!(got, "0\n", "{iface}");
+        }
+        for bad in ["", ".", "..", "../x", "eth0/../../kernel", "a\0b"] {
+            let err = sysctl_iface_at(dir.path(), "ipv6", bad, "accept_ra", "0").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        assert!(
+            !dir.path().join("kernel").exists(),
+            "nothing was written outside"
+        );
     }
 }
