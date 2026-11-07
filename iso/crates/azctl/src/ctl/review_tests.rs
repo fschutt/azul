@@ -1579,3 +1579,157 @@ fn azctls_signed_requests_go_through_azinits_sender_with_the_same_answers() {
         "testing::send is azinit's sender"
     );
 }
+
+// ---- LANE-3-2: block placement of a block with no parity of its own ------------------------------------
+
+fn block_km(k: u32, m: u32) -> azlin_proto::control::Block {
+    azlin_proto::control::Block {
+        id: 1,
+        name: "b1".into(),
+        endpoint: "http://127.0.0.1:9001".into(),
+        box_pubkey: String::new(),
+        k,
+        m,
+        created_at: 1_759_000_000,
+        backend: "local".into(),
+    }
+}
+
+/// Server `id` of block 1 at `slot`, in datacenter `dc` (none: not recorded).
+fn at(id: i64, slot: u32, dc: Option<&str>) -> azlin_proto::control::Node {
+    azlin_proto::control::Node {
+        datacenter: dc.map(String::from),
+        ..node(id, 1, slot, &format!("n{id}"))
+    }
+}
+
+/// A cluster is a 1+0 block with one slot that further servers join past. `block placement` printed
+/// the slot verdict of it: "does NOT survive the loss of one datacenter: a 1+0 block has no parity"
+/// for six servers in three datacenters, where the watcher (dc_loss_claim, P2-2) makes no such
+/// claim. The document and the text now say what the claim says.
+#[test]
+fn lane_3_2_a_block_without_parity_in_three_datacenters_is_not_said_to_lose_data_with_one() {
+    let b = block_km(1, 0);
+    let nodes: Vec<_> = (0..6)
+        .map(|i| {
+            at(
+                i + 1,
+                u32::try_from(i).unwrap(),
+                Some(["dc-a", "dc-b", "dc-c"][usize::try_from(i % 3).unwrap()]),
+            )
+        })
+        .collect();
+    let d = super::fleet::placement_doc(&b, &nodes, true);
+    assert_eq!(
+        d.dc_loss_claim, None,
+        "three datacenters: the map's own rule decides"
+    );
+    assert_eq!(
+        d.dc_loss_claim,
+        azlin_proto::control::dc_loss_claim(&b, &nodes)
+    );
+    assert!(
+        !d.warnings.iter().any(|w| w.contains("does NOT survive")),
+        "{:?}",
+        d.warnings
+    );
+    assert!(
+        d.verdict.contains("6 server(s) in 3 datacenter(s)") && d.verdict.contains("no claim"),
+        "{}",
+        d.verdict
+    );
+    let text = super::fleet::placement_text(&d);
+    assert!(
+        text.contains("survives the loss of one datacenter: no claim"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("one piece of every chunk per slot"),
+        "{text}"
+    );
+    // the claim is in the document a consumer reads, as null
+    let v = serde_json::to_value(&d).unwrap();
+    assert!(
+        v["dc_loss_claim"].is_null() && v.get("dc_loss_claim").is_some(),
+        "{v}"
+    );
+}
+
+/// Fewer than three datacenters among the servers of such a block certainly cannot survive the
+/// loss of one: the warning stays, in the claim's words and not the slot's.
+#[test]
+fn lane_3_2_a_block_without_parity_in_two_datacenters_is_said_to_lose_data_with_one() {
+    let b = block_km(1, 0);
+    let nodes = vec![
+        at(1, 0, Some("dc-a")),
+        at(2, 1, Some("dc-a")),
+        at(3, 2, Some("dc-b")),
+    ];
+    let d = super::fleet::placement_doc(&b, &nodes, true);
+    assert_eq!(d.dc_loss_claim, Some(false));
+    assert!(
+        d.warnings
+            .iter()
+            .any(|w| w.contains("does NOT survive") && w.contains("3 server(s) in 2 datacenter(s)")),
+        "{:?}",
+        d.warnings
+    );
+    assert!(
+        !d.verdict.contains("losing any piece loses data"),
+        "the slot layout's sentence is no statement about a cluster: {}",
+        d.verdict
+    );
+    assert!(super::fleet::placement_text(&d).contains("survives the loss of one datacenter: NO"));
+}
+
+/// A server whose datacenter is not recorded makes no claim either way, and says which.
+#[test]
+fn lane_3_2_a_server_without_a_datacenter_makes_a_block_without_parity_claim_nothing() {
+    let b = block_km(1, 0);
+    let nodes = vec![
+        at(1, 0, Some("dc-a")),
+        at(2, 1, None),
+        at(3, 2, Some("dc-b")),
+    ];
+    let d = super::fleet::placement_doc(&b, &nodes, true);
+    assert_eq!(d.dc_loss_claim, None);
+    assert!(
+        !d.warnings.iter().any(|w| w.contains("does NOT survive")),
+        "{:?}",
+        d.warnings
+    );
+    assert!(
+        d.verdict.contains("n2") && d.verdict.contains("sync-datacenters"),
+        "{}",
+        d.verdict
+    );
+}
+
+/// A block with parity is judged by its slots as before: two of three pieces in one datacenter
+/// lose a chunk with that datacenter, and the claim is the same answer.
+#[test]
+fn lane_3_2_a_block_with_parity_is_still_judged_by_its_slots() {
+    let b = block_km(2, 1);
+    let nodes = vec![
+        at(1, 0, Some("dc-a")),
+        at(2, 1, Some("dc-a")),
+        at(3, 2, Some("dc-b")),
+    ];
+    let d = super::fleet::placement_doc(&b, &nodes, true);
+    assert!(!d.survives_datacenter_loss);
+    assert_eq!(d.dc_loss_claim, Some(false));
+    assert!(
+        d.warnings.iter().any(|w| w.contains("does NOT survive")),
+        "{:?}",
+        d.warnings
+    );
+    let spread = vec![
+        at(1, 0, Some("dc-a")),
+        at(2, 1, Some("dc-b")),
+        at(3, 2, Some("dc-c")),
+    ];
+    let ok = super::fleet::placement_doc(&b, &spread, true);
+    assert!(ok.survives_datacenter_loss && ok.dc_loss_claim == Some(true));
+    assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+    assert!(super::fleet::placement_text(&ok).contains("one piece of every chunk per slot"));
+}

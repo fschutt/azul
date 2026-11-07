@@ -1063,7 +1063,6 @@ const SETTERS: &[Allow] = &[
         CONVERT,
     ),
     Allow::exactly("iso/crates/azctl/src/ctl/relkey.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/map.rs", BY_HAND, 1, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/archive.rs", BY_HAND, 1, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/prices.rs", BY_HAND, 2, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/secrets.rs", BY_HAND, 1, CONVERT),

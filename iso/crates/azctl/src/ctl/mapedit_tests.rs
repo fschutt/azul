@@ -162,6 +162,94 @@ fn the_survival_bound_is_what_the_real_placement_reaches() {
     }
 }
 
+/// REVIEW28 X-AR2-O3: "what the layout survives" has two implementations - the editor's closed
+/// form (`mapedit::survival`, a prediction before anything is placed) and the measurement over the
+/// real placements (`diff::survival`) - with two result types, and the pinned maps above are the
+/// only place they were held to each other. Swept here over servers 1..=6 in 1..=3 datacenters
+/// (round robin), disks per server, the starting rules, and a share on some disks: the prediction
+/// is never more optimistic than the measurement (it may be more careful where the real placement
+/// happens to stay under the rule's limit), a map the measurement cannot place is not predicted
+/// placeable, and a disk that takes no data takes no part in either.
+#[test]
+fn x_ar2_o3_the_editors_prediction_is_never_more_optimistic_than_the_measurement() {
+    let rules = [
+        Rule::ONE_SERVER,
+        Rule::THREE_SERVERS,
+        Rule::THREE_DCS_ONE_SERVER,
+        Rule::THREE_DCS_TWO_SERVERS,
+    ];
+    let mut compared = 0usize;
+    for rule in rules {
+        for servers in 1..=6usize {
+            for dcs in 1..=3usize.min(servers) {
+                for disks in [1u32, 2, 4, 12] {
+                    for shared in [false, true] {
+                        // servers dealt out to the datacenters in turn
+                        let mut layout: Vec<Vec<u32>> = vec![Vec::new(); dcs];
+                        for s in 0..servers {
+                            layout[s % dcs].push(disks);
+                        }
+                        let refs: Vec<&[u32]> = layout.iter().map(Vec::as_slice).collect();
+                        let mut m = map_of(rule, &refs);
+                        if shared {
+                            // every third disk takes half a share, every seventh none
+                            for (i, k) in m.disks.iter_mut().enumerate() {
+                                if i % 7 == 6 {
+                                    k.weight_milli = 0;
+                                } else if i % 3 == 2 {
+                                    k.weight_milli = 500;
+                                }
+                            }
+                        }
+                        let what = format!(
+                            "{} over {servers} server(s) in {dcs} datacenter(s), {disks} disk(s) each{}",
+                            m.rule.name(),
+                            if shared { ", shares 0 and half" } else { "" }
+                        );
+                        let ours = survival(&m);
+                        let real = match diff::plan(None, &m) {
+                            Ok(p) => p.survival,
+                            Err(_) => {
+                                assert!(
+                                    !ours.placeable,
+                                    "{what}: predicted placeable, the placement refuses it"
+                                );
+                                continue;
+                            }
+                        };
+                        compared += 1;
+                        assert!(
+                            ours.placeable,
+                            "{what}: placed, but predicted not placeable"
+                        );
+                        assert!(!ours.disk || real.survives_disk, "{what}: a disk");
+                        assert!(!ours.server || real.survives_server, "{what}: a server");
+                        assert!(!ours.dc || real.survives_dc, "{what}: a datacenter");
+                        assert!(
+                            ours.per_server >= real.max_per_server,
+                            "{what}: pieces per server {} predicted, {} reached",
+                            ours.per_server,
+                            real.max_per_server
+                        );
+                        assert!(
+                            ours.per_dc >= real.max_per_dc,
+                            "{what}: pieces per datacenter {} predicted, {} reached",
+                            ours.per_dc,
+                            real.max_per_dc
+                        );
+                        // a rule that had to be loosened is said so by both
+                        assert!(
+                            real.relaxed_groups == 0 || ours.loosened,
+                            "{what}: the placement loosened the rule, the prediction did not"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared >= 100, "the sweep compared {compared} maps");
+}
+
 #[test]
 fn every_starting_rule_says_what_it_survives_on_the_map_at_hand() {
     let m = map_of(Rule::ONE_SERVER, &[&[12, 12, 12]]);

@@ -2448,7 +2448,7 @@ pub async fn sync_datacenters(
     Ok(changed)
 }
 
-/// The production placement (DECISIONS-2026-10-10): 4+2 over 3 datacenters, 2 pieces each.
+/// The production placement (planning/architecture.md §2.10): 4+2 over 3 datacenters, 2 pieces each.
 pub const PRODUCTION_LAYOUT: &str = "4+2 over 3 datacenters, 2 pieces each";
 
 /// `block placement <block>`'s document: where the block's pieces live and the loud warnings
@@ -2462,7 +2462,13 @@ pub struct BlockPlacement {
     pub slots: Vec<azlin_proto::control::SlotPlace>,
     pub per_datacenter: std::collections::BTreeMap<String, u32>,
     pub max_per_datacenter: u32,
+    /// The slot layout's verdict (one piece of every chunk per slot).
     pub survives_datacenter_loss: bool,
+    /// What the watcher claims about losing one datacenter ([`azlin_proto::control::dc_loss_claim`]):
+    /// `true` it certainly survives, `false` it certainly does not, none when the rows do not say.
+    /// For a block with no parity of its own this, not the slot layout, is the statement
+    /// (REVIEW28 LANE-3-2).
+    pub dc_loss_claim: Option<bool>,
     pub verdict: String,
     pub production_rule: String,
     pub follows_production_rule: bool,
@@ -2476,14 +2482,69 @@ pub struct PlacementDoc {
     pub blocks: Vec<BlockPlacement>,
 }
 
+/// What `block placement` says of a block with no parity of its own (stage 0's 1+0 that a
+/// cluster's servers join past its slots): its slot is no statement about it, the cluster map
+/// places 4+2 over all of its servers ([`azlin_proto::control::dc_loss_claim`]).
+fn no_parity_verdict(block: &Block, nodes: &[Node], claim: Option<bool>) -> String {
+    let servers: Vec<&Node> = nodes.iter().filter(|n| n.block_id == block.id).collect();
+    let unknown: Vec<&str> = servers
+        .iter()
+        .filter(|n| azlin_proto::control::failure_domain(n).is_none())
+        .map(|n| n.name.as_str())
+        .collect();
+    let domains: std::collections::BTreeSet<String> = servers
+        .iter()
+        .filter_map(|n| azlin_proto::control::failure_domain(n))
+        .collect();
+    let (data, parity) = (
+        azlin_proto::placement::DATA_SHARDS,
+        azlin_proto::placement::PARITY_SHARDS,
+    );
+    let needed = azlin_proto::placement::SHARDS.div_ceil(parity);
+    if servers.is_empty() {
+        format!("a {}+0 block without a server: nothing to claim", block.k)
+    } else if claim == Some(false) {
+        format!(
+            "{} server(s) in {} datacenter(s): the cluster map places {}+{parity} over all of them, at most {parity} pieces of a chunk in one datacenter, so fewer than {needed} datacenters cannot survive the loss of one",
+            servers.len(),
+            domains.len(),
+            data
+        )
+    } else if !unknown.is_empty() {
+        format!(
+            "datacenter unknown for {}: no claim of datacenter redundancy (`azctl node sync-datacenters`)",
+            unknown.join(", ")
+        )
+    } else {
+        format!(
+            "{} server(s) in {} datacenter(s): the cluster map places {}+{parity} over all of them under its own rule, which this command does not read: no claim",
+            servers.len(),
+            domains.len(),
+            data
+        )
+    }
+}
+
 /// `block placement <block>`: the placement and the loud warnings (wrong layout, unknown
-/// datacenters, too many pieces in one).
-pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> BlockPlacement {
+/// datacenters, too many pieces in one). A block with parity is judged by its slots, as always; a
+/// block with no parity of its own is judged by the watcher's claim, which looks at all its
+/// servers: the slot verdict of a 1+0 block said "does NOT survive" of a cluster of three
+/// servers in three datacenters, while the watcher (rightly) made no such claim
+/// (REVIEW28 LANE-3-2, P2-2).
+pub fn placement_doc(block: &Block, nodes: &[Node], trial: bool) -> BlockPlacement {
+    let p = azlin_proto::control::placement(block, nodes);
+    let claim = azlin_proto::control::dc_loss_claim(block, nodes);
+    let laid_out = block.m > 0;
+    let verdict = if laid_out {
+        p.verdict.clone()
+    } else {
+        no_parity_verdict(block, nodes, claim)
+    };
     let mut warnings = Vec::new();
-    if !p.survives_datacenter_loss {
+    if (laid_out && !p.survives_datacenter_loss) || (!laid_out && claim == Some(false)) {
         warnings.push(format!(
-            "block {} does NOT survive the loss of one datacenter: {}",
-            p.block, p.verdict
+            "block {} does NOT survive the loss of one datacenter: {verdict}",
+            p.block
         ));
     }
     let domains = p
@@ -2506,7 +2567,8 @@ pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> BlockP
         per_datacenter: p.per_datacenter.clone(),
         max_per_datacenter: p.max_per_datacenter,
         survives_datacenter_loss: p.survives_datacenter_loss,
-        verdict: p.verdict.clone(),
+        dc_loss_claim: claim,
+        verdict,
         production_rule: PRODUCTION_LAYOUT.to_string(),
         follows_production_rule: production,
         warnings,
@@ -2514,12 +2576,19 @@ pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> BlockP
 }
 
 /// The text of `block placement`.
-pub fn placement_text(p: &azlin_proto::control::Placement, warnings: &[String]) -> String {
-    let mut t = format!(
-        "block {} ({}+{}): one piece of every chunk per slot\n",
-        p.block, p.k, p.m
-    );
-    for s in &p.slots {
+pub fn placement_text(d: &BlockPlacement) -> String {
+    let mut t = if d.m > 0 {
+        format!(
+            "block {} ({}+{}): one piece of every chunk per slot\n",
+            d.block, d.k, d.m
+        )
+    } else {
+        format!(
+            "block {} ({}+{}): no parity of its own; the cluster map places chunks over all its servers\n",
+            d.block, d.k, d.m
+        )
+    };
+    for s in &d.slots {
         t.push_str(&format!(
             "  slot {:<2} {:<10} site {:<10} datacenter {}\n",
             s.slot,
@@ -2529,19 +2598,28 @@ pub fn placement_text(p: &azlin_proto::control::Placement, warnings: &[String]) 
         ));
     }
     t.push_str("pieces per datacenter:\n");
-    for (d, c) in &p.per_datacenter {
-        t.push_str(&format!("  {d:<24} {c}\n"));
+    for (dc, c) in &d.per_datacenter {
+        t.push_str(&format!("  {dc:<24} {c}\n"));
     }
-    t.push_str(&format!(
-        "survives the loss of one datacenter: {}\n  {}\n",
-        if p.survives_datacenter_loss {
+    // a block with parity answers yes or no from its slots; one without, from the claim
+    let answer = if d.m > 0 {
+        if d.survives_datacenter_loss {
             "yes"
         } else {
             "NO"
-        },
-        p.verdict
+        }
+    } else {
+        match d.dc_loss_claim {
+            Some(true) => "yes",
+            Some(false) => "NO",
+            None => "no claim",
+        }
+    };
+    t.push_str(&format!(
+        "survives the loss of one datacenter: {answer}\n  {}\n",
+        d.verdict
     ));
-    for w in warnings {
+    for w in &d.warnings {
         t.push_str(&format!("WARNING: {w}\n"));
     }
     t

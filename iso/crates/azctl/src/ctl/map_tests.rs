@@ -400,7 +400,17 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
         );
         // settled under the drain's epoch: the plan goes through
         beat(now, drain_epoch).await;
-        apply().await.expect("a settled drain goes out");
+        let plan = apply().await.expect("a settled drain goes out");
+        // and it names what it publishes (X-AR4-25): the map of the cluster, a database record
+        assert!(plan.destructive && plan.dry_run, "{plan:?}");
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(
+            plan.targets[0].kind,
+            super::target::TargetKind::Database,
+            "{:?}",
+            plan.targets
+        );
+        assert!(plan.targets[0].words.contains("eu1"), "{:?}", plan.targets);
         // the same report, but stale: nobody vouches for it any more
         beat(now - 3_600, drain_epoch).await;
         let why = apply().await.expect_err("a stale report let the disk out");
@@ -824,7 +834,7 @@ fn every_disk_that_stays_in_burn_in_is_named_with_why() {
     assert!(notes[3].contains("disk 16"), "{}", notes[3]);
 }
 
-/// `map apply` signs no third placement change while two are unsettled (monetization5 §2.2): an
+/// `map apply` signs no third placement change while two are unsettled (planning/architecture.md §2.11): an
 /// epoch is settled once every live node reported every group in place under it or a later one;
 /// a node that never settled holds every epoch open.
 #[test]
@@ -1217,6 +1227,59 @@ fn apply_publishes_only_the_previewed_draft() {
         if let Err(e) = planned {
             let e = format!("{e:#}");
             assert!(!e.contains("changed after it was previewed"), "{e}");
+        }
+    });
+}
+
+/// REVIEW28 X-AR1-18 (R14): a window shows a preview, waits for a person and runs later, and the
+/// draft can change in between. The typed `map apply` the window calls refuses a request that
+/// names no draft (`None`, or an empty fingerprint) before it reads, signs or publishes anything:
+/// before, `None` passed `same_as_planned` and published whatever the draft was by then. The right
+/// fingerprint is not refused for being absent, and another is refused as before.
+#[test]
+fn x_ar1_18_the_typed_map_apply_publishes_nothing_for_a_request_without_the_previews_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let previewed = Draft::on(None, "eu1", 1_000);
+        map::save_draft("trial", &previewed).unwrap();
+        let shown = map::draft_hash(&previewed);
+        let published = || async {
+            ctl.client
+                .query("select count(*) as n from cluster_maps", vec![])
+                .await
+                .unwrap()
+                .first()
+                .map(|r| r.i64("n"))
+        };
+        for none in [None, Some("")] {
+            let e = super::mapedit::apply(&ctl, "trial", 1, none)
+                .await
+                .expect_err("a request without the preview's fingerprint");
+            assert_eq!(super::out::kind_of(&e), super::out::REFUSED);
+            let said = format!("{e:#}");
+            assert!(said.contains("names no draft_hash"), "{none:?}: {said}");
+            assert_eq!(published().await, Some(0), "{none:?}: nothing published");
+            assert!(
+                map::load_draft("trial").unwrap().is_some(),
+                "the draft stays"
+            );
+        }
+        // another draft than the previewed one: refused as before
+        let e = super::mapedit::apply(&ctl, "trial", 1, Some("not-the-hash"))
+            .await
+            .expect_err("another draft");
+        assert!(
+            format!("{e:#}").contains("changed after it was previewed"),
+            "{e:#}"
+        );
+        // the previewed one is not refused for being unnamed: whatever stops it now is another reason
+        if let Err(e) = super::mapedit::apply(&ctl, "trial", 1, Some(&shown)).await {
+            let said = format!("{e:#}");
+            assert!(!said.contains("names no draft_hash"), "{said}");
+            assert!(!said.contains("changed after it was previewed"), "{said}");
         }
     });
 }

@@ -136,10 +136,7 @@ fn block_placement_without_a_block_is_every_blocks() {
         .collect();
     let b = block(1, "b1");
     let doc = super::fleet::PlacementDoc {
-        blocks: vec![super::fleet::placement_doc(
-            &azlin_proto::control::placement(&b, &nodes),
-            true,
-        )],
+        blocks: vec![super::fleet::placement_doc(&b, &nodes, true)],
     };
     let v = serde_json::to_value(&doc).unwrap();
     assert_eq!(v["blocks"][0]["block"], "b1");

@@ -34,6 +34,7 @@ use super::control::Ctl;
 use super::env::Env;
 use super::keychain;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
 
@@ -1536,15 +1537,21 @@ pub async fn apply(
         plan.gate.clear();
         plan.ok = plan.error.is_none();
     }
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "map apply",
         dry_run,
         format!(
             "sign and publish cluster {} epoch {}",
             d.map.cluster, d.map.epoch
         ),
+        Targets::one(Target::own(
+            TargetKind::Database,
+            format!(
+                "cluster {}'s published map: epoch {} is added to the control database and every node takes it on its next poll",
+                d.map.cluster, d.map.epoch
+            ),
+        )),
     );
-    a.destructive = true;
     a.steps = vec![
         format!("check the draft against epoch {}", plan.from_epoch),
         format!("sign epoch {} with the map key", plan.to_epoch),

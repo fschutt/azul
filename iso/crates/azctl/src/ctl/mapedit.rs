@@ -29,7 +29,7 @@ use azinit::util::now;
 
 use super::control::Ctl;
 use super::map::{self, Draft};
-use super::out::Action;
+use super::out::{self, Action};
 use super::rebalance::RebalanceDoc;
 
 /// A gigabyte as the map counts disk sizes (10^9 bytes).
@@ -1550,12 +1550,23 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
 }
 
 /// Signs and publishes `env`'s draft (the operator confirmed its preview): `map apply --yes`.
+/// `planned` is the preview's [`Preview::draft_hash`] and is not optional: a window shows a
+/// preview, waits for a person, and runs later, and the draft can change in between (another
+/// window, a second operator). The run applies what was confirmed or nothing, and a request that
+/// names no draft is no confirmation of one (REVIEW28 X-AR1-18, R14).
 pub async fn apply(
     ctl: &Ctl,
     env: &str,
     link: u64,
     planned: Option<&str>,
 ) -> anyhow::Result<Action> {
+    let Some(planned) = planned.filter(|h| !h.is_empty()) else {
+        return Err(out::err(
+            out::REFUSED,
+            "map apply names no draft_hash: it publishes the draft its preview showed, so the request carries the preview's fingerprint",
+        ));
+    };
+    let planned = Some(planned);
     let cluster = cluster_of(map::load_draft(env)?.as_ref());
     map::apply(
         ctl,

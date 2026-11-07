@@ -425,7 +425,7 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ArchiveCmd,
     },
-    /// Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV
+    /// Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV
     /// export, the evidence, the rates, the deadlines, the costs, a projection.
     Finance {
         #[command(subcommand)]
@@ -4325,25 +4325,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let trial = !env::Env::of(&e).is_live();
                     let placed: Vec<_> = blocks
                         .iter()
-                        .map(|b| {
-                            let p = azlin_proto::control::placement(b, &nodes);
-                            let doc = fleet::placement_doc(&p, trial);
-                            (p, doc)
-                        })
+                        .map(|b| fleet::placement_doc(b, &nodes, trial))
                         .collect();
                     let text = || {
                         placed
                             .iter()
-                            .map(|(p, d)| fleet::placement_text(p, &d.warnings))
+                            .map(fleet::placement_text)
                             .collect::<Vec<_>>()
                             .join("\n")
                     };
-                    let warned = placed.iter().any(|(_, d)| !d.warnings.is_empty());
+                    let warned = placed.iter().any(|d| !d.warnings.is_empty());
                     match (block, placed.first()) {
-                        (Some(_), Some((_, doc))) => out::emit(doc, |_| text())?,
+                        (Some(_), Some(doc)) => out::emit(doc, |_| text())?,
                         _ => {
                             let doc = fleet::PlacementDoc {
-                                blocks: placed.iter().map(|(_, d)| d.clone()).collect(),
+                                blocks: placed.clone(),
                             };
                             out::emit(&doc, |_| text())?;
                         }
