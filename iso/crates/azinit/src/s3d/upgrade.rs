@@ -41,9 +41,9 @@ use super::Node;
 use crate::util::durable::{Durable, DurableFile};
 use crate::util::now;
 
-pub const NEXT_DIR: &str = "/run/azlin/next";
+pub const NEXT_DIR: &str = crate::contract::files::next::DIR;
 /// The downgrade permission in [`NEXT_DIR`], when the operator allowed this version below the floor.
-pub const DOWNGRADE_FILE: &str = "downgrade.sig";
+pub const DOWNGRADE_FILE: &str = crate::contract::files::next::DOWNGRADE;
 
 /// A release that passed its checks, ready to hand over.
 pub struct Plan {
@@ -358,12 +358,12 @@ pub fn jitter(random: [u8; 8]) -> Duration {
 }
 
 /// The files s3d leaves in [`NEXT_DIR`] for init, which checks them all again.
-pub const MANIFEST_FILE: &str = "manifest.json";
-pub const MANIFEST_SIG_FILE: &str = "manifest.sig";
+pub const MANIFEST_FILE: &str = crate::contract::files::next::MANIFEST;
+pub const MANIFEST_SIG_FILE: &str = crate::contract::files::next::MANIFEST_SIG;
 /// The image's phone approvals, one after the other (each ends with its `sig=` line).
-pub const APPROVALS_FILE: &str = "approvals";
+pub const APPROVALS_FILE: &str = crate::contract::files::next::APPROVALS;
 /// The approver lists of the control database, as JSON `[{"seq","doc","sigs"}]`.
-pub const APPROVERS_FILE: &str = "approvers.json";
+pub const APPROVERS_FILE: &str = crate::contract::files::next::APPROVERS;
 
 /// The PCI functions of this machine from sysfs (`<root>/bus/pci/devices/*/class` and the name
 /// of each `driver` link): what check 5 holds an image's drivers to. Absent when sysfs has no PCI
@@ -548,7 +548,7 @@ pub async fn stage(
     };
     azlin_proto::image::check_kernel(&checked.manifest, &kernel)?;
     std::fs::create_dir_all(NEXT_DIR).map_err(|e| format!("{NEXT_DIR}: {e}"))?;
-    let staged = PathBuf::from(NEXT_DIR).join("kernel");
+    let staged = PathBuf::from(NEXT_DIR).join(crate::contract::files::next::KERNEL);
     crate::util::durable::DurableFile::new(&staged)
         .replace(&kernel)
         .map_err(|e| format!("{}: {e}", staged.display()))?;
@@ -603,7 +603,7 @@ pub(crate) async fn drain(node: &Node) {
 /// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
 pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     if super::platform::Platform::current().under_init() {
-        let ready = PathBuf::from(NEXT_DIR).join("ready");
+        let ready = PathBuf::from(NEXT_DIR).join(crate::contract::files::next::READY);
         crate::util::durable::DurableFile::new(&ready)
             .replace(plan.version.as_bytes())
             .map_err(|e| format!("{}: {e}", ready.display()))?;
@@ -613,7 +613,7 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
         );
         // init stages the other slot and kexecs. If it cannot, it leaves `failed`, and the loop
         // tries again later.
-        let failed = PathBuf::from(NEXT_DIR).join("failed");
+        let failed = PathBuf::from(NEXT_DIR).join(crate::contract::files::next::FAILED);
         for _ in 0..600 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if failed.exists() {

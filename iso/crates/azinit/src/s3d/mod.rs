@@ -68,6 +68,7 @@ use self::control::Control;
 use self::ec::Layout;
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
+use crate::contract::exit::Fault;
 use crate::util::now;
 
 /// The control URL compiled into the image. Dev builds may override it from `node.toml`.
@@ -1652,11 +1653,13 @@ fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let a = parse_args(&args)?;
+    // a node.toml that does not read or parse ends the run as EX_CONFIG: a fault of the
+    // configuration, never one init counts toward a rollback of the release (REVIEW28 B5-4, X-AR4-1)
     let mut cfg = NodeToml::parse(
         &std::fs::read_to_string(&a.node_toml)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?,
+            .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
     )
-    .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?;
+    .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?;
     let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
@@ -1813,15 +1816,18 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let platform = platform::Platform::init(cfg.dev.virtual_disks);
     log::info!(target: "azlin::platform", "platform: {platform:?}");
     let dirs = data_dirs_at_start(&cfg, &a, platform.is_process());
-    anyhow::ensure!(
-        !dirs.is_empty(),
-        "no data directories (node.toml data_dirs or --data-dir)"
-    );
+    if dirs.is_empty() {
+        return Err(Fault::config(
+            "no data directories (node.toml data_dirs or --data-dir)",
+        ));
+    }
     let node_id = cfg.node_id;
     let name = format!("n{node_id}");
-    let dirs = usable_data_dirs(dirs)?;
+    // a data directory that is missing or not this node's is the environment's fault (EX_TEMPFAIL):
+    // init restarts s3d with its backoff and does not count it toward a rollback
+    let dirs = usable_data_dirs(dirs).map_err(Fault::environment_err)?;
     // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
-    let dirs = owner::owned_dirs(dirs, cfg.node_id)?;
+    let dirs = owner::owned_dirs(dirs, cfg.node_id).map_err(Fault::environment_err)?;
     // process mode's disk size, read once (store::disk_total)
     store::disk_totals_from_env(&dirs, platform);
     // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
@@ -1829,7 +1835,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's TLS key, ...), never on whichever data disk happened to mount first
     let meta_cfg = mounted_meta(&cfg.meta);
     if let Some(ssd) = meta_cfg.dir.as_deref().filter(|d| !d.trim().is_empty()) {
-        owner::check_meta(std::path::Path::new(ssd), cfg.node_id)?;
+        owner::check_meta(std::path::Path::new(ssd), cfg.node_id)
+            .map_err(Fault::environment_err)?;
     }
     let meta_paths = placed::meta_paths(&meta_cfg, &dirs);
     let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
@@ -1939,10 +1946,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
             "state the node must not forget does not read: {}; s3d does not start",
             unreadable.join("; ")
         );
-        anyhow::bail!(
+        return Err(Fault::environment(format!(
             "state the node must not forget does not read: {}",
             unreadable.join("; ")
-        );
+        )));
     }
     let control = Arc::new(control);
     control.start().await;
@@ -1955,10 +1962,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    anyhow::ensure!(
-        control.is_loaded() && control.get().my_node.is_some(),
-        "control plane never answered: is node {node_id} registered?"
-    );
+    if !(control.is_loaded() && control.get().my_node.is_some()) {
+        // the environment (the network, the control database) is not ready: EX_TEMPFAIL
+        return Err(Fault::environment(format!(
+            "control plane never answered: is node {node_id} registered?"
+        )));
+    }
 
     // the release floor: what runs now raises it
     let floor_path = home.file(state::StateFile::ReleaseFloor);
@@ -2687,7 +2696,7 @@ const START_STEP_BUDGET: Duration = Duration::from_secs(20 * 60);
 
 /// sysexits' EX_SOFTWARE: a start that hangs is a fault of the release (init counts it toward the
 /// rollback, as any exit before), never "the environment" (EX_TEMPFAIL, 75).
-const EXIT_START_HUNG: i32 = 70;
+const EXIT_START_HUNG: i32 = crate::contract::exit::EX_SOFTWARE;
 
 /// Ends the process when a step of the start lasts past [`START_STEP_BUDGET`]: a thread that looks
 /// every 5 seconds until the start is over ([`StartWatch::done`]) or fails (dropped).

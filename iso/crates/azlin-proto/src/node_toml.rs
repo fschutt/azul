@@ -7,6 +7,244 @@ pub const META_LABEL: &str = "azlin-meta";
 /// One definition for init and azctl (ARCH27 K1 PATTERN: the path was written three times).
 pub const META_MOUNT: &str = "/data/azlin-meta";
 
+/// The label rule of a node's disks, in one place (REVIEW28 X-AR4-4 and X-AR4-5, ARCH28 RF28 step
+/// 4). It had five owners that agreed by spelling: init's `valid_data_label` and its format
+/// refusals, s3d's `next_data_label`, the literal `"AZLINESP"` in two Rust files and three scripts,
+/// the rescue script's position counter, and `DATA_START` against the image's size; and "blank"
+/// had two definitions (init read the first 64 KiB of a disk, the rescue script the first and last
+/// MiB). Init, s3d, azctl and `iso/image/provision-rescue.sh` read these; the script's copy is held
+/// to them by `labels_pair` (azinit `contract`).
+pub mod labels {
+    use crate::units::ByteSize;
+
+    /// The FAT label of the ESP (the image's `mkdisk.sh`, init's lookup, the rescue script).
+    pub const ESP: &str = "AZLINESP";
+    /// The prefix of a data disk's XFS label: `azlin-data<N>`.
+    pub const DATA_PREFIX: &str = "azlin-data";
+    /// The metadata SSD's XFS label.
+    pub const META: &str = super::META_LABEL;
+    /// The GPT partition label of the boot disk's data partition (`BOOT_DATA=1`); its XFS label is
+    /// `azlin-data0` too.
+    pub const BOOT_DATA_PARTLABEL: &str = "azlin-data0";
+    /// The first sector (512 bytes each) of the boot disk's data partition, partition 3: 1 GiB. The
+    /// image (an ESP of 256 MiB behind two small partitions, 300 MiB in all) ends before it.
+    pub const DATA_START_SECTOR: u64 = 2_097_152;
+    /// A whole disk is blank when this many bytes at its start AND at its end read all zero. One
+    /// definition for init (which formats only a blank disk) and the rescue script (which formats
+    /// only a blank disk under `--keep-data`): init read the first 64 KiB, the script the first
+    /// and the last MiB, and a disk with ZFS or md metadata at its end passed init's check.
+    pub const BLANK_HEAD: ByteSize = ByteSize::mib(1);
+    /// The data labels are `azlin-data0` to `azlin-data99`.
+    pub const MAX_DATA_LABELS: u8 = 100;
+
+    /// Whether `end` (the first or the last [`BLANK_HEAD`] bytes of a whole disk) reads blank: all
+    /// zero. A shorter read is not enough to tell.
+    #[must_use]
+    pub fn end_is_blank(end: &[u8]) -> bool {
+        let n = BLANK_HEAD.to_usize();
+        end.len() >= n && end.iter().take(n).all(|b| *b == 0)
+    }
+
+    /// Whether a whole disk is blank: its first AND its last [`BLANK_HEAD`] bytes are zero. A new
+    /// disk reads that way; a disk with a partition table, a file system, a backup GPT, ZFS or md
+    /// metadata at its end or anybody's leftover data does not. init formats only such a disk, and
+    /// the rescue script's `all_zero` is this rule over the same number of bytes.
+    #[must_use]
+    pub fn disk_is_blank(head: &[u8], tail: &[u8]) -> bool {
+        end_is_blank(head) && end_is_blank(tail)
+    }
+
+    /// A data disk's XFS label: [`DATA_PREFIX`] and at most two more characters of
+    /// `A-Z a-z 0-9 _ -`. It becomes `/data/<label>`, and it comes from a superblock or from s3d's
+    /// `umount-<label>` request, so it is made only by [`DataLabel::parse`] and [`DataLabel::data`].
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct DataLabel(String);
+
+    impl DataLabel {
+        /// The label `label` spells, when it is a data disk's.
+        pub fn parse(label: &str) -> Option<DataLabel> {
+            label
+                .strip_prefix(DATA_PREFIX)
+                .filter(|rest| {
+                    rest.len() <= 2
+                        && rest
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+                .map(|_| DataLabel(label.to_string()))
+        }
+
+        /// `azlin-data<n>`; none from [`MAX_DATA_LABELS`] on.
+        pub fn data(n: u8) -> Option<DataLabel> {
+            (n < MAX_DATA_LABELS).then(|| DataLabel(format!("{DATA_PREFIX}{n}")))
+        }
+
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for DataLabel {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    /// The label a new data disk gets: the lowest `azlin-data<N>` (N below [`MAX_DATA_LABELS`])
+    /// that no label in `taken` is; none when all are taken. The rescue script numbers its disks
+    /// the same way (`plan_data_disks`).
+    pub fn lowest_free(taken: &[DataLabel]) -> Option<DataLabel> {
+        (0..MAX_DATA_LABELS)
+            .filter_map(DataLabel::data)
+            .find(|l| !taken.contains(l))
+    }
+
+    /// [`lowest_free`] over labels as they were read (`used`: any strings; one that is no data
+    /// label takes none).
+    pub fn lowest_free_of<S: AsRef<str>>(used: &[S]) -> Option<DataLabel> {
+        let taken: Vec<DataLabel> = used
+            .iter()
+            .filter_map(|u| DataLabel::parse(u.as_ref()))
+            .collect();
+        lowest_free(&taken)
+    }
+
+    /// Whether `name` is a whole disk's kernel name: `sd<letters>`, `vd<letters>` or `nvme<n>n<n>`;
+    /// never a partition (`sda1`, `nvme0n1p1`) or a path.
+    pub fn is_whole_disk_name(name: &str) -> bool {
+        let letters = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase());
+        if let Some(rest) = name.strip_prefix("sd").or_else(|| name.strip_prefix("vd")) {
+            return letters(rest);
+        }
+        let Some(rest) = name.strip_prefix("nvme") else {
+            return false;
+        };
+        let Some((ctrl, ns)) = rest.split_once('n') else {
+            return false;
+        };
+        let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        digits(ctrl) && digits(ns)
+    }
+
+    /// A whole disk's kernel name ([`is_whole_disk_name`]).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct DiskName(String);
+
+    impl DiskName {
+        pub fn parse(name: &str) -> Option<DiskName> {
+            is_whole_disk_name(name).then(|| DiskName(name.to_string()))
+        }
+
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for DiskName {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The rule init applied to a label on a disk, kept as it was: the prefix and at most two
+        /// of `A-Z a-z 0-9 _ -` (`azlin-data` alone is one, `azlin-data123` and a path are not).
+        #[test]
+        fn a_data_label_is_the_prefix_and_at_most_two_plain_characters() {
+            for ok in ["azlin-data0", "azlin-data12", "azlin-data", "azlin-dataA_"] {
+                assert!(DataLabel::parse(ok).is_some(), "{ok}");
+            }
+            for bad in [
+                "azlin-data123",
+                "azlin-data/",
+                "azlin-data.0",
+                "azlin-meta",
+                "AZLIN-DATA0",
+                "../azlin-data0",
+                "",
+            ] {
+                assert!(DataLabel::parse(bad).is_none(), "{bad}");
+            }
+            assert_eq!(
+                DataLabel::data(7).map(|l| l.to_string()),
+                Some("azlin-data7".into())
+            );
+            assert_eq!(
+                DataLabel::data(99).map(|l| l.to_string()),
+                Some("azlin-data99".into())
+            );
+            assert!(DataLabel::data(MAX_DATA_LABELS).is_none());
+            assert_eq!(BOOT_DATA_PARTLABEL, "azlin-data0");
+            assert_eq!(META, META_LABEL_TEST);
+        }
+
+        const META_LABEL_TEST: &str = "azlin-meta";
+
+        /// s3d's rule (`next_data_label`, now this) and the rescue script's: the lowest label no
+        /// disk carries, not the position in a list (B7-4).
+        #[test]
+        fn the_lowest_free_label_is_the_lowest_no_disk_carries() {
+            let used = |v: &[&str]| lowest_free_of(v).map(|l| l.to_string());
+            assert_eq!(used(&[]).as_deref(), Some("azlin-data0"));
+            assert_eq!(
+                used(&["azlin-data0", "azlin-data1", "azlin-data11"]).as_deref(),
+                Some("azlin-data2")
+            );
+            assert_eq!(
+                used(&["azlin-data0", "azlin-data2"]).as_deref(),
+                Some("azlin-data1"),
+                "a gap is filled"
+            );
+            // a string that is no data label takes none, and a label with letters is not a number
+            assert_eq!(
+                used(&["azlin-meta", "azlin-dataab", "sda"]).as_deref(),
+                Some("azlin-data0")
+            );
+            let all: Vec<String> = (0..100).map(|n| format!("azlin-data{n}")).collect();
+            assert_eq!(used_all(&all), None, "all 100 taken");
+        }
+
+        fn used_all(all: &[String]) -> Option<String> {
+            lowest_free_of(all).map(|l| l.to_string())
+        }
+
+        #[test]
+        fn a_whole_disk_is_named_sd_vd_or_nvme_never_a_partition() {
+            for ok in ["sda", "sdab", "vdb", "nvme0n1", "nvme12n3"] {
+                assert!(DiskName::parse(ok).is_some(), "{ok}");
+            }
+            for bad in [
+                "sda1",
+                "sd",
+                "vda2",
+                "nvme0n1p1",
+                "nvme0",
+                "nvmen1",
+                "loop0",
+                "/dev/sda",
+                "../sda",
+                "SDA",
+                "",
+            ] {
+                assert!(DiskName::parse(bad).is_none(), "{bad}");
+            }
+        }
+
+        /// The image ends before the data partition begins, and a blank disk is one megabyte at
+        /// each end, whatever the old numbers were.
+        #[test]
+        fn the_data_partition_starts_after_the_image_and_blank_is_a_megabyte_at_each_end() {
+            let image = 300 * 1024 * 1024u64;
+            assert!(image <= DATA_START_SECTOR * 512);
+            assert_eq!(DATA_START_SECTOR * 512, 1 << 30, "1 GiB");
+            assert_eq!(BLANK_HEAD.get(), 1 << 20);
+        }
+    }
+}
+
 use serde::{Deserialize, Serialize};
 
 use crate::keys::Seed;

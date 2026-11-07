@@ -190,7 +190,7 @@ pub struct Scrubber {
 const KEEP_MAX: usize = 1024;
 
 /// logship's list of the block's node addresses, one per line, for the scrubbers to keep.
-pub const LOGSHIP_ALLOW_FILE: &str = "/run/azlin/logship/allow";
+pub const LOGSHIP_ALLOW_FILE: &str = crate::contract::files::LOGSHIP_ALLOW;
 
 impl Scrubber {
     pub const fn new() -> Scrubber {

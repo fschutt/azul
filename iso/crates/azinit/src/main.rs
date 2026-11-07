@@ -81,11 +81,7 @@ fn run_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
             return 1;
         }
     };
-    match rt.block_on(f) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            1
-        }
-    }
+    // a fault of the configuration or the environment says so (78, 75); init does not roll the
+    // release back for those (REVIEW28 B5-4, X-AR4-1)
+    azinit::contract::exit::finish(rt.block_on(f))
 }

@@ -357,51 +357,33 @@ pub fn fat_label(bs: &[u8]) -> Option<String> {
 }
 
 /// Whether `label` may name a data disk: it becomes `/data/<label>` and comes from a superblock or
-/// from s3d's `umount-<label>` request.
+/// from s3d's `umount-<label>` request. The rule is `azlin_proto::node_toml::labels::DataLabel`'s.
 pub fn valid_data_label(label: &str) -> bool {
-    label.strip_prefix("azlin-data").is_some_and(|rest| {
-        rest.len() <= 2
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    })
+    azlin_proto::node_toml::labels::DataLabel::parse(label).is_some()
 }
 
-/// Bytes of a disk's start [`is_blank`] looks at: past every partition table's and file system's
-/// first signature (GPT's backup aside, which a zeroed start makes harmless).
-pub const BLANK_HEAD: usize = 64 * 1024;
+/// Bytes at each end of a whole disk that [`is_blank`] looks at: one definition, held by
+/// `azlin_proto::node_toml::labels::BLANK_HEAD` for init and the rescue script alike.
+pub const BLANK_HEAD: usize = azlin_proto::node_toml::labels::BLANK_HEAD.to_usize();
 
-/// Whether a disk whose first [`BLANK_HEAD`] bytes are `head` is blank: all zero. A new disk
-/// reads that way; a disk with a partition table, a file system or anybody's leftover data does
-/// not, and init formats only blank disks. A shorter head is not enough to tell.
-pub fn is_blank(head: &[u8]) -> bool {
-    head.len() >= BLANK_HEAD && head.iter().take(BLANK_HEAD).all(|b| *b == 0)
+/// Whether `end` (a disk's first or last [`BLANK_HEAD`] bytes) reads blank: all zero. A shorter
+/// read is not enough to tell.
+pub fn is_blank(end: &[u8]) -> bool {
+    azlin_proto::node_toml::labels::end_is_blank(end)
+}
+
+/// Whether a whole disk is blank: its first AND its last [`BLANK_HEAD`] bytes are zero (the rule
+/// of `azlin_proto::node_toml::labels::disk_is_blank`, init's and the rescue script's alike).
+/// REVIEW28 X-AR4-5: init looked at the first 64 KiB alone, the script at both ends, so a disk
+/// with a backup GPT, ZFS or md metadata at its end was blank to one and not to the other.
+pub fn disk_is_blank(head: &[u8], tail: &[u8]) -> bool {
+    azlin_proto::node_toml::labels::disk_is_blank(head, tail)
 }
 
 /// A whole disk's kernel name: `sd<letters>`, `vd<letters>` or `nvme<n>n<n>`; never a partition
 /// (`sda1`, `nvme0n1p1`) or a path.
 pub fn whole_disk_name(name: &str) -> bool {
-    let letters = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase());
-    if let Some(rest) = name.strip_prefix("sd").or_else(|| name.strip_prefix("vd")) {
-        return letters(rest);
-    }
-    let Some(rest) = name.strip_prefix("nvme") else {
-        return false;
-    };
-    let Some((ctrl, ns)) = rest.split_once('n') else {
-        return false;
-    };
-    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-    digits(ctrl) && digits(ns)
-}
-
-/// s3d's request to format a blank disk: the file `format-<disk>` holding the data label the disk
-/// is to get. `(disk, label)` when both are what init acts on: a whole disk's kernel name and a
-/// label [`valid_data_label`] takes.
-pub fn format_request(name: &str, content: &str) -> Option<(String, String)> {
-    let dev = name.strip_prefix("format-")?;
-    let label = content.trim();
-    (whole_disk_name(dev) && valid_data_label(label)).then(|| (dev.to_string(), label.to_string()))
+    azlin_proto::node_toml::labels::is_whole_disk_name(name)
 }
 
 /// Whether `/proc/self/mounts` (`mounts`) lists a mount at `target` (of type `fstype`, if given).
@@ -504,7 +486,11 @@ pub fn s3d_level(line: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::s3d::health::next_data_label;
+
+    /// The label a new data disk gets (s3d picks it, init checks it): the lowest free one.
+    fn next_data_label(used: &[String]) -> Option<String> {
+        azlin_proto::node_toml::labels::lowest_free_of(used).map(|l| l.to_string())
+    }
 
     /// REVIEW28 T2-N1: the fuzz target `init_parse` includes this file by `#[path]` as a module
     /// of the fuzz crate, where `crate::s3d` does not exist; a re-export of s3d's
@@ -987,15 +973,41 @@ mod tests {
     /// to judge is not blank.
     #[test]
     fn only_an_all_zero_head_is_a_blank_disk() {
-        assert!(is_blank(&[0u8; 65536]));
-        let mut mbr = vec![0u8; 65536];
+        assert!(is_blank(&vec![0u8; BLANK_HEAD]));
+        let mut mbr = vec![0u8; BLANK_HEAD];
         mbr[510] = 0x55;
         mbr[511] = 0xAA;
         assert!(!is_blank(&mbr));
-        let mut xfs = vec![0u8; 65536];
+        let mut xfs = vec![0u8; BLANK_HEAD];
         xfs[..4].copy_from_slice(b"XFSB");
         assert!(!is_blank(&xfs));
         assert!(!is_blank(&[0u8; 512]), "too short to judge");
+    }
+
+    /// REVIEW28 X-AR4-5: "blank" had two definitions. Init read the first 64 KiB of a whole disk;
+    /// the rescue script the first and the last MiB, so a disk with a backup GPT, ZFS or md
+    /// metadata at its END passed init's check and was formatted. One definition now, owned by
+    /// `labels::BLANK_HEAD`: both ends, a megabyte each.
+    #[test]
+    fn x_ar4_5_a_disk_is_blank_only_when_both_its_ends_are() {
+        assert_eq!(
+            BLANK_HEAD,
+            1 << 20,
+            "the script reads a megabyte at each end"
+        );
+        let zero = vec![0u8; BLANK_HEAD];
+        assert!(disk_is_blank(&zero, &zero));
+        // metadata at the end (md v1.0, ZFS's last labels, a backup GPT header)
+        let mut tail = zero.clone();
+        let last = tail.len() - 1;
+        tail[last - 8] = 0xA9;
+        assert!(!disk_is_blank(&zero, &tail), "init formatted this disk");
+        let mut head = zero.clone();
+        head[4] = 1;
+        assert!(!disk_is_blank(&head, &zero));
+        // 64 KiB of zeros, which init used to take for a whole head, is too short to judge
+        assert!(!disk_is_blank(&zero[..64 * 1024], &zero));
+        assert!(!disk_is_blank(&zero, &[]));
     }
 
     /// A new data disk gets the lowest label no other disk uses, `azlin-data0` to
@@ -1008,27 +1020,5 @@ mod tests {
         assert_eq!(next_data_label(&gap).as_deref(), Some("azlin-data1"));
         let full: Vec<String> = (0..100).map(|i| format!("azlin-data{i}")).collect();
         assert_eq!(next_data_label(&full), None);
-    }
-
-    /// s3d's format request names a whole disk by its kernel name and the data label it is to
-    /// get; anything else (a partition, a path, a label init would not mount) is refused.
-    #[test]
-    fn a_format_request_names_a_whole_disk_and_a_data_label() {
-        assert_eq!(
-            format_request("format-sdm", "azlin-data12\n"),
-            Some(("sdm".to_string(), "azlin-data12".to_string()))
-        );
-        assert_eq!(
-            format_request("format-nvme1n1", "azlin-data3"),
-            Some(("nvme1n1".to_string(), "azlin-data3".to_string()))
-        );
-        assert_eq!(
-            format_request("format-sdm1", "azlin-data3"),
-            None,
-            "a partition"
-        );
-        assert_eq!(format_request("format-../sda", "azlin-data3"), None);
-        assert_eq!(format_request("format-sdm", "rootfs"), None);
-        assert_eq!(format_request("umount-azlin-data3", "azlin-data3"), None);
     }
 }

@@ -20,7 +20,7 @@ use azlin_proto::node_toml::set_key;
 use serde::{Deserialize, Serialize};
 
 /// Where `s3d` asks `init` to change node.toml (the image; process mode has no init).
-pub const CONFIG_DIR: &str = "/run/azlin/config";
+pub const CONFIG_DIR: &str = crate::contract::files::CONFIG_DIR;
 
 /// How long `s3d` waits for `init`'s answer (its loop looks every 5 s at most).
 pub const INIT_ANSWER_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30);

@@ -66,13 +66,13 @@ use crate::{initlog, initwarn};
 
 /// init's runtime directory on tmpfs. It stays root's; s3d gets its own subdirectories
 /// ([`S3D_DIRS`]).
-pub const RUN_DIR: &str = "/run/azlin";
+pub const RUN_DIR: &str = crate::contract::files::RUN_DIR;
 /// The node.toml s3d and logship read: init's copy, owned by s3d's user and read-only.
-pub const NODE_TOML: &str = "/run/azlin/node.toml";
+pub const NODE_TOML: &str = crate::contract::files::NODE_TOML;
 /// s3d's HOME: its own directory, since `/run/azlin` itself is root's.
-pub const S3D_HOME: &str = "/run/azlin/home";
+pub const S3D_HOME: &str = crate::contract::files::S3D_HOME;
 /// logship's directory: what it shipped (`ring::SHIPPED_FILE`) and the block's addresses.
-pub const LOGSHIP_DIR: &str = "/run/azlin/logship";
+pub const LOGSHIP_DIR: &str = crate::contract::files::LOGSHIP_DIR;
 
 /// The directories under `/run/azlin` that s3d writes, each its own (uid 1000, 0700). `/run/azlin`
 /// itself stays root's (0755), so s3d cannot replace node.toml, the ESP mount points or the log
@@ -666,7 +666,9 @@ pub fn main(args: &[String]) {
                 }
                 if let Some(s) = s3d.as_mut() {
                     // A crash-looping release rolls back to the other slot.
-                    let failures = s.crashes.count(liveness::mono());
+                    let failures = s
+                        .crashes
+                        .count(azlin_proto::units::Secs::new(liveness::mono()));
                     if !rolled_back && failures >= supervisor::CRASH_LOOP_STARTS {
                         rolled_back = true;
                         if let Some(p) = upgrade::crash_loop_rollback(failures) {

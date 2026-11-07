@@ -23,6 +23,7 @@
     clippy::large_enum_variant
 )]
 
+pub mod contract;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod s3d;

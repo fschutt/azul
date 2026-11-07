@@ -10,8 +10,11 @@ use std::path::Path;
 
 use rustix::mount::MountFlags;
 
+use azlin_proto::node_toml::labels;
+
 use super::sys::Bounded;
 use super::{parse, sys};
+use crate::contract::requests::{InitRequest, Refused, CONTENT_MAX};
 use crate::{initlog, initwarn};
 
 pub const DATA_ROOT: &str = "/data";
@@ -204,11 +207,11 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
     let found: Vec<(String, String)> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
         .into_iter()
         .filter_map(|(d, label)| {
-            if !label.starts_with("azlin-data") {
+            if !label.starts_with(labels::DATA_PREFIX) {
                 return None;
             }
             if !parse::valid_data_label(&label) {
-                initwarn!("/dev/{d}: XFS label {label:?} is not a data disk's (azlin-data and up to 2 of A-Z a-z 0-9 _ -); not mounted");
+                initwarn!("/dev/{d}: XFS label {label:?} is not a data disk's ({} and up to 2 of A-Z a-z 0-9 _ -); not mounted", labels::DATA_PREFIX);
                 return None;
             }
             Some((label, d))
@@ -377,10 +380,12 @@ fn mount_meta_at<E: std::fmt::Display>(
     }
 }
 
-/// Handles s3d's disk requests. s3d runs unprivileged and cannot mount, so it leaves a file named
-/// after the request in `/run/azlin/disks`. `rescan` mounts disks that appeared since boot.
-/// `umount-<label>` unmounts a disk whose data s3d has moved away, so it can be pulled. Returns the
-/// new mount points.
+/// Handles s3d's disk requests. s3d runs unprivileged and cannot mount, so it leaves a file in
+/// `/run/azlin/disks` named and filled as an [`InitRequest`] says (REVIEW28 X-AR4-2). `rescan`
+/// mounts disks that appeared since boot. `umount-<label>` unmounts a disk whose data s3d has moved
+/// away, so it can be pulled. `format-<disk>` starts a format. A file init has no request for, or
+/// one it cannot act on, is refused loudly (said, and in the boot status), never dropped silently.
+/// Returns the new mount points.
 pub fn handle_requests(
     uid: u32,
     mounts: &mut Vec<String>,
@@ -390,6 +395,74 @@ pub fn handle_requests(
     handle_requests_in(dir, uid, mounts, formats)
 }
 
+/// The most request files one pass takes: s3d writes only a few at a time, and the bound keeps
+/// one pass short anyway.
+const MAX_REQUESTS: usize = 64;
+
+/// One request file of s3d's, read.
+pub(crate) struct Pending {
+    path: std::path::PathBuf,
+    pub(crate) name: String,
+    /// What the file held when it was read; none when it did not read. [`Pending::settle`] takes the
+    /// file away only while it still holds this.
+    held: Option<Vec<u8>>,
+    /// What init makes of it.
+    pub(crate) request: Result<InitRequest, Refused>,
+}
+
+impl Pending {
+    /// Takes the request file away, once it was acted on or refused (REVIEW28 X-AR4-2: it was taken
+    /// away first, so a crash or a hang in the action lost the request). s3d replaces a request
+    /// of the same name by a rename (a second `rescan` carries another token), so a file that holds
+    /// something else now is a newer request, and the next pass takes it.
+    fn settle(&self) {
+        let now = crate::util::safe_fs::read_regular(&self.path, CONTENT_MAX);
+        let unchanged = match (&self.held, &now) {
+            (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return,
+            (Some(was), Ok(is)) => was == is,
+            (None, Err(_)) => true,
+            (Some(_), Err(_)) | (None, Ok(_)) => false,
+        };
+        if !unchanged {
+            return;
+        }
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => initwarn!("{}: {e}; it will be acted on again", self.path.display()),
+        }
+    }
+}
+
+/// The request files waiting in `dir`, read and parsed ([`InitRequest::parse_read`]). The health
+/// reader's requests (`smartd`'s) and a request still being written (its staging file, renamed
+/// once synced) are not init's.
+pub(crate) fn pending_in(dir: &std::path::Path) -> Vec<Pending> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if crate::s3d::health::is_health_request(&name)
+                || crate::util::durable::is_staging(&name)
+            {
+                return None;
+            }
+            let path = e.path();
+            let read = crate::util::safe_fs::read_regular(&path, CONTENT_MAX);
+            let request = InitRequest::parse_read(&name, &read);
+            Some(Pending {
+                path,
+                name,
+                held: read.ok(),
+                request,
+            })
+        })
+        .take(MAX_REQUESTS)
+        .collect()
+}
+
 /// [`handle_requests`] of the request directory `dir`.
 fn handle_requests_in(
     dir: &std::path::Path,
@@ -397,60 +470,46 @@ fn handle_requests_in(
     mounts: &mut Vec<String>,
     formats: &mut super::format::Formats,
 ) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return vec![];
-    };
     let mut added = Vec::new();
-    // s3d writes only a few requests at a time. The bound keeps one call short anyway.
-    for e in rd.flatten().take(64) {
-        let name = e.file_name().to_string_lossy().to_string();
-        // SMART and self-test requests are the disk health reader's (`smartd`); a request still
-        // being written (its `.new`, renamed once synced) is not one yet
-        if crate::s3d::health::is_health_request(&name) || crate::util::durable::is_staging(&name) {
-            continue;
-        }
-        // a format request holds the label the disk is to get, a rescan the token its answer
-        // carries; read before the file goes. One that cannot be read reads as empty (a format
-        // is refused for it)
-        let content = if name.starts_with("format-") || name == "rescan" {
-            crate::util::safe_fs::read_regular_string(&e.path(), 64).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        if let Err(err) = std::fs::remove_file(e.path()) {
-            initwarn!("{}: {err}; not acted on", e.path().display());
-            continue;
-        }
-        if name == "rescan" {
-            // a disk plugged back finds its label's mount point free again
-            let released = release_dead(mounts, mount_answers, sys::umount, PROBE_LIMIT);
-            let returning: Vec<String> = released
-                .iter()
-                .filter_map(|t| t.strip_prefix(&format!("{DATA_ROOT}/")))
-                .map(String::from)
-                .collect();
-            let new = mount_data_returning(uid, &returning);
-            initlog!("rescan: {} new disk(s)", new.len());
-            mounts.extend(new.iter().cloned());
-            added.extend(new);
-            // after the mounts: the answer tells s3d the new data disks are there to pick up
-            super::format::publish_blank(&content);
-            continue;
-        }
-        if formats.request(&name, &content) {
-            continue;
-        }
-        if let Some(label) = name.strip_prefix("umount-") {
-            let target = format!("{DATA_ROOT}/{label}");
-            if !parse::valid_data_label(label) || !mounts.contains(&target) {
-                initwarn!("refused s3d's request {name:?}: not a data disk init mounted");
-                continue;
+    for pending in pending_in(dir) {
+        match &pending.request {
+            Err(refused) => {
+                let msg = format!("refused s3d's request {:?}: {refused}", pending.name);
+                initwarn!("{msg}");
+                super::status::note_error(&msg);
             }
-            // The log ring may keep a segment open on this disk, and the unmount would fail
-            // with EBUSY. Move the ring away first.
-            super::ring::detach(&target);
-            unmount_evacuated(&target, mounts, sys::umount, UMOUNT_LIMIT);
+            Ok(InitRequest::Rescan { token }) => {
+                // a disk plugged back finds its label's mount point free again
+                let released = release_dead(mounts, mount_answers, sys::umount, PROBE_LIMIT);
+                let returning: Vec<String> = released
+                    .iter()
+                    .filter_map(|t| t.strip_prefix(&format!("{DATA_ROOT}/")))
+                    .map(String::from)
+                    .collect();
+                let new = mount_data_returning(uid, &returning);
+                initlog!("rescan: {} new disk(s)", new.len());
+                mounts.extend(new.iter().cloned());
+                added.extend(new);
+                // after the mounts: the answer tells s3d the new data disks are there to pick up
+                super::format::publish_blank(token);
+            }
+            Ok(InitRequest::Format { disk, label }) => formats.request(disk, label),
+            Ok(InitRequest::Umount { label }) => {
+                let target = format!("{DATA_ROOT}/{label}");
+                if mounts.contains(&target) {
+                    // The log ring may keep a segment open on this disk, and the unmount would
+                    // fail with EBUSY. Move the ring away first.
+                    super::ring::detach(&target);
+                    unmount_evacuated(&target, mounts, sys::umount, UMOUNT_LIMIT);
+                } else {
+                    initwarn!(
+                        "refused s3d's request {:?}: not a data disk init mounted",
+                        pending.name
+                    );
+                }
+            }
         }
+        pending.settle();
     }
     added
 }

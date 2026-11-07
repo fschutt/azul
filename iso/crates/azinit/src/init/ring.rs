@@ -26,11 +26,11 @@ use std::time::{Duration, Instant};
 use crate::util::safe_fs;
 
 /// The tmpfs ring, before a data disk is there (and when none is).
-pub const TMP_ROOT: &str = "/run/azlin/log";
+pub const TMP_ROOT: &str = crate::contract::files::LOG_RING;
 /// The ring's directory on a data disk (under its mount point).
 pub const DISK_DIR: &str = ".azlin-log";
 /// What logship says it shipped (`<boot> <seq>`), in its own directory.
-pub const SHIPPED_FILE: &str = "/run/azlin/logship/shipped";
+pub const SHIPPED_FILE: &str = crate::contract::files::SHIPPED;
 pub const QUEUE_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(1 << 20);
 pub const TMP_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(4 << 20);
 pub const DISK_BYTES: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(64 << 20);

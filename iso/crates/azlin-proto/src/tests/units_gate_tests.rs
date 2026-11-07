@@ -73,7 +73,6 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/localstack.rs", 3),
     ("azinit/src/init/firewall.rs", 3),
     ("azinit/src/init/logship.rs", 4),
-    ("azinit/src/init/supervisor.rs", 2),
     ("azinit/src/init/vlan.rs", 5),
     ("azinit/src/s3d/admin.rs", 6),
     ("azinit/src/s3d/burnin.rs", 4),
@@ -171,7 +170,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 
 /// The raw units left, all files together: the sum of [`NOT_CONVERTED`]. It only goes down (the
 /// list "only shrinks", pinned: TESTREVIEW27 found four files added to it in one commit).
-const LEFT: usize = 911;
+const LEFT: usize = 909;
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).

@@ -20,6 +20,7 @@ use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
 use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 
+use crate::contract::files::next;
 use crate::s3d::upgrade::{cmdline_value, DOWNGRADE_FILE, KERNEL_MAX, NEXT_DIR};
 use crate::util::safe_fs;
 use crate::{initlog, initwarn};
@@ -167,7 +168,7 @@ fn remount(rw: bool) -> std::io::Result<()> {
 /// file is read through `safe_fs`, and anything but a small regular file is refused and answered
 /// as a failure.
 pub fn pending_handoff() -> Option<String> {
-    let ready = Path::new(NEXT_DIR).join("ready");
+    let ready = Path::new(NEXT_DIR).join(next::READY);
     match safe_fs::read_regular_string(&ready, SMALL_CAP) {
         Ok(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -371,7 +372,7 @@ pub fn verify_handover(
     } else {
         None
     };
-    let kernel = read("kernel", KERNEL_CAP)?;
+    let kernel = read(next::KERNEL, KERNEL_CAP)?;
     azlin_proto::image::check_kernel(m, &kernel)?;
     Ok(Handover {
         kernel,
@@ -415,7 +416,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
             .and_then(|_| {
-                crate::util::durable::DurableFile::new(&slot_dir.join("kernel")).replace(&bytes)
+                crate::util::durable::DurableFile::new(&slot_dir.join(SLOT_KERNEL)).replace(&bytes)
             })
             .and_then(|_| {
                 crate::util::durable::DurableFile::new(&slot_dir.join(SLOT_VERSION))
@@ -610,6 +611,9 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
 
 /// The release a slot holds: `slot-<x>/version`, written when the kernel is staged there.
 const SLOT_VERSION: &str = "version";
+/// The kernel a slot holds: `slot-<x>/kernel` in the ESP (the layout of `image/mkdisk.sh` and
+/// limine.conf), not the hand-over's file of the same name in `/run/azlin/next`.
+const SLOT_KERNEL: &str = "kernel";
 /// The ESP's record of the last promotion: `<unix secs> <slot> <version>`.
 const PROMOTED_FILE: &str = "promoted";
 
@@ -659,7 +663,10 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
         .ok()
         .and_then(|p| p.lines().next().map(|l| l.trim().to_string()));
     let other = other_slot(&cur);
-    let other_bootable = esp.join(format!("slot-{other}")).join("kernel").is_file();
+    let other_bootable = esp
+        .join(format!("slot-{other}"))
+        .join(SLOT_KERNEL)
+        .is_file();
     let now = crate::util::now();
     let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
         .ok()
@@ -731,11 +738,11 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
 /// Tells s3d the hand-over failed (`next/failed`, written without following anything s3d planted)
 /// and takes `ready` away, so the loop does not try again until s3d hands over anew.
 pub fn record_failure(why: &str) {
-    let failed = Path::new(NEXT_DIR).join("failed");
+    let failed = Path::new(NEXT_DIR).join(next::FAILED);
     if let Err(e) = crate::util::durable::DurableFile::new(&failed).replace(why.as_bytes()) {
         initwarn!("upgrade: {}: {e}", failed.display());
     }
-    let ready = Path::new(NEXT_DIR).join("ready");
+    let ready = Path::new(NEXT_DIR).join(next::READY);
     match std::fs::remove_file(&ready) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

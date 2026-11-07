@@ -25,12 +25,12 @@ use super::Node;
 
 /// Where s3d leaves the block's peers for init's node firewall (`{"peers": [...]}`): a directory
 /// s3d owns (init makes it, uid 1000, 0700) and reads only through `util::safe_fs`.
-pub const PEERS_DIR: &str = "/run/azlin/firewall";
+pub const PEERS_DIR: &str = crate::contract::files::FIREWALL_DIR;
 /// The peers file in [`PEERS_DIR`].
-pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
+pub const PEERS_FILE: &str = crate::contract::files::PEERS_FILE;
 /// init's status of the network extras (`{"firewall": {...}, "vswitch": {...}, "at": ...}`):
 /// root's, world-readable; s3d shows it in `/admin/status` `net` and turns changes into events.
-pub const STATUS_FILE: &str = "/run/azlin/netx.json";
+pub const STATUS_FILE: &str = crate::contract::files::NET_STATUS;
 /// The largest status file s3d reads.
 pub const MAX_STATUS_BYTES: azlin_proto::units::ByteSize =
     azlin_proto::units::ByteSize::new(64 * 1024);

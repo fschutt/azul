@@ -22,12 +22,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use azlin_proto::node_toml::labels::{DataLabel, DiskName};
 use azlin_proto::raft::{Locator, RaftRequest};
+
+use crate::contract::requests::InitRequest;
 
 use super::Node;
 
 /// Where s3d asks init for mounts and unmounts (the image; process mode has no init).
-pub const REQUEST_DIR: &str = "/run/azlin/disks";
+pub const REQUEST_DIR: &str = crate::contract::files::DISK_REQUESTS;
 /// Moves recorded per Raft entry.
 const BATCH: usize = 64;
 /// Pieces listed from meta.db per query.
@@ -341,7 +344,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(label.clone());
-                request_init(&format!("umount-{label}"));
+                request_umount(&label);
                 log::warn!(target: "azlin::disk_evacuated", "{label} evacuated: {moved} pieces, {bytes} bytes, {unreadable} unreadable (marked for repair from the peers); the disk can be pulled");
             }
             Err(e) => {
@@ -631,7 +634,9 @@ async fn init_rescan() {
         crate::util::now(),
         ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    if let Err(e) = request_init_with("rescan", token.as_bytes()) {
+    if let Err(e) = send_to_init(&InitRequest::Rescan {
+        token: token.clone(),
+    }) {
         log::error!(target: "azlin::disk_request", "{e}");
         return;
     }
@@ -653,24 +658,50 @@ async fn init_rescan() {
     }
 }
 
-/// Asks init for `what` (`rescan`, `umount-<label>`) by creating a file of that name. s3d cannot
-/// mount or unmount itself. In process mode there is no request directory, and nothing happens.
-pub(crate) fn request_init(what: &str) {
-    if let Err(e) = request_init_with(what, b"") {
-        log::error!(target: "azlin::disk_request", "{e}");
+/// Asks init to unmount the data disk `label` (evacuated, or out of the map for pulling). A label
+/// that is no data disk's is not asked (said): init refuses it anyway.
+pub(crate) fn request_umount(label: &str) {
+    match DataLabel::parse(label) {
+        Some(label) => {
+            if let Err(e) = send_to_init(&InitRequest::Umount { label }) {
+                log::error!(target: "azlin::disk_request", "{e}");
+            }
+        }
+        None => {
+            log::error!(target: "azlin::disk_request", "no unmount asked for {label:?}: it is no data disk's label")
+        }
     }
 }
 
-/// [`request_init`] with `content` in the request file (a format request names the label). An
-/// error when there is no request directory (no init) or the file cannot be written.
-pub(crate) fn request_init_with(what: &str, content: &[u8]) -> Result<(), String> {
-    if !Path::new(REQUEST_DIR).is_dir() {
+/// Asks init to format the blank whole disk `dev` as the data disk `label`. An error when either
+/// is not what init takes (said), when there is no request directory (no init) or the file cannot
+/// be written.
+pub(crate) fn request_format(dev: &str, label: &str) -> Result<(), String> {
+    let disk = DiskName::parse(dev).ok_or_else(|| format!("{dev:?} is no whole disk's name"))?;
+    let label =
+        DataLabel::parse(label).ok_or_else(|| format!("{label:?} is no data disk's label"))?;
+    send_to_init(&InitRequest::Format { disk, label })
+}
+
+/// Leaves `req` for init: a file named and filled as [`InitRequest::file_name`] and
+/// [`InitRequest::content`] say (REVIEW28 X-AR4-2: it was a string built by four callers and
+/// recognised by spelling). s3d cannot mount or unmount itself. An error when there is no request
+/// directory (no init, process mode) or the file cannot be written.
+pub(crate) fn send_to_init(req: &InitRequest) -> Result<(), String> {
+    send_to_init_in(Path::new(REQUEST_DIR), req)
+}
+
+/// [`send_to_init`] into the request directory `dir` (the tests' own).
+pub(crate) fn send_to_init_in(dir: &Path, req: &InitRequest) -> Result<(), String> {
+    let what = req.file_name();
+    if !dir.is_dir() {
         return Err(format!(
-            "asking init for {what}: no {REQUEST_DIR} (no init here)"
+            "asking init for {what}: no {} (no init here)",
+            dir.display()
         ));
     }
-    crate::util::durable::DurableFile::new(Path::new(REQUEST_DIR).join(what))
-        .replace(content)
+    crate::util::durable::DurableFile::new(dir.join(&what))
+        .replace(&req.content())
         .map_err(|e| format!("asking init for {what}: {e}"))
 }
 

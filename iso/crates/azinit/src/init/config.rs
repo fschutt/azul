@@ -44,7 +44,7 @@ pub fn local() -> Option<(Source, String)> {
             return Some((Source::FwCfg, s));
         }
     }
-    let esps = disks::find_fat_labels("AZLINESP");
+    let esps = disks::find_fat_labels(azlin_proto::node_toml::labels::ESP);
     if esps.len() > 1 {
         // We cannot tell which one the firmware booted from, so we take the first and warn.
         crate::initwarn!(
@@ -140,7 +140,10 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     let mut targets = vec![std::path::Path::new(ESP_MOUNT).join("azlin/node.toml")];
     let main = disks::mounted_source(ESP_MOUNT);
     let mut side = Vec::new();
-    for (i, dev) in disks::find_fat_labels("AZLINESP").iter().enumerate() {
+    for (i, dev) in disks::find_fat_labels(azlin_proto::node_toml::labels::ESP)
+        .iter()
+        .enumerate()
+    {
         if main.as_deref() == Some(dev.as_str()) {
             continue;
         }

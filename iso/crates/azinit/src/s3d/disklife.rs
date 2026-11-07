@@ -195,8 +195,7 @@ async fn start_format(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err((500, format!("{}: {e}", answer.display()))),
     }
-    super::disks::request_init_with(&format!("format-{dev}"), label.as_bytes())
-        .map_err(|e| (500, e))?;
+    super::disks::request_format(&dev, &label).map_err(|e| (500, e))?;
     super::status::status_event(
         azlin_proto::events::EventKind::Burnin,
         format!("{dev} (disk {tag}): formatting as {label} for its burn-in; the operator confirmed the wipe"),
@@ -1630,7 +1629,7 @@ fn prepare_pull(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) {
         svc.store.close(id);
     }
     node.store.remove_disk(&d.label);
-    super::disks::request_init(&format!("umount-{}", d.label));
+    super::disks::request_umount(&d.label);
     super::status::status_event(
         azlin_proto::events::EventKind::Disk,
         format!(

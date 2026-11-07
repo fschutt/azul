@@ -31,7 +31,7 @@ use super::platform::Platform;
 use super::repair::Smart;
 
 /// Where init leaves the readings: root's directory, so s3d can read but never forge them.
-pub const HEALTH_DIR: &str = "/run/azlin/health";
+pub const HEALTH_DIR: &str = crate::contract::files::HEALTH_DIR;
 /// A process-mode data directory's stand-in for init's reading.
 pub const FAKE_FILE: &str = "fake-health.json";
 /// A reading older than this means init's reader is stuck (a disk that hangs in the kernel).
@@ -39,7 +39,7 @@ pub const STALE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3
 
 /// init's list of the whole disks it found blank (no file system, no partition table: a head of
 /// zeros), in [`HEALTH_DIR`]: new disks the operator may have formatted.
-pub const BLANK_FILE: &str = "blank-disks.json";
+pub const BLANK_FILE: &str = crate::contract::files::BLANK_DISKS;
 
 /// [`BLANK_FILE`]'s content.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -68,11 +68,10 @@ pub struct FormatAnswer {
 }
 
 /// The label a new data disk gets: the lowest `azlin-data<N>` (N up to 99) no disk in `used`
-/// has; none when all are taken.
+/// has; none when all are taken. The rule is `azlin_proto::node_toml::labels::lowest_free`'s, the
+/// one init and the rescue script share (REVIEW28 X-AR4-4).
 pub fn next_data_label(used: &[String]) -> Option<String> {
-    (0..100u32)
-        .map(|n| format!("azlin-data{n}"))
-        .find(|l| !used.iter().any(|u| u == l))
+    azlin_proto::node_toml::labels::lowest_free_of(used).map(|l| l.to_string())
 }
 
 /// Where init answers s3d's request to format `disk`.

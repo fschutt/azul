@@ -1,7 +1,8 @@
 //! Blank disks and their formatting. A disk hot-swapped into a free bay arrives without a file
-//! system. init lists the blank ones for s3d ([`publish_blank`]): whole disks whose head is all
-//! zero ([`parse::is_blank`]), so nothing with a partition table, a file system or leftover data
-//! ever counts. s3d's burn-in asks init to format one after the operator confirmed it by name
+//! system. init lists the blank ones for s3d ([`publish_blank`]): whole disks that read all zero
+//! at both ends ([`parse::disk_is_blank`]), so nothing with a partition table, a file system or
+//! leftover data ever counts. s3d's burn-in asks init to format one after the operator confirmed
+//! it by name
 //! (`format-<disk>` in the request directory, holding the data label it is to get): init checks
 //! the disk is still blank, runs the image's `mkfs.xfs` on it as a child the main loop reaps, and
 //! mounts it like any data disk. The outcome is a file s3d waits for
@@ -12,6 +13,8 @@
 
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use azlin_proto::node_toml::labels::{DataLabel, DiskName};
 
 use super::parse;
 use crate::s3d::health::{format_answer_path, BlankList, FormatAnswer, BLANK_FILE, HEALTH_DIR};
@@ -26,22 +29,39 @@ const HEAD_LIMIT: Duration = Duration::from_secs(10);
 /// Formats running at once: the disks of one hot-swap, at most.
 const MAX_RUNNING: usize = 4;
 
-/// Whether the whole disk `dev` reads blank now: its head read within [`HEAD_LIMIT`], all zero.
+/// The first and the last [`parse::BLANK_HEAD`] bytes of the whole disk `dev`: the tail is read
+/// only when the head is zero (a disk with data at its start is not blank, and says so without
+/// the second read). None when either end does not read, or the disk is too small to have two.
+fn blank_ends(dev: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(format!("/dev/{dev}")).ok()?;
+    let mut head = vec![0u8; parse::BLANK_HEAD];
+    f.read_exact(&mut head).ok()?;
+    if !parse::is_blank(&head) {
+        return Some((head, Vec::new()));
+    }
+    let size = f.seek(SeekFrom::End(0)).ok()?;
+    let end = i64::try_from(parse::BLANK_HEAD).ok()?;
+    if size < u64::try_from(end).ok()?.saturating_mul(2) {
+        return None;
+    }
+    f.seek(SeekFrom::End(-end)).ok()?;
+    let mut tail = vec![0u8; parse::BLANK_HEAD];
+    f.read_exact(&mut tail).ok()?;
+    Some((head, tail))
+}
+
+/// Whether the whole disk `dev` reads blank now: both its ends read within [`HEAD_LIMIT`], all
+/// zero ([`parse::disk_is_blank`]).
 fn reads_blank(dev: &str) -> bool {
     let d = dev.to_string();
-    let head = super::sys::run_bounded(
+    let ends = super::sys::run_bounded(
         &super::disks::device_key(dev),
         "blank",
         HEAD_LIMIT,
-        move || {
-            use std::io::Read;
-            let mut f = std::fs::File::open(format!("/dev/{d}")).ok()?;
-            let mut buf = vec![0u8; parse::BLANK_HEAD];
-            f.read_exact(&mut buf).ok()?;
-            Some(buf)
-        },
+        move || blank_ends(&d),
     );
-    matches!(head, super::sys::Bounded::Done(Some(h)) if parse::is_blank(&h))
+    matches!(ends, super::sys::Bounded::Done(Some((h, t))) if parse::disk_is_blank(&h, &t))
 }
 
 /// The whole disks that read blank. A disk in use (mounted, partitioned, a file system) has a
@@ -143,50 +163,44 @@ pub struct Formats {
 }
 
 impl Formats {
-    /// Acts on s3d's request file `name` holding `content`; false when it is no format request.
-    /// A request init refuses gets its answer at once.
-    pub fn request(&mut self, name: &str, content: &str) -> bool {
-        self.request_on(&System, name, content)
+    /// Acts on s3d's request to format `disk` as `label` (an [`InitRequest::Format`], parsed by the
+    /// request loop). A request init refuses gets its answer at once.
+    pub fn request(&mut self, disk: &DiskName, label: &DataLabel) {
+        self.request_on(&System, disk, label);
     }
 
     /// [`Formats::request`] on `host`.
-    fn request_on(&mut self, host: &dyn Host, name: &str, content: &str) -> bool {
-        if !name.starts_with("format-") {
-            return false;
-        }
-        let Some((disk, label)) = parse::format_request(name, content) else {
-            initwarn!("refused s3d's request {name:?}: not a whole disk and a data label");
-            return true;
-        };
+    fn request_on(&mut self, host: &dyn Host, disk: &DiskName, label: &DataLabel) {
+        let (disk, label) = (disk.as_str().to_string(), label.as_str().to_string());
         let refuse = |why: String| {
             initwarn!("format of /dev/{disk} as {label} refused: {why}");
             host.answer(&disk, &label, Some(why));
         };
         if self.running.iter().any(|r| r.disk == disk) {
             refuse("a format of this disk runs already".into());
-            return true;
+            return;
         }
         // s3d picks the next label from the disks it has open: two quick formats both got the
         // same one, and the second ran while the first's label was not on a disk yet
         // (TESTREVIEW27 format.rs:104)
         if self.running.iter().any(|r| r.label == label) {
             refuse(format!("another disk is being formatted as {label}"));
-            return true;
+            return;
         }
         if self.running.len() >= MAX_RUNNING {
             refuse(format!("{MAX_RUNNING} formats run already"));
-            return true;
+            return;
         }
         if host.data_labels().contains(&label) {
             refuse(format!("another disk is labelled {label}"));
-            return true;
+            return;
         }
         // blank right now, not only when the list was made: nothing written since is formatted
         if !host.blank_disks().contains(&disk) {
             refuse(
                 "it is not blank (a partition table, a file system or data at its start)".into(),
             );
-            return true;
+            return;
         }
         match host.mkfs(&disk, &label) {
             Ok(pid) => {
@@ -200,7 +214,6 @@ impl Formats {
             }
             Err(e) => refuse(format!("{MKFS}: {e}")),
         }
-        true
     }
 
     /// A child exited: when it was one of the formats, mounts the disk (`uid` owns the mount) and
@@ -303,24 +316,29 @@ mod tests {
         }
     }
 
+    /// Asks `f` to format `disk` as `label` on `host`, as the request loop does after it parsed
+    /// the request file (`InitRequest::Format`).
+    fn ask(f: &mut Formats, host: &Fake, disk: &str, label: &str) {
+        let disk = DiskName::parse(disk).expect("a whole disk's name");
+        let label = DataLabel::parse(label).expect("a data label");
+        f.request_on(host, &disk, &label);
+    }
+
     /// TESTREVIEW27 (format.rs:104): the only code that runs mkfs refuses, each with its answer
     /// and without starting mkfs: a disk that is not blank now, a label another disk carries, a
     /// disk that is formatting already, more than MAX_RUNNING at once - and a label a running
     /// format is giving another disk (two quick formats both got azlin-data1 from s3d), which it
-    /// did not refuse before.
+    /// did not refuse before. (A name that is no whole disk's and a label that is no data label's
+    /// never get here: `InitRequest::parse` refuses them, see the contract tests.)
     #[test]
     fn each_format_refusal_answers_and_starts_no_mkfs() {
         let host = blank(&["sdb", "sdc", "sdd", "sde", "sdf", "sdg"]);
         let mut f = Formats::default();
-        // not a format request, or not a whole disk and a data label: no answer either way
-        assert!(!f.request_on(&host, "rescan", ""));
-        assert!(f.request_on(&host, "format-sdb1", "azlin-data1"));
-        assert!(host.answers.borrow().is_empty() && host.started.borrow().is_empty());
         // a disk that is not blank now
-        assert!(f.request_on(&host, "format-sda", "azlin-data1"));
+        ask(&mut f, &host, "sda", "azlin-data1");
         assert!(host.refused().unwrap_or_default().contains("not blank"));
         // a label another disk carries
-        assert!(f.request_on(&host, "format-sdb", "azlin-data0"));
+        ask(&mut f, &host, "sdb", "azlin-data0");
         assert!(host
             .refused()
             .unwrap_or_default()
@@ -328,7 +346,7 @@ mod tests {
         assert!(host.started.borrow().is_empty(), "mkfs ran on a refusal");
         // the first format starts and answers nothing yet
         let answered = host.answers.borrow().len();
-        assert!(f.request_on(&host, "format-sdb", "azlin-data1"));
+        ask(&mut f, &host, "sdb", "azlin-data1");
         assert_eq!(
             *host.started.borrow(),
             vec![("sdb".to_string(), "azlin-data1".to_string())]
@@ -339,10 +357,10 @@ mod tests {
             "no answer while it runs"
         );
         // the same disk again
-        assert!(f.request_on(&host, "format-sdb", "azlin-data2"));
+        ask(&mut f, &host, "sdb", "azlin-data2");
         assert!(host.refused().unwrap_or_default().contains("runs already"));
         // another disk under the label being given: refused (the bug)
-        assert!(f.request_on(&host, "format-sdc", "azlin-data1"));
+        ask(&mut f, &host, "sdc", "azlin-data1");
         let why = host.refused().unwrap_or_default();
         assert!(why.contains("being formatted as azlin-data1"), "{why}");
         assert_eq!(
@@ -356,10 +374,10 @@ mod tests {
             ("sdd", "azlin-data3"),
             ("sde", "azlin-data4"),
         ] {
-            assert!(f.request_on(&host, &format!("format-{disk}"), label));
+            ask(&mut f, &host, disk, label);
         }
         assert_eq!(host.started.borrow().len(), MAX_RUNNING);
-        assert!(f.request_on(&host, "format-sdf", "azlin-data5"));
+        ask(&mut f, &host, "sdf", "azlin-data5");
         assert!(host
             .refused()
             .unwrap_or_default()
@@ -368,7 +386,7 @@ mod tests {
         // one ends (it failed): its label and its slot are free again
         let pid = f.running[0].pid;
         f.running.retain(|r| r.pid != pid);
-        assert!(f.request_on(&host, "format-sdf", "azlin-data1"));
+        ask(&mut f, &host, "sdf", "azlin-data1");
         assert_eq!(host.started.borrow().len(), MAX_RUNNING + 1);
     }
 }

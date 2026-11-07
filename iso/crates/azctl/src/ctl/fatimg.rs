@@ -8,8 +8,9 @@
 //! the folder holding `node.toml` under its long name (a VFAT long-name entry beside the short
 //! name `NODE~1.TOM`, since "toml" does not fit an 8.3 extension).
 
-/// The volume label init looks for.
-pub const LABEL: &str = "AZLINESP";
+/// The volume label init looks for: the one `azlin_proto::node_toml::labels::ESP` names for init,
+/// the rescue script and the image (REVIEW28 X-AR4-4).
+pub const LABEL: &str = azlin_proto::node_toml::labels::ESP;
 
 /// The file init reads, in the image's folder `azlin` (`azlin/node.toml`).
 pub const FILE: &str = "node.toml";

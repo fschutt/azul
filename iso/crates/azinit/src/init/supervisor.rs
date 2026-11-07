@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Signal, WaitStatus};
 
+use azlin_proto::units::Secs;
+
 use super::ring::Source;
+use crate::contract::exit::ExitClass;
 use crate::{initlog, initwarn};
 
 /// The unprivileged user (and group) both children run as.
@@ -139,35 +142,31 @@ pub fn vet_started(
     Started::Killed(why)
 }
 
-/// A release whose s3d fails this many starts ...
-pub const CRASH_LOOP_STARTS: usize = 5;
-/// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
-pub const CRASH_LOOP_WINDOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
+pub use crate::contract::exit::{CrashWindow, CRASH_LOOP_STARTS, CRASH_LOOP_WINDOW_SECS};
 
-/// The child's last failed starts, for the crash-loop check.
-#[derive(Debug, Default, Clone)]
-pub struct CrashWindow {
-    /// [`super::liveness::mono`] seconds of the last failed starts, oldest first, at most
-    /// [`CRASH_LOOP_STARTS`]. The main loop rolls the release back when [`CrashWindow::count`]
-    /// reaches that limit.
-    failures: std::collections::VecDeque<u64>,
-}
+/// How often an exit of the environment is said: once per this long, however often s3d restarts.
+const ENVIRONMENT_TOLD_EVERY: Duration = Duration::from_secs(600);
 
-impl CrashWindow {
-    pub fn record(&mut self, at: u64) {
-        self.failures.push_back(at);
-        while self.failures.len() > CRASH_LOOP_STARTS {
-            self.failures.pop_front();
-        }
+/// Says `s3d-environment-exit` when s3d ended with an exit of the environment or the configuration
+/// (75, 78): a log line and the boot status' last error, once per [`ENVIRONMENT_TOLD_EVERY`]. It
+/// is not a crash of the release, so it is said apart from the exits that count toward a rollback.
+fn say_environment_exit(name: &str, how: &str, exit: Option<i32>, told: &mut Option<Instant>) {
+    if ExitClass::of(exit) != ExitClass::Environment {
+        return;
     }
-
-    /// The failures within [`CRASH_LOOP_WINDOW_SECS`] before `now`.
-    pub fn count(&self, now: u64) -> usize {
-        self.failures
-            .iter()
-            .filter(|t| now.saturating_sub(**t) <= CRASH_LOOP_WINDOW_SECS.get())
-            .count()
+    if told.is_some_and(|t| t.elapsed() < ENVIRONMENT_TOLD_EVERY) {
+        return;
     }
+    *told = Some(Instant::now());
+    let why = match exit {
+        Some(crate::contract::exit::EX_CONFIG) => "its node.toml is wrong",
+        _ => "the environment is not ready (the control plane did not answer, or its disks are not this node's)",
+    };
+    let msg = format!(
+        "s3d-environment-exit: {name} {how}: {why}; it restarts with its backoff and this is not counted toward a rollback of the release"
+    );
+    initwarn!("{msg}");
+    super::status::note_error(&msg);
 }
 
 /// One supervised child: how to start it, and its restart state.
@@ -192,8 +191,11 @@ pub struct Supervisor {
     last_start: Instant,
     /// When the next start is due. None while the child runs, and after `stop`.
     restart_at: Option<Instant>,
-    /// The failed starts of the last ten minutes (a crash-looping s3d rolls the release back).
+    /// The failed starts of the last ten minutes (a crash-looping s3d rolls the release back). Only
+    /// a fault of the release counts: see [`CrashWindow::record_exit`].
     pub crashes: CrashWindow,
+    /// When `s3d-environment-exit` was last said (it is said once per [`ENVIRONMENT_TOLD_EVERY`]).
+    environment_told: Option<Instant>,
     /// The running child's start in [`super::liveness::mono`] seconds plus 1, or 0 when none runs.
     /// Shared with the liveness probe, which gives a fresh s3d its grace from here.
     pub started: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -235,6 +237,7 @@ impl Supervisor {
             last_start: Instant::now(),
             restart_at: None,
             crashes: CrashWindow::default(),
+            environment_told: None,
             started: Default::default(),
         }
     }
@@ -324,7 +327,7 @@ impl Supervisor {
             Err(e) => {
                 initwarn!("{}: spawn: {e}", self.name);
                 self.failures = self.failures.saturating_add(1);
-                self.crashes.record(super::liveness::mono());
+                self.crashes.record(Secs::new(super::liveness::mono()));
                 // a failed spawn is tried again after the backoff, as a crash is
                 self.restart_at = Some(Instant::now() + self.backoff());
                 false
@@ -358,12 +361,20 @@ impl Supervisor {
             self.failures = 0;
         }
         self.failures = self.failures.saturating_add(1);
-        self.crashes.record(super::liveness::mono());
+        let exit = status.exit_status().and_then(|c| i32::try_from(c).ok());
+        let counted = self
+            .crashes
+            .record_exit(Secs::new(super::liveness::mono()), exit);
         let code = match status.exit_status() {
             Some(c) => format!("exit {c}"),
             // waitpid runs without WUNTRACED, so a child that did not exit was killed by a signal.
             None => format!("signal {}", status.terminating_signal().unwrap_or(0)),
         };
+        if !counted && self.name == "s3d" {
+            // an exit of the environment or the configuration, or a clean one: restarted with the
+            // backoff below, never a step toward the rollback of the release (REVIEW28 B5-4)
+            say_environment_exit(self.name, &code, exit, &mut self.environment_told);
+        }
         let wait = self.backoff();
         self.restart_at = Some(Instant::now() + wait);
         initwarn!(
@@ -567,27 +578,10 @@ mod tests {
                 .next_due()
                 .expect("nothing runs: the next try is scheduled");
             assert!(due >= before + s.backoff() - Duration::from_millis(50));
-            assert_eq!(s.crashes.count(super::super::liveness::mono()), 1);
+            assert_eq!(
+                s.crashes.count(Secs::new(super::super::liveness::mono())),
+                1
+            );
         }
-    }
-
-    #[test]
-    fn five_failed_starts_within_ten_minutes_are_a_crash_loop() {
-        let mut w = CrashWindow::default();
-        for t in [0, 60, 120, 180] {
-            w.record(t);
-        }
-        assert_eq!(w.count(200), 4);
-        w.record(240);
-        assert_eq!(w.count(250), CRASH_LOOP_STARTS);
-        assert_eq!(
-            w.count(60 + CRASH_LOOP_WINDOW_SECS.get() + 1),
-            3,
-            "older failures fall out of the window"
-        );
-        for t in 300..400 {
-            w.record(t);
-        }
-        assert!(w.failures.len() <= CRASH_LOOP_STARTS, "bounded");
     }
 }

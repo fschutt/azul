@@ -62,7 +62,7 @@ pub const INTERFACES: &[Interface] = &[
     i(
         "init-requests",
         "azinit/src/init/disks.rs: handle_requests_in",
-        "azinit/src/s3d/disks.rs: request_init",
+        "azinit/src/s3d/disks.rs: send_to_init (an InitRequest)",
         &["/run/azlin/disks"],
         "init_requests_pair",
     ),
@@ -169,13 +169,10 @@ pub const INTERFACES: &[Interface] = &[
 /// The pair tests that are not written yet, each with the lane that writes it. It only shrinks:
 /// a pair test that exists but is still listed here fails `every_interface_names_a_test_that_exists`.
 pub const PAIR_TESTS_TODO: &[(&str, &str)] = &[
-    ("init-requests", "B30-N-INIT"),
     ("next-dir", "B30-N-INIT"),
     ("health-dir", "B30-N-INIT"),
     ("config-dir", "B30-N-INIT"),
     ("firewall-peers", "B30-N-INIT"),
-    ("exit", "B30-N-INIT"),
-    ("labels", "B30-N-INIT"),
     ("admin-from", "B30-N-INIT"),
     ("node-toml", "B30-N-INIT"),
     ("log-ring", "B30-N-INIT"),
