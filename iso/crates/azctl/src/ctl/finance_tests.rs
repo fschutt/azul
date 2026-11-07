@@ -1320,6 +1320,92 @@ fn c6_4_record_filed_writes_the_same_filing_once() {
     });
 }
 
+/// REVIEW28-delta MONEY-APPS-5: `finance filed ustva P --corrected --paid D`, repeated with a
+/// payment day (or a typo in the first `--paid` mended), plans an insert whatever the newest row
+/// says; the insert's key does not hold the payment day, so it found the identical row, wrote
+/// nothing, and the command reported success - `tax_payments_of` then booked no payment (or the old
+/// day). The row found must say the day the command names: refused with the command that adds the
+/// day, and added by it; a day already recorded is not changed; a first record with a day, and its
+/// retry, are idempotent.
+#[test]
+fn x_delta_money_apps_5_a_corrected_filing_repeated_with_a_payment_day_is_not_a_silent_success() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = FiledArgs {
+            reference: Some("T-1".into()),
+            ..args_for("ustva", "2025-10")
+        };
+        filed(&ctl, "trial", &first, true, false).await.unwrap();
+        let corrected = FiledArgs {
+            corrected: true,
+            reference: Some("T-2".into()),
+            ..first.clone()
+        };
+        filed(&ctl, "trial", &corrected, true, false).await.unwrap();
+        assert_eq!(filed_rows(&ctl).await.len(), 2);
+        // the same corrected return again, now with the payment day: nothing can be written
+        let with_day = FiledArgs {
+            paid: Some("2025-12-02".into()),
+            ..corrected.clone()
+        };
+        let err = filed(&ctl, "trial", &with_day, true, false)
+            .await
+            .expect_err("the payment day was not written, so it is no success");
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("recorded already as #2 without a payment day")
+                && said.contains("finance filed ustva 2025-10 --paid 2025-12-02"),
+            "{said}"
+        );
+        assert_eq!(out::kind_of(&err), out::REFUSED, "{said}");
+        let rows = filed_rows(&ctl).await;
+        assert_eq!(rows.len(), 2, "no row written");
+        assert!(rows[1].paid_day.is_none(), "{:?}", rows[1]);
+        // the command the refusal names adds the day to that row
+        let add = FiledArgs {
+            paid: Some("2025-12-02".into()),
+            ..args_for("ustva", "2025-10")
+        };
+        filed(&ctl, "trial", &add, true, false).await.unwrap();
+        let rows = filed_rows(&ctl).await;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].paid_day.as_deref(), Some("2025-12-02"));
+        assert!(rows[0].paid_day.is_none(), "the earlier row is not touched");
+        // the corrected command again with the day now recorded is the same row ...
+        filed(&ctl, "trial", &with_day, true, false).await.unwrap();
+        assert_eq!(filed_rows(&ctl).await.len(), 2);
+        // ... and with another day it is refused: a recorded payment day is not changed
+        let other = FiledArgs {
+            paid: Some("2025-12-09".into()),
+            ..corrected.clone()
+        };
+        let err = filed(&ctl, "trial", &other, true, false)
+            .await
+            .expect_err("a recorded payment day is not changed");
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("with the payment day 2025-12-02") && said.contains("not changed"),
+            "{said}"
+        );
+        assert_eq!(
+            filed_rows(&ctl).await[1].paid_day.as_deref(),
+            Some("2025-12-02")
+        );
+        // a corrected return recorded with its payment day in one go, and its retry
+        let third = FiledArgs {
+            reference: Some("T-3".into()),
+            paid: Some("2026-01-12".into()),
+            ..corrected
+        };
+        filed(&ctl, "trial", &third, true, false).await.unwrap();
+        filed(&ctl, "trial", &third, true, false).await.unwrap();
+        let rows = filed_rows(&ctl).await;
+        assert_eq!(rows.len(), 3, "once");
+        assert_eq!(rows[2].paid_day.as_deref(), Some("2026-01-12"));
+    });
+}
+
 // ---- a filing through every cut (REVIEW28 C6-2, C6-4; RF16) --------------------------------------
 
 use super::super::testing::cuts::{every_cut, in_world, Rig};

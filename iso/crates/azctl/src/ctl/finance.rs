@@ -1962,7 +1962,9 @@ pub struct FilingRow {
 /// the same kind, period, figures, journal entry, day, reference and note exists, so an attempt
 /// whose answer was lost and that did apply is found again by the next one instead of written
 /// twice. (A corrected return with the same figures is another row by its own reference.) The
-/// row's id.
+/// payment day is not part of that key, so the row found must say the day `r` names
+/// ([`paid_day_recorded`]): an identical row without it is not a success of this call (REVIEW28-delta
+/// MONEY-APPS-5). The row's id.
 pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
     azlin_token::tax::ensure_tables(&ctl.client).await?;
     let figures = r.figures.to_string();
@@ -1973,7 +1975,8 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
          reference, paid_day, note) select ?, ?, ?, ?, ?, ?, ?, ? where not exists \
          (select 1 from tax_filings where {same})"
     );
-    let find = format!("select id from tax_filings where {same} order by id desc limit 1");
+    let find =
+        format!("select id, paid_day from tax_filings where {same} order by id desc limit 1");
     let key = || {
         args![
             r.kind.clone(),
@@ -2006,11 +2009,11 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
         let attempt = async {
             ctl.client.query(&insert, row).await?;
             let found = ctl.client.query(&find, key()).await?;
-            Ok::<_, HranaError>(found.first().map(|x| x.i64("id")))
+            Ok::<_, HranaError>(found.first().map(|x| (x.i64("id"), x.opt_i64("paid_day"))))
         }
         .await;
         match attempt {
-            Ok(Some(id)) => return Ok(id),
+            Ok(Some((id, held))) => return paid_day_recorded(r, id, held).map(|()| id),
             Ok(None) => {
                 return Err(anyhow::anyhow!(
                     "the filing was written and is not there to read"
@@ -2023,6 +2026,37 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
         Some(e) => Err(e.into()),
         None => Err(anyhow::anyhow!("the filing was not written")),
     }
+}
+
+/// Whether the row `id` the insert of `r` found (`held`: its payment day) says the payment day
+/// `r` names. `finance filed ustva P --corrected --paid D` repeated, or a typo in a first `--paid`
+/// mended, plans an insert whatever the newest row says; the insert found the identical row, wrote
+/// nothing and the command printed "done" - `tax_payments_of` then books no payment, or the old
+/// day. Refused, with the command that adds the day to that row.
+fn paid_day_recorded(r: &FilingRow, id: i64, held: Option<i64>) -> anyhow::Result<()> {
+    let Some(want) = r.paid else {
+        return Ok(());
+    };
+    if held == Some(want.0) {
+        return Ok(());
+    }
+    let why = match held {
+        None => format!(
+            "without a payment day, so {want} was not written: add it to that row with `azctl finance filed {} {} --paid {want}` (without --corrected)",
+            r.kind, r.period
+        ),
+        Some(d) => format!(
+            "with the payment day {}, so {want} was not written: a recorded payment day is not changed",
+            Day(d)
+        ),
+    };
+    Err(out::err(
+        out::REFUSED,
+        format!(
+            "the {} return for {} is recorded already as #{id} {why}",
+            r.kind, r.period
+        ),
+    ))
 }
 
 /// Fills in what row `f` lacks and `a` gives (the payment day, the reference, a note), as one
