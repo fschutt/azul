@@ -406,6 +406,12 @@ pub fn golive_backup_restore(
             a.steps.push(format!(
             "write every table into {env}'s control database, the indexes and triggers after the rows"
         ));
+            if super::env::Env::of(&env).is_live() {
+                a.steps.push(
+                    "then the audit row of this restore (`live backup restore`), appended to the restored trail"
+                        .to_string(),
+                );
+            }
             a.steps.push("then new database tokens for the token server, the watcher and the nodes (OFFSITE.md, Restore)".to_string());
             // what the confirm names: the run restores this file and no other
             a.details = serde_json::json!({
@@ -422,18 +428,11 @@ pub fn golive_backup_restore(
                 a.warnings
                     .push(format!("the export was made in {}, not {env}", ex.env));
             }
-            let ctl = super::ctl_for(&cfg, &env).await?;
-            let mut existing = 0u64;
-            for t in &ex.tables {
-                let q = format!(
-                    "select count(*) as n from {}",
-                    super::backup::quote_ident(&t.name)
-                );
-                if let Ok(r) = ctl.client.query(&q, vec![]).await {
-                    existing =
-                        existing.saturating_add(r.first().map_or(0, |r| r.i64("n").max(0) as u64));
-                }
-            }
+            // a new database has no tables yet, which the plain gate refuses; the one fresh-
+            // database count of the command line (the setup tables are no rows) judges it, and a
+            // count that failed is an error, not 0 (X-DELTA-OPS-CMD-7)
+            let ctl = super::ctl_for_apply(&cfg, &env).await?;
+            let existing = super::backup::existing_rows(&ctl.client, &ex, false).await?;
             if existing > 0 {
                 return Err(super::out::err(
                 super::out::REFUSED,
@@ -445,7 +444,10 @@ pub fn golive_backup_restore(
             if dry_run {
                 return Ok(a);
             }
-            let written = super::backup::restore_into(&ctl.client, &ex, false).await?;
+            let detail = super::backup::restore_detail(&file, ex.made_at);
+            let (written, warning) =
+                super::backup::restore_recorded(&ctl, &ex, false, &detail).await?;
+            a.warnings.extend(warning);
             a.finish(serde_json::json!({
                 "file": file.display().to_string(),
                 "made_at": ex.made_at,

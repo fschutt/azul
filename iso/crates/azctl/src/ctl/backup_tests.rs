@@ -1109,3 +1109,260 @@ async fn a_count_that_fails_refuses_the_restore() {
         "K5: rows were written over a database that could not be counted"
     );
 }
+
+// ---- X-DELTA-OPS-CMD-7: the disaster restore as the runbook describes it ------------------------
+
+/// A database as `schema apply` leaves it: control.sql and tax.sql applied and the schema's version
+/// row written, nothing else.
+async fn applied(db: &Client<Direct>) {
+    db.apply_schema(super::super::control::SCHEMA_SQL)
+        .await
+        .unwrap();
+    db.apply_schema(super::super::control::TAX_SQL)
+        .await
+        .unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
+}
+
+async fn rows_of(db: &Client<Direct>, table: &str) -> i64 {
+    db.query(&format!("select count(*) as n from {table}"), vec![])
+        .await
+        .unwrap()
+        .first()
+        .map(|r| r.i64("n"))
+        .unwrap()
+}
+
+/// The export of a used database: data, and the audit trail it kept.
+async fn export_of_a_used_database(dir: &std::path::Path) -> Export {
+    use super::super::audit::{append_stmts, entry_hash, AuditKey};
+    let src = turso_in(&dir.join("old"));
+    fill(&src).await;
+    let key = AuditKey::of(azlin_proto::keys::Seed([7; 32]));
+    let first = append_stmts(&key, "felix", "", 100, "ctl:felix", "node-add", None);
+    let h1 = entry_hash("", 100, "ctl:felix", "node-add", None, &key.id);
+    let second = append_stmts(&key, "felix", &h1, 101, "ctl:felix", "bucket-set", None);
+    src.execute_many(&first).await.unwrap();
+    src.execute_many(&second).await.unwrap();
+    azlin_proto::backup::read_export(&src, "live", 1_790_000_000)
+        .await
+        .unwrap()
+}
+
+/// The runbook: make a new database, restore. A database `schema apply` made holds the schema's
+/// version row (`schema_meta`) and, once a live command's audit row went in, that row and the
+/// operator's audit key: AzCtl's restore counted every table, so it refused for good ("holds 2
+/// rows") and `--force` became the routine step of a disaster recovery, which is the one guard
+/// against an old export over a database in use. The setup tables are no data now.
+#[tokio::test]
+async fn x_delta_ops_cmd_7_a_database_that_schema_apply_made_takes_the_restore_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let ex = export_of_a_used_database(dir.path()).await;
+    assert!(
+        ex.tables
+            .iter()
+            .any(|t| t.name == "rollout_log" && t.rows.len() == 2),
+        "setup: the export carries the audit trail"
+    );
+    let fresh = turso_in(&dir.path().join("new"));
+    applied(&fresh).await;
+    assert_eq!(
+        rows_of(&fresh, "schema_meta").await,
+        1,
+        "setup: schema apply wrote its row"
+    );
+    // the operator's own audit row and key stand in it too (a live command's guard wrote them)
+    {
+        use super::super::audit::{append_stmts, AuditKey};
+        let mine = AuditKey::of(azlin_proto::keys::Seed([9; 32]));
+        let row = append_stmts(&mine, "me", "", 5, "ctl:me", "live backup restore", None);
+        fresh.execute_many(&row).await.unwrap();
+    }
+    assert_eq!(existing_rows(&fresh, &ex, false).await.unwrap(), 0);
+    let written = restore_into(&fresh, &ex, false)
+        .await
+        .expect("X-DELTA-OPS-CMD-7: a database only schema apply set up needed --force");
+    assert!(written > 1200, "the data came back: {written}");
+    assert_eq!(rows_of(&fresh, "kinds").await, 1200);
+    // a database that holds data still needs --force
+    let e = restore_into(&fresh, &ex, false)
+        .await
+        .expect_err("a database in use");
+    assert!(e.to_string().contains("--force"), "{e:#}");
+    assert!(existing_rows(&fresh, &ex, false).await.unwrap() > 0);
+}
+
+/// `existing_rows`: data counts, the setup tables do not, a table that is not there is 0, and a
+/// count that fails is an error (not 0, as AzCtl's own loop had it) unless the run forces.
+#[tokio::test]
+async fn x_delta_ops_cmd_7_existing_rows_counts_data_and_not_the_setup_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let ex = export_of_a_used_database(dir.path()).await;
+    // no tables at all: a new database
+    let empty = turso_in(&dir.path().join("empty"));
+    assert_eq!(existing_rows(&empty, &ex, false).await.unwrap(), 0);
+    // only the setup tables hold rows
+    let db = turso_in(&dir.path().join("setup"));
+    applied(&db).await;
+    assert_eq!(existing_rows(&db, &ex, false).await.unwrap(), 0);
+    // one row of data
+    db.execute(
+        "insert into service_status(service, reported_at, token_until) values('token-server', 1, 2)",
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(existing_rows(&db, &ex, false).await.unwrap(), 1);
+    // the setup tables are the three the doc names, and nothing else is exempt
+    assert_eq!(
+        SETUP_TABLES,
+        ["schema_meta", "rollout_log", "operator_keys"]
+    );
+    // a count that fails: an error without --force (the typed plan used to read it as 0)
+    let sent = CountsFail::default();
+    let failing = Client::new(sent.clone(), "http://local", None);
+    let e = existing_rows(&failing, &export(), false)
+        .await
+        .expect_err("a count that failed is no 0");
+    assert!(e.to_string().contains("nothing was restored"), "{e:#}");
+    assert_eq!(
+        existing_rows(&failing, &export(), true).await.unwrap(),
+        0,
+        "--force goes on"
+    );
+}
+
+/// A restored audit row never replaces one the target holds: the trail is append-only, and
+/// `insert or replace` takes no delete trigger's refusal. The target's own row (id 1) stays; the
+/// restored row of the same id is dropped.
+#[tokio::test]
+async fn x_delta_ops_cmd_7_a_restore_never_replaces_an_audit_row_the_target_holds() {
+    use super::super::audit::{append_stmts, AuditKey};
+    let dir = tempfile::tempdir().unwrap();
+    let ex = export_of_a_used_database(dir.path()).await;
+    let db = turso_in(&dir.path().join("new"));
+    applied(&db).await;
+    let mine = AuditKey::of(azlin_proto::keys::Seed([9; 32]));
+    db.execute_many(&append_stmts(
+        &mine,
+        "me",
+        "",
+        5,
+        "ctl:me",
+        "my own action",
+        None,
+    ))
+    .await
+    .unwrap();
+    restore_into(&db, &ex, false).await.expect("restored");
+    let rows = db
+        .query("select id, action from rollout_log order by id", vec![])
+        .await
+        .unwrap();
+    let actions: Vec<(i64, String)> = rows
+        .iter()
+        .map(|r| (r.i64("id"), r.str("action")))
+        .collect();
+    assert_eq!(
+        actions.first(),
+        Some(&(1, "my own action".to_string())),
+        "X-DELTA-OPS-CMD-7: the target's audit row was replaced: {actions:?}"
+    );
+}
+
+/// The restore, then its audit row (live): the row is the LAST of the restored trail. The command
+/// used to write it first (the live guard), into a database that then took the restored rows over
+/// it: "the most destructive live command leaves no row of its own". Through the call the CLI and
+/// AzCtl both make.
+#[test]
+fn x_delta_ops_cmd_7_the_restore_records_itself_after_the_restored_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "live", |ctl| async move {
+        let src_dir = tempfile::tempdir().unwrap();
+        let ex = export_of_a_used_database(src_dir.path()).await;
+        let before: Vec<_> = ex
+            .tables
+            .iter()
+            .filter(|t| t.name == "rollout_log")
+            .flat_map(|t| t.rows.clone())
+            .collect();
+        assert_eq!(before.len(), 2);
+        // a new database: no tables yet, which the restore creates (no `schema apply` before it)
+        let (written, warning) = restore_recorded(&ctl, &ex, false, "turso-live.azlb (made now)")
+            .await
+            .expect("restored");
+        assert!(written > 1200);
+        assert_eq!(warning, None, "the row went in");
+        let rows = ctl
+            .client
+            .query(
+                "select id, action, detail, prev_hash, hash from rollout_log order by id",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let log: Vec<(String, Option<String>, String, String)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.str("action"),
+                    r.opt_str("detail"),
+                    r.str("prev_hash"),
+                    r.str("hash"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            log.len(),
+            3,
+            "the two restored rows and the restore's own: {log:?}"
+        );
+        assert_eq!(log[0].0, "node-add");
+        assert_eq!(log[1].0, "bucket-set");
+        assert_eq!(log[2].0, "live backup restore");
+        assert!(
+            log[2]
+                .1
+                .as_deref()
+                .is_some_and(|d| d.contains("turso-live.azlb")),
+            "{log:?}"
+        );
+        assert_eq!(log[2].2, log[1].3, "chained after the newest restored row");
+    });
+}
+
+/// Outside live nothing is recorded: trial's restore writes no audit row (it never did).
+#[test]
+fn x_delta_ops_cmd_7_a_restore_into_trial_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let src_dir = tempfile::tempdir().unwrap();
+        let ex = export_of_a_used_database(src_dir.path()).await;
+        let (_, warning) = restore_recorded(&ctl, &ex, false, "x")
+            .await
+            .expect("restored");
+        assert_eq!(warning, None);
+        let n = ctl
+            .client
+            .query("select count(*) as n from rollout_log", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap();
+        assert_eq!(n, 2, "only the restored trail");
+    });
+}
+
+/// What the audit row says: the file's name, not its folder, and when the export was made.
+#[test]
+fn x_delta_ops_cmd_7_the_audit_detail_names_the_file_and_not_its_folder() {
+    let d = restore_detail(
+        std::path::Path::new("/Users/me/secret-folder/turso-live-2026-11-06.azlb"),
+        1_790_000_000,
+    );
+    assert!(d.starts_with("turso-live-2026-11-06.azlb (made 20"), "{d}");
+    assert!(!d.contains("secret-folder"), "{d}");
+}

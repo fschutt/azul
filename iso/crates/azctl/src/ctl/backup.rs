@@ -9,8 +9,9 @@
 //! - `backup drill --from F`: opens the file, loads it into an in-memory SQLite and checks every
 //!   table against the digest the export recorded, so a backup that would not restore is found
 //!   on the day it was made, not on the day it is needed.
-//! - `backup restore --from F --into <Turso URL> [--force]`: loads it into a database (a fresh
-//!   one; one that holds rows needs `--force`).
+//! - `backup restore --from F --into-env <env> [--force]`: loads it into the environment's control
+//!   database (a new, empty one, or one only `schema apply` set up; one that holds rows needs
+//!   `--force`). In live its audit row is written after the restore, on the trail it brought back.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -26,6 +27,18 @@ pub use azlin_proto::backup::{
     digest, expired, export_day, file_name, part_name, quote_ident, restore_pages, stale_parts,
     Export, TableDump, FORMAT, MAX_EXPORT_BYTES,
 };
+
+/// The tables a database holds rows in when it was only set up, not used (X-DELTA-OPS-CMD-7):
+/// `schema apply` writes the schema's version into `schema_meta`; an operator's audit row
+/// (`live <command>`) goes into `rollout_log` and registers the operator's audit key in
+/// `operator_keys`. They hold no data of the control plane: a restore into a database whose only
+/// rows are these is a restore into a fresh one, and needs no `--force` (which is the one guard
+/// against an old export written over a database in use).
+pub const SETUP_TABLES: [&str; 3] = ["schema_meta", "rollout_log", "operator_keys"];
+
+/// The table whose rows a restore never replaces: the audit trail is append-only, and an
+/// `insert or replace` takes no delete trigger's refusal.
+const APPEND_ONLY: &str = "rollout_log";
 
 /// A restore goes into an empty database, or with `force` into one that holds rows.
 pub fn may_restore(existing_rows: u64, force: bool) -> Result<(), String> {
@@ -273,14 +286,54 @@ pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> 
     restore_into(&ctl.client, e, force).await
 }
 
-/// [`restore`] into the database `db`.
-pub async fn restore_into<H: HttpPost>(
+/// What the audit row of a restore says: the file's name and the moment the export was made.
+#[must_use]
+pub fn restore_detail(from: &std::path::Path, made_at: i64) -> String {
+    let name = from
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    format!("{name} (made {})", azlin_proto::time::rfc3339(made_at))
+}
+
+/// [`restore`], and then, in live, the command's audit row (`live backup restore`): written AFTER
+/// the restore, on the trail it brought back. Written first, as the other live commands do, it
+/// would have been the first row of a trail the restore then writes over (a restored row of the
+/// same id), and a database without tables could not take it at all (X-DELTA-OPS-CMD-7: "the most
+/// destructive live command leaves no row of its own"). The restore is done when the row is
+/// tried, so a row that Turso refuses is a warning ([`Ctl::log_done`]), never an error that
+/// invites a second restore. Returns the rows written and that warning.
+pub async fn restore_recorded(
+    ctl: &Ctl,
+    e: &Export,
+    force: bool,
+    detail: &str,
+) -> anyhow::Result<(u64, Option<String>)> {
+    let written = restore(ctl, e, force).await?;
+    let warning = if super::env::Env::of(&ctl.env).is_live() {
+        ctl.log_done("ctl", "live backup restore", Some(detail))
+            .await
+    } else {
+        None
+    };
+    Ok((written, warning))
+}
+
+/// How many rows of the export's tables `db` holds, the [`SETUP_TABLES`] left out: the one count
+/// both the command line and AzCtl's restore judge "a fresh database" by (X-DELTA-OPS-CMD-7: AzCtl
+/// counted every table, `schema_meta` and the audit row included, so its restore always refused;
+/// and it took a count that failed for 0). A table that is not there holds no rows; a count that
+/// fails otherwise is an error, except with `force`, which restores over whatever is there.
+pub async fn existing_rows<H: HttpPost>(
     db: &Client<H>,
     e: &Export,
     force: bool,
 ) -> anyhow::Result<u64> {
     let mut existing = 0u64;
-    for t in &e.tables {
+    for t in e
+        .tables
+        .iter()
+        .filter(|t| !SETUP_TABLES.contains(&t.name.as_str()))
+    {
         let r = db
             .query(
                 &format!("select count(*) as n from {}", quote_ident(&t.name)),
@@ -309,6 +362,16 @@ pub async fn restore_into<H: HttpPost>(
         };
         existing = existing.saturating_add(n);
     }
+    Ok(existing)
+}
+
+/// [`restore`] into the database `db`.
+pub async fn restore_into<H: HttpPost>(
+    db: &Client<H>,
+    e: &Export,
+    force: bool,
+) -> anyhow::Result<u64> {
+    let existing = existing_rows(db, e, force).await?;
     may_restore(existing, force).map_err(|e| anyhow::anyhow!(e))?;
     for s in e.schema.iter().filter(|s| s.kind == "table") {
         let sql = s
@@ -321,8 +384,15 @@ pub async fn restore_into<H: HttpPost>(
     for t in load_order(e)? {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
         let marks = vec!["?"; cols.len()].join(",");
+        // an audit row already in the target stays as it is: a restored row of the same id is
+        // dropped, not written over it (the trail is append-only; REPLACE would skip its trigger)
+        let verb = if t.name == APPEND_ONLY {
+            "insert or ignore"
+        } else {
+            "insert or replace"
+        };
         let sql = format!(
-            "insert or replace into {}({}) values({marks})",
+            "{verb} into {}({}) values({marks})",
             quote_ident(&t.name),
             cols.join(",")
         );

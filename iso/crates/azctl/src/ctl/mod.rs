@@ -7026,12 +7026,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     force,
                 } => {
                     let into_env = checked_env(into_env)?;
-                    live_guard(&cfg, &into_env, yes).await?;
+                    // asked in live; the audit row comes after the restore (X-DELTA-OPS-CMD-7)
+                    command_spec::ask_live_for(&into_env, yes)?;
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
                     let ex = backup::decode(&secrets::decrypt(&data)?)?;
-                    let ctl = ctl_for(&cfg, &into_env).await?;
-                    let written = backup::restore(&ctl, &ex, force).await?;
+                    // a new, empty database is what a disaster restore goes into: it has no tables
+                    // yet, which the plain gate would refuse
+                    let ctl = ctl_for_apply(&cfg, &into_env).await?;
+                    let detail = backup::restore_detail(&from, ex.made_at);
+                    let (written, warning) =
+                        backup::restore_recorded(&ctl, &ex, force, &detail).await?;
+                    if let Some(w) = &warning {
+                        errln!("warning: {w}");
+                    }
                     let doc =
                         json!({ "into_env": into_env, "rows": written, "tables": ex.tables.len() });
                     out::emit(&doc, |d| {

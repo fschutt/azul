@@ -521,7 +521,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("backup export").on(BACKUP),
     local("backup schedule").on(BACKUP).plan(),
     read("backup drill"),
-    destructive("backup restore").on(BACKUP).lease("restore"),
+    // live asks, and writes no audit row first: the restore writes its own AFTER the restore
+    // (`backup::restore_recorded`), on the trail it brought back - a new database has no tables
+    // to take a row before, and a restored trail would write over one (X-DELTA-OPS-CMD-7)
+    destructive("backup restore")
+        .on(BACKUP)
+        .lease("restore")
+        .asks(),
     read("verify"),
     read("trial report"),
     read("voucher list"),
@@ -687,6 +693,15 @@ pub(super) async fn admit_cli(
     admit(&cfg, &env, spec, yes, plan_asked(matches))
         .await
         .map(|_| ())
+}
+
+/// The question of a live change whose command writes its own audit row (after the change): asked
+/// unless this run passed the gate for `env` already. Nothing in an environment that is not live.
+pub(super) fn ask_live_for(env: &str, yes: bool) -> anyhow::Result<()> {
+    if !Env::of(env).is_live() || was_admitted(env) {
+        return Ok(());
+    }
+    ask_live(yes)
 }
 
 /// The old gate of an arm that still guards itself (`live_guard` in `ctl/mod.rs`): nothing when

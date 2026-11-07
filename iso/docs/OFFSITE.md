@@ -95,8 +95,12 @@ The server(s) node_config `turso_export_nodes` names export the control database
      `azctl backup drill --from turso-<env>-<date>.azlb` (loads it into memory and compares every
      table with the digest it was made with).
   2. Make a new, empty Turso database under the same name (so its URL stays the one every node.toml
-     and Worker names), then `azctl backup restore --from turso-<env>-<date>.azlb --into <its URL>` (a
-     database that holds rows needs `--force`).
+     and Worker names), give azctl a token for it (`azctl init`, or AzCtl's Setup page), then `azctl backup restore
+     --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). It needs no
+     `schema apply` first: the export carries every table, index and trigger. A database that only
+     `schema apply` set up counts as new (its version row and the operator's audit rows are no data);
+     one that holds rows of the control plane needs `--force`. In live the restore's own audit row
+     (`live backup restore`) is written last, after the restored trail.
   3. The old database's tokens do not open the new one: make the token server's and the watcher's
      anew at Turso (its dashboard, or `turso db tokens create <database> --expiration 90d`), put them
      into the secrets repo and install them (`azctl secrets push token-server`, `azctl secrets push

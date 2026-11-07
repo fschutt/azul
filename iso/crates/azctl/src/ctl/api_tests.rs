@@ -250,3 +250,92 @@ fn c2_1_a_typed_change_the_table_does_not_know_does_not_run() {
     let e = answer.expect_err("no row");
     assert_eq!(e.kind, kinds::REFUSED, "{e:?}");
 }
+
+// ---- X-DELTA-OPS-CMD-7: AzCtl's restore into a new database ---------------------------------------
+
+/// The window's disaster restore (`golive_backup_restore`) into a new, empty database: the old
+/// code opened the control database through the plain schema gate, which refuses a database
+/// without tables ("not set up yet"), and, after a `schema apply`, counted `schema_meta` and the
+/// audit row as rows and refused for good. It plans and restores now, and refuses a database in use.
+#[test]
+fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_in_use() {
+    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::hrana::Value;
+    let dir = tempfile::tempdir().unwrap();
+    // the new database: a stand-in served by a runtime of its own
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    });
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+    };
+    // the operator's secrets store (its identity opens the export)
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    // an export of a used database, encrypted to the store's recipients
+    let rows = vec![
+        vec![Value::Integer(1), Value::Text("d_alpha".into())],
+        vec![Value::Integer(2), Value::Text("d_beta".into())],
+    ];
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        schema: vec![SchemaRow {
+            kind: "table".into(),
+            name: "drives".into(),
+            sql: "create table drives(id integer primary key, name text)".into(),
+        }],
+        tables: vec![TableDump::new(
+            "drives",
+            vec!["id".to_string(), "name".to_string()],
+            &rows,
+        )],
+    };
+    let repo = dir.path().join("config").join("secrets");
+    let sealed =
+        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
+            .expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+
+    // the plan opens the export and names the new database as empty enough
+    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, true)
+        .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
+    assert!(plan.dry_run && !plan.done);
+    let sha = plan.details["sha256"]
+        .as_str()
+        .expect("the digest")
+        .to_string();
+    // the confirmed run restores the file the plan named
+    let done = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), false)
+        .expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert_eq!(done.result["tables"], 1);
+    assert_eq!(done.result["rows"], 2);
+    // the database holds the rows now, and a second restore is refused: it is in use
+    let n = rt.block_on(async {
+        let ctl = super::super::control::Ctl::with_token(&url, None, "trial");
+        ctl.client
+            .query("select count(*) as n from drives", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    });
+    assert_eq!(n, 2);
+    let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), true)
+        .expect_err("a database in use");
+    assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+    assert!(f.message.contains("holds 2 rows"), "{f:?}");
+}

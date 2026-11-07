@@ -99,13 +99,14 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
             assert_eq!(c.lease, None, "{}: a read holds no lease", c.path);
         }
     }
-    // the ones that ask without an audit row are the two that bootstrap an environment
+    // the ones that ask without an audit row first are the two that bootstrap an environment and
+    // the restore of a database, whose row comes after it (X-DELTA-OPS-CMD-7)
     let asks: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| c.live == Live::Ask)
         .map(|c| c.path)
         .collect();
-    assert_eq!(asks, ["schema apply", "secrets set"]);
+    assert_eq!(asks, ["schema apply", "secrets set", "backup restore"]);
 }
 
 /// The arms that ask by themselves are named, and are few: a new command is central by default.
@@ -388,6 +389,22 @@ fn every_mutating_api_function_is_classified() {
     }
 }
 
+/// X-DELTA-OPS-CMD-7: `backup restore` is asked in live and writes no audit row first: its row is
+/// written after the restore, on the trail the restore brought back (`backup::restore_recorded`).
+/// Written first it was the first row of an empty trail, a database without tables could not take
+/// it, and the restored row of the same id replaced it.
+#[test]
+fn x_delta_ops_cmd_7_the_restore_asks_and_writes_its_audit_row_after_the_restore() {
+    let row = spec_of("backup restore").expect("the row");
+    assert_eq!(row.effect, Effect::Destructive);
+    assert_eq!(
+        row.live,
+        Live::Ask,
+        "an audit row before the restore is overwritten by it, and a new database cannot take one"
+    );
+    assert_eq!(row.lease, Some("restore"));
+}
+
 // ---- the arms that still guard themselves ----------------------------------------------------------
 
 use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
@@ -422,10 +439,12 @@ fn no_new_arm_guards_itself_by_hand() {
             ),
         ],
         allows: &[
+            // 14: `backup restore --into-env` no longer guards itself by hand (it asks, and writes its
+            // audit row after the restore: X-DELTA-OPS-CMD-7), 15 before
             Allow::exactly(
                 "iso/crates/azctl/src/ctl/mod.rs",
                 ARM_GUARD,
-                15,
+                14,
                 STILL_GUARDS,
             ),
             Allow::exactly(
