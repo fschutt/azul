@@ -1681,8 +1681,12 @@ fn c1_4_a_move_of_a_bucket_with_long_lived_keys_is_refused_before_anything_chang
 fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_copy() {
     with_db(|ctl| async move {
         ctl.apply_schema().await.unwrap();
-        // the source's listing fails: the first copy pass breaks off
-        let src = MockS3::start(&["a", "b"], false).await;
+        // the source LISTS its two keys, so a cleanup aimed at it would reach DeleteObjects and be
+        // seen; its objects answer 500, so the first copy pass breaks off at them (TESTREVIEW27
+        // WO-1: with a source that answered every listing 500, a `delete_all` on the source would
+        // have listed first, got the 500 and never deleted - the assertions below held for the
+        // broken code too)
+        let src = MockS3::start(&["a", "b"], true).await;
         let dst = MockS3::start(&["a"], true).await;
         let (b1, _) = ctl
             .block_create("b1", &src.url, 2, 1, "local")
@@ -1705,12 +1709,24 @@ fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_co
             .await
             .expect_err("the copy broke off");
         assert!(format!("{e:#}").contains("nothing switched"), "{e:#}");
+        // the copy broke at an object of the source, not before it: the source was listed and then
+        // asked for a key, so it was a source a mistaken cleanup could have reached
+        assert!(
+            src.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.starts_with("GET") && !r.contains("list-type=2")),
+            "the copy never reached an object of the source: {:?}",
+            src.seen.lock().unwrap()
+        );
         assert_eq!(
             dst.deletes(),
             1,
             "the partial copy: {:?}",
             dst.seen.lock().unwrap()
         );
+        assert_eq!(src.held(), ["a", "b"], "the source still holds both keys");
         assert_eq!(
             src.deletes(),
             0,
