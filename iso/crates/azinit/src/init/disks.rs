@@ -179,7 +179,7 @@ pub fn mount_data_from(census: &Census, uid: u32, returning: &[String]) -> Vec<S
     let (plan, doubled) = plan_data_mounts(found);
     for (label, devs) in doubled {
         initwarn!(
-            "{} devices carry the label {label} ({}): neither is mounted, which one holds the disk's data is not known",
+            "{} devices carry the label {label} ({}): init mounts none of them, which one holds the disk's data is not known",
             devs.len(),
             devs.join(", ")
         );
@@ -343,10 +343,14 @@ fn mount_meta_at<E: std::fmt::Display>(
 /// The data disks mounted now at `/data/<label>`, from the kernel's mount table, in label order;
 /// none when the table does not read: a caller never takes that for "nothing is mounted".
 pub fn mounted_data_dirs() -> Option<Vec<String>> {
-    std::fs::read_to_string("/proc/self/mounts")
-        // policy: none says the table did not read; a caller never takes that for "nothing mounted"
-        .ok()
-        .map(|table| parse::data_mounts(&table))
+    mounts_table().map(|table| parse::data_mounts(&table))
+}
+
+/// The kernel's table of mounts; none when it does not read: a caller never takes that for "nothing
+/// is mounted".
+fn mounts_table() -> Option<String> {
+    // policy: none says the table did not read
+    std::fs::read_to_string("/proc/self/mounts").ok()
 }
 
 /// Tells s3d which data labels the node carries ([`crate::s3d::health::LABELS_FILE`]): every label
@@ -354,27 +358,29 @@ pub fn mounted_data_dirs() -> Option<Vec<String>> {
 /// does not mount (a format that was cut off, REVIEW28 B7-15). A disk that carries a label and does
 /// not mount is said. Mounted is judged from the kernel's table after the mounts.
 pub fn publish_labels(census: &Census) {
-    let Some(mounted) = mounted_data_dirs() else {
+    let Some(table) = mounts_table() else {
         initwarn!("/proc/self/mounts does not read: the labels of the node are not listed");
         return;
     };
     publish_labels_into(
         Path::new(crate::s3d::health::HEALTH_DIR),
         census,
-        &mounted,
+        &parse::data_mounts(&table),
+        &parse::data_mount_devices(&table),
         azlin_proto::units::UnixSecs::new(crate::util::now()),
     );
 }
 
-/// [`publish_labels`] into the readings directory `dir`, with `mounted` the data disks mounted
-/// and `at` the time init looked.
+/// [`publish_labels`] into the readings directory `dir`, with `mounted` the data disks mounted,
+/// `mounted_devs` the devices they are mounted from and `at` the time init looked.
 pub(crate) fn publish_labels_into(
     dir: &Path,
     census: &Census,
     mounted: &[String],
+    mounted_devs: &[String],
     at: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
 ) {
-    let answer = census.labels_answer(mounted, at);
+    let answer = census.labels_answer(mounted, mounted_devs, at);
     for d in &answer.disks {
         match d.state {
             crate::s3d::health::LabelState::Mounted => {}
@@ -384,7 +390,7 @@ pub(crate) fn publish_labels_into(
                 d.label
             ),
             crate::s3d::health::LabelState::Doubled => initwarn!(
-                "/dev/{} carries {}, as does another device: neither is mounted",
+                "/dev/{} carries {}, as does another device, and is not the one mounted",
                 d.dev,
                 d.label
             ),

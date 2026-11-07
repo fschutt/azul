@@ -89,7 +89,8 @@ pub enum LabelState {
     Mounted,
     /// The only disk with the label, and not mounted: no file system to mount, or the mount failed.
     Unmounted,
-    /// Another device carries the label too: neither is mounted.
+    /// Another device carries the label too, and this one is not the one mounted (neither is, when
+    /// the label is not mounted at all).
     Doubled,
 }
 

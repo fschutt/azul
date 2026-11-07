@@ -525,6 +525,7 @@ mod tests {
                         },
                     })
                     .collect(),
+                silent: Vec::new(),
             }
         }
         fn mounted(&mut self) -> Option<Vec<String>> {

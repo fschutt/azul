@@ -293,12 +293,18 @@ fn health_dir_pair() {
             blank: Some(true),
         },
     ));
-    let census = Census { devices };
+    let census = Census {
+        devices,
+        silent: Vec::new(),
+    };
     let mounted: Vec<String> = (0..5).map(|n| format!("/data/azlin-data{n}")).collect();
     let at = azlin_proto::units::UnixSecs::new(1_790_000_000);
 
     // the labels of the node: init writes, s3d reads
-    crate::init::disks::publish_labels_into(dir.path(), &census, &mounted, at);
+    let mounted_devs: Vec<String> = (0..5)
+        .map(|n| format!("sd{}", (b'a' + n as u8) as char))
+        .collect();
+    crate::init::disks::publish_labels_into(dir.path(), &census, &mounted, &mounted_devs, at);
     let answer = crate::s3d::inventory::labels_answer_in(dir.path()).expect("s3d reads the labels");
     assert_eq!(answer.at, at);
     assert_eq!(answer.disks.len(), 6);

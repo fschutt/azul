@@ -465,6 +465,27 @@ pub fn data_mounts(mounts: &str) -> Vec<String> {
     out
 }
 
+/// The kernel names (`sdb`, not `/dev/sdb`) of the devices the data disks are mounted from
+/// (`/proc/self/mounts`): those behind `/data/<label>` with a data label, in name order. Which of
+/// two devices that carry one label is the mounted one (X-DELTA-NODE-INIT-13).
+pub fn data_mount_devices(mounts: &str) -> Vec<String> {
+    let mut out: Vec<String> = mounts
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (src, at) = (f.next()?, f.next()?);
+            let label = at.strip_prefix("/data/")?;
+            if !valid_data_label(label) {
+                return None;
+            }
+            src.strip_prefix("/dev/").map(String::from)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Whether `ev` (a `struct input_event`: a 16-byte timeval on 64-bit, type, code, value) is a press
 /// of the power key (EV_KEY, KEY_POWER, value 1).
 pub fn power_key_pressed(ev: &[u8]) -> bool {
@@ -1159,6 +1180,16 @@ mod tests {
             ]
         );
         assert!(data_mounts("").is_empty());
+    }
+
+    /// X-DELTA-NODE-INIT-13: the device behind a data mount is told by its kernel name.
+    #[test]
+    fn x_delta_node_init_13_the_devices_behind_the_data_mounts_are_found_by_name() {
+        let m = "/dev/vdc /data/azlin-data1 xfs rw 0 0\n/dev/vdb /data/azlin-data0 xfs rw 0 0\n\
+                 /dev/vdd /data/scratch xfs rw 0 0\n/dev/vde /boot/esp vfat rw 0 0\n\
+                 tmpfs /data/azlin-data2 tmpfs rw 0 0\ntmpfs /run tmpfs rw 0 0\n";
+        assert_eq!(data_mount_devices(m), ["vdb", "vdc"]);
+        assert!(data_mount_devices("").is_empty());
     }
 
     #[test]

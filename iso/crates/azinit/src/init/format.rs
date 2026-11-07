@@ -152,6 +152,19 @@ pub(crate) trait Host {
     fn answer(&self, disk: &str, label: &str, error: Option<String>);
 }
 
+/// What the end of a format touches: the system's ([`System`]), a fake in the tests.
+pub(crate) trait Ending {
+    /// One look at the node's devices, after mkfs ended.
+    fn census(&self) -> Census;
+    /// Mounts the data disks `census` found that are not mounted yet (`uid` owns the mounts): the
+    /// new mount points.
+    fn mount(&self, census: &Census, uid: u32) -> Vec<String>;
+    /// Tells s3d what `census` found: the labels the node holds and the blank disks.
+    fn publish(&self, census: &Census);
+    /// The answer s3d waits for (`error` none: formatted).
+    fn answer(&self, disk: &str, label: &str, error: Option<String>);
+}
+
 /// This node: its disks, its mkfs, its answer files.
 pub(crate) struct System {
     /// The program that makes the file system: [`MKFS`], or a program of the test's own that records
@@ -175,10 +188,16 @@ impl System {
     }
 }
 
+/// What a format request checks, from one look at the devices: the data labels the node holds - those
+/// read now and those of the disks that did not answer, which hold theirs still (X-DELTA-NODE-INIT-13)
+/// - and the whole disks that read blank.
+fn look_of(census: &Census) -> (Vec<String>, Vec<String>) {
+    (census.held_labels(), census.blank_disks())
+}
+
 impl Host for System {
     fn look(&self) -> (Vec<String>, Vec<String>) {
-        let census = Census::take();
-        (census.data_labels(), census.blank_disks())
+        look_of(&Census::take())
     }
 
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
@@ -188,6 +207,25 @@ impl Host for System {
             .spawn()?;
         // the main loop's reaper takes the exit; the handle is not waited on
         Ok(i32::try_from(c.id()).unwrap_or(-1))
+    }
+
+    fn answer(&self, disk: &str, label: &str, error: Option<String>) {
+        answer(disk, label, error);
+    }
+}
+
+impl Ending for System {
+    fn census(&self) -> Census {
+        Census::take()
+    }
+
+    fn mount(&self, census: &Census, uid: u32) -> Vec<String> {
+        super::disks::mount_data_from(census, uid, &[])
+    }
+
+    fn publish(&self, census: &Census) {
+        super::disks::publish_labels(census);
+        publish_blank_from(census, "");
     }
 
     fn answer(&self, disk: &str, label: &str, error: Option<String>) {
@@ -301,31 +339,40 @@ impl Formats {
     /// The format `r` ended (`success`: mkfs exited 0): mounts the disk (`uid` owns the mount) and
     /// answers s3d. Returns the new mount points. Runs on the disk worker.
     pub fn finish(r: Running, success: bool, uid: u32) -> Vec<String> {
+        Formats::finish_on(&System::real(), r, success, uid)
+    }
+
+    /// [`Formats::finish`] on `host`. One look at the devices serves the mount, the labels and the
+    /// blank list, and it is taken whichever way mkfs ended: a mkfs that failed or was killed after it
+    /// wrote the label leaves a disk with a superblock and no file system, and s3d - which gets no
+    /// rescan on a failed answer - kept proposing the same label for a disk that was no longer blank,
+    /// and init kept refusing it, until `azctl disk rescan` (X-DELTA-NODE-INIT-13). What the look
+    /// found is published BEFORE a failure is answered, so s3d reads the labels with the answer.
+    fn finish_on(host: &dyn Ending, r: Running, success: bool, uid: u32) -> Vec<String> {
+        let census = host.census();
         if !success {
             initwarn!("mkfs.xfs of /dev/{} as {} failed", r.disk, r.label);
-            answer(
+            host.publish(&census);
+            host.answer(
                 &r.disk,
                 &r.label,
                 Some("mkfs.xfs failed (the console has its output)".into()),
             );
             return Vec::new();
         }
-        // one look at the devices serves the mount, the labels and the blank list
-        let census = Census::take();
-        let mounts = super::disks::mount_data_from(&census, uid, &[]);
+        let mounts = host.mount(&census, uid);
         let target = format!("{}/{}", super::disks::DATA_ROOT, r.label);
         if mounts.contains(&target) {
             initlog!("/dev/{} formatted as {} and mounted", r.disk, r.label);
-            answer(&r.disk, &r.label, None);
+            host.answer(&r.disk, &r.label, None);
         } else {
-            answer(
+            host.answer(
                 &r.disk,
                 &r.label,
                 Some(format!("formatted, but {target} did not mount")),
             );
         }
-        super::disks::publish_labels(&census);
-        publish_blank_from(&census, "");
+        host.publish(&census);
         mounts
     }
 
@@ -560,6 +607,188 @@ mod tests {
         assert!(formats.running()[0].killed);
         assert_eq!(formats.tick_at(past + Duration::from_secs(1)), 0);
         assert_eq!(formats.tick_at(past + Duration::from_secs(60)), 0);
+    }
+
+    /// The end of a format on a node of the test: the look it takes, and what is mounted, published
+    /// and answered, in order.
+    struct Ended {
+        look: Census,
+        mounts: Vec<String>,
+        events: RefCell<Vec<String>>,
+    }
+
+    impl Ending for Ended {
+        fn census(&self) -> Census {
+            self.events.borrow_mut().push("census".into());
+            self.look.clone()
+        }
+
+        fn mount(&self, census: &Census, uid: u32) -> Vec<String> {
+            self.events.borrow_mut().push(format!(
+                "mount uid {uid} of {} devices",
+                census.devices.len()
+            ));
+            self.mounts.clone()
+        }
+
+        fn publish(&self, census: &Census) {
+            self.events.borrow_mut().push(format!(
+                "publish labels {:?} blank {:?}",
+                census.data_labels(),
+                census.blank_disks()
+            ));
+        }
+
+        fn answer(&self, disk: &str, label: &str, error: Option<String>) {
+            self.events.borrow_mut().push(format!(
+                "answer {disk} {label} {}",
+                if error.is_none() { "ok" } else { "failed" }
+            ));
+        }
+    }
+
+    fn running(disk: &str, label: &str) -> Running {
+        Running {
+            pid: 4242,
+            disk: disk.into(),
+            label: label.into(),
+            started: Instant::now(),
+            killed: false,
+        }
+    }
+
+    /// A disk the cut-off mkfs left with its label and no file system, beside a mounted data disk.
+    fn cut_off() -> Census {
+        let whole = |name: &str, xfs: Option<&str>, blank| super::super::census::Probed {
+            name: name.into(),
+            whole: true,
+            seen: super::super::census::Seen::Read {
+                xfs: xfs.map(String::from),
+                fat: None,
+                blank: Some(blank),
+            },
+        };
+        Census {
+            devices: vec![
+                whole("sda", Some("azlin-data0"), false),
+                whole("sdm", Some("azlin-data5"), false),
+                whole("sdn", None, true),
+            ],
+            silent: Vec::new(),
+        }
+    }
+
+    /// X-DELTA-NODE-INIT-13: `finish` took the census and published the labels and the blank list on
+    /// success only. A mkfs that failed or was killed late - after it wrote the label - left a disk
+    /// with a superblock and no file system that `labels.json` did not list and `blank.json` still
+    /// did, and s3d, which rescans on a success only, kept proposing the same label for it while init
+    /// kept refusing, until `azctl disk rescan`. Both ends look and publish; a failure publishes BEFORE
+    /// it answers (s3d reads the labels when it reads the answer), and mounts nothing.
+    #[test]
+    fn x_delta_node_init_13_a_format_that_failed_publishes_what_it_left_before_it_answers() {
+        let failed = Ended {
+            look: cut_off(),
+            mounts: Vec::new(),
+            events: RefCell::new(Vec::new()),
+        };
+        let mounts = Formats::finish_on(&failed, running("sdm", "azlin-data5"), false, 1000);
+        assert!(mounts.is_empty());
+        assert_eq!(
+            *failed.events.borrow(),
+            [
+                "census",
+                "publish labels [\"azlin-data0\", \"azlin-data5\"] blank [\"sdn\"]",
+                "answer sdm azlin-data5 failed"
+            ],
+            "one look, published before the answer, nothing mounted"
+        );
+        // success: the look serves the mount, then the answer, then the publication, as before
+        let ok = Ended {
+            look: cut_off(),
+            mounts: vec![format!("{}/azlin-data5", super::super::disks::DATA_ROOT)],
+            events: RefCell::new(Vec::new()),
+        };
+        let mounts = Formats::finish_on(&ok, running("sdm", "azlin-data5"), true, 1000);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(
+            *ok.events.borrow(),
+            [
+                "census",
+                "mount uid 1000 of 3 devices",
+                "answer sdm azlin-data5 ok",
+                "publish labels [\"azlin-data0\", \"azlin-data5\"] blank [\"sdn\"]"
+            ]
+        );
+        // a format that did not mount is answered failed, and still published
+        let unmounted = Ended {
+            look: cut_off(),
+            mounts: Vec::new(),
+            events: RefCell::new(Vec::new()),
+        };
+        Formats::finish_on(&unmounted, running("sdm", "azlin-data5"), true, 1000);
+        let events = unmounted.events.borrow();
+        assert_eq!(
+            events.get(2).map(String::as_str),
+            Some("answer sdm azlin-data5 failed")
+        );
+        assert!(events.last().is_some_and(|e| e.starts_with("publish")));
+    }
+
+    /// X-DELTA-NODE-INIT-13: the label check of a format request read the labels of the disks that
+    /// answered. A labelled disk whose read hung was in no list: its label was handed to a new
+    /// disk, and when the old disk answered again the label was on two devices. The look a request
+    /// checks holds the label of a disk that does not answer too.
+    #[test]
+    fn x_delta_node_init_13_the_label_of_a_disk_that_does_not_answer_is_not_given_to_another() {
+        struct Looks(Census, RefCell<Vec<Option<String>>>);
+        impl Host for Looks {
+            fn look(&self) -> (Vec<String>, Vec<String>) {
+                look_of(&self.0)
+            }
+            fn mkfs(&self, _: &str, _: &str) -> std::io::Result<i32> {
+                Ok(1)
+            }
+            fn answer(&self, _: &str, _: &str, error: Option<String>) {
+                self.1.borrow_mut().push(error);
+            }
+        }
+        let mut census = cut_off();
+        census.silent = vec![("sdq".to_string(), "azlin-data3".to_string())];
+        let host = Looks(census, RefCell::new(Vec::new()));
+        let formats = Formats::default();
+        let disk = DiskName::parse("sdn").expect("a whole disk's name");
+        formats.request_on(
+            &host,
+            &disk,
+            &DataLabel::parse("azlin-data3").expect("a label"),
+        );
+        let answers = host.1.borrow();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert!(
+            answers[0]
+                .as_deref()
+                .is_some_and(|e| e.contains("another disk is labelled azlin-data3")),
+            "{answers:?}"
+        );
+        assert!(formats.running().is_empty(), "nothing was started");
+        // the disk that answers with its own label is as refused as before, a free label is not
+        drop(answers);
+        formats.request_on(
+            &host,
+            &disk,
+            &DataLabel::parse("azlin-data5").expect("a label"),
+        );
+        assert_eq!(host.1.borrow().len(), 2);
+        formats.request_on(
+            &host,
+            &disk,
+            &DataLabel::parse("azlin-data6").expect("a label"),
+        );
+        assert_eq!(
+            formats.running().len(),
+            1,
+            "a label nobody holds is formatted"
+        );
     }
 
     /// TESTREVIEW27 (format.rs:104): the only code that runs mkfs refuses, each with its answer
