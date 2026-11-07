@@ -400,7 +400,11 @@ pub(crate) fn publish_labels_into(
 }
 
 /// Whether s3d left a request init acts on in the request directory (tmpfs: the main loop may
-/// look): any file but the health reader's and a staged one. [`handle_requests`] acts on them.
+/// look): any regular file but the health reader's and a staged one. [`handle_requests`] acts on
+/// them. An entry that is no regular file (a directory, a link) is no request: it woke the loop's
+/// job for it at every pass, for ever, since a directory cannot be taken away like a file, and that
+/// job went first in the loop's order - the rollback, the end of a format and the reconcilers never
+/// ran (X-DELTA-NODE-INIT-11). [`handle_requests_in`] sweeps such entries away.
 pub fn requests_waiting() -> bool {
     requests_waiting_in(Path::new(crate::s3d::disks::REQUEST_DIR))
 }
@@ -410,7 +414,9 @@ fn requests_waiting_in(dir: &Path) -> bool {
         .map(|rd| {
             rd.flatten().any(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
-                !crate::s3d::health::is_health_request(&name)
+                // (`file_type` does not follow a link: a link is no regular file)
+                e.file_type().is_ok_and(|t| t.is_file())
+                    && !crate::s3d::health::is_health_request(&name)
                     && !crate::util::durable::is_staging(&name)
             })
         })
@@ -509,6 +515,9 @@ fn handle_requests_in(
     mounts: &mut Vec<String>,
     formats: &super::format::Formats,
 ) -> Vec<String> {
+    // s3d owns the directory: what is no regular file (a directory, a link, a FIFO) is removed
+    // through a handle on it, as the node.toml requests' directory is (X-AR4-29), and is no request
+    super::config::sweep_non_regular(dir);
     let mut added = Vec::new();
     for pending in pending_in(dir) {
         match &pending.request {
@@ -910,6 +919,50 @@ mod tests {
             vec![format!("{DATA_ROOT}/azlin-data3")],
             "acted on a staged unmount"
         );
+    }
+
+    /// X-DELTA-NODE-INIT-11: s3d (uid 1000, or a compromise of it) leaves a directory in the request
+    /// directory. `requests_waiting` said yes for any entry but a health or staging file, the job went
+    /// first in the loop's order at every pass, `settle` could not remove a directory ("it will be acted
+    /// on again"), and the rollback, the end of a format and the reconcilers never ran - a release that
+    /// did this to itself had its rollback blocked. A directory and a link are no request now; the loop
+    /// sweeps them away, and the real requests next to them are acted on as before.
+    #[test]
+    fn x_delta_node_init_11_a_directory_in_the_request_directory_is_no_request_and_is_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("precious"), b"keep").unwrap();
+        std::fs::create_dir(dir.path().join("rescan")).unwrap();
+        std::fs::create_dir(dir.path().join("format-sdb")).unwrap();
+        std::fs::write(dir.path().join("format-sdb/inner"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("umount-azlin-data1")).unwrap();
+        assert!(
+            !requests_waiting_in(dir.path()),
+            "entries that are no regular file are no request: the loop's job is not woken for them"
+        );
+        // a real request beside them wakes it, and the loop acts on it and sweeps the rest
+        let whole = dir.path().join("umount-azlin-data9");
+        std::fs::write(&whole, b"").unwrap();
+        assert!(requests_waiting_in(dir.path()));
+        let mut mounts = Vec::new();
+        let formats = super::super::format::Formats::default();
+        handle_requests_in(dir.path(), 0, &mut mounts, &formats);
+        assert!(!whole.exists(), "the whole request was acted on and taken");
+        assert!(
+            !dir.path().join("rescan").exists() && !dir.path().join("format-sdb").exists(),
+            "the directories are gone"
+        );
+        assert!(
+            std::fs::symlink_metadata(dir.path().join("umount-azlin-data1")).is_err(),
+            "the link is gone"
+        );
+        assert_eq!(
+            std::fs::read(outside.path().join("precious")).unwrap(),
+            b"keep",
+            "and nothing it pointed at was touched"
+        );
+        assert!(!requests_waiting_in(dir.path()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// K5 (init/disks.rs is_mounted): a mount table that does not read was "not mounted", so
