@@ -20,6 +20,7 @@ use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
 use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 
+use crate::contract::exit::{Pending, RollbackWhy, DEFAULT_SOAK};
 use crate::contract::files::next;
 use crate::s3d::upgrade::{cmdline_value, DOWNGRADE_FILE, KERNEL_MAX, NEXT_DIR};
 use crate::util::safe_fs;
@@ -684,15 +685,50 @@ fn rollback_age(text: &str, now: UnixSecs<NodeClock>) -> Option<Secs> {
 }
 
 /// Called when s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within
-/// ten minutes, or `supervisor::HANG_STARTS` starts that hung within three hours). Decides with [`rollback_decision`] and returns how to go down, or None to stay;
-/// the reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to.
-/// When the node goes down for a rollback, the boot status says `rollback:<release>`.
-pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
+/// ten minutes, or `supervisor::HANG_STARTS` starts that hung within three hours), or when a pending
+/// release has not served for its soak by its deadline ([`RollbackWhy`]). Decides with
+/// [`rollback_decision`] and returns how to go down, or None to stay; the reason is logged. Without an
+/// ESP (a direct kernel boot) there is nothing to roll back to. When the node goes down for a
+/// rollback, the boot status says `rollback:<release>`.
+pub fn crash_loop_rollback(reason: RollbackWhy) -> Option<sys::Power> {
     let esp = esp()?;
     let cur = current_slot();
-    let pending = std::fs::read_to_string(esp.join("pending"))
+    let pending_read = std::fs::read_to_string(esp.join("pending"));
+    // (a pending file that does not read is "not pending" for a crash loop, as it always was)
+    let pending = pending_read
+        .as_ref()
         .ok()
         .and_then(|p| p.lines().next().map(|l| l.trim().to_string()));
+    // what the log lines say happened
+    let failures = match reason {
+        RollbackWhy::Crashes(n) => format!("s3d failed {n} starts"),
+        RollbackWhy::NeverHealthy { after, deadline } => format!(
+            "s3d did not serve for its soak {} s after the hand-over (its deadline is {} s)",
+            after.get(),
+            deadline.get()
+        ),
+    };
+    // A pending release is given up for never serving only while it IS pending, as the ESP says it:
+    // one that was promoted between the main loop's look and this job (the promotion thread cleared
+    // `pending`) served for its soak and is not one to switch away from, and a file that does not
+    // read says nothing (a failed read is not an absent file)
+    if matches!(reason, RollbackWhy::NeverHealthy { .. }) {
+        match &pending_read {
+            Ok(_) if pending.as_deref() == Some(cur.as_str()) => {}
+            Ok(_) => {
+                initwarn!("upgrade: {failures} on slot {cur}, but slot {cur} is not pending any more: no rollback");
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                initwarn!("upgrade: {failures} on slot {cur}, but nothing is pending any more: no rollback");
+                return None;
+            }
+            Err(e) => {
+                initwarn!("upgrade: {failures} on slot {cur}, but {}/pending does not read ({e}): no rollback", esp.display());
+                return None;
+            }
+        }
+    }
     let other = other_slot(&cur);
     let other_bootable = esp
         .join(format!("slot-{other}"))
@@ -736,11 +772,11 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     let release = azlin_proto::version();
     match decision {
         Rollback::Stay(why) => {
-            initwarn!("upgrade: s3d failed {failures} starts on slot {cur}; no rollback: {why}");
+            initwarn!("upgrade: {failures} on slot {cur}; no rollback: {why}");
             None
         }
         Rollback::Reboot => {
-            initwarn!("upgrade: s3d failed {failures} starts on slot {cur} before its promotion: rebooting into the default slot {other}");
+            initwarn!("upgrade: {failures} on slot {cur} before its promotion: rebooting into the default slot {other}");
             if let Err(e) = record(other) {
                 initwarn!("upgrade: recording the rollback: {e}");
             }
@@ -748,7 +784,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
             Some(sys::Power::Reboot)
         }
         Rollback::SwitchTo(slot) => {
-            initwarn!("upgrade: s3d failed {failures} starts on slot {cur}: slot {slot} becomes the default again, rebooting");
+            initwarn!("upgrade: {failures} on slot {cur}: slot {slot} becomes the default again, rebooting");
             match promote(&esp, &slot) {
                 Ok(()) => {
                     if let Err(e) = record(&slot) {
@@ -833,15 +869,19 @@ fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf
 /// thread's next try or the next boot finishes it. If the old slot came up instead, the new release
 /// did not make it: init reports the rollback and clears the pending promotion. Both show in the
 /// boot status (`upgrade`).
-pub fn after_boot() {
-    let Some(esp) = esp() else { return };
+///
+/// Returns the pending release this boot runs (version and soak), for the main loop's deadline
+/// ([`crate::contract::exit::PendingWatch`]: a pending release that never serves for its soak is
+/// rolled back, X-DELTA-NODE-INIT-5); none when nothing is pending or the other slot came up.
+pub fn after_boot() -> Option<Pending> {
+    let esp = esp()?;
     remove_esp_leftovers(&esp, &[Path::new(ESP_MOUNT).join("boot/limine")], &ESP);
     let pending = match std::fs::read_to_string(esp.join("pending")) {
         Ok(p) => p,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
             initwarn!("upgrade: {}/pending: {e}", esp.display());
-            return;
+            return None;
         }
     };
     let mut lines = pending.lines();
@@ -861,11 +901,15 @@ pub fn after_boot() {
         if let Err(e) = removed {
             initwarn!("upgrade: clearing the pending promotion: {e}");
         }
-        return;
+        return None;
     }
     let soak = cmdline_value("azlin.soak")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(600u64);
+        .unwrap_or(DEFAULT_SOAK.get());
+    let watched = Pending {
+        version: version.clone(),
+        soak: Secs::new(soak),
+    };
     super::status::set_upgrade(Some(format!("pending:{version}")));
     initlog!("upgrade: slot {cur} ({version}) is pending promotion after {soak} s of health");
     // the thread owns its copy; the slot is named again below if the thread cannot start
@@ -905,6 +949,7 @@ pub fn after_boot() {
     if let Err(e) = spawned {
         initwarn!("upgrade: no promotion thread ({e}): slot {cur} stays pending");
     }
+    Some(watched)
 }
 
 /// Moves the staged image's evidence (`pending-evidence`) into the ESP once it is promoted: the
@@ -1235,6 +1280,44 @@ mod tests {
             ..facts()
         };
         assert_eq!(rollback_decision(&f), Rollback::Reboot);
+    }
+
+    /// X-DELTA-NODE-INIT-5, from the main loop's question to the slot's decision: a pending release
+    /// that exits 75 at every start (no crash loop to the window) is given up by the deadline, and
+    /// the decision for that slot - pending, so the cold-boot default is still the old one - is a
+    /// reboot into it; the same facts a day after the promotion (it was promoted meanwhile) would
+    /// have been a switch of the default, which is why the job refuses to act on a deadline for a
+    /// slot that is not pending any more. A rollback within the quiet period still stays.
+    #[test]
+    fn x_delta_node_init_5_the_deadline_of_a_pending_release_ends_in_a_reboot_into_the_old_slot() {
+        use crate::contract::exit::{
+            rollback_reason, CrashWindow, Pending, PendingWatch, RollbackWhy, DEFAULT_SOAK,
+            EX_TEMPFAIL,
+        };
+        let mut exits = CrashWindow::default();
+        for i in 0..40u64 {
+            exits.record_exit(Secs::new(i * 60), Some(EX_TEMPFAIL));
+        }
+        let mut watch = PendingWatch::new(&Pending {
+            version: "2.0.0".into(),
+            soak: DEFAULT_SOAK,
+        });
+        let hour = Secs::new(3600);
+        let why = rollback_reason(Some(&exits), Some(&mut watch), hour, hour, None)
+            .expect("an hour after the hand-over, never healthy");
+        assert!(matches!(why, RollbackWhy::NeverHealthy { .. }), "{why:?}");
+        let pending = SlotFacts {
+            pending: Some("b"),
+            promoted_age: None,
+            ..facts()
+        };
+        assert_eq!(rollback_decision(&pending), Rollback::Reboot);
+        // a rollback within the day stays on the slot, as for a crash loop: no ping-pong
+        let again = SlotFacts {
+            last_rollback_age: Some(3600),
+            ..pending
+        };
+        assert!(matches!(rollback_decision(&again), Rollback::Stay(_)));
     }
 
     #[test]

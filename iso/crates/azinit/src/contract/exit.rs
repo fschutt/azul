@@ -6,7 +6,11 @@
 //!
 //! The codes are sysexits(3): [`EX_SOFTWARE`] (70), [`EX_TEMPFAIL`] (75), [`EX_CONFIG`] (78).
 //! [`ExitClass`] is what init makes of a code. The list of causes that exit 75 or 78 is short on
-//! purpose: a release fault that returns one of them is never rolled back.
+//! purpose: a release fault that returns one of them is not counted toward the crash-loop rollback.
+//! What none of the exits can reach is the deadline of a pending release ([`PendingWatch`]): a
+//! release kexec'd but not yet promoted that has not served for its soak within
+//! [`pending_deadline`] of the hand-over is rolled back whatever it exits with, or whether it
+//! exits at all (X-DELTA-NODE-INIT-5).
 
 use azlin_proto::units::Secs;
 
@@ -117,6 +121,28 @@ pub fn error_line(e: &anyhow::Error) -> String {
     format!("error: {e:#}")
 }
 
+/// How long one step of s3d's start may go without progress before s3d ends itself with
+/// [`EX_SOFTWARE`] (`s3d::START_STEP_BUDGET` is this).
+pub const START_STEP_BUDGET_SECS: Secs = Secs::mins(20);
+/// How long s3d must have answered 200 without a break for init to promote a pending release,
+/// when the kernel line (`azlin.soak`) says nothing.
+pub const DEFAULT_SOAK: Secs = Secs::new(600);
+
+/// How long after its hand-over a pending release has to have served for its soak, or it is rolled
+/// back: twice the start step's budget (a start that made no progress ends itself after one budget
+/// and its restart has one more) plus the soak itself - 50 minutes with the defaults. A release
+/// whose s3d exits 75 or 78 at every start (a state file the new decoder rejects, no data
+/// directory) or starts and answers 503 for ever is never a crash loop to the window below (75
+/// and 78 are not counted, a live process does not exit), and before this deadline nothing
+/// rolled it back at all: the cold-boot default stayed the old slot and nothing rebooted into it
+/// (X-DELTA-NODE-INIT-5). The ceiling it implies: a release whose start needs longer than this,
+/// progress or no progress, is not promoted - the old release is the one that serves.
+pub const fn pending_deadline(soak: Secs) -> Secs {
+    START_STEP_BUDGET_SECS
+        .saturating_mul(2)
+        .saturating_add(soak)
+}
+
 /// A release whose s3d fails this many starts ...
 pub const CRASH_LOOP_STARTS: usize = 5;
 /// ... within this long crash-loops: init rolls back to the other slot (`init::upgrade`).
@@ -124,7 +150,7 @@ pub const CRASH_LOOP_WINDOW_SECS: Secs = Secs::new(600);
 /// A release whose start HANGS this many times ...
 pub const HANG_STARTS: usize = 3;
 /// ... within this long is given up in the same way. A hung start ends by itself only after the
-/// start step's budget (20 minutes, `s3d::START_STEP_BUDGET`, exit [`EX_SOFTWARE`]) or by init's
+/// start step's budget without progress (20 minutes, [`START_STEP_BUDGET_SECS`], exit [`EX_SOFTWARE`]) or by init's
 /// liveness kill (three at most, then init is blind), so five of them never fit in the ten minutes
 /// of [`CRASH_LOOP_WINDOW_SECS`]: a release that hangs was never rolled back (REVIEW28
 /// X-DELTA-NODE-DATA-5). Three hangs are an hour of an unserved node at the least.
@@ -205,6 +231,81 @@ impl CrashWindow {
     }
 }
 
+/// A release kexec'd and not promoted yet: the version, and how long s3d has to serve healthily
+/// (`azlin.soak`) for the promotion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    /// The release.
+    pub version: String,
+    /// The soak.
+    pub soak: Secs,
+}
+
+/// Why a release is rolled back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackWhy {
+    /// s3d crash-loops: this many failed or hung starts ([`CrashWindow::rollback_due`]).
+    Crashes(usize),
+    /// A pending release that has not served for its soak: `after` seconds since the hand-over,
+    /// past the `deadline` ([`pending_deadline`]).
+    NeverHealthy { after: Secs, deadline: Secs },
+}
+
+/// The main loop's watch over a pending release: it made its soak, or it is overdue. Kept in memory
+/// by the loop; the promotion itself is the promotion thread's (`init::upgrade`).
+#[derive(Debug, Clone)]
+pub struct PendingWatch {
+    soak: Secs,
+    /// s3d has answered 200 for the soak once: the release is as good as promoted, and a later
+    /// outage is the crash-loop rule's and the promoted release's rules, not this deadline's.
+    made_soak: bool,
+}
+
+impl PendingWatch {
+    /// The watch over `p`.
+    pub fn new(p: &Pending) -> PendingWatch {
+        PendingWatch {
+            soak: p.soak,
+            made_soak: false,
+        }
+    }
+
+    /// Whether the pending release is overdue: `boot_age` is how long ago the hand-over was (the
+    /// kernel's time since it started), `healthy_for` how long s3d has answered 200 without a
+    /// break (none: it does not now). A release that served for its soak once is not overdue any
+    /// more, whatever happens to it later.
+    pub fn overdue(&mut self, boot_age: Secs, healthy_for: Option<Secs>) -> Option<RollbackWhy> {
+        if self.made_soak {
+            return None;
+        }
+        if healthy_for.is_some_and(|h| h >= self.soak) {
+            self.made_soak = true;
+            return None;
+        }
+        let deadline = pending_deadline(self.soak);
+        (boot_age > deadline).then_some(RollbackWhy::NeverHealthy {
+            after: boot_age,
+            deadline,
+        })
+    }
+}
+
+/// Why the release is rolled back now, if it is - the decision the main loop makes at every pass:
+/// s3d crash-looping first (the window's rule, `now` on init's monotonic clock), else a pending
+/// release past its deadline (`boot_age` and `healthy_for` as [`PendingWatch::overdue`] takes them).
+pub fn rollback_reason(
+    crashes: Option<&CrashWindow>,
+    pending: Option<&mut PendingWatch>,
+    now: Secs,
+    boot_age: Secs,
+    healthy_for: Option<Secs>,
+) -> Option<RollbackWhy> {
+    crashes
+        .and_then(|w| w.rollback_due(now))
+        .map(RollbackWhy::Crashes)
+        .or_else(|| pending.and_then(|w| w.overdue(boot_age, healthy_for)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +328,110 @@ mod tests {
             w.record(Secs::new(t));
         }
         assert!(w.failures.len() <= CRASH_LOOP_STARTS, "bounded");
+    }
+
+    /// X-DELTA-NODE-INIT-5, through `rollback_reason`, the question the main loop asks at every
+    /// pass: a pending release whose s3d exits 75 and 78 at every start (a state file the new
+    /// decoder rejects, no data directory) is no crash loop to the window - those exits are not
+    /// counted - and one that starts and answers 503 for ever has no exit to count; neither was
+    /// ever rolled back, and the old slot stayed the cold-boot default with nothing to reboot into
+    /// it. A pending release that has not served for its soak twice the start budget plus the soak
+    /// after the hand-over (50 minutes) is rolled back; one that served for its soak once is not
+    /// judged by the deadline again; and the crash-loop rule still goes first.
+    #[test]
+    fn x_delta_node_init_5_a_pending_release_that_never_serves_is_rolled_back_whatever_it_exits_with(
+    ) {
+        let min = |m: u64| Secs::new(m * 60);
+        let pending = Pending {
+            version: "2.0.0".into(),
+            soak: DEFAULT_SOAK,
+        };
+        assert_eq!(
+            pending_deadline(DEFAULT_SOAK),
+            min(50),
+            "2 x 20 min + the 10 min soak"
+        );
+        let now = |boot_age: Secs| boot_age; // init's clock and the kernel's start together
+                                             // (a) s3d exits 75 and 78 by turns, thirty times in the first hour: the window never
+                                             // counts one, and the deadline is the only way out
+        let mut exits = CrashWindow::default();
+        for i in 0..30u64 {
+            let code = if i % 2 == 0 { EX_TEMPFAIL } else { EX_CONFIG };
+            assert!(!exits.record_exit(Secs::new(i * 100), Some(code)));
+        }
+        assert_eq!(
+            exits.rollback_due(min(49)),
+            None,
+            "environment exits are never a crash loop"
+        );
+        let mut watch = PendingWatch::new(&pending);
+        let ask = |w: &mut PendingWatch, age: Secs, healthy: Option<Secs>| {
+            rollback_reason(Some(&exits), Some(w), now(age), age, healthy)
+        };
+        assert_eq!(ask(&mut watch, min(49), None), None, "before the deadline");
+        assert_eq!(ask(&mut watch, min(50), None), None, "at it: not yet past");
+        assert_eq!(
+            ask(&mut watch, min(50).saturating_add(Secs::new(1)), None),
+            Some(RollbackWhy::NeverHealthy {
+                after: min(50).saturating_add(Secs::new(1)),
+                deadline: min(50)
+            })
+        );
+        // (b) alive and answering 503: no exit at all, no window; the same
+        let mut alive = PendingWatch::new(&pending);
+        assert_eq!(
+            rollback_reason(None, Some(&mut alive), min(30), min(30), None),
+            None
+        );
+        assert!(matches!(
+            rollback_reason(None, Some(&mut alive), min(51), min(51), None),
+            Some(RollbackWhy::NeverHealthy { .. })
+        ));
+        // 200s that never add up to the soak (9 minutes, then 503, again and again) are not enough
+        let mut flapping = PendingWatch::new(&pending);
+        assert_eq!(flapping.overdue(min(20), Some(min(9))), None);
+        assert!(flapping.overdue(min(51), Some(min(9))).is_some());
+        // a release that served for its soak once is not judged by the deadline again: its later
+        // outage is the crash-loop rule's (and, once promoted, the promoted release's rules)
+        let mut served = PendingWatch::new(&pending);
+        assert_eq!(served.overdue(min(15), Some(DEFAULT_SOAK)), None);
+        assert_eq!(
+            served.overdue(min(600), None),
+            None,
+            "ten hours later, down"
+        );
+        // a pending release before any s3d exists (no window yet) is watched all the same
+        assert!(rollback_reason(
+            None,
+            Some(&mut PendingWatch::new(&pending)),
+            min(60),
+            min(60),
+            None
+        )
+        .is_some());
+        // no pending release: only the window speaks
+        assert_eq!(
+            rollback_reason(Some(&exits), None, min(600), min(600), None),
+            None
+        );
+        let mut crashing = CrashWindow::default();
+        for t in [0, 60, 120, 180, 240] {
+            crashing.record_exit(Secs::new(t), Some(EX_FAILED));
+        }
+        let mut late = PendingWatch::new(&pending);
+        assert_eq!(
+            rollback_reason(
+                Some(&crashing),
+                Some(&mut late),
+                Secs::new(250),
+                min(60),
+                None
+            ),
+            Some(RollbackWhy::Crashes(CRASH_LOOP_STARTS)),
+            "a crash loop is the window's, even past the deadline"
+        );
+        // a longer soak (the kernel line asks for more) lengthens the deadline with it
+        assert_eq!(pending_deadline(min(30)), min(70));
     }
 
     /// REVIEW28 X-DELTA-NODE-DATA-5, through the question the main loop asks: a start that hangs

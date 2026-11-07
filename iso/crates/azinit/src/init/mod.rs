@@ -76,6 +76,7 @@ use self::jobs::{Jobs, Reply};
 use self::power::Request;
 use self::sys::Power;
 use self::worker::worker;
+use crate::contract::exit::{rollback_reason, PendingWatch};
 use crate::{initlog, initwarn};
 
 /// init's runtime directory on tmpfs. It stays root's; s3d gets its own subdirectories
@@ -759,6 +760,8 @@ pub fn main(args: &[String]) {
     // for its answer at the next pass, so a disk that hangs stalls the disk work and nothing else.
     let mut allow_read: Option<std::time::Instant> = None;
     let mut rolled_back = false;
+    // the release this boot runs, while it is pending its promotion (the bookkeeping job found it)
+    let mut pending: Option<PendingWatch> = None;
     let mut jobs = Jobs::new(worker());
     let power = 'main: loop {
         watchdog::alive();
@@ -822,6 +825,8 @@ pub fn main(args: &[String]) {
                         upgrade::record_failure(&e);
                     }
                     Some(Reply::Rollback(Some(p))) => break 'main p,
+                    // the release this boot runs is pending its promotion: its deadline is watched
+                    Some(Reply::AfterBoot(Some(p))) => pending = Some(PendingWatch::new(&p)),
                     // the first pass of the disk reconcilers is the boot's look at the disks
                     Some(Reply::Reconciled) if !disks_ready => {
                         disks_ready = true;
@@ -833,7 +838,7 @@ pub fn main(args: &[String]) {
                         | Reply::Requests
                         | Reply::Formatted
                         | Reply::Reconciled
-                        | Reply::AfterBoot,
+                        | Reply::AfterBoot(None),
                     )
                     | None => {}
                 }
@@ -889,11 +894,16 @@ pub fn main(args: &[String]) {
                     }
                 }
                 // A crash-looping release rolls back to the other slot: five failed starts in ten
-                // minutes, or three that hung in three hours (a hung start takes 20 minutes to end)
-                let crash_loop = s3d.as_ref().and_then(|s| {
-                    s.crashes
-                        .rollback_due(azlin_proto::units::Secs::new(liveness::mono()))
-                });
+                // minutes, or three that hung in three hours (a hung start takes 20 minutes to end);
+                // so does a pending release that has not served for its soak by its deadline,
+                // whatever s3d exits with - or does not exit (X-DELTA-NODE-INIT-5)
+                let rollback_due = rollback_reason(
+                    s3d.as_ref().map(|s| &s.crashes),
+                    pending.as_mut(),
+                    azlin_proto::units::Secs::new(liveness::mono()),
+                    azlin_proto::units::Secs::new(sys::boottime_us() / 1_000_000),
+                    health::healthy_for().map(azlin_proto::units::Secs::from_duration),
+                );
                 // the next job, when the worker is free: a release s3d handed over first, then
                 // what s3d asked for, the end of a format, and the rollback
                 if jobs.idle() {
@@ -908,8 +918,8 @@ pub fn main(args: &[String]) {
                         jobs.requests(supervisor::S3D_UID, formats.clone());
                     } else if jobs.formats_waiting() {
                         jobs.format_done(supervisor::S3D_UID);
-                    } else if let (false, Some(failures)) = (rolled_back, crash_loop) {
-                        rolled_back = jobs.rollback(failures);
+                    } else if let (false, Some(reason)) = (rolled_back, rollback_due) {
+                        rolled_back = jobs.rollback(reason);
                     } else if disk_recs.due(now) {
                         // the disks again: a metadata SSD or a data disk that enumerated late, a
                         // log ring that fell back to tmpfs (REVIEW28 B7-6, B7-14)

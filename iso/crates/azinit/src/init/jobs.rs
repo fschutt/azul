@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::format::{Formats, Running};
 use super::sys::{Power, Refusal};
 use super::worker::{DiskWorker, Poll, Ticket};
+use crate::contract::exit::{Pending, RollbackWhy};
 use crate::initwarn;
 
 /// What a job tells the main loop.
@@ -23,7 +24,7 @@ pub enum Reply {
     /// The release `version` s3d handed over: staged in the other slot and loaded for kexec, or why
     /// not.
     Handoff(String, Result<(), String>),
-    /// The crash-loop rollback: how to go down, or `None` to stay.
+    /// The rollback of a crash-looping or never-healthy release: how to go down, or `None` to stay.
     Rollback(Option<Power>),
     /// The node.toml changes s3d asked for were answered.
     Changes,
@@ -33,8 +34,9 @@ pub enum Reply {
     Formatted,
     /// A pass of the disk reconcilers was made.
     Reconciled,
-    /// The upgrade's bookkeeping after the boot was done.
-    AfterBoot,
+    /// The upgrade's bookkeeping after the boot was done: the pending release this boot runs, if
+    /// one is (the main loop watches its deadline).
+    AfterBoot(Option<Pending>),
 }
 
 /// How long a job may run before the loop says so (once).
@@ -133,10 +135,10 @@ impl Jobs {
         })
     }
 
-    /// The rollback of a release that crash-loops (`failures` failed starts).
-    pub fn rollback(&mut self, failures: usize) -> bool {
+    /// The rollback of a release that crash-loops or that, pending, never served for its soak.
+    pub fn rollback(&mut self, reason: RollbackWhy) -> bool {
         self.submit("the rollback of a release", move || {
-            Reply::Rollback(super::upgrade::crash_loop_rollback(failures))
+            Reply::Rollback(super::upgrade::crash_loop_rollback(reason))
         })
     }
 
@@ -160,8 +162,7 @@ impl Jobs {
     /// rollback it shows, the leftovers of the last hand-over ([`super::upgrade::after_boot`]).
     pub fn after_boot(&mut self) -> bool {
         self.submit("the upgrade's bookkeeping", move || {
-            super::upgrade::after_boot();
-            Reply::AfterBoot
+            Reply::AfterBoot(super::upgrade::after_boot())
         })
     }
 

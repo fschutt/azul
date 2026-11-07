@@ -2725,7 +2725,7 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
 /// is allowed and a stuck one is not; [`status::START_STEP_CEILING`] bounds a step that reports
 /// and never ends (X-DELTA-NODE-INIT-2: it was judged by age, and a recovery past 20 minutes was
 /// ended at every start, for ever).
-const START_STEP_BUDGET: Duration = Duration::from_secs(20 * 60);
+const START_STEP_BUDGET: Duration = crate::contract::exit::START_STEP_BUDGET_SECS.to_duration();
 
 /// sysexits' EX_SOFTWARE: a start that hangs is a fault of the release (init counts it toward the
 /// rollback, as any exit before), never "the environment" (EX_TEMPFAIL, 75).
