@@ -156,6 +156,7 @@ pub const RPC_BODY: Budget = Budget {
         Secs::new(30),
     )),
     floor: Some(RPC_BODY_FLOOR),
+    window: azlin_proto::budget::RATE_WINDOW,
     grace: Secs::new(2 * HEADER_READ_SECS),
     max: ByteSize::new(RPC_BODY_MAX as u64),
 };
@@ -862,6 +863,7 @@ mod tests {
             idle: Secs::new(1),
             total: Some(Secs::new(5)),
             floor: None,
+            window: azlin_proto::budget::RATE_WINDOW,
             grace: Secs::new(1),
             max: ByteSize::new(1 << 20),
         };

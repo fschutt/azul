@@ -16,8 +16,9 @@
 
 use crate::units::{ByteSize, Millis, Secs, Throughput};
 
-/// How long the rate is measured over: a window shorter than this is not judged, so a quiet
-/// moment between two frames is not "too slow".
+/// How long the rate is measured over by default: a window shorter than this is not judged, so a
+/// quiet moment between two frames is not "too slow". A budget names its own ([`Budget::window`]);
+/// this is the cluster's, whose peers are on good links.
 pub const RATE_WINDOW: Secs = Secs::new(5);
 
 /// What one transfer may do.
@@ -27,10 +28,16 @@ pub struct Budget {
     pub idle: Secs,
     /// The longest the whole transfer may take; none: no limit but the others.
     pub total: Option<Secs>,
-    /// The slowest it may go, measured over [`RATE_WINDOW`] once the grace has passed; none: no
+    /// The slowest it may go, measured over [`Budget::window`] once the grace has passed; none: no
     /// floor (the sketch of RF30 had a bare `Throughput`, whose smallest value would still call a
     /// silent window too slow).
     pub floor: Option<Throughput>,
+    /// How long the rate is measured over: a transfer is judged against its floor by the bytes it
+    /// moved in a window this long, and never by a shorter stretch. Short ([`RATE_WINDOW`]) for
+    /// peers on good links; a minute for the S3 front, whose clients on a bad link stall for
+    /// seconds and still average well above the floor (REVIEW28 B6-1: N1's per-minute judgement,
+    /// kept when its private `Pace` became this type).
+    pub window: Secs,
     /// How long after the start the floor is not judged yet (a connection that is still ramping).
     pub grace: Secs,
     /// The most bytes it may carry.
@@ -102,7 +109,7 @@ impl Meter {
     }
 
     /// `n` bytes moved at `now`. `Err` as soon as the transfer is over budget: too many bytes,
-    /// too long, or, once a [`RATE_WINDOW`] is full after the grace, too slow.
+    /// too long, or, once a [`Budget::window`] is full after the grace, too slow.
     ///
     /// # Errors
     ///
@@ -153,7 +160,7 @@ impl Meter {
     }
 
     fn window_full(&self, now: Millis) -> bool {
-        now.saturating_sub(self.window_start) >= RATE_WINDOW.to_millis()
+        now.saturating_sub(self.window_start) >= self.budget.window.to_millis()
     }
 
     /// The open window's rate is under the floor, and the grace is over.

@@ -17,6 +17,7 @@ fn budget() -> Budget {
         idle: Secs::new(10),
         total: Some(Secs::new(30)),
         floor: None,
+        window: RATE_WINDOW,
         grace: Secs::new(10),
         max: ByteSize::kib(1),
     }
@@ -74,6 +75,7 @@ fn a_trickle_is_too_slow_after_the_grace_and_a_fast_transfer_never_is() {
         idle: Secs::new(60),
         total: None,
         floor: Some(Throughput::bytes_per_sec(1000)),
+        window: RATE_WINDOW,
         grace: Secs::new(10),
         max: ByteSize::MAX,
     };
@@ -121,4 +123,47 @@ fn time_and_sizes_at_the_extremes_do_not_overflow() {
     for o in [Over::Idle, Over::Total, Over::TooSlow, Over::TooBig] {
         assert!(!o.name().is_empty());
     }
+}
+
+/// REVIEW28 B6-1 (the S3 front's per-minute judgement, kept when `Pace` became the `Meter`): a rate is
+/// judged over the budget's own window. A client that sends 480 KiB in bursts 30 s apart (16 KiB/s)
+/// against an 8 KiB/s floor is never slow over a minute, though every 5 s window of its silence
+/// would be; the same client against the cluster's 5 s window is cut. A crawl of 1 KiB every 59 s
+/// is cut at the end of its first minute after the grace.
+#[test]
+fn a_budget_judges_the_rate_over_its_own_window() {
+    let minute = Budget {
+        idle: Secs::new(60),
+        total: None,
+        floor: Some(Throughput::kib_per_sec(8)),
+        window: Secs::new(60),
+        grace: Secs::new(60),
+        max: ByteSize::MAX,
+    };
+    // bursts of 480 KiB every 30 s, for ten minutes: never cut, whatever the timer says between
+    let mut bursts = Meter::new(minute, ms(0));
+    for t in 1..=20u64 {
+        assert_eq!(
+            bursts.waited(ms(t * 30_000 - 1)),
+            Ok(()),
+            "silence before burst {t}"
+        );
+        assert_eq!(
+            bursts.took(b(480 * 1024), ms(t * 30_000)),
+            Ok(()),
+            "burst {t}"
+        );
+    }
+    // the same bursts judged over 5 s windows are slow in the silence
+    let short = Budget {
+        window: RATE_WINDOW,
+        ..minute
+    };
+    let mut quick = Meter::new(short, ms(0));
+    assert_eq!(quick.took(b(480 * 1024), ms(30_000)), Ok(()));
+    assert_eq!(quick.waited(ms(70_000)), Err(Over::TooSlow));
+    // a byte-ish crawl every 59 s: the idle limit never fires, the minute's window judges it
+    let mut crawl = Meter::new(minute, ms(0));
+    assert_eq!(crawl.took(b(1024), ms(59_000)), Ok(()), "inside the grace");
+    assert_eq!(crawl.took(b(1024), ms(118_000)), Err(Over::TooSlow));
 }
