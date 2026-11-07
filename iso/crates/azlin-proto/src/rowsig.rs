@@ -1910,6 +1910,16 @@ pub struct Remaced {
     pub claims: usize,
     /// Rows without a MAC that got their first one (`adopt`: the rows from before the MACs).
     pub adopted: usize,
+    /// Drive rows (WO-1) whose MAC verified, MAC'd again by the newest master.
+    pub drives: usize,
+    /// Drive rows left as they were: a MAC no held master verifies, or none and nothing adopted.
+    /// They are in `left` too; while there is one the rollout does not require drive MACs
+    /// ([`DRIVE_MAC_REQUIRED_KEY`]).
+    pub drives_left: usize,
+    /// The `drives` table has the entitlement's columns and every row of it carries a MAC a held
+    /// master verifies (after this run's adoptions): the rollout may now require MACs
+    /// ([`DRIVE_MAC_REQUIRED_KEY`]).
+    pub drives_ready: bool,
     /// Rows left as they were: a MAC no held master verifies, or none and nothing adopted. The
     /// token server refuses them.
     pub left: usize,
@@ -2026,10 +2036,431 @@ pub async fn remac_token_rows<H: HttpPost>(
             out.left += 1;
         }
     }
+    // the drives' entitlement (WO-1): MAC'd again with the rows above, or adopted once; a database
+    // before the columns has none to MAC
+    let mut drives_have_columns = true;
+    match db
+        .query("select * from drives where deleted_at is null", vec![])
+        .await
+    {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let Ok(row) = DriveRow::of(&r) else {
+                    out.left += 1;
+                    out.drives_left += 1;
+                    continue;
+                };
+                match row.trust(held) {
+                    DriveTrust::Signed => {
+                        let msg = drive_msg(&row.fields, row.version);
+                        let sql =
+                            "update drives set mac = ? where id = ? and version = ? and mac = ?";
+                        stmts.push(Stmt::new(
+                            sql,
+                            args![
+                                row_mac(master, &msg),
+                                row.fields.id.as_str(),
+                                row.version,
+                                row.mac.as_deref()
+                            ],
+                        ));
+                        out.drives += 1;
+                    }
+                    DriveTrust::Unsigned if adopt => {
+                        let f = &row.fields;
+                        let mac = row_mac(master, &drive_msg(f, 1));
+                        let sql = "update drives set version = 1, mac = ? where id = ? and version = 0 and mac is null and tier = ? and quota_bytes = ? and status = ? and period_until is ?";
+                        stmts.push(Stmt::new(
+                            sql,
+                            args![
+                                mac,
+                                f.id.as_str(),
+                                f.tier.as_str(),
+                                f.quota_bytes,
+                                f.status.as_str(),
+                                f.period_until.map(|t| t.get())
+                            ],
+                        ));
+                        out.adopted += 1;
+                    }
+                    DriveTrust::Unsigned | DriveTrust::Forged => {
+                        out.left += 1;
+                        out.drives_left += 1;
+                    }
+                }
+            }
+        }
+        // no entitlement column, no row to require a MAC of (and none to require yet)
+        Err(e) if e.kind() == Some(StmtKind::NoSuchColumn) => drives_have_columns = false,
+        Err(e) => return Err(e),
+    }
     for chunk in stmts.chunks(100) {
         db.execute_many(chunk).await?;
     }
+    out.drives_ready = drives_have_columns && out.drives_left == 0;
     Ok(out)
+}
+
+// ---- the drives' entitlement (WO-1, REVIEW-CONTROL RC5) -----------------------------------------
+//
+// The token server decides from a drive's tier, quota, status and paid-until day: whether the unpaid
+// hold goes on its bucket, what a refresh answers with, how a lockdown's end leaves the hold, how much
+// of the capacity is sold. Those were unsigned columns, and whoever could write the control database
+// set a far `period_until` (or `status = 'active'`) and a lapsed drive was never held: free storage.
+// The row carries a MAC now (`mac`, under a key derived from the token master like the families')
+// over its identity and those four fields and its `version`; a writer changes it through
+// [`DriveRow::step`] (compare-and-set on the version), a reader checks it ([`DriveRow::trust`]).
+// Rows from before the columns have no MAC: they are accepted until the re-signing run MACs them
+// ([`remac_token_rows`]) and sets [`DRIVE_MAC_REQUIRED_KEY`].
+
+/// node_config's key naming that every drive row must carry a MAC (`1`): set by the re-signing run
+/// once it MAC'd the rows from before. Absent: the rows from before still count. A row of it that no
+/// held master signed is read as set (a writer's, the strictest reading).
+pub const DRIVE_MAC_REQUIRED_KEY: &str = "drive_mac_required";
+
+/// The fields of a `drives` row its MAC covers: who it is (the id and the bucket it names) and what
+/// the token server decides with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveFields {
+    pub id: String,
+    pub bucket: String,
+    pub tier: String,
+    pub quota_bytes: crate::units::ByteSize,
+    /// `pool | active | read_only | archived | restore_pending | closed | cancelled | retired`.
+    pub status: String,
+    /// Paid until (a day start, D37, which the token server stamps); none while there is none.
+    pub period_until: Option<crate::units::UnixSecs<crate::units::WorkerClock>>,
+}
+
+/// What a drive row's MAC covers: its table, [`DriveFields`] and the version it is at. A writer can
+/// neither move a lapsed drive's period out nor make it active, nor change its tier or quota, nor
+/// point it at another bucket.
+pub fn drive_msg(d: &DriveFields, version: i64) -> Vec<u8> {
+    Msg::new("drives.entitlement")
+        .text(&d.id)
+        .text(&d.bucket)
+        .text(&d.tier)
+        .int(i64::try_from(d.quota_bytes.get()).unwrap_or(i64::MAX))
+        .text(&d.status)
+        .opt_int(d.period_until.map(|t| t.get()))
+        .int(version)
+        .bytes()
+}
+
+/// What a drive row's MAC says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveTrust {
+    /// A held master MAC'd exactly these fields at this version.
+    Signed,
+    /// No MAC and never one: a row from before the columns (version 0). Counts only while the rollout
+    /// has not required MACs.
+    Unsigned,
+    /// A MAC no held master makes of these fields, or no MAC at a version that had one: the row was
+    /// written by someone who could not MAC it (or by a build that did not).
+    Forged,
+}
+
+impl DriveTrust {
+    /// Whether a row of this trust may be read as it says: signed, or unsigned while MACs are not
+    /// required.
+    #[must_use]
+    pub fn allows(self, required: bool) -> bool {
+        match self {
+            DriveTrust::Signed => true,
+            DriveTrust::Unsigned => !required,
+            DriveTrust::Forged => false,
+        }
+    }
+}
+
+/// A `drives` row as read for a compare-and-set: what its MAC covers, its version and the MAC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveRow {
+    pub fields: DriveFields,
+    pub version: i64,
+    pub mac: Option<String>,
+}
+
+impl DriveRow {
+    /// The row `r` of `select * from drives`; a column that does not read is an error, never a
+    /// default - except the ones a row may lack: `period_until` (none yet) and, in a database before
+    /// the columns of WO-1, `version` and `mac` (version 0, no MAC: [`DriveTrust::Unsigned`]).
+    pub fn of(r: &Row<'_>) -> Result<DriveRow, crate::hrana::ColumnError> {
+        let present = |name: &str| r.column(name).is_ok();
+        let quota = r.int("quota_bytes")?;
+        Ok(DriveRow {
+            fields: DriveFields {
+                id: r.text("id")?,
+                bucket: r.text("bucket")?,
+                tier: r.text("tier")?,
+                quota_bytes: crate::units::ByteSize::from_i64(quota).ok_or_else(|| {
+                    crate::hrana::ColumnError::Type {
+                        col: "quota_bytes".into(),
+                        want: "a size",
+                        found: "a negative number",
+                    }
+                })?,
+                status: r.text("status")?,
+                period_until: if present("period_until") {
+                    r.opt_int("period_until")?.map(crate::units::UnixSecs::new)
+                } else {
+                    None
+                },
+            },
+            version: if present("version") {
+                r.opt_int("version")?.unwrap_or(0)
+            } else {
+                0
+            },
+            mac: if present("mac") {
+                r.opt_text("mac")?
+            } else {
+                None
+            },
+        })
+    }
+
+    /// What the MAC says of the row under `masters` (the generations that count).
+    #[must_use]
+    pub fn trust(&self, masters: &[MasterKey]) -> DriveTrust {
+        match self.mac.as_deref() {
+            None if self.version == 0 => DriveTrust::Unsigned,
+            None => DriveTrust::Forged,
+            Some(_) => {
+                let msg = drive_msg(&self.fields, self.version);
+                if mac_ok(masters, &msg, self.mac.as_deref()) {
+                    DriveTrust::Signed
+                } else {
+                    DriveTrust::Forged
+                }
+            }
+        }
+    }
+
+    /// The row changed by `change`, MAC'd at the next version, as the update that applies only while
+    /// the row is still at the version read (push it with [`Tx::cas`]), and the fields it writes. The
+    /// id and the bucket are the row's own whatever `change` does.
+    pub fn step(
+        &self,
+        master: &MasterKey,
+        change: impl FnOnce(&mut DriveFields),
+    ) -> (DriveFields, Stmt) {
+        let mut after = self.fields.clone();
+        change(&mut after);
+        after.id.clone_from(&self.fields.id);
+        after.bucket.clone_from(&self.fields.bucket);
+        let next = self.version + 1;
+        let mac = row_mac(master, &drive_msg(&after, next));
+        let stmt = Stmt::new(
+            "update drives set tier = ?, quota_bytes = ?, status = ?, period_until = ?, version = ?, mac = ? where id = ? and version = ?",
+            args![
+                after.tier.as_str(),
+                after.quota_bytes,
+                after.status.as_str(),
+                after.period_until.map(|t| t.get()),
+                next,
+                mac,
+                self.fields.id.as_str(),
+                self.version
+            ],
+        );
+        (after, stmt)
+    }
+
+    /// The check that the row is still at the version read, for a transaction that depends on the
+    /// row without changing it.
+    #[must_use]
+    pub fn unchanged(&self) -> Check {
+        Check::Exists(
+            "select 1 from drives where id = ? and version = ?".into(),
+            args![self.fields.id.as_str(), self.version],
+        )
+    }
+}
+
+/// A new drive row, MAC'd at version 1.
+pub fn drive_insert(
+    master: &MasterKey,
+    d: &DriveFields,
+    block_id: i64,
+    created_at: crate::units::UnixSecs<crate::units::WorkerClock>,
+) -> Stmt {
+    let mac = row_mac(master, &drive_msg(d, 1));
+    Stmt::new(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at, version, mac) values(?,?,?,?,?,?,?,?,1,?)",
+        args![
+            d.id.as_str(),
+            d.bucket.as_str(),
+            block_id,
+            d.tier.as_str(),
+            d.quota_bytes,
+            d.status.as_str(),
+            d.period_until.map(|t| t.get()),
+            created_at.get(),
+            mac
+        ],
+    )
+}
+
+/// Whether the knob [`DRIVE_MAC_REQUIRED_KEY`] says MACs are required, from its row (`value`,
+/// `version`, `sig`; none when there is no row): never set is not required; set and signed by a
+/// held master is as it says; a row nobody signed is read as required.
+#[must_use]
+pub fn drive_mac_required_from(
+    held: &[MasterKey],
+    row: Option<(String, i64, Option<String>)>,
+) -> bool {
+    let Some((value, version, sig)) = row else {
+        return false;
+    };
+    let msg = config_msg(DRIVE_MAC_REQUIRED_KEY, &value, version);
+    if signed_by_any(held, &msg, sig.as_deref()) {
+        value == "1"
+    } else {
+        true
+    }
+}
+
+/// [`drive_mac_required_from`] for the database's own row.
+pub async fn drive_mac_required<H: HttpPost>(
+    db: &Client<H>,
+    held: &[MasterKey],
+) -> Result<bool, HranaError> {
+    let rows = db
+        .query(
+            "select value, version, sig from node_config where key = ?",
+            args![DRIVE_MAC_REQUIRED_KEY],
+        )
+        .await?;
+    Ok(drive_mac_required_from(
+        held,
+        rows.first()
+            .map(|r| (r.str("value"), r.i64("version"), r.opt_str("sig"))),
+    ))
+}
+
+/// A drive row as read, and whether MACs are required (read in the same statement).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveRead {
+    pub row: DriveRow,
+    pub required: bool,
+}
+
+impl DriveRead {
+    /// Whether the row may be read as it says ([`DriveTrust::allows`]).
+    #[must_use]
+    pub fn trusted(&self, masters: &[MasterKey]) -> bool {
+        self.row.trust(masters).allows(self.required)
+    }
+}
+
+/// The drive `id` (not deleted) with the rollout's knob, in one read; none when there is no such
+/// drive. `held` are the generations that count for the knob's signature.
+pub async fn read_drive<H: HttpPost>(
+    db: &Client<H>,
+    held: &[MasterKey],
+    id: &str,
+) -> Result<Option<DriveRead>, HranaError> {
+    let sql = "select d.*, (select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig from drives d where d.id = ?2 and d.deleted_at is null";
+    let rows = db.query(sql, args![DRIVE_MAC_REQUIRED_KEY, id]).await?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let row = DriveRow::of(&r)
+        .map_err(|e| HranaError::Protocol(format!("drive {id}: its row does not read: {e}")))?;
+    let knob = r
+        .opt_str("req_value")
+        .map(|v| (v, r.i64("req_version"), r.opt_str("req_sig")));
+    Ok(Some(DriveRead {
+        row,
+        required: drive_mac_required_from(held, knob),
+    }))
+}
+
+/// What [`update_drive_in`] did.
+#[derive(Debug)]
+pub enum DriveWrite {
+    /// Written: the fields as MAC'd, the version they are at, and the rows of the transaction's own
+    /// statements in order (the drive's update among them, after `before`'s).
+    Written {
+        after: DriveFields,
+        version: i64,
+        /// The MAC the row carries now.
+        mac: String,
+        rows: Vec<crate::hrana::Rows>,
+    },
+    /// The change declined the row as it stands (its guard did not hold): nothing written.
+    NotApplicable,
+    /// No such drive (or it is deleted): nothing written.
+    NoDrive,
+    /// A check of `before` or `after` did not hold: nothing written. The check's reason.
+    Refused(String),
+    /// The row's MAC is not one the caller may act on (forged, or missing where MACs are required):
+    /// nothing written. Say so, and do not MAC what a writer left.
+    Unverified(DriveTrust),
+}
+
+/// Changes a drive row and MACs it at the next version, in one transaction with `before` (its
+/// statements and checks ahead of the drive's) and `after` (behind it: a statement there reads the
+/// drive's `changes()`): compare-and-set on the version, so a concurrent writer's change is neither
+/// lost nor left with a MAC over other values. `change` is given the row as read and returns whether
+/// to write (false: its guard did not hold, [`DriveWrite::NotApplicable`]); a row changed meanwhile is
+/// read and judged again, up to [`CAS_TRIES`] times; a check that does not hold is
+/// [`DriveWrite::Refused`]. A row whose MAC does not verify is never written ([`DriveWrite::Unverified`]).
+pub async fn update_drive_in<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    held: &[MasterKey],
+    id: &str,
+    before: &Tx,
+    after: &Tx,
+    change: impl Fn(&mut DriveFields) -> bool,
+) -> Result<DriveWrite, HranaError> {
+    let mine = format!("drive {id}: changed by another writer");
+    for _ in 0..CAS_TRIES {
+        let Some(read) = read_drive(db, held, id).await? else {
+            return Ok(DriveWrite::NoDrive);
+        };
+        let trust = read.row.trust(held);
+        if !trust.allows(read.required) {
+            return Ok(DriveWrite::Unverified(trust));
+        }
+        let mut wanted = true;
+        let (fields, stmt) = read.row.step(master, |f| wanted = change(f));
+        if !wanted {
+            return Ok(DriveWrite::NotApplicable);
+        }
+        let mut tx = before.clone();
+        tx.cas(stmt, mine.clone());
+        tx.merge(after.clone());
+        match db.commit(&tx).await {
+            Ok(rows) => {
+                let version = read.row.version + 1;
+                return Ok(DriveWrite::Written {
+                    mac: row_mac(master, &drive_msg(&fields, version)),
+                    after: fields,
+                    version,
+                    rows,
+                });
+            }
+            Err(TxError::Refused(why)) if why == mine => continue,
+            Err(TxError::Refused(why)) => return Ok(DriveWrite::Refused(why)),
+            Err(TxError::Failed(e)) => return Err(e),
+        }
+    }
+    Err(conflict(&format!("drive {id}")))
+}
+
+/// [`update_drive_in`] with only a `before`.
+pub async fn update_drive_with<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    held: &[MasterKey],
+    id: &str,
+    with: &Tx,
+    change: impl Fn(&mut DriveFields) -> bool,
+) -> Result<DriveWrite, HranaError> {
+    update_drive_in(db, master, held, id, with, &Tx::new(), change).await
 }
 
 #[cfg(test)]
@@ -3214,5 +3645,193 @@ mod tests {
             assert!(t.check_row(&other, Some(&sig), T0, OV).is_err());
         }
         assert_eq!(tls_cert_key(3), "tls_certs:3");
+    }
+
+    // ---- the drives' entitlement (WO-1) -----------------------------------------------------
+
+    fn drive(status: &str, until: Option<i64>) -> DriveFields {
+        DriveFields {
+            id: "d_abc".into(),
+            bucket: "d-abc".into(),
+            tier: "1TB".into(),
+            quota_bytes: crate::units::ByteSize::new(1 << 40),
+            status: status.into(),
+            period_until: until.map(crate::units::UnixSecs::new),
+        }
+    }
+
+    fn row(d: &DriveFields, version: i64, mac: Option<&MasterKey>) -> DriveRow {
+        DriveRow {
+            fields: d.clone(),
+            version,
+            mac: mac.map(|m| row_mac(m, &drive_msg(d, version))),
+        }
+    }
+
+    /// WO-1: the MAC covers who the row is and every field the token server decides with, and the
+    /// version: a writer who moves the period out, makes a lapsed drive active, changes the tier or the
+    /// quota, points the row at another bucket or puts an older version back breaks it.
+    #[test]
+    fn wo_1_a_drive_mac_covers_every_field_and_the_version() {
+        let m = MasterKey::new(1, [5; 32]);
+        let held = [m.clone()];
+        let d = drive("read_only", Some(T0));
+        let signed = row(&d, 3, Some(&m));
+        assert_eq!(signed.trust(&held), DriveTrust::Signed);
+        type Tamper = fn(&mut DriveFields);
+        let tamper: [(&str, Tamper); 7] = [
+            ("id", |d| d.id = "d_other".into()),
+            ("bucket", |d| d.bucket = "d-other".into()),
+            ("tier", |d| d.tier = "10TB".into()),
+            ("quota_bytes", |d| {
+                d.quota_bytes = crate::units::ByteSize::new(1 << 41)
+            }),
+            ("status", |d| d.status = "active".into()),
+            ("period_until (later)", |d| {
+                d.period_until = Some(crate::units::UnixSecs::new(T0 + 400 * 86_400))
+            }),
+            ("period_until (none)", |d| d.period_until = None),
+        ];
+        for (field, change) in tamper {
+            let mut forged = signed.clone();
+            change(&mut forged.fields);
+            assert_eq!(
+                forged.trust(&held),
+                DriveTrust::Forged,
+                "{field} is not covered by the MAC"
+            );
+        }
+        let mut older = signed.clone();
+        older.version = 2;
+        assert_eq!(
+            older.trust(&held),
+            DriveTrust::Forged,
+            "an older version put back under a newer MAC"
+        );
+        // a MAC of a master the reader does not hold
+        let stranger = MasterKey::new(2, [6; 32]);
+        assert_eq!(row(&d, 3, Some(&stranger)).trust(&held), DriveTrust::Forged);
+    }
+
+    /// A row with no MAC is a row from before the columns only at version 0; one at a version that
+    /// had a MAC lost it (cleared by a writer, or written by a build that did not MAC): forged.
+    #[test]
+    fn wo_1_a_missing_mac_is_unsigned_at_version_0_and_forged_after() {
+        let m = MasterKey::new(1, [5; 32]);
+        let d = drive("active", Some(T0));
+        assert_eq!(
+            row(&d, 0, None).trust(std::slice::from_ref(&m)),
+            DriveTrust::Unsigned
+        );
+        assert_eq!(
+            row(&d, 4, None).trust(std::slice::from_ref(&m)),
+            DriveTrust::Forged
+        );
+        let empty = DriveRow {
+            mac: Some(String::new()),
+            ..row(&d, 4, None)
+        };
+        assert_eq!(empty.trust(&[m]), DriveTrust::Forged, "an empty MAC");
+        // what a reader may act on
+        assert!(DriveTrust::Signed.allows(true) && DriveTrust::Signed.allows(false));
+        assert!(DriveTrust::Unsigned.allows(false) && !DriveTrust::Unsigned.allows(true));
+        assert!(!DriveTrust::Forged.allows(false) && !DriveTrust::Forged.allows(true));
+    }
+
+    /// The update a drive row's change is: the next version, a MAC over the fields it writes at that
+    /// version, applied only while the row is at the version read; the id and bucket are the row's
+    /// own whatever the change says.
+    #[test]
+    fn wo_1_a_step_macs_the_next_version_and_applies_only_at_the_version_read() {
+        let m = MasterKey::new(1, [5; 32]);
+        let before = row(&drive("active", Some(T0)), 7, Some(&m));
+        let (after, stmt) = before.step(&m, |f| {
+            f.status = "read_only".into();
+            f.id = "d_hijacked".into();
+            f.bucket = "d-hijacked".into();
+        });
+        assert_eq!(after.status, "read_only");
+        assert_eq!(
+            (after.id.as_str(), after.bucket.as_str()),
+            ("d_abc", "d-abc")
+        );
+        assert!(
+            stmt.sql.contains("where id = ? and version = ?"),
+            "{}",
+            stmt.sql
+        );
+        let args: Vec<_> = stmt.args.iter().collect();
+        let n = args.len();
+        assert_eq!(
+            args[n - 1],
+            &crate::hrana::Value::Integer(7),
+            "the version read"
+        );
+        assert_eq!(args[n - 2], &crate::hrana::Value::Text("d_abc".into()));
+        assert_eq!(
+            args[n - 4],
+            &crate::hrana::Value::Integer(8),
+            "written at the next version"
+        );
+        let crate::hrana::Value::Text(mac) = args[n - 3] else {
+            panic!("no MAC: {args:?}")
+        };
+        assert!(mac_ok(
+            std::slice::from_ref(&m),
+            &drive_msg(&after, 8),
+            Some(mac)
+        ));
+        assert!(
+            !mac_ok(&[m], &drive_msg(&after, 7), Some(mac)),
+            "not at the old version"
+        );
+    }
+
+    /// A new row is MAC'd at version 1, with the columns the insert names.
+    #[test]
+    fn wo_1_a_new_drive_is_macd_at_version_1() {
+        let m = MasterKey::new(1, [5; 32]);
+        let d = drive("pool", Some(T0));
+        let stmt = drive_insert(&m, &d, 4, crate::units::UnixSecs::new(T0));
+        assert!(stmt.sql.starts_with("insert into drives("), "{}", stmt.sql);
+        assert!(stmt.sql.contains("version, mac"), "{}", stmt.sql);
+        let crate::hrana::Value::Text(mac) = stmt.args.last().unwrap() else {
+            panic!("{:?}", stmt.args)
+        };
+        assert!(mac_ok(&[m], &drive_msg(&d, 1), Some(mac)));
+    }
+
+    /// The rollout's knob: never set is not required; signed by a held master it is what it says; a
+    /// row nobody signed (or signed at another version) is read as required, the strictest reading.
+    #[test]
+    fn wo_1_the_knob_is_what_a_master_signed_and_strict_otherwise() {
+        let m = MasterKey::new(1, [5; 32]);
+        let held = [m.clone()];
+        let sig = |value: &str, version: i64| {
+            m.sign_row(&config_msg(DRIVE_MAC_REQUIRED_KEY, value, version))
+        };
+        assert!(!drive_mac_required_from(&held, None), "never set");
+        assert!(drive_mac_required_from(
+            &held,
+            Some(("1".into(), 2, Some(sig("1", 2))))
+        ));
+        assert!(
+            !drive_mac_required_from(&held, Some(("0".into(), 3, Some(sig("0", 3))))),
+            "signed off"
+        );
+        assert!(
+            drive_mac_required_from(&held, Some(("0".into(), 3, None))),
+            "an unsigned row is a writer's: required"
+        );
+        assert!(
+            drive_mac_required_from(&held, Some(("0".into(), 4, Some(sig("0", 3))))),
+            "signed at another version: required"
+        );
+        let stranger = MasterKey::new(2, [6; 32]);
+        let foreign = stranger.sign_row(&config_msg(DRIVE_MAC_REQUIRED_KEY, "0", 1));
+        assert!(drive_mac_required_from(
+            &held,
+            Some(("0".into(), 1, Some(foreign)))
+        ));
     }
 }

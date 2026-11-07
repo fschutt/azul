@@ -6,9 +6,9 @@
 //! node-writable table. A row that a reader decides with must carry the writing node's signature
 //! over the table's message, and the reader must check it against that node's key
 //! (`nodes.sign_pubkey`, itself a master-signed row) and against the node the row names. Four tables
-//! did it, each with its own copy of the pattern - `node_inventory` and `burnin_records`
-//! ([`crate::inventory`]), `disk_states` ([`crate::disklife`]), `tls_requests` ([`crate::acme::node`])
-//! - and a fifth table was a fifth copy. [`NodeReport`] is what a table says (its name, the node, the
+//! did it, each with its own copy of the pattern (`node_inventory` and `burnin_records` in
+//! [`crate::inventory`], `disk_states` in [`crate::disklife`], `tls_requests` in
+//! [`crate::acme::node`]), and a fifth table was a fifth copy. [`NodeReport`] is what a table says (its name, the node, the
 //! bytes the signature covers) and [`NodeSigned`] the one place a node signs it and a reader opens
 //! it: the report comes out of [`NodeSigned::verify`] only when the signature verifies under the key
 //! the reader names AND the report names the node whose key it is. The four older tables keep their
