@@ -2447,6 +2447,9 @@ pub fn spawn_token_with(
 pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
     use super::testing::acme_mock::{ACME_PORT, ZONE, ZONE_ID};
     let listen = dev.token_url.trim_start_matches("http://").to_string();
+    // the secrets are files, and say so: the explicit `file:` form, which stops the server when
+    // the file cannot be read, whatever its name looks like (REVIEW28-delta MONEY-APPS-17)
+    let file = |name: &str| format!("file:{}", dir.join(name).display());
     let mut cmd = crate::ctx::self_command();
     cmd.arg("token")
         .arg("--listen")
@@ -2456,21 +2459,21 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg("--control-url")
         .arg(&dev.control_url)
         .arg("--control-token")
-        .arg(dir.join("admin.jwt"))
+        .arg(file("admin.jwt"))
         .arg("--token-master")
-        .arg(dir.join("token-master"))
+        .arg(file("token-master"))
         .arg("--webhook-secret")
-        .arg(dir.join(WEBHOOK_SECRET_FILE))
+        .arg(file(WEBHOOK_SECRET_FILE))
         .arg("--issuer-keys")
         .arg(dir.join(ISSUER_KEYS_FILE))
         .arg("--cash-key")
-        .arg(dir.join(CASH_KEY_FILE))
+        .arg(file(CASH_KEY_FILE))
         .arg("--cash-mail-to")
-        .arg(dir.join(CASH_MAIL_TO_FILE))
+        .arg(file(CASH_MAIL_TO_FILE))
         .arg("--base-url")
         .arg(&dev.token_url)
         .arg("--acme-account-key")
-        .arg(dir.join(ACME_ACCOUNT_FILE))
+        .arg(file(ACME_ACCOUNT_FILE))
         .arg("--acme-directory")
         .arg(acme_directory())
         .arg("--challenge-api")
@@ -2480,7 +2483,7 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg("--challenge-zone-id")
         .arg(ZONE_ID)
         .arg("--challenge-token")
-        .arg(dir.join(ACME_ZONE_TOKEN_FILE))
+        .arg(file(ACME_ZONE_TOKEN_FILE))
         .arg("--acme-wait-secs")
         .arg("2")
         .arg("--dev");

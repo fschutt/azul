@@ -350,18 +350,34 @@ enum Text {
 /// 32 or more. A name or a typo is shorter than a key (REVIEW28 C6-1).
 const WEBHOOK_SECRET_MIN_CHARS: usize = 24;
 
-/// A secret switch's value: the file it names (trimmed), else the value itself. A name that is a
-/// file but cannot be read, or that is no file and is shaped like a path, stops the server: the
-/// path string is never the secret (REVIEW28 C6-1). The error names the flag and the name given,
-/// never the text of a file.
+/// A secret switch's value, in one of three forms:
+/// - `file:PATH`: the file's text, trimmed. The explicit form: a file that cannot be read stops
+///   the server, whatever the path looks like, and the value is never read as the text.
+/// - a name that is a file: its text, as the dev stack passed it before `file:` (a name that
+///   exists but cannot be read stops the server);
+/// - else the value itself - but an `Opaque` one that looks like a path and names no file is a
+///   mistyped file name and stops the server: the path string is never the secret (REVIEW28 C6-1).
+///
+/// An error names the flag and how long the value was, never the value (a base64 key holds '/',
+/// so a key can look like a path, and refusing it must not print it to the terminal and the
+/// journal) and never the text of a file (REVIEW28-delta MONEY-APPS-17). The path of a
+/// `file:` form is named: it is not a secret.
 fn secret_text(flag: &str, v: &str, text: Text) -> anyhow::Result<String> {
+    if let Some(path) = v.strip_prefix("file:") {
+        anyhow::ensure!(!path.trim().is_empty(), "{flag}: file: names no path");
+        return match std::fs::read_to_string(path.trim()) {
+            Ok(s) => Ok(s.trim().to_string()),
+            Err(e) => anyhow::bail!("{flag}: file:{} cannot be read: {e}", path.trim()),
+        };
+    }
+    let given = v.chars().count();
     match std::fs::read_to_string(v) {
         Ok(s) => Ok(s.trim().to_string()),
         Err(e) if std::path::Path::new(v).exists() => {
-            anyhow::bail!("{flag}: {v} cannot be read: {e}")
+            anyhow::bail!("{flag}: the file the value ({given} characters) names cannot be read: {e}")
         }
         Err(_) if text == Text::Opaque && path_shaped(v) => anyhow::bail!(
-            "{flag}: {v} names no file (a value must not look like a path: give the file or the value)"
+            "{flag}: the value ({given} characters) looks like a path and names no file: give a file as file:PATH, or a value that does not look like a path"
         ),
         Err(_) => Ok(v.trim().to_string()),
     }
@@ -950,6 +966,110 @@ mod tests {
             o.control_token.as_ref().map(|t| t.expose().as_str()),
             Some(jwt)
         );
+    }
+
+    /// REVIEW28-delta MONEY-APPS-17: a refusal printed the value it refused. The cash key is made
+    /// as STANDARD base64, about half of which hold '/', so `--cash-key <value>` was refused as a
+    /// path - and the key went to stderr and the journal. A refusal names the flag and how long the
+    /// value was, never the value; a folder or a file that cannot be read the same.
+    #[test]
+    fn x_delta_money_apps_17_a_refusal_never_prints_the_value() {
+        // a key of 0xfb 0xff bytes: base64 "+/" in every group
+        let key = azlin_proto::b64(&[0xfb; 33]);
+        assert!(key.contains('/'), "setup: {key}");
+        for flag in [
+            "--cash-key",
+            "--webhook-secret",
+            "--challenge-token",
+            "--control-token",
+        ] {
+            let said = parse(&args(&[flag, &key]))
+                .err()
+                .unwrap_or_else(|| panic!("{flag}: a path-shaped value was taken"))
+                .to_string();
+            assert!(said.contains(flag), "{said}");
+            assert!(
+                !said.contains(&key),
+                "{flag}: the secret is in the message: {said}"
+            );
+            assert!(
+                said.contains(&format!("{} characters", key.chars().count())),
+                "{flag}: the length says how long it was: {said}"
+            );
+            assert!(
+                said.contains("file:PATH"),
+                "{flag}: and how to give a file: {said}"
+            );
+        }
+        // a folder (a name that exists and cannot be read): not named either
+        let dir = tempfile::tempdir().expect("tmp");
+        let folder = dir.path().join("hook-secret-folder");
+        std::fs::create_dir(&folder).expect("mkdir");
+        let name = folder.to_str().expect("utf-8");
+        let said = parse(&args(&["--webhook-secret", name]))
+            .err()
+            .expect("a folder is no secret")
+            .to_string();
+        assert!(
+            said.contains("cannot be read") && !said.contains(name),
+            "{said}"
+        );
+    }
+
+    /// REVIEW28-delta MONEY-APPS-17: the explicit form. `file:PATH` is the file, whatever its name
+    /// looks like (a value is never a guess from a shape), and a file that cannot be read stops the
+    /// server naming the path and never the text.
+    #[test]
+    fn x_delta_money_apps_17_the_file_form_reads_the_file_and_nothing_else() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("token-server.webhook_secret");
+        std::fs::write(&f, format!("{WHSEC}_in_a_file\n")).expect("write");
+        let given = format!("file:{}", f.display());
+        let shown = |o: &Opts| o.webhook_secret.as_ref().map(|s| s.expose_owned());
+        let o = parse(&args(&["--webhook-secret", &given])).expect("the file form");
+        assert_eq!(
+            shown(&o).as_deref(),
+            Some(format!("{WHSEC}_in_a_file").as_str()),
+            "the file's trimmed text"
+        );
+        // every switch that takes a secret takes it; the strict ones too
+        let mut a = args(&[]);
+        a[1] = given.clone();
+        std::fs::write(&f, azlin_proto::b64(&[7u8; 32])).expect("write");
+        assert_eq!(
+            parse(&a).expect("a master in a file").token_masters.len(),
+            1
+        );
+        for flag in ["--control-token", "--cash-key", "--challenge-token"] {
+            parse(&args(&[flag, &given])).unwrap_or_else(|e| panic!("{flag}: {e}"));
+        }
+        // a file that is not there or cannot be read: an error naming the flag and the path
+        let missing = dir.path().join("no-such-file");
+        let said = parse(&args(&[
+            "--webhook-secret",
+            &format!("file:{}", missing.display()),
+        ]))
+        .err()
+        .expect("no such file")
+        .to_string();
+        assert!(
+            said.contains("--webhook-secret") && said.contains(&missing.display().to_string()),
+            "{said}"
+        );
+        let said = parse(&args(&[
+            "--webhook-secret",
+            &format!("file:{}", dir.path().display()),
+        ]))
+        .err()
+        .expect("a folder")
+        .to_string();
+        assert!(said.contains("cannot be read"), "{said}");
+        // `file:` with nothing after it names no path, and the value is never the word
+        let said = parse(&args(&["--webhook-secret", "file:"]))
+            .err()
+            .expect("no path")
+            .to_string();
+        assert!(said.contains("names no path"), "{said}");
     }
 
     #[test]
