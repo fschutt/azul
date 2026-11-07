@@ -23,10 +23,11 @@
 //! In a release build s3d does not start while the first apply has not worked (REVIEW28 B7-8): the
 //! first applies are tried every [`BOOT_RETRY`], and after [`MINIMAL_AFTER`] refusals init applies
 //! the minimal table ([`minimal_batch`]: default drop, loopback, established traffic, ICMP, DHCP
-//! replies and the S3 port(s)) and s3d starts behind it, with the cluster and admin ports closed
-//! and a `firewall-minimal` line in the log and the boot status; the full ruleset is tried again
-//! every [`RETRY_SECS`]. If the minimal table is refused too, s3d starts as it always did and the
-//! `firewall` alert pages. [`Firewall::start_verdict`] says which.
+//! replies, the S3 port(s), and the same allow-lists for the cluster port - a rule per peer, no set -
+//! and the admin port) and s3d starts behind it, with a `firewall-minimal` line in the log and the
+//! boot status; the full ruleset is tried again every [`RETRY_SECS`], and the minimal table follows
+//! the peers s3d names meanwhile. If the minimal table is refused too, s3d starts as it always did
+//! and the `firewall` alert pages. [`Firewall::start_verdict`] says which.
 
 use std::net::Ipv4Addr;
 
@@ -454,7 +455,15 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
         ]
         .concat(),
     );
-    // the admin port: from admin_from; from anyone only when a dev build's node.toml names none
+    out.extend(rules_admin(p));
+    out
+}
+
+/// The rules that open the admin port: to anyone only when a dev build's node.toml names no
+/// range, else to each range of `admin_from` (an IPv4 rule with the range's mask and network).
+fn rules_admin(p: &Plan) -> Vec<Vec<Expr>> {
+    let accept = || Expr::Verdict(NF_ACCEPT);
+    let mut out: Vec<Vec<Expr>> = Vec::new();
     if p.admin_anyone {
         out.push(
             [
@@ -487,13 +496,40 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
     out
 }
 
-/// The rules of the minimal table: loopback, established traffic, the link's upkeep and the S3
-/// port(s) - the full ruleset's own rules for those, and nothing that needs a set (no peers, no
-/// lookup), so a kernel that refused the full ruleset for a set or a range has the least to refuse.
+/// `ip saddr <peer> tcp dport <cluster port> accept`: the cluster port open to one peer, by a rule
+/// of its own and not by the set ([`PEERS_SET`]).
+fn rule_cluster_peer(port: u16, peer: Ipv4Addr) -> Vec<Expr> {
+    [
+        ipv4().to_vec(),
+        l4(IPPROTO_TCP).to_vec(),
+        dport(port).to_vec(),
+        vec![
+            saddr4(),
+            Expr::Cmp(CMP_EQ, peer.octets().to_vec()),
+            Expr::Verdict(NF_ACCEPT),
+        ],
+    ]
+    .concat()
+}
+
+/// The rules of the minimal table: loopback, established traffic, the link's upkeep, the S3
+/// port(s), the cluster port for each of the peers and the admin port for `admin_from` - the full
+/// ruleset's own allow-lists, and nothing that needs a set (the peers are a rule each, no lookup),
+/// so a kernel that refused the full ruleset for a set has the least to refuse. The optional extras
+/// stay out (the iroh UDP port, the drop of invalid packets). A table that closed the cluster and
+/// the admin port isolated every node of the block from its peers and from the operator the moment
+/// the one kernel they all share refused the full ruleset (X-DELTA-NODE-INIT-3).
 fn rules_minimal(p: &Plan) -> Vec<Vec<Expr>> {
     let mut out = vec![rule_loopback(), rule_established()];
     out.extend(rules_link());
     out.extend(rules_tcp_any(p));
+    out.extend(
+        p.peers
+            .iter()
+            .take(MAX_PEERS)
+            .map(|peer| rule_cluster_peer(p.cluster_port, *peer)),
+    );
+    out.extend(rules_admin(p));
     out
 }
 
@@ -616,10 +652,12 @@ pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
 }
 
 /// The batch that replaces the table with the MINIMAL one (REVIEW28 B7-8): default drop, loopback,
-/// established traffic, the link's upkeep and the S3 port(s) of `plan` - no peers set, no cluster
-/// port, no admin port. It is what a node runs behind when the kernel refused the full ruleset
-/// [`MINIMAL_AFTER`] times: a filter that closes the admin and cluster ports is better than none
-/// (the ports stay behind their TLS either way) and better than a node that never starts.
+/// established traffic, the link's upkeep, the S3 port(s) of `plan`, the cluster port for each of
+/// its peers and the admin port for its `admin_from` - the full ruleset's allow-lists without a
+/// set. It is what a node runs behind when the kernel refused the full ruleset [`MINIMAL_AFTER`]
+/// times: a filter is better than none and better than a node that never starts, and one that
+/// kept the node's peers and its operator out would have isolated every node of the block, which
+/// share the kernel that refused (X-DELTA-NODE-INIT-3).
 pub fn minimal_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
     batch(seq, |msgs, s| {
         replace_table(msgs, s);
@@ -751,6 +789,9 @@ pub struct Firewall {
     tries: u32,
     /// The minimal table is in the kernel instead of the full ruleset.
     minimal: bool,
+    /// The peers the minimal table in the kernel names (a rule each): it is put in again when
+    /// s3d names others.
+    minimal_peers: Vec<Ipv4Addr>,
     /// The minimal table was refused too.
     minimal_refused: bool,
 }
@@ -804,6 +845,7 @@ impl Firewall {
             ever_applied: false,
             tries: 0,
             minimal: false,
+            minimal_peers: Vec::new(),
             minimal_refused: false,
         };
         match node.filter(|n| on(n)) {
@@ -836,12 +878,20 @@ impl Firewall {
         s
     }
 
+    /// The plan with the peers in the set now (s3d names them after boot; the plan keeps
+    /// node.toml's own).
+    fn plan_now(&self) -> Option<Plan> {
+        self.plan.clone().map(|mut p| {
+            p.peers = self.peers.clone();
+            p
+        })
+    }
+
     /// Applies the whole ruleset with the current peers.
     fn apply(&mut self, nf: &mut dyn Netfilter, now: u64) {
-        let Some(mut p) = self.plan.clone() else {
+        let Some(p) = self.plan_now() else {
             return;
         };
-        p.peers = self.peers.clone();
         self.tried_at = Some(now);
         let (b, acks) = ruleset_batch(&p, self.next_seq());
         match nf.send(&b, &acks) {
@@ -866,6 +916,7 @@ impl Firewall {
                 self.ever_applied = true;
                 self.tries = 0;
                 self.minimal = false;
+                self.minimal_peers.clear();
                 self.minimal_refused = false;
             }
             Err(e) => {
@@ -899,6 +950,9 @@ impl Firewall {
                         && !self.minimal_refused
                     {
                         self.apply_minimal(nf);
+                    } else if self.minimal && self.minimal_peers != self.peers {
+                        // the peers changed and the put-in-again before was refused
+                        self.refresh_minimal(nf);
                     }
                 }
             }
@@ -906,21 +960,32 @@ impl Firewall {
     }
 
     /// Puts the minimal table in the kernel in place of the full ruleset that was refused
-    /// [`MINIMAL_AFTER`] times: s3d then starts behind a filter (the cluster and admin ports
-    /// closed) and not behind none or never. The full ruleset is tried again every
-    /// [`RETRY_SECS`]; when it works the minimal table is replaced by it, in the same batch.
+    /// [`MINIMAL_AFTER`] times: s3d then starts behind a filter that still admits the block's peers
+    /// to the cluster port and `admin_from` to the admin port (a rule each, no set), and not behind
+    /// none or never. The full ruleset is tried again every [`RETRY_SECS`]; when it works the
+    /// minimal table is replaced by it, in the same batch. The peers s3d names later put the
+    /// minimal table in again ([`Firewall::refresh_minimal`]).
     fn apply_minimal(&mut self, nf: &mut dyn Netfilter) {
-        let Some(p) = self.plan.clone() else {
+        let Some(p) = self.plan_now() else {
             return;
         };
         let (b, acks) = minimal_batch(&p, self.next_seq());
         let msg = match nf.send(&b, &acks) {
             Ok(()) => {
                 self.minimal = true;
+                self.minimal_peers = p.peers.clone();
                 format!(
-                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, tcp {:?}); the cluster and admin ports are closed until the full ruleset applies, tried again every {} s",
+                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
                     self.tries,
                     p.tcp_any,
+                    p.cluster_port,
+                    p.peers.len(),
+                    p.admin_port,
+                    if p.admin_anyone {
+                        "anyone".to_string()
+                    } else {
+                        format!("{} range(s)", p.admin_from.len())
+                    },
                     RETRY_SECS.get()
                 )
             }
@@ -933,6 +998,31 @@ impl Firewall {
         };
         // (a warning is also the boot status' newest error)
         crate::initwarn!("{msg}");
+    }
+
+    /// The minimal table, put in again with the peers s3d names now. A refusal leaves the table
+    /// that is in the kernel (a batch is one transaction), says so, and is tried again with the next
+    /// retry of the full ruleset.
+    fn refresh_minimal(&mut self, nf: &mut dyn Netfilter) {
+        let Some(p) = self.plan_now() else {
+            return;
+        };
+        let (b, acks) = minimal_batch(&p, self.next_seq());
+        match nf.send(&b, &acks) {
+            Ok(()) => {
+                crate::initlog!(
+                    "firewall-minimal: the cluster port is open to {} peer(s)",
+                    p.peers.len()
+                );
+                self.minimal_peers = p.peers;
+            }
+            Err(e) => {
+                crate::initwarn!(
+                    "firewall-minimal: the minimal table was not put in again with the new peers ({e}); the table in the kernel names the earlier ones; tried again in {} s",
+                    RETRY_SECS.get()
+                );
+            }
+        }
     }
 
     /// Whether s3d may start (REVIEW28 B7-8). A release build waits for the first apply of the
@@ -984,6 +1074,10 @@ impl Firewall {
                 .is_none_or(|t| now.saturating_sub(t) >= every.get());
             if due {
                 self.apply(nf, now);
+            } else if self.minimal && self.minimal_peers != self.peers {
+                // behind the minimal table: it follows the peers s3d names, at once (a node that
+                // joined must reach the cluster port now, not at the next retry)
+                self.refresh_minimal(nf);
             }
             return;
         }
@@ -1044,7 +1138,7 @@ impl Firewall {
                 .unwrap_or_default()
                 .into_iter()
                 .chain(self.minimal.then(|| {
-                    "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s)); the cluster and admin ports are closed until the full ruleset applies".to_string()
+                    "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset".to_string()
                 }))
                 .collect(),
             // init's NetExtras sets it when it writes the status file
@@ -1473,8 +1567,11 @@ mod tests {
     }
 
     /// REVIEW28 B7-8: the minimal table is a default-drop input chain with loopback, established
-    /// traffic, the link's upkeep and the S3 ports - no peers set, no lookup, no cluster port, no
-    /// admin port: the least a kernel that refused the full ruleset has to refuse.
+    /// traffic, the link's upkeep, the S3 ports and - since X-DELTA-NODE-INIT-3 - the cluster port
+    /// for each peer and the admin port for `admin_from`, and no peers set, no lookup: the least a
+    /// kernel that refused the full ruleset has to refuse. (The first form of this test pinned
+    /// the cluster and the admin port CLOSED; the property it still guards is the default drop and
+    /// that nothing in the table needs a set.)
     #[test]
     fn b7_8_the_minimal_table_is_default_drop_with_the_s3_ports_and_nothing_with_a_set() {
         let p = plan(&node(on()));
@@ -1502,8 +1599,9 @@ mod tests {
             "policy drop"
         );
         let rules: Vec<&(u16, Vec<u8>)> = msgs.iter().filter(|(t, _)| *t == nft(6)).collect();
-        // lo, established, icmp, icmpv6, dhcp, tcp 443, tcp 9000
-        assert_eq!(rules.len(), 7, "{} rules", rules.len());
+        // lo, established, icmp, icmpv6, dhcp, tcp 443, tcp 9000, the cluster port for two peers,
+        // the admin port for two ranges
+        assert_eq!(rules.len(), 11, "{} rules", rules.len());
         for (_, body) in &rules {
             let names = names_of_rule(body);
             assert!(!names.contains(&"lookup".to_string()), "{names:?}");
@@ -1515,12 +1613,215 @@ mod tests {
                 .any(|(_, b)| b.windows(2).any(|w| w == port.to_be_bytes()))
         };
         assert!(holds(443) && holds(9000), "the S3 ports are open");
-        assert!(!holds(7000), "the cluster port is closed");
-        assert!(!holds(9100), "the admin port is closed");
+        assert!(holds(7000), "the cluster port is open to the peers");
+        assert!(holds(9100), "the admin port is open to admin_from");
         assert!(!holds_set(&b), "nothing names the peers set");
         // the full ruleset has the rules the minimal one leaves out
         let (full, _) = ruleset_batch(&p, 100);
         assert!(decode(&full).len() > msgs.len());
+    }
+
+    /// The verdict a rule ends in (`NF_ACCEPT` is 1, `NF_DROP` 0).
+    fn verdict_of_rule(body: &[u8]) -> Option<u32> {
+        let a = attrs(body);
+        let exprs = a.iter().find(|x| x.typ == 4)?;
+        let last = attrs(exprs.payload).into_iter().last()?;
+        let element = attrs(last.payload);
+        let immediate = attrs(element.iter().find(|x| x.typ == 2)?.payload);
+        let data = attrs(immediate.iter().find(|x| x.typ == 2)?.payload);
+        let verdict = attrs(data.iter().find(|x| x.typ == 2)?.payload);
+        let code = verdict.iter().find(|x| x.typ == 1)?.payload;
+        Some(u32::from_be_bytes(code.try_into().ok()?))
+    }
+
+    /// The rules of a batch, as their bodies.
+    fn rule_bodies(b: &[u8]) -> Vec<Vec<u8>> {
+        decode(b)
+            .into_iter()
+            .filter(|(t, _)| *t == ((10u16 << 8) | 6))
+            .map(|(_, body)| body)
+            .collect()
+    }
+
+    /// X-DELTA-NODE-INIT-3: the minimal table closed the cluster port and the admin port, and the
+    /// kernel that refuses the full ruleset is the one every node of the block shares - so the
+    /// fallback isolated every node from its peers (no vote, no append, no piece reached anybody)
+    /// and from the operator. The minimal table of a plan names each peer in a rule of its own
+    /// (`ip saddr <peer> tcp dport <cluster port> accept`, no set) and each admin range as the full
+    /// ruleset does (mask, network, accept); it admits nobody else to either port, and no rule
+    /// of it looks anything up.
+    #[test]
+    fn x_delta_node_init_3_the_minimal_table_admits_the_peers_and_the_admin_ranges_and_no_one_else()
+    {
+        let p = plan(&node(on()));
+        let (b, _) = minimal_batch(&p, 100);
+        let rules = rule_bodies(&b);
+        let on_port = |port: u16| -> Vec<&Vec<u8>> {
+            rules
+                .iter()
+                .filter(|r| {
+                    attrs(r)
+                        .iter()
+                        .find(|a| a.typ == 4)
+                        .is_some_and(|e| e.payload.windows(2).any(|w| w == port.to_be_bytes()))
+                })
+                .collect()
+        };
+        // the cluster port: one rule per peer, the peer's address in it, accept, no lookup
+        let cluster = on_port(7000);
+        assert_eq!(cluster.len(), 2, "one rule per peer: {}", cluster.len());
+        for (rule, peer) in cluster.iter().zip([[203, 0, 113, 11], [203, 0, 113, 12]]) {
+            assert!(
+                rule.windows(4).any(|w| w == peer),
+                "the rule names the peer {peer:?}"
+            );
+            assert_eq!(verdict_of_rule(rule), Some(NF_ACCEPT));
+            assert!(!names_of_rule(rule).contains(&"lookup".to_string()));
+        }
+        // a peer is named by its own address, so a third address is admitted by nothing
+        assert!(!cluster
+            .iter()
+            .any(|r| r.windows(4).any(|w| w == [203, 0, 113, 13])));
+        // the admin port: the full ruleset's rules for the two ranges (/24 and /32)
+        let admin = on_port(9100);
+        assert_eq!(admin.len(), 2, "one rule per range: {}", admin.len());
+        let masks: Vec<[u8; 4]> = vec![[0xff, 0xff, 0xff, 0x00], [0xff; 4]];
+        let nets: Vec<[u8; 4]> = vec![[198, 51, 100, 0], [192, 0, 2, 7]];
+        for ((rule, mask), net) in admin.iter().zip(masks).zip(nets) {
+            assert!(rule.windows(4).any(|w| w == mask), "the mask {mask:?}");
+            assert!(rule.windows(4).any(|w| w == net), "the network {net:?}");
+            assert_eq!(verdict_of_rule(rule), Some(NF_ACCEPT));
+        }
+        // the same plan's full ruleset opens the same ports with the same allow-lists: the minimal
+        // table has the full ruleset's admin rules, byte for byte
+        let (full, _) = ruleset_batch(&p, 100);
+        let full_admin: Vec<Vec<u8>> = rule_bodies(&full)
+            .into_iter()
+            .filter(|r| r.windows(2).any(|w| w == 9100u16.to_be_bytes()))
+            .collect();
+        assert_eq!(
+            full_admin,
+            admin.iter().map(|r| (*r).clone()).collect::<Vec<_>>(),
+            "the same two rules"
+        );
+        // a plan with no peers and no range opens neither (a release node whose node.toml names
+        // none; the peers come from s3d later)
+        let bare = plan_for(
+            &node(FwCfg {
+                enabled: true,
+                admin_from: vec![],
+                peers: vec![],
+            }),
+            true,
+        );
+        let (none, _) = minimal_batch(&bare, 100);
+        let held = rule_bodies(&none);
+        assert!(
+            !held.iter().any(|r| r
+                .windows(2)
+                .any(|w| w == 7000u16.to_be_bytes() || w == 9100u16.to_be_bytes())),
+            "no peer and no range: neither port is open"
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-3, through `boot_for` and `tick`, the functions init calls: behind the
+    /// minimal table the node's peers reach the cluster port - the ones node.toml names from the
+    /// start, and the ones s3d names after it started behind the table (the table is put in again at
+    /// once, not at the next retry of the full ruleset) - and a kernel that takes the full ruleset
+    /// at last replaces it as before.
+    #[test]
+    fn x_delta_node_init_3_behind_the_minimal_table_the_peers_s3d_names_reach_the_cluster_port() {
+        let mut nf = Picky::new(false, true);
+        let n = node(on());
+        let mut fw = Firewall::boot_for(Some(&n), &mut nf, azlin_proto::units::Secs::new(0), true);
+        for t in [5u64, 10, 15, 20] {
+            fw.tick(None, &mut nf, t);
+        }
+        assert!(fw.minimal);
+        let first = rule_bodies(nf.sent.last().unwrap());
+        let names =
+            |rules: &[Vec<u8>], ip: [u8; 4]| rules.iter().any(|r| r.windows(4).any(|w| w == ip));
+        assert!(
+            names(&first, [203, 0, 113, 11]),
+            "node.toml's peers are in from the start"
+        );
+        assert!(!names(&first, [203, 0, 113, 14]));
+        let sent = nf.sent.len();
+        // s3d names another set of peers: the minimal table is sent again with them, at once
+        fw.tick(
+            Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]),
+            &mut nf,
+            21,
+        );
+        assert_eq!(
+            nf.sent.len(),
+            sent + 1,
+            "one more batch, and not the full ruleset"
+        );
+        let again = nf.sent.last().unwrap();
+        assert!(
+            !holds_set(again),
+            "the minimal table again, not the full ruleset"
+        );
+        let rules = rule_bodies(again);
+        assert!(
+            names(&rules, [203, 0, 113, 14]),
+            "the new peer reaches the cluster port"
+        );
+        assert!(
+            !names(&rules, [203, 0, 113, 12]),
+            "the peer s3d no longer names is out"
+        );
+        // the same peers again: nothing is sent
+        fw.tick(
+            Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]),
+            &mut nf,
+            22,
+        );
+        assert_eq!(nf.sent.len(), sent + 1);
+        // the kernel takes the full ruleset at the next retry with the peers it holds now
+        nf.takes_full = true;
+        fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
+        assert!(fw.applied && !fw.minimal);
+        let full = nf.sent.last().unwrap();
+        assert!(holds_set(full));
+        assert!(
+            full.windows(4).any(|w| w == [203, 0, 113, 14]),
+            "the set holds the new peer"
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-3: a minimal table the kernel refuses when the peers change leaves the one
+    /// that is in (a batch is one transaction), says so, and is put in again at the next retry of
+    /// the full ruleset.
+    #[test]
+    fn x_delta_node_init_3_a_refused_refresh_of_the_minimal_table_is_tried_again_at_the_next_retry()
+    {
+        let mut nf = Picky::new(false, true);
+        let mut fw = Firewall::boot_for(
+            Some(&node(on())),
+            &mut nf,
+            azlin_proto::units::Secs::new(0),
+            true,
+        );
+        for t in [5u64, 10, 15, 20] {
+            fw.tick(None, &mut nf, t);
+        }
+        assert!(fw.minimal);
+        nf.takes_minimal = false;
+        let new = vec![ip("203.0.113.15")];
+        fw.tick(Some(new.clone()), &mut nf, 21);
+        assert!(fw.minimal, "the table in the kernel stays");
+        assert_ne!(fw.minimal_peers, new, "and still names the earlier peers");
+        nf.takes_minimal = true;
+        let before = nf.sent.len();
+        fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
+        // the full ruleset is tried again (refused), and the minimal table follows with the peers
+        assert_eq!(nf.sent.len(), before + 2, "one full try, one minimal table");
+        assert_eq!(fw.minimal_peers, new);
+        assert!(rule_bodies(nf.sent.last().unwrap())
+            .iter()
+            .any(|r| r.windows(4).any(|w| w == [203, 0, 113, 15])));
     }
 
     /// REVIEW28 B7-8 (the policy, through `boot_for` and `tick`, the functions init calls): a release
