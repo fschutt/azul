@@ -329,7 +329,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     }
     if unsigned > 0 {
         crate::log_err(&format!(
-            "{unsigned} drive record(s) of this slice have no MAC yet: `azctl secrets anchor` MACs them (AZLIN_ADOPT_ROWS=1 adopts rows from before) and then requires MACs"
+            "{unsigned} drive record(s) of this slice have no MAC yet (from before the MACs): this server MACs each one it next writes, `azctl secrets anchor` requires MACs once none is left (a trial setup adopts the rest with AZLIN_ADOPT_ROWS=1; live never does)"
         ));
     }
     Ok(())

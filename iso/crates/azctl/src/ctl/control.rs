@@ -1633,7 +1633,7 @@ impl Ctl {
             }
         } else if out.token_rows.drives_left > 0 {
             say!(
-                "{} drive row(s) carry no valid MAC and were not adopted: the token server still accepts the unsigned ones until every drive row is MAC'd (AZLIN_ADOPT_ROWS=1 adopts them; a forged one stays refused)",
+                "{} drive row(s) carry no valid MAC and were not adopted: the token server accepts an unsigned one (from before the MACs) and MACs it when it next writes it, and the next signing requires MACs once none is left; a forged one is refused already (a trial setup adopts the unsigned ones with AZLIN_ADOPT_ROWS=1; live never does)",
                 out.token_rows.drives_left
             );
         }

@@ -199,6 +199,43 @@ fn wo_1_rows_from_before_the_macs_are_served_until_the_rollout_requires_them() {
     assert_eq!(info(&svc).status, 200, "a held master's word counts");
 }
 
+/// A signing run that adopts nothing (live once the root is published, REVIEW28 C1-3) leaves a drive
+/// row from before the MACs exactly as it is - counted as left, so the rollout is not ready to
+/// require MACs, and the drive is still served - and the run that adopts MACs it at version 1, after
+/// which the rollout is ready and the row verifies. An adoption that ignored the flag would MAC what
+/// a Turso writer planted without anyone having asked for it.
+#[test]
+fn wo_1_a_run_that_adopts_nothing_leaves_a_drive_from_before_as_it_is() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    let (m, held) = (master(), vec![master()]);
+    let before = stored(&db);
+    let out = ready(rowsig::remac_token_rows(&svc.db, &held, &m, false)).expect("a run");
+    assert_eq!(
+        (out.adopted, out.drives, out.drives_left, out.drives_ready),
+        (0, 0, 1, false),
+        "{out:?}"
+    );
+    assert_eq!(
+        stored(&db),
+        before,
+        "a run that adopts nothing writes nothing"
+    );
+    assert_eq!(
+        info(&svc).status,
+        200,
+        "the drive from before is still served"
+    );
+    let out = ready(rowsig::remac_token_rows(&svc.db, &held, &m, true)).expect("a run that adopts");
+    assert_eq!(
+        (out.adopted, out.drives_left, out.drives_ready),
+        (1, 0, true),
+        "{out:?}"
+    );
+    assert_eq!((row_of(&db).version, trust(&db)), (1, DriveTrust::Signed));
+    assert_eq!(info(&svc).status, 200, "and after its adoption");
+}
+
 /// A row that never had a MAC but claims a version has lost it: a writer's (the server writes both
 /// together), refused whether or not MACs are required.
 #[test]
