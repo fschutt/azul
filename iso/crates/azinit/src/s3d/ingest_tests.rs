@@ -205,14 +205,56 @@ async fn a_small_range_is_read_from_its_data_shard_alone() {
     assert_eq!(&got[..], &b[1000..6000]);
 }
 
+/// The disks the placement names for the object's chunk `i` (the object is written under [`NONCE`]).
+fn homes_of(s: &Stage0, i: u32) -> Vec<u32> {
+    s.view
+        .check
+        .placer()
+        .place(pg_of(&chunk_id(&NONCE, 0, i)))
+        .unwrap()
+        .disks
+        .to_vec()
+}
+
+/// The reads and writes a disk's faults answered with an error, as `/admin/status` shows them.
+fn errors_of(s: &Stage0, disk: u32) -> u64 {
+    s.faults
+        .status()
+        .disks
+        .get(&label(disk))
+        .map_or(0, |f| f.errors)
+}
+
+/// The two disks that fail their writes are two of the first chunk's own homes (REVIEW28 B3-TS8:
+/// the test named disks 3 and 7, and nothing said the placement of its chunks used them, so it
+/// could pass without testing anything), the fault must have refused a write on each of them, and
+/// the substitutes must hold the shards instead.
 #[tokio::test]
 async fn with_two_disks_failing_writes_every_chunk_is_saved_on_substitutes() {
     let s = stage0();
-    fail(&s, 3, true, false);
-    fail(&s, 7, true, false);
+    let homes = homes_of(&s, 0);
+    let (a, b2) = (homes[1], homes[4]);
+    assert_ne!(a, b2);
+    fail(&s, a, true, false);
+    fail(&s, b2, true, false);
     let b = body(9 << 20);
     let w = write(&s, &b, 3).await.unwrap();
-    assert!(w.receipts.iter().all(|r| r.disk != 3 && r.disk != 7));
+    assert!(w.receipts.iter().all(|r| r.disk != a && r.disk != b2));
+    for d in [a, b2] {
+        assert!(
+            errors_of(&s, d) > 0,
+            "disk {d}, a home of the first chunk, was never asked to write: the fault did not fire"
+        );
+    }
+    // every chunk still has its shards: a receipt for each position, none on the failing disks
+    for c in &w.chunks {
+        let positions = w.receipts.iter().filter(|r| r.chunk == c.id).count();
+        assert!(
+            positions >= 5,
+            "chunk {:?} was saved with {positions} receipts",
+            c.id
+        );
+    }
     s.view
         .check
         .commit(bucket_id(BUCKET), &w.chunks, &w.receipts)
@@ -220,14 +262,31 @@ async fn with_two_disks_failing_writes_every_chunk_is_saved_on_substitutes() {
     assert_eq!(read_all(&s, &w).await.unwrap(), b);
 }
 
+/// Two of the first chunk's data shards sit on the disks that go unreadable: the receipts name
+/// them before the faults are set (a shard lay there), and the faults answered a read on at least
+/// one of them while the object was read back (REVIEW28 B3-TS8).
 #[tokio::test]
 async fn with_two_disks_unreadable_every_object_still_reads() {
     let s = stage0();
     let b = body(9 << 20);
     let w = write(&s, &b, 3).await.unwrap();
-    fail(&s, 2, false, true);
-    fail(&s, 11, false, true);
+    let homes = homes_of(&s, 0);
+    let (a, b2) = (homes[0], homes[1]);
+    for d in [a, b2] {
+        assert!(
+            w.receipts
+                .iter()
+                .any(|r| r.disk == d && r.chunk == chunk_id(&NONCE, 0, 0)),
+            "no shard of the first chunk lay on disk {d}"
+        );
+    }
+    fail(&s, a, false, true);
+    fail(&s, b2, false, true);
     assert_eq!(read_all(&s, &w).await.unwrap(), b);
+    assert!(
+        errors_of(&s, a) + errors_of(&s, b2) > 0,
+        "no read of the unreadable disks: the fault did not fire"
+    );
 }
 
 #[tokio::test]
@@ -317,11 +376,15 @@ async fn a_chunk_coded_with_a_wrong_parity_shard_is_caught_by_its_hash_and_never
     assert!(read_chunk(&s.shards, &s.view, c).await.is_err());
 }
 
+/// The skipped disk is a home of the first chunk (REVIEW28 B3-TS8: the test named disk 5 and nothing
+/// said the placement of its chunks used it): without the skip the first chunk puts a shard there,
+/// with it no receipt names the disk and the chunk is saved on a substitute.
 #[tokio::test]
 async fn a_write_puts_nothing_on_a_disk_the_overlay_skips() {
     let s = stage0();
+    let skipped = homes_of(&s, 0)[2];
     let mut skip = OutSet::default();
-    skip.disks.insert(5);
+    skip.disks.insert(skipped);
     let view = Arc::new(Placed::with_skip(map(), &OutSet::default(), skip));
     let b = body(9 << 20);
     let w = write_body(
@@ -335,10 +398,109 @@ async fn a_write_puts_nothing_on_a_disk_the_overlay_skips() {
     )
     .await
     .unwrap();
-    assert!(w.receipts.iter().all(|r| r.disk != 5), "disk 5 is skipped");
+    assert!(
+        w.receipts
+            .iter()
+            .filter(|r| r.chunk == chunk_id(&NONCE, 0, 0))
+            .count()
+            >= 5,
+        "the first chunk was saved with fewer than 5 receipts"
+    );
+    assert!(
+        w.receipts.iter().all(|r| r.disk != skipped),
+        "disk {skipped} is skipped"
+    );
     view.check
         .commit(bucket_id(BUCKET), &w.chunks, &w.receipts)
         .expect("saved on substitutes");
+}
+
+/// REVIEW28 B3-TS9: the failure path from the disks to the garbage collection, in one test. Eight of
+/// the twelve disks refuse their writes, so a chunk can get four receipts and no more; the body is
+/// refused with the shards the four healthy disks took. The session's abort (what
+/// `placed::abort_session` proposes, applied by the state machine as the Raft log would) puts its
+/// nonce into `orphans`, the GC's queue names the chunk's ids, and `drop_chunks` takes the four
+/// shards off the disks. Before, the write path was tested without a session and the GC without a
+/// write: a refusal that left shards on disks the queue never named would have passed both.
+/// `abort_session` itself is a proposal and a log line; it needs a node, and the apply it proposes
+/// is what the test runs.
+#[tokio::test]
+async fn b3_ts9_a_refused_chunk_s_shards_are_named_by_the_queue_and_dropped_by_the_gc() {
+    use azlin_proto::raft::{QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
+    use azlin_proto::shard::{Held, ShardKey};
+    let s = stage0();
+    for d in 1..=8 {
+        fail(&s, d, true, false);
+    }
+    // the session the write runs under, as the leader opened it
+    let mut db = crate::s3d::meta::db::MetaDb::open_memory().unwrap();
+    let apply = |db: &mut crate::s3d::meta::db::MetaDb, index: u64, req: RaftRequest| {
+        let tx = db.conn.transaction().unwrap();
+        let r = crate::s3d::meta::db::MetaDb::apply(&tx, index, &req).unwrap();
+        tx.commit().unwrap();
+        r
+    };
+    let session = [3u8; 16];
+    let opened = RaftRequest::SessionOpen {
+        bucket: BUCKET.into(),
+        session,
+        nonce: NONCE,
+        reserved: 100,
+        chunk_limit: 1,
+        ttl_secs: 3600,
+        at: 10,
+        quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        replaces: None,
+    };
+    assert_eq!(apply(&mut db, 1, opened), RaftResponse::Ok);
+
+    // the write is refused: four disks took a shard, the other eight refused
+    let refused = write(&s, &body(4 << 20), 1).await;
+    assert!(refused.is_err(), "a chunk with four receipts was saved");
+    let id = chunk_id(&NONCE, 0, 0);
+    let keys: Vec<ShardKey> = (0..6u8)
+        .map(|pos| ShardKey {
+            pg: azlin_proto::placement::pg_of(&id),
+            chunk: id,
+            pos,
+        })
+        .collect();
+    let mut on_disks = 0;
+    for d in 9..=12 {
+        for held in s.shards.store.peek(d, keys.clone()).await.unwrap() {
+            on_disks += usize::from(matches!(held, Held::Live { .. }));
+        }
+    }
+    // the writer goes around the refusing disks as far as it can; the four healthy ones cannot
+    // hold five shards of a chunk, and what they took stays on them
+    assert!(
+        (1..5).contains(&on_disks),
+        "{on_disks} shards of the refused chunk are on the healthy disks"
+    );
+
+    // the abort the write path proposes, then the GC's queue and its pass
+    assert_eq!(
+        apply(&mut db, 2, RaftRequest::SessionAbort { session, at: 12 }),
+        RaftResponse::Ok
+    );
+    let queued = crate::s3d::gc::queued(&db).unwrap();
+    assert!(
+        queued.chunks.contains(&id),
+        "the queue does not name the refused chunk: {queued:?}"
+    );
+    let (dropped, errors) = crate::s3d::gc::drop_chunks(&s.shards.store, &queued.chunks).await;
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        dropped, on_disks as u64,
+        "the shards the refusal left on the disks"
+    );
+    for d in 9..=12 {
+        let held = s.shards.store.peek(d, keys.clone()).await.unwrap();
+        assert!(
+            held.iter().all(|h| !matches!(h, Held::Live { .. })),
+            "disk {d} still holds a shard of the refused chunk: {held:?}"
+        );
+    }
 }
 
 /// A disk that drains (the disk monitor advised it, or the map says so) still holds its shards
