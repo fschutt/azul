@@ -1,4 +1,4 @@
-//! The release keys on the owner's machine (notes/plans/iso-images-in-turso.md section 5).
+//! The release keys on the owner's machine (planning/architecture.md §2.19).
 //!
 //! Phase A, until the Developer ID: a dev key only, sealed with a passphrase
 //! (`dev/state/release-dev.key.sealed`, argon2id + XSalsa20-Poly1305), its public half beside it.

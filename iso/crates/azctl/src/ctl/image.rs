@@ -1,5 +1,5 @@
-//! `azctl image ...`: release images from CI to the nodes (notes/plans/iso-images-in-turso.md
-//! section 7). CI builds unsigned images; the owner's machine imports them, reproduces the same
+//! `azctl image ...`: release images from CI to the nodes (planning/architecture.md
+//! §2.20). CI builds unsigned images; the owner's machine imports them, reproduces the same
 //! bytes, signs the manifest, uploads the chunks and the rows, reads everything back as a node
 //! would, and puts the image live with a phone's approval. Each step checks again what the one
 //! before checked, from the files, never from a cached verdict. The AzCtl GUI runs these commands

@@ -18,7 +18,18 @@ from synchaos import names  # noqa: E402
 from synchaos.refsync import IGNORE_FILE, MUTANTS, Rules, link_target_safe  # noqa: E402
 from synchaos.scenario import load_all  # noqa: E402
 
-PLAN = os.path.join(HERE, "..", "..", "planning", "sync-engine-v1.md")
+PLAN = os.path.join(HERE, "..", "..", "planning", "architecture.md")
+# The sync rules are one section of the architecture document: from this heading to the next heading of the same
+# or a higher level. The rest of the document has its own ids (build units S1..., decisions D1...) that are not rules.
+PLAN_SECTION = "### 6.10 AzDrive's sync engine"
+
+
+def plan_text():
+    with open(PLAN, encoding="utf-8") as f:
+        text = f.read()
+    start = text.index(PLAN_SECTION)
+    end = re.search(r"^#{1,3} ", text[start + len(PLAN_SECTION):], re.M)
+    return text[start:] if end is None else text[start:start + len(PLAN_SECTION) + end.start()]
 CATALOGUE = os.environ.get(
     "SYNCCHAOS_CATALOGUE", os.path.join(HERE, "..", "..", "planning", "research", "sync-bugs", "catalogue.toml")
 )
@@ -33,8 +44,7 @@ class Scenarios(unittest.TestCase):
         self.assertGreaterEqual(len(self.scenarios), 40)
 
     def test_every_rule_a_scenario_names_is_in_the_plan_and_every_rule_has_a_scenario(self):
-        with open(PLAN, encoding="utf-8") as f:
-            plan_rules = set(re.findall(r"^\| ([ACDEIMOPSV]\d+) \|", f.read(), re.M))
+        plan_rules = set(re.findall(r"^\| ([ACDEIMOPSV]\d+) \|", plan_text(), re.M))
         named = {r for s in self.scenarios for r in s.rules}
         self.assertEqual(sorted(named - plan_rules), [], "rules no table of the plan defines")
         self.assertEqual(sorted(plan_rules - named), [], "rules of the plan no scenario proves")

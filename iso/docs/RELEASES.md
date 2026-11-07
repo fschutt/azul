@@ -5,8 +5,8 @@ each arch one **image**: the kernel with its initramfs, the ISO and the disk ima
 manifest (`azlin-image-v1`) that lists every artifact's and every 1 MiB chunk's SHA-256. Images live only in the
 control database: the chunks in `release_blobs`, the manifest in `images`, its signature in `image_sigs`, the
 phone approval that put it live in `image_approvals`. Nodes trust an image by its signature, its manifest and
-their own checks, never by where it came from. The plan is
-[notes/plans/iso-images-in-turso.md](../../notes/plans/iso-images-in-turso.md).
+their own checks, never by where it came from. The design is
+[planning/architecture.md](../../planning/architecture.md) §2.19 and §2.20.
 
 No release has been cut. Until the Developer ID arrives (around 2026-11-21) only the passphrase-sealed dev key
 exists, so only dev images (channel `dev`) can be signed, and only dev builds take them. A release image needs
