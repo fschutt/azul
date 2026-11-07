@@ -52,6 +52,12 @@ release is published; azul-apps runs no CI, so deploy by hand with `wrangler dep
 --processes` tests the identical code natively; check the Worker build with `cargo check --target
 wasm32-unknown-unknown` here (`iso.yml` has the same step, run by hand).
 
+A drive's tier, quota, status and paid-until day carry a MAC and a version (WO-1,
+`azlin_token::drives::entitlement`). Deploy the Worker in one step, never as a gradual rollout, and do not roll it back
+to a build from before the MACs once `azctl secrets anchor` has required them (`drive_mac_required`): such a build
+changes those columns without the MAC, and the new build then refuses the drive and holds its bucket as unpaid. The
+run that requires the MACs says how many rows from before are left; the server MACs each one it next writes.
+
 ## The nodes' certificates
 
 The cron renews every node's certificate (`azlin_token::renew`): each node publishes a CSR in
