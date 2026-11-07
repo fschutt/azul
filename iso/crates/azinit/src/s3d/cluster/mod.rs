@@ -24,8 +24,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_proto::budget::{Budget, Meter, Over};
 use azlin_proto::raft::Locator;
 use azlin_proto::rpc;
+use azlin_proto::units::{deadline_for, ByteSize, Millis, Secs, Throughput};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -121,6 +123,105 @@ pub const MAX_CONNECTIONS: usize = 256;
 const TLS_HANDSHAKE_SECS: u64 = 10;
 const HEADER_READ_SECS: u64 = 30;
 
+/// The slowest a peer may send an RPC body once it is under way: 1 MiB/s, 8 Mbit/s. The peers of a
+/// block sit on one vSwitch or on public links of 100 Mbit/s and more, and a peer below this cannot
+/// keep up with a block's replication anyway; what is below it is a peer that is sick or an
+/// attacker holding a connection (REVIEW28 X-AR4-15).
+const RPC_BODY_FLOOR: Throughput = Throughput::kib_per_sec(1024);
+
+/// What a cluster RPC body may do (ARCH28 RF30 4a): each number from the quantity it bounds.
+/// - `max`: [`RPC_BODY_MAX`], the largest body (an append of at most 64 entries of at most 2048
+///   chunk refs, a 3 MiB snapshot chunk, one piece).
+/// - `floor`: [`RPC_BODY_FLOOR`], judged over [`azlin_proto::budget::RATE_WINDOW`] windows after
+///   the grace, so a body that is small or quick never meets it.
+/// - `idle`: [`HEADER_READ_SECS`], as long as a head may take: a peer silent for that long between
+///   two frames is gone.
+/// - `grace`: twice that, so that a body that goes silent is reported by the idle limit and the
+///   floor judges only bodies that keep sending (a shorter grace makes a silent body "too slow"
+///   at the first window, and the idle limit never fires); a connection still ramping up gets a
+///   minute.
+/// - `total`: [`deadline_for`] the largest body at the floor, plus 30 s for the round trips: no
+///   body that is above the floor all along is ever cut by it, and none lasts longer than this.
+pub const RPC_BODY: Budget = Budget {
+    idle: Secs::new(HEADER_READ_SECS),
+    total: Some(deadline_for(
+        ByteSize::new(RPC_BODY_MAX as u64),
+        RPC_BODY_FLOOR,
+        Secs::new(30),
+    )),
+    floor: Some(RPC_BODY_FLOOR),
+    grace: Secs::new(2 * HEADER_READ_SECS),
+    max: ByteSize::new(RPC_BODY_MAX as u64),
+};
+
+/// How often a body that sends nothing is looked at ([`Meter::waited`]).
+const BODY_TICK: Duration = Duration::from_secs(1);
+
+/// Why [`collect_metered`] did not give the whole body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyError {
+    /// The body went over its budget: more bytes than allowed, silent for too long, too slow, or
+    /// too long in all.
+    Over(Over),
+    /// The body itself failed (a connection that broke off, a frame that does not parse).
+    Broken(String),
+}
+
+impl BodyError {
+    /// The status a peer is answered with: 413 for a body too big, 408 for one too slow, silent or
+    /// long; 400 for one that broke.
+    pub fn status(&self) -> StatusCode {
+        match self {
+            BodyError::Over(Over::TooBig) => StatusCode::PAYLOAD_TOO_LARGE,
+            BodyError::Over(Over::Idle | Over::Total | Over::TooSlow) => {
+                StatusCode::REQUEST_TIMEOUT
+            }
+            BodyError::Broken(_) => StatusCode::BAD_REQUEST,
+        }
+    }
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BodyError::Over(over) => {
+                write!(f, "the request body went over its budget: {}", over.name())
+            }
+            BodyError::Broken(why) => write!(f, "the request body broke: {why}"),
+        }
+    }
+}
+
+/// Reads a body under a [`Budget`] (ARCH28 RF30 4a): at most its `max` bytes, never silent for its
+/// `idle`, no slower than its `floor` once the `grace` has passed, and done within its `total`.
+/// The first thing that fails ends it. `collect_capped` bounds the size alone.
+pub async fn collect_metered<B>(mut body: B, budget: Budget) -> Result<Bytes, BodyError>
+where
+    B: http_body::Body<Data = Bytes> + Unpin,
+    B::Error: std::fmt::Display,
+{
+    let started = tokio::time::Instant::now();
+    let now = || Millis::from_duration(started.elapsed());
+    let mut meter = Meter::new(budget, now());
+    let mut got: Vec<u8> = Vec::new();
+    loop {
+        match tokio::time::timeout(BODY_TICK, body.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                // trailers carry no bytes: nothing moved
+                if let Ok(data) = frame.into_data() {
+                    let n = ByteSize::new(u64::try_from(data.len()).unwrap_or(u64::MAX));
+                    meter.took(n, now()).map_err(BodyError::Over)?;
+                    got.extend_from_slice(&data);
+                }
+            }
+            Ok(Some(Err(e))) => return Err(BodyError::Broken(e.to_string())),
+            Ok(None) => return Ok(Bytes::from(got)),
+            // a tick with nothing: silent too long, too long in all, or too slow
+            Err(_) => meter.waited(now()).map_err(BodyError::Over)?,
+        }
+    }
+}
+
 /// Reads a body up to `cap` bytes; past it, an error.
 pub async fn collect_capped<B>(body: B, cap: usize) -> Result<Bytes, String>
 where
@@ -147,12 +248,22 @@ fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
 }
 
 /// Serves RPCs on `addr` (mutual TLS when `tls` is given; plain for the turmoil simulation). At
-/// most [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies up to
-/// [`RPC_BODY_MAX`].
+/// most [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies within
+/// [`RPC_BODY`] (up to [`RPC_BODY_MAX`], and neither silent, slow nor long).
 pub async fn serve(
     listener: TcpListener,
     tls: Option<Arc<rustls::ServerConfig>>,
     handler: Arc<dyn RpcHandler>,
+) {
+    serve_within(listener, tls, handler, RPC_BODY).await;
+}
+
+/// [`serve`] with the body budget `body` (a test's own, short one).
+pub async fn serve_within(
+    listener: TcpListener,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    handler: Arc<dyn RpcHandler>,
+    body: Budget,
 ) {
     let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
     let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
@@ -184,6 +295,7 @@ pub async fn serve(
                 inner: RpcService {
                     handler: handler.clone(),
                     who,
+                    body,
                 },
             };
             let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
@@ -235,6 +347,8 @@ struct RpcService {
     /// What the connection proved about the client: the handler checks every node a request
     /// names against it.
     who: Peer,
+    /// What a request's body may do ([`RPC_BODY`]).
+    body: Budget,
 }
 
 impl hyper::service::Service<Request<Incoming>> for RpcService {
@@ -245,13 +359,14 @@ impl hyper::service::Service<Request<Incoming>> for RpcService {
     fn call(&self, req: Request<Incoming>) -> RpcFuture {
         let handler = self.handler.clone();
         let who = self.who;
+        let budget = self.body;
         Box::pin(async move {
             let method = req.method().to_string();
             let path = req.uri().path().to_string();
             let headers = req.headers().clone();
-            let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
+            let body = match collect_metered(req.into_body(), budget).await {
                 Ok(b) => b,
-                Err(e) => return Ok(reply(StatusCode::PAYLOAD_TOO_LARGE, Bytes::from(e))),
+                Err(e) => return Ok(reply(e.status(), Bytes::from(e.to_string()))),
             };
             let (status, body) = handler.handle(who, method, path, headers, body).await;
             Ok(reply(status, body))
@@ -581,6 +696,185 @@ mod tests {
             assert_eq!(Undoable::of(&e).is_some(), !applied_before, "{e}");
             assert_eq!(Judged::of(&e).is_some(), want.drops_payload(), "{e}");
         }
+    }
+
+    /// A body of the frames `frames` (each after its pause), then nothing: it stalls for good.
+    fn scripted(
+        frames: Vec<(Duration, Vec<u8>)>,
+        then_silent: bool,
+    ) -> impl http_body::Body<Data = Bytes, Error = std::convert::Infallible> + Unpin {
+        use futures::StreamExt;
+        let sent = futures::stream::unfold(frames.into_iter(), |mut left| async move {
+            let (pause, bytes) = left.next()?;
+            tokio::time::sleep(pause).await;
+            let frame = http_body::Frame::data(Bytes::from(bytes));
+            Some((Ok::<_, std::convert::Infallible>(frame), left))
+        });
+        let ended: futures::stream::BoxStream<
+            'static,
+            Result<http_body::Frame<Bytes>, std::convert::Infallible>,
+        > = if then_silent {
+            futures::stream::pending().boxed()
+        } else {
+            futures::stream::empty().boxed()
+        };
+        http_body_util::StreamBody::new(Box::pin(sent.chain(ended)))
+    }
+
+    /// REVIEW28 X-AR4-15: the cluster port read a body of up to 96 MiB with no deadline and no rate
+    /// floor, so a peer that sent three bytes and went quiet held a connection (of 256) and its
+    /// buffer for as long as it liked. A body that sends nothing is cut at the idle limit.
+    /// (RED not run: `collect_metered` and `RPC_BODY` do not exist on the old code, which waited.)
+    #[tokio::test(start_paused = true)]
+    async fn x_ar4_15_a_body_that_goes_silent_is_cut_at_its_idle_limit() {
+        let started = tokio::time::Instant::now();
+        let body = scripted(vec![(Duration::ZERO, b"abc".to_vec())], true);
+        let r = collect_metered(body, RPC_BODY).await;
+        assert_eq!(r, Err(BodyError::Over(Over::Idle)));
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(HEADER_READ_SECS)
+                && waited <= Duration::from_secs(HEADER_READ_SECS + 3),
+            "cut after {waited:?}, not at the idle limit"
+        );
+    }
+
+    /// X-AR4-15: a peer that never goes silent but sends 1 KiB every 2 s is below the floor; it is
+    /// cut at the end of the first full window after the grace (a minute), not held for the 96 MiB
+    /// it announced.
+    #[tokio::test(start_paused = true)]
+    async fn x_ar4_15_a_body_that_trickles_is_cut_below_the_floor() {
+        let started = tokio::time::Instant::now();
+        let trickle = (0..1000)
+            .map(|_| (Duration::from_secs(2), vec![0u8; 1024]))
+            .collect();
+        let r = collect_metered(scripted(trickle, false), RPC_BODY).await;
+        assert_eq!(r, Err(BodyError::Over(Over::TooSlow)));
+        let waited = started.elapsed();
+        let grace = RPC_BODY.grace.to_duration();
+        assert!(
+            waited >= grace && waited < grace + Duration::from_secs(10),
+            "cut after {waited:?}: the grace is {grace:?} and the window 5 s"
+        );
+    }
+
+    /// X-AR4-15: a body above the floor all along is never cut: 8 KiB every 50 ms is 160 KiB/s,
+    /// above a floor of 100 KiB/s; it runs 20 s, past the grace (2 s) and many windows, and
+    /// arrives whole. The same body below that floor is cut.
+    #[tokio::test(start_paused = true)]
+    async fn x_ar4_15_a_body_above_the_floor_arrives_whole() {
+        let budget = Budget {
+            floor: Some(Throughput::kib_per_sec(100)),
+            grace: Secs::new(2),
+            ..RPC_BODY
+        };
+        let flow = || {
+            (0..400)
+                .map(|_| (Duration::from_millis(50), vec![7u8; 8 * 1024]))
+                .collect::<Vec<_>>()
+        };
+        let got = collect_metered(scripted(flow(), false), budget)
+            .await
+            .expect("above the floor");
+        assert_eq!(got.len(), 400 * 8 * 1024);
+        let stricter = Budget {
+            floor: Some(Throughput::kib_per_sec(200)),
+            ..budget
+        };
+        let r = collect_metered(scripted(flow(), false), stricter).await;
+        assert_eq!(r, Err(BodyError::Over(Over::TooSlow)));
+    }
+
+    /// X-AR4-15: the size and the total time are the budget's too: a body one byte past `max`, and
+    /// one that keeps above the floor but lasts past its `total`, are cut. The numbers of
+    /// [`RPC_BODY`] come from the quantities they bound.
+    #[tokio::test(start_paused = true)]
+    async fn x_ar4_15_the_size_and_the_total_time_are_bounded() {
+        let small = Budget {
+            max: ByteSize::new(100),
+            ..RPC_BODY
+        };
+        let whole =
+            collect_metered(scripted(vec![(Duration::ZERO, vec![1; 100])], false), small).await;
+        assert_eq!(whole.map(|b| b.len()), Ok(100));
+        let over =
+            collect_metered(scripted(vec![(Duration::ZERO, vec![1; 101])], false), small).await;
+        assert_eq!(over, Err(BodyError::Over(Over::TooBig)));
+        // a frame every 5 s is never idle; with no floor only the total stops it
+        let short = Budget {
+            total: Some(Secs::new(20)),
+            floor: None,
+            ..RPC_BODY
+        };
+        let slow = (0..100)
+            .map(|_| (Duration::from_secs(5), vec![0u8; 16]))
+            .collect();
+        let r = collect_metered(scripted(slow, false), short).await;
+        assert_eq!(r, Err(BodyError::Over(Over::Total)));
+        // the derivation: the largest body at the floor, plus 30 s
+        assert_eq!(
+            RPC_BODY.total,
+            Some(Secs::new(
+                (RPC_BODY_MAX as u64).div_ceil(RPC_BODY_FLOOR.get()) + 30
+            ))
+        );
+        assert_eq!(RPC_BODY.max.get(), RPC_BODY_MAX as u64);
+        assert_eq!(RPC_BODY.idle, Secs::new(HEADER_READ_SECS));
+        assert_eq!(RPC_BODY.grace, Secs::new(2 * HEADER_READ_SECS));
+    }
+
+    /// X-AR4-15: the answer to each way a body can fail: 413 too big, 408 silent, slow or long,
+    /// 400 broken (the old code answered 413 for all of them).
+    #[test]
+    fn x_ar4_15_each_failure_of_a_body_has_its_status() {
+        let status = |e: BodyError| e.status();
+        assert_eq!(
+            status(BodyError::Over(Over::TooBig)),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        for over in [Over::Idle, Over::Total, Over::TooSlow] {
+            assert_eq!(status(BodyError::Over(over)), StatusCode::REQUEST_TIMEOUT);
+        }
+        assert_eq!(
+            status(BodyError::Broken("reset".into())),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(BodyError::Over(Over::Idle).to_string().contains("idle"));
+    }
+
+    /// X-AR4-15, through the port: a peer that promises a body, sends three bytes and goes quiet
+    /// is answered 408 within the (here short) idle limit and its request never reaches the
+    /// handler. The real `serve` loop, a real socket.
+    #[tokio::test]
+    async fn x_ar4_15_the_cluster_port_cuts_a_request_whose_body_stalls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Recorder::default());
+        let handler: Arc<dyn RpcHandler> = seen.clone();
+        let short = Budget {
+            idle: Secs::new(1),
+            total: Some(Secs::new(5)),
+            floor: None,
+            grace: Secs::new(1),
+            max: ByteSize::new(1 << 20),
+        };
+        tokio::spawn(serve_within(listener, None, handler, short));
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        conn.write_all(b"POST /rpc/propose HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nabc")
+            .await
+            .unwrap();
+        let mut buf = vec![0u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(10), conn.read(&mut buf))
+            .await
+            .expect("the port held the connection past its idle limit")
+            .unwrap();
+        let head = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).to_string();
+        assert!(head.starts_with("HTTP/1.1 408"), "{head}");
+        assert!(
+            seen.0.lock().unwrap().is_empty(),
+            "the handler saw a request whose body never came"
+        );
     }
 
     /// ARCH28 RF13 step 4, rule 25: the cluster client and the database client sort a status the
