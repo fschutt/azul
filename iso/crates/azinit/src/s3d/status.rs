@@ -3796,7 +3796,12 @@ impl EventQueue {
     ///   has judged nothing. An event raised because the database is out of reach (`tls_pin`) was
     ///   dropped after three beats, before it could ever arrive (TESTROUND29 tls-pin-mismatch),
     ///   and a refused token dropped the events that would have explained it. The queue is
-    ///   bounded and what overflows is counted ([`EVENT_QUEUE_MAX`]).
+    ///   bounded and what overflows is counted ([`EVENT_QUEUE_MAX`]);
+    /// - a database whose schema is behind this release (a table or a column the insert names is
+    ///   not there: a stale azctl rolled out a newer image, an older backup was restored) judged
+    ///   no ROW either: the statement is refused whatever the rows say, and every batch after it
+    ///   would be dropped the same way while the heartbeat itself is whole. The batch waits for
+    ///   `azctl schema apply` (the spell of its signal says so), as for a database not reached.
     ///
     /// A batch is a pipeline of independent statements: a failure of one of several comes back as
     /// a `Partial`, and what the database judged is the statement that failed.
@@ -3808,13 +3813,21 @@ impl EventQueue {
                 self.sent(n);
                 Delivery::Sent(n)
             }
-            Err(e) => match Judged::of(e.through_partial()) {
-                Some(judged) => self.failed(judged),
-                None => {
-                    self.failures = 0;
-                    Delivery::Waiting(e.through_partial().failure())
+            Err(e) => {
+                let cause = e.through_partial();
+                match Judged::of(cause) {
+                    // the schema being behind is no verdict on the rows (SCHEMA-MONEY2 23)
+                    Some(_) if cause.is_schema_gap() => {
+                        self.failures = 0;
+                        Delivery::Waiting(cause.failure())
+                    }
+                    Some(judged) => self.failed(judged),
+                    None => {
+                        self.failures = 0;
+                        Delivery::Waiting(cause.failure())
+                    }
                 }
-            },
+            }
         }
     }
 }
@@ -5936,6 +5949,65 @@ mod tests {
             );
             assert!(!waits(&mut q, &refusal), "{refusal}: the third drops it");
         }
+    }
+
+    /// X-DELTA-SCHEMA-MONEY2-23: a v3 node image on a v2 control database (a stale azctl rolled out
+    /// a newer image, or an older backup was restored) inserts events that name a column the
+    /// database does not have. "No such column" is a statement's error, so the database "judged the
+    /// rows", and the third beat dropped the batch - and every batch after it, with one warning
+    /// line each, while the heartbeat itself was whole and nothing said why. A schema that is behind
+    /// is no verdict on a row: the batch waits, however many beats, for the schema to be applied;
+    /// a refused row still drops after three, and a schema gap ends a streak of refusals.
+    #[test]
+    fn x_delta_schema_money2_23_a_database_behind_in_its_schema_drops_no_events() {
+        use azlin_proto::hrana::HranaError;
+        let stmt = |m: &str| HranaError::Stmt(m.into(), "insert into node_events".into());
+        let gaps = [
+            stmt("SQLite error: table node_events has no column named received_at"),
+            stmt("SQLite error: no such table: quota_usage"),
+            stmt("no such column: received_at"),
+            // one failed statement of a pipeline of several (execute_many)
+            HranaError::Partial {
+                at: 1,
+                of: 3,
+                cause: Box::new(stmt("table node_events has no column named received_at")),
+            },
+        ];
+        let mut q = EventQueue::default();
+        q.push(err("tls_pin", "an event that explains an outage"));
+        q.batch(60);
+        for gap in &gaps {
+            for beat in 0..10 {
+                assert!(
+                    waits(&mut q, gap),
+                    "{gap}, beat {beat}: the rows were not judged"
+                );
+            }
+        }
+        assert_eq!(
+            q.len(),
+            1,
+            "the event waited through 40 beats of a database behind"
+        );
+        // two refusals of a row, a database behind, one more refusal: not three in a row
+        assert!(waits(&mut q, &refusal()) && waits(&mut q, &refusal()));
+        assert!(waits(&mut q, &gaps[0]), "a schema gap ends the streak");
+        assert!(waits(&mut q, &refusal()), "the first of a new streak");
+        assert!(waits(&mut q, &refusal()));
+        assert!(
+            !waits(&mut q, &refusal()),
+            "a row the database refuses is still dropped"
+        );
+        assert!(q.is_empty());
+        // and the schema applied: the next batch goes out
+        q.push(err("x", "y"));
+        q.batch(60);
+        // (the count of what was dropped goes out with it)
+        assert!(matches!(
+            q.delivered::<()>(&Ok(())),
+            Delivery::Sent(n) if n >= 1
+        ));
+        assert!(q.is_empty());
     }
 
     /// REVIEW28 B2-3 (b): the drop needs three refusals IN A ROW. `failures` was reset only by a
