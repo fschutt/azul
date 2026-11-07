@@ -398,6 +398,13 @@ fn path_mutation_needles() -> Vec<Needle> {
             &["std::fs::remove_file(p)?;"],
             &["tree.remove_file(p)?;"],
         ),
+        // a replace by path creates a staging file in the directory of the path and renames it: in
+        // a tree s3d owns, through a link s3d planted (X-DELTA-NODE-INIT-20: the panic hook did)
+        Needle::text(
+            "DurableFile",
+            &["let _ = DurableFile::new(dir.join(\"panic-1.txt\")).replace(b\"x\");"],
+            &["let f = sub.create_new(Path::new(\"panic-1.txt\"), false, 0o644)?;"],
+        ),
     ]
 }
 
@@ -434,6 +441,14 @@ fn b7_10_root_mutates_nothing_in_a_tree_s3d_owns_by_path() {
         Allow::exactly("iso/crates/azinit/src/init/pstore.rs", "fs::remove_file(", 1, "a record in the kernel's pstore, freed once read: root's pseudo file system"),
         Allow::exactly("iso/crates/azinit/src/init/upgrade.rs", "fs::remove_file(", 2, "files on the ESP and the hand-over's `ready` marker in /run/azlin/next: final names, never followed"),
         Allow::exactly("iso/crates/azinit/src/init/ring.rs", "fs::remove_file(", 2, "the TMPFS ring's own segment and status (root's /run/azlin/log), once they are copied into the disk ring"),
+        Allow::exactly("iso/crates/azinit/src/init/disks.rs", "DurableFile", 1, "labels.json in the readings directory under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/format.rs", "DurableFile", 2, "the blank list and the format answers in the readings directory under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/logship.rs", "DurableFile", 2, "the shipped marker under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/mod.rs", "DurableFile", 1, "node.toml's copy for s3d under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/net.rs", "DurableFile", 1, "/etc/resolv.conf on the initramfs"),
+        Allow::exactly("iso/crates/azinit/src/init/netx.rs", "DurableFile", 1, "the network extras' status under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/smartd.rs", "DurableFile", 1, "the disk health readings under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/upgrade.rs", "DurableFile", 17, "the ESP (FAT, the boot disk: root's) and the hand-over's failure record under /run/azlin/next (root's directory)"),
     ];
     let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

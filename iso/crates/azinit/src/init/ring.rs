@@ -990,10 +990,18 @@ impl Writer {
                         self.disk = Some((mount, disk));
                         self.maybe_status(true);
                     }
-                    Err(e) => crate::initwarn!(
-                        "log ring: {}: {e}; staying on {TMP_ROOT}",
-                        mount.display()
-                    ),
+                    Err(e) => {
+                        // remembered like a disk the writer failed on: the reconciler asks the NEXT
+                        // disk at its next try, not this one again at 60 s, 120 s ... (a first
+                        // disk that mounts but will not open - its XFS shut down, a `.azlin-log`
+                        // that is a link s3d planted - pinned the ring to 4 MiB of RAM for the
+                        // whole boot while eleven disks were healthy: X-DELTA-NODE-INIT-21)
+                        leave_failed(&mount, Instant::now());
+                        crate::initwarn!(
+                            "log ring: {}: {e}; staying on {TMP_ROOT}, another disk is tried next",
+                            mount.display()
+                        );
+                    }
                 }
             }
             Cmd::Detach(mount, reply) => {
@@ -1349,6 +1357,43 @@ mod tests {
         mark_evacuated(&mut left, "/data/azlin-data2");
         forget(&mut left, &["/data/azlin-data2".to_string()]);
         assert_eq!(out_at(&left, Instant::now()), ["/data/azlin-data2"]);
+    }
+
+    /// X-DELTA-NODE-INIT-21: an Attach that failed (the disk mounts, its ring directory will not open)
+    /// was not remembered, so the reconciler picked the same first disk again at 60 s, 120 s ... for
+    /// the whole boot. The writer that failed to attach leaves the disk like one it failed to write
+    /// on: out of `left_at` for a while, and doubling; a disk that attaches is not left.
+    #[test]
+    fn x_delta_node_init_21_a_disk_the_ring_could_not_attach_to_is_left_for_a_while() {
+        let mounts = tempfile::tempdir().unwrap();
+        let broken = mounts.path().join("data0");
+        let healthy = mounts.path().join("data1");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::create_dir_all(&healthy).unwrap();
+        // `.azlin-log` is a plain file on the first disk: the ring directory cannot be made there
+        std::fs::write(broken.join(DISK_DIR), b"s3d planted this").unwrap();
+        let mut w = homeless();
+        w.handle(Cmd::Attach(broken.clone()));
+        assert!(w.disk.is_none(), "the ring did not attach");
+        let out = left_at(Instant::now());
+        let broken_s = broken.to_string_lossy().to_string();
+        let healthy_s = healthy.to_string_lossy().to_string();
+        assert!(out.contains(&broken_s), "the failed disk is left: {out:?}");
+        // the reconciler's next pick is the other disk
+        let mounted = vec![broken_s.clone(), healthy_s.clone()];
+        let pick = mounted
+            .iter()
+            .find(|d| !left_at(Instant::now()).contains(d));
+        assert_eq!(pick, Some(&healthy_s));
+        // the healthy disk attaches and is not left
+        w.handle(Cmd::Attach(healthy.clone()));
+        assert!(w.disk.is_some(), "the next disk took the ring");
+        assert!(!left_at(Instant::now()).contains(&healthy_s));
+        unmounted(&broken_s);
+        unmounted(&healthy_s);
+        // (the writer set the process-wide pointers to its ring: not for the next test)
+        set_attached(None);
+        set_current(None);
     }
 
     #[test]

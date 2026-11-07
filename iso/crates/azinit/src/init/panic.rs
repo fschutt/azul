@@ -63,6 +63,29 @@ fn kmsg(line: &str) {
     }
 }
 
+/// `panic-<run>.txt` in the ring's boot directory `dir` (`<ring root>/<boot>`), synced. On a data disk
+/// the ring is in a tree s3d owns (`.azlin-log` is s3d's to rename): a write by path made root create
+/// the file wherever a link s3d put there led. The root and the boot directory are opened through a
+/// handle that follows no link, and the file is made in it, a new one with whatever was there
+/// unlinked (X-DELTA-NODE-INIT-20; `ring::report_panics` reads it back the same way).
+fn write_panic_file(dir: &std::path::Path, run: u32, msg: &[u8]) -> std::io::Result<()> {
+    let (Some(root), Some(boot)) = (dir.parent(), dir.file_name()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the ring's directory has no parent",
+        ));
+    };
+    let tree = super::beneath::Beneath::open(root)?;
+    let sub = tree.sub(std::path::Path::new(boot))?;
+    let mut file = sub.create_new(
+        std::path::Path::new(&format!("panic-{run}.txt")),
+        false,
+        0o644,
+    )?;
+    file.write_all(msg)?;
+    file.sync_all()
+}
+
 fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     // a guarded request's panic unwinds to its guard, whichever hook was put in last (C15)
     if crate::util::panics::catch_for_guard(info) {
@@ -75,8 +98,7 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     // and logship ships that.
     if let Some(dir) = super::ring::current_dir() {
         // kmsg has it too: a failed write changes nothing
-        let _ = crate::util::durable::DurableFile::new(dir.join(format!("panic-{run}.txt")))
-            .replace(msg.as_bytes());
+        let _ = write_panic_file(&dir, run, msg.as_bytes());
     }
     // The next run starts new children and knows nothing of these, so they must go.
     for c in &CHILDREN {
@@ -145,6 +167,46 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    /// X-DELTA-NODE-INIT-20: the hook wrote `panic-<run>.txt` by path into the ring's boot directory, in
+    /// a tree s3d owns once the ring is on a disk: s3d swaps `.azlin-log` for a link to a root-owned
+    /// directory, and root created the file there. The file is made through a handle on the ring's
+    /// root and the boot directory: it lands where the ring is and `report_panics` reads it back; with
+    /// the root or the boot directory swapped for a link nothing is written where the link points.
+    #[test]
+    fn x_delta_node_init_20_the_panic_record_is_made_inside_the_ring_and_follows_no_link() {
+        let disk = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = disk.path().join(".azlin-log");
+        std::fs::create_dir(&root).unwrap();
+        let boot = root.join("00000001-boot-x");
+        std::fs::create_dir(&boot).unwrap();
+        // the record lands in the boot directory, whole, with its text
+        write_panic_file(&boot, 2, b"init panicked (run 2): boom").unwrap();
+        assert_eq!(
+            std::fs::read(boot.join("panic-2.txt")).unwrap(),
+            b"init panicked (run 2): boom"
+        );
+        // a second panic of the run replaces it
+        write_panic_file(&boot, 2, b"again").unwrap();
+        assert_eq!(std::fs::read(boot.join("panic-2.txt")).unwrap(), b"again");
+        // the next run reads it back through the ring's reader, once
+        super::super::ring::report_panics(&root);
+        assert!(boot.join("panic-2.reported").exists() && !boot.join("panic-2.txt").exists());
+        // a link planted where the boot directory was: nothing is written where it points
+        let planted = root.join("00000002-boot-y");
+        std::os::unix::fs::symlink(outside.path(), &planted).unwrap();
+        assert!(write_panic_file(&planted, 1, b"x").is_err());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        // and a link planted where the ring's root was
+        let swapped = disk.path().join("moved");
+        std::fs::rename(&root, &swapped).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &root).unwrap();
+        assert!(write_panic_file(&root.join("00000001-boot-x"), 1, b"x").is_err());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        // a directory with no parent to open is an error, not a panic inside the hook
+        assert!(write_panic_file(std::path::Path::new("/"), 1, b"x").is_err());
     }
 
     /// ARCH27 C15, REVIEW28 B7-TS7: init's hook replaces the one `main` put first, so it asks the
