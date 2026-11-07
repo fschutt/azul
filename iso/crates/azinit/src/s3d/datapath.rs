@@ -233,6 +233,25 @@ pub fn read_order(chunk: &ChunkRef, layout: Layout, my: usize) -> Result<Vec<usi
     Ok(order)
 }
 
+/// What a read that got `have` of `n` pieces failed of, from the fetches that failed: a damaged piece
+/// is an integrity error only when every failed fetch ANSWERED. One that did not reach this node
+/// (a link that drops, a peer restarting) may come back, and the read is then unavailable - the 503
+/// a client retries - not the 500 of a chunk that cannot be read (REVIEW28 X-AR6-cbb52257-2: any
+/// damaged piece among the failures made it an integrity error, though the unreached one could have
+/// completed the chunk).
+pub fn read_failure(failed: &[(usize, NodeError)], have: usize, n: usize) -> NodeError {
+    let unreached = failed
+        .iter()
+        .any(|(_, e)| matches!(e, NodeError::Unavailable(_)));
+    let damaged = failed
+        .iter()
+        .any(|(_, e)| matches!(e, NodeError::PieceCorrupt));
+    if damaged && !unreached {
+        return NodeError::Integrity;
+    }
+    NodeError::Unavailable(format!("{have} of {n} pieces readable"))
+}
+
 /// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing.
 /// A piece that is corrupt or missing is queued for repair.
 pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
@@ -274,17 +293,7 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
         node.queue_repair(chunk, slot).await;
     }
     if have.len() < layout.k {
-        if failed
-            .iter()
-            .any(|(_, e)| matches!(e, NodeError::PieceCorrupt))
-        {
-            return Err(NodeError::Integrity);
-        }
-        return Err(NodeError::Unavailable(format!(
-            "{} of {} pieces readable",
-            have.len(),
-            n
-        )));
+        return Err(read_failure(&failed, have.len(), n));
     }
     let data = ec::decode(layout, chunk.len as usize, &have)
         .map_err(|e| NodeError::Internal(e.to_string()))?;
@@ -723,22 +732,13 @@ mod tests {
     #[test]
     fn a_read_queues_the_repair_of_a_piece_a_peer_found_damaged() {
         use super::super::cluster::ClusterError;
+        use http::StatusCode;
         // the reader holds slot 1 and gets slot 2 (parity); slot 0 is the peer's, damaged
         let failed = vec![(
             0usize,
             piece_fetch_error(ClusterError::Remote(422, "corrupt".into())),
         )];
         assert_eq!(slots_to_repair(&failed), vec![0]);
-        // the peer's other answers and links that did not answer say nothing of the piece
-        for e in [
-            ClusterError::Remote(500, "io".into()),
-        use http::StatusCode;
-            ClusterError::Remote(422, "something else".into()),
-            ClusterError::Unreachable("reset".into()),
-            ClusterError::Timeout("rpc".into()),
-            ClusterError::Unsent("refused".into()),
-        ] {
-            let failed = vec![(0usize, piece_fetch_error(e))];
         // and the two halves agree: what the node's handler answers for a copy that failed its
         // check is what the reader takes for a damaged piece (REVIEW28 X-AR6-cbb52257-1)
         let corrupt = StoreError::Corrupt {
@@ -766,6 +766,15 @@ mod tests {
             crate::s3d::piece_get_answer(Ok(Bytes::from_static(b"piece"))),
             Ok(Bytes::from_static(b"piece"))
         );
+        // the peer's other answers and links that did not answer say nothing of the piece
+        for e in [
+            ClusterError::Remote(500, "io".into()),
+            ClusterError::Remote(422, "something else".into()),
+            ClusterError::Unreachable("reset".into()),
+            ClusterError::Timeout("rpc".into()),
+            ClusterError::Unsent("refused".into()),
+        ] {
+            let failed = vec![(0usize, piece_fetch_error(e))];
             assert!(slots_to_repair(&failed).is_empty(), "{failed:?}");
         }
         // a piece damaged or gone on the reader's own disk still queues
@@ -804,6 +813,36 @@ mod tests {
         ));
         c.pieces = vec![None, None, None];
         assert_eq!(read_order(&c, layout, 1).map(|o| o.len()).ok(), Some(3));
+    }
+
+    /// REVIEW28 X-AR6-cbb52257-2: a read with one damaged piece and one piece that did not answer
+    /// ended as an integrity error (500) though the piece that did not answer may come back; it is
+    /// unavailable (503, retry) until every failure answered. RED by reasoning: on the old code the
+    /// damaged piece alone decided, and the first case below was `Integrity`.
+    #[test]
+    fn x_ar6_cbb52257_2_a_damaged_piece_is_integrity_only_when_every_failure_answered() {
+        let unreached = || NodeError::Unavailable("rpc: timeout".into());
+        // damaged and unreached: the unreached piece may complete the chunk
+        let mixed = read_failure(&[(0, NodeError::PieceCorrupt), (1, unreached())], 1, 3);
+        assert!(matches!(mixed, NodeError::Unavailable(_)), "{mixed:?}");
+        // damaged and gone, both answered: the chunk cannot be read
+        let answered = read_failure(
+            &[(0, NodeError::PieceCorrupt), (1, NodeError::PieceMissing)],
+            1,
+            3,
+        );
+        assert!(matches!(answered, NodeError::Integrity), "{answered:?}");
+        assert!(matches!(
+            read_failure(&[(2, NodeError::PieceCorrupt)], 0, 3),
+            NodeError::Integrity
+        ));
+        // nothing damaged: unavailable, with the count
+        let missing = read_failure(&[(0, unreached()), (1, NodeError::PieceMissing)], 1, 3);
+        assert!(
+            matches!(&missing, NodeError::Unavailable(m) if m.contains("1 of 3")),
+            "{missing:?}"
+        );
+        assert!(matches!(read_failure(&[], 0, 3), NodeError::Unavailable(_)));
     }
 
     /// A flag set when the future that holds it is dropped: what a read abandoned looks like.
