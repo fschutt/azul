@@ -406,63 +406,118 @@ pub fn read_stream(
     reader: Reader,
 ) -> tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>> {
     let (tx, rx) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
-    tokio::spawn(async move {
-        let plan = chunks_for_range(&chunks, start, end_exclusive);
-        let mut pending = std::collections::VecDeque::new();
-        let mut plan_it = plan.into_iter();
-        loop {
-            while pending.len() < CHUNKS_IN_FLIGHT {
-                let Some((i, from, len)) = plan_it.next() else {
-                    break;
+    let plan = chunks_for_range(&chunks, start, end_exclusive);
+    tokio::spawn(stream_parts(
+        plan,
+        move |i, from, len| {
+            let node = node.clone();
+            let reader = reader.clone();
+            // the plan indexes `chunks` (chunks_for_range); `get` keeps it panic-free anyway
+            let chunk = chunks.get(i).cloned();
+            async move {
+                let Some(chunk) = chunk else {
+                    return Err(NodeError::Integrity);
                 };
-                let node = node.clone();
-                let reader = reader.clone();
-                // the plan indexes `chunks` (chunks_for_range); `get` keeps it panic-free anyway
-                let chunk = chunks.get(i).cloned();
-                pending.push_back(tokio::spawn(async move {
-                    let Some(chunk) = chunk else {
-                        return Err(NodeError::Integrity);
-                    };
-                    // only a placed chunk can be read in part; the others come whole
-                    let whole_only = !chunk.is_placed();
-                    node.cache
-                        .read_through(&chunk, from, len, &reader, whole_only, |f, l| {
-                            fetch_range(&node, &chunk, f, l)
-                        })
-                        .await
-                }));
+                // only a placed chunk can be read in part; the others come whole
+                let whole_only = !chunk.is_placed();
+                node.cache
+                    .read_through(&chunk, from, len, &reader, whole_only, |f, l| {
+                        fetch_range(&node, &chunk, f, l)
+                    })
+                    .await
             }
-            let Some(h) = pending.pop_front() else { break };
-            let res = match h.await {
-                Ok(r) => r,
-                Err(e) => Err(NodeError::Internal(e.to_string())),
+        },
+        tx,
+        GET_SEND_DEADLINE,
+    ));
+    rx
+}
+
+/// What became of one item handed to the client's channel.
+#[derive(Debug, PartialEq, Eq)]
+enum Handed {
+    /// The channel took it.
+    Taken,
+    /// The receiver is gone: the client left.
+    Gone,
+    /// The receiver took nothing for the whole deadline.
+    Stalled,
+}
+
+/// Hands `item` to the client's channel, waiting at most `deadline` for room: a reader that
+/// stopped must not hold the task that feeds it (REVIEW27 R24). The answer's pieces and its error
+/// go through this one function (REVIEW28 B3-10: the error was sent with no deadline at all).
+async fn hand_over(
+    tx: &tokio::sync::mpsc::Sender<Result<Bytes, NodeError>>,
+    item: Result<Bytes, NodeError>,
+    deadline: Duration,
+) -> Handed {
+    match tokio::time::timeout(deadline, tx.send(item)).await {
+        Ok(Ok(())) => Handed::Taken,
+        Ok(Err(_)) => Handed::Gone,
+        Err(_) => Handed::Stalled,
+    }
+}
+
+/// The loop of [`read_stream`]: reads the planned ranges, two chunks ahead, and hands their parts
+/// to `tx` in order. `fetch(chunk index, offset, length)` reads one range. It ends when the plan is
+/// done, the client is gone, an error went out, or the client took nothing for `deadline`; the
+/// chunk reads still in flight are then abandoned, not left to run for nobody.
+async fn stream_parts<F, Fut>(
+    plan: Vec<(usize, usize, usize)>,
+    fetch: F,
+    tx: tokio::sync::mpsc::Sender<Result<Bytes, NodeError>>,
+    deadline: Duration,
+) where
+    F: Fn(usize, usize, usize) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Bytes>, NodeError>> + Send + 'static,
+{
+    let mut pending = std::collections::VecDeque::new();
+    let mut plan_it = plan.into_iter();
+    loop {
+        while pending.len() < CHUNKS_IN_FLIGHT {
+            let Some((i, from, len)) = plan_it.next() else {
+                break;
             };
-            match res {
-                Ok(parts) => {
-                    for part in parts {
-                        // REVIEW27 R24: a client that stops reading holds this task, its chunks
-                        // and its key's slot only until the deadline, then its response ends
-                        match tokio::time::timeout(GET_SEND_DEADLINE, tx.send(Ok(part))).await {
-                            Ok(Ok(())) => {}
-                            Ok(Err(_)) => return,
-                            Err(_) => {
-                                log::info!(target: "azlin::s3", "a GET's client took nothing for {} s: its response ends", GET_SEND_DEADLINE.as_secs());
-                                for h in pending {
-                                    h.abort();
-                                }
-                                return;
+            pending.push_back(tokio::spawn(fetch(i, from, len)));
+        }
+        let Some(h) = pending.pop_front() else { break };
+        let res = match h.await {
+            Ok(r) => r,
+            Err(e) => Err(NodeError::Internal(e.to_string())),
+        };
+        match res {
+            Ok(parts) => {
+                for part in parts {
+                    // REVIEW27 R24: a client that stops reading holds this task, its chunks and
+                    // its key's slot only until the deadline, then its response ends
+                    match hand_over(&tx, Ok(part), deadline).await {
+                        Handed::Taken => {}
+                        Handed::Gone => return,
+                        Handed::Stalled => {
+                            log::info!(target: "azlin::s3", "a GET's client took nothing for {} s: its response ends", deadline.as_secs());
+                            for h in pending {
+                                h.abort();
                             }
+                            return;
                         }
                     }
                 }
-                Err(e) => {
-                    let _ = tx.send(Err(e)).await;
-                    break;
+            }
+            Err(e) => {
+                // the same deadline as a piece, and the same end: a client that stopped reading
+                // (the channel holds two parts and is full) must not keep this task and the chunk
+                // reads behind it for as long as its connection lives (REVIEW28 B3-10)
+                if hand_over(&tx, Err(e), deadline).await == Handed::Stalled {
+                    log::info!(target: "azlin::s3", "a GET's client took nothing for {} s: its response ends", deadline.as_secs());
                 }
+                for h in pending {
+                    h.abort();
+                }
+                return;
             }
         }
-    });
-    rx
+    }
 }
 
 /// A body cut into chunks and written: what each chunk's writer gave back, in order, and the
@@ -718,6 +773,100 @@ mod tests {
         ));
         c.pieces = vec![None, None, None];
         assert_eq!(read_order(&c, layout, 1).map(|o| o.len()).ok(), Some(3));
+    }
+
+    /// A flag set when the future that holds it is dropped: what a read abandoned looks like.
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// REVIEW28 B3-10: R24 gave a GET's pieces a send deadline and left its error with none: a
+    /// chunk that cannot be read, while the client has stopped reading (the channel holds two parts
+    /// and is full), waited in `tx.send(Err(e))` for ever, holding the task and the chunk reads
+    /// behind it until the connection closed. The error goes out under the same deadline as a piece
+    /// and ends the stream; the reads in flight are abandoned. RED by reasoning: on the old code
+    /// the task never ends, and the timeout below fires.
+    #[tokio::test(start_paused = true)]
+    async fn b3_10_an_error_for_a_client_that_stopped_reading_ends_the_stream_and_abandons_the_reads(
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
+        let flag = abandoned.clone();
+        // chunk 0 gives two parts (they fill the channel), chunk 1 cannot be read, chunk 2 hangs
+        let fetch = move |i: usize, _from: usize, _len: usize| {
+            let flag = flag.clone();
+            async move {
+                match i {
+                    0 => Ok(vec![Bytes::from_static(b"a"), Bytes::from_static(b"b")]),
+                    1 => Err(NodeError::Integrity),
+                    _ => {
+                        let _abandoned = Dropped(flag);
+                        std::future::pending::<Result<Vec<Bytes>, NodeError>>().await
+                    }
+                }
+            }
+        };
+        let task = tokio::spawn(stream_parts(
+            vec![(0, 0, 1), (1, 0, 1), (2, 0, 1)],
+            fetch,
+            tx,
+            Duration::from_secs(60),
+        ));
+        // nobody reads `rx`: the error finds no room and must give up on its own
+        let ended = tokio::time::timeout(Duration::from_secs(300), task).await;
+        assert!(
+            ended.is_ok(),
+            "the error path waited for a client that stopped reading, for ever"
+        );
+        for _ in 0..50 {
+            if abandoned.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            abandoned.load(Ordering::SeqCst),
+            "the chunk read behind the error was left running"
+        );
+        drop(rx);
+    }
+
+    /// The error goes to a client that does read, in order after the parts that came before it.
+    #[tokio::test]
+    async fn b3_10_an_error_reaches_a_client_that_reads_after_the_parts_before_it() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
+        let fetch = |i: usize, _from: usize, _len: usize| async move {
+            if i == 0 {
+                Ok(vec![Bytes::from_static(b"a")])
+            } else {
+                Err(NodeError::Integrity)
+            }
+        };
+        tokio::spawn(stream_parts(
+            vec![(0, 0, 1), (1, 0, 1)],
+            fetch,
+            tx,
+            Duration::from_secs(60),
+        ));
+        assert_eq!(rx.recv().await.unwrap().unwrap(), Bytes::from_static(b"a"));
+        assert!(matches!(rx.recv().await, Some(Err(NodeError::Integrity))));
+        assert!(rx.recv().await.is_none(), "the stream ended with the error");
+    }
+
+    /// `hand_over` tells a taken item, a client that left, and a channel that stayed full.
+    #[tokio::test(start_paused = true)]
+    async fn hand_over_tells_taken_gone_and_stalled() {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let d = Duration::from_secs(60);
+        assert_eq!(hand_over(&tx, Ok(Bytes::new()), d).await, Handed::Taken);
+        assert_eq!(hand_over(&tx, Ok(Bytes::new()), d).await, Handed::Stalled);
+        drop(rx);
+        assert_eq!(hand_over(&tx, Ok(Bytes::new()), d).await, Handed::Gone);
     }
 
     #[test]
