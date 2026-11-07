@@ -619,3 +619,48 @@ async fn log_actions(ctl: &Ctl) -> Vec<String> {
         .unwrap();
     rows.iter().map(|r| r.str("action")).collect()
 }
+
+/// X-DELTA-OPS-CMD-32: the plan of a ban and the plan of a delete-objects name the drive they act
+/// on, read from the registry. The old code set `destructive` by hand and listed no target, so the
+/// confirm said only "this destroys something".
+#[test]
+fn x_delta_ops_cmd_32_the_plans_of_a_ban_and_a_delete_name_the_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [4; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let insert = "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
+                      values('d-x', 'd-x-bucket', 1, '1TB', 1000000000000, 0)";
+        ctl.client.execute(insert, vec![]).await.unwrap();
+        let banned = ban(&ctl, "d-x", "abuse", 24, true, true, true)
+            .await
+            .expect("a plan");
+        let deleted = delete_objects(
+            &ctl,
+            "d-x",
+            None,
+            &["a/b.txt".to_string()],
+            "abuse",
+            true,
+            true,
+        )
+        .await
+        .expect("a plan");
+        for (what, plan) in [("ban", &banned), ("delete-objects", &deleted)] {
+            assert!(plan.is_destructive() && plan.dry_run, "{what}: {plan:?}");
+            assert_eq!(plan.targets.len(), 1, "{what}: {:?}", plan.targets);
+            assert_eq!(plan.targets[0].kind, TargetKind::Drive, "{what}");
+            assert_eq!(
+                plan.targets[0].claim,
+                super::super::target::Claim::Own,
+                "{what}: the drive was read from the registry"
+            );
+            assert!(
+                plan.targets[0].words.contains("d-x"),
+                "{what}: {:?}",
+                plan.targets
+            );
+        }
+    });
+}

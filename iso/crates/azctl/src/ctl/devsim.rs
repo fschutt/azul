@@ -36,6 +36,7 @@ pub use crate::localcfg::{Preset, StoreKind};
 use super::control::Ctl;
 use super::dev::{self, DevJson, DevNode, UpOpts};
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 use super::testing::dev_helpers as dh;
 
 /// What a process-mode directory disk of a preset reports as its size (1 GiB): small, so the fill
@@ -1395,12 +1396,15 @@ pub async fn disk_evacuate(
         .disks_of(server_id(&nd)?)
         .find(|d| d.tag == tag && d.state == DiskState::Draining)
         .map_or(0, |d| d.id);
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "dev disk evacuate",
         dry_run,
         format!("Evacuate {label} on {node}: the next map epoch drains it"),
+        Targets::one(Target::own(
+            TargetKind::Disk,
+            format!("{label} of {node}: drained, its shards are copied to other disks"),
+        )),
     );
-    a.destructive = true;
     a.steps = vec![
         format!("map epoch {}: disk {disk} ({label} of {node}) draining", next.epoch),
         "the servers copy its shards to the disks the epoch places them on; it serves reads until they are copied".to_string(),

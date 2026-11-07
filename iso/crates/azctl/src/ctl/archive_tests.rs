@@ -934,7 +934,11 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         let dry = release_live_at(&ops, "d_x", true, true, AFTER_VERIFY)
             .await
             .expect("a claimed drop that did not finish is finished");
-        assert!(dry.destructive, "{dry:?}");
+        assert!(dry.is_destructive(), "{dry:?}");
+        // X-DELTA-OPS-CMD-32: the drop names the live copy it drops (the old flag was set by hand)
+        assert_eq!(dry.targets.len(), 1, "{:?}", dry.targets);
+        assert_eq!(dry.targets[0].kind, TargetKind::Drive);
+        assert!(dry.targets[0].words.contains("d_x"), "{:?}", dry.targets);
         assert_eq!(knobs().await, Some(0), "a dry run sets no knob");
     });
 }

@@ -21,6 +21,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// The sealed dev key and its public half, in the dev state directory.
 pub const DEV_SEALED: &str = "release-dev.key.sealed";
@@ -499,8 +500,22 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         (None, true) => "a dev release key with its shares B and C",
         (None, false) => "the current production release key with its shares B and C",
     };
-    let mut a = Action::new("release key new", o.dry_run, format!("make {what}"));
-    a.destructive = o.dev && state.join(DEV_SEALED).exists();
+    // a dev key that exists is replaced; nothing is destroyed otherwise
+    let replaced = o.dev && state.join(DEV_SEALED).exists();
+    let mut a = Action::destroying(
+        "release key new",
+        o.dry_run,
+        format!("make {what}"),
+        replaced.then(|| {
+            Targets::one(Target::own(
+                TargetKind::Key,
+                format!(
+                    "the dev release key sealed in {}: it is replaced",
+                    state.join(DEV_SEALED).display()
+                ),
+            ))
+        }),
+    );
     a.details = json!({
         "dev": o.dev,
         "share_b": o.share_b,
@@ -546,7 +561,7 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         "the dev key sealed under its passphrase into {}",
         state.join(DEV_SEALED).display()
     ));
-    if a.destructive {
+    if a.is_destructive() {
         a.warnings.push("a dev key exists: it is replaced, and what it signed verifies only on nodes that still trust its public half".into());
     }
     if o.dry_run {
@@ -655,12 +670,22 @@ pub struct ImportOpts {
 /// `release key import`: the key from any two shares, checked against the public key the shares
 /// name, stored as the dev key (phase A) or in the Keychain (phase B).
 pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "release key import",
         o.dry_run,
         "rebuild the release key from two shares",
+        Targets::one(Target::new(
+            TargetKind::Key,
+            if o.dev {
+                format!(
+                    "the dev release key in {}: it is replaced",
+                    state.join(DEV_SEALED).display()
+                )
+            } else {
+                "the release key in the Keychain: it is replaced".to_string()
+            },
+        )),
     );
-    a.destructive = true;
     a.details = json!({ "dev": o.dev, "shares": o.shares });
     a.steps.push("read the shares (a sealed one asks for its passphrase), rebuild the seed, check its public key".into());
     a.steps.push(if o.dev {
@@ -952,5 +977,56 @@ mod tests {
         let f = tempfile::tempfile().unwrap();
         let fd = std::os::unix::io::AsRawFd::as_raw_fd(&f);
         assert!(EchoOff::on(fd).is_err());
+    }
+
+    /// X-DELTA-OPS-CMD-32: the plan of a new dev key names the key it replaces when one is there,
+    /// and destroys nothing when none is (the old code set `destructive` by hand and listed no
+    /// target); the plan of an import names the key it rebuilds over.
+    #[test]
+    fn x_delta_ops_cmd_32_the_plans_of_a_new_and_an_imported_dev_key_name_the_key_they_replace() {
+        use super::super::target::TargetKind;
+        let dir = tempfile::tempdir().unwrap();
+        let new = |dir: &Path| NewOpts {
+            dev: true,
+            share_b: dir.join("b.sealed"),
+            share_c: Some(dir.join("c.txt")),
+            offline_export: None,
+            pass: Passphrase::Stdin,
+            passphrases: None,
+            dry_run: true,
+        };
+        let none = key_new(dir.path(), new(dir.path())).unwrap();
+        assert!(
+            !none.is_destructive() && none.targets.is_empty(),
+            "{none:?}"
+        );
+        std::fs::write(dir.path().join(DEV_SEALED), b"sealed").unwrap();
+        let replaced = key_new(dir.path(), new(dir.path())).unwrap();
+        assert!(replaced.is_destructive(), "{replaced:?}");
+        assert_eq!(replaced.targets.len(), 1, "{:?}", replaced.targets);
+        assert_eq!(replaced.targets[0].kind, TargetKind::Key);
+        assert!(
+            replaced.targets[0].words.contains(DEV_SEALED),
+            "{:?}",
+            replaced.targets
+        );
+        let import = key_import(
+            dir.path(),
+            ImportOpts {
+                dev: true,
+                shares: Vec::new(),
+                pass: Passphrase::Stdin,
+                dry_run: true,
+            },
+        )
+        .unwrap();
+        assert!(import.is_destructive() && import.dry_run, "{import:?}");
+        assert_eq!(import.targets.len(), 1, "{:?}", import.targets);
+        assert_eq!(import.targets[0].kind, TargetKind::Key);
+        assert!(
+            import.targets[0].words.contains(DEV_SEALED),
+            "{:?}",
+            import.targets
+        );
     }
 }

@@ -537,3 +537,31 @@ fn c6_8_a_rejection_is_whole_after_every_cut() {
         assert!(ran.runs >= 6, "{ran:?}");
     });
 }
+
+/// X-DELTA-OPS-CMD-32: the plan of `payments cash reject` names the checkout it rejects (the old
+/// code set `destructive` by hand and listed no target).
+#[test]
+fn x_delta_ops_cmd_32_the_reject_plan_names_the_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    dev_state_with_the_cash_key(dir.path());
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        seed_cash_checkout(&ctl, &id).await;
+        let cfg = CtlConfig::default();
+        let plan = reject(
+            &ctl,
+            &cfg,
+            "dev",
+            &code(&id, 1188),
+            "not enough",
+            true,
+            true,
+        )
+        .await
+        .expect("a plan");
+        assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
+        assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
+        assert_eq!(plan.targets[0].kind, TargetKind::Database);
+        assert!(plan.targets[0].words.contains(&id), "{:?}", plan.targets);
+    });
+}

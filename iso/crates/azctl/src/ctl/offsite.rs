@@ -906,7 +906,7 @@ mod tests {
             plan.summary
         );
         assert_eq!(plan.steps.len(), 2);
-        assert!(!plan.costs_money && !plan.destructive);
+        assert!(!plan.costs_money && !plan.is_destructive());
         let mut run = repair_action("n1", "photos", "2026/beach.jpg", false);
         run.finish(json!({ "version": 7, "chunks_fine": 3, "chunks_repaired": 1 }));
         assert!(run.done);

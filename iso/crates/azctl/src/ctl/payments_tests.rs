@@ -1102,3 +1102,22 @@ fn c6_5_a_refund_asked_has_its_request_after_every_cut() {
         assert!(ran.runs >= 6, "{ran:?}");
     });
 }
+
+/// X-DELTA-OPS-CMD-32: the plan of `payments stop-mandate` names the mandate it stops (the old
+/// code set `destructive` by hand and listed no target).
+#[test]
+fn x_delta_ops_cmd_32_the_stop_mandate_plan_names_the_mandate() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seed_mandate(&ctl, &[(1, "paid", None), (2, "sepa_return", None)]).await;
+        let plan = stop_mandate(&ctl, 2, true, true).await.unwrap();
+        assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
+        assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
+        assert_eq!(plan.targets[0].kind, TargetKind::Database);
+        assert!(
+            plan.targets[0].words.contains("mandate"),
+            "{:?}",
+            plan.targets
+        );
+    });
+}

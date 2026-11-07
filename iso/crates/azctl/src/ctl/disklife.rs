@@ -22,6 +22,7 @@ use super::ops::Ops;
 use super::out::{self, Action};
 use super::servers;
 use super::sites::admin_post;
+use super::target::{Target, TargetKind, Targets};
 
 /// A row older than this is stale: its node stopped looking at its disks (or reporting them).
 /// A node writes each row at least every [`ROW_SECS`](azinit::s3d::disklife::ROW_SECS), at
@@ -533,7 +534,7 @@ pub async fn burnin_blank(
         ));
     };
     let serial = serials.get(&d.tag).cloned().unwrap_or_default();
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "disk burnin",
         dry_run,
         format!(
@@ -542,8 +543,16 @@ pub async fn burnin_blank(
             d.model,
             human_bytes(d.size_bytes)
         ),
+        Targets::one(Target::own(
+            TargetKind::Disk,
+            format!(
+                "{} ({}, {}) on {node}: formatted as its next data disk",
+                d.dev,
+                d.model,
+                human_bytes(d.size_bytes)
+            ),
+        )),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "{node} checks the disk is still blank (its start all zero) and its model passes admission (enterprise CMR, no SMR)"
     ));
@@ -633,15 +642,21 @@ pub async fn burnin(
     } else {
         r.slot.clone()
     };
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "disk burnin",
         dry_run,
         format!(
             "Burn in {} ({bay}) on {node}: 3 to 4 days; it overwrites the disk's free space",
             r.label
         ),
+        Targets::one(Target::own(
+            TargetKind::Disk,
+            format!(
+                "{} ({bay}) on {node}: its free space is overwritten",
+                r.label
+            ),
+        )),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "{node} checks the disk: the map does not use it, nothing live is on it, admission (enterprise CMR, no SMR, SMART clean)"
     ));

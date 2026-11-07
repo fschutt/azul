@@ -1709,7 +1709,10 @@ fn m9_bucket_move_plans_under_dry_run_and_names_what_the_run_refuses() {
         let plan = fleet(&ctl, "d-x", "b2", false, false)
             .await
             .expect("a plan");
-        assert!(plan.dry_run && plan.destructive && !plan.done, "{plan:?}");
+        assert!(
+            plan.dry_run && plan.is_destructive() && !plan.done,
+            "{plan:?}"
+        );
         assert_eq!(plan.action, "bucket move");
         assert_eq!(plan.targets.len(), 1);
         assert_eq!(
@@ -1808,7 +1811,7 @@ fn m9_bucket_move_plan_carries_the_one_cluster_refusal_the_run_raises() {
         let finish = super::super::fleet::bucket_move_plan(&ctl, "d-x", "b1", true, true)
             .await
             .expect("a plan");
-        assert!(finish.dry_run && finish.destructive);
+        assert!(finish.dry_run && finish.is_destructive());
         assert!(
             finish.details["refuses"]
                 .to_string()
@@ -1898,7 +1901,7 @@ fn m9_bucket_move_finish_plans_the_refusal_and_names_the_deleted_copy() {
         let done = super::super::fleet::bucket_finish_action(&ops, "d-x", true)
             .await
             .expect("--yes deletes it now");
-        assert!(done.done && done.destructive && !done.dry_run);
+        assert!(done.done && done.is_destructive() && !done.dry_run);
         assert_eq!(done.result["bucket"], "d-x");
         assert_eq!(done.result["old_block"], "b2");
         assert_eq!(done.result["deleted_objects"], 2);

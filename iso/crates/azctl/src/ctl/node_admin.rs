@@ -24,6 +24,7 @@ use super::file_lock::{FileLock, NotTaken};
 use super::keychain;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// What to do after the node answered `POST /admin/admin-token`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,8 +306,17 @@ pub async fn rotate(
     let names = names_of(&nodes);
     let in_dev = super::env::Env::of(env).is_dev();
     let summary = format!("Rotate the admin token of {names} ({env})");
-    let mut a = Action::new("secrets rotate", dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destroying(
+        "secrets rotate",
+        dry_run,
+        summary,
+        Targets::of(nodes.iter().map(|n| {
+            Target::own(
+                TargetKind::Node,
+                format!("node {}: its admin token is replaced", n.name),
+            )
+        })),
+    );
     let kept = if in_dev {
         "dev.json"
     } else {
@@ -476,8 +486,20 @@ pub async fn anchor(
     let key_id = azlin_proto::master::key_id(&master.public_b64());
     let gen = master.gen;
     let summary = format!("Anchor {names} to token-master generation {gen} (key {key_id})");
-    let mut a = Action::new("secrets anchor", dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destroying(
+        "secrets anchor",
+        dry_run,
+        summary,
+        Targets::of(nodes.iter().map(|n| {
+            Target::own(
+                TargetKind::Node,
+                format!(
+                    "node {}: anchored to token-master generation {gen}, its pinned trust goes",
+                    n.name
+                ),
+            )
+        })),
+    );
     let mut planned = Vec::new();
     for n in &nodes {
         let url = ops.admin_url(n);

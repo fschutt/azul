@@ -17,6 +17,7 @@ use serde_json::json;
 use super::config;
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 use azinit::util::now;
 
 /// One `payment_events` row with its checkout's facts.
@@ -546,8 +547,18 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
         "Stop period tokens for mandate {} ({} reversal(s), {} checkout(s))",
         m.reference, m.reversals, m.checkouts
     );
-    let mut a = Action::new("payments stop-mandate", dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destructive(
+        "payments stop-mandate",
+        dry_run,
+        summary,
+        Targets::one(Target::own(
+            TargetKind::Database,
+            format!(
+                "mandate {} in the control database: no period token is issued for any checkout of it from now on",
+                m.reference
+            ),
+        )),
+    );
     a.steps.push(format!(
         "record \"{STOP_MANDATE}\" on payment event #{carrier}"
     ));

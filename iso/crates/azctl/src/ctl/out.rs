@@ -519,7 +519,10 @@ pub struct Action {
     pub steps: Vec<String>,
     pub warnings: Vec<String>,
     pub costs_money: bool,
-    pub destructive: bool,
+    /// Whether the action destroys something. Private (X-DELTA-OPS-CMD-32, ARCH29 C5a): the flag
+    /// is set by [`Action::destructive`] and [`Action::destroying`] and nowhere else, so a
+    /// destructive action always names what it destroys; read it with [`Action::is_destructive`].
+    destructive: bool,
     /// What a destructive action acts on, as the confirm shows it (X-AR4-25); absent from the
     /// document of any other.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -564,9 +567,16 @@ impl Action {
         self
     }
 
+    /// Whether the action destroys something (the field is private; [`Action::destructive`] and
+    /// [`Action::destroying`] set it, each with the targets the confirm shows).
+    #[must_use]
+    pub fn is_destructive(&self) -> bool {
+        self.destructive
+    }
+
     /// The plan (`dry_run`) or the run of a destructive `action`: it names what it acts on. The
-    /// only way to make an action `destructive` (a gate keeps the field from being set by hand),
-    /// and `targets` cannot be empty.
+    /// only way to make an action `destructive` (the field is private to this module), and
+    /// `targets` cannot be empty.
     pub fn destructive(
         action: &str,
         dry_run: bool,

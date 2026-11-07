@@ -1839,3 +1839,31 @@ fn x_delta_ops_cmd_25_no_creator_reads_what_is_stored_with_a_lenient_get() {
     }
     .run();
 }
+
+/// X-DELTA-OPS-CMD-32: the plan of a rollback names every node it rolls back, with the version
+/// (the old code set `destructive` by hand and listed no target); a rollback of no node destroys
+/// nothing and is no destructive plan.
+#[test]
+fn x_delta_ops_cmd_32_the_rollback_plan_names_each_node_it_rolls_back() {
+    with_keys_db(never(), |ctl, _store| async move {
+        crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
+        a_block_and_a_node(&ctl).await;
+        an_active_image(&ctl, "v1").await;
+        let ops = super::super::ops::Ops {
+            ctl: Ctl::with_token(&ctl.url, None, "trial"),
+            env: "trial".into(),
+            cfg: super::super::config::CtlConfig::default(),
+            http: super::super::testing::http_client(),
+            down_secs: azlin_proto::units::Secs::new(30),
+        };
+        let plan = super::super::release::rollback(&ops, "v1", None, None, true, true)
+            .await
+            .expect("a plan");
+        assert!(plan.dry_run && plan.is_destructive(), "{plan:?}");
+        assert!(!plan.targets.is_empty(), "{plan:?}");
+        for t in &plan.targets {
+            assert_eq!(t.kind, super::super::target::TargetKind::Node);
+            assert!(t.words.contains("n1") && t.words.contains("v1"), "{t:?}");
+        }
+    });
+}

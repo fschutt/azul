@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// The files of an image in its staging directory, by artifact name.
 pub const FILES: [(&str, &str); 3] = [
@@ -1552,12 +1553,15 @@ pub async fn retire(
     version: &str,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "image retire",
         dry_run,
         format!("retire {image_slug} {version}"),
+        Targets::one(Target::new(
+            TargetKind::Database,
+            format!("image {image_slug} {version} in the control database: retired, its chunks may go with `image gc`"),
+        )),
     );
-    a.destructive = true;
     let wanted: Vec<String> = ctl
         .nodes(None)
         .await?
@@ -1588,12 +1592,15 @@ pub async fn retire(
 /// `image gc [--apply]`: the chunks [`gc_plan`] names (a dry run unless `--apply`), and chunk sets
 /// older than a day with no images row (an interrupted upload).
 pub async fn gc(ctl: &Ctl, apply: bool) -> anyhow::Result<Action> {
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "image gc",
         !apply,
         "delete the image chunks no node can need",
+        Targets::one(Target::own(
+            TargetKind::Database,
+            "the image chunks in the control database that no image and no node can need",
+        )),
     );
-    a.destructive = true;
     let images: Vec<(String, String, String)> = ctl
         .rows("select image_slug, version, state from images", vec![])
         .await?
@@ -2134,6 +2141,32 @@ mod tests {
             )
             .await;
             assert!(ran.runs >= 6, "{ran:?}");
+        });
+    }
+
+    /// X-DELTA-OPS-CMD-32: the plans of `image retire` and `image gc` name what they destroy (the
+    /// old code set `destructive` by hand and listed no target).
+    #[test]
+    fn x_delta_ops_cmd_32_the_plans_of_a_retire_and_a_gc_name_what_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+        super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let retired = retire(&ctl, "generic-x86-v1", "v1.0.0", true)
+                .await
+                .expect("a plan");
+            let swept = gc(&ctl, false).await.expect("a plan");
+            for (what, plan) in [("retire", &retired), ("gc", &swept)] {
+                assert!(plan.is_destructive() && plan.dry_run, "{what}: {plan:?}");
+                assert_eq!(plan.targets.len(), 1, "{what}: {:?}", plan.targets);
+                assert_eq!(plan.targets[0].kind, TargetKind::Database, "{what}");
+            }
+            assert!(
+                retired.targets[0].words.contains("v1.0.0"),
+                "{:?}",
+                retired.targets
+            );
         });
     }
 }

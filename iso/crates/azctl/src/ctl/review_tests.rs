@@ -123,12 +123,15 @@ fn the_slot_of_the_node_being_replaced_counts_as_free() {
 
 #[test]
 fn a_replace_plan_is_its_own_document_and_removes_the_old_node_before_the_new_one_registers() {
-    let mut prov = out::Action::new(
+    let mut prov = out::Action::destructive(
         "node provision",
         true,
         "Provision server #2345 at dc1 as n3r into block b1 slot 2 (wipes its disks)",
+        super::target::Targets::one(super::target::Target::new(
+            super::target::TargetKind::Server,
+            "server #2345 at dc1",
+        )),
     );
-    prov.destructive = true;
     prov.steps
         .push("register node n3r in block b1 slot 2 (seed, node.toml, ...)".into());
     prov.warnings.push("the image is not checked".into());
@@ -136,7 +139,7 @@ fn a_replace_plan_is_its_own_document_and_removes_the_old_node_before_the_new_on
     let a = super::fleet::replace_plan(prov, "n3", "b1", 2, &new, true);
     assert_eq!(a.action, "node replace");
     assert!(a.dry_run, "still a plan");
-    assert!(a.destructive);
+    assert!(a.is_destructive());
     assert!(
         a.summary.contains("n3") && a.summary.contains("2345"),
         "{}",
@@ -383,7 +386,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
         None,
     );
     assert_eq!(a.action, "node move");
-    assert!(a.dry_run && a.destructive);
+    assert!(a.dry_run && a.is_destructive());
     assert!(!a.costs_money, "a dedicated server is paid already");
     assert!(a.steps[0].starts_with("drain n3"), "{:?}", a.steps);
     let flash = a.steps.iter().position(|s| s.contains("image")).unwrap();

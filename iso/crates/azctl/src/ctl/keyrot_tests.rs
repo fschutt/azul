@@ -77,7 +77,7 @@ fn the_rotation_gives_the_token_server_the_new_master_before_anything_trusts_it(
         transition: true,
         dry_run: true,
     });
-    assert!(plan.dry_run && plan.destructive && !plan.done);
+    assert!(plan.dry_run && plan.is_destructive() && !plan.done);
     assert_eq!(plan.action, "secrets rotate");
     let d = &plan.details;
     assert_eq!(d["generation"], json!({"from": 0, "to": 1}));
@@ -436,4 +436,30 @@ fn the_legal_notes_say_what_the_plan_says_and_warn_of_a_gag_order_and_a_missed_d
     let gagged = authority::notes(&request(true, Some(T - DAY), None)).join(" ");
     assert!(gagged.contains("gag order"), "{gagged}");
     assert!(gagged.contains("deadline passed"), "{gagged}");
+}
+
+/// X-DELTA-OPS-CMD-32: the plan of a token-master rotation names the key it retires (the old code
+/// set `destructive` by hand and listed no target, so the confirm said nothing about what goes).
+#[test]
+fn x_delta_ops_cmd_32_the_rotation_plan_names_the_master_it_retires() {
+    use super::target::TargetKind;
+    let plan = secrets::rotation_plan(&secrets::RotationFacts {
+        env: "trial",
+        dev: false,
+        from_gen: 4,
+        blocks: vec!["b1".into()],
+        epochs: vec![9, 10],
+        access_keys: 0,
+        pending: None,
+        transition: false,
+        dry_run: true,
+    });
+    assert!(plan.is_destructive(), "{plan:?}");
+    assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
+    assert_eq!(plan.targets[0].kind, TargetKind::Key);
+    let words = &plan.targets[0].words;
+    assert!(
+        words.contains("trial") && words.contains("generation 4") && words.contains("generation 5"),
+        "{words}"
+    );
 }

@@ -236,11 +236,11 @@ fn stopping_keeps_the_data_and_wiping_is_a_destructive_plan_that_lists_every_pro
     let running = vec![("n1".to_string(), 11), ("sqld".to_string(), 12)];
     let dir = Path::new("/tmp/dev");
     let stop = down_plan(false, &running, dir, false);
-    assert!(!stop.destructive);
+    assert!(!stop.is_destructive());
     assert!(stop.steps.iter().any(|s| s == "stop n1 (pid 11)"));
     assert!(stop.steps.iter().any(|s| s.starts_with("keep the data")));
     let wipe = down_plan(true, &running, dir, true);
-    assert!(wipe.destructive && wipe.dry_run);
+    assert!(wipe.is_destructive() && wipe.dry_run);
     assert!(wipe.steps.iter().any(|s| s.starts_with("delete /tmp/dev")));
     assert_eq!(wipe.details["processes"][1]["name"], "sqld");
     let nothing = down_plan(false, &[], dir, true);
@@ -299,13 +299,13 @@ fn the_drive_plans_say_what_they_create_and_what_they_delete() {
     let token = "http://127.0.0.1:8081";
     let create = drive_create_plan(token, "100GB", "Test drive", true);
     assert_eq!(create.action, "dev drive create");
-    assert!(!create.destructive && !create.costs_money);
+    assert!(!create.is_destructive() && !create.costs_money);
     assert!(create.steps[0].contains("http://127.0.0.1:8081/v1/drives"));
     let mut d = drive_from_signup(&signup(), "100GB", 0).unwrap();
     d.access_key_id = "AZKTEST".into();
     let delete = drive_delete_plan(&d, true);
     assert_eq!(delete.action, "dev drive delete");
-    assert!(delete.destructive);
+    assert!(delete.is_destructive());
     let steps = delete.steps.join("\n");
     assert!(steps.contains("revoke drive d_7f3a") && steps.contains("AZKTEST"));
     assert!(steps.contains("d-7f3a"));
@@ -512,7 +512,7 @@ fn use_local_plans_the_before_and_after_and_keeps_a_copy_of_the_file() {
     let (a, after, changed) = use_local_plan(path, &config, true, false, &d, true);
     assert!(changed);
     assert_eq!(a.action, "dev use-local");
-    assert!(a.dry_run && !a.destructive);
+    assert!(a.dry_run && !a.is_destructive());
     assert_eq!(a.details["before"]["profile"], "production");
     assert_eq!(a.details["after"]["profile"], "local");
     assert_eq!(after["token"], "http://127.0.0.1:8081");

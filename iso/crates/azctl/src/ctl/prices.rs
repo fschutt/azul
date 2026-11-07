@@ -39,6 +39,7 @@ use super::control::Ctl;
 use super::map;
 use super::out::{self, Action};
 pub use super::prices_charts::{explorer_html, Chart};
+use super::target::{Target, TargetKind, Targets};
 
 /// The fills the margins are shown at, permille of the quota used.
 pub const FILLS: [u32; 4] = [300, 500, 700, 1000];
@@ -407,12 +408,15 @@ pub async fn draft_delete(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "prices draft delete",
         dry_run,
         format!("delete the draft {name}"),
+        Targets::one(Target::new(
+            TargetKind::Database,
+            format!("the price draft {name} in the control database (signed versions stay)"),
+        )),
     );
-    a.destructive = true;
     a.steps
         .push(format!("delete the draft {name} (signed versions stay)"));
     if dry_run {
@@ -1186,13 +1190,18 @@ pub async fn rates_update(
     }
     // the same checks the converter makes, before anything is stored
     converter_with(&new)?;
-    let mut a = Action::new(
+    let mut a = Action::destroying(
         "prices rates",
         dry_run,
         "the exchange rates the next signed version is frozen at",
+        u.reset.then(|| {
+            Targets::one(Target::own(
+                TargetKind::Database,
+                "every stored exchange rate in the control database: the built-in ones count again",
+            ))
+        }),
     );
     if u.reset {
-        a.destructive = true;
         a.steps
             .push("forget every stored rate: the built-in ones count again".to_string());
     }

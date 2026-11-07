@@ -19,6 +19,7 @@ use serde_json::json;
 use super::config;
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 use super::testing;
 use azinit::util::now;
 
@@ -424,8 +425,17 @@ pub(crate) async fn ban_with(
         "Ban drive {drive}: it reads for {hours} h from the confirmation, until about {}, then locks",
         when(until)
     );
-    let mut a = Action::new("drives ban", dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destructive(
+        "drives ban",
+        dry_run,
+        summary,
+        Targets::one(Target::own(
+            TargetKind::Drive,
+            format!(
+                "drive {drive}: banned - {links} public link(s) and {keys} long-lived key(s) revoked, reads for {hours} h, then locked"
+            ),
+        )),
+    );
     a.steps.push(format!(
         "share links stop at once: {links} public link(s) revoked, {} share manifest(s) blocked for every node",
         manifests.len()
@@ -641,8 +651,15 @@ pub async fn delete_objects(
     };
     let n = targets.len();
     let summary = format!("Delete {n} object(s) of drive {drive} ({source})");
-    let mut a = Action::new("drives delete-objects", dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destructive(
+        "drives delete-objects",
+        dry_run,
+        summary,
+        Targets::one(Target::own(
+            TargetKind::Drive,
+            format!("{n} object(s) of drive {drive} ({source}), hidden at once and purged after the retention"),
+        )),
+    );
     a.steps.push(
         "delete them with an operator's credential: hidden at once, purged after the bucket's retention (D48: no API purges early)".into(),
     );

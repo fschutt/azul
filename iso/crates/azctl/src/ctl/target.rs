@@ -2,9 +2,9 @@
 //! REVIEW28 X-AR4-25).
 //!
 //! `Action.destructive` was a boolean set by hand at 35 sites, and a destructive plan could name
-//! nothing it destroys: the confirm said "this deletes something". Now [`Action::destructive`] is
-//! the only way to make a destructive action, and it takes [`Targets`], a list that cannot be
-//! empty; the action document lists them (`targets`), so the confirm shows what is wiped,
+//! nothing it destroys: the confirm said "this deletes something". Now the field is private to
+//! `out` (X-DELTA-OPS-CMD-32), [`Action::destructive`] is the only way to make a destructive
+//! action, and it takes [`Targets`], a list that cannot be empty; the action document lists them (`targets`), so the confirm shows what is wiped,
 //! revoked or blocked. A command that finds nothing to destroy (a load-balancer sync that deletes
 //! no record) is not destructive: [`Action::destroying`] makes either from what it found.
 //!

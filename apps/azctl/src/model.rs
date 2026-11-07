@@ -2107,7 +2107,7 @@ pub fn action_of(a: azctl::api::Action) -> ActionDoc {
         steps: a.steps.iter().map(|s| without_commands(s)).collect(),
         warnings: a.warnings.iter().map(|w| without_commands(w)).collect(),
         costs_money: a.costs_money,
-        destructive: a.destructive,
+        destructive: a.is_destructive(),
         done: a.done,
         details: a.details,
         result: a.result,

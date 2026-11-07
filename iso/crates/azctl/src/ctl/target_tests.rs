@@ -21,13 +21,13 @@ fn x_ar4_25_a_destructive_action_cannot_be_built_without_targets() {
     assert_eq!(two.as_slice().len(), 2);
 
     let a = Action::destructive("node wipe", true, "Wipe two servers", two);
-    assert!(a.destructive);
+    assert!(a.is_destructive());
     assert_eq!(a.targets.len(), 2);
     assert_eq!(a.targets[1].words, "server #2");
 
     // none found: a plain action, not destructive, with no targets
     let plain = Action::destroying("lb sync", true, "Nothing to delete", None);
-    assert!(!plain.destructive);
+    assert!(!plain.is_destructive());
     assert!(plain.targets.is_empty());
     // something found: the same call makes the destructive one
     let some = Action::destroying(
@@ -36,7 +36,7 @@ fn x_ar4_25_a_destructive_action_cannot_be_built_without_targets() {
         "Delete a record",
         Targets::of([Target::new(TargetKind::Record, "n1.s3.example A")]),
     );
-    assert!(some.destructive);
+    assert!(some.is_destructive());
     assert_eq!(some.targets[0].claim, Claim::Unknown, "named, not checked");
 }
 
@@ -486,7 +486,7 @@ fn c2_4_node_provision_onto_another_nodes_server_is_refused_in_the_plan_and_in_t
         )
         .await
         .expect("a plan is a document, refusals and all");
-        assert!(plan.dry_run && plan.destructive && !plan.done);
+        assert!(plan.dry_run && plan.is_destructive() && !plan.done);
         let refuses: Vec<&str> = plan.details["refuses"]
             .as_array()
             .unwrap()
@@ -607,7 +607,7 @@ fn c2_4_node_move_onto_another_nodes_server_is_refused_before_the_question_and_t
         let plan = sites::node_move(&cfg, "trial", &ops, &api, move_to(true))
             .await
             .expect("a plan is a document");
-        assert!(plan.destructive && plan.dry_run);
+        assert!(plan.is_destructive() && plan.dry_run);
         assert!(
             plan.summary.contains("node n2 sits on it"),
             "{}",
@@ -1154,7 +1154,7 @@ fn m9_node_reset_plans_under_dry_run_and_names_its_result() {
             .await
             .expect("a plan");
         assert!(
-            plan.dry_run && plan.destructive && !plan.done && plan.result.is_null(),
+            plan.dry_run && plan.is_destructive() && !plan.done && plan.result.is_null(),
             "{plan:?}"
         );
         assert_eq!(plan.action, "node reset");
@@ -1178,7 +1178,7 @@ fn m9_node_reset_plans_under_dry_run_and_names_its_result() {
         let run = fleet::reset(&ctl, &api, "n1", false, false, true)
             .await
             .expect("a run");
-        assert!(run.done && !run.dry_run && run.destructive, "{run:?}");
+        assert!(run.done && !run.dry_run && run.is_destructive(), "{run:?}");
         assert_eq!(
             run.result,
             json!({"node": "n1", "server": "2345001", "provider": "dedicated", "hard": false})
@@ -1209,7 +1209,10 @@ fn m9_node_rescue_plans_under_dry_run_and_names_its_result() {
         let plan = fleet::rescue(&ctl, &api, "n1", None, true, false)
             .await
             .expect("a plan");
-        assert!(plan.dry_run && plan.destructive && !plan.done, "{plan:?}");
+        assert!(
+            plan.dry_run && plan.is_destructive() && !plan.done,
+            "{plan:?}"
+        );
         assert_eq!(plan.action, "node rescue");
         assert_eq!(plan.targets[0].claim, Claim::Own);
         assert!(
@@ -1308,40 +1311,23 @@ fn c2_4_c_claim_server_says_whether_the_server_is_the_allowed_nodes_own() {
 
 const BY_HAND: &str = ".destructive = ";
 
-const CONVERT: &str = "a file of another lane (X-AR4-25): its `.destructive = ` becomes `Action::destructive` / `Action::destroying` with the targets the plan names when that lane next touches it; lower this count then";
+/// The field read in a struct pattern or declared public: the way to set it without a constructor.
+const PUBLIC_FIELD: &str = "pub destructive:";
 
-/// Where `.destructive = ` still stands: the constructor itself, and the plans of files whose lane
-/// has not converted them yet.
-const SETTERS: &[Allow] = &[
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/out.rs",
-        BY_HAND,
-        1,
-        "Action::destructive, the one place the flag is set",
-    ),
-    Allow::exactly("iso/crates/azctl/src/ctl/release.rs", BY_HAND, 1, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/payments.rs", BY_HAND, 1, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/incident.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/cash.rs", BY_HAND, 1, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/disklife.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/image.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/devsim.rs", BY_HAND, 1, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/node_admin.rs",
-        BY_HAND,
-        2,
-        CONVERT,
-    ),
-    Allow::exactly("iso/crates/azctl/src/ctl/relkey.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/archive.rs", BY_HAND, 1, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/prices.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/secrets.rs", BY_HAND, 1, CONVERT),
-];
+/// Where `.destructive = ` stands: the constructor itself and nowhere else. The 20 plans of other
+/// files that set it by hand were converted to `Action::destructive` / `Action::destroying` with
+/// the targets they name when the field became private (X-DELTA-OPS-CMD-32, ARCH29 C5a).
+const SETTERS: &[Allow] = &[Allow::exactly(
+    "iso/crates/azctl/src/ctl/out.rs",
+    BY_HAND,
+    1,
+    "Action::destructive, the one place the flag is set",
+)];
 
-/// X-AR4-25: `destructive` was a boolean set by hand at 35 sites, and a destructive plan could name
-/// nothing it destroys. A new hand-set flag fails here until it is `Action::destructive` with its
-/// targets; the allowances are the plans of files not converted yet, and only fall.
+/// X-AR4-25, X-DELTA-OPS-CMD-32: `destructive` was a boolean set by hand at 35 sites, and a
+/// destructive plan could name nothing it destroys. The field is private to `out` now, so a plan
+/// cannot be made destructive without `Action::destructive` and its targets; this gate keeps both
+/// halves: no hand-set flag anywhere (also not in a file `out` declares), and no public field.
 #[test]
 fn x_ar4_25_no_new_destructive_flag_is_set_by_hand() {
     Gate {
@@ -1350,18 +1336,28 @@ fn x_ar4_25_no_new_destructive_flag_is_set_by_hand() {
             dir: "iso/crates/azctl/src",
             min_files: 100,
         }],
-        needles: vec![Needle::text(
-            BY_HAND,
-            &[
-                "    a.destructive = true;",
-                "    action.destructive = !plan.deletes.is_empty();",
-            ],
-            &[
-                "    let destructive = true;",
-                "    if a.destructive == true {}",
-                "        destructive: true,",
-            ],
-        )],
+        needles: vec![
+            Needle::text(
+                BY_HAND,
+                &[
+                    "    a.destructive = true;",
+                    "    action.destructive = !plan.deletes.is_empty();",
+                ],
+                &[
+                    "    let destructive = true;",
+                    "    if a.destructive == true {}",
+                    "        destructive: true,",
+                ],
+            ),
+            Needle::text(
+                PUBLIC_FIELD,
+                &["    pub destructive: bool,"],
+                &[
+                    "    destructive: bool,",
+                    "    pub fn destructive(action: &str) {}",
+                ],
+            ),
+        ],
         allows: SETTERS,
     }
     .run();

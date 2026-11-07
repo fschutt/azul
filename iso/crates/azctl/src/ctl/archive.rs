@@ -44,6 +44,7 @@ use super::config;
 use super::control::Ctl;
 use super::drives::operator;
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 use super::testing::{header, send};
 use azinit::util::now;
 
@@ -1620,15 +1621,21 @@ pub async fn release_live_at(
             .take(10)
             .collect::<String>()
     };
-    let mut action = Action::new(
+    let mut action = Action::destructive(
         "archive release-live",
         dry_run,
         format!(
             "Move drive {drive} to offline storage: drop its live copy, its {} objects are on disk {}",
             moved.objects, moved.disk_label
         ),
+        Targets::one(Target::own(
+            TargetKind::Drive,
+            format!(
+                "the live copy of drive {drive}: dropped after the verified export on disk {}",
+                moved.disk_label
+            ),
+        )),
     );
-    action.destructive = true;
     action.steps.push(format!(
         "the archive on disk {} ({}) holds every object, read back on {} against manifest {}",
         moved.disk_label,

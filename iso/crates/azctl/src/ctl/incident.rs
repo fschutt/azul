@@ -19,6 +19,7 @@ use serde_json::json;
 
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::target::{Claim, Target, TargetKind, Targets};
 use azinit::util::now;
 
 type Row = BTreeMap<String, String>;
@@ -897,15 +898,28 @@ pub async fn revoke(
         .iter()
         .map(|r| col(r, "member"))
         .collect();
-    let mut a = Action::new(
+    // what the confirm shows: the member, or the whole drive (read from this environment's
+    // drives when the registry has it)
+    let revoked = Target::new(
+        TargetKind::Drive,
+        match member {
+            Some(m) => format!("member {m} of drive {drive}: its credentials stop working"),
+            None => format!("drive {drive}: every device of it loses access"),
+        },
+    );
+    let mut a = Action::destructive(
         "revoke",
         dry_run,
         match member {
             Some(m) => format!("Revoke member {m} of drive {drive}"),
             None => format!("Revoke drive {drive}: every device of it loses access"),
         },
+        Targets::one(if d.is_empty() {
+            revoked
+        } else {
+            revoked.claimed(Claim::Own)
+        }),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "insert a revocation of {}{}; every node refuses its credentials on its next poll",
         drive,
@@ -984,12 +998,19 @@ pub async fn link_block(
             format!("no public link {link_id}"),
         ));
     };
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "link block",
         dry_run,
         format!("Block public link {link_id} for every node"),
+        Targets::one(Target::own(
+            TargetKind::Link,
+            format!(
+                "public link {link_id} (bucket {}, object {})",
+                col(l, "bucket"),
+                col(l, "object_key")
+            ),
+        )),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "insert a link block (bucket {}, object {}): {reason}",
         col(l, "bucket"),
@@ -1624,5 +1645,41 @@ mod revoke_tests {
                 );
             },
         );
+    }
+
+    /// X-DELTA-OPS-CMD-32: the plans of `revoke` and `link block` name what they cut off: the drive
+    /// (read from the registry when it is there, named by the arguments when it is not), the
+    /// member, the link (the old code set `destructive` by hand and listed no target).
+    #[test]
+    fn x_delta_ops_cmd_32_the_plans_of_a_revoke_and_a_link_block_name_their_target() {
+        use super::super::target::{Claim, TargetKind};
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let whole = revoke(&ctl, "d_x", None, true).await.unwrap();
+            let member = revoke(&ctl, "d_x", Some("laptop"), true).await.unwrap();
+            let unknown = revoke(&ctl, "d_nobody", None, true).await.unwrap();
+            for (what, plan, claim) in [
+                ("the drive", &whole, Claim::Own),
+                ("the member", &member, Claim::Own),
+                ("a drive the registry lacks", &unknown, Claim::Unknown),
+            ] {
+                assert!(plan.is_destructive() && plan.dry_run, "{what}: {plan:?}");
+                assert_eq!(plan.targets.len(), 1, "{what}: {:?}", plan.targets);
+                assert_eq!(plan.targets[0].kind, TargetKind::Drive, "{what}");
+                assert_eq!(plan.targets[0].claim, claim, "{what}");
+            }
+            assert!(
+                member.targets[0].words.contains("laptop"),
+                "{:?}",
+                member.targets
+            );
+            let link = "insert into public_links(id, bucket, object_key, created_at) values('l1', 'd-x', 'k', 1)";
+            ctl.client.execute(link, vec![]).await.unwrap();
+            let block = link_block(&ctl, "l1", "abuse", None, true).await.unwrap();
+            assert!(block.is_destructive() && block.dry_run, "{block:?}");
+            assert_eq!(block.targets.len(), 1, "{:?}", block.targets);
+            assert_eq!(block.targets[0].kind, TargetKind::Link);
+            assert!(block.targets[0].words.contains("l1"), "{:?}", block.targets);
+        });
     }
 }

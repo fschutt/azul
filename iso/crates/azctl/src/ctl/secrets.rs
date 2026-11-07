@@ -22,6 +22,7 @@ use super::git;
 use super::keychain;
 use super::operation::{OpKind, Operation};
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
 
@@ -1797,8 +1798,15 @@ fn overlap_words() -> String {
 pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
     let (from, to, env) = (f.from_gen, f.from_gen + 1, f.env);
     let summary = format!("Rotate the token master of {env}: generation {from} -> {to}");
-    let mut a = Action::new("secrets rotate", f.dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destructive(
+        "secrets rotate",
+        f.dry_run,
+        summary,
+        Targets::one(Target::own(
+            TargetKind::Key,
+            format!("the token master of {env}: generation {from} is retired for generation {to}"),
+        )),
+    );
     let blocks = f.blocks.join(", ");
     let epochs: Vec<String> = f.epochs.iter().map(|e| e.to_string()).collect();
     let epochs = epochs.join(" and ");

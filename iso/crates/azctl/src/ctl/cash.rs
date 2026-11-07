@@ -15,6 +15,7 @@ use super::config::{self, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
 use super::payments::euros;
+use super::target::{Target, TargetKind, Targets};
 use super::{dev, secrets};
 use azinit::util::now;
 
@@ -550,8 +551,15 @@ pub async fn reject(
     }
     let id = doc.checkout_id.clone().unwrap_or_default();
     let summary = format!("Reject cash checkout {id}");
-    let mut a = Action::new("payments cash reject", dry_run, summary);
-    a.destructive = true;
+    let mut a = Action::destructive(
+        "payments cash reject",
+        dry_run,
+        summary,
+        Targets::one(Target::own(
+            TargetKind::Database,
+            format!("cash checkout {id} in the control database: rejected, nothing is booked"),
+        )),
+    );
     a.steps.push(format!(
         "mark checkout {id} rejected; the customer's app shows at its next poll: \"{reason}\""
     ));

@@ -854,3 +854,45 @@ fn c6_14_a_reset_whose_store_fails_keeps_the_stored_rates() {
         );
     });
 }
+
+/// X-DELTA-OPS-CMD-32: the plan of a draft delete names the draft, and the plan of a rates reset
+/// names the stored rates it forgets; a rates plan that only stores some destroys nothing and is
+/// no destructive plan (the old code set `destructive` by hand and listed no target).
+#[test]
+fn x_delta_ops_cmd_32_the_plans_of_a_draft_delete_and_a_rates_reset_name_what_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let del = draft_delete(&ctl, "spring", true, true)
+            .await
+            .expect("a plan");
+        assert!(del.is_destructive() && del.dry_run, "{del:?}");
+        assert_eq!(del.targets.len(), 1, "{:?}", del.targets);
+        assert!(del.targets[0].words.contains("spring"), "{:?}", del.targets);
+        let reset = RatesUpdate {
+            reset: true,
+            ..Default::default()
+        };
+        let plan = rates_update(&ctl, &reset, true, true)
+            .await
+            .expect("a plan");
+        assert!(plan.is_destructive(), "{plan:?}");
+        assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
+        assert!(
+            plan.targets[0].words.contains("exchange rate"),
+            "{:?}",
+            plan.targets
+        );
+        let store = RatesUpdate {
+            set: vec!["PLN=4.37".to_string()],
+            ..Default::default()
+        };
+        let plan = rates_update(&ctl, &store, true, true)
+            .await
+            .expect("a plan");
+        assert!(
+            !plan.is_destructive() && plan.targets.is_empty(),
+            "{plan:?}"
+        );
+    });
+}

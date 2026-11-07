@@ -402,7 +402,7 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
         beat(now, drain_epoch).await;
         let plan = apply().await.expect("a settled drain goes out");
         // and it names what it publishes (X-AR4-25): the map of the cluster, a database record
-        assert!(plan.destructive && plan.dry_run, "{plan:?}");
+        assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
         assert_eq!(plan.targets.len(), 1);
         assert_eq!(
             plan.targets[0].kind,

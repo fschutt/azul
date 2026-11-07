@@ -1087,13 +1087,13 @@ mod tests {
         let w = on.warnings.join("\n");
         assert!(w.contains("n1") && w.contains(range), "only there: {w}");
         assert!(w.contains("n2") && w.contains("no copy"), "unknown: {w}");
-        assert!(!on.destructive);
+        assert!(!on.is_destructive());
         let anyone = set_plan(&nodes, true, Some(&[]), false).unwrap();
         let w = anyone.warnings.join("\n");
         assert!(w.contains("anyone"), "{w}");
         let off = set_plan(&nodes, false, None, false).unwrap();
         assert!(off.summary.contains(" off"), "{}", off.summary);
-        assert!(off.destructive, "it takes a protection away");
+        assert!(off.is_destructive(), "it takes a protection away");
         let w = off.warnings.join("\n");
         assert!(w.contains("mutual TLS"), "{w}");
         assert_eq!(off.details["enabled"], false);

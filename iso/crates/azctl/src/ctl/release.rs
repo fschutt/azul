@@ -18,6 +18,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::operation::{OpKind, Operation};
 use super::out::{self, Action};
+use super::target::{Target, TargetKind, Targets};
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
 /// at build time, comma-separated base64.
@@ -725,12 +726,21 @@ pub async fn rollback(
             .map(|b| b.name.clone())
             .unwrap_or_default()
     };
-    let mut a = Action::new(
+    let mut a = Action::destroying(
         "rollback",
         dry_run,
         format!("Roll {} node(s) back to {version} at once", targets.len()),
+        Targets::of(targets.iter().map(|n| {
+            Target::own(
+                TargetKind::Node,
+                format!(
+                    "node {} of {}: rolled back to {version} at once",
+                    n.name,
+                    block_of(n)
+                ),
+            )
+        })),
     );
-    a.destructive = true;
     if ordered && permission.is_none() {
         a.warnings.push(format!(
             "no --permission: a node whose floor is above {version} refuses it (azctl release \
