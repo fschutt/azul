@@ -1439,14 +1439,17 @@ impl Ctl {
         let mut with = Tx::new();
         let mut unpaid = false;
         if read_only == Some(false) {
-            let status = self
+            // the drive's status as its MAC vouches for it (WO-1): a row that does not verify is no
+            // payment - a writer's `active` does not lift the unpaid hold - so the hold stays
+            let held = self.token_masters()?;
+            let required = rowsig::drive_mac_required(&self.client, &held).await?;
+            let rows = self
                 .client
-                .query("select status from drives where bucket = ?", args![name])
-                .await?
-                .first()
-                .map(|r| r.str("status"));
-            let (check, why) = match &status {
-                Some(s) => (
+                .query("select * from drives where bucket = ?", args![name])
+                .await?;
+            let drive = rows.first().map(|r| rowsig::DriveRow::of(&r)).transpose()?;
+            let (check, why) = match &drive {
+                Some(d) => (
                     Check::Exists(
                         "select 1 from drives where bucket = ? and status = ?".into(),
                         args![name, s.clone()],
@@ -1620,6 +1623,20 @@ impl Ctl {
         out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
         // the long-lived keys too (AZLINSEC17 F35): an anchor, a rollout or a rotation's second
         // pass takes a key the token server made with the previous generation
+        // the drives' entitlement is MAC'd on every row now (WO-1): from here the token server
+        // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
+        // row left (forged, or unsigned with nothing adopted) keeps the rollout from requiring them
+        if out.token_rows.drives_ready {
+            if !rowsig::drive_mac_required(&self.client, held).await? {
+                let key = rowsig::DRIVE_MAC_REQUIRED_KEY;
+                rowsig::set_config(&self.client, master, key, "1", now()).await?;
+            }
+        } else if out.token_rows.drives_left > 0 {
+            say!(
+                "{} drive row(s) carry no valid MAC and were not adopted: the token server still accepts the unsigned ones until every drive row is MAC'd (AZLIN_ADOPT_ROWS=1 adopts them; a forged one stays refused)",
+                out.token_rows.drives_left
+            );
+        }
         let (keys, keys_left) = self.access_key_signatures(held, master, adopt).await?;
         for chunk in keys.chunks(100) {
             self.client.execute_many(chunk).await?;

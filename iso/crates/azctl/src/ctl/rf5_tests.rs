@@ -849,6 +849,216 @@ fn a_trimmed_lesser_hold_is_not_believed() {
     });
 }
 
+/// A drive row `id` on block 1 of the test database, raw (a row from before the MACs).
+async fn raw_drive(ctl: &Ctl, id: &str, bucket: &str, status: &str, period_until: i64) {
+    exec(
+        ctl,
+        &format!("insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('{id}', '{bucket}', 1, '1TB', 1, 1, '{status}', {period_until})"),
+    )
+    .await;
+}
+
+/// `d_x`'s row as the database holds it.
+async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
+    let rows = ctl
+        .client
+        .query("select * from drives where id = 'd_x'", vec![])
+        .await
+        .unwrap();
+    rowsig::DriveRow::of(&rows.first().unwrap()).unwrap()
+}
+
+/// WO-1: `secrets anchor` (a signing run) MACs the drives' entitlement. The rows from before the
+/// MACs are adopted on the first run (version 1), and once every drive row carries a valid MAC the
+/// run sets the rollout's knob: from then on a drive row without one is refused by the token
+/// server. A run that finds a row a writer changed after it was MAC'd leaves it as it is - never
+/// MACs it again, which would make the forgery genuine - and does not set the knob.
+#[test]
+fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let m = master();
+        let held = vec![m.clone()];
+        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        raw_drive(&ctl, "d_y", "d-y", "read_only", 1).await;
+        let required = || async {
+            rowsig::drive_mac_required(&ctl.client, &held)
+                .await
+                .unwrap()
+        };
+        assert!(!required().await, "not required before the run");
+        let out = ctl.sign_rows(&held, &m, true).await.unwrap();
+        assert_eq!(
+            out.token_rows.adopted, 2,
+            "both drive rows adopted: {out:?}"
+        );
+        assert!(out.token_rows.drives_ready, "{out:?}");
+        assert!(
+            required().await,
+            "every drive row carries its MAC: required now"
+        );
+        let row = drive_row(&ctl).await;
+        assert_eq!(
+            (row.version, row.trust(&held)),
+            (1, rowsig::DriveTrust::Signed)
+        );
+        // a writer changes the period after the MAC; the knob is taken off to see the next run set it
+        exec(&ctl, "update drives set period_until = 1 where id = 'd_x'").await;
+        exec(
+            &ctl,
+            &format!(
+                "delete from node_config where key = '{}'",
+                rowsig::DRIVE_MAC_REQUIRED_KEY
+            ),
+        )
+        .await;
+        let out = ctl.sign_rows(&held, &m, false).await.unwrap();
+        assert_eq!(
+            (
+                out.token_rows.drives,
+                out.token_rows.drives_left,
+                out.token_rows.drives_ready
+            ),
+            (1, 1, false),
+            "{out:?}"
+        );
+        assert!(
+            !required().await,
+            "a run that finds a changed row requires nothing"
+        );
+        let row = drive_row(&ctl).await;
+        assert_eq!(
+            row.trust(&held),
+            rowsig::DriveTrust::Forged,
+            "the changed row is left as the writer left it"
+        );
+    });
+}
+
+/// WO-1: a new master (a rotation) MACs the drives again: every row that a held master vouched for
+/// verifies under the new one alone afterwards.
+#[test]
+fn wo_1_a_rotation_macs_the_drive_rows_again() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let old = master();
+        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        ctl.sign_rows(std::slice::from_ref(&old), &old, true)
+            .await
+            .unwrap();
+        let next = MasterKey::new(1, [4; 32]);
+        let held = vec![next.clone(), old.clone()];
+        let out = ctl.sign_rows(&held, &next, false).await.unwrap();
+        assert_eq!(out.token_rows.drives, 1, "{out:?}");
+        let row = drive_row(&ctl).await;
+        assert_eq!(
+            (row.version, row.trust(std::slice::from_ref(&next))),
+            (1, rowsig::DriveTrust::Signed),
+            "the new generation vouches for it, at the same version"
+        );
+    });
+}
+
+/// WO-1: the operator's lift of a bucket's freeze keeps the unpaid hold the drive's status calls
+/// for - and the status is read as its MAC vouches for it. A writer who made an unpaid drive
+/// `active` (with a far period) would have the lift sign its bucket writable; a record that does
+/// not verify is no payment, so the bucket stays read-only for being unpaid. A drive paid as the
+/// server writes it is lifted (the control).
+#[test]
+fn wo_1_the_operators_lift_keeps_the_unpaid_hold_when_the_drives_record_was_changed() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let m = master();
+        raw_drive(&ctl, "d_x", "d-x", "read_only", 1).await;
+        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
+            .await
+            .unwrap();
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        rowsig::update_bucket(&ctl.client, &m, "d-x", |_, holds| {
+            holds.hold(ReadOnlyWhy::Unpaid)
+        })
+        .await
+        .unwrap();
+        let row = || async {
+            rowsig::read_bucket(&ctl.client, "d-x")
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        // a writer makes the drive look paid
+        exec(
+            &ctl,
+            "update drives set status = 'active', period_until = 9999999999 where id = 'd_x'",
+        )
+        .await;
+        ctl.bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .unwrap();
+        let after = row().await;
+        assert_eq!(
+            (after.bucket.read_only, after.bucket.read_only_reason),
+            (true, ReadOnlyWhy::Unpaid),
+            "a record nobody vouches for is no payment"
+        );
+        // paid as the server writes it: the drive's row MAC'd with the status and the period
+        let mut paid = drive_row(&ctl).await.fields;
+        paid.status = "active".into();
+        paid.period_until = Some(azlin_proto::units::UnixSecs::new(9_000_000_000));
+        let mac = rowsig::row_mac(&m, &rowsig::drive_msg(&paid, 2));
+        exec(
+            &ctl,
+            &format!("update drives set version = 2, mac = '{mac}' where id = 'd_x'"),
+        )
+        .await;
+        rowsig::update_bucket(&ctl.client, &m, "d-x", |_, holds| {
+            holds.lift(ReadOnlyWhy::Unpaid)
+        })
+        .await
+        .unwrap();
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        ctl.bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            !row().await.bucket.read_only,
+            "a paid drive's bucket is lifted"
+        );
+    });
+}
+
+/// WO-1: the archive's steps (an export, a check, the release that drops the live copy, an import)
+/// are decided from the drive's facts, and the facts are read as the MAC vouches for them: a
+/// drive record a writer changed (a paid drive made `archived`, say) is refused, not acted on.
+#[test]
+fn wo_1_the_archive_s_facts_are_refused_for_a_record_a_writer_changed() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let m = master();
+        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
+            .await
+            .unwrap();
+        let facts = super::super::archive::facts(&ctl, "d_x").await.unwrap();
+        assert_eq!(facts.status, "active", "the control");
+        exec(
+            &ctl,
+            "update drives set status = 'archived' where id = 'd_x'",
+        )
+        .await;
+        let refused = super::super::archive::facts(&ctl, "d_x")
+            .await
+            .expect_err("a changed record");
+        assert!(
+            refused.to_string().contains("does not verify"),
+            "{refused:#}"
+        );
+    });
+}
+
 /// ARCH27 K2-9: a token-master generation is written once - a second writer of the same
 /// generation (a second rotation) is refused, and no generation is changed or deleted.
 #[test]

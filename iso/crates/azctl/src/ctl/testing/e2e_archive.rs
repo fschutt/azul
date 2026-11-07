@@ -10,7 +10,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use azlin_proto::args;
 use azlin_proto::s3req::S3Client;
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -21,6 +20,26 @@ use super::{header, send, Suite, Target};
 
 /// Longer than the writable grace and the read-only time together (104 days): the tick locks it.
 const UNPAID_FOR_SECS: i64 = 120 * 86_400;
+
+/// Changes the drive `id` the way the token server changes it: its entitlement is MAC'd (WO-1), so
+/// a raw `update drives` would leave a row whose MAC no longer verifies, which the server refuses.
+async fn set_drive(
+    ctl: &super::super::control::Ctl,
+    id: &str,
+    change: impl Fn(&mut azlin_proto::rowsig::DriveFields) -> bool,
+) -> Result<(), String> {
+    let master = ctl.token_master().map_err(|e| format!("{e:#}"))?;
+    let held = ctl.token_masters().map_err(|e| format!("{e:#}"))?;
+    let none = azlin_proto::hrana::Tx::new();
+    let done =
+        azlin_proto::rowsig::update_drive_with(&ctl.client, &master, &held, id, &none, change)
+            .await
+            .map_err(|e| e.to_string())?;
+    match done {
+        azlin_proto::rowsig::DriveWrite::Written { .. } => Ok(()),
+        other => Err(format!("drive {id} not changed: {other:?}")),
+    }
+}
 
 fn expect(cond: bool, msg: String) -> Result<(), String> {
     if cond {
@@ -161,13 +180,12 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
         "unpaid past its read-only time, the token server's tick locks it",
         || async {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
-            ctl.client
-                .execute(
-                    "update drives set period_until = ? where id = ?",
-                    args![now() - UNPAID_FOR_SECS, id.clone()],
-                )
-                .await
-                .map_err(|e| e.to_string())?;
+            let lapsed = azlin_proto::units::UnixSecs::new(now() - UNPAID_FOR_SECS);
+            set_drive(&ctl, &id, |f| {
+                f.period_until = Some(lapsed);
+                true
+            })
+            .await?;
             let r = http
                 .post(format!("{token_url}/v1/dev/tick"))
                 .json(&json!({}))
@@ -339,18 +357,24 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
         || async {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
             // what the token server does once the owner's proof and payment are in
-            ctl.client
-                .execute(
-                    "update drives set status = 'restore_pending' where id = ? and status = 'archived'",
-                    args![id.clone()],
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            let from = archived_at.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            set_drive(&ctl, &id, |f| {
+                if f.status != "archived" {
+                    return false;
+                }
+                f.status = "restore_pending".into();
+                true
+            })
+            .await?;
+            let from = archived_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
             archive::import(&ctl, &id, &from, true, false)
                 .await
                 .map_err(|e| format!("{e:#}"))?;
-            let f = archive::facts(&ctl, &id).await.map_err(|e| format!("{e:#}"))?;
+            let f = archive::facts(&ctl, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
             expect(
                 f.status == "active",
                 format!("status {} after the import", f.status),
