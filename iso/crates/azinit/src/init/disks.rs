@@ -21,7 +21,7 @@ use crate::{initlog, initwarn};
 pub const DATA_ROOT: &str = "/data";
 
 pub fn block_devices() -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir("/sys/class/block")
+    let mut out: Vec<String> = std::fs::read_dir(CLASS_BLOCK)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
@@ -72,7 +72,15 @@ pub fn mounted_source(target: &str) -> Option<String> {
 
 /// The whole disk of a partition (`sda1` -> `sda`, `vda` -> `vda`, `nvme0n1p1` -> `nvme0n1`).
 pub(crate) fn parent_disk(dev: &str) -> String {
-    let p = Path::new("/sys/class/block").join(dev);
+    parent_disk_in(Path::new(CLASS_BLOCK), dev)
+}
+
+/// The kernel's list of block devices: a link per device, partitions included.
+pub(crate) const CLASS_BLOCK: &str = "/sys/class/block";
+
+/// [`parent_disk`] over the block class `class` (a fake tree in the tests).
+pub(crate) fn parent_disk_in(class: &Path, dev: &str) -> String {
+    let p = class.join(dev);
     if let Ok(real) = std::fs::read_link(&p) {
         if let Some(parent) = real.parent().and_then(|p| p.file_name()) {
             let parent = parent.to_string_lossy().to_string();

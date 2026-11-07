@@ -107,12 +107,8 @@ pub struct Kernel;
 
 impl Links for Kernel {
     fn index(&mut self, name: &str) -> Result<u32, String> {
-        let path = format!("/sys/class/net/{name}/ifindex");
-        crate::util::safe_fs::read_regular_string(std::path::Path::new(&path), 32)
-            .map_err(|e| format!("{name}: {e}"))?
-            .trim()
-            .parse()
-            .map_err(|e| format!("{name}: ifindex: {e}"))
+        let index = super::net::ifindex(name).map_err(|e| format!("{name}: {e}"))?;
+        u32::try_from(index).map_err(|_| format!("{name}: ifindex {index} is no index"))
     }
     fn exists(&mut self, name: &str) -> bool {
         std::path::Path::new(&format!("/sys/class/net/{name}")).exists()
@@ -365,6 +361,20 @@ mod tests {
 
     fn ifaces() -> Vec<String> {
         vec!["eth1".into(), "eth0".into()]
+    }
+
+    /// X-DELTA-NODE-INIT-1 (the sibling in the VLAN code): `Kernel::index`, which the VLAN's bring-up
+    /// asks for the uplink's index, on the kernel's own loopback. The `ifindex` file of an interface is a
+    /// sysfs text attribute, 4096 bytes long to `stat` and two bytes of text; the reader that refused a
+    /// file over 32 bytes refused it, so a vSwitch could never be made on a real kernel. Without a
+    /// sysfs the test says so and passes.
+    #[test]
+    fn x_delta_node_init_1_the_real_loopback_has_index_one() {
+        if !std::path::Path::new("/sys/class/net/lo/ifindex").exists() {
+            eprintln!("SKIPPED: no sysfs here");
+            return;
+        }
+        assert_eq!(Kernel.index("lo"), Ok(1));
     }
 
     #[test]

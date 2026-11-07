@@ -171,33 +171,52 @@ enum Entry {
     Nothing,
 }
 
-/// The number as the first line of a sysfs file.
-fn sysfs_number(path: &std::path::Path) -> Option<u64> {
-    crate::util::safe_fs::read_regular_string(path, 64)
-        // policy: a sysfs file that does not read leaves the volume's place unknown, which the
-        // choice of the booted volume takes as "does not match" and says so
-        .ok()?
-        .trim()
-        .parse()
-        // policy: the same, for a value that is no number
-        .ok()
+/// The most a sysfs number is read for: a dozen digits and the newline.
+const SYSFS_LINE_MAX: ByteSize = ByteSize::new(64);
+
+/// The number as the first line of a sysfs file. The size of the file is not asked: sysfs says
+/// every text attribute is a page (4096 bytes) long, so a reader that refused a file over its cap
+/// refused all of them and the booted volume was never found (X-DELTA-NODE-INIT-1). A file that is
+/// missing stays `NotFound`.
+fn sysfs_number(path: &std::path::Path) -> std::io::Result<u64> {
+    let line = crate::util::safe_fs::read_attr_line(path, SYSFS_LINE_MAX)?;
+    line.trim().parse().map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{}: {line:?} is no number ({e})", path.display()),
+        )
+    })
 }
 
-/// The place of the volume `dev` (`/dev/sda2`) on its disk, from sysfs; none for a device that is
-/// no partition (a whole-disk image) or whose files do not read.
-fn geometry_of(dev: &str) -> Option<Geometry> {
-    let name = dev.strip_prefix("/dev/")?;
-    let class = std::path::Path::new("/sys/class/block");
+/// The place of the volume `dev` (`/dev/sda2`) on its disk, from the sysfs block class `class`
+/// (`/sys/class/block`). `Ok(None)`: the device is no partition (a whole-disk image has no
+/// `partition` file), so the firmware's entry cannot name it. `Err`: a file that does not read,
+/// with its name.
+fn geometry_in(class: &std::path::Path, dev: &str) -> Result<Option<Geometry>, String> {
+    let name = dev
+        .strip_prefix("/dev/")
+        .ok_or_else(|| format!("{dev} is no device path"))?;
     let part = class.join(name);
-    let disk = disks::parent_disk(name);
-    Some(Geometry {
-        number: sysfs_number(&part.join("partition"))?,
-        start: ByteSize::new(sysfs_number(&part.join("start"))?).checked_mul(512)?,
-        len: ByteSize::new(sysfs_number(&part.join("size"))?).checked_mul(512)?,
-        block: ByteSize::new(sysfs_number(
-            &class.join(disk).join("queue/logical_block_size"),
-        )?),
-    })
+    let number = match sysfs_number(&part.join("partition")) {
+        Ok(n) => n,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let sectors = |file: &str| -> Result<ByteSize, String> {
+        let path = part.join(file);
+        let n = sysfs_number(&path).map_err(|e| e.to_string())?;
+        ByteSize::new(n)
+            .checked_mul(512)
+            .ok_or_else(|| format!("{}: {n} sectors is more than a disk holds", path.display()))
+    };
+    let disk = disks::parent_disk_in(class, name);
+    let block_file = class.join(disk).join("queue/logical_block_size");
+    Ok(Some(Geometry {
+        number,
+        start: sectors("start")?,
+        len: sectors("size")?,
+        block: ByteSize::new(sysfs_number(&block_file).map_err(|e| e.to_string())?),
+    }))
 }
 
 /// Reads `BootCurrent` and the entry it names from efivarfs, mounting it read-only first.
@@ -278,8 +297,43 @@ fn booted_among(esps: &[String], notes: &mut Vec<String>) -> Result<Booted, Stri
     let Some(b) = entry else {
         return Ok(Booted::Unknown);
     };
-    let geometries: Vec<Option<Geometry>> = esps.iter().map(|d| geometry_of(d)).collect();
-    let booted = pick_booted(&b, &geometries);
+    Ok(choose_booted(
+        &b,
+        esps,
+        std::path::Path::new(disks::CLASS_BLOCK),
+        notes,
+    ))
+}
+
+/// Which of the volumes `esps` the firmware's boot entry `b` names, by the places sysfs (the block
+/// class `class`) gives them. A volume whose place does not read is said, and then the entry
+/// cannot be matched for certain: a match among the others might be the old disk of the same
+/// layout while the booted one is the volume that did not read, so the choice is [`Booted::Unknown`]
+/// (the first volume is the main one, every volume is looked at).
+fn choose_booted(
+    b: &BootedPartition,
+    esps: &[String],
+    class: &std::path::Path,
+    notes: &mut Vec<String>,
+) -> Booted {
+    let mut unread = false;
+    let geometries: Vec<Option<Geometry>> = esps
+        .iter()
+        .map(|dev| match geometry_in(class, dev) {
+            Ok(place) => place,
+            Err(why) => {
+                unread = true;
+                notes.push(format!(
+                    "the place of {dev} on its disk could not be read ({why}): the volume that booted is not known"
+                ));
+                None
+            }
+        })
+        .collect();
+    if unread {
+        return Booted::Unknown;
+    }
+    let booted = pick_booted(b, &geometries);
     match &booted {
         Booted::Absent => notes.push(format!(
             "the firmware booted partition {} at block {}, which is none of the AZLINESP volumes ({})",
@@ -300,7 +354,7 @@ fn booted_among(esps: &[String], notes: &mut Vec<String>) -> Result<Booted, Stri
         )),
         Booted::One(_) | Booted::Unknown => {}
     }
-    Ok(booted)
+    booted
 }
 
 /// node.toml from fw_cfg or, failing that, a volume labelled `AZLINESP`. Neither needs the network.
@@ -1094,6 +1148,175 @@ admin = 9100
             matches!(read_node_toml(root.path()), OnVolume::Unreadable(_)),
             "a directory is no node.toml"
         );
+    }
+
+    /// A sysfs block class in a temporary directory, laid out as the kernel does: `class/<dev>` is
+    /// a link into `devices/pci0/block/<disk>[/<dev>]`, and every text attribute is a file that
+    /// `stat`s as one page (4096 bytes) whatever it holds.
+    struct FakeSysfs {
+        root: tempfile::TempDir,
+    }
+
+    impl FakeSysfs {
+        fn new() -> FakeSysfs {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("class")).unwrap();
+            std::fs::create_dir_all(root.path().join("devices/pci0/block")).unwrap();
+            FakeSysfs { root }
+        }
+
+        fn class(&self) -> std::path::PathBuf {
+            self.root.path().join("class")
+        }
+
+        /// The attribute file `path` holding `text`, a page long to `stat`.
+        fn attr(path: &std::path::Path, text: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_len(4096)
+                .unwrap();
+        }
+
+        /// The disk `name`, whose logical blocks are `block` bytes.
+        fn disk(&self, name: &str, block: u64) {
+            let dir = self.root.path().join("devices/pci0/block").join(name);
+            Self::attr(&dir.join("queue/logical_block_size"), &format!("{block}\n"));
+            std::os::unix::fs::symlink(
+                format!("../devices/pci0/block/{name}"),
+                self.class().join(name),
+            )
+            .unwrap();
+        }
+
+        /// The partition `part` of `disk`.
+        fn partition(&self, disk: &str, part: &str, number: u64, start: u64, sectors: u64) {
+            let dir = self
+                .root
+                .path()
+                .join("devices/pci0/block")
+                .join(disk)
+                .join(part);
+            Self::attr(&dir.join("partition"), &format!("{number}\n"));
+            Self::attr(&dir.join("start"), &format!("{start}\n"));
+            Self::attr(&dir.join("size"), &format!("{sectors}\n"));
+            std::os::unix::fs::symlink(
+                format!("../devices/pci0/block/{disk}/{part}"),
+                self.class().join(part),
+            )
+            .unwrap();
+        }
+    }
+
+    const ENTRY: BootedPartition = BootedPartition {
+        number: 2,
+        first_block: 4096,
+        blocks: 2_097_152,
+    };
+
+    /// X-DELTA-NODE-INIT-1 (WO-11): the old boot disk's ESP and this node's own are two volumes
+    /// labelled AZLINESP, and the firmware's entry names the second one. The places come from
+    /// sysfs files that `stat` as 4096 bytes and hold a dozen: the reader that refused a file over
+    /// 64 bytes found none of them, every place was unknown, the answer was always `Absent`, and
+    /// the old disk's node.toml (another node's identity) was read. Through `choose_booted`, the
+    /// function `booted_among` calls with the real `/sys/class/block`; a disk of 4096-byte blocks
+    /// is a match when the firmware counts in those blocks.
+    #[test]
+    fn x_delta_node_init_1_the_booted_volume_is_found_through_sysfs_files_that_stat_4096() {
+        let sys = FakeSysfs::new();
+        sys.disk("sda", 512);
+        sys.partition("sda", "sda2", 2, 8192, 2_097_152); // the old boot disk: another place
+        sys.disk("sdb", 512);
+        sys.partition("sdb", "sdb2", 2, 4096, 2_097_152); // this node's own
+        let esps = esps(&["/dev/sda2", "/dev/sdb2"]);
+        let mut notes = Vec::new();
+        assert_eq!(
+            choose_booted(&ENTRY, &esps, &sys.class(), &mut notes),
+            Booted::One(1),
+            "{notes:?}"
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // the place itself, in bytes
+        assert_eq!(
+            geometry_in(&sys.class(), "/dev/sdb2"),
+            Ok(Some(geometry(2, 4096, 2_097_152, 512)))
+        );
+        // a disk of 4096-byte blocks: the same bytes, the entry counts eight times fewer blocks
+        let big = FakeSysfs::new();
+        big.disk("nvme0n1", 4096);
+        big.partition("nvme0n1", "nvme0n1p2", 2, 4096, 2_097_152);
+        let entry4k = BootedPartition {
+            number: 2,
+            first_block: 512,
+            blocks: 262_144,
+        };
+        assert_eq!(
+            choose_booted(
+                &entry4k,
+                &["/dev/nvme0n1p2".to_string()],
+                &big.class(),
+                &mut notes
+            ),
+            Booted::One(0)
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-1: a whole-disk FAT image has no `partition` file and so no place the
+    /// firmware's entry could name: that is no failure and says nothing; the other volume is still
+    /// matched.
+    #[test]
+    fn x_delta_node_init_1_a_whole_disk_image_has_no_place_and_is_no_failure() {
+        let sys = FakeSysfs::new();
+        sys.disk("sda", 512); // a stick formatted whole: a disk with no partition
+        sys.disk("sdb", 512);
+        sys.partition("sdb", "sdb2", 2, 4096, 2_097_152);
+        assert_eq!(geometry_in(&sys.class(), "/dev/sda"), Ok(None));
+        let mut notes = Vec::new();
+        assert_eq!(
+            choose_booted(
+                &ENTRY,
+                &esps(&["/dev/sda", "/dev/sdb2"]),
+                &sys.class(),
+                &mut notes
+            ),
+            Booted::One(1)
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// X-DELTA-NODE-INIT-1: a place that does not read (a file that holds no number) is said with
+    /// the file's name, and the choice is then not made on the others alone: the volume that did
+    /// not read might be the booted one, and a match among the rest might be an old disk of the
+    /// same layout.
+    #[test]
+    fn x_delta_node_init_1_a_place_that_does_not_read_is_said_and_nothing_is_chosen() {
+        let sys = FakeSysfs::new();
+        sys.disk("sda", 512);
+        sys.partition("sda", "sda2", 2, 4096, 2_097_152);
+        sys.disk("sdb", 512);
+        sys.partition("sdb", "sdb2", 2, 4096, 2_097_152);
+        FakeSysfs::attr(
+            &sys.root.path().join("devices/pci0/block/sdb/sdb2/start"),
+            "abc\n",
+        );
+        let mut notes = Vec::new();
+        let booted = choose_booted(
+            &ENTRY,
+            &esps(&["/dev/sda2", "/dev/sdb2"]),
+            &sys.class(),
+            &mut notes,
+        );
+        assert_eq!(booted, Booted::Unknown, "{notes:?}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("/dev/sdb2") && notes[0].contains("start"),
+            "{notes:?}"
+        );
+        // a name that is no device path is an error, not a panic
+        assert!(geometry_in(&sys.class(), "sdb2").is_err());
     }
 
     #[test]

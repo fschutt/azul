@@ -15,8 +15,11 @@ use crate::{initlog, initwarn};
 
 pub use super::parse::Lease;
 
+/// The kernel's list of network interfaces: a directory per interface.
+pub(crate) const NET_CLASS: &str = "/sys/class/net";
+
 pub fn interfaces() -> Vec<String> {
-    std::fs::read_dir("/sys/class/net")
+    std::fs::read_dir(NET_CLASS)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
@@ -120,11 +123,27 @@ fn exists(e: &io::Error) -> bool {
     Errno::from_io_error(e) == Some(Errno::EXIST)
 }
 
-fn ifindex(iface: &str) -> io::Result<i32> {
-    std::fs::read_to_string(format!("/sys/class/net/{iface}/ifindex"))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ifindex"))
+/// The most the `ifindex` of an interface is read for: its digits and the newline.
+const IFINDEX_LINE_MAX: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(32);
+
+/// The index of the interface `iface`.
+pub(crate) fn ifindex(iface: &str) -> io::Result<i32> {
+    ifindex_in(std::path::Path::new(NET_CLASS), iface)
+}
+
+/// [`ifindex`] from the net class `class` (a fake tree in the tests). The file is read by its line
+/// and not by its size: sysfs says every text attribute is a page (4096 bytes) long, and a reader
+/// that refused a file over its cap refused every `ifindex` there is (X-DELTA-NODE-INIT-1's
+/// sibling: the VLAN's bring-up could never find its uplink). A file that is missing is `NotFound`.
+pub(crate) fn ifindex_in(class: &std::path::Path, iface: &str) -> io::Result<i32> {
+    let path = class.join(iface).join("ifindex");
+    let line = crate::util::safe_fs::read_attr_line(&path, IFINDEX_LINE_MAX)?;
+    line.trim().parse().map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {line:?} is no index ({e})", path.display()),
+        )
+    })
 }
 
 pub fn set_addr6(iface: &str, addr: Ipv6Addr, prefix: u8) -> io::Result<()> {
@@ -1097,3 +1116,29 @@ mod tests {
         );
     }
 }
+    /// X-DELTA-NODE-INIT-1 (the sibling in the VLAN code, and the IPv6 address path): the `ifindex` file
+    /// of an interface is a sysfs text attribute, 4096 bytes long to `stat` and two bytes of text. The
+    /// reader that refused a file over 32 bytes refused it. Through `ifindex_in`, which `ifindex` (and
+    /// with it the VLAN's `Kernel::index` and `set_addr6`) calls, on a file of that shape.
+    #[test]
+    fn x_delta_node_init_1_the_ifindex_of_an_interface_is_read_though_stat_says_a_page() {
+        let class = tempfile::tempdir().unwrap();
+        let dir = class.path().join("eth0");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("ifindex");
+        std::fs::write(&file, "2\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(4096)
+            .unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 4096, "the premise");
+        assert_eq!(ifindex_in(class.path(), "eth0").unwrap(), 2);
+        let missing = ifindex_in(class.path(), "eth9").unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        std::fs::write(&file, "two\n").unwrap();
+        let bad = ifindex_in(class.path(), "eth0").unwrap_err();
+        assert_eq!(bad.kind(), io::ErrorKind::InvalidData, "{bad}");
+    }
+
