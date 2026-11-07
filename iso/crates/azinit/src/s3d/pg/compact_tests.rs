@@ -787,7 +787,7 @@ async fn b6_3_a_reserved_place_refuses_other_starts_and_a_refused_start_gives_it
     let jobs = Jobs::default();
     let place = jobs.reserve(3).unwrap();
     assert_eq!(jobs.running(), Some(3));
-    let refused = jobs.reserve(5).err().expect("a second place is refused");
+    let refused = jobs.reserve(5).expect_err("a second place is refused");
     assert!(
         refused.contains("disk 3 is being compacted; one disk at a time"),
         "{refused}"
@@ -828,8 +828,7 @@ async fn rf25_the_place_lives_as_long_as_the_task_that_holds_it() {
     );
     let refused = jobs
         .reserve(5)
-        .err()
-        .expect("refused while the job's task lives");
+        .expect_err("refused while the job's task lives");
     assert!(
         refused.contains("disk 3 is being compacted; one disk at a time"),
         "{refused}"

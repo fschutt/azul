@@ -600,30 +600,32 @@ mod tests {
         ];
         let (client, requests) = recorder(None);
         commit_fold(&client, &fold).await.unwrap();
-        let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 1, "one request for the whole fold");
-        let batch = &sent[0]["requests"][0];
-        assert_eq!(
-            batch["type"], "batch",
-            "a transaction, not one execute per statement"
-        );
-        let sql: Vec<&str> = batch["batch"]["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s["stmt"]["sql"].as_str().unwrap())
-            .collect();
-        assert!(sql[0].starts_with("BEGIN"), "{sql:?}");
-        assert_eq!(
-            &sql[1..4],
-            [
-                "insert into event_rollups(day) values(?)",
-                "insert into event_rollups(day) values(?)",
-                "delete from node_events where id in (1,2,3)",
-            ]
-        );
-        assert_eq!(&sql[4..], ["COMMIT", "ROLLBACK"], "{sql:?}");
-        drop(sent);
+        {
+            // the guard lives in this block, not across the await below
+            let sent = requests.lock().unwrap();
+            assert_eq!(sent.len(), 1, "one request for the whole fold");
+            let batch = &sent[0]["requests"][0];
+            assert_eq!(
+                batch["type"], "batch",
+                "a transaction, not one execute per statement"
+            );
+            let sql: Vec<&str> = batch["batch"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["stmt"]["sql"].as_str().unwrap())
+                .collect();
+            assert!(sql[0].starts_with("BEGIN"), "{sql:?}");
+            assert_eq!(
+                &sql[1..4],
+                [
+                    "insert into event_rollups(day) values(?)",
+                    "insert into event_rollups(day) values(?)",
+                    "delete from node_events where id in (1,2,3)",
+                ]
+            );
+            assert_eq!(&sql[4..], ["COMMIT", "ROLLBACK"], "{sql:?}");
+        }
         // the delete fails: the fold fails, and its upserts are not left to be counted twice
         let (client, _) = recorder(Some(2));
         let failed = commit_fold(&client, &fold).await;
