@@ -84,31 +84,44 @@ fn rf31_flash_of_a_cancelled_run_starts_nothing() {
 
 /// The order of the places in `flash`: the first before anything, one after the wait, one before
 /// each copy's successor and the last immediately before the script that formats the disks. A cut
-/// between two steps is a stop, never the start of the next one.
+/// between two steps is a stop, never the start of the next one. Read through the lexer, tests and
+/// comments out.
 #[test]
 fn rf31_flash_asks_before_the_wait_each_copy_and_the_script_in_that_order() {
-    let src = include_str!("fleet.rs");
-    let body = src.split("pub fn flash(").nth(1).expect("flash");
-    let body = body
-        .split("\n/// How long the copy of the disk image")
-        .next()
-        .unwrap();
-    let flat: String = body.split_whitespace().collect();
-    let at = |needle: &str, from: usize| {
-        flat[from..]
-            .find(needle)
-            .map(|i| i + from)
-            .unwrap_or_else(|| panic!("flash no longer has {needle} after {from}"))
+    use azlin_proto::pins::{gate, source};
+    let text = std::fs::read_to_string(gate::repo().join("iso/crates/azctl/src/ctl/fleet.rs"))
+        .expect("fleet.rs");
+    let toks = source::without_tests(&source::lex(&text));
+    let items = source::items(&toks);
+    let flash = items
+        .iter()
+        .find(|i| i.owner.is_none() && i.name == "flash")
+        .expect("flash");
+    let t = &flash.toks;
+    // the token after `from` that starts `ctx :: checkpoint`
+    let ask = |from: usize| -> usize {
+        (from..t.len().saturating_sub(3))
+            .find(|&i| {
+                t[i].is_ident("ctx")
+                    && t[i + 1].is_punct(':')
+                    && t[i + 2].is_punct(':')
+                    && t[i + 3].is_ident("checkpoint")
+            })
+            .unwrap_or_else(|| panic!("flash asks no more after token {from}"))
     };
-    let ask = "crate::ctx::checkpoint()?;";
-    let first = at(ask, 0);
-    let wait = at("wait_ssh(ip,Secs::new(600))?;", first);
-    let after_wait = at(ask, wait);
-    let image = at("copy_image.args(&opts)", after_wait);
-    let before_toml = at(ask, image);
-    let toml = at("copy_toml.args(&opts)", before_toml);
-    let before_script = at(ask, toml);
-    let script = at("provision.args(&opts)", before_script);
+    let call = |name: &str, from: usize| -> usize {
+        (from..t.len())
+            .find(|&i| t[i].is_ident(name))
+            .unwrap_or_else(|| panic!("flash no longer has {name} after token {from}"))
+    };
+    let first = ask(0);
+    let wait = call("wait_ssh", first);
+    let after_wait = ask(wait);
+    let image = call("copy_image", after_wait);
+    let before_toml = ask(image);
+    let toml = call("copy_toml", before_toml);
+    let before_script = ask(toml);
+    let script = call("provision", before_script);
     assert!(
         first < wait && wait < after_wait && after_wait < image,
         "ask, wait, ask, copy the image"
@@ -117,10 +130,11 @@ fn rf31_flash_asks_before_the_wait_each_copy_and_the_script_in_that_order() {
         image < before_toml && before_toml < toml && toml < before_script && before_script < script,
         "ask before node.toml and before the script"
     );
-    // and nothing sits between the last question and the script's start
+    // and nothing sits between the last question and the script's start: `ctx::checkpoint()?;`
+    // is eight tokens
     assert!(
-        flat[before_script..script].len() < 60,
-        "{}",
-        &flat[before_script..script]
+        script - before_script <= 10,
+        "{} tokens between the last question and the script",
+        script - before_script
     );
 }

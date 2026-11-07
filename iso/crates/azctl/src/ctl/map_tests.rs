@@ -1167,24 +1167,6 @@ fn wo_9_an_epoch_that_cannot_be_kept_is_a_warning_and_stands_published() {
     });
 }
 
-/// WO-9, the class: the command layer publishes an epoch through `map::publish_keeping` (or
-/// `map apply`, or `rotate_and_resign`), never by `map::publish`, which keeps nothing. The dev
-/// stack's own state (`dev.rs`, `devsim.rs`) is the one place that publishes without keeping.
-#[test]
-fn wo_9_the_command_layer_publishes_epochs_through_publish_keeping() {
-    for (file, text) in [
-        ("mod.rs", include_str!("mod.rs")),
-        ("setup.rs", include_str!("setup.rs")),
-        ("mapedit.rs", include_str!("mapedit.rs")),
-        ("servers.rs", include_str!("servers.rs")),
-    ] {
-        assert!(
-            !text.contains("map::publish("),
-            "{file} publishes an epoch without keeping it on this computer"
-        );
-    }
-}
-
 /// TESTREVIEW27 (mapedit_tests.rs:516): `map apply` publishes the draft its preview showed, or
 /// nothing. A draft changed after the preview (another window, a second operator) is refused
 /// before anything is signed or published; the draft as it is now is not refused for that.

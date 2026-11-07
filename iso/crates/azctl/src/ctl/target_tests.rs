@@ -1163,6 +1163,33 @@ fn m9_node_rescue_plans_under_dry_run_and_names_its_result() {
     });
 }
 
+/// REVIEW28 WO-9, the class: the command layer publishes an epoch through `map::publish_keeping`
+/// (or `map apply`, or `rotate_and_resign`), never by `map::publish`, which keeps nothing. Read
+/// through the lexer, tests and comments out. The dev stack's own state (`dev.rs`, `devsim.rs`)
+/// is the one place that publishes without keeping, on purpose, and is not read here.
+#[test]
+fn wo_9_the_command_layer_publishes_epochs_through_publish_keeping() {
+    use azlin_proto::pins::{gate, source};
+    let planted = source::lex("fn f() { super::map::publish(&ctl, &row).await?; }");
+    assert!(source::has_path(&planted, "map", "publish"));
+    let kept = source::lex("fn f() { map::publish_keeping(&ctl, &e, &row).await?; }");
+    assert!(!source::has_path(&kept, "map", "publish"));
+    let dir = gate::repo().join("iso/crates/azctl/src/ctl");
+    for file in ["mod.rs", "setup.rs", "mapedit.rs", "servers.rs"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let toks = source::without_tests(&source::lex(&text));
+        assert!(
+            toks.len() > 200,
+            "{file}: the scan read {} tokens",
+            toks.len()
+        );
+        assert!(
+            !source::has_path(&toks, "map", "publish"),
+            "{file} publishes an epoch without keeping it on this computer"
+        );
+    }
+}
+
 /// The claim a run makes before it resets a server carries whether a node of the command sat on
 /// it: the fact `flash` lifts the script's wall with.
 #[test]
