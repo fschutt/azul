@@ -24,10 +24,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_proto::budget::{Budget, Meter, Over};
+use azlin_proto::budget::{Budget, Over};
 use azlin_proto::raft::Locator;
 use azlin_proto::rpc;
-use azlin_proto::units::{deadline_for, ByteSize, Millis, Secs, Throughput};
+use azlin_proto::units::{deadline_for, ByteSize, Secs, Throughput};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -36,6 +36,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use super::control::Control;
+pub use crate::util::budget::{collect_metered, BodyError};
 pub use caller::Peer;
 pub use tls::Pins;
 
@@ -161,19 +162,6 @@ pub const RPC_BODY: Budget = Budget {
     max: ByteSize::new(RPC_BODY_MAX as u64),
 };
 
-/// How often a body that sends nothing is looked at ([`Meter::waited`]).
-const BODY_TICK: Duration = Duration::from_secs(1);
-
-/// Why [`collect_metered`] did not give the whole body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BodyError {
-    /// The body went over its budget: more bytes than allowed, silent for too long, too slow, or
-    /// too long in all.
-    Over(Over),
-    /// The body itself failed (a connection that broke off, a frame that does not parse).
-    Broken(String),
-}
-
 impl BodyError {
     /// The status a peer is answered with: 413 for a body too big, 408 for one too slow, silent or
     /// long; 400 for one that broke.
@@ -184,47 +172,6 @@ impl BodyError {
                 StatusCode::REQUEST_TIMEOUT
             }
             BodyError::Broken(_) => StatusCode::BAD_REQUEST,
-        }
-    }
-}
-
-impl std::fmt::Display for BodyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BodyError::Over(over) => {
-                write!(f, "the request body went over its budget: {}", over.name())
-            }
-            BodyError::Broken(why) => write!(f, "the request body broke: {why}"),
-        }
-    }
-}
-
-/// Reads a body under a [`Budget`] (ARCH28 RF30 4a): at most its `max` bytes, never silent for its
-/// `idle`, no slower than its `floor` once the `grace` has passed, and done within its `total`.
-/// The first thing that fails ends it. `collect_capped` bounds the size alone.
-pub async fn collect_metered<B>(mut body: B, budget: Budget) -> Result<Bytes, BodyError>
-where
-    B: http_body::Body<Data = Bytes> + Unpin,
-    B::Error: std::fmt::Display,
-{
-    let started = tokio::time::Instant::now();
-    let now = || Millis::from_duration(started.elapsed());
-    let mut meter = Meter::new(budget, now());
-    let mut got: Vec<u8> = Vec::new();
-    loop {
-        match tokio::time::timeout(BODY_TICK, body.frame()).await {
-            Ok(Some(Ok(frame))) => {
-                // trailers carry no bytes: nothing moved
-                if let Ok(data) = frame.into_data() {
-                    let n = ByteSize::new(u64::try_from(data.len()).unwrap_or(u64::MAX));
-                    meter.took(n, now()).map_err(BodyError::Over)?;
-                    got.extend_from_slice(&data);
-                }
-            }
-            Ok(Some(Err(e))) => return Err(BodyError::Broken(e.to_string())),
-            Ok(None) => return Ok(Bytes::from(got)),
-            // a tick with nothing: silent too long, too long in all, or too slow
-            Err(_) => meter.waited(now()).map_err(BodyError::Over)?,
         }
     }
 }
