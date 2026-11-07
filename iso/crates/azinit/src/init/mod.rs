@@ -635,6 +635,11 @@ fn await_config_from(
 }
 
 /// How long the boot waits for the disk worker to mount the disks (the worker goes on after that).
+/// A pass of twelve data disks can take longer (a mount may take 120 s, one after another), and a
+/// disk that mounts after s3d started is opened by s3d's look every 30 seconds
+/// (`s3d::disks::adopt_loop`, X-DELTA-NODE-INIT-24): its placed disk counts out only if it is still
+/// not mounted ten minutes after s3d started. The metadata SSD is mounted first, so it is there when
+/// s3d starts.
 const BOOT_DISKS_LIMIT: Duration = Duration::from_secs(600);
 
 /// Follows the kernel's table of mounts: the data disks mounted now are the ones s3d is started

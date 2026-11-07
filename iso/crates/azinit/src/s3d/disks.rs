@@ -16,8 +16,8 @@
     )
 )]
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -77,6 +77,16 @@ pub enum Report<'a> {
 }
 
 impl DiskOps {
+    /// The turn for a look at the disks init mounted late ([`adopt_loop`]): the rescan's key, so the
+    /// look never runs beside a rescan (which finds the disks as it left them, X-AR1-16, and would
+    /// find the ones the look opened a moment ago not new). None while a rescan runs: the look comes
+    /// again in 30 seconds.
+    fn late_look_turn(&self) -> Option<Running<&'static str>> {
+        self.one
+            .begin(RESCAN, "the look for late-mounted disks")
+            .ok()
+    }
+
     /// A rebalance began at `started_at`: it shows as running from its first move on.
     pub fn begin_rebalance(&self, started_at: i64) {
         *self
@@ -661,6 +671,137 @@ fn welcome_back(node: &Node, id: u32) {
     );
     node.pg.scrub.request(id, true);
     node.pg.repair_now(Some(super::pg::Focus::Disk(id)));
+}
+
+/// How often the node looks for data disks init mounted after this process started.
+const ADOPT_EVERY: Duration = Duration::from_secs(30);
+
+/// Whether the kernel's table of mounts (`/proc/self/mounts`, `mounts`) lists `dir` as an XFS mount.
+fn mounted_xfs(mounts: &str, dir: &Path) -> bool {
+    let target = dir.to_string_lossy();
+    mounts.lines().any(|l| {
+        let mut f = l.split_whitespace();
+        f.next();
+        f.next() == Some(&*target) && f.next() == Some("xfs")
+    })
+}
+
+/// The data disks init says it mounted (`answer`) that this process never had open (`ever`), as
+/// (label, directory): the directory is next to a disk it has open (`roots` are the directories those
+/// sit in) and the kernel's table of mounts (`mounts`) lists it as an XFS mount. The label list says
+/// which disks init considers its own and finished (mounted, given to s3d, tuned); the table is
+/// what keeps a stale list from opening a directory with nothing mounted on it - the RAM root under
+/// an unmounted disk's mount point, where the disk's files would be written and then hidden.
+fn adoptable(
+    answer: &super::health::LabelsAnswer,
+    ever: &dyn Fn(&str) -> bool,
+    roots: &[PathBuf],
+    mounts: &str,
+) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for d in &answer.disks {
+        if d.state != super::health::LabelState::Mounted
+            || !super::store::is_data_dir_name(&d.label)
+            || ever(&d.label)
+            || out.iter().any(|(l, _)| *l == d.label)
+        {
+            continue;
+        }
+        let dir = roots
+            .iter()
+            .map(|r| r.join(&d.label))
+            .find(|dir| mounted_xfs(mounts, dir));
+        if let Some(dir) = dir {
+            out.push((d.label.clone(), dir));
+        }
+    }
+    out
+}
+
+/// Opens the data disks init mounted after this process started ([`adoptable`]) in `store`: the
+/// labels of the disks opened. The first pass of init's disk reconcilers mounts the data disks one
+/// after another, s3d is started when it ends or after ten minutes, and a disk that mounted later was
+/// mounted and unseen: s3d opened only what the `--data-dir` arguments of its start named, and a
+/// rescan came from an operator. Its placed disk counted `Down` from s3d's start and out after ten
+/// minutes, and rebuilding began for a disk that sat mounted (X-DELTA-NODE-INIT-24). One that was
+/// open and let go of (evacuated, released) is not adopted again whatever init lists.
+fn adopt_into(
+    store: &super::store::Store,
+    answer: &super::health::LabelsAnswer,
+    mounts: &str,
+) -> Vec<String> {
+    let roots: Vec<PathBuf> = store
+        .disks()
+        .iter()
+        .filter_map(|d| d.dir.parent().map(Path::to_path_buf))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut added = Vec::new();
+    for (label, dir) in adoptable(answer, &|l| store.ever_had(l), &roots, mounts) {
+        match store.add_disk(&dir) {
+            Ok(l) => added.push(l),
+            // opened meanwhile by an operator's rescan
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // not opened (the mount is not given to s3d yet, say): the next look tries again
+            Err(e) => {
+                log::warn!(target: "azlin::disk", "{label}: init mounted it and it does not open: {e}")
+            }
+        }
+    }
+    added
+}
+
+/// One look for late-mounted data disks in `store`: init's list of the labels (the readings
+/// directory `health_dir`) and the kernel's table of mounts (`mounts`), both read here, and
+/// [`adopt_into`]. Nothing without init (process mode, or init has not looked yet): there is no
+/// list. The labels of the disks opened.
+fn adopt_once_in(store: &super::store::Store, health_dir: &Path, mounts: &Path) -> Vec<String> {
+    let Some(answer) = super::inventory::labels_answer_in(health_dir) else {
+        return Vec::new();
+    };
+    let table = match std::fs::read_to_string(mounts) {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!(target: "azlin::disk", "{} does not read ({e}): a disk init mounted late is not adopted", mounts.display());
+            return Vec::new();
+        }
+    };
+    adopt_into(store, &answer, &table)
+}
+
+/// [`adopt_once_in`] on this node: the real readings, an event for each disk opened.
+fn adopt_once(node: &Node) {
+    let added = adopt_once_in(
+        &node.store,
+        Path::new(super::health::HEALTH_DIR),
+        Path::new("/proc/self/mounts"),
+    );
+    for l in &added {
+        log::warn!(target: "azlin::disk_added", "disk {l} added: init mounted it after this process started");
+    }
+    if !added.is_empty() {
+        // the report lists the disks, so a late one is news
+        node.inventory_due.notify_one();
+    }
+}
+
+/// Looks every [`ADOPT_EVERY`] for data disks init mounted after this process started and opens
+/// them ([`adopt_into`]); the placed store opens its disk for them in its own loop
+/// ([`super::placed::open_new_disks`]). Not while the node drains.
+pub async fn adopt_loop(node: Arc<Node>) {
+    loop {
+        if !node.draining.load(Ordering::Relaxed) {
+            if let Some(_turn) = node.disks.late_look_turn() {
+                // opening a disk reads its index: off the async threads
+                let n = node.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || adopt_once(&n)).await {
+                    log::warn!(target: "azlin::disk", "the look for late-mounted disks: {e}");
+                }
+            }
+        }
+        tokio::time::sleep(ADOPT_EVERY).await;
+    }
 }
 
 /// The longest init may take to answer a rescan: mounting the new data disks and reading every

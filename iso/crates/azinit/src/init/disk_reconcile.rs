@@ -4,14 +4,18 @@
 //! meta.db on the HDDs until the next reboot, however many times s3d restarts", and "a later
 //! fallback to tmpfs is final for that boot".
 //!
-//! Four reconcilers, ticked in the order of the old boot (the first pass IS the old boot), by
-//! [`DiskReconcilers::pass`], a job of the disk worker:
+//! Four reconcilers, ticked by [`DiskReconcilers::pass`], a job of the disk worker (the first pass
+//! IS the old boot, except that the SSD is mounted first - X-DELTA-NODE-INIT-24: the data disks are
+//! mounted one after another, a mount may take 120 s, and an SSD behind twelve of them was behind
+//! the ten minutes after which s3d starts without it and keeps its metadata on the HDDs until its
+//! next restart; the SSD has no data disk to wait for):
 //!
-//! - [`DataMounts`]: mounts the data disks the devices show. Only in the boot window (120 s) does a
-//!   disk that enumerates late get mounted by its appearance; after it a disk is added by the
-//!   operator's rescan, because s3d would not know of one that appeared by itself.
 //! - [`MetaMount`]: mounts the metadata SSD when it is there. With node.toml's `[meta] dir` set it
 //!   keeps waiting for it.
+//! - [`DataMounts`]: mounts the data disks the devices show. Only in the boot window (120 s) does a
+//!   disk that enumerates late get mounted by its appearance; after it a disk is added by the
+//!   operator's rescan. s3d learns of a disk mounted after its start from the labels this publishes
+//!   (its look every 30 s, `s3d::disks::adopt_loop`).
 //! - [`BlankDisks`]: writes the list of blank disks s3d offers to format; again, if the write failed.
 //! - [`LogRing`]: puts the log ring on the first data disk that is mounted and is not being
 //!   evacuated, whenever it is on tmpfs; a disk it failed on gets it back after a wait that doubles.
@@ -405,11 +409,11 @@ impl<P: Ports> DiskReconcilers<P> {
     /// Reconcilers over `ports`, their boot window beginning at `began`.
     pub fn with(ports: P, uid: u32, expects_meta: bool, began: Instant) -> DiskReconcilers<P> {
         let runner = Runner::new(PACE, began)
-            .with(DataMounts::new())
             .with(MetaMount {
                 expected: expects_meta,
                 not_before: None,
             })
+            .with(DataMounts::new())
             .with(BlankDisks { published: false })
             .with(LogRing::new());
         DiskReconcilers {
@@ -446,7 +450,7 @@ impl<P: Ports> DiskReconcilers<P> {
         self.try_inner().and_then(|g| g.runner.next_due())
     }
 
-    /// One pass at `now`: every reconciler that is due, in the order of the old boot. The first
+    /// One pass at `now`: every reconciler that is due, in the order of the module doc. The first
     /// pass is the boot's. It touches the disks, so it is a job of the disk worker.
     pub fn pass(&self, now: Instant) -> Vec<(&'static str, Progress)> {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -683,6 +687,29 @@ mod tests {
         assert_eq!(fake.calls("mount_meta"), 1);
     }
 
+    /// X-DELTA-NODE-INIT-24: the metadata SSD is mounted before the data disks. The data disks are
+    /// mounted one after another (a mount may take 120 s), the SSD came after the last of them, and
+    /// on a pass that outlasted the ten minutes s3d waits for it started without the SSD and kept its
+    /// metadata on the HDDs until its next restart. RED by reasoning: on the old code the call log of
+    /// the first pass has `mount_data` before `mount_meta`.
+    #[test]
+    fn x_delta_node_init_24_the_first_pass_mounts_the_metadata_ssd_before_the_data_disks() {
+        let (fake, recs, t0) = node(true);
+        fake.add("nvme0n1", Some("azlin-meta"));
+        recs.pass(t0);
+        let calls = fake.st().calls.clone();
+        let at = |prefix: &str| calls.iter().position(|c| c.starts_with(prefix));
+        let (meta, data) = (at("mount_meta:"), at("mount_data:"));
+        assert!(meta.is_some() && data.is_some(), "{calls:?}");
+        assert!(meta < data, "the SSD first: {calls:?}");
+        assert!(fake.st().meta_mounted);
+        assert_eq!(
+            fake.st().mounted,
+            ["/data/azlin-data0", "/data/azlin-data1"],
+            "and the data disks all the same"
+        );
+    }
+
     /// A node.toml without `[meta] dir` does not wait for an SSD that is not there, but an SSD that
     /// is there is mounted all the same (the old boot did).
     #[test]
@@ -861,9 +888,9 @@ mod tests {
         assert_eq!(fake.calls("publish_blank"), 3);
     }
 
-    /// The first pass runs the four reconcilers in the order of the old boot (data disks, metadata
-    /// SSD, blank disks, log ring), and the main loop asks `due` and `next_due` without waiting for
-    /// a pass that runs.
+    /// The first pass runs the four reconcilers in the order of the old boot, except that the SSD
+    /// comes first (X-DELTA-NODE-INIT-24: metadata SSD, data disks, blank disks, log ring), and the
+    /// main loop asks `due` and `next_due` without waiting for a pass that runs.
     #[test]
     fn the_first_pass_is_the_old_boot_in_its_order_and_the_loop_can_ask_when_the_next_is_due() {
         let (fake, recs, t0) = node(true);
@@ -872,7 +899,7 @@ mod tests {
         let names: Vec<&str> = done.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
-            ["data disks", "metadata SSD", "blank disks", "log ring"]
+            ["metadata SSD", "data disks", "blank disks", "log ring"]
         );
         let calls = fake.st().calls.clone();
         let at = |what: &str| calls.iter().position(|c| c.starts_with(what));

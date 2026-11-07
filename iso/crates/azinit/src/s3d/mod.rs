@@ -2304,6 +2304,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // group's hourly snapshot and checks
     tokio::spawn(placed::placed_loop(node.clone()));
     tokio::spawn(placed::care_loop(node.clone()));
+    // the data disks init mounted after this process started (X-DELTA-NODE-INIT-24)
+    tokio::spawn(disks::adopt_loop(node.clone()));
     // the metadata group's liveness overlay: own disks, and the leader's view of the others
     tokio::spawn(placed::liveness_loop(node.clone()));
     // the off-site copy of the one-server stage, when node.toml names a target

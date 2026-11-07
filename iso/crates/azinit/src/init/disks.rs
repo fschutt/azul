@@ -187,6 +187,13 @@ pub fn mount_data_from(census: &Census, uid: u32, returning: &[String]) -> Vec<S
     for (label, dev) in plan {
         let target = format!("{DATA_ROOT}/{label}");
         if is_mounted(&target) == Some(true) {
+            // a mount whose call gave up ("it may still finish") and then finished was never given
+            // to s3d nor tuned: the next pass found it mounted and went on
+            if finish_late_mount(&target, uid, give_to, PROBE_LIMIT) == Some(true) {
+                tune(&parent_disk(&dev));
+                initwarn!("{target}: it finished mounting after the call that made it gave up; given to s3d and tuned now");
+                mounts.push(target);
+            }
             continue;
         }
         if let Err(e) = std::fs::create_dir_all(&target) {
@@ -222,6 +229,47 @@ pub fn mount_data_from(census: &Census, uid: u32, returning: &[String]) -> Vec<S
         }
     }
     mounts
+}
+
+/// Gives the root of the mount at `target` to `uid` (s3d) unless it is its already: whether it did.
+fn give_to(target: &str, uid: u32) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::metadata(target)?.uid() == uid {
+        return Ok(false);
+    }
+    sys::chown(target, uid, uid)?;
+    Ok(true)
+}
+
+/// A data disk found mounted at `target` whose mount nobody gave to s3d: the call that made the mount
+/// gave up after [`MOUNT_LIMIT`] ("it may still finish") and the chown and the queue tuning that
+/// follow a mount were never made, and the next pass found it mounted and went on - s3d could not
+/// write to it (X-DELTA-NODE-INIT-24; B7-6). Its root's owner says. `give` gives it to `uid` unless
+/// it is its already, bounded by `limit` (a disk that took that long to mount may hang on a stat):
+/// `Some(true)` when it was given now and wants its tuning, `Some(false)` when it was s3d's,
+/// `None` when that could not be told (said).
+fn finish_late_mount(
+    target: &str,
+    uid: u32,
+    give: fn(&str, u32) -> std::io::Result<bool>,
+    limit: std::time::Duration,
+) -> Option<bool> {
+    let at = target.to_string();
+    match sys::run_bounded(&mount_key("owner", target), "owner", limit, move || {
+        give(&at, uid)
+    }) {
+        Bounded::Done(Ok(given)) => Some(given),
+        Bounded::Done(Err(e)) => {
+            initwarn!("{target}: its owner is not known and it is not given to s3d: {e}");
+            None
+        }
+        other => {
+            if let Some(said) = other.unanswered(target, limit) {
+                initwarn!("{said}; not given to s3d now");
+            }
+            None
+        }
+    }
 }
 
 /// The data disks to mount, `(label, device)` in label order, from the probed `(label, device)`
@@ -708,6 +756,58 @@ pub fn unmount_all(mounts: &[String]) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// X-DELTA-NODE-INIT-24 (B7-6): a mount whose call gave up after `MOUNT_LIMIT` ("it may still
+    /// finish") and then finished was never given to s3d nor tuned - the chown and the tuning follow
+    /// the mount in the caller - and the next pass found it mounted and went on, so s3d could not
+    /// write to the disk. A pass that finds a data disk mounted looks at the owner of its root and
+    /// gives it to s3d when it is not its (bounded: a disk that took that long may hang on a stat).
+    /// RED by reasoning: `finish_late_mount` and `give_to` do not exist on the old code, which
+    /// `continue`d at a mounted target.
+    #[test]
+    fn x_delta_node_init_24_a_mount_that_finished_after_its_call_gave_up_is_given_to_s3d() {
+        fn another_owner(_: &str, _: u32) -> std::io::Result<bool> {
+            Ok(true)
+        }
+        fn s3ds_already(_: &str, _: u32) -> std::io::Result<bool> {
+            Ok(false)
+        }
+        fn unreadable(_: &str, _: u32) -> std::io::Result<bool> {
+            Err(std::io::Error::from_raw_os_error(5))
+        }
+        fn hangs(_: &str, _: u32) -> std::io::Result<bool> {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(true)
+        }
+        let limit = Duration::from_millis(100);
+        let target = "/data/azlin-data71";
+        assert_eq!(
+            finish_late_mount(target, 1000, another_owner, limit),
+            Some(true),
+            "given now: tune it"
+        );
+        assert_eq!(
+            finish_late_mount(target, 1000, s3ds_already, limit),
+            Some(false),
+            "s3d's already: nothing to do"
+        );
+        assert_eq!(
+            finish_late_mount(target, 1000, unreadable, limit),
+            None,
+            "an owner that cannot be told is no owner that is s3d's"
+        );
+        assert_eq!(
+            finish_late_mount("/data/azlin-data72", 1000, hangs, limit),
+            None,
+            "a stat that hangs costs the limit, once"
+        );
+        // the real step: a directory its owner already owns is left alone, one that is not there is
+        // an error (said), not a disk given away
+        let dir = tempfile::tempdir().unwrap();
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(dir.path()).unwrap());
+        assert_eq!(give_to(&dir.path().to_string_lossy(), uid).unwrap(), false);
+        assert!(give_to(&dir.path().join("none").to_string_lossy(), uid).is_err());
+    }
 
     /// R01: a disk is mounted by its label, never by the order the disks appear. Two devices
     /// with one label (a data label or the metadata SSD's) mount neither, and say so; before,

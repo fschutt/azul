@@ -142,6 +142,9 @@ impl Disk {
 pub struct Store {
     /// The open disks in label order. `add_disk` and `remove_disk` change the list at runtime.
     disks: RwLock<Vec<Arc<Disk>>>,
+    /// The labels of every disk this process has opened, removed ones included: a disk let go of
+    /// (evacuated, released) is not a disk that "appeared after start" ([`Store::ever_had`]).
+    ever: Mutex<std::collections::BTreeSet<String>>,
     /// The chaos test hooks, shared with every disk's writer.
     pub faults: Arc<Faults>,
     /// The volume size limit, for disks added later.
@@ -220,6 +223,7 @@ impl Store {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no data disks"));
         }
         Ok(Store {
+            ever: Mutex::new(disks.iter().map(|d| d.label.clone()).collect()),
             disks: RwLock::new(disks),
             faults,
             max_volume_bytes,
@@ -247,7 +251,20 @@ impl Store {
         }
         disks.push(Arc::new(disk));
         disks.sort_by(|a, b| a.label.cmp(&b.label));
+        self.ever
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(label.clone());
         Ok(label)
+    }
+
+    /// Whether this process has opened a disk of this label, whether it is open now or was let go of
+    /// (evacuated, released): the node's own memory of the disks it has had.
+    pub fn ever_had(&self, label: &str) -> bool {
+        self.ever
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(label)
     }
 
     /// Looks next to the known disks for `azlin-data<N>` directories that are not open yet and
