@@ -163,10 +163,24 @@ fn config_u64(node: &Node, key: &str) -> Option<u64> {
     node.control.get().config(key).and_then(|v| v.parse().ok())
 }
 
+/// How many log entries a node may be behind its leader and still count as caught up.
+const CATCH_UP_SLACK: u64 = 64;
+
+/// Whether a node that applied `mine` entries is within [`CATCH_UP_SLACK`] of a leader that applied
+/// `leader_applied`.
+pub(crate) fn within_slack(leader_applied: u64, mine: u64) -> bool {
+    leader_applied <= mine.saturating_add(CATCH_UP_SLACK)
+}
+
 /// This node knows a leader, is in its membership and applied about what the leader did: the state
-/// machine it audits against is the block's (a newcomer before its snapshot has an empty one).
-async fn caught_up_with_leader(node: &Node) -> bool {
+/// machine it audits against is the block's (a newcomer before its snapshot has an empty one). The
+/// answer the slot audit waits for and HeadBucket's usage proof is signed on (REVIEW28 B5-5).
+pub(crate) async fn caught_up_with_leader(node: &Node) -> bool {
     let m = node.raft.metrics();
+    // a core a storage failure stopped keeps its last leader in the metrics (R04)
+    if m.running_state.is_err() {
+        return false;
+    }
     let Some(leader) = m.current_leader else {
         return false;
     };
@@ -182,7 +196,7 @@ async fn caught_up_with_leader(node: &Node) -> bool {
     }
     let mine = m.last_applied.map(|l| l.index).unwrap_or(0);
     match node.cluster.ping(leader).await {
-        Ok(p) => p.applied <= mine.saturating_add(64),
+        Ok(p) => within_slack(p.applied, mine),
         Err(_) => false,
     }
 }
@@ -1376,6 +1390,26 @@ pub(crate) fn smart_of(read: Read<azlin_proto::disklife::health::DiskHealth>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REVIEW28 B5-5: HeadBucket signed the drive's usage from the answering node's own meta.db with
+    /// a fresh timestamp even when that node was behind, and the token server takes the statement
+    /// for a downgrade. It signs only when the node is within the slack of what its leader
+    /// applied (asked of the leader: `/health`'s own check compares with the node's OWN last log
+    /// entry and sees no lag). The rule of the comparison, at its edges. (The proof's wiring in
+    /// HeadBucket needs a node: `head_bucket` passes the answer of `caught_up_with_leader` to
+    /// `current.then_some(proof)`, and no test runs a handler.)
+    #[test]
+    fn b5_5_a_node_is_current_within_the_slack_of_its_leader_and_not_one_entry_past_it() {
+        assert!(within_slack(1_000, 1_000), "level with the leader");
+        assert!(within_slack(1_000, 2_000), "ahead of the ping's answer");
+        assert!(within_slack(1_064, 1_000), "exactly the slack behind");
+        assert!(!within_slack(1_065, 1_000), "one entry past it");
+        assert!(!within_slack(u64::MAX, 0), "a node that applied nothing");
+        assert!(
+            within_slack(5, 0),
+            "a young log is within the slack of a small one"
+        );
+    }
 
     /// TESTREVIEW27 repair.rs:1364 (P3): the leader's loop over restore requests ran in no test.
     /// Over a meta.db: a request whose row the token server did not sign is refused with its

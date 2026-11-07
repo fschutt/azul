@@ -1734,6 +1734,11 @@ impl S3 for AzlinS3 {
             None => {
                 let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
                 let now = crate::util::now();
+                // a node behind its leader signs no word: the token server takes this statement
+                // for a downgrade, and the node's own metrics give no bound on its lag (the log
+                // within 64 of ITS OWN last entry says nothing of the leader's). The leader is
+                // asked, before the read, so the state read is at least as new (REVIEW28 B5-5).
+                let current = super::repair::caught_up_with_leader(&self.node).await;
                 // the bytes held and the retained bytes as the write gate counts them; either
                 // unread signs nothing and answers 503 (K5-1, K1-3)
                 // both from one state of meta.db
@@ -1747,7 +1752,7 @@ impl S3 for AzlinS3 {
                     })
                     .await;
                 let (held, proof) = match read {
-                    Ok((h, p)) => (h, Some(p)),
+                    Ok((h, p)) => (h, current.then_some(p)),
                     Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
                 };
                 let quota = st
