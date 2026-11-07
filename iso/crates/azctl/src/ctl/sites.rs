@@ -1431,6 +1431,9 @@ pub fn move_plan(
             )
         }
     ));
+    if server.kind == providers::ServerKind::Dedicated {
+        a.steps.push(fleet::DISKS_COMPARED.to_string());
+    }
     a.steps.push(format!(
         "update {}'s nodes row (cluster_addr, ipv4, site, profile), signed: the peers follow on their next poll",
         o.node
@@ -1543,6 +1546,14 @@ async fn move_to_server(
             o.new_server
         ));
     }
+    // the other nodes' disks the script must not write, read before the reset; what cannot be
+    // compared is said among what the move did (X-AR4-24)
+    let (foreign, uncompared) =
+        fleet::disks_of_other_nodes(ctl, env, server.kind, &[o.node.as_str()]).await;
+    for why in uncompared {
+        say!("  {why}");
+        p.did(why);
+    }
     let rescue = fleet::boot_rescue(api, provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     // 3. the node's own node.toml with the new addresses
@@ -1594,6 +1605,7 @@ async fn move_to_server(
         boot,
         &disks,
         labelled,
+        &foreign,
         rescue.password.expose(),
         &rescue.host_keys,
         o.host_key.as_deref(),

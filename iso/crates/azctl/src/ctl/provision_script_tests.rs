@@ -28,7 +28,7 @@ impl Rescue {
         // blkid table does); anything else gets the one answer the test chose
         r.tool(
             "lsblk",
-            "dev=\"${*: -1}\"\nif [ -f \"${FAKE_LSBLK_TABLE:-}\" ]; then\n  while read -r d rc out; do\n    if [ \"$d\" = \"$dev\" ]; then [ -n \"${out:-}\" ] && printf '%b\\n' \"$out\"; exit \"$rc\"; fi\n  done < \"$FAKE_LSBLK_TABLE\"\nfi\nprintf '%b' \"${FAKE_LSBLK:-}\"\nexit \"${FAKE_LSBLK_RC:-0}\"\n",
+            "dev=\"${*: -1}\"\ncase \"$*\" in\n  *\" SERIAL \"*)\n    if [ -f \"${FAKE_SERIAL_TABLE:-}\" ]; then\n      while read -r d rc out; do\n        if [ \"$d\" = \"$dev\" ]; then [ -n \"${out:-}\" ] && printf '%s\\n' \"$out\"; exit \"$rc\"; fi\n      done < \"$FAKE_SERIAL_TABLE\"\n    fi\n    exit 0 ;;\nesac\nif [ -f \"${FAKE_LSBLK_TABLE:-}\" ]; then\n  while read -r d rc out; do\n    if [ \"$d\" = \"$dev\" ]; then [ -n \"${out:-}\" ] && printf '%b\\n' \"$out\"; exit \"$rc\"; fi\n  done < \"$FAKE_LSBLK_TABLE\"\nfi\nprintf '%b' \"${FAKE_LSBLK:-}\"\nexit \"${FAKE_LSBLK_RC:-0}\"\n",
         );
         // anything that writes: the plan must call none of them
         for writer in ["mkfs.xfs", "sgdisk", "wipefs", "zstd", "mount"] {
@@ -84,6 +84,18 @@ impl Rescue {
         writeln!(f, "{} {exit} {out}", disk.display()).unwrap();
     }
 
+    /// What the fake `lsblk -dno SERIAL` prints for `disk`, and its exit status.
+    fn serial(&self, disk: &Path, exit: i32, serial: &str) {
+        use std::io::Write;
+        let t = self.dir.path().join("serial.table");
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(t)
+            .unwrap();
+        writeln!(f, "{} {exit} {serial}", disk.display()).unwrap();
+    }
+
     /// What the writing tools were called with, one line each.
     fn writes(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("writes.log")).unwrap_or_default()
@@ -111,6 +123,7 @@ impl Rescue {
             .env("DISK_STATE_RETRY_SLEEP", "0")
             .env("FAKE_BLKID_TABLE", self.dir.path().join("blkid.table"))
             .env("FAKE_LSBLK_TABLE", self.dir.path().join("lsblk.table"))
+            .env("FAKE_SERIAL_TABLE", self.dir.path().join("serial.table"))
             .env("FAKE_WRITES", self.dir.path().join("writes.log"))
             .env("FAKE_LSBLK", lsblk)
             .env("FAKE_LSBLK_RC", lsblk_rc.to_string())
@@ -815,4 +828,122 @@ fn x_delta_node_data_28_keep_data_without_boot_data_stops_for_an_azlin_partition
         ),
     );
     assert_eq!(code, 0);
+}
+
+// ---- the wall against another node's disk (REVIEW28 X-AR4-24) --------------------------------------
+
+/// `guard_foreign_serials` for `boot`, `data` and an optional metadata SSD under `foreign`
+/// (FOREIGN_SERIALS), with `env` set first: (exit status, stdout, stderr).
+fn serial_wall(
+    r: &Rescue,
+    env: &str,
+    foreign: &str,
+    boot: &Path,
+    data: &[&Path],
+    meta: Option<&Path>,
+) -> (i32, String, String) {
+    let list: Vec<String> = data.iter().map(|d| format!("'{}'", d.display())).collect();
+    let meta = meta.map_or(String::new(), |m| format!("META_REAL='{}'; ", m.display()));
+    r.run(
+        "",
+        &format!(
+            "{env} FOREIGN_SERIALS='{foreign}'; BOOT_REAL='{}'; DATA_DISKS=({}); {meta}guard_foreign_serials; echo passed",
+            boot.display(),
+            list.join(" ")
+        ),
+    )
+}
+
+/// A disk whose serial another node reported stops the script, naming the disk, the serial and the
+/// node - whatever case or padding `lsblk` writes the serial in, on the boot disk, a data disk and
+/// the metadata SSD - and no tool that writes ran. The old script formatted every disk it was given.
+#[test]
+fn a_disk_another_node_reported_stops_the_script_naming_the_node() {
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    let data = r.disk("data", b"", b"");
+    let mine = r.disk("mine", b"", b"");
+    let ssd = r.disk("ssd", b"", b"");
+    r.serial(&boot, 0, "MINE-0001");
+    r.serial(&mine, 0, "MINE-0002");
+    r.serial(&data, 0, "  WD-WCC4N0000002  ");
+    r.serial(&ssd, 0, "S3-SERIAL-9999");
+    let foreign = "n2|wd-wcc4n0000002 n3|s3-serial-9999";
+    // only its own: passes
+    let (code, out, err) = serial_wall(&r, "KEEP_DATA=0", foreign, &boot, &[&mine], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "passed");
+    // n2's disk as a data disk, n3's as the metadata SSD
+    let (code, _, err) = serial_wall(&r, "KEEP_DATA=0", foreign, &boot, &[&mine, &data], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(&format!(
+            "{} (serial wd-wcc4n0000002, node n2's)",
+            data.display()
+        )),
+        "{err}"
+    );
+    assert!(!err.contains(&mine.display().to_string()), "{err}");
+    let (code, _, err) = serial_wall(&r, "KEEP_DATA=0", foreign, &boot, &[&mine], Some(&ssd));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("node n3's"), "{err}");
+    // as the boot disk, with the data disk: both named at once
+    let (code, _, err) = serial_wall(&r, "KEEP_DATA=0", foreign, &data, &[&ssd], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("node n2's") && err.contains("node n3's"),
+        "{err}"
+    );
+    assert_eq!(r.writes(), "", "the wall only reads");
+}
+
+/// Nothing passes it: not KEEP_DATA=1 (the node's own volumes are kept, another node's are not
+/// its own), not WIPE_LABELLED=1 (a server that held a node that is gone), and a label that is
+/// gone changes nothing - a serial is the disk.
+#[test]
+fn no_flag_passes_a_disk_another_node_reported() {
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    let data = r.disk("data", b"", b"");
+    r.serial(&data, 0, "WD-WCC4N0000002");
+    for env in [
+        "KEEP_DATA=0",
+        "KEEP_DATA=1",
+        "KEEP_DATA=0 WIPE_LABELLED=1",
+        "KEEP_DATA=1 WIPE_LABELLED=1",
+    ] {
+        let (code, _, err) = serial_wall(&r, env, "n2|WD-WCC4N0000002", &boot, &[&data], None);
+        assert_eq!(code, 1, "{env}: {err}");
+        assert!(err.contains("node n2's"), "{env}: {err}");
+    }
+}
+
+/// A failed read is not "no serial": a disk `lsblk` cannot read the serial of stops the script
+/// when there is a list to compare with. A disk with no serial, a serial under four characters
+/// (a stand-in's "0"), an entry that only looks like a pattern and no list at all pass - and the
+/// list's absence does not even ask `lsblk`.
+#[test]
+fn a_serial_that_cannot_be_read_stops_the_script_and_no_identity_passes() {
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    let sick = r.disk("sick", b"", b"");
+    let blank = r.disk("blank", b"", b"");
+    let tiny = r.disk("tiny", b"", b"");
+    r.serial(&sick, 32, "");
+    r.serial(&tiny, 0, "0");
+    let foreign = "n2|0 n9|* n3|wd-wcc4n0000003";
+    let (code, _, err) = serial_wall(&r, "KEEP_DATA=0", foreign, &boot, &[&sick], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("lsblk could not read the serial")
+            && err.contains(&sick.display().to_string()),
+        "{err}"
+    );
+    let (code, out, err) = serial_wall(&r, "KEEP_DATA=0", foreign, &boot, &[&blank, &tiny], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "passed");
+    // no list: nothing is compared, so a disk lsblk cannot read is no obstacle
+    let (code, out, err) = serial_wall(&r, "KEEP_DATA=0", "", &boot, &[&sick], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "passed");
 }

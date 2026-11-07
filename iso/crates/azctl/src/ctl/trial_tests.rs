@@ -85,7 +85,7 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
         meta: None,
     };
     let sha = "ab".repeat(32);
-    let env = fleet::script_env(&b, fleet::Labelled::Stop, &sha, "console=ttyS1,115200");
+    let env = fleet::script_env(&b, fleet::Labelled::Stop, &[], &sha, "console=ttyS1,115200");
     assert_eq!(
         env,
         format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='console=ttyS1,115200'")
@@ -95,7 +95,7 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
         data: false,
         meta: None,
     };
-    let env = fleet::script_env(&quoted, fleet::Labelled::Keep, "", "");
+    let env = fleet::script_env(&quoted, fleet::Labelled::Keep, &[], "", "");
     assert_eq!(
         env,
         "BOOT_DISK='/dev/disk/by-id/it'\\''s' BOOT_DATA=0 KEEP_DATA=1 IMAGE_SHA256='' BOOT_ARGS=''"
@@ -113,7 +113,7 @@ fn the_script_is_told_wipe_labelled_only_when_the_labelled_disks_go() {
         meta: None,
     };
     assert_eq!(
-        fleet::script_env(&plain, fleet::Labelled::Wipe, &sha, ""),
+        fleet::script_env(&plain, fleet::Labelled::Wipe, &[], &sha, ""),
         format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='' WIPE_LABELLED=1")
     );
     let with_ssd = BootDisk {
@@ -121,16 +121,30 @@ fn the_script_is_told_wipe_labelled_only_when_the_labelled_disks_go() {
         ..plain.clone()
     };
     assert_eq!(
-        fleet::script_env(&with_ssd, fleet::Labelled::Wipe, &sha, ""),
+        fleet::script_env(&with_ssd, fleet::Labelled::Wipe, &[], &sha, ""),
         format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='' META_DISK='/dev/nvme0n1' WIPE_LABELLED=1")
     );
+    // the other nodes' disks: node|serial pairs in one quoted word, before WIPE_LABELLED
+    let foreign = [
+        ("n2".to_string(), "wd-wcc4n0000002".to_string()),
+        ("n3".to_string(), "st16000nm001g".to_string()),
+    ];
+    assert_eq!(
+        fleet::script_env(&plain, fleet::Labelled::Wipe, &foreign, &sha, ""),
+        format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='' FOREIGN_SERIALS='n2|wd-wcc4n0000002 n3|st16000nm001g' WIPE_LABELLED=1")
+    );
+    assert!(
+        !fleet::script_env(&plain, fleet::Labelled::Stop, &[], &sha, "")
+            .contains("FOREIGN_SERIALS"),
+        "no list, no word"
+    );
     // kept, or stopped at: no WIPE_LABELLED, the other words as before
-    let kept = fleet::script_env(&plain, fleet::Labelled::Keep, &sha, "");
+    let kept = fleet::script_env(&plain, fleet::Labelled::Keep, &[], &sha, "");
     assert!(
         kept.contains("KEEP_DATA=1") && !kept.contains("WIPE_LABELLED"),
         "{kept}"
     );
-    let stop = fleet::script_env(&plain, fleet::Labelled::Stop, &sha, "");
+    let stop = fleet::script_env(&plain, fleet::Labelled::Stop, &[], &sha, "");
     assert!(
         stop.contains("KEEP_DATA=0") && !stop.contains("WIPE_LABELLED"),
         "{stop}"
@@ -175,12 +189,14 @@ fn rescue_env_pair() {
     let set = names(&fleet::script_env(
         &biggest,
         fleet::Labelled::Wipe,
+        &[("n2".to_string(), "wd-wcc4n1234567".to_string())],
         &"ab".repeat(32),
         "console=tty0 console=ttyS1,115200",
     ));
     let always = names(&fleet::script_env(
         &smallest,
         fleet::Labelled::Stop,
+        &[],
         &"ab".repeat(32),
         "",
     ));
@@ -305,7 +321,7 @@ impl Rescue {
         // a server nothing was installed on has none), the partitions by path, the listing
         tool(
             "lsblk",
-            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *\" LABEL,PARTLABEL \"*) printf '%b' \"${FAKE_LABELS:-}\" ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\" ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
+            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *\" SERIAL \"*) printf '%s\\n' \"${FAKE_SERIAL:-}\" ;;\n  *\" LABEL,PARTLABEL \"*) printf '%b' \"${FAKE_LABELS:-}\" ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\" ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
         );
         tool(
             "readlink",
@@ -555,6 +571,48 @@ fn b7_ts3_a_disk_that_carries_a_nodes_label_stops_the_whole_script_before_anythi
     assert_eq!(code, 0, "{said}");
 }
 
+/// REVIEW28 X-AR4-24: whatever the labels say and whichever flag is given, the whole script stops
+/// before any tool that writes ran at a disk whose serial azctl knows as another node's
+/// (FOREIGN_SERIALS, spelt in any case or padding); a serial that is nobody's, and no list, go on.
+#[test]
+fn x_ar4_24_a_disk_another_node_reported_stops_the_whole_script_before_anything_is_written() {
+    let r = Rescue::new();
+    for flags in [
+        vec![],
+        vec![("WIPE_LABELLED", "1")],
+        vec![("KEEP_DATA", "1")],
+    ] {
+        let mut env = vec![
+            ("FOREIGN_SERIALS", "n2|wd-wcc4n0000002"),
+            ("FAKE_SERIAL", "  WD-WCC4N0000002 "),
+        ];
+        env.extend(flags.iter().copied());
+        let (code, said, log) = r.run(&with(&r.good(), &env));
+        assert_ne!(code, 0, "{flags:?}: {said}");
+        assert!(
+            said.contains("belong to other nodes") && said.contains("node n2's"),
+            "{flags:?}: {said}"
+        );
+        for tool in WRITERS {
+            assert!(
+                !called(&log, tool),
+                "{tool} ran at another node's disk ({flags:?}): {log:?}"
+            );
+        }
+    }
+    // a serial nobody reported, and no list at all: the script goes on
+    let (code, said, log) = r.run(&with(
+        &r.good(),
+        &[
+            ("FOREIGN_SERIALS", "n2|wd-wcc4n0000002"),
+            ("FAKE_SERIAL", "SOMEONE-ELSES-0001"),
+        ],
+    ));
+    assert_eq!(code, 0, "{said}\n{log:?}");
+    let (code, said, _) = r.run(&with(&r.good(), &[("FAKE_SERIAL", "WD-WCC4N0000002")]));
+    assert_eq!(code, 0, "{said}");
+}
+
 // ---- TLS of a provisioned node --------------------------------------------------------------------
 
 #[test]
@@ -619,6 +677,7 @@ fn node_provision_hands_the_rescue_system_a_hash_and_no_url() {
     let env = fleet::script_env(
         &boot,
         fleet::Labelled::Stop,
+        &[],
         "ab12",
         "console=tty0 console=ttyS1,115200",
     );

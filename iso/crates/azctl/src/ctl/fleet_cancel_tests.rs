@@ -66,6 +66,7 @@ fn rf31_flash_of_a_cancelled_run_starts_nothing() {
         &rescue_boot(),
         &["/dev/sdb".to_string()],
         Labelled::Stop,
+        &[],
         "",
         &[],
         None,

@@ -713,6 +713,129 @@ pub async fn report(
     Ok(Some((inv, serials, row.reported_at)))
 }
 
+/// A disk serial as the provisioning script compares it: lower case, no white space (what `lsblk`
+/// prints in the rescue system is padded or spaced differently from what a node's sysfs reports).
+/// The script's `normal_serial` is the same rule; a pair test holds the two together.
+#[must_use]
+pub fn normal_serial(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The shortest serial that names a disk: a stand-in disk's "0" or "none" is no identity.
+pub const MIN_SERIAL: usize = 4;
+
+/// The serials the other nodes reported, for the provisioning script's check that a disk it is
+/// about to write is no live node's (REVIEW28 X-AR4-24): unsealed with this computer's inventory
+/// key from each node's signed report. What could not be compared is said, never taken for "no
+/// serials": the check is one wall among several and tells what it could not do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtherSerials {
+    /// (node name, normalized serial), each serial one node reports.
+    pub serials: Vec<(String, String)>,
+    /// Why some node's disks, or all, were not compared, in words.
+    pub unchecked: Vec<String>,
+}
+
+/// One node's serials from its newest report: the report verified with the node's key, its sealed
+/// serials opened with `key`.
+async fn serials_of(
+    ctl: &Ctl,
+    key: &BoxKey,
+    node: &azlin_proto::control::Node,
+) -> Result<Vec<String>, String> {
+    let rows = ctl
+        .client
+        .query(
+            "select node_id, reported_at, body, serials_sealed, sig from node_inventory where node_id = ?",
+            args![node.id],
+        )
+        .await
+        .map_err(|e| format!("its report could not be read ({e:#})"))?;
+    let r = rows
+        .first()
+        .ok_or_else(|| "it never reported its disks".to_string())?;
+    let unreadable = |e: azlin_proto::hrana::ColumnError| format!("its report: {e}");
+    let row = InventoryRow {
+        node_id: u64::try_from(node.id).map_err(|_| "its id is negative".to_string())?,
+        reported_at: r.int("reported_at").map_err(unreadable)?,
+        body: r.text("body").map_err(unreadable)?,
+        serials_sealed: r
+            .opt_text("serials_sealed")
+            .map_err(unreadable)?
+            .filter(|s| !s.is_empty()),
+        sig: r.text("sig").map_err(unreadable)?,
+    };
+    row.verify(&node.sign_pubkey)
+        .map_err(|e| format!("its report: {e}"))?;
+    let sealed = row
+        .serials_sealed
+        .as_deref()
+        .ok_or_else(|| "its report holds no serials (it knew no inventory key)".to_string())?;
+    let plain = key
+        .unseal_b64(sealed)
+        .map_err(|e| format!("its serials do not open with this computer's inventory key ({e})"))?;
+    let by_tag: BTreeMap<String, String> =
+        serde_json::from_slice(&plain).map_err(|e| format!("its serials: {e}"))?;
+    Ok(by_tag.into_values().collect())
+}
+
+/// The serials of every node of the registry but `except` (the nodes whose own disks may be on the
+/// server). A serial two nodes report is no identity and is left out, said; so is one under
+/// [`MIN_SERIAL`] characters. Never fails: whatever could not be read is in `unchecked`.
+pub async fn serials_of_other_nodes(ctl: &Ctl, env: &str, except: &[&str]) -> OtherSerials {
+    let mut out = OtherSerials::default();
+    let key = match inventory_key(env, false) {
+        Ok(Some(k)) => k,
+        Ok(None) => {
+            out.unchecked.push("this computer holds no inventory key, so the disks are not compared with the other nodes' serials".to_string());
+            return out;
+        }
+        Err(e) => {
+            out.unchecked.push(format!(
+                "the inventory key could not be read ({e:#}), so the disks are not compared with the other nodes' serials"
+            ));
+            return out;
+        }
+    };
+    let nodes = match ctl.nodes(None).await {
+        Ok(n) => n,
+        Err(e) => {
+            out.unchecked.push(format!(
+                "the nodes could not be listed ({e:#}), so the disks are not compared with their serials"
+            ));
+            return out;
+        }
+    };
+    let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for n in nodes.iter().filter(|n| !except.contains(&n.name.as_str())) {
+        match serials_of(ctl, &key, n).await {
+            Ok(list) => {
+                for serial in list.iter().map(|s| normal_serial(s)) {
+                    if serial.len() >= MIN_SERIAL {
+                        seen.entry(serial).or_default().push(n.name.clone());
+                    }
+                }
+            }
+            Err(why) => out
+                .unchecked
+                .push(format!("{}'s disks are not compared: {why}", n.name)),
+        }
+    }
+    for (serial, owners) in seen {
+        match owners.as_slice() {
+            [one] => out.serials.push((one.clone(), serial)),
+            many => out.unchecked.push(format!(
+                "serial {serial} is reported by {}: it names no disk, and is not compared",
+                many.join(", ")
+            )),
+        }
+    }
+    out
+}
+
 /// `server status` / `server confirm`: the report, the configuration check, what the draft holds.
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerDoc {
@@ -1036,3 +1159,7 @@ pub async fn list(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<serde_j
         "refused_disks": d.refused,
     }))
 }
+
+#[cfg(test)]
+#[path = "servers_serials_tests.rs"]
+mod serials_tests;

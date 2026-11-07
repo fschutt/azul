@@ -239,6 +239,7 @@ impl Labelled {
 pub fn script_env(
     boot: &BootDisk,
     labelled: Labelled,
+    foreign: &[(String, String)],
     image_sha256: &str,
     boot_args: &str,
 ) -> String {
@@ -253,10 +254,38 @@ pub fn script_env(
     if let Some(m) = &boot.meta {
         env.push_str(&format!(" META_DISK={}", sh_quote(m)));
     }
+    if !foreign.is_empty() {
+        let pairs: Vec<String> = foreign
+            .iter()
+            .map(|(node, serial)| format!("{node}|{serial}"))
+            .collect();
+        env.push_str(&format!(" FOREIGN_SERIALS={}", sh_quote(&pairs.join(" "))));
+    }
     if labelled == Labelled::Wipe {
         env.push_str(" WIPE_LABELLED=1");
     }
     env
+}
+
+/// The plan's line about the serials (X-AR4-24): a plan unlocks no key, so the comparison is the run's.
+pub const DISKS_COMPARED: &str = "before it writes, the script compares the disks' serials with the other nodes' reports (this computer's inventory key opens them): a disk another node reported stops it, whatever the labels say; the run says when it could not compare";
+
+/// The disks of other nodes the script must not write, for a server it is about to format (REVIEW28
+/// X-AR4-24): `(node, serial)` from those nodes' sealed reports ([`super::servers::serials_of_other_nodes`]),
+/// and what could not be compared, in words. None for a virtual server - its disks' serials are the
+/// hypervisor's and two servers share them - and nothing for a plan, which unlocks no key. Never
+/// fails: the check is one wall among several and says what it could not do.
+pub async fn disks_of_other_nodes(
+    ctl: &Ctl,
+    env: &str,
+    kind: ServerKind,
+    own: &[&str],
+) -> (Vec<(String, String)>, Vec<String>) {
+    if kind != ServerKind::Dedicated {
+        return (Vec::new(), Vec::new());
+    }
+    let others = super::servers::serials_of_other_nodes(ctl, env, own).await;
+    (others.serials, others.unchecked)
 }
 
 /// A provisioned node's S3 ports and `[tls]` (D13): TLS on 443; with `--plain-http` also plain
@@ -768,6 +797,7 @@ pub fn flash(
     boot: &BootDisk,
     disks: &[String],
     labelled: Labelled,
+    foreign: &[(String, String)],
     password: &str,
     host_keys: &[String],
     host_key: Option<&str>,
@@ -784,7 +814,7 @@ pub fn flash(
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
     let remote = format!(
         "{} bash -s -- /tmp/azlin-image.img.zst /tmp/node.toml {}",
-        script_env(boot, labelled.on(server), image_sha256, boot_args),
+        script_env(boot, labelled.on(server), foreign, image_sha256, boot_args),
         quoted.join(" ")
     );
     if dry_run {
@@ -1713,6 +1743,9 @@ async fn provision_steps(
             "a disk that carries a node's label stops the script before it writes (--wipe-labelled when the server held a node that is gone)"
         }
     ));
+    if planned.kind == ServerKind::Dedicated {
+        a.steps.push(DISKS_COMPARED.to_string());
+    }
     a.steps.push(format!(
         "node.toml: S3 over TLS on 443 with the block's certificate{}",
         if o.plain_http {
@@ -2012,6 +2045,16 @@ async fn provision_steps(
         toml_path.display()
     );
     operation::checkpoint(op)?;
+    // the other nodes' disks the script must not write, read before the reset: what cannot be
+    // compared is said among the warnings of the run (X-AR4-24)
+    let own: Vec<&str> = std::iter::once(name.as_str())
+        .chain(allowed.as_deref())
+        .collect();
+    let (foreign, uncompared) = disks_of_other_nodes(ctl, env, server.kind, &own).await;
+    for why in uncompared {
+        say!("  {why}");
+        a.warnings.push(why);
+    }
     let rescue = boot_rescue(api, &provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     let detail = format!("{name}: {} rescue + reset", claim.words());
@@ -2029,6 +2072,7 @@ async fn provision_steps(
         &boot,
         &disks,
         Labelled::wiping(o.wipe_labelled),
+        &foreign,
         rescue.password.expose(),
         &rescue.host_keys,
         o.host_key.as_deref(),
@@ -4875,6 +4919,7 @@ mod move_tests {
             &boot,
             &["/dev/sdb".to_string()],
             Labelled::Stop,
+            &[],
             "",
             &[],
             None,

@@ -32,6 +32,7 @@ fn dry_run(claim: &Claimed<Server>, labelled: Labelled) -> String {
         &boot(),
         &["/dev/sdb".to_string()],
         labelled,
+        &[],
         "",
         &[],
         None,

@@ -855,6 +855,12 @@ fn c2_4_c_a_provision_plan_says_whether_labelled_disks_are_formatted() {
             "{:?}",
             plan.steps
         );
+        // and the disks' serials are compared with the other nodes' in the run (X-AR4-24)
+        assert!(
+            plan.steps.iter().any(|s| s == fleet::DISKS_COMPARED),
+            "{:?}",
+            plan.steps
+        );
         let mut asked = provision_of("2345003", "n3r", true);
         asked.wipe_labelled = true;
         let plan = fleet::provision(&cfg, "trial", &ctl, &api, asked)
@@ -928,6 +934,11 @@ fn c2_4_c_a_move_plan_says_whether_labelled_disks_are_formatted() {
         let own = plan_of(move_of("n1", "2345001", false, false, true)).await;
         assert_eq!(own.details["server"]["own"], true);
         assert_eq!(own.details["wipe_labelled"], true);
+        assert!(
+            own.steps.iter().any(|s| s == fleet::DISKS_COMPARED),
+            "{:?}",
+            own.steps
+        );
         assert!(
             has_step(
                 &own.steps,
