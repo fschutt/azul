@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use azlin_proto::args;
 use azlin_proto::image::{Artifact, Channel, ImageManifest};
+use azlin_proto::outcome::MayHaveApplied;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -597,8 +598,9 @@ fn signed(
     Ok((stage, bytes, m, sig, kid))
 }
 
-/// The statements `image upload` ends with, in one batch: the `images` row, the profiles it
-/// covers, its signature. The chunks are stored before (one per request).
+/// The statements `image upload` ends with, to be committed as ONE transaction (C2-8): the
+/// `images` row, the profiles it covers, its signature. The chunks are stored before (one per
+/// request).
 pub fn upload_rows(
     m: &ImageManifest,
     bytes: &[u8],
@@ -651,8 +653,20 @@ pub fn upload_rows(
     v
 }
 
-/// `image upload <slug> <version>`: signed, no row for it yet; every chunk into `release_blobs`
-/// (one per request, so a failed upload is re-run), then the rows in one batch.
+/// The staged, signed image `image upload` stores: [`signed`]'s answer, named.
+struct Upload<'a> {
+    image_slug: &'a str,
+    version: &'a str,
+    stage: &'a Path,
+    bytes: &'a [u8],
+    m: &'a ImageManifest,
+    sig: &'a str,
+    kid: &'a str,
+}
+
+/// `image upload <slug> <version>`: signed, no row for it yet, every profile it covers registered
+/// and confirmed; every chunk into `release_blobs` (one per request, so a failed upload is re-run),
+/// then the rows in one transaction.
 pub async fn upload(
     ctl: &Ctl,
     image_slug: &str,
@@ -660,6 +674,28 @@ pub async fn upload(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let (stage, bytes, m, sig, kid) = signed(image_slug, version)?;
+    let up = Upload {
+        image_slug,
+        version,
+        stage: &stage,
+        bytes: &bytes,
+        m: &m,
+        sig: &sig,
+        kid: &kid,
+    };
+    store(ctl, &up, dry_run).await
+}
+
+/// [`upload`] of a staged image.
+async fn store(ctl: &Ctl, up: &Upload<'_>, dry_run: bool) -> anyhow::Result<Action> {
+    let Upload {
+        image_slug,
+        version,
+        stage,
+        m,
+        kid,
+        ..
+    } = *up;
     let mut a = Action::new(
         "image upload",
         dry_run,
@@ -677,7 +713,7 @@ pub async fn upload(
         }
     }
     a.steps.push(
-        "then in one batch: the images row (uploaded), the profiles it covers, its signature"
+        "then in one transaction: the images row (uploaded), the profiles it covers, its signature"
             .into(),
     );
     a.details = json!({ "image_slug": image_slug, "version": version, "key_id": kid, "chunks": chunks, "profiles": m.profiles });
@@ -715,6 +751,10 @@ pub async fn upload(
             ),
         ));
     }
+    // and in the control database, where the rows' own triggers judge them (C2-8): a profile it
+    // does not know, holds under another device set, or leaves a draft is refused here, in the
+    // plan, not after the chunks went up
+    registered_profiles(ctl, m).await?;
     if dry_run {
         return Ok(a);
     }
@@ -746,9 +786,7 @@ pub async fn upload(
             art.chunks.len()
         );
     }
-    ctl.client
-        .execute_many(&upload_rows(&m, &bytes, &sig, &kid, azinit::util::now()))
-        .await?;
+    store_rows(ctl, up).await?;
     ctl.log_done(
         "ctl",
         "image-upload",
@@ -757,6 +795,73 @@ pub async fn upload(
     .await;
     a.finish(json!({ "state": "uploaded", "chunks": chunks }));
     Ok(a)
+}
+
+/// The image's rows in ONE transaction (C2-8). They were independent statements of a pipeline: a
+/// trigger that refused a profile row left the `images` row and its signature behind, and rows are
+/// never deleted nor an uploaded image's version reused, so the version was burned and a rebuild
+/// needed. Now a database that refuses one row writes none, the version stays free, and the chunks
+/// stored before stay for the next run. A transaction whose answer was lost may have landed: the
+/// error says so, and `image verify` goes on from the stored image.
+async fn store_rows(ctl: &Ctl, up: &Upload<'_>) -> anyhow::Result<()> {
+    let rows = upload_rows(up.m, up.bytes, up.sig, up.kid, azinit::util::now());
+    ctl.client.transaction(&rows).await.map(|_| ()).map_err(|e| {
+        let (kind, then) = if e.may_have_applied() {
+            (
+                out::FAILED,
+                "the answer was lost, so the rows may be there: `azctl image list` shows whether, and `azctl image verify` goes on from them",
+            )
+        } else {
+            (
+                out::REFUSED,
+                "nothing was written; the stored chunks stay for the next run",
+            )
+        };
+        out::err(
+            kind,
+            format!(
+                "{} {}: the control database did not take the rows ({e}); {then}",
+                up.image_slug, up.version
+            ),
+        )
+    })
+}
+
+/// Every profile the manifest covers is in the control database, not retired, with the device set
+/// the manifest names, and confirmed: the checks the database's own triggers make of the profile
+/// rows (`image_profiles_match`, `image_profiles_confirmed`), made before anything is stored.
+async fn registered_profiles(ctl: &Ctl, m: &ImageManifest) -> anyhow::Result<()> {
+    for p in &m.profiles {
+        super::profiles::require_registered(ctl, &p.slug).await?;
+        let rows = ctl
+            .rows(
+                "select devices_sha256, confirmed_at from hw_profiles where slug = ?",
+                args![p.slug.clone()],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            continue;
+        };
+        if row.get("devices_sha256") != Some(&p.devices_sha256) {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "profile {}: the manifest names another device set than the control database's (changed hardware needs a new slug)",
+                    p.slug
+                ),
+            ));
+        }
+        if row.get("confirmed_at").is_none_or(|v| v.is_empty()) {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "profile {} is a draft in the control database: capture and confirm it first",
+                    p.slug
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `image verify <slug> <version>`: every chunk read back through the nodes' own read path (two
@@ -1655,8 +1760,11 @@ mod tests {
         assert!(!drafts.ok, "{drafts:?}");
     }
 
+    /// The rows `upload` commits are the image, its profiles and its signature, in that order, and
+    /// each passes the database's own rails one by one. That they go in as ONE transaction is the
+    /// C2-8 tests' below (this one runs them a statement at a time and cannot see the difference).
     #[test]
-    fn the_upload_ends_with_one_batch_of_the_row_its_profiles_and_its_signature() {
+    fn the_upload_rows_are_the_row_its_profiles_and_its_signature_in_order() {
         let d = tempfile::tempdir().unwrap();
         staged(d.path(), b"k", |m| {
             m.profiles = vec![azlin_proto::image::CoveredProfile {
@@ -1790,5 +1898,241 @@ mod tests {
             newest_staged(&root.path().join("nothing")).is_none(),
             "no staging folder: nothing prepared"
         );
+    }
+
+    // ---- the upload as one transaction (REVIEW28 C2-8) ----------------------------------------
+
+    use super::super::testing::cuts::{every_cut, in_world, Rig};
+
+    /// A staged image covering `qemu-x86-v1-virtio` (a confirmed checked-in profile) under the
+    /// device set "ab".
+    struct Shelf {
+        dir: tempfile::TempDir,
+        bytes: Vec<u8>,
+        m: ImageManifest,
+    }
+
+    fn shelf() -> Shelf {
+        let dir = tempfile::tempdir().unwrap();
+        staged(dir.path(), b"k", |m| {
+            m.profiles = vec![azlin_proto::image::CoveredProfile {
+                slug: "qemu-x86-v1-virtio".into(),
+                devices_sha256: "ab".into(),
+            }]
+        });
+        let bytes = std::fs::read(dir.path().join("manifest.json")).unwrap();
+        let m = ImageManifest::parse(&bytes).unwrap();
+        Shelf { dir, bytes, m }
+    }
+
+    impl Shelf {
+        fn up(&self) -> Upload<'_> {
+            Upload {
+                image_slug: "generic-x86-v1",
+                version: "v1.2.0",
+                stage: self.dir.path(),
+                bytes: &self.bytes,
+                m: &self.m,
+                sig: "azlin-image-v1 kid sig",
+                kid: "kid",
+            }
+        }
+    }
+
+    /// The profile `slug` in the control database's `hw_profiles`, under the device set `devices`.
+    async fn register_row(ctl: &Ctl, slug: &str, devices: &str, confirmed: bool) {
+        let at = if confirmed { "2" } else { "null" };
+        let sql = format!(
+            "insert into hw_profiles(slug, arch, cpu_level, devices, devices_sha256, drivers, file_sha256, source_commit, created_at, confirmed_at) values(?, 'x86', 'v1', 'lines', ?, '[]', 'f', 'c', 1, {at})"
+        );
+        ctl.client
+            .execute(&sql, args![slug, devices])
+            .await
+            .unwrap();
+    }
+
+    async fn rows_in(ctl: &Ctl, table: &str) -> i64 {
+        let sql = format!("select count(*) as n from {table}");
+        let rows = ctl.client.query(&sql, vec![]).await.unwrap();
+        rows.first().map(|r| r.i64("n")).unwrap()
+    }
+
+    /// C2-8: a database that refuses the signature row (a planted trigger, as the profile triggers
+    /// refuse a profile row) leaves NO `images` row and no profile row: the version is not burned.
+    /// The chunk stored before stays for the next run, which goes through.
+    #[test]
+    fn c2_8_a_refused_signature_row_leaves_no_image_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf();
+        super::super::schema::tests::with_db_vars(dir.path(), "trial", &[], |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            register_row(&ctl, "qemu-x86-v1-virtio", "ab", true).await;
+            let planted = "create trigger refuse_sig before insert on image_sigs begin select raise(abort, 'planted'); end";
+            ctl.client.execute(planted, vec![]).await.unwrap();
+            let err = store(&ctl, &shelf.up(), false)
+                .await
+                .expect_err("the signature row is refused");
+            let text = format!("{err:#}");
+            assert!(text.contains("nothing was written"), "{text}");
+            assert_eq!(rows_in(&ctl, "images").await, 0, "no image row");
+            assert_eq!(rows_in(&ctl, "image_profiles").await, 0, "no profile row");
+            assert_eq!(rows_in(&ctl, "release_blobs").await, 1, "the chunk stays");
+            ctl.client
+                .execute("drop trigger refuse_sig", vec![])
+                .await
+                .unwrap();
+            store(&ctl, &shelf.up(), false).await.unwrap();
+            assert_eq!(rows_in(&ctl, "images").await, 1);
+            assert_eq!(rows_in(&ctl, "image_profiles").await, 1);
+            assert_eq!(rows_in(&ctl, "image_sigs").await, 1);
+        });
+    }
+
+    /// C2-8: the profile checks of the database's own triggers are made in the plan, before a
+    /// chunk is stored: a profile it does not know, holds under another device set, keeps a draft
+    /// or has retired is refused (also under `--dry-run`), and the one it accepts uploads.
+    #[test]
+    fn c2_8_a_profile_the_database_judges_otherwise_is_refused_in_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf();
+        super::super::schema::tests::with_db_vars(dir.path(), "trial", &[], |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let refused = async |want: &str| {
+                for dry_run in [true, false] {
+                    let err = store(&ctl, &shelf.up(), dry_run)
+                        .await
+                        .expect_err("the profile is refused");
+                    let text = format!("{err:#}");
+                    assert!(text.contains(want), "dry_run {dry_run}: {text}");
+                }
+                assert_eq!(rows_in(&ctl, "release_blobs").await, 0, "nothing stored");
+                assert_eq!(rows_in(&ctl, "images").await, 0, "{want}");
+            };
+            refused("is not registered").await;
+            register_row(&ctl, "qemu-x86-v1-virtio", "zz", true).await;
+            refused("another device set than the control database's").await;
+            let draft = "update hw_profiles set devices_sha256 = 'ab', confirmed_at = null";
+            ctl.client.execute(draft, vec![]).await.unwrap();
+            refused("a draft in the control database").await;
+            let retired = "update hw_profiles set confirmed_at = 2, retired_at = 3";
+            ctl.client.execute(retired, vec![]).await.unwrap();
+            refused("is retired").await;
+            let live = "update hw_profiles set retired_at = null";
+            ctl.client.execute(live, vec![]).await.unwrap();
+            store(&ctl, &shelf.up(), false).await.unwrap();
+            assert_eq!(rows_in(&ctl, "images").await, 1);
+        });
+    }
+
+    /// C2-8: a transaction whose answer was lost landed whole (one image, its profile, its
+    /// signature); the error says the rows may be there, and the run again is told they are.
+    #[test]
+    fn c2_8_a_commit_whose_answer_was_lost_says_the_rows_may_be_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf();
+        super::super::faulty_db_tests::with_db_faults(
+            dir.path(),
+            "trial",
+            &[],
+            std::sync::Arc::new(|_: &str| false),
+            super::super::faulty_db_tests::lose_once("insert into images("),
+            None,
+            |ctl| async move {
+                ctl.apply_schema().await.unwrap();
+                register_row(&ctl, "qemu-x86-v1-virtio", "ab", true).await;
+                let err = store(&ctl, &shelf.up(), false)
+                    .await
+                    .expect_err("the answer was lost");
+                let text = format!("{err:#}");
+                assert!(text.contains("the answer was lost"), "{text}");
+                assert_eq!(rows_in(&ctl, "images").await, 1);
+                assert_eq!(rows_in(&ctl, "image_profiles").await, 1);
+                assert_eq!(rows_in(&ctl, "image_sigs").await, 1);
+                let again = store(&ctl, &shelf.up(), false)
+                    .await
+                    .expect_err("it is there already");
+                let text = format!("{again:#}");
+                assert!(text.contains("in the control database already"), "{text}");
+            },
+        );
+    }
+
+    // the cut matrix: the upload through every request
+
+    struct ImageWorld {
+        ctl: Ctl,
+        shelf: Shelf,
+    }
+
+    async fn image_world(rig: &Rig) -> ImageWorld {
+        let ctl = Ctl::with_token(&rig.url, None, "trial");
+        ctl.apply_schema().await.unwrap();
+        register_row(&ctl, "qemu-x86-v1-virtio", "ab", true).await;
+        ImageWorld {
+            ctl,
+            shelf: shelf(),
+        }
+    }
+
+    async fn upload_the_image(_: &Rig, w: &ImageWorld) -> Result<(), String> {
+        store(&w.ctl, &w.shelf.up(), false)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    /// Asked again after a cut: the image there already - the commit had landed - is the end the
+    /// first run reached.
+    async fn upload_the_image_again(rig: &Rig, w: &ImageWorld) -> Result<(), String> {
+        match upload_the_image(rig, w).await {
+            Err(e) if e.contains("in the control database already") => Ok(()),
+            other => other,
+        }
+    }
+
+    /// The image rows, its profile rows and its signature rows.
+    async fn image_rows(w: &ImageWorld) -> Result<(i64, i64, i64), String> {
+        let mut counts = Vec::new();
+        for table in ["images", "image_profiles", "image_sigs"] {
+            let sql = format!("select count(*) as n from {table}");
+            let rows = w.ctl.client.query(&sql, vec![]).await;
+            let rows = rows.map_err(|e| e.to_string())?;
+            let row = rows.first().ok_or("the count answered no row")?;
+            counts.push(row.int("n").map_err(|e| e.to_string())?);
+        }
+        Ok((counts[0], counts[1], counts[2]))
+    }
+
+    /// The image whole or not there: never the image row without its profile row and its
+    /// signature (the burned version).
+    async fn the_image_is_whole_or_absent(_: &Rig, w: &ImageWorld) -> Result<(), String> {
+        match image_rows(w).await? {
+            (0, 0, 0) | (1, 1, 1) => Ok(()),
+            other => Err(format!("{other:?} (images, profiles, signatures)")),
+        }
+    }
+
+    async fn image_summary(_: &Rig, w: &ImageWorld) -> String {
+        image_rows(w)
+            .await
+            .map_or_else(|e| format!("unread: {e}"), |r| format!("{r:?}"))
+    }
+
+    /// C2-8 through every request: the image is stored whole or not at all whichever request is
+    /// failed, lost or never sent, and a run again ends with it.
+    #[test]
+    fn c2_8_an_upload_is_whole_after_every_cut() {
+        in_world(|| async {
+            let ran = every_cut(
+                "image_upload",
+                image_world,
+                upload_the_image,
+                upload_the_image_again,
+                the_image_is_whole_or_absent,
+                image_summary,
+            )
+            .await;
+            assert!(ran.runs >= 6, "{ran:?}");
+        });
     }
 }

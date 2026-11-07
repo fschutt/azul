@@ -362,7 +362,9 @@ pub async fn publish_test_image(
         format!("update images set state = 'active', activated_at = ? where id = {id}"),
         azlin_proto::args![now, line, version],
     ));
-    ctl.client.execute_many(&stmts).await?;
+    // the upload, the verify and the activation of the image are one transaction (C2-8): a database
+    // that refuses one writes none, so a test image is never left uploaded and not active
+    ctl.client.transaction(&stmts).await?;
     Ok(())
 }
 
