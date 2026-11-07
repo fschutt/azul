@@ -118,9 +118,28 @@ fn by_size(ids: impl IntoIterator<Item = String>) -> Vec<String> {
 /// stayed without its key, unsold, until the watcher's "no issuer key" problem showed it
 /// (REVIEW28 C6-13).
 pub async fn ladder_tier_ids(ctl: &Ctl, env: &str) -> anyhow::Result<Vec<String>> {
-    let (b, _) = book(ctl, env).await?;
+    let (b, refused) = book(ctl, env).await?;
     let ids: BTreeSet<String> = b.tier_ids();
     if ids.is_empty() {
+        // ladders that do not verify with this environment's key chain are not "nothing signed":
+        // read so, the seeds' tiers got their keys and the tiers of those ladders none - the same
+        // failure as an unreadable book (REVIEW28-delta MONEY-APPS-19). The token server refuses
+        // the same rows and sells nothing of them, so which tiers they hold cannot be told here.
+        let ladders: Vec<&RowRefusal> = refused
+            .iter()
+            .filter(|r| r.table == "price_ladders")
+            .collect();
+        if let Some(newest) = ladders.iter().max_by_key(|r| r.id) {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "{} signed price ladder row(s) do not verify with this environment's key chain (the newest, version {}: {}): the tiers they sell cannot be told, so no key is made for the seeds' tiers instead - check the operator key chain of {env}",
+                    ladders.len(),
+                    newest.id,
+                    newest.refusal
+                ),
+            ));
+        }
         return Ok(azlin_token::tiers::known_tier_ids());
     }
     Ok(by_size(ids))
@@ -1427,7 +1446,9 @@ pub async fn apply(
         "issuer_keys": keys,
         "next": next_after_apply(dev, keys_failed, p.year),
     }));
-    Ok(a)
+    // the ladder is signed and stored, and the tiers that have no key are not sold: done in part,
+    // so that `prices apply && secrets push token-server` stops (REVIEW28-delta MONEY-APPS-18)
+    Ok(if keys_failed { a.degraded() } else { a })
 }
 
 /// What a signed ladder's missing issuer keys that could not be made mean: the tiers are not sold

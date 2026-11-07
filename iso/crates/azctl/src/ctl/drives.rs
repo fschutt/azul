@@ -333,9 +333,24 @@ fn when(t: i64) -> String {
     azlin_proto::time::rfc3339(t)
 }
 
+/// What `ban` takes from outside the control database: the clock, and the drive's share manifests
+/// where the caller has them (the listing at the drive's node is the network's). The tests give
+/// their own, so that `ban`'s use of them - the grace counted from the confirmation, the batches
+/// that follow the ban's own transaction - is run, not assumed from the helpers (REVIEW28-delta
+/// MONEY-APPS-20).
+pub(crate) struct Outside<'a> {
+    /// The seconds now, read once for the plan and once after the confirmation.
+    pub now: &'a (dyn Fn() -> i64 + Send + Sync),
+    /// The keys listed under the shares folder and whether that is all of them; none: `ban`
+    /// lists them at the node.
+    pub listed: Option<anyhow::Result<(Vec<String>, bool)>>,
+}
+
 /// `drives ban <drive> --reason .. --grace <hours> [--without-share-blocks]`. The grace counts
 /// from the confirmation. The drive's share manifests are listed first; a listing that fails stops
-/// the ban unless `without_share_blocks` says to ban without blocking them (REVIEW28 C6-9).
+/// the ban unless `without_share_blocks` says to ban without blocking them (REVIEW28 C6-9). A ban
+/// whose share manifests are not all blocked stands and the run is done in part
+/// ([`Action::degraded`]: the document says so and the run exits 1, REVIEW28-delta MONEY-APPS-18).
 pub async fn ban(
     ctl: &Ctl,
     drive: &str,
@@ -345,6 +360,39 @@ pub async fn ban(
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
+    let outside = Outside {
+        now: &now,
+        listed: None,
+    };
+    ban_with(
+        ctl,
+        drive,
+        reason,
+        grace_hours,
+        without_share_blocks,
+        yes,
+        dry_run,
+        outside,
+    )
+    .await
+}
+
+/// [`ban`] with its clock and its listing given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn ban_with(
+    ctl: &Ctl,
+    drive: &str,
+    reason: &str,
+    grace_hours: i64,
+    without_share_blocks: bool,
+    yes: bool,
+    dry_run: bool,
+    outside: Outside<'_>,
+) -> anyhow::Result<Action> {
+    let Outside {
+        now: clock,
+        listed: given,
+    } = outside;
     let reason = tban::reason_ok(reason).map_err(|e| out::err(out::USAGE, e))?;
     let hours = grace_ok(grace_hours).map_err(|e| out::err(out::USAGE, e))?;
     let f = facts(ctl, drive).await?;
@@ -356,16 +404,15 @@ pub async fn ban(
         return Err(out::err(out::REFUSED, why));
     }
     // the end the plan shows; the one written counts from the confirmation
-    let until = grace_end(now(), hours);
+    let until = grace_end(clock(), hours);
     // the share manifests, listed before the ban cuts every credential (this one too)
-    let http = http();
-    let listed = if without_share_blocks {
-        Ok((Vec::new(), true))
-    } else {
-        match s3(ctl, &f, Perms::Ro) {
-            Ok(client) => list_prefix(&http, &client, share::SHARES_PREFIX, MANIFESTS_MAX).await,
+    let listed = match given {
+        Some(listed) => listed,
+        None if without_share_blocks => Ok((Vec::new(), true)),
+        None => match s3(ctl, &f, Perms::Ro) {
+            Ok(client) => list_prefix(&http(), &client, share::SHARES_PREFIX, MANIFESTS_MAX).await,
             Err(e) => Err(e),
-        }
+        },
     };
     let (manifests, complete) = share_blocks(drive, listed, without_share_blocks)?;
     let open_links =
@@ -432,7 +479,7 @@ pub async fn ban(
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let master = ctl.token_master()?;
     let by = operator();
-    let t = now();
+    let t = clock();
     let until = grace_end(t, hours);
     // the share manifests' link blocks go in the ban's own transaction (ARCH27 K3-2): no ban
     // without them, and none of them without the ban
@@ -483,7 +530,9 @@ pub async fn ban(
         "share_manifests_blocked": manifests.len() - pending,
         "share_manifests_pending": pending,
     }));
-    Ok(a)
+    // the ban stands whole, its share blocks do not: done in part, so that `drives ban && ...`
+    // stops and the document says it (MONEY-APPS-18)
+    Ok(if pending > 0 { a.degraded() } else { a })
 }
 
 /// `drives unban <drive>`.

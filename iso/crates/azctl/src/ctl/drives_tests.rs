@@ -323,6 +323,282 @@ fn c6_ts4_a_ban_is_written_and_lifted() {
     });
 }
 
+// ---- what `ban` does with the clock, the listing and the batches (REVIEW28-delta MONEY-APPS-18, -20) ---
+
+/// A paid drive `d-x` (bucket `d-x-bucket`) on a block: the world a ban meets.
+async fn a_drive_to_ban(ctl: &Ctl) {
+    ctl.apply_schema().await.unwrap();
+    let (block, _) = ctl
+        .block_create("b1", "http://b1.test", 2, 1, "local")
+        .await
+        .unwrap();
+    let bucket = azlin_proto::units::ByteSize::gib(1);
+    let days = azlin_proto::units::Days::new(14);
+    ctl.bucket_create("d-x-bucket", &block, bucket, false, days)
+        .await
+        .unwrap();
+    let insert = format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
+         values('d-x', 'd-x-bucket', {}, '1TB', 1000000000000, 0)",
+        block.id
+    );
+    ctl.client.execute(&insert, vec![]).await.unwrap();
+}
+
+fn master_vars() -> [(&'static str, String); 1] {
+    let master = azlin_proto::master::MasterKey::new(0, [4; 32]);
+    [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())]
+}
+
+const T0: i64 = 1_791_590_400;
+
+/// REVIEW28-delta MONEY-APPS-20: the only test of the grace's start was `grace_end` alone and a range
+/// that holds for the plan's reading of the clock as well (plan and run fall in one second), so a
+/// `ban` that computed the end at plan time passed. Through `ban`: the clock reads an hour later at
+/// each reading, the plan shows the end of its own reading, and the written end counts from the
+/// reading after the confirmation - the hours the app promised from the moment the ban is written.
+#[test]
+fn x_delta_money_apps_20_ban_counts_its_grace_from_the_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db_vars(
+        dir.path(),
+        "trial",
+        &master_vars(),
+        |ctl| async move {
+            a_drive_to_ban(&ctl).await;
+            let readings = std::sync::atomic::AtomicI64::new(0);
+            let clock =
+                move || T0 + 3600 * readings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let outside = || Outside {
+                now: &clock,
+                listed: Some(Ok((Vec::new(), true))),
+            };
+            let done = ban_with(&ctl, "d-x", "abuse", 24, false, true, false, outside())
+                .await
+                .expect("banned");
+            assert_eq!(
+                done.details["ban_until"],
+                when(T0 + 24 * 3600),
+                "the plan shows the end of the reading it was made at"
+            );
+            assert_eq!(
+                drive_ban_until(&ctl).await,
+                Some(T0 + 3600 + 24 * 3600),
+                "the written end counts from the confirmation"
+            );
+            assert_eq!(done.result["ban_until"], when(T0 + 3600 + 24 * 3600));
+        },
+    );
+}
+
+/// REVIEW28-delta MONEY-APPS-18 and -20: the share manifests beyond the ban's own transaction go in
+/// batches after it, and a batch that fails leaves the ban standing with those manifests not
+/// blocked - which the document said as a warning and the exit code ignored: `drives ban X && ...`
+/// went on. Through `ban`: more manifests than a transaction takes, the database takes the first
+/// 200 and refuses the next batch. The ban stands, the warning counts what is open, the result
+/// counts blocked and pending, the action is done in part and the run exits 1.
+#[test]
+fn x_delta_money_apps_18_a_ban_whose_later_batch_fails_stands_and_is_done_in_part() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db_vars(
+        dir.path(),
+        "trial",
+        &master_vars(),
+        |ctl| async move {
+            a_drive_to_ban(&ctl).await;
+            let refuse = format!(
+                "create trigger refuse_later_blocks before insert on link_blocks \
+             when (select count(*) from link_blocks) >= {BAN_TX_BLOCKS} \
+             begin select raise(abort, 'the later batch is refused'); end"
+            );
+            ctl.client.execute(&refuse, vec![]).await.unwrap();
+            let keys: Vec<String> = (0..BAN_TX_BLOCKS + 5)
+                .map(|i| format!(".azlin/shares/{i:05}.azs"))
+                .collect();
+            let clock = || T0;
+            let outside = Outside {
+                now: &clock,
+                listed: Some(Ok((keys, true))),
+            };
+            assert!(!out::degraded(), "setup: a run that is whole so far");
+            let done = ban_with(&ctl, "d-x", "abuse", 24, false, true, false, outside)
+                .await
+                .expect("the ban stands whatever the later batches do");
+            assert!(done.done, "{done:?}");
+            assert_eq!(drive_ban_until(&ctl).await, Some(T0 + 24 * 3600));
+            assert_eq!(done.result["share_manifests_blocked"], BAN_TX_BLOCKS);
+            assert_eq!(done.result["share_manifests_pending"], 5);
+            assert!(
+                done.warnings
+                    .iter()
+                    .any(|w| w
+                        .contains("the ban stands, but 5 share manifest(s) are not blocked yet")),
+                "{:?}",
+                done.warnings
+            );
+            let blocks = ctl
+                .client
+                .query("select count(*) as n from link_blocks", vec![])
+                .await
+                .unwrap();
+            assert_eq!(
+                blocks.first().map(|r| r.i64("n")),
+                Some(BAN_TX_BLOCKS as i64),
+                "the ban's own transaction wrote its blocks and the refused batch none"
+            );
+            assert!(done.degraded, "done in part: {done:?}");
+            assert!(out::done_line(&done).contains("done in part"));
+            assert_eq!(out::exit_for(0), 1, "and the run exits 1");
+        },
+    );
+}
+
+/// The control of the above: every manifest blocked, the action is whole and the run exits 0.
+#[test]
+fn x_delta_money_apps_18_a_ban_whose_batches_all_go_in_is_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db_vars(
+        dir.path(),
+        "trial",
+        &master_vars(),
+        |ctl| async move {
+            a_drive_to_ban(&ctl).await;
+            let keys: Vec<String> = (0..BAN_TX_BLOCKS + 5)
+                .map(|i| format!(".azlin/shares/{i:05}.azs"))
+                .collect();
+            let clock = || T0;
+            let outside = Outside {
+                now: &clock,
+                listed: Some(Ok((keys, true))),
+            };
+            let done = ban_with(&ctl, "d-x", "abuse", 24, false, true, false, outside)
+                .await
+                .expect("banned");
+            assert_eq!(done.result["share_manifests_pending"], 0);
+            assert!(!done.degraded && done.warnings.is_empty(), "{done:?}");
+            assert_eq!(out::exit_for(0), 0);
+        },
+    );
+}
+
+/// A page of the listing a [`listing_node`] serves.
+#[derive(Clone)]
+enum Page {
+    /// This many manifests, and the token of the next page (none: the last).
+    Keys(usize, Option<&'static str>),
+    /// An error.
+    Status(u16),
+}
+
+/// A node that lists a bucket as S3 does, page by page, and the request lines it was sent.
+async fn listing_node(pages: Vec<Page>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        let mut next_key = 0usize;
+        for page in pages {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut head = vec![0u8; 8192];
+            let n = socket.read(&mut head).await.unwrap_or(0);
+            let line = String::from_utf8_lossy(&head[..n])
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            log.lock().unwrap().push(line);
+            let (status, body) = match page {
+                Page::Status(code) => (code, String::new()),
+                Page::Keys(count, token) => {
+                    let mut xml = String::from("<ListBucketResult>");
+                    xml.push_str(&format!("<IsTruncated>{}</IsTruncated>", token.is_some()));
+                    if let Some(t) = token {
+                        xml.push_str(&format!(
+                            "<NextContinuationToken>{t}</NextContinuationToken>"
+                        ));
+                    }
+                    for _ in 0..count {
+                        xml.push_str(&format!(
+                            "<Contents><Key>.azlin/shares/{next_key:05}.azs</Key><Size>1</Size></Contents>"
+                        ));
+                        next_key += 1;
+                    }
+                    xml.push_str("</ListBucketResult>");
+                    (200, xml)
+                }
+            };
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    (address, seen)
+}
+
+/// REVIEW28-delta MONEY-APPS-20: the c6_10 tests cover `take_page` and `block_batches`, not the loop
+/// that reads the listing with them. Through `list_prefix` against a node that pages: it follows
+/// the continuation token page by page, ends when the listing does, stops at its cap and says
+/// there is more when the cap cuts a page or fills exactly with a token to follow, and a node that
+/// answers an error is an error, never "no manifests".
+#[test]
+fn x_delta_money_apps_20_the_listing_follows_the_token_and_stops_at_its_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |_ctl| async move {
+        let http = http();
+        let list = |address: String, max: usize| {
+            let http = http.clone();
+            async move {
+                let client = S3Client::with_static_keys(&address, "d-x-bucket", "AKID", "secret");
+                list_prefix(&http, &client, share::SHARES_PREFIX, max).await
+            }
+        };
+        // three pages, a cap in the middle of the third: 2500 keys and "there is more"
+        let (node, seen) = listing_node(vec![
+            Page::Keys(1000, Some("t1")),
+            Page::Keys(1000, Some("t2")),
+            Page::Keys(600, None),
+        ])
+        .await;
+        let (keys, complete) = list(node, 2500).await.expect("listed");
+        assert_eq!(keys.len(), 2500);
+        assert!(!complete, "the cap cut the third page");
+        assert_eq!(
+            keys.last().map(String::as_str),
+            Some(".azlin/shares/02499.azs")
+        );
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(!lines[0].contains("continuation-token"), "{lines:?}");
+        assert!(lines[1].contains("continuation-token=t1"), "{lines:?}");
+        assert!(lines[2].contains("continuation-token=t2"), "{lines:?}");
+        // a listing that ends before the cap is whole
+        let (node, _) =
+            listing_node(vec![Page::Keys(1000, Some("t1")), Page::Keys(500, None)]).await;
+        let (keys, complete) = list(node, 2500).await.expect("listed");
+        assert_eq!((keys.len(), complete), (1500, true));
+        // the cap reached exactly with a token still to follow: there is more, and no page is read for it
+        let (node, seen) = listing_node(vec![
+            Page::Keys(1000, Some("t1")),
+            Page::Keys(1500, Some("t2")),
+        ])
+        .await;
+        let (keys, complete) = list(node, 2500).await.expect("listed");
+        assert_eq!((keys.len(), complete), (2500, false));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        // an error is an error
+        let (node, _) = listing_node(vec![Page::Keys(10, Some("t1")), Page::Status(503)]).await;
+        let failed = list(node, 2500).await.expect_err("a page that failed");
+        assert!(format!("{failed:#}").contains("HTTP 503"), "{failed:#}");
+    });
+}
+
 async fn drive_ban_until(ctl: &Ctl) -> Option<i64> {
     let rows = ctl
         .client

@@ -639,6 +639,75 @@ fn c6_13_a_failed_key_step_is_said_where_the_operator_reads() {
     });
 }
 
+/// REVIEW28-delta MONEY-APPS-18: `prices apply` whose issuer keys could not be made wrote
+/// "ISSUER KEYS NOT MADE" and exited 0, so `azctl prices apply && azctl secrets push token-server`
+/// pushed without the new tier's key. The action is done in part: the document says `degraded`,
+/// the text says "done in part" and the run exits 1.
+#[test]
+fn x_delta_money_apps_18_apply_with_issuer_keys_not_made_is_done_in_part() {
+    let dir = tempfile::tempdir().unwrap();
+    // the dev environment has no token server state here: the key step cannot be made
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (_, hash) = seeded(&ctl).await;
+        let cfg = super::config::CtlConfig::default();
+        assert!(!super::out::degraded(), "setup: a run that is whole so far");
+        let done = apply(
+            &cfg,
+            &ctl,
+            "dev",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&hash),
+        )
+        .await
+        .expect("the ladder is signed whatever the key step does");
+        assert!(
+            done.result["issuer_keys"]["error"].is_string(),
+            "{}",
+            done.result
+        );
+        assert!(done.degraded, "done in part: {done:?}");
+        assert!(super::out::done_line(&done).contains("done in part"));
+        assert_eq!(super::out::exit_for(0), 1, "the run exits 1");
+    });
+}
+
+/// The control of the above: with its issuer keys served the apply is whole and the run exits 0.
+#[test]
+fn x_delta_money_apps_18_apply_with_its_issuer_keys_is_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (d, hash) = seeded(&ctl).await;
+        let year = azlin_proto::time::parts(azinit::util::now()).0;
+        for tier in &d.ladder.tiers {
+            let insert = "insert into issuer_keys(tier, year, pubkey_pem) values(?, ?, 'pem')";
+            let row = azlin_proto::args![tier.id.clone(), year];
+            ctl.client.execute(insert, row).await.unwrap();
+        }
+        let cfg = super::config::CtlConfig::default();
+        let done = apply(
+            &cfg,
+            &ctl,
+            "dev",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&hash),
+        )
+        .await
+        .expect("applied");
+        assert!(!done.degraded, "{done:?}");
+        assert_eq!(super::out::exit_for(0), 0);
+    });
+}
+
 #[test]
 fn c6_13_what_to_run_after_apply_follows_what_happened() {
     assert_eq!(
@@ -684,6 +753,54 @@ fn c6_13_a_book_that_did_not_read_is_an_error_not_the_seeds_tiers() {
             .await
             .expect_err("a book that did not read is an error");
         assert!(!format!("{err:#}").is_empty());
+    });
+}
+
+/// REVIEW28-delta MONEY-APPS-19: `ladder_tier_ids` dropped the refusals of the book it read
+/// (`let (b, _) = book(..)`), so a book whose signed ladders all fail the operator's key chain gave
+/// the seeds' tiers - C6-13's failure for another cause: keys for the seeds' tiers, none for the
+/// tiers of the ladders that are signed. The token server refuses the same rows. It is an error
+/// naming the rows now; a book with one verified ladder beside a refused row still answers with
+/// the verified ladder's tiers (the control), and an empty book still gives the seeds'.
+#[test]
+fn x_delta_money_apps_19_a_book_whose_ladders_all_fail_the_chain_is_an_error_not_the_seeds_tiers() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let seeds = ladder_tier_ids(&ctl, "trial").await.expect("an empty book");
+        assert!(!seeds.is_empty());
+        // a signed row nothing vouches for
+        let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
+        ctl.client.execute(row, vec![]).await.unwrap();
+        let err = ladder_tier_ids(&ctl, "trial")
+            .await
+            .expect_err("a book that refused every ladder is not an empty book");
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("1 signed price ladder row(s) do not verify")
+                && said.contains("version 7")
+                && said.contains("check the operator key chain"),
+            "{said}"
+        );
+        assert_eq!(super::out::kind_of(&err), super::out::REFUSED, "{said}");
+    });
+}
+
+/// The control of the above: one ladder that verifies and a refused row beside it - the verified
+/// ladder's tiers, as before (the token server sells the verified ladder).
+#[test]
+fn x_delta_money_apps_19_a_refused_row_beside_a_verified_ladder_leaves_its_tiers() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (d, hash) = seeded(&ctl).await;
+        let cfg = super::config::CtlConfig::default();
+        apply(&cfg, &ctl, "dev", "decided", None, None, None, true, false, Some(&hash))
+            .await
+            .expect("applied");
+        let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(99, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
+        ctl.client.execute(row, vec![]).await.unwrap();
+        let ids = ladder_tier_ids(&ctl, "dev").await.expect("the verified ladder's");
+        assert_eq!(ids.len(), d.ladder.tiers.len(), "{ids:?}");
     });
 }
 
