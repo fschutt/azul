@@ -419,6 +419,27 @@ async fn run_batch(
         if n.missing.is_empty() {
             continue;
         }
+        // about to WRITE: the metadata is asked now, for every chunk this pass rebuilds and not
+        // only for a short one. A delete of a shard the disk does not hold leaves no mark, so a
+        // chunk whose last reference was purged since the survey would get its missing shard
+        // back, live, on the one home the purge found empty - and stay there (REVIEW28 B6-4).
+        // Metadata that does not read is no leave to write either (K5).
+        if let Some(cat) = cx.catalog {
+            match cat.chunk(&n.chunk).await {
+                outcome::Read::Absent => {
+                    out.orphans = out.orphans.saturating_add(1);
+                    continue;
+                }
+                outcome::Read::Found(_) => {}
+                outcome::Read::Failed(e) => {
+                    out.error(format!(
+                        "chunk {}: the metadata does not read, so nothing is rebuilt: {e}",
+                        azlin_proto::hex(&n.chunk)
+                    ));
+                    continue;
+                }
+            }
+        }
         match rebuild(cx, pg, homes, &n).await {
             Ok(r) => {
                 out.rebuilt = out.rebuilt.saturating_add(r.written);

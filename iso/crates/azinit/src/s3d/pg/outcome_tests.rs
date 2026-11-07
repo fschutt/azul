@@ -9,7 +9,7 @@ use azlin_proto::outcome::Read;
 use azlin_proto::receipt::Receipt;
 
 use super::check::{Catalog, CheckRequest};
-use super::tests::{chunk, write, Stage0};
+use super::tests::{chunk, read, write, Stage0};
 
 /// Later than any shard the tests write, so none counts as young.
 const NOW: i64 = 4_000_000_000;
@@ -152,4 +152,99 @@ fn k5_an_unreadable_maps_file_is_said_not_read_as_no_earlier_maps() {
     assert!(kept.last.is_none() && kept.earlier.is_empty());
     let why = problem.expect("K5: a broken maps file read as no earlier maps, unsaid");
     assert!(why.contains("pg-maps.json"), "{why}");
+}
+
+/// A metadata group that no longer holds one chunk (its last reference was purged): it counts the
+/// questions about it, the proof the engine asked before it wrote.
+struct Purged {
+    chunk: [u8; 16],
+    asked: AtomicU64,
+}
+
+impl Purged {
+    fn new(chunk: [u8; 16]) -> Arc<Purged> {
+        Arc::new(Purged {
+            chunk,
+            asked: AtomicU64::new(0),
+        })
+    }
+}
+
+impl Catalog for Purged {
+    fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        if *chunk == self.chunk {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+        }
+        Box::pin(std::future::ready(Read::Absent))
+    }
+
+    fn receipts(&self, _chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
+        Box::pin(std::future::ready(Read::Absent))
+    }
+}
+
+/// REVIEW28 B6-4: a delete of a shard the disk does not hold leaves no mark, and the repair asked
+/// the metadata only for a SHORT chunk. A chunk at 5 of 6 whose last reference was purged between
+/// the survey and the write got its sixth shard back, live, on the one home the purge found empty,
+/// and kept it until the disk was replaced. It asks before it writes, for every rebuild: a chunk the
+/// metadata no longer holds is an orphan and nothing is written. RED by reasoning: on the old code
+/// the catalog was not asked for a chunk that is not short, and the shard was rebuilt.
+#[tokio::test]
+async fn b6_4_a_chunk_the_metadata_no_longer_holds_is_not_rebuilt() {
+    let s = Stage0::new();
+    let c = chunk(9);
+    // 5 of 6 shards: degraded, not short
+    write(&s, &c, &[2]).await;
+    let cat = Purged::new(c.id);
+    s.engine.set_catalog(cat.clone());
+    let r = s.pass(NOW).await;
+    assert!(
+        cat.asked.load(Ordering::Relaxed) > 0,
+        "setup: the engine asked the metadata before it wrote (the fault fired)"
+    );
+    let h = r
+        .healed
+        .iter()
+        .find(|(pg, _)| *pg == c.pg)
+        .map(|(_, h)| h.clone())
+        .expect("the degraded chunk's group was healed");
+    assert_eq!((h.rebuilt, h.orphans), (0, 1), "{h:?}");
+    let home = s.placement(c.pg).disks[2];
+    assert!(
+        read(&s, home, &c, 2).await.is_none(),
+        "B6-4: the purged chunk's missing shard was written back to its home"
+    );
+}
+
+/// REVIEW28 B6-4 with K5: metadata that does not read is no leave to write. A degraded chunk whose
+/// row does not read is not rebuilt this pass, and the failed read is reported.
+#[tokio::test]
+async fn b6_4_a_degraded_chunk_whose_metadata_does_not_read_is_not_rebuilt() {
+    let s = Stage0::new();
+    let c = chunk(11);
+    write(&s, &c, &[4]).await;
+    let cat = Unreadable::new(c.id);
+    s.engine.set_catalog(cat.clone());
+    let r = s.pass(NOW).await;
+    assert!(
+        cat.asked.load(Ordering::Relaxed) > 0,
+        "setup: the engine asked the metadata (the fault fired)"
+    );
+    let h = r
+        .healed
+        .iter()
+        .find(|(pg, _)| *pg == c.pg)
+        .map(|(_, h)| h.clone())
+        .expect("the degraded chunk's group was healed");
+    assert_eq!(
+        h.rebuilt, 0,
+        "a chunk was rebuilt on metadata that does not read"
+    );
+    assert!(
+        h.errors.iter().any(|e| e.contains("nothing is rebuilt")),
+        "{:?}",
+        h.errors
+    );
+    let home = s.placement(c.pg).disks[4];
+    assert!(read(&s, home, &c, 4).await.is_none());
 }
