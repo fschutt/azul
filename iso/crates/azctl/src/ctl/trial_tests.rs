@@ -316,7 +316,8 @@ impl Rescue {
             "sha256sum",
             "echo \"sha256sum $* <$(cat)\" >> \"$FAKE_LOG\"\nexit \"${FAKE_SHA_RC:-0}\"\n",
         );
-        tool("blkid", "exit 2\n");
+        // nothing found (2) unless a test says blkid fails (FAKE_BLKID_RC=4)
+        tool("blkid", "exit \"${FAKE_BLKID_RC:-2}\"\n");
         // the labels a disk and its partitions carry (the script's own wall asks `LABEL,PARTLABEL`;
         // a server nothing was installed on has none), the partitions by path, the listing
         tool(
@@ -569,6 +570,31 @@ fn b7_ts3_a_disk_that_carries_a_nodes_label_stops_the_whole_script_before_anythi
     // a server nothing was installed on is no concern of the wall
     let (code, said, _) = r.run(&with(&r.good(), &[]));
     assert_eq!(code, 0, "{said}");
+}
+
+/// REVIEW28 B7-TS3: the script is run whole, with `blkid` failing (exit 4: a sick disk, a transient
+/// error), under `KEEP_DATA=1`, where a probe that fails once read as "no label" and the disk was
+/// formatted (B7-3): it stops, says what blkid did, and has run no tool that writes. The source
+/// greps that stood for this (`contains("sgdisk -e")`) could not see it.
+#[test]
+fn b7_ts3_a_blkid_that_fails_stops_the_whole_script_under_keep_data_before_anything_is_written() {
+    let r = Rescue::new();
+    let (code, said, log) = r.run(&with(
+        &r.good(),
+        &[("KEEP_DATA", "1"), ("FAKE_BLKID_RC", "4")],
+    ));
+    assert_ne!(code, 0, "{said}\n{log:?}");
+    assert!(said.contains("blkid exited 4"), "{said}");
+    for tool in WRITERS {
+        assert!(
+            !called(&log, tool),
+            "{tool} ran after a blkid that failed: {log:?}"
+        );
+    }
+    // and blkid finding nothing (2) is the blank disk it always was: the same run goes on to
+    // refuse only for what the disk holds, not for blkid
+    let (_, said, _) = r.run(&with(&r.good(), &[("KEEP_DATA", "1")]));
+    assert!(!said.contains("blkid exited"), "{said}");
 }
 
 /// REVIEW28 X-AR4-24: whatever the labels say and whichever flag is given, the whole script stops
