@@ -1826,7 +1826,9 @@ pub enum PaymentsCmd {
         #[arg(long)]
         amount: Option<String>,
         /// Ask again for a refund whose answer was lost (its request is on record): the provider
-        /// gets the same key. Look at the provider's dashboard first.
+        /// gets the same key, so the amount is the one asked before (`--amount`), on the day of
+        /// that ask; a refund booked since is not asked again. Look at the provider's dashboard
+        /// first.
         #[arg(long)]
         retry: bool,
         /// Show the plan; ask nothing of the provider.

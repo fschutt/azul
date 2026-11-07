@@ -992,7 +992,8 @@ pub(crate) fn secrets_of(
 /// the checkout's currency) at its provider, once per payment; the provider's webhook then books
 /// the refund as a reversal of its checkout. `payment` names the provider's payment where the
 /// checkout has several. `retry` asks again for a refund whose answer was lost: its request is on
-/// record, the provider gets the same key (REVIEW28 C6-5).
+/// record, the provider gets the same key (REVIEW28 C6-5) - for the amount that was asked and on
+/// the day it was asked, and not when that refund was booked since (REVIEW28-delta MONEY-APPS-4).
 pub async fn refund(
     cfg: &config::CtlConfig,
     ctl: &Ctl,
@@ -1090,6 +1091,20 @@ pub async fn refund(
         "refund {currency} {} of {provider} payment {target} (checkout {checkout}, event #{id})",
         decimal_text(cents, &currency)
     );
+    let ask = Ask {
+        event: id,
+        provider: &provider,
+        checkout: &checkout,
+        payment: &target,
+        cents,
+        today: now().div_euclid(86_400),
+    };
+    // a retry asks what was asked, and the plan says so: refused here, not after the prompt
+    if retry {
+        if let Some(note) = recorded(ctl, &ask).await? {
+            judge_retry(ctl, &ask, &currency, &note).await?;
+        }
+    }
     let mut a = Action::new("payments refund", dry_run, summary.clone());
     if retry {
         a.steps.push(format!(
@@ -1118,13 +1133,6 @@ pub async fn refund(
         objects,
         recurring: r.i64("recurring") == 1,
     };
-    let ask = Ask {
-        event: id,
-        provider: &provider,
-        checkout: &checkout,
-        payment: &target,
-        cents,
-    };
     ask_refund(ctl, p, &http, &view, &ask, retry).await?;
     ctl.log_done(
         "ctl",
@@ -1148,6 +1156,106 @@ pub(crate) struct Ask<'a> {
     /// The provider's payment.
     pub payment: &'a str,
     pub cents: i64,
+    /// The UTC day (unix seconds / 86400) the ask is made on: the day its note is written under and
+    /// the day a retry is measured from. One reading of the clock per ask, so the note and the
+    /// judgement of a retry never straddle midnight differently.
+    pub today: i64,
+}
+
+/// How many days a provider is trusted to remember the idempotency key of a refund: Stripe keeps
+/// one for at least 24 hours, and the request's note holds the day it was made on, not the second.
+/// A retry is therefore made on that day only; later the key may be forgotten and the same key
+/// would refund a second time if the first ask had applied (REVIEW28-delta MONEY-APPS-4).
+const KEY_DAYS: i64 = 1;
+
+/// The note of an earlier ask of a refund of this payment (`refund_requests`): what was asked and
+/// the day it was asked on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Noted {
+    pub cents: i64,
+    pub day: i64,
+}
+
+/// The note of an earlier ask of `ask.payment`, if there is one. A read that fails is an error: it
+/// is never "no note", which would let a retry through unjudged.
+pub(crate) async fn recorded(ctl: &Ctl, ask: &Ask<'_>) -> anyhow::Result<Option<Noted>> {
+    let rows = ctl
+        .client
+        .query(
+            "select cents, day from refund_requests where checkout_id = ? and payment = ?",
+            args![ask.checkout, ask.payment],
+        )
+        .await?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let (Some(cents), Some(day)) = (r.opt_i64("cents"), r.opt_i64("day")) else {
+        anyhow::bail!(
+            "the request of the refund of {} holds no amount or no day: read it in the control database (refund_requests)",
+            ask.payment
+        );
+    };
+    Ok(Some(Noted { cents, day }))
+}
+
+/// The command that asks again exactly what the note holds: the same payment and amount.
+fn retry_command(ask: &Ask<'_>, currency: &str, noted_cents: i64) -> String {
+    format!(
+        "azctl payments refund {} --payment {} --amount {} --retry",
+        ask.event,
+        ask.payment,
+        decimal_text(noted_cents, currency)
+    )
+}
+
+/// Whether `--retry` may ask the provider again, given the `note` of the ask it repeats: only the
+/// refund that was asked, and only while the provider surely remembers its key. Refused (with the
+/// command that is right, or what to look at) when
+/// - the amount is not the one asked before: the key names the amount, so another amount would be
+///   a second refund of the payment under a new key;
+/// - the note is from another day than today ([`KEY_DAYS`]): the first ask may have applied and its
+///   key been forgotten;
+/// - a refund of that amount was booked on the checkout since the ask: it applied.
+pub(crate) async fn judge_retry(
+    ctl: &Ctl,
+    ask: &Ask<'_>,
+    currency: &str,
+    note: &Noted,
+) -> anyhow::Result<()> {
+    let refuse = |why: String| out::err(out::REFUSED, why);
+    let shown = |cents: i64| decimal_text(cents, currency);
+    if note.cents != ask.cents {
+        return Err(refuse(format!(
+            "the earlier ask of the refund of {} was for {currency} {}, this one is for {currency} {}: a retry asks the same refund, `{}`",
+            ask.payment,
+            shown(note.cents),
+            shown(ask.cents),
+            retry_command(ask, currency, note.cents)
+        )));
+    }
+    let age = ask.today - note.day;
+    if !(0..KEY_DAYS).contains(&age) {
+        return Err(refuse(format!(
+            "the earlier ask of the refund of {} is from day {} (today is day {}): {} no longer remembers its key, so asking again could refund twice. Look at {}'s dashboard (`azctl payments show {}`): a refund there is booked by its webhook; if there is none, the ask never applied - take the request off record in the control database (delete from refund_requests where checkout_id = '{}' and payment = '{}') and ask again",
+            ask.payment, note.day, ask.today, ask.provider, ask.provider, ask.event, ask.checkout, ask.payment
+        )));
+    }
+    let booked = ctl
+        .client
+        .query(
+            "select id from payment_events where checkout_id = ? and kind = 'refund' and amount_cents = ? and at >= ? order by id limit 1",
+            args![ask.checkout, ask.cents, note.day * 86_400],
+        )
+        .await?;
+    if let Some(event) = booked.first() {
+        return Err(refuse(format!(
+            "a refund of {currency} {} was booked on checkout {} since the earlier ask (payment event #{}): it applied, and asking again would refund twice",
+            shown(ask.cents),
+            ask.checkout,
+            event.i64("id")
+        )));
+    }
+    Ok(())
 }
 
 /// Notes the request (`refund_requests`, once per payment), asks the provider and settles the note
@@ -1160,7 +1268,8 @@ pub(crate) struct Ask<'a> {
 /// - unknown (no answer, a 5xx, an answer that does not read): the refund may exist, so the note
 ///   STAYS and the operator is told to look at the provider and then `--retry`, which asks again
 ///   with the same key (the adapters derive it from the checkout, payment and amount). An ask
-///   whose note is there already is refused unless `retry` says that is expected.
+///   whose note is there already is refused unless `retry` says that is expected, and a retry is
+///   judged against the note ([`judge_retry`]: its amount, its day, a refund booked since).
 pub(crate) async fn ask_refund(
     ctl: &Ctl,
     p: &Provider,
@@ -1170,7 +1279,7 @@ pub(crate) async fn ask_refund(
     retry: bool,
 ) -> anyhow::Result<()> {
     let refuse = |why: String| out::err(out::REFUSED, why);
-    let day = now().div_euclid(86_400);
+    let day = ask.today;
     let noted = ctl
         .client
         .execute_many(&[
@@ -1185,11 +1294,24 @@ pub(crate) async fn ask_refund(
         .get(1)
         .map(|x| x.affected_rows)
         .ok_or_else(|| anyhow::anyhow!("the insert of the refund request answered nothing"))?;
-    if inserted == 0 && !retry {
-        return Err(refuse(format!(
-            "a refund of {} was asked for before: its webhook books it (payments list --kind refund); if the answer never came, `azctl payments refund {} --retry` asks again with the same key",
-            ask.payment, ask.event
-        )));
+    if inserted == 0 {
+        // the note of an earlier ask stands: the amount it holds is the one that may be retried
+        let note = recorded(ctl, ask).await?.ok_or_else(|| {
+            refuse(format!(
+                "the request of the refund of {} went meanwhile: ask again",
+                ask.payment
+            ))
+        })?;
+        if !retry {
+            return Err(refuse(format!(
+                "a refund of {} was asked for before ({} {}): its webhook books it (payments list --kind refund); if the answer never came, `{}` asks again with the same key",
+                ask.payment,
+                view.currency,
+                decimal_text(note.cents, &view.currency),
+                retry_command(ask, &view.currency, note.cents)
+            )));
+        }
+        judge_retry(ctl, ask, &view.currency, &note).await?;
     }
     let asked = Outcome::of(
         p.adapter
@@ -1207,8 +1329,11 @@ pub(crate) async fn ask_refund(
             Err(out::err(
                 out::FAILED,
                 format!(
-                    "{}: the outcome of the refund is unknown ({e}); the request stays on record. Look at {}'s dashboard (`azctl payments show {}`): if the refund is there, nothing more is needed; if not, `azctl payments refund {} --retry` asks again with the same key (a provider remembers a key for about a day)",
-                    ask.provider, ask.provider, ask.event, ask.event
+                    "{}: the outcome of the refund is unknown ({e}); the request stays on record. Look at {}'s dashboard (`azctl payments show {}`): if the refund is there, nothing more is needed; if not, `{}` asks again with the same key - on this day only: a provider remembers a key for about a day, and after that asking again could refund twice",
+                    ask.provider,
+                    ask.provider,
+                    ask.event,
+                    retry_command(ask, &view.currency, ask.cents)
                 ),
             ))
         }

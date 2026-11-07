@@ -547,6 +547,7 @@ fn the_ask() -> Ask<'static> {
         checkout: "ck_1",
         payment: "pi_123",
         cents: 499,
+        today: now().div_euclid(86_400),
     }
 }
 
@@ -721,6 +722,225 @@ fn c6_5_a_done_refund_is_noted_once() {
     });
 }
 
+// ---- a retry is bound to the request it retries (REVIEW28-delta MONEY-APPS-4) --------------------
+
+/// The first ask of `ask` (the provider does not answer: the outcome is unknown and its note stays),
+/// then a provider that answers once for the retries. The provider that was asked.
+async fn asked_into_the_void(ctl: &Ctl, ask: &Ask<'_>) -> Scripted {
+    let http = Scripted::answering(vec![Err("timed out"), Ok((200, r#"{"id":"re_1"}"#))]);
+    let failed = ask_refund(ctl, &stripe_provider(), &http, &the_checkout(), ask, false)
+        .await
+        .expect_err("the outcome is unknown");
+    assert_eq!(out::kind_of(&failed), out::FAILED, "{failed:#}");
+    http
+}
+
+/// A retry as `payments refund --retry` makes it, the answer reduced to what a test reads.
+async fn retried(ctl: &Ctl, http: &Scripted, ask: &Ask<'_>) -> Result<(), (&'static str, String)> {
+    ask_refund(ctl, &stripe_provider(), http, &the_checkout(), ask, true)
+        .await
+        .map_err(|e| (out::kind_of(&e), format!("{e:#}")))
+}
+
+/// MONEY-APPS-4, scenario 1: `payments refund 7 --amount 4.99` of a EUR 59.99 payment is cut off
+/// (unknown, the note stays). The operator types the command the message printed, which had no
+/// `--amount`: the amount defaults to the whole payment, `insert or ignore` finds the note, the
+/// retry flag lets it through and the provider got key `.../5999` - if the first call had not
+/// applied, 59.99 was refunded instead of 4.99. A retry asks the amount that was asked.
+#[test]
+fn x_delta_money_apps_4_a_retry_for_another_amount_is_refused_and_the_provider_is_not_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = the_ask();
+        let http = asked_into_the_void(&ctl, &first).await;
+        let whole = Ask {
+            cents: 5999,
+            ..first
+        };
+        let (kind, said) = retried(&ctl, &http, &whole)
+            .await
+            .expect_err("another amount");
+        assert_eq!(kind, out::REFUSED, "{said}");
+        assert!(
+            said.contains("EUR 4.99") && said.contains("--amount 4.99 --retry"),
+            "the message names the amount that was asked and the command: {said}"
+        );
+        assert_eq!(
+            http.asked().len(),
+            1,
+            "the provider was not asked under the key of another amount: {:?}",
+            http.asked()
+        );
+        assert_eq!(requests(&ctl).await, 1, "the note of the first ask stays");
+        // the retry the message names goes through, under the first ask's key
+        retried(&ctl, &http, &first).await.expect("the retry");
+        let asked = http.asked();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(
+            asked[1].1.as_deref(),
+            Some("pr_1/refund/pi_123/499"),
+            "{asked:?}"
+        );
+    });
+}
+
+/// MONEY-APPS-4, scenario 2: the first call applied and the operator retries after the provider's
+/// key window: the same amount under a key the provider no longer knows is a second refund. The
+/// note holds the day it was made on, so a retry is made on that day only; a note of a later day
+/// than today (a clock that went back) is no fresher.
+#[test]
+fn x_delta_money_apps_4_a_retry_on_another_day_is_refused_because_the_key_may_be_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = the_ask();
+        let http = asked_into_the_void(&ctl, &first).await;
+        let day = first.today;
+        for today in [day + 1, day + 30, day - 1] {
+            let later = Ask { today, ..first };
+            let (kind, said) = retried(&ctl, &http, &later)
+                .await
+                .expect_err("not on the day of the ask");
+            assert_eq!(kind, out::REFUSED, "{today}: {said}");
+            assert!(
+                said.contains("no longer remembers its key")
+                    && said.contains(
+                        "delete from refund_requests where checkout_id = 'ck_1' and payment = 'pi_123'"
+                    ),
+                "{today}: the message says why and how to go on: {said}"
+            );
+            assert_eq!(http.asked().len(), 1, "{today}: the provider was not asked");
+        }
+        assert_eq!(requests(&ctl).await, 1, "the note stays");
+        // the day of the ask: the key is surely remembered
+        retried(&ctl, &http, &first).await.expect("the same day");
+        assert_eq!(http.asked().len(), 2);
+    });
+}
+
+/// MONEY-APPS-4: a refund of the amount that was asked, booked on the checkout since the ask, says
+/// the ask applied (its webhook came); asking again would refund twice. A refund of another amount,
+/// or one booked before the ask, does not decide it.
+#[test]
+fn x_delta_money_apps_4_a_retry_of_a_refund_that_was_booked_since_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = the_ask();
+        let day = first.today;
+        let book = |at: i64, cents: i64| {
+            let ctl = &ctl;
+            async move {
+                let sql = "insert into payment_events(at, checkout_id, kind, amount_cents) values(?, 'ck_1', 'refund', ?)";
+                ctl.client.execute(sql, args![at, cents]).await.unwrap();
+            }
+        };
+        // a refund before the ask and one of another amount since: neither is this ask's
+        book((day - 3) * 86_400, 499).await;
+        book(day * 86_400 + 60, 100).await;
+        let http = asked_into_the_void(&ctl, &first).await;
+        retried(&ctl, &http, &first)
+            .await
+            .expect("nothing booked is this ask's");
+        // another payment, asked and cut off the same way: now its refund is booked
+        let other = Ask {
+            payment: "pi_456",
+            ..first
+        };
+        let http = asked_into_the_void(&ctl, &other).await;
+        book(day * 86_400 + 120, 499).await;
+        let (kind, said) = retried(&ctl, &http, &other).await.expect_err("it applied");
+        assert_eq!(kind, out::REFUSED, "{said}");
+        assert!(
+            said.contains("was booked on checkout ck_1") && said.contains("would refund twice"),
+            "{said}"
+        );
+        assert_eq!(http.asked().len(), 1, "the provider was not asked again");
+    });
+}
+
+/// MONEY-APPS-4: the two messages that send the operator to `--retry` print the command that is
+/// right - the event, the payment and the amount that was asked - not `refund <event> --retry`,
+/// which asks for the whole payment.
+#[test]
+fn x_delta_money_apps_4_the_messages_print_the_exact_retry_command() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let command = "azctl payments refund 7 --payment pi_123 --amount 4.99 --retry";
+        let http = Scripted::answering(vec![Err("timed out")]);
+        let provider = stripe_provider();
+        let first = the_ask();
+        let failed = ask_refund(&ctl, &provider, &http, &the_checkout(), &first, false)
+            .await
+            .expect_err("unknown");
+        let said = format!("{failed:#}");
+        assert!(said.contains(command), "an unknown outcome: {said}");
+        // the plain ask again is refused with the amount on record and the same command
+        let whole = Ask {
+            cents: 5999,
+            ..first
+        };
+        let twice = ask_refund(&ctl, &provider, &http, &the_checkout(), &whole, false)
+            .await
+            .expect_err("asked before");
+        let said = format!("{twice:#}");
+        assert!(
+            said.contains("asked for before")
+                && said.contains("EUR 4.99")
+                && said.contains(command),
+            "an ask before: {said}"
+        );
+    });
+}
+
+/// MONEY-APPS-4, the plan: `payments refund --retry` reads the note and judges the retry before it
+/// plans or prompts (`recorded` and `judge_retry`, which `refund` calls first), so a dry run shows
+/// the refusal the real run would give. A note that cannot be read is an error, never "no note".
+#[test]
+fn x_delta_money_apps_4_the_plan_of_a_retry_is_judged_before_anything_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = the_ask();
+        assert_eq!(recorded(&ctl, &first).await.unwrap(), None, "no ask yet");
+        let http = asked_into_the_void(&ctl, &first).await;
+        let note = recorded(&ctl, &first)
+            .await
+            .unwrap()
+            .expect("the ask is on record");
+        assert_eq!(
+            note,
+            Noted {
+                cents: 499,
+                day: first.today
+            }
+        );
+        judge_retry(&ctl, &first, "EUR", &note)
+            .await
+            .expect("the same refund on the same day");
+        let whole = Ask {
+            cents: 5999,
+            ..first
+        };
+        let refused = judge_retry(&ctl, &whole, "EUR", &note)
+            .await
+            .expect_err("another amount");
+        assert_eq!(out::kind_of(&refused), out::REFUSED, "{refused:#}");
+        assert_eq!(http.asked().len(), 1, "judging asks no provider");
+        // a table that cannot be read is not "no note"
+        ctl.client
+            .execute("drop table refund_requests", vec![])
+            .await
+            .unwrap();
+        assert!(
+            recorded(&ctl, &first).await.is_err(),
+            "a read that failed is not an absent note"
+        );
+    });
+}
+
 // ---- payments refund itself, up to the provider (REVIEW28 C6-TS4) --------------------------------
 
 /// `payments refund` reads the event and its checkout and refuses, before it asks a provider for
@@ -794,11 +1014,13 @@ fn c6_ts4_refund_refuses_what_it_must_before_it_asks_a_provider() {
 
 use super::super::testing::cuts::{every_cut, in_world, Rig};
 
-/// A control database, a provider that never answers and one that does.
+/// A control database, a provider that never answers and one that does, and the ask both are
+/// asked (one reading of the day: a retry across midnight would be a retry of another day).
 struct Asks {
     ctl: Ctl,
     lossy: Scripted,
     healthy: Scripted,
+    ask: Ask<'static>,
 }
 
 async fn refund_world(rig: &Rig) -> Asks {
@@ -809,6 +1031,7 @@ async fn refund_world(rig: &Rig) -> Asks {
         ctl,
         lossy: Scripted::answering(answers(Err("timed out"))),
         healthy: Scripted::answering(answers(Ok((200, r#"{"id":"re_1"}"#)))),
+        ask: the_ask(),
     }
 }
 
@@ -819,7 +1042,7 @@ async fn ask_into_the_void(_: &Rig, w: &Asks) -> Result<(), String> {
         &stripe_provider(),
         &w.lossy,
         &the_checkout(),
-        &the_ask(),
+        &w.ask,
         false,
     )
     .await
@@ -838,7 +1061,7 @@ async fn ask_again_with_retry(_: &Rig, w: &Asks) -> Result<(), String> {
         &stripe_provider(),
         &w.healthy,
         &the_checkout(),
-        &the_ask(),
+        &w.ask,
         true,
     )
     .await
