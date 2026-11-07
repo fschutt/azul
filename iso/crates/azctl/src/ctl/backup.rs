@@ -665,6 +665,10 @@ pub struct ExportDoc {
     /// The older exports deleted here and off site.
     pub pruned: Vec<String>,
     pub pruned_offsite: Vec<String>,
+    /// What was read back before the export counted as made (C1-7): that it loads into a database,
+    /// that the file reads back as written, that the off-site copy reads back as sent. An export
+    /// any of them failed for is an error, not a document.
+    pub checked: Vec<String>,
 }
 
 /// Where an export goes: a file (`out`), a folder under its default name (`dir`, older exports
@@ -689,6 +693,10 @@ pub async fn export_to(
     let ex = export(ctl, env, now).await?;
     let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
     let packed = encode(&ex)?;
+    // opened before it is encrypted (C1-7): the packed export is in memory, so loading it into a
+    // database and reading every table back costs no key - the unattended timer needs none - and
+    // catches an encoder, size-cap or format fault on the day it is made, before anything is written
+    loads_whole(&packed)?;
     let repo = super::secrets::repo(cfg, false)?;
     let sealed = super::secrets::encrypt(&repo, &packed)?;
     let name = file_name(env, now);
@@ -700,12 +708,28 @@ pub async fn export_to(
         (None, f) => f.unwrap_or_else(|| std::path::PathBuf::from(&name)),
     };
     super::config::write_private(&path, &sealed)?;
+    // and read back from where it was written, before it is uploaded or anything is pruned
+    let mut checked =
+        vec!["the export loads into a database and every table reads back".to_string()];
+    let on_disk = std::fs::read(&path).map_err(|e| {
+        anyhow::anyhow!(
+            "{} was written and cannot be read back: {e}",
+            path.display()
+        )
+    })?;
+    anyhow::ensure!(
+        on_disk == sealed,
+        "{} reads back as other bytes than were written: nothing was uploaded or pruned",
+        path.display()
+    );
+    checked.push("the file reads back as written".into());
     let (mut offsite, mut pruned_offsite) = (None, Vec::new());
     if o.offsite {
         let (url, gone) =
             super::offsite::upload_export(cfg, env, o.to, &name, sealed.clone(), now).await?;
         offsite = Some(url);
         pruned_offsite = gone;
+        checked.push("the off-site copy reads back as sent".into());
     }
     let pruned = match &o.dir {
         Some(d) => prune_dir(d, env, now, cfg.backup_keep_days(env))?,
@@ -719,7 +743,31 @@ pub async fn export_to(
         offsite,
         pruned,
         pruned_offsite,
+        checked,
     })
+}
+
+/// Whether `packed` - an export as [`encode`] made it - decodes and loads into a database that
+/// gives back every table's digest ([`drill`]): the check that needs no key. An error says what
+/// failed.
+fn loads_whole(packed: &[u8]) -> anyhow::Result<()> {
+    let back = decode(packed)
+        .map_err(|e| anyhow::anyhow!("the export does not decode ({e:#}); nothing was written"))?;
+    let report = drill(&back)
+        .map_err(|e| anyhow::anyhow!("the export does not load ({e:#}); nothing was written"))?;
+    if !report.ok {
+        let bad: Vec<&str> = report
+            .tables
+            .iter()
+            .filter(|t| !t.matches)
+            .map(|t| t.name.as_str())
+            .collect();
+        anyhow::bail!(
+            "the export loads, but {} does not read back as it was exported; nothing was written",
+            bad.join(", ")
+        );
+    }
+    Ok(())
 }
 
 /// One export as the backups screen lists it.
@@ -901,6 +949,190 @@ pub fn drill_file(env: &str, file: &std::path::Path, now: i64) -> anyhow::Result
     };
     super::config::write_private(&drill_record_path(env), &serde_json::to_vec(&record)?)?;
     Ok(rep)
+}
+
+// ---- the export a server made, opened here (REVIEW28 B4-8) -------------------------------------------
+
+/// How many of the copy's newest exports are looked at for one a server made (this computer's own
+/// timer puts one beside them every day).
+const NODE_EXPORT_LOOKS: usize = 3;
+
+/// What opening the newest export a server made found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeExport {
+    /// No server is named to export the control database (node_config `turso_export_nodes`):
+    /// there is nothing to open.
+    NotNamed,
+    /// A server is named, and the copy holds no export this computer did not make.
+    NoneYet,
+    /// The newest export a server made opens with this computer's key and every table loads.
+    Opened {
+        name: String,
+        made_at: i64,
+        tables: usize,
+    },
+    /// It does not: another recipient set, a damaged file, an export that does not load.
+    NotOpened { name: String, why: String },
+    /// Not looked at: the control database, the copy or the key could not be read (why).
+    Unread { why: String },
+}
+
+/// The newest export a server made, opened with this computer's age identity (B4-8). The server
+/// cannot open what it made; before, nothing ever did, so a server that encrypted to a recipient
+/// set the operator's key is not in left the control plane with a backup nobody could read, and
+/// `backup-stale` - which counts exports, not openings - stayed green.
+///
+/// It lists the copy's `backups/`, and takes the newest few exports of `env` in turn: one whose
+/// bytes are a file this computer's own timer wrote (the scheduled folder holds it as it is) is
+/// the operator's, the first that is not is a server's. That one is downloaded, decrypted, decoded
+/// and loaded into a database as `backup drill` does. Never an error: what cannot be looked at is
+/// [`NodeExport::Unread`].
+pub async fn node_export(cfg: &super::config::CtlConfig, env: &str, ctl: &Ctl) -> NodeExport {
+    match node_export_of(cfg, env, ctl).await {
+        Ok(found) => found,
+        Err(e) => NodeExport::Unread {
+            why: format!("{e:#}"),
+        },
+    }
+}
+
+async fn node_export_of(
+    cfg: &super::config::CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+) -> anyhow::Result<NodeExport> {
+    let named = ctl
+        .client
+        .query(
+            "select value from node_config where key = ?",
+            azlin_proto::args![azlin_proto::watcher::EXPORT_NODES_KEY],
+        )
+        .await?;
+    let ids = named.first().map(|r| r.str("value")).unwrap_or_default();
+    if ids.split(',').all(|id| id.trim().is_empty()) {
+        return Ok(NodeExport::NotNamed);
+    }
+    let names = super::offsite::exports(cfg, env).await?;
+    let mut newest: Vec<(i64, &String)> = names
+        .iter()
+        .filter_map(|n| export_day(env, n).map(|day| (day, n)))
+        .collect();
+    newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    for (_, name) in newest.into_iter().take(NODE_EXPORT_LOOKS) {
+        let Some(bytes) = super::offsite::fetch_export(cfg, env, name, MAX_EXPORT_BYTES).await?
+        else {
+            continue;
+        };
+        let local = schedule_dir(env).join(name);
+        if std::fs::read(&local).is_ok_and(|mine| mine == bytes) {
+            continue;
+        }
+        return Ok(open_node_made(name, &bytes));
+    }
+    Ok(NodeExport::NoneYet)
+}
+
+/// A server's export `bytes` opened with this computer's identity and loaded.
+fn open_node_made(name: &str, bytes: &[u8]) -> NodeExport {
+    let not_opened = |why: String| NodeExport::NotOpened {
+        name: name.to_string(),
+        why,
+    };
+    // the identity is the operator's, not the file's: a keychain that cannot give it is no verdict
+    // on the file
+    let id = match super::secrets::identity() {
+        Ok(id) => id,
+        Err(e) => {
+            return NodeExport::Unread {
+                why: format!("{e:#}"),
+            }
+        }
+    };
+    let plain = match super::secrets::decrypt_with(&id, bytes) {
+        Ok(p) => p,
+        Err(e) => return not_opened(format!("{e:#}")),
+    };
+    let ex = match decode(&plain) {
+        Ok(ex) => ex,
+        Err(e) => return not_opened(format!("it decrypts and does not decode: {e:#}")),
+    };
+    match drill(&ex) {
+        Ok(r) if r.ok => NodeExport::Opened {
+            name: name.to_string(),
+            made_at: r.made_at,
+            tables: r.tables.len(),
+        },
+        Ok(r) => {
+            let bad: Vec<&str> = r
+                .tables
+                .iter()
+                .filter(|t| !t.matches)
+                .map(|t| t.name.as_str())
+                .collect();
+            not_opened(format!(
+                "it loads, but {} does not read back as exported",
+                bad.join(", ")
+            ))
+        }
+        Err(e) => not_opened(format!("it decrypts and does not load: {e:#}")),
+    }
+}
+
+/// [`NodeExport`] as the row `azctl check` shows (`node_export`): green when the newest export a
+/// server made opens, red when it does not, amber for the rest that deserves a look.
+#[must_use]
+pub fn node_export_row(found: &NodeExport) -> azlin_proto::hwcheck::Row {
+    use azlin_proto::hwcheck::{Level, Row};
+    let row = |level: Level, title: String, detail: &str, fix: &str| Row {
+        id: "node_export".to_string(),
+        level,
+        title,
+        detail: detail.to_string(),
+        fix: if level == Level::Green {
+            String::new()
+        } else {
+            fix.to_string()
+        },
+    };
+    match found {
+        NodeExport::NotNamed => row(
+            Level::Green,
+            "no server is named to export the control database; nothing to open".into(),
+            "node_config turso_export_nodes names no node, so only this computer's own daily export is made.",
+            "",
+        ),
+        NodeExport::NoneYet => row(
+            Level::Amber,
+            "no export a server made is in the off-site copy".into(),
+            "A server is named to export the control database, and the copy's newest exports are all this computer's own.",
+            "`azctl logs --level warn` (kind backup_export) says why the server does not export; the alert backup-stale pages when it stays so.",
+        ),
+        NodeExport::Opened {
+            name,
+            made_at,
+            tables,
+        } => row(
+            Level::Green,
+            format!(
+                "the newest export a server made opens with this computer's key: {name} ({tables} tables, made {})",
+                azlin_proto::time::rfc3339(*made_at)
+            ),
+            "",
+            "",
+        ),
+        NodeExport::NotOpened { name, why } => row(
+            Level::Red,
+            format!("the newest export a server made does not open with this computer's key: {name}"),
+            &format!("{why}. The server encrypts to another set of recipients than the secrets repo's, or the file is damaged: if the control database were lost now, this copy could not bring it back."),
+            "`azctl secrets add-recipient <the key that should open it>` writes the recipients the servers encrypt to; the next export is made within a day. `azctl backup drill --from <file>` shows the file's own state.",
+        ),
+        NodeExport::Unread { why } => row(
+            Level::Amber,
+            "the export a server made was not looked at".into(),
+            why,
+            "Run `azctl check` again; the cause is in the text above (the control database, the off-site target or this computer's age key).",
+        ),
+    }
 }
 
 /// The newest export of `env` in the scheduled exports' folder.

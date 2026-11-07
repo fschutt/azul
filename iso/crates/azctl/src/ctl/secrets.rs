@@ -54,7 +54,7 @@ fn read_identity() -> anyhow::Result<Option<String>> {
     }
 }
 
-fn identity() -> anyhow::Result<age::x25519::Identity> {
+pub(crate) fn identity() -> anyhow::Result<age::x25519::Identity> {
     let s = read_identity()?.ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,

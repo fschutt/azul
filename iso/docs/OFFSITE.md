@@ -68,7 +68,7 @@ The server(s) node_config `turso_export_nodes` names export the control database
 - **What:** every table of Turso, typed, in the format `azctl backup` reads
   (`azlin_proto::backup`), brotli-compressed and encrypted to the secrets repo's age recipients. The
   server cannot open what it made, nor any export before it; the operator's age identity can (`azctl
-  backup drill`, `backup restore`, or `age -d`).
+  backup drill`, `backup restore`, or `age -d`). `azctl check` opens the newest one (below).
 - **Read with:** a node's own token reaches only the nodes' tables (M10), so the export node reads
   with an export token: a read-only token of the whole database that the token server's upkeep mints
   for the named nodes only, seals to each one's box key in `export_tokens` and renews like the node
@@ -79,8 +79,25 @@ The server(s) node_config `turso_export_nodes` names export the control database
 - **Where:** `backups/turso-<env>-<YYYY-MM-DD>.azlb` in the copy, beside the operator's own exports
   (an export of the same day replaces the other: both are whole). Uploaded to a `.part` first and
   moved into place once whole.
-- **What it needs:** node.toml's `[offsite]` names `env` and `recipients`; `azctl node provision` and
-  `server add` write them from the secrets repo (`.age-recipients`).
+- **What it needs:** node.toml's `[offsite]` names `env`; `azctl node provision` and `server add` write it
+  with the recipients of the secrets repo (`.age-recipients`) of that day. Who the export is encrypted
+  to afterwards is node_config `backup_recipients` - the repo's `age1...` lines joined by `,` - which
+  `azctl secrets add-recipient` and `remove-recipient` write (signed, like every node_config row)
+  after they change the repo, so a recipient added later reaches the next export; node.toml's list is
+  the fallback while no row exists (a row that does not parse is a `backup_export` warning and the
+  export keeps the set it had). The success event says what it was encrypted to: "N recipient(s),
+  node_config's set 1a2b3c4d" - the same 8 digits for the same set, in any order. A key that was
+  removed still opens every export made before its removal and every file of the repo's history:
+  rotate what it could read. After a lost key, add the new one before anything else.
+- **Opened:** nothing but the operator's key can open an export, so `azctl check` does it: its
+  `node_export` row lists the copy's `backups/`, takes the newest export this computer did not make
+  (the operator's own timer puts one there every day: a file that is byte for byte one of the
+  scheduled folder is skipped), downloads it and opens it with the age identity as `backup drill`
+  does. Green when it opens and every table loads; red when it does not (the server encrypts to a
+  set this key is not in, or the file is damaged - `azctl secrets add-recipient <the key>` writes the
+  row the servers read); amber when no server's export is in the copy or the key could not be
+  read (a locked keychain is no verdict on the file). `backup-stale` counts exports, not
+  openings; this row is the one that opens one.
 - **When:** a named node looks every 10 minutes and exports once the newest success is a day old;
   after a failure it tries again every 30 minutes. Two named nodes read the same evidence first, so
   one export a day is made.

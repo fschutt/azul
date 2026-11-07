@@ -210,12 +210,24 @@ pub async fn put_export(
 ) -> anyhow::Result<(String, Vec<String>)> {
     let at = format!("{BACKUPS}{name}");
     let part = format!("{BACKUPS}{}", super::backup::part_name(name));
+    let (len, sha) = (export.len(), azinit::util::sha256_hex(&export));
     dav.put_bytes(&part, bytes::Bytes::from(export))
         .await
         .map_err(|e| anyhow::anyhow!("{part}: {e}"))?;
     dav.rename(&part, &at)
         .await
         .map_err(|e| anyhow::anyhow!("{part} to {at}: {e}"))?;
+    // read back before anything older is deleted (C1-7): a copy that answered "stored" and holds
+    // other bytes, or none, must not cost the exports it is meant to replace
+    let back = dav
+        .get(&at, None, azlin_proto::units::ByteSize::of_len(len))
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "{at} was put there but cannot be read back ({e}); no older export was deleted"
+            )
+        })?;
+    read_back_whole(&at, len, &sha, back.as_deref())?;
     let names = dav
         .list(BACKUPS)
         .await
@@ -230,17 +242,64 @@ pub async fn put_export(
     Ok((at, gone))
 }
 
+/// The client of `env`'s off-site copy (the secrets repo's target; the copy's password travels on
+/// it, so only the target's pinned roots are trusted).
+fn copy_client(cfg: &CtlConfig, env: &str) -> anyhow::Result<azinit::s3d::offsite::DavClient> {
+    use azinit::s3d::offsite::DavClient;
+    let target = target(cfg, env, None)?;
+    let http = azinit::s3d::offsite::http_client(&target, None).map_err(|e| anyhow::anyhow!(e))?;
+    DavClient::new(&target, http).map_err(|e| anyhow::anyhow!(e))
+}
+
+/// Whether what the copy holds at `at` is the `len` bytes of SHA-256 `sha` that were sent: the
+/// error says which way it is not (nothing there, another size, other bytes).
+pub(crate) fn read_back_whole(
+    at: &str,
+    len: usize,
+    sha: &str,
+    back: Option<&[u8]>,
+) -> anyhow::Result<()> {
+    match back {
+        None => anyhow::bail!("{at} was put there and the copy has nothing under that name: no older export was deleted"),
+        Some(b) if b.len() != len => anyhow::bail!(
+            "{at} was put there as {len} bytes and reads back as {}: no older export was deleted",
+            b.len()
+        ),
+        Some(b) if azinit::util::sha256_hex(b) != sha => anyhow::bail!(
+            "{at} reads back as other bytes than were sent: no older export was deleted"
+        ),
+        Some(_) => Ok(()),
+    }
+}
+
 /// The names in the off-site copy's backups folder (the exports `backup export --offsite` put
 /// there, any environment's).
 pub async fn exports(cfg: &CtlConfig, env: &str) -> anyhow::Result<Vec<String>> {
-    use azinit::s3d::offsite::{shown_url, DavClient};
-    let target = target(cfg, env, None)?;
-    let http = azinit::s3d::offsite::http_client(&target, None).map_err(|e| anyhow::anyhow!(e))?;
-    let dav = DavClient::new(&target, http).map_err(|e| anyhow::anyhow!(e))?;
-    let shown = shown_url(dav.target());
+    let dav = copy_client(cfg, env)?;
+    let shown = azinit::s3d::offsite::shown_url(dav.target());
     dav.list(BACKUPS)
         .await
         .map_err(|e| anyhow::anyhow!("{shown}{BACKUPS}: {e}"))
+}
+
+/// The export `name` of the copy's backups folder: its bytes, at most `cap` of them (more is an
+/// error), or none when the copy does not have it. `name` is a file name of `exports`' list.
+pub async fn fetch_export(
+    cfg: &CtlConfig,
+    env: &str,
+    name: &str,
+    cap: azlin_proto::units::ByteSize,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    anyhow::ensure!(
+        !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.'),
+        "{name:?} is no export's name"
+    );
+    let dav = copy_client(cfg, env)?;
+    let shown = azinit::s3d::offsite::shown_url(dav.target());
+    dav.get(&format!("{BACKUPS}{name}"), None, cap)
+        .await
+        .map(|found| found.map(|b| b.to_vec()))
+        .map_err(|e| anyhow::anyhow!("{shown}{BACKUPS}{name}: {e}"))
 }
 
 /// `offsite status --node N`: the copier's state on that node.

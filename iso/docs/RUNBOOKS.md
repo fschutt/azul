@@ -75,7 +75,7 @@ keys.
 
 ```sh
 azctl config init                        # age identity in the keychain + printed backup; repo layout trial/ live/
-azctl keys list | get <name> | set <name> | edit <file> | recipients add <age-pubkey>
+azctl keys list | get <name> | set <name> | edit <file> | recipients add|remove <age-pubkey>   # also tells the servers: their export is encrypted to the repo's recipients
 azctl keys status                        # keys per environment, what each node trusts, the endpoints document's epoch
 ```
 

@@ -213,12 +213,17 @@ pub async fn check(
         offsite_unreadable: super::offsite::unreadable_of(&offsite),
     };
     let a = assess(&input);
+    // what only azctl sees: the newest export a server made, opened with this computer's key
+    // (B4-8) - the control plane's backup is no backup until something opens it
+    let mut rows = a.rows;
+    let export = super::backup::node_export(&ops.cfg, &ops.env, &ops.ctl).await;
+    rows.push(super::backup::node_export_row(&export));
     Ok(CheckDoc {
         cluster: cluster.to_string(),
         at: azlin_proto::units::UnixSecs::new(input.now),
         epoch: Some(m.epoch),
-        verdict: a.verdict,
-        rows: a.rows,
+        verdict: azlin_proto::hwcheck::worst(&rows),
+        rows,
         histogram: a.histogram,
         nodes: input.nodes,
         unreachable: input.unreachable,

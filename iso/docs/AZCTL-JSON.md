@@ -378,6 +378,7 @@ and the nodes that did not answer. `verdict` is the worst row; the exit code is 
    {"id":"maintenance","level":"amber","title":"ams1-s1/azlin-data3 compacting: 42 % - temporarily read via parity","detail":"...","fix":"..."},
    {"id":"offsite","level":"amber","title":"The off-site copy reports nothing","detail":"...","fix":"..."},
    {"id":"smart","level":"green","title":"No SMART warnings","detail":"...","fix":"..."},
+   {"id":"node_export","level":"green","title":"the newest export a server made opens with this computer's key: turso-dev-2026-11-06.azlb (61 tables, made 2026-11-06T03:10:00Z)","detail":"","fix":""},
    {"id":"ams1-s1/link","level":"green","title":"10 Gbit/s negotiated","detail":"...","fix":""}],
  "histogram":{"pgs":[0,0,0,0,0,3,16381]},
  "nodes":[{"node":1,"name":"ams1-s1","epoch":4,
@@ -395,8 +396,12 @@ and the nodes that did not answer. `verdict` is the worst row; the exit code is 
 
 Row ids: `nodes`, `chunks`, `redundancy`, `epochs`, `receipts` (only where a node compared
 them), `repair`, `scrub`, `maintenance` (only while a disk compacts), `offsite` (one server
-only), `smart`, then `<server>/<id>` for every row of each server's configuration check
-(`ssd`, `hba`, `disks`, `link`, `ram`, `clock`, `firewall`, `rule`, `headroom`, `release`).
+only), `smart`, `node_export` (the newest export a server made of the control database, opened
+with this computer's age key and loaded as `backup drill` does: green when it opens or no server is
+named to export, red when it does not open - the server encrypts to another set of recipients, or
+the file is damaged - amber when none is in the off-site copy or it could not be looked at), then
+`<server>/<id>` for every row of each server's configuration check (`ssd`, `hba`, `disks`, `link`,
+`ram`, `clock`, `firewall`, `rule`, `headroom`, `release`).
 A shard state is `ok`, `missing`, `corrupt`, `mismatch` or `unreachable`; a disk condition `in`,
 `failed`, `missing` or `compacting`; a backlog key `lost`, `critical`, `degraded`, `home`,
 `backfill`, `balance` or `scrub`.
@@ -1225,9 +1230,12 @@ answers `{"announced":[{"bucket","epoch"}]}` (`{"dry_run":true,"buckets":[...]}`
 A table whose reloaded rows do not give the digest recorded at the export is a finding (exit 1).
 `backup export [--out F | --dir D] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,
 "rows":5120,"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb","pruned":[],
-"pruned_offsite":["turso-live-2026-09-14.azlb"]}` (`pruned`: the exports older than
-`envs.<env>.backup_keep_days` deleted from `--dir`, `pruned_offsite` from the copy; the newest always
-stays); `backup schedule [--dry-run]` is a plan (`details.files`, `details.load`, `details.at`,
+"pruned_offsite":["turso-live-2026-09-14.azlb"],"checked":["the export loads into a database and every
+table reads back","the file reads back as written","the off-site copy reads back as sent"]}` (`pruned`:
+the exports older than `envs.<env>.backup_keep_days` deleted from `--dir`, `pruned_offsite` from the
+copy; the newest always stays; `checked`: what was read back before the export counted as made - an
+export any of those failed for is an error, nothing is pruned, and the off-site copy's older exports
+stay); `backup schedule [--dry-run]` is a plan (`details.files`, `details.load`, `details.at`,
 `details.keep_days`); `backup restore --from F --into-env E [--force]` answers
 `{"into_env":"drill","rows":5120,"tables":61}`.
 

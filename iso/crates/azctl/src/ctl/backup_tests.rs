@@ -1552,3 +1552,249 @@ fn b4_8_a_recipient_set_has_a_short_name_that_ignores_order_and_repeats() {
     assert_eq!(set_digest(&keys_of(&[&a, &b, &a])), ab);
     assert_ne!(set_digest(&keys_of(&[&a])), ab);
 }
+
+// ---- the export a server made, opened here (REVIEW28 B4-8) ---------------------------------------
+
+/// The row `azctl check` shows for each thing the proof can find.
+#[test]
+fn b4_8_the_row_is_green_for_an_export_that_opens_and_red_for_one_that_does_not() {
+    use azlin_proto::hwcheck::Level;
+    let level = |n: &NodeExport| node_export_row(n).level;
+    assert_eq!(level(&NodeExport::NotNamed), Level::Green);
+    assert_eq!(
+        level(&NodeExport::Opened {
+            name: "turso-trial-2026-11-06.azlb".into(),
+            made_at: 1_793_000_000,
+            tables: 31,
+        }),
+        Level::Green
+    );
+    assert_eq!(level(&NodeExport::NoneYet), Level::Amber);
+    assert_eq!(
+        level(&NodeExport::Unread {
+            why: "the keychain is locked".into()
+        }),
+        Level::Amber,
+        "an identity that cannot be read is no verdict on the file"
+    );
+    let red = node_export_row(&NodeExport::NotOpened {
+        name: "turso-trial-2026-11-06.azlb".into(),
+        why: "age: no matching keys".into(),
+    });
+    assert_eq!(red.id, "node_export");
+    assert_eq!(red.level, Level::Red);
+    assert!(red.title.contains("turso-trial-2026-11-06.azlb"), "{red:?}");
+    assert!(red.detail.contains("no matching keys"), "{red:?}");
+    assert!(red.fix.contains("add-recipient"), "{red:?}");
+    let green = node_export_row(&NodeExport::NotNamed);
+    assert!(green.fix.is_empty(), "a green row asks nothing: {green:?}");
+}
+
+/// B4-8: `azctl check` opens the newest export a server made with this computer's key. Before,
+/// nothing opened it: a server that encrypted to a recipient set this key is not in left a backup
+/// nobody could read, and `backup-stale` (which counts exports) stayed green.
+#[test]
+fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
+    use super::super::faulty_db_tests::{fail_from, with_faulty_db_keys};
+    use super::super::keychain::tests::Counting;
+    use super::super::keychain::Keyring;
+    use azinit::s3d::turso_export::{export_to, plan_with};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    let store = std::sync::Arc::new(Counting::default());
+    let keys = std::sync::Arc::new(Keyring::new(store.clone()));
+    let vars = [(
+        "AZLIN_SECRET_TRIAL_TOKEN_MASTER",
+        azlin_proto::master::MasterKey::new(0, [3; 32]).entry(),
+    )];
+    let held = store.clone();
+    with_faulty_db_keys(
+        &state.clone(),
+        "trial",
+        &vars,
+        fail_from("a statement that is never sent", 0),
+        Some(keys),
+        move |ctl| async move {
+            azinit::util::install_crypto_provider();
+            let store = held;
+            // the operator: a local secrets repo and its age identity
+            let mut cfg = crate::ctl::config::CtlConfig::default();
+            let init = super::super::secrets::init(&mut cfg, true).expect("secrets init --local");
+            // the off-site copy, and the target the secrets repo names
+            let dav = std::sync::Arc::new(
+                crate::davmock::Dav::new(&state.join("dav"), Some("u1:pw")).unwrap(),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/azlin/", listener.local_addr().unwrap());
+            tokio::spawn(crate::davmock::serve_listener(dav, listener));
+            for (k, v) in [("url", url.as_str()), ("user", "u1"), ("password", "pw")] {
+                super::super::secrets::set(&cfg, &format!("trial/offsite.{k}"), v).unwrap();
+            }
+            let node_toml = |recipients: Vec<String>| azlin_proto::node_toml::OffsiteToml {
+                url: Some(url.clone()),
+                user: Some("u1".into()),
+                password: Some("pw".into()),
+                env: Some("trial".into()),
+                recipients,
+                ..Default::default()
+            };
+            let ours = node_toml(vec![init.public_key.clone()]);
+            let copy = azinit::s3d::offsite::DavClient::new(
+                &ours,
+                azinit::util::http::build_client(std::time::Duration::from_secs(30)),
+            )
+            .unwrap();
+            copy.ready().await.unwrap();
+            // the control database the servers export, and the node_config that names them
+            ctl.apply_schema().await.unwrap();
+            let server_db = turso_in(&state.join("turso"));
+            server_db
+                .execute("create table t(id integer primary key, v text)", vec![])
+                .await
+                .unwrap();
+            server_db
+                .execute("insert into t(v) values('x')", vec![])
+                .await
+                .unwrap();
+            let days = azlin_proto::units::Days::new(30);
+            let day = |d: u32| azlin_proto::time::days_from_civil(2026, 11, d) * 86_400 + 4000;
+            let cfg = &cfg;
+            let proof = || node_export(cfg, "trial", &ctl);
+            // no server is named
+            assert_eq!(proof().await, NodeExport::NotNamed);
+            ctl.client
+                .execute(
+                    "insert into node_config(key, value, version) values('turso_export_nodes', '1', 1)",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            // named, and the copy holds nothing yet
+            assert_eq!(proof().await, NodeExport::NoneYet);
+            // a server exports on the 3rd, encrypted to the repo's set: it opens
+            let plan = plan_with(&ours, days, None).unwrap();
+            let made = export_to(&server_db, &copy, &plan, day(3)).await.unwrap();
+            match proof().await {
+                NodeExport::Opened { name, tables, .. } => {
+                    assert_eq!(name, made.name);
+                    assert!(tables >= 1);
+                }
+                other => panic!("the server's export did not open: {other:?}"),
+            }
+            // this computer's own timer exported on the 4th: its file is here and in the copy, and
+            // is skipped - the server's of the 3rd is the one looked at
+            let mine = "turso-trial-2026-11-04.azlb";
+            let here = schedule_dir("trial");
+            std::fs::create_dir_all(&here).unwrap();
+            std::fs::write(here.join(mine), b"the operator's own export").unwrap();
+            copy.put_bytes(
+                &format!("backups/{mine}"),
+                bytes::Bytes::from_static(b"the operator's own export"),
+            )
+            .await
+            .unwrap();
+            match proof().await {
+                NodeExport::Opened { name, .. } => assert_eq!(name, made.name),
+                other => panic!("the operator's own export was taken for a server's: {other:?}"),
+            }
+            // a server exports on the 5th to a set this key is not in: red, and it says why
+            let stranger = age::x25519::Identity::generate().to_public().to_string();
+            let wrong = plan_with(&node_toml(vec![stranger]), days, None).unwrap();
+            let bad = export_to(&server_db, &copy, &wrong, day(5)).await.unwrap();
+            match proof().await {
+                NodeExport::NotOpened { name, why } => {
+                    assert_eq!(name, bad.name);
+                    assert!(why.contains("age"), "{why}");
+                }
+                other => panic!("an export this key cannot open was taken for open: {other:?}"),
+            }
+            // a key that cannot be read is no verdict on the file
+            store.lock_up(true);
+            assert!(
+                matches!(proof().await, NodeExport::Unread { .. }),
+                "a locked keychain is not a red row"
+            );
+            store.lock_up(false);
+        },
+    );
+}
+
+// ---- the operator's own export is read back (REVIEW28 C1-7) -------------------------------------
+
+/// C1-7: the packed export is opened before it is encrypted - decoded and loaded into a database,
+/// every table read back - so an encoder, size or format fault is found on the day it is made.
+#[test]
+fn c1_7_a_packed_export_that_does_not_load_whole_is_refused_before_anything_is_written() {
+    let good = encode(&export()).unwrap();
+    loads_whole(&good).expect("a whole export loads");
+    // bytes that are no export
+    let e = loads_whole(b"not an export at all").expect_err("does not decode");
+    assert!(format!("{e:#}").contains("does not decode"), "{e:#}");
+    assert!(format!("{e:#}").contains("nothing was written"), "{e:#}");
+    // an export whose recorded digest is not its rows' (an encoder that dropped or changed a row)
+    let mut bent = export();
+    bent.tables[0].blake3 = "0000".repeat(16);
+    let e = loads_whole(&encode(&bent).unwrap()).expect_err("a table that does not read back");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains("drives") && said.contains("nothing was written"),
+        "{said}"
+    );
+}
+
+/// C1-7: the copy is read back before an older export is deleted: nothing there, another size and
+/// other bytes each stop the prune, and the error says which.
+#[test]
+fn c1_7_the_copy_is_read_back_before_an_older_export_is_deleted() {
+    use super::super::offsite::read_back_whole;
+    let sent = b"the whole export".to_vec();
+    let sha = azinit::util::sha256_hex(&sent);
+    let at = "backups/turso-trial-2026-11-06.azlb";
+    read_back_whole(at, sent.len(), &sha, Some(&sent)).expect("the same bytes");
+    let none = read_back_whole(at, sent.len(), &sha, None).unwrap_err();
+    assert!(
+        format!("{none:#}").contains("nothing under that name"),
+        "{none:#}"
+    );
+    let short = read_back_whole(at, sent.len(), &sha, Some(&sent[..5])).unwrap_err();
+    assert!(
+        format!("{short:#}").contains("reads back as 5"),
+        "{short:#}"
+    );
+    let mut other = sent.clone();
+    other[3] ^= 1;
+    let rot = read_back_whole(at, sent.len(), &sha, Some(&other)).unwrap_err();
+    assert!(format!("{rot:#}").contains("other bytes"), "{rot:#}");
+    assert!(
+        format!("{rot:#}").contains("no older export was deleted"),
+        "{rot:#}"
+    );
+}
+
+/// C1-7, through the real upload: an honest copy reads back and the expired exports go; the
+/// export that was put there stays.
+#[tokio::test]
+async fn c1_7_an_upload_the_copy_reads_back_prunes_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_cfg, copy) = copy_with_parts(dir.path()).await;
+    let old = "turso-trial-2026-08-01.azlb";
+    copy.put_bytes(&format!("backups/{old}"), bytes::Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let now = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+    let (at, gone) = super::super::offsite::put_export(
+        &copy,
+        "trial",
+        "turso-trial-2026-10-29.azlb",
+        b"the whole export".to_vec(),
+        now,
+        azlin_proto::units::Days::new(30),
+    )
+    .await
+    .unwrap();
+    assert_eq!(at, "backups/turso-trial-2026-10-29.azlb");
+    assert!(gone.contains(&old.to_string()), "{gone:?}");
+    let names = copy.list("backups/").await.unwrap();
+    assert!(names.contains(&"turso-trial-2026-10-29.azlb".to_string()));
+    assert!(!names.contains(&old.to_string()));
+}
