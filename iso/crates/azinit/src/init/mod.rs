@@ -2,7 +2,8 @@
 //!
 //! 1. The early mounts (`/proc`, `/sys`, `/dev`, `/run`, ...), the log ring and the kernel log.
 //! 2. The hardware watchdog, before anything that can hang.
-//! 3. node.toml, from fw_cfg, the ESP or a cloud's metadata service.
+//! 3. node.toml, from fw_cfg, the ESP or a cloud's metadata service - looked for until it is found
+//!    (`config_source`).
 //! 4. The network (DHCP, or static addresses with on-link gateways), then the optional VLAN and
 //!    firewall.
 //! 5. logship, the clock (SNTP) and the data disks.
@@ -28,6 +29,7 @@
 
 pub mod census;
 pub mod config;
+pub mod config_source;
 pub mod disks;
 pub mod firewall;
 pub mod format;
@@ -43,6 +45,7 @@ pub mod panic;
 pub mod parse;
 pub mod power;
 pub mod pstore;
+pub mod reconcile;
 pub mod ring;
 pub use crate::util::scrub;
 pub mod smartd;
@@ -315,7 +318,7 @@ fn sysctls() {
 
 /// Where node.toml came from and what came with it.
 struct Config {
-    /// node.toml, parsed. None when there is none or it does not parse; then s3d is not started.
+    /// node.toml, parsed. None when it does not parse; then s3d is not started.
     node: Option<NodeToml>,
     /// The text as it came, even when it does not parse: logship reads what it can of it.
     text: String,
@@ -329,75 +332,85 @@ struct Config {
     resolvers: Vec<String>,
 }
 
-/// Finds node.toml: the local sources first, otherwise DHCP and then the metadata service, tried
-/// 10 times. Also says where it came from, because only an ESP's node.toml can change at runtime.
-fn load_config() -> Config {
-    let parsed = |text: &str, what: &str| match NodeToml::parse(text) {
+/// The boot's `Config` of node.toml as `config_source` found it: parsed when it parses.
+fn config_of(found: config_source::Found) -> Config {
+    let what = match found.source {
+        config::Source::Metadata => "metadata",
+        config::Source::FwCfg | config::Source::Esp => "local",
+    };
+    initlog!("node.toml from {:?}", found.source);
+    let node = match NodeToml::parse(&found.text) {
         Ok(n) => Some(n),
         Err(e) => {
             initwarn!("node.toml ({what}): {e}");
             None
         }
     };
-    if let Some((src, text)) = local_config() {
-        initlog!("node.toml from {src:?}");
-        return Config {
-            node: parsed(&text, "local"),
-            text,
-            net_done: false,
-            source: Some(src),
-            leases: Vec::new(),
-            resolvers: Vec::new(),
-        };
-    }
-    initlog!("no local node.toml; trying DHCP and the metadata service");
-    let (resolvers, leases) = net::configure(&[], &[]);
-    for attempt in 1..=10 {
-        watchdog::alive();
-        if let Some((src, text)) = config::metadata() {
-            initlog!("node.toml from {src:?}");
-            return Config {
-                node: parsed(&text, "metadata"),
-                text,
-                net_done: true,
-                source: Some(src),
-                leases,
-                resolvers,
-            };
-        }
-        std::thread::sleep(Duration::from_secs(attempt.min(5)));
-    }
-    initwarn!("no node.toml anywhere: s3d cannot start; waiting for a shutdown request");
+    let (net_done, leases, resolvers) = match found.net {
+        Some(up) => (true, up.leases, up.resolvers),
+        None => (false, Vec::new(), Vec::new()),
+    };
     Config {
-        node: None,
-        text: String::new(),
-        net_done: true,
-        source: None,
+        node,
+        text: found.text,
+        net_done,
+        source: Some(found.source),
         leases,
         resolvers,
     }
 }
 
-/// How long the boot waits for the disk worker's look for node.toml on the disks.
-const LOCAL_CONFIG_LIMIT: Duration = Duration::from_secs(120);
+/// Lets `delay` pass while init answers what comes in: a power request ends the wait (`Err`), an
+/// exited child is reaped. Feeds the watchdog.
+fn idle_for(rx: &mpsc::Receiver<Request>, delay: Duration) -> Result<(), Power> {
+    let end = std::time::Instant::now() + delay;
+    loop {
+        watchdog::alive();
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        match rx.recv_timeout(left.min(Duration::from_secs(1))) {
+            Ok(Request::Power(p)) => return Err(p),
+            // no s3d yet, so nothing to kill
+            Ok(Request::KillHung) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // an orphan the kernel gave init; nothing of ours runs yet
+            Ok(Request::Child) => {
+                sys::reap();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Power::Off),
+        }
+    }
+}
+
+/// Waits for node.toml (REVIEW28 B7-5): the sources - the disks, and the metadata service once the
+/// network is up - are looked at again and again, for as long as it takes, by `config_source`'s
+/// reconciler at the boot's pace. A medium that enumerates late, an ESP whose mount failed once, or a
+/// second volume that holds the file no longer ends in a node that idles until an operator
+/// comes. Meanwhile init answers the power button and reaps. `Err`: a shutdown was asked for first.
+fn await_config(rx: &mpsc::Receiver<Request>) -> Result<Config, Power> {
+    await_config_from(rx, config_source::RealSources, reconcile::PACE)
+}
+
+/// [`await_config`] over `sources`, at `pace`.
+fn await_config_from(
+    rx: &mpsc::Receiver<Request>,
+    sources: impl config_source::Sources,
+    pace: reconcile::Pace,
+) -> Result<Config, Power> {
+    let mut source = config_source::ConfigSource::new(sources);
+    loop {
+        reconcile::until_settled(&mut source, &mut (), pace, |delay| idle_for(rx, delay))?;
+        if let Some(found) = source.take() {
+            return Ok(config_of(found));
+        }
+    }
+}
+
 /// How long the boot waits for the disk worker to mount the disks (the worker goes on after that).
 const BOOT_DISKS_LIMIT: Duration = Duration::from_secs(600);
 /// How long the boot waits for the upgrade's bookkeeping in the ESP.
 const AFTER_BOOT_LIMIT: Duration = Duration::from_secs(120);
-
-/// node.toml from fw_cfg or the ESP, looked for on the disk worker: this thread opens no disk path
-/// (REVIEW28 B7-16, X-AR4-26); a look that does not answer is no node.toml here.
-fn local_config() -> Option<(config::Source, String)> {
-    match worker().ask("the look for node.toml", LOCAL_CONFIG_LIMIT, config::local) {
-        Bounded::Done(found) => found,
-        other => {
-            if let Some(said) = other.unanswered("the look for node.toml", LOCAL_CONFIG_LIMIT) {
-                initwarn!("{said}");
-            }
-            None
-        }
-    }
-}
 
 /// Follows the kernel's table of mounts: the data disks mounted now are the ones s3d is started
 /// with, whichever job of the disk worker mounted them (and a job that finished after the boot
@@ -528,7 +541,11 @@ pub fn main(args: &[String]) {
     power::install_signals(tx.clone());
     power::watch_power_button(tx.clone());
 
-    let cfg = load_config();
+    let cfg = match await_config(&rx) {
+        Ok(cfg) => cfg,
+        // asked to go down while there was no node.toml: nothing runs but init
+        Err(power) => shutdown(power, None, None, &[], wd),
+    };
     let node = cfg.node.as_ref();
     if let Some(n) = node {
         status::set_node(n.node_id);
@@ -938,6 +955,142 @@ mod tests {
         let n = keys.len();
         keys.dedup();
         assert_eq!(keys.len(), n, "a sysctl is set twice");
+    }
+
+    /// A valid node.toml (the one the config tests parse).
+    const NODE_TOML_TEXT: &str = r#"node_id = 7
+seed = "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+control_token = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicncifQ.c2ln"
+admin_token_sha256 = "9f2c"
+master_keys = ["g0:AAAA"]
+dns = ["185.12.64.1", "9.9.9.9"]
+ntp = ["ntp.example"]
+
+[[net]]
+iface = "eth0"
+addr = ["203.0.113.10/32", "2a01:4f8::2/64"]
+gateway4 = "203.0.113.1"
+gateway6 = "fe80::1"
+
+[ports]
+s3 = 443
+cluster = 7000
+admin = 9100
+"#;
+
+    /// Sources whose disks hold node.toml from the `finds_at`-th look on (a medium that
+    /// enumerates late); `u32::MAX`: never.
+    struct Late {
+        looks: u32,
+        finds_at: u32,
+    }
+
+    impl config_source::Sources for Late {
+        fn local(&mut self) -> config::Looked {
+            self.looks += 1;
+            // a boot that waits for ever fails the test instead of hanging it
+            assert!(self.looks <= 100, "looked 100 times: the wait does not end");
+            if self.looks >= self.finds_at {
+                config::Looked::Found(config::Source::Esp, NODE_TOML_TEXT.to_string())
+            } else {
+                config::Looked::Nothing(Vec::new())
+            }
+        }
+        fn network(&mut self) -> config_source::NetUp {
+            config_source::NetUp::default()
+        }
+        fn metadata(&mut self) -> Option<(config::Source, String)> {
+            None
+        }
+    }
+
+    const QUICK: reconcile::Pace = reconcile::Pace {
+        window: Duration::from_secs(120),
+        quick: Duration::from_millis(1),
+        steady: Duration::from_millis(1),
+    };
+
+    /// REVIEW28 B7-5, through the function the boot calls: node.toml turns up on the third look, and
+    /// the boot goes on with it - parsed, from an ESP, its own network still to be configured. On the
+    /// old code the first look was the only one and the node idled until an operator came.
+    #[test]
+    fn b7_5_the_boot_goes_on_with_a_node_toml_that_turns_up_after_the_first_looks() {
+        let (_tx, rx) = mpsc::channel();
+        let late = Late {
+            looks: 0,
+            finds_at: 3,
+        };
+        let Ok(cfg) = await_config_from(&rx, late, QUICK) else {
+            panic!("a shutdown was asked for");
+        };
+        assert_eq!(cfg.node.as_ref().map(|n| n.node_id), Some(7));
+        assert_eq!(cfg.source, Some(config::Source::Esp));
+        assert!(!cfg.net_done, "node.toml's own network is configured");
+        assert_eq!(cfg.text, NODE_TOML_TEXT);
+    }
+
+    /// While init waits for node.toml it still answers the power button: a request that comes in
+    /// ends the wait at once, and so does a closed channel (init has no one to take requests from).
+    #[test]
+    fn b7_5_a_power_request_ends_the_wait_for_node_toml() {
+        let never = || Late {
+            looks: 0,
+            finds_at: u32::MAX,
+        };
+        let (tx, rx) = mpsc::channel();
+        tx.send(Request::Power(Power::Reboot)).unwrap();
+        let began = std::time::Instant::now();
+        let waited = await_config_from(&rx, never(), QUICK);
+        assert!(matches!(waited, Err(Power::Reboot)));
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+        drop(tx);
+        assert!(matches!(
+            await_config_from(&rx, never(), QUICK),
+            Err(Power::Off)
+        ));
+        // a request for the kill of a hung s3d, with no s3d, is nothing; the wait goes on
+        let (tx, rx) = mpsc::channel();
+        tx.send(Request::KillHung).unwrap();
+        tx.send(Request::Power(Power::Off)).unwrap();
+        assert!(matches!(
+            await_config_from(&rx, never(), QUICK),
+            Err(Power::Off)
+        ));
+    }
+
+    /// node.toml that does not parse is found all the same: logship reads what it can of the text,
+    /// s3d is not started, and nothing looks again.
+    #[test]
+    fn a_node_toml_that_does_not_parse_is_found_and_has_no_node() {
+        let found = config_source::Found {
+            source: config::Source::Esp,
+            text: "node_id = [".to_string(),
+            net: None,
+        };
+        let cfg = config_of(found);
+        assert!(cfg.node.is_none());
+        assert_eq!(cfg.text, "node_id = [");
+    }
+
+    /// node.toml from the metadata service comes with the network it needed.
+    #[test]
+    fn node_toml_from_the_metadata_service_is_taken_with_its_network() {
+        let found = config_source::Found {
+            source: config::Source::Metadata,
+            text: NODE_TOML_TEXT.to_string(),
+            net: Some(config_source::NetUp {
+                resolvers: vec!["192.0.2.53".to_string()],
+                leases: Vec::new(),
+            }),
+        };
+        let cfg = config_of(found);
+        assert!(cfg.net_done);
+        assert_eq!(cfg.resolvers, ["192.0.2.53"]);
+        assert!(cfg.node.is_some());
     }
 
     #[test]

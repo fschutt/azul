@@ -1,8 +1,9 @@
 //! Finds `node.toml`, the node's configuration. init tries three places in order: QEMU's fw_cfg
-//! (the local dev VMs), the boot partition (ESP) labelled `AZLINESP`, and, once DHCP has given the
+//! (the local dev VMs), the volumes (ESPs) labelled `AZLINESP`, and, once DHCP has given the
 //! node an address, a cloud's link-local metadata service (the server's user data at the
 //! EC2-style `/latest/user-data`). Provisioning writes node.toml to the ESP, so the metadata
-//! service is the fallback of a server created with its node.toml as user data.
+//! service is the fallback of a server created with its node.toml as user data. One look at the
+//! sources is a tick of `config_source`'s reconciler, made again and again until node.toml is found.
 //!
 //! s3d may ask to change node.toml while the node runs. It cannot write the ESP itself, so it
 //! leaves requests in a directory and init applies them ([`answer_node_toml_changes`]).
@@ -36,68 +37,171 @@ pub enum Source {
     Metadata,
 }
 
-/// node.toml from fw_cfg or, failing that, the ESP. Neither needs the network. The ESP is mounted
-/// read-only at [`ESP_MOUNT`] if it is not mounted yet.
-pub fn local() -> Option<(Source, String)> {
+/// What a look for node.toml on the disks came to ([`local`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// node.toml, and where it came from.
+    Found(Source, String),
+    /// None on any disk init could read. What the look saw on the way (a volume that did not mount,
+    /// several volumes) is said by the caller, once.
+    Nothing(Vec<String>),
+    /// The look could not be made now: the disk worker is busy, or the look has not finished.
+    Unavailable(String),
+}
+
+/// What reading `azlin/node.toml` of one volume came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OnVolume {
+    /// The file.
+    Has(String),
+    /// The volume reads, and has no node.toml (or an empty one).
+    Without,
+    /// The volume did not mount or the file did not read: why.
+    Unreadable(String),
+}
+
+/// The ESP volumes as the look reads them: the real ones ([`System`]), a fake in the tests.
+trait Volumes {
+    /// The volume init mounts at [`ESP_MOUNT`] - read-only, and left mounted: the upgrades use it.
+    fn read_main(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume;
+    /// Another volume: mounted read-only on the side for the read, and let go of.
+    fn read_side(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume;
+}
+
+/// node.toml from fw_cfg or, failing that, a volume labelled `AZLINESP`. Neither needs the network.
+/// The main ESP is mounted read-only at [`ESP_MOUNT`] if it is not mounted yet. It touches the
+/// disks, so it runs on the disk worker, and it is made again and again until node.toml is found
+/// (`config_source`).
+pub fn local() -> Looked {
     if let Ok(s) = crate::util::safe_fs::read_regular_string(std::path::Path::new(FW_CFG), 1 << 20)
     {
         if !s.trim().is_empty() {
-            return Some((Source::FwCfg, s));
+            return Looked::Found(Source::FwCfg, s);
         }
     }
     let esps = Census::take().fat_volumes(azlin_proto::node_toml::labels::ESP);
-    if esps.len() > 1 {
-        // We cannot tell which one the firmware booted from, so we take the first and warn.
-        crate::initwarn!(
-            "several AZLINESP volumes ({}): node.toml and upgrades use {}",
-            esps.join(", "),
-            esps.first().map(String::as_str).unwrap_or("?")
-        );
+    node_toml_from(&esps, None, &mut System)
+}
+
+/// node.toml from the volumes `esps` (device paths, in device order). The main volume - the one
+/// firmware booted if that is known (`booted`, an index into `esps`), else the first - is read first.
+/// With the booted volume known, only it is read: it is the node's own, and a node.toml of another
+/// disk (an old boot disk moved with `node move --keep-data`) is another node's identity. Unknown,
+/// every volume is tried in turn: the first may hold none while a medium that enumerated beside it
+/// does (REVIEW28 B7-5).
+fn node_toml_from(esps: &[String], booted: Option<usize>, vols: &mut impl Volumes) -> Looked {
+    let mut notes = Vec::new();
+    let main = booted.unwrap_or(0);
+    let Some(main_dev) = esps.get(main) else {
+        return Looked::Nothing(notes);
+    };
+    if esps.len() > 1 && booted.is_none() {
+        notes.push(format!(
+            "several AZLINESP volumes ({}): the firmware's boot entry does not say which one booted; node.toml is looked for on {main_dev} first, then on the others, and upgrades use {main_dev}",
+            esps.join(", ")
+        ));
     }
-    let dev = esps.first()?;
-    // After a panic init runs again in the same boot, and the earlier run may have mounted it.
-    if disks::mounted_as(ESP_MOUNT, Some("vfat")) != Some(true) {
-        if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
-            crate::initwarn!("{ESP_MOUNT}: {e}");
+    match vols.read_main(main_dev, &mut notes) {
+        OnVolume::Has(text) => return Looked::Found(Source::Esp, text),
+        OnVolume::Without => {}
+        OnVolume::Unreadable(why) => notes.push(why),
+    }
+    if booted.is_some() {
+        return Looked::Nothing(notes);
+    }
+    for (i, dev) in esps.iter().enumerate() {
+        if i == main {
+            continue;
         }
-        let src = dev.clone();
-        let limit = ESP_MOUNT_LIMIT;
-        let mounted = super::sys::run_bounded(
-            &format!("mount:{ESP_MOUNT}"),
-            "mount-esp",
-            limit,
-            move || {
-                super::sys::mount(
-                    &src,
-                    ESP_MOUNT,
-                    "vfat",
-                    MountFlags::RDONLY | MountFlags::NOATIME,
-                    "",
-                )
-            },
-        );
-        match mounted {
-            Bounded::Done(Ok(())) => {}
-            Bounded::Done(Err(e)) => {
-                crate::initwarn!("mount {dev} at {ESP_MOUNT}: {e}");
-                return None;
+        match vols.read_side(dev, &mut notes) {
+            OnVolume::Has(text) => {
+                crate::initlog!(
+                    "node.toml is on {dev}, not on {main_dev}, the volume the upgrades use"
+                );
+                return Looked::Found(Source::Esp, text);
             }
-            other => {
-                if let Some(said) = other.unanswered(&format!("mount {dev} at {ESP_MOUNT}"), limit)
-                {
-                    crate::initwarn!("{said}");
-                }
-                return None;
-            }
+            OnVolume::Without => {}
+            OnVolume::Unreadable(why) => notes.push(why),
         }
     }
-    let path = std::path::PathBuf::from(format!("{ESP_MOUNT}/azlin/node.toml"));
+    Looked::Nothing(notes)
+}
+
+/// `azlin/node.toml` under the mounted volume `root`.
+fn read_node_toml(root: &std::path::Path) -> OnVolume {
+    let path = root.join("azlin/node.toml");
     match crate::util::safe_fs::read_regular_string(&path, 1 << 20) {
-        Ok(s) => Some((Source::Esp, s)),
-        Err(e) => {
-            crate::initwarn!("{}: {e}", path.display());
-            None
+        Ok(s) if s.trim().is_empty() => OnVolume::Without,
+        Ok(s) => OnVolume::Has(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnVolume::Without,
+        Err(e) => OnVolume::Unreadable(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Mounts the FAT volume `dev` read-only at `at`, within [`ESP_MOUNT_LIMIT`].
+fn mount_read_only(dev: &str, at: &str) -> Result<(), String> {
+    let (src, to) = (dev.to_string(), at.to_string());
+    let mounted = super::sys::run_bounded(
+        &format!("mount:{at}"),
+        "mount-esp",
+        ESP_MOUNT_LIMIT,
+        move || {
+            super::sys::mount(
+                &src,
+                &to,
+                "vfat",
+                MountFlags::RDONLY | MountFlags::NOATIME,
+                "",
+            )
+        },
+    );
+    match mounted {
+        Bounded::Done(Ok(())) => Ok(()),
+        Bounded::Done(Err(e)) => Err(format!("mount {dev} at {at}: {e}")),
+        Bounded::TimedOut => Err(format!(
+            "mount {dev} at {at} did not answer within {} s (a dying disk?)",
+            ESP_MOUNT_LIMIT.as_secs()
+        )),
+        Bounded::Refused(why) => Err(format!("mount {dev} at {at} was not tried: {why}")),
+    }
+}
+
+/// This node's volumes.
+struct System;
+
+impl Volumes for System {
+    fn read_main(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume {
+        // After a panic init runs again in the same boot, and the earlier run may have mounted it.
+        if disks::mounted_as(ESP_MOUNT, Some("vfat")) != Some(true) {
+            if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
+                notes.push(format!("{ESP_MOUNT}: {e}"));
+            }
+            if let Err(why) = mount_read_only(dev, ESP_MOUNT) {
+                return OnVolume::Unreadable(why);
+            }
         }
+        read_node_toml(std::path::Path::new(ESP_MOUNT))
+    }
+
+    fn read_side(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume {
+        let at = format!("{}/esp-cfg", super::RUN_DIR);
+        if let Err(e) = std::fs::create_dir_all(&at) {
+            return OnVolume::Unreadable(format!("{at}: {e}"));
+        }
+        // a volume an earlier look could not let go of is not this one
+        if disks::mounted_as(&at, Some("vfat")) == Some(true) {
+            if let Err(e) = super::sys::umount(&at) {
+                return OnVolume::Unreadable(format!("umount {at}: {e}"));
+            }
+        }
+        if let Err(why) = mount_read_only(dev, &at) {
+            return OnVolume::Unreadable(why);
+        }
+        let read = read_node_toml(std::path::Path::new(&at));
+        if let Err(e) = super::sys::umount(&at) {
+            notes.push(format!("umount {at}: {e}"));
+        }
+        read
     }
 }
 
@@ -392,6 +496,133 @@ admin = 9100
                 }
             }
         }
+    }
+
+    /// Volumes from a table: what each device reads as, and the reads made, in order.
+    struct Table {
+        volumes: Vec<(&'static str, OnVolume)>,
+        calls: Vec<String>,
+    }
+
+    impl Table {
+        fn new(volumes: Vec<(&'static str, OnVolume)>) -> Table {
+            Table {
+                volumes,
+                calls: Vec::new(),
+            }
+        }
+
+        fn read(&mut self, role: &str, dev: &str) -> OnVolume {
+            self.calls.push(format!("{role}:{dev}"));
+            self.volumes
+                .iter()
+                .find(|(d, _)| *d == dev)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| OnVolume::Unreadable(format!("{dev}: no such volume")))
+        }
+    }
+
+    impl Volumes for Table {
+        fn read_main(&mut self, dev: &str, _: &mut Vec<String>) -> OnVolume {
+            self.read("main", dev)
+        }
+        fn read_side(&mut self, dev: &str, _: &mut Vec<String>) -> OnVolume {
+            self.read("side", dev)
+        }
+    }
+
+    fn esps(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// B7-5: two `AZLINESP` volumes, the first by kernel name holds no node.toml (the old code
+    /// stopped at `esps.first()`), the second does: it is found, and the first is still the main
+    /// volume the upgrades use.
+    #[test]
+    fn b7_5_the_first_volume_holds_no_node_toml_and_the_second_does() {
+        let mut vols = Table::new(vec![
+            ("/dev/sda2", OnVolume::Without),
+            ("/dev/sdb1", OnVolume::Has("node_id = 7\n".into())),
+        ]);
+        let looked = node_toml_from(&esps(&["/dev/sda2", "/dev/sdb1"]), None, &mut vols);
+        assert_eq!(looked, Looked::Found(Source::Esp, "node_id = 7\n".into()));
+        assert_eq!(vols.calls, ["main:/dev/sda2", "side:/dev/sdb1"]);
+    }
+
+    /// B7-5: a volume that did not mount (a mount that timed out once) is said with its reason and
+    /// the others are still read; none holding the file is "nothing yet", never a verdict.
+    #[test]
+    fn b7_5_a_volume_that_did_not_mount_is_said_and_the_others_are_still_read() {
+        let mut vols = Table::new(vec![
+            (
+                "/dev/sda2",
+                OnVolume::Unreadable("mount /dev/sda2 at /boot/esp: EIO".into()),
+            ),
+            ("/dev/sdb1", OnVolume::Without),
+        ]);
+        let Looked::Nothing(notes) =
+            node_toml_from(&esps(&["/dev/sda2", "/dev/sdb1"]), None, &mut vols)
+        else {
+            panic!("no node.toml on either volume");
+        };
+        assert_eq!(vols.calls, ["main:/dev/sda2", "side:/dev/sdb1"]);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[0].starts_with("several AZLINESP volumes"),
+            "{notes:?}"
+        );
+        assert!(notes[0].contains("upgrades use /dev/sda2"), "{notes:?}");
+        assert_eq!(notes[1], "mount /dev/sda2 at /boot/esp: EIO");
+    }
+
+    /// One volume without the file - a server created with its node.toml as user data - and no
+    /// volume at all are the quiet cases: nothing to say.
+    #[test]
+    fn b7_5_a_volume_without_the_file_and_no_volume_say_nothing() {
+        let mut vols = Table::new(vec![("/dev/vda2", OnVolume::Without)]);
+        assert_eq!(
+            node_toml_from(&esps(&["/dev/vda2"]), None, &mut vols),
+            Looked::Nothing(Vec::new())
+        );
+        assert_eq!(vols.calls, ["main:/dev/vda2"]);
+        let mut none = Table::new(Vec::new());
+        assert_eq!(
+            node_toml_from(&[], None, &mut none),
+            Looked::Nothing(Vec::new())
+        );
+        assert!(none.calls.is_empty());
+    }
+
+    /// `azlin/node.toml` of a mounted volume as the look reads it: the file, no file, an empty file
+    /// (provisioning in progress: look again), and something that is not a file.
+    #[test]
+    fn b7_5_a_volume_reads_as_has_without_or_unreadable() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_node_toml(root.path()),
+            OnVolume::Without,
+            "no azlin/ at all"
+        );
+        std::fs::create_dir_all(root.path().join("azlin")).unwrap();
+        assert_eq!(read_node_toml(root.path()), OnVolume::Without, "no file");
+        let file = root.path().join("azlin/node.toml");
+        std::fs::write(&file, "  \n").unwrap();
+        assert_eq!(
+            read_node_toml(root.path()),
+            OnVolume::Without,
+            "an empty file"
+        );
+        std::fs::write(&file, "node_id = 7\n").unwrap();
+        assert_eq!(
+            read_node_toml(root.path()),
+            OnVolume::Has("node_id = 7\n".into())
+        );
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(
+            matches!(read_node_toml(root.path()), OnVolume::Unreadable(_)),
+            "a directory is no node.toml"
+        );
     }
 
     #[test]

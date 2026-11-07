@@ -12,11 +12,13 @@
 //! (`labels::BLANK_HEAD` each) to tell whether it is blank; a disk that holds anything at its start
 //! is not read further, so a pass over twelve data disks is twelve reads of 512 bytes.
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::labels::{self, DataLabel};
 use azlin_proto::units::{NodeClock, UnixSecs};
 
+use super::reconcile::Once;
 use super::sys::{self, Bounded};
 use super::{disks, parse};
 use crate::initwarn;
@@ -24,6 +26,20 @@ use crate::s3d::health::{LabelState, LabeledDisk, LabelsAnswer};
 
 /// How long one device's read may take.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(10);
+
+/// Says what the census found of a device that did not answer, once (and again after ten minutes):
+/// a retry - the look for node.toml, a reconciler - takes a census every few seconds, and a device
+/// that hangs must not fill the ring with the same line.
+fn say_once(text: &str) {
+    static SAID: Mutex<Once> = Mutex::new(Once::new());
+    let fresh = SAID
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .fresh(text, Instant::now());
+    if fresh {
+        initwarn!("{text}");
+    }
+}
 
 /// What the look at one device came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +122,7 @@ impl Census {
                         if let Some(said) =
                             other.unanswered(&format!("the read of /dev/{name}"), limit)
                         {
-                            initwarn!("{said}; skipped");
+                            say_once(&format!("{said}; skipped"));
                         }
                         Seen::Stuck
                     }
@@ -331,6 +347,31 @@ mod tests {
             "a stuck key waits"
         );
         assert_eq!(c2.devices[1].seen, Seen::Stuck);
+    }
+
+    /// A device that hangs is said once however often a retry takes a census (the node.toml look
+    /// takes one every second while it waits): through the real `take_of`, the lines in the ring's
+    /// queue that name the device are counted - the first census's timeout and the later ones'
+    /// refusal ("an earlier call still hangs") are one line each, not one line per census.
+    #[test]
+    fn a_device_that_hangs_is_said_once_however_often_it_is_looked_at() {
+        fn hangs(_: &str, _: bool) -> Option<Seen> {
+            std::thread::sleep(Duration::from_secs(30));
+            None
+        }
+        let devs = vec!["sdq-said-once".to_string()];
+        for _ in 0..4 {
+            let c = Census::take_of(&devs, hangs, Duration::from_millis(100));
+            assert_eq!(c.devices[0].seen, Seen::Stuck);
+        }
+        let lines = super::super::ring::queued()
+            .into_iter()
+            .filter(|(_, _, m)| m.contains("sdq-said-once"))
+            .count();
+        assert_eq!(
+            lines, 2,
+            "the timeout once and the refusal once, not a line per census"
+        );
     }
 
     /// REVIEW28 B7-15: a disk with a superblock and no file system to mount is listed with its

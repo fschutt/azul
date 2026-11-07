@@ -20,8 +20,10 @@ const ROOTS: [Root; 1] = [Root {
 /// The modules whose functions run on init's main thread (the main loop and what it calls).
 const MAIN_THREAD: &[&str] = &[
     "iso/crates/azinit/src/init/mod.rs",
+    "iso/crates/azinit/src/init/config_source.rs",
     "iso/crates/azinit/src/init/jobs.rs",
     "iso/crates/azinit/src/init/netx.rs",
+    "iso/crates/azinit/src/init/reconcile.rs",
     "iso/crates/azinit/src/init/status.rs",
     "iso/crates/azinit/src/init/supervisor.rs",
     "iso/crates/azinit/src/init/sys.rs",
