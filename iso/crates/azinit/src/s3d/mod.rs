@@ -70,6 +70,7 @@ use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
 use crate::util::now;
+use crate::util::serve;
 
 /// The control URL compiled into the image. Dev builds may override it from `node.toml`.
 pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
@@ -3100,23 +3101,11 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                 let Ok((send, recv)) = conn.accept_bi().await else {
                     break;
                 };
-                let service = crate::util::panics::CatchPanic {
-                    inner: service.clone(),
-                    on_panic: s3_panicked,
-                };
+                let service = service.clone();
                 tokio::spawn(crate::util::panics::guard(async move {
-                    // as on TCP: a client that stops reading loses its stream (R24)
-                    let io =
-                        hyper_util::rt::TokioIo::new(crate::util::deadline_io::WriteDeadline::new(
-                            tokio::io::join(recv, send),
-                            datapath::GET_SEND_DEADLINE,
-                        ));
-                    if let Err(e) = hyper::server::conn::http1::Builder::new()
-                        .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(HEADER_READ_SECS.to_duration())
-                        .serve_connection(io, service)
-                        .await
-                    {
+                    // the protections of the TCP path, from the one value both read (`S3_STREAM`)
+                    let io = tokio::io::join(recv, send);
+                    if let Err(e) = serve::serve_conn(io, service, s3_panicked, S3_STREAM).await {
                         log::debug!("iroh stream: {e}");
                     }
                 }));
@@ -3165,24 +3154,23 @@ const H2_PING_TIMEOUT_SECS: u64 = 20;
 /// Concurrent requests on one HTTP/2 connection (hyper's default is 200).
 const H2_MAX_STREAMS: u32 = 64;
 
-/// The HTTP server of every S3 connection; `head` is how long a request's head may take. hyper
-/// applies its timeouts only with a timer: without one the head could take forever.
-pub(crate) fn serve_builder(
-    head: Duration,
-) -> hyper_util::server::conn::auto::Builder<crate::util::panics::GuardedExecutor> {
-    // the tasks a connection spawns (HTTP/2 streams) run guarded: a panic there ends the stream,
-    // not the process (M05)
-    let mut b = hyper_util::server::conn::auto::Builder::new(crate::util::panics::GuardedExecutor);
-    b.http1()
-        .timer(hyper_util::rt::TokioTimer::new())
-        .header_read_timeout(head);
-    b.http2()
-        .timer(hyper_util::rt::TokioTimer::new())
-        .keep_alive_interval(Duration::from_secs(H2_PING_SECS))
-        .keep_alive_timeout(Duration::from_secs(H2_PING_TIMEOUT_SECS))
-        .max_concurrent_streams(H2_MAX_STREAMS);
-    b
-}
+/// HTTP/2 on the listeners that speak it: S3 over TCP and the cluster port.
+pub(crate) const H2: serve::H2Limits = serve::H2Limits {
+    ping: Duration::from_secs(H2_PING_SECS),
+    ping_timeout: Duration::from_secs(H2_PING_TIMEOUT_SECS),
+    streams: H2_MAX_STREAMS,
+};
+
+/// What an S3 connection is held to whatever it is carried on (REVIEW28 X-AR4-16): a request's
+/// head within [`HEADER_READ_SECS`], and a client that stops reading loses its connection, and the
+/// response body behind it, after [`datapath::GET_SEND_DEADLINE`] (R24). S3 over iroh is this
+/// alone (each QUIC stream carries one HTTP/1.1 request); over TCP it is [`S3_TCP`], this and
+/// HTTP/2 - one value, so the two paths cannot drift apart.
+pub(crate) const S3_STREAM: serve::ConnLimits =
+    serve::ConnLimits::http1(HEADER_READ_SECS.to_duration(), datapath::GET_SEND_DEADLINE);
+
+/// S3 over TCP: [`S3_STREAM`], and HTTP/2 within [`H2`].
+pub(crate) const S3_TCP: serve::ConnLimits = S3_STREAM.with_h2(H2);
 
 async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Port) {
     let service = s3_service(&node);
@@ -3210,38 +3198,22 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
             S3Port::Tls(a) => Some(a.clone()),
             S3Port::Plain | S3Port::Fallback => None,
         };
-        // a request that panics answers 500 and the connection, the node, go on (M05)
-        let service = crate::util::panics::CatchPanic {
-            inner: service.clone(),
-            on_panic: s3_panicked,
-        };
+        let service = service.clone();
         let open = OpenConnection::new(&node);
         tokio::spawn(crate::util::panics::guard(async move {
             let _open = open;
             let _slot = slot;
-            let conn = serve_builder(HEADER_READ_SECS.to_duration());
-            // a client that stops reading loses its connection after the deadline, and with it
-            // the response body that holds chunks and its key's slot (REVIEW27 R24)
-            let stream =
-                crate::util::deadline_io::WriteDeadline::new(stream, datapath::GET_SEND_DEADLINE);
+            // a request that panics answers 500 and the connection, the node, go on (M05); a client
+            // that stops reading loses its connection after the deadline, and with it the response
+            // body that holds chunks and its key's slot (REVIEW27 R24): both in `serve_conn`
             let served = match acceptor {
-                None => {
-                    let io = hyper_util::rt::TokioIo::new(stream);
-                    conn.serve_connection_with_upgrades(io, service).await
-                }
+                None => serve::serve_conn(stream, service, s3_panicked, S3_TCP).await,
                 Some(acceptor) => {
                     let limit = Duration::from_secs(TLS_HANDSHAKE_SECS);
-                    match tokio::time::timeout(limit, acceptor.accept(stream)).await {
-                        Ok(Ok(tls)) => {
-                            let io = hyper_util::rt::TokioIo::new(tls);
-                            conn.serve_connection_with_upgrades(io, service).await
-                        }
-                        Ok(Err(e)) => {
+                    match serve::tls_accept(&acceptor, stream, limit).await {
+                        Ok(tls) => serve::serve_conn(tls, service, s3_panicked, S3_TCP).await,
+                        Err(e) => {
                             log::debug!("s3 tls handshake: {e}");
-                            return;
-                        }
-                        Err(_) => {
-                            log::debug!("s3 tls handshake: timed out");
                             return;
                         }
                     }

@@ -876,30 +876,26 @@ fn refused_body((status, why): (StatusCode, String)) -> Response<Full<Bytes>> {
 }
 
 /// One admin connection after its TLS handshake: HTTP/1 over the stream, a request's head within
-/// `head`, else the connection is closed. [`serve`] and the waiting server both end here, so what
-/// the head timeout does is one thing, and one test shows it (REVIEW28 B2-TS3: the test built a
-/// server of its own, and nothing showed that either server used the timeout).
+/// `head`, else the connection is closed, a peer that takes nothing for
+/// [`super::datapath::GET_SEND_DEADLINE`] is cut off, a request that panics answers [`panicked`]
+/// (all of it in [`serve_conn`], the one place the node's listeners build their server).
+/// [`serve`] and the waiting server both end here, so what the head timeout does is one thing,
+/// and one test shows it (REVIEW28 B2-TS3: the test built a server of its own, and nothing showed
+/// that either server used the timeout).
 async fn admin_connection<S>(
     tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     svc: S,
     head: Duration,
-) -> hyper::Result<()>
+) -> Result<(), crate::util::serve::BoxError>
 where
-    S: hyper::service::Service<Request<Incoming>, Response = Response<Full<Bytes>>>,
-    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    S: hyper::service::Service<Request<Incoming>, Response = Response<Full<Bytes>>>
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+    S::Error: Into<crate::util::serve::BoxError> + Send + 'static,
 {
-    admin_http1(head)
-        .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
-        .await
-}
-
-/// The admin port's HTTP/1 settings: a request's head within `head`, else hyper closes the
-/// connection.
-fn admin_http1(head: Duration) -> hyper::server::conn::http1::Builder {
-    let mut b = hyper::server::conn::http1::Builder::new();
-    b.timer(hyper_util::rt::TokioTimer::new())
-        .header_read_timeout(head);
-    b
+    let limits = crate::util::serve::ConnLimits::http1(head, super::datapath::GET_SEND_DEADLINE);
+    crate::util::serve::serve_conn(tls, svc, panicked, limits).await
 }
 
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
@@ -1705,14 +1701,10 @@ async fn admin_tls(
     stream: tokio::net::TcpStream,
 ) -> Option<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
     let limit = Duration::from_secs(ADMIN_HEADER_SECS);
-    match tokio::time::timeout(limit, acceptor.accept(stream)).await {
-        Ok(Ok(tls)) => Some(tls),
-        Ok(Err(e)) => {
+    match crate::util::serve::tls_accept(acceptor, stream, limit).await {
+        Ok(tls) => Some(tls),
+        Err(e) => {
             log::debug!("admin tls handshake: {e}");
-            None
-        }
-        Err(_) => {
-            log::debug!("admin tls handshake: timed out");
             None
         }
     }
@@ -1854,7 +1846,7 @@ fn serve_waiting_with(
 ) -> Waiting {
     let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
-        let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
+        let permits = crate::util::serve::Permits::new(MAX_ADMIN_CONNECTIONS);
         loop {
             let accepted = tokio::select! {
                 biased;
@@ -1865,7 +1857,7 @@ fn serve_waiting_with(
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let Ok(permit) = permits.clone().try_acquire_owned() else {
+            let Ok(permit) = permits.admit() else {
                 drop(stream);
                 continue;
             };
@@ -1913,8 +1905,7 @@ pub async fn serve(
     listener: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
 ) {
-    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
-    let mut refused_at: Option<std::time::Instant> = None;
+    let permits = crate::util::serve::Permits::new(MAX_ADMIN_CONNECTIONS);
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
@@ -1923,13 +1914,15 @@ pub async fn serve(
                 continue;
             }
         };
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
-            if refused_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
-                log::warn!(target: "azlin::admin", "admin port: {MAX_ADMIN_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
-                refused_at = Some(std::time::Instant::now());
+        let permit = match permits.admit() {
+            Ok(permit) => permit,
+            Err(refused) => {
+                if refused.tell {
+                    log::warn!(target: "azlin::admin", "admin port: {MAX_ADMIN_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
+                }
+                drop(stream);
+                continue;
             }
-            drop(stream);
-            continue;
         };
         let node = node.clone();
         let acceptor = acceptor.clone();
@@ -1942,10 +1935,6 @@ pub async fn serve(
                 let node = node.clone();
                 async move { Ok::<_, std::convert::Infallible>(handle(node, peer, req).await) }
             });
-            let svc = crate::util::panics::CatchPanic {
-                inner: svc,
-                on_panic: panicked,
-            };
             let head = Duration::from_secs(ADMIN_HEADER_SECS);
             if let Err(e) = admin_connection(tls, svc, head).await {
                 log::debug!("admin conn {peer}: {e}");

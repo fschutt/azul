@@ -32,11 +32,11 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use super::control::Control;
 pub use crate::util::budget::{collect_metered, BodyError};
+use crate::util::serve::{self, serve_conn, ConnLimits, Permits};
 pub use caller::Peer;
 pub use tls::Pins;
 
@@ -126,9 +126,19 @@ pub const PIECE_CORRUPT: (StatusCode, &str) = (StatusCode::UNPROCESSABLE_ENTITY,
 pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
 /// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
 pub const MAX_CONNECTIONS: usize = 256;
-/// How long a peer's TLS handshake and a request's head may take.
-const TLS_HANDSHAKE_SECS: u64 = 10;
-const HEADER_READ_SECS: u64 = 30;
+/// How long a peer's TLS handshake and a request's head may take: the S3 front's, one value for
+/// both listeners.
+const TLS_HANDSHAKE_SECS: u64 = super::TLS_HANDSHAKE_SECS;
+const HEADER_READ_SECS: u64 = super::HEADER_READ_SECS.get();
+
+/// What a cluster connection is held to ([`serve_conn`]): a head within [`HEADER_READ_SECS`], a
+/// peer that takes nothing for the S3 front's send deadline loses its connection, HTTP/2 within
+/// the S3 front's limits.
+const CONN: ConnLimits = ConnLimits::http1(
+    Duration::from_secs(HEADER_READ_SECS),
+    super::datapath::GET_SEND_DEADLINE,
+)
+.with_h2(super::H2);
 
 /// The slowest a peer may send an RPC body once it is under way: 1 MiB/s, 8 Mbit/s. The peers of a
 /// block sit on one vSwitch or on public links of 100 Mbit/s and more, and a peer below this cannot
@@ -220,8 +230,7 @@ pub async fn serve_within(
     body: Budget,
 ) {
     let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
-    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
-    let mut refused_at: Option<std::time::Instant> = None;
+    let permits = Permits::new(MAX_CONNECTIONS);
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
@@ -231,33 +240,31 @@ pub async fn serve_within(
                 continue;
             }
         };
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
-            if refused_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
-                log::warn!(target: "azlin::cluster", "cluster port: {MAX_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
-                refused_at = Some(std::time::Instant::now());
+        let permit = match permits.admit() {
+            Ok(permit) => permit,
+            Err(refused) => {
+                if refused.tell {
+                    log::warn!(target: "azlin::cluster", "cluster port: {MAX_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
+                }
+                drop(stream);
+                continue;
             }
-            drop(stream);
-            continue;
         };
         let handler = handler.clone();
         let acceptor = acceptor.clone();
         // a connection, and each RPC on it, that panics ends with a 500, not the node (M05)
         tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
-            let service = |who: Peer| crate::util::panics::CatchPanic {
-                on_panic: rpc_panicked,
-                inner: RpcService {
-                    handler: handler.clone(),
-                    who,
-                    body,
-                },
+            let service = |who: Peer| RpcService {
+                handler: handler.clone(),
+                who,
+                body,
             };
-            let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
-            let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
             let result = match acceptor {
                 Some(acc) => {
-                    match tokio::time::timeout(handshake, acc.accept(stream)).await {
-                        Ok(Ok(tls_stream)) => {
+                    let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
+                    match serve::tls_accept(&acc, stream, handshake).await {
+                        Ok(tls_stream) => {
                             let session = tls_stream.get_ref().1;
                             let cert = session.peer_certificates().and_then(|c| c.first());
                             let Some(key) = cert.and_then(|c| tls::ed25519_pubkey_of(c)) else {
@@ -265,25 +272,16 @@ pub async fn serve_within(
                                 log::warn!(target: "azlin::cluster", "cluster tls from {peer}: no client key after the handshake; dropped");
                                 return;
                             };
-                            builder
-                                .serve_connection(TokioIo::new(tls_stream), service(Peer::Key(key)))
+                            serve_conn(tls_stream, service(Peer::Key(key)), rpc_panicked, CONN)
                                 .await
                         }
-                        Ok(Err(e)) => {
+                        Err(e) => {
                             log::debug!("cluster tls from {peer}: {e}");
-                            return;
-                        }
-                        Err(_) => {
-                            log::debug!("cluster tls from {peer}: no handshake within {TLS_HANDSHAKE_SECS} s");
                             return;
                         }
                     }
                 }
-                None => {
-                    builder
-                        .serve_connection(TokioIo::new(stream), service(Peer::Plain))
-                        .await
-                }
+                None => serve_conn(stream, service(Peer::Plain), rpc_panicked, CONN).await,
             };
             if let Err(e) = result {
                 log::debug!("cluster conn {peer}: {e}");

@@ -4,6 +4,15 @@
 
 use super::stub::*;
 
+/// What the listeners hold an S3 connection to over TCP, with a request's head within `head`:
+/// the tests serve their connections through `serve_conn` as the node does.
+fn tcp_limits(head: std::time::Duration) -> crate::util::serve::ConnLimits {
+    crate::util::serve::ConnLimits {
+        head,
+        ..crate::s3d::S3_TCP
+    }
+}
+
 #[tokio::test]
 async fn a_signed_browser_form_upload_never_reaches_put_object() {
     let date = now_amz();
@@ -114,9 +123,9 @@ async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
-            let io = hyper_util::rt::TokioIo::new(stream);
-            let conn = crate::s3d::serve_builder(Duration::from_millis(200));
-            let _ = conn.serve_connection_with_upgrades(io, svc).await;
+            let limits = tcp_limits(Duration::from_millis(200));
+            let _ =
+                crate::util::serve::serve_conn(stream, svc, crate::s3d::s3_panicked, limits).await;
         }
     });
     let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -154,9 +163,9 @@ async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset()
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
-            let io = hyper_util::rt::TokioIo::new(stream);
-            let conn = crate::s3d::serve_builder(Duration::from_secs(5));
-            let _ = conn.serve_connection_with_upgrades(io, front).await;
+            let limits = tcp_limits(Duration::from_secs(5));
+            let _ = crate::util::serve::serve_conn(stream, front, crate::s3d::s3_panicked, limits)
+                .await;
         }
     });
     let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -208,9 +217,9 @@ async fn serve_one(front: super::Front) -> std::net::SocketAddr {
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
-            let io = hyper_util::rt::TokioIo::new(stream);
-            let conn = crate::s3d::serve_builder(std::time::Duration::from_secs(5));
-            let _ = conn.serve_connection_with_upgrades(io, front).await;
+            let limits = tcp_limits(std::time::Duration::from_secs(5));
+            let _ = crate::util::serve::serve_conn(stream, front, crate::s3d::s3_panicked, limits)
+                .await;
         }
     });
     addr

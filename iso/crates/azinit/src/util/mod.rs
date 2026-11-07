@@ -15,6 +15,7 @@ pub mod panics;
 pub mod safe_fs;
 /// The log scrubber, shared with the token server and azctl (it moved to azlin-proto, RF10).
 pub use azlin_proto::scrub;
+pub mod serve;
 pub mod sqlite;
 #[cfg(target_os = "linux")]
 pub mod sys_raw;
