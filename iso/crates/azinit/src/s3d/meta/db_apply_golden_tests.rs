@@ -1019,3 +1019,177 @@ fn c06_each_variant_s_refusing_branch_answers_as_the_spec_says() {
         }
     }
 }
+
+/// One answer of `db` as text: a query that gives one value (an aggregate, so one row), `-` when
+/// it is NULL.
+fn text(db: &MetaDb, sql: &str) -> String {
+    db.conn
+        .query_row(sql, [], |r| r.get::<_, Option<String>>(0))
+        .unwrap()
+        .unwrap_or_else(|| "-".into())
+}
+
+/// `bucket b`'s object rows as `key:created:deleted`, in key and version order (`-`: live).
+const OBJECTS_OF_B: &str = "select group_concat(key || ':' || created_at || ':' || coalesce(deleted_at, '-'), ',') from (select key, created_at, deleted_at from objects where bucket = 'b' order by key, version)";
+/// What the bucket stores, `bytes/objects`.
+const USAGE_OF_B: &str = "select bytes || '/' || objects from bucket_usage where bucket = 'b'";
+
+/// REVIEW28 B5-TS2: the pinned digests apply every variant to ONE starting state ([`setup`]), so a
+/// change in a branch that state does not reach passed them: `restore` runs on keys all created
+/// before `as_of`, a key created after it (undone), a page that starts `after` a key,
+/// `SessionOpen.replaces`, a `Put` over a version a share wrote, `PieceRelocated` with no
+/// locator. Each of these starts from [`setup`] plus what it needs and says what the apply does,
+/// written from the spec by hand (not a digest of whatever the code did): the answer and the rows
+/// it leaves. The restore of a key deleted before `as_of` pins the decision Q7 of ARCH28 section 5
+/// (REVIEW28 B5-6): a restore gives back each key's LATEST VERSION at `as_of`, a deleted one
+/// included, and today's apply path stays as it is; the other reading, the key's STATE at
+/// `as_of`, is a new variant under a new protocol (a replica of the old release would apply the
+/// same entry differently and diverge), and when someone makes it, this case is the one that
+/// fails first. (RED not run: it passes on the code it was written from, and fails on a change
+/// of any of these branches.)
+#[test]
+fn b5_ts2_the_branches_the_starting_state_does_not_reach_apply_as_the_spec_says() {
+    type Answer = fn(&RaftResponse) -> bool;
+    struct Case {
+        what: &'static str,
+        /// Entries applied after [`setup`] and before the request, at the log indexes 90 and up.
+        before: Vec<RaftRequest>,
+        req: RaftRequest,
+        answer: Answer,
+        /// A query that gives one text, and the text it must give after the request.
+        rows: Vec<(&'static str, &'static str)>,
+    }
+    let session_reserved = |id: &str| -> &'static str {
+        // the three sessions of the cases below, by the byte their id repeats
+        match id {
+            "02" => "select cast(reserved as text) from sessions where id = x'02020202020202020202020202020202'",
+            _ => "select cast(reserved as text) from sessions where id = x'03030303030303030303030303030303'",
+        }
+    };
+    let open_with = |id: u8, replaces: Option<&str>| RaftRequest::SessionOpen {
+        bucket: B.into(),
+        session: [id; 16],
+        nonce: [id; 32],
+        reserved: 100,
+        chunk_limit: 2,
+        ttl_secs: 3600,
+        at: 26,
+        quota: ROOMY,
+        replaces: replaces.map(str::to_string),
+    };
+    let restore = |as_of: i64| RaftRequest::Restore {
+        bucket: B.into(),
+        prefix: String::new(),
+        as_of,
+        at: 40,
+    };
+    let cases = vec![
+        Case {
+            what: "restore as of 25: a key deleted at 20 comes back (Q7: the latest version at as_of; today's apply path)",
+            before: vec![],
+            req: restore(25),
+            answer: |r| matches!(r, RaftResponse::Restored { objects: 1 }),
+            rows: vec![
+                (OBJECTS_OF_B, "blk:11:-,k:10:-,mv:13:-,old:12:20,old:40:-"),
+                (USAGE_OF_B, "40/4"),
+            ],
+        },
+        Case {
+            what: "restore as of 15: a key created at 30 is undone, the deleted one comes back",
+            before: vec![put("late", 30)],
+            req: restore(15),
+            answer: |r| matches!(r, RaftResponse::Restored { objects: 2 }),
+            rows: vec![
+                (
+                    OBJECTS_OF_B,
+                    "blk:11:-,k:10:-,late:30:40,mv:13:-,old:12:20,old:40:-",
+                ),
+                (USAGE_OF_B, "40/4"),
+            ],
+        },
+        Case {
+            what: "restore page after \"late\": the key at the cursor and the ones before it are not touched",
+            before: vec![put("late", 30)],
+            req: RaftRequest::RestorePage {
+                bucket: B.into(),
+                prefix: String::new(),
+                as_of: 15,
+                at: 40,
+                after: Some("late".into()),
+                limit: 10,
+            },
+            answer: |r| matches!(r, RaftResponse::RestoredPage { objects: 1, next: None }),
+            rows: vec![
+                (
+                    OBJECTS_OF_B,
+                    "blk:11:-,k:10:-,late:30:-,mv:13:-,old:12:20,old:40:-",
+                ),
+                (USAGE_OF_B, "50/5"),
+            ],
+        },
+        Case {
+            what: "session open replacing \"k\" (10 bytes): the session holds 100 less what the overwrite frees",
+            before: vec![],
+            req: open_with(2, Some("k")),
+            answer: |r| matches!(r, RaftResponse::Ok),
+            rows: vec![(session_reserved("02"), "90")],
+        },
+        Case {
+            what: "session open replacing nothing holds all 100 (the control)",
+            before: vec![],
+            req: open_with(3, None),
+            answer: |r| matches!(r, RaftResponse::Ok),
+            rows: vec![(session_reserved("03"), "100")],
+        },
+        Case {
+            what: "an owner's put over a version a share wrote: the share gives its bytes back, the owner takes them",
+            before: vec![RaftRequest::Charged {
+                share: "s1".into(),
+                cap_bytes: 1 << 30,
+                inner: Box::new(put("shared/x", 40)),
+            }],
+            req: put("shared/x", 41),
+            answer: |r| matches!(r, RaftResponse::Written { .. }),
+            rows: vec![
+                (
+                    "select bytes || '/' || objects from share_usage where bucket = 'b' and share = 's1'",
+                    "0/0",
+                ),
+                (
+                    OBJECTS_OF_B,
+                    "blk:11:-,k:10:-,mv:13:-,old:12:20,shared/x:40:41,shared/x:41:-",
+                ),
+                (USAGE_OF_B, "40/4"),
+            ],
+        },
+        Case {
+            what: "a piece relocated to no locator: marked missing, its old bytes become garbage",
+            before: vec![],
+            req: RaftRequest::PieceRelocated {
+                chunk_id: [9; 16],
+                slot: 0,
+                locator: None,
+            },
+            answer: |r| matches!(r, RaftResponse::Ok),
+            rows: vec![
+                (
+                    "select cast(count(*) as text) from missing where slot = 0 and chunk_id = x'09090909090909090909090909090909'",
+                    "1",
+                ),
+                ("select cast(count(*) as text) from garbage where slot = 0", "1"),
+            ],
+        },
+    ];
+    for c in cases {
+        let mut db = setup();
+        for (i, b) in c.before.iter().enumerate() {
+            let r = apply_at(&mut db, 90 + i as u64, b);
+            assert!(!matches!(r, RaftResponse::Error(_)), "{}: {r:?}", c.what);
+        }
+        let got = apply_at(&mut db, 100, &c.req);
+        assert!((c.answer)(&got), "{}: answered {got:?}", c.what);
+        for (sql, want) in &c.rows {
+            assert_eq!(text(&db, sql), *want, "{}: {sql}", c.what);
+        }
+    }
+}
