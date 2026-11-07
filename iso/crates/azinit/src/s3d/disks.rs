@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::labels::{DataLabel, DiskName};
+use azlin_proto::placement::{ClusterMap, DiskState};
 use azlin_proto::raft::{Locator, RaftRequest};
 
 use crate::contract::requests::InitRequest;
@@ -492,30 +493,31 @@ pub async fn rescan(node: &Node) -> Rescanned {
     }
 }
 
+/// The disks `map` has on server `me` that hold shards: in or draining. A disk the map has out is
+/// a new disk now (burn-in and a new id): nothing of this server is still its.
+pub(super) fn placed_on(map: &ClusterMap, me: u32) -> Vec<u32> {
+    map.disks
+        .iter()
+        .filter(|d| d.server == me)
+        .filter(|d| matches!(d.state, DiskState::In | DiskState::Draining))
+        .map(|d| d.id)
+        .collect()
+}
+
+/// [`placed_on`] for this node in the map in use; none while it has no map.
+pub(super) fn placed_here(node: &Node) -> Option<Vec<u32>> {
+    let cur = node.control.map().and_then(|m| m.current())?;
+    let me = u32::try_from(node.node_id).unwrap_or(u32::MAX);
+    Some(placed_on(&cur.map, me))
+}
+
 /// The shard disks that failed (open and failed, or out of service after it) and that the map
 /// still has in or draining: the ones a rescan may take back. One the map has out is a new disk
 /// now: burn-in and a new id.
 fn failed_placed(node: &Node) -> Vec<u32> {
-    let (Some(svc), Some(cur)) = (
-        node.shards.get(),
-        node.control.map().and_then(|m| m.current()),
-    ) else {
+    let (Some(svc), Some(placed)) = (node.shards.get(), placed_here(node)) else {
         return Vec::new();
     };
-    let me = u32::try_from(node.node_id).unwrap_or(u32::MAX);
-    let placed: Vec<u32> = cur
-        .map
-        .disks
-        .iter()
-        .filter(|d| d.server == me)
-        .filter(|d| {
-            matches!(
-                d.state,
-                azlin_proto::placement::DiskState::In | azlin_proto::placement::DiskState::Draining
-            )
-        })
-        .map(|d| d.id)
-        .collect();
     let mut out: Vec<u32> = svc
         .store
         .stats()

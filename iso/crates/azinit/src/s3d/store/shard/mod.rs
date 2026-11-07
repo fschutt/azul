@@ -919,10 +919,15 @@ impl ShardStore {
     }
 
     /// The map ids of the disks the store knows and does not serve now: detached, being opened or
-    /// lost on a failed rejoin. A failed open disk is not among them (its shards are out of reach
+    /// lost on a failed rejoin, of those the map still has on this server (`placed`: the disks in
+    /// or draining, [`crate::s3d::disks::placed_on`]; none while there is no map, and then every
+    /// one counts). A disk the map has taken out is not away: a replaced disk gets a new id, and
+    /// the old one stayed in `lost` for the life of the process, so every sweep of the delete
+    /// queues was a dirty one and its rows were held for the full 30 days
+    /// (X-DELTA-NODE-DATA-7). A failed open disk is not among them (its shards are out of reach
     /// anyway). A sweep of the delete queues that ran while any was away is not a whole one
     /// (REVIEW28 B3-3 step 2).
-    pub fn not_serving(&self) -> Vec<u32> {
+    pub fn not_serving(&self, placed: Option<&[u32]>) -> Vec<u32> {
         let mut ids: BTreeSet<u32> = BTreeSet::new();
         ids.extend(
             self.detached
@@ -945,7 +950,9 @@ impl ShardStore {
                 .iter()
                 .copied(),
         );
-        ids.into_iter().filter(|id| !self.has_disk(*id)).collect()
+        ids.into_iter()
+            .filter(|id| !self.has_disk(*id) && placed.is_none_or(|p| p.contains(id)))
+            .collect()
     }
 
     /// Whether map disk `id` is open and failed.

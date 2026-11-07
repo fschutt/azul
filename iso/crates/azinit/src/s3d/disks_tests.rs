@@ -65,3 +65,30 @@ fn a_report_after_the_rebalance_ended_keeps_its_final_figures() {
         (MoveState::Done, 3, ByteSize::new(30))
     );
 }
+
+/// X-DELTA-NODE-DATA-7: the disks a map has on a server are the ones it has in or draining; a disk
+/// it has out, and another server's, are not. The GC's sweep and a rescan's candidates both ask
+/// this one function.
+#[test]
+fn x_delta_node_data_7_a_map_places_the_disks_in_or_draining_of_the_server() {
+    use azlin_proto::placement::{Disk, Rule};
+    let mut m = ClusterMap::first("t", Rule::THREE_DCS_ONE_SERVER, 0);
+    for (id, server, state) in [
+        (1, 1, DiskState::In),
+        (2, 1, DiskState::Draining),
+        (3, 1, DiskState::Out),
+        (4, 2, DiskState::In),
+    ] {
+        m.disks.push(Disk {
+            id,
+            server,
+            tag: format!("t{id}"),
+            capacity_gb: 16_000,
+            state,
+            weight_milli: 1000,
+        });
+    }
+    assert_eq!(placed_on(&m, 1), vec![1, 2], "in and draining; not out");
+    assert_eq!(placed_on(&m, 2), vec![4]);
+    assert_eq!(placed_on(&m, 3), Vec::<u32>::new(), "a server with no disk");
+}

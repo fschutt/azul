@@ -646,7 +646,13 @@ pub async fn gc_loop(node: Arc<Node>) {
             sweep.began = began;
         }
         sweep.add(&q);
-        if !svc.store.not_serving().is_empty() {
+        // a disk away that the map still has here makes the sweep a partial one; one the map took
+        // out (a replaced disk has a new id) does not (X-DELTA-NODE-DATA-7)
+        if !svc
+            .store
+            .not_serving(super::disks::placed_here(&node).as_deref())
+            .is_empty()
+        {
             sweep.dirty = true;
         }
         let mut pass = Pass {

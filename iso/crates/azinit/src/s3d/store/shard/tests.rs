@@ -1605,6 +1605,45 @@ async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_d
     assert!(store.is_failed(2));
 }
 
+/// X-DELTA-NODE-DATA-7: a rescan released a failed disk (`lost`), the operator replaced it (a
+/// replaced disk gets a new id, the map has the old one out), and `lost` kept the old id for the
+/// life of the process: `not_serving` named it for ever, so every sweep of the delete queues was a
+/// dirty one and its rows were held the full 30 days. A disk is away only while the map still has
+/// it on this server. RED by reasoning: on the old code `not_serving` takes no map and answers
+/// [2] for the second call; the call does not compile with an argument.
+#[tokio::test]
+async fn x_delta_node_data_7_a_released_disk_the_map_no_longer_places_is_not_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2, 3], cfg());
+    put(&store, 2, chunk(5), 0, 1000).await;
+    assert!(store.fail_disk(2, "a test"));
+    assert!(
+        store.not_serving(Some(&[1, 2, 3])).is_empty(),
+        "a failed open disk is not among the disks away"
+    );
+    // the rescan lets go of the failed disk: out of service, kept in `lost` and `detached`
+    store.release(2, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(store.lost_ids(), vec![2]);
+    assert_eq!(
+        store.not_serving(Some(&[1, 2, 3])),
+        vec![2],
+        "the map still has it here: the sweep is a partial one"
+    );
+    assert_eq!(
+        store.not_serving(None),
+        vec![2],
+        "no map: every disk away counts"
+    );
+    // the operator replaced the disk: the map has 2 out and a new disk 4 in
+    assert_eq!(
+        store.not_serving(Some(&[1, 3, 4])),
+        Vec::<u32>::new(),
+        "a disk the map took out is not away, whatever `lost` still holds"
+    );
+    // a disk of the map that was never opened here is not this store's to count
+    assert_eq!(store.not_serving(Some(&[1, 3, 4, 9])), Vec::<u32>::new());
+}
+
 /// Each disk's live shards are in the status (`disks[].shards`): the drain and growth drills
 /// and the Health page follow a drain or a backfill by them. A count is exact (deleted and
 /// taken-out shards do not count) and a failed disk keeps its last one.
