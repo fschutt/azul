@@ -495,6 +495,34 @@ pub fn holds_none(what: &str, read: Read<String>) -> anyhow::Result<bool> {
     }
 }
 
+/// A secret that is made once and kept: the stored one, else a new one from `make`, stored first.
+/// Returns the value and whether it was made now.
+///
+/// This is the one shape of a creator (ARCH28 AR3-2 step 1; X-DELTA-OPS-CMD-25): only
+/// [`Read::Absent`] makes a secret. A key store that could not be read ([`Read::Failed`]) may hold
+/// it, and a new one stored over it loses everything sealed, signed or pinned to the old one: the
+/// run stops with the key store's reason ([`not_read`]). The new value is written, and the write
+/// checked, BEFORE the caller uses it: a key used and then lost with the process is a key nobody
+/// holds. `what` names the secret in the refusal.
+///
+/// # Errors
+/// The key store could not be read; `make` failed; the key store did not take the new value.
+pub fn kept_or_made(
+    name: &str,
+    what: &str,
+    make: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<(String, bool)> {
+    match read(name) {
+        Read::Found(v) => Ok((v, false)),
+        Read::Failed(why) => Err(not_read(what, &why)),
+        Read::Absent => {
+            let v = make()?;
+            set(name, &v).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+            Ok((v, true))
+        }
+    }
+}
+
 /// The public half of the signing key `name` (from its environment variable, not live's, else the
 /// key store), never asking anyone: what checks a signature.
 pub fn public(name: &str) -> Option<String> {

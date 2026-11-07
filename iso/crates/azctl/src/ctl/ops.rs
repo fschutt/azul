@@ -946,15 +946,16 @@ impl Ops {
 
     /// The operator's moderation key (`<env>/moderation-key`, made on first use): reported link
     /// keys are sealed to it (RCONTROL17 RC14); only this keychain opens them.
+    ///
+    /// Made only where the keychain says it holds none (X-DELTA-OPS-CMD-25): a key store that
+    /// could not be read stops the run, since a key made beside the old one leaves every link key
+    /// sealed to the old one unopenable (its public half is published nowhere).
     pub fn moderation_key(&self) -> anyhow::Result<azlin_proto::keys::BoxKey> {
         let name = secret_name(&self.env, "moderation-key");
-        if let Some(s) = keychain::get(&name) {
-            return azlin_proto::keys::BoxKey::from_b64(&s)
-                .map_err(|e| anyhow::anyhow!("{name}: {e}"));
-        }
-        let key = azlin_proto::keys::BoxKey::generate();
-        keychain::set(&name, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-        Ok(key)
+        let (s, _) = keychain::kept_or_made(&name, "the moderation key", || {
+            Ok(azlin_proto::keys::BoxKey::generate().to_b64())
+        })?;
+        azlin_proto::keys::BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{name}: {e}"))
     }
 
     // ---- disks, repair, capacity ------------------------------------------------------------------

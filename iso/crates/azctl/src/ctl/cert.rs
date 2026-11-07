@@ -766,17 +766,21 @@ fn zone(cfg: &CtlConfig, env: &str) -> Option<String> {
 }
 
 /// The keychain's ACME account key (`<env>/acme-account`), made on the first issue.
+///
+/// Made only where the keychain says it holds none (X-DELTA-OPS-CMD-25): `cert schedule` runs this
+/// unattended from a timer, and a key store that could not be read must not make a second account
+/// whose URL the CAA record (`accounturi`) does not name - every issue is then refused by the CA.
 pub(super) fn account(env: &str) -> anyhow::Result<acme::AccountKey> {
     let name = secret_name(env, "acme-account");
-    if let Some(b64) = keychain::get(&name) {
-        let pkcs8 =
-            azlin_proto::b64_decode(&b64).ok_or_else(|| anyhow::anyhow!("{name}: not base64"))?;
-        return acme::AccountKey::from_pkcs8(&pkcs8);
+    let (b64, made) = keychain::kept_or_made(&name, "the ACME account key", || {
+        Ok(azlin_proto::b64(acme::AccountKey::generate()?.pkcs8()))
+    })?;
+    let pkcs8 =
+        azlin_proto::b64_decode(&b64).ok_or_else(|| anyhow::anyhow!("{name}: not base64"))?;
+    if made {
+        say!("ACME account key made and stored in the keychain as {name}");
     }
-    let key = acme::AccountKey::generate()?;
-    keychain::set(&name, &azlin_proto::b64(key.pkcs8())).map_err(|e| anyhow::anyhow!(e))?;
-    say!("ACME account key made and stored in the keychain as {name}");
-    Ok(key)
+    acme::AccountKey::from_pkcs8(&pkcs8)
 }
 
 pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Action> {

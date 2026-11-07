@@ -202,7 +202,7 @@ impl Ctl {
         let token = match cfg.turso_token(env) {
             Some(t) => Some(t),
             // Local sqld: mint a full-access token from the environment's JWT seed.
-            None => jwt_seed(env)
+            None => jwt_seed_read(env)?
                 .map(|s| mint_jwt(&s, "rw", now() + 30 * 86_400, None))
                 .transpose()?,
         };
@@ -1317,7 +1317,7 @@ impl Ctl {
         let control_token = match node_token {
             Some(t) => t,
             // the node's tables alone, as Turso's Platform API mints it (C04)
-            None => jwt_seed(&self.env)
+            None => jwt_seed_read(&self.env)?
                 .map(|s| {
                     let days = seed_token_days(&self.url);
                     mint_node_jwt(&s, now().saturating_add(days.secs().to_i64()), name)
@@ -1959,9 +1959,28 @@ pub fn log_warning(action: &str, error: &str) -> String {
     format!("done, but its rollout_log row ({action}) was not written: {error}")
 }
 
-/// The environment's JWT signing seed (local sqld only; Turso Cloud mints its own tokens).
+/// The environment's JWT signing seed (local sqld only; Turso Cloud mints its own tokens), read
+/// three ways: none when the keychain holds none.
+///
+/// # Errors
+/// A keychain that could not be read, or an entry that is no seed: a connection or a node.toml
+/// made on that would carry no token (X-DELTA-OPS-CMD-25), where the seed is only unread.
+pub fn jwt_seed_read(env: &str) -> anyhow::Result<Option<Seed>> {
+    let name = secret_name(env, "jwt-seed");
+    match keychain::read(&name) {
+        keychain::Read::Found(s) => Seed::from_b64(&s)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("{name}: {e}")),
+        keychain::Read::Absent => Ok(None),
+        keychain::Read::Failed(why) => Err(keychain::not_read("the JWT seed", &why)),
+    }
+}
+
+/// [`jwt_seed_read`] folded to none for a keychain that could not be read: for a display or a
+/// check that the local stack has its seed; a step that connects or hands a token out reads
+/// [`jwt_seed_read`].
 pub fn jwt_seed(env: &str) -> Option<Seed> {
-    keychain::get(&secret_name(env, "jwt-seed")).and_then(|s| Seed::from_b64(&s).ok())
+    jwt_seed_read(env).ok().flatten()
 }
 
 /// Mints an sqld / Turso-style JWT (`a`: `ro` | `rw`, EdDSA; sqld knows no other value).

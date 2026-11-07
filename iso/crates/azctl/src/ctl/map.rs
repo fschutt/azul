@@ -984,21 +984,44 @@ pub fn own_anchor(env: &str) -> Option<azlin_proto::master::Pin> {
     keychain::public(&key_name(env)).and_then(|a| azlin_proto::master::Pin::parse_anchor(&a).ok())
 }
 
-/// The operator's current map key from the keychain (unlocked to sign).
+/// The operator's current map key from the keychain (unlocked to sign), as a three-way answer: a
+/// key store that could not be read, or an entry that is no map key, is [`keychain::Read::Failed`]
+/// and never "no key" (X-DELTA-OPS-CMD-25: `map key init` made a second key where the read failed).
+pub fn map_key_read(env: &str) -> keychain::Read<MapKey> {
+    match keychain::read(&key_name(env)) {
+        keychain::Read::Found(s) => match MapKey::from_entry(&s) {
+            Ok(k) => keychain::Read::Found(k),
+            Err(e) => keychain::Read::Failed(format!("{}: {e}", key_name(env))),
+        },
+        keychain::Read::Absent => keychain::Read::Absent,
+        keychain::Read::Failed(why) => keychain::Read::Failed(why),
+    }
+}
+
+/// The operator's current map key from the keychain, none when it holds none or could not be read:
+/// for a display that degrades to "no key". A step that makes or rotates a key reads
+/// [`map_key_read`].
 pub fn map_key(env: &str) -> Option<MapKey> {
-    let s = keychain::get(&key_name(env))?;
-    MapKey::from_entry(&s).ok()
+    match map_key_read(env) {
+        keychain::Read::Found(k) => Some(k),
+        keychain::Read::Absent | keychain::Read::Failed(_) => None,
+    }
 }
 
 /// `map key init`: a first map key (generation 0) in the keychain and its root row in
 /// `map_keys`. A key that exists is kept.
 pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
     let rows = key_rows(ctl).await?;
-    if let Some(k) = map_key(env) {
-        if !rows.iter().any(|r| r.gen == k.gen) {
-            insert_key_row(ctl, &k.root_row(now())).await?;
+    // a key is made only where the keychain says it holds none: one that did not read stops here
+    match map_key_read(env) {
+        keychain::Read::Found(k) => {
+            if !rows.iter().any(|r| r.gen == k.gen) {
+                insert_key_row(ctl, &k.root_row(now())).await?;
+            }
+            return Ok((k, false));
         }
-        return Ok((k, false));
+        keychain::Read::Failed(why) => return Err(keychain::not_read("the map key", &why)),
+        keychain::Read::Absent => {}
     }
     if let Some(r) = rows.first() {
         return Err(out::err(
@@ -1035,12 +1058,16 @@ async fn insert_key_row(ctl: &Ctl, r: &GenerationRow) -> anyhow::Result<()> {
 /// the re-run collided on the row. A run cut off after the publish is finished by the next
 /// one: the row of N+1 is there and the kept key is its key.
 pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
-    let old = map_key(env).ok_or_else(|| {
-        out::err(
-            out::NOT_CONFIGURED,
-            "no map key in this keychain: `azctl map key init`",
-        )
-    })?;
+    let old = match map_key_read(env) {
+        keychain::Read::Found(k) => k,
+        keychain::Read::Absent => {
+            return Err(out::err(
+                out::NOT_CONFIGURED,
+                "no map key in this keychain: `azctl map key init`",
+            ))
+        }
+        keychain::Read::Failed(why) => return Err(keychain::not_read("the map key", &why)),
+    };
     let gen = old.gen.saturating_add(1);
     let kept = secret_name(env, &format!("map-key-g{gen}"));
     let keep = |name: &str, k: &MapKey| {
@@ -1050,17 +1077,25 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
     let published = key_rows(ctl).await?.into_iter().find(|r| r.gen == gen);
     let next = match published {
         // a rotation cut off after its publish: its kept key is the published one
-        Some(row) => keychain::get(&kept)
-            .and_then(|s| MapKey::from_entry(&s).ok())
-            .filter(|k| k.gen == gen && k.public_b64() == row.pubkey)
-            .ok_or_else(|| {
+        Some(row) => {
+            let held = match keychain::read(&kept) {
+                keychain::Read::Found(s) => MapKey::from_entry(&s)
+                    .ok()
+                    .filter(|k| k.gen == gen && k.public_b64() == row.pubkey),
+                keychain::Read::Absent => None,
+                keychain::Read::Failed(why) => {
+                    return Err(keychain::not_read(&format!("the map key `{kept}`"), &why))
+                }
+            };
+            held.ok_or_else(|| {
                 out::err(
                     out::REFUSED,
                     format!(
                         "map_keys has generation {gen} already, but this keychain does not hold its key (`{kept}`): copy it from the machine that rotated"
                     ),
                 )
-            })?,
+            })?
+        }
         None => {
             let next = MapKey::generate(gen);
             keep(&kept, &next)?;
@@ -1075,14 +1110,30 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
 /// Inserts a signed row; an existing (cluster, epoch) is refused by the primary key, so two
 /// operators cannot publish one epoch twice.
 pub async fn publish(ctl: &Ctl, row: &MapRow) -> anyhow::Result<()> {
+    publish_raw(ctl, row)
+        .await
+        .map_err(|e| refused_publish(row, &e))
+}
+
+/// [`publish`] with the database's own error, which says whether the insert may have applied.
+async fn publish_raw(ctl: &Ctl, row: &MapRow) -> Result<(), azlin_proto::hrana::HranaError> {
     ctl.client
         .execute(
             "insert into cluster_maps (cluster, epoch, body, hash, key_gen, sig, created_at) values (?, ?, ?, ?, ?, ?, ?)",
             args![row.cluster.as_str(), row.epoch, row.body.as_str(), row.hash.as_str(), row.key_gen, row.sig.as_str(), row.created_at],
         )
         .await
-        .map_err(|e| out::err(out::REFUSED, format!("cluster_maps: {e} (did someone publish epoch {} meanwhile? `azctl map show`)", row.epoch)))?;
-    Ok(())
+        .map(|_| ())
+}
+
+fn refused_publish(row: &MapRow, e: &azlin_proto::hrana::HranaError) -> anyhow::Error {
+    out::err(
+        out::REFUSED,
+        format!(
+            "cluster_maps: {e} (did someone publish epoch {} meanwhile? `azctl map show`)",
+            row.epoch
+        ),
+    )
 }
 
 /// After a publish: seals the key of every block a server of `row`'s map stands in to each

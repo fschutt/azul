@@ -35,27 +35,53 @@ use super::map::{self, Confirmed, Draft, PendingServer};
 use super::out::{self, Action};
 
 /// The operator's inventory key (X25519), made on first use when `create`; its public half goes
-/// to `node_config.inventory_pubkey` then.
+/// to `node_config.inventory_pubkey` then ([`inventory_key_announced`]).
+///
+/// Read three ways (X-DELTA-OPS-CMD-25): none only where the keychain says it holds none, and a
+/// key store that could not be read is the error. It used to be none, and the creating call made a
+/// second key and announced it, so every node's sealed serials stopped opening and the serial
+/// check dropped to "not compared".
 pub fn inventory_key(env: &str, create: bool) -> anyhow::Result<Option<BoxKey>> {
+    if create {
+        return inventory_key_or_made(env).map(|(k, _)| Some(k));
+    }
     let name = secret_name(env, "inventory-key");
-    if let Some(s) = keychain::get(&name) {
-        return Ok(Some(
-            BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{name}: {e}"))?,
-        ));
+    match keychain::read(&name) {
+        keychain::Read::Found(s) => Ok(Some(parse_inventory_key(&name, &s)?)),
+        keychain::Read::Absent => Ok(None),
+        keychain::Read::Failed(why) => Err(keychain::not_read("the inventory key", &why)),
     }
-    if !create {
-        return Ok(None);
-    }
-    let key = BoxKey::generate();
-    keychain::set(&name, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-    Ok(Some(key))
 }
 
-/// The inventory key, made and announced to the nodes when new.
+fn parse_inventory_key(name: &str, s: &str) -> anyhow::Result<BoxKey> {
+    BoxKey::from_b64(s).map_err(|e| anyhow::anyhow!("{name}: {e}"))
+}
+
+/// The inventory key and whether it was made now ([`keychain::kept_or_made`]).
+fn inventory_key_or_made(env: &str) -> anyhow::Result<(BoxKey, bool)> {
+    let name = secret_name(env, "inventory-key");
+    let (s, made) = keychain::kept_or_made(&name, "the inventory key", || {
+        Ok(BoxKey::generate().to_b64())
+    })?;
+    Ok((parse_inventory_key(&name, &s)?, made))
+}
+
+/// The inventory key, made and announced to the nodes when new. The key is kept first and its
+/// public half announced second, and a run that ended between the two is finished by the next one:
+/// the announcement is made again while `node_config` names none (X-DELTA-OPS-CMD-25: a key kept
+/// and never announced was never announced, since only the run that made it did).
 pub(crate) async fn inventory_key_announced(ctl: &Ctl, env: &str) -> anyhow::Result<BoxKey> {
-    let made = inventory_key(env, false)?.is_none();
-    let key = inventory_key(env, true)?.ok_or_else(|| anyhow::anyhow!("no inventory key"))?;
-    if made {
+    let (key, made) = inventory_key_or_made(env)?;
+    let named = ctl
+        .rows(
+            "select value from node_config where key = 'inventory_pubkey'",
+            vec![],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("value").cloned())
+        .is_some_and(|v| !v.trim().is_empty());
+    if made || !named {
         ctl.node_config_set("inventory_pubkey", &key.public_b64())
             .await?;
     }

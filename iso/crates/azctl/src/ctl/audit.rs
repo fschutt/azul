@@ -49,15 +49,15 @@ pub fn key_id(pubkey_b64: &str) -> String {
 }
 
 /// This machine's audit key for `env`, made and kept in the keychain on first use.
+///
+/// Made only where the keychain says it holds none: a key store that could not be read stops the
+/// run, since a new key beside the old one signs rows the trail's checks cannot tie to this
+/// machine's earlier ones (X-DELTA-OPS-CMD-25).
 pub fn audit_key(env: &str) -> anyhow::Result<AuditKey> {
     let name = super::config::secret_name(env, AUDIT_KEY);
-    if let Some(s) = super::keychain::get(&name) {
-        let seed = Seed::from_b64(s.trim()).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-        return Ok(AuditKey::of(seed));
-    }
-    let seed = Seed::generate();
-    super::keychain::set(&name, &seed.to_b64())
-        .map_err(|e| anyhow::anyhow!("keeping the audit key {name}: {e}"))?;
+    let (s, _) =
+        super::keychain::kept_or_made(&name, "the audit key", || Ok(Seed::generate().to_b64()))?;
+    let seed = Seed::from_b64(s.trim()).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     Ok(AuditKey::of(seed))
 }
 
