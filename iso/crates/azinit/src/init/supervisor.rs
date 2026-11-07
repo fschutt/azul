@@ -164,12 +164,13 @@ fn exit_words(
     exit: Option<i32>,
     restart: &str,
     told: &mut Option<Instant>,
+    now: Instant,
 ) -> Vec<(String, bool)> {
     let mut words = vec![(restart.to_string(), true)];
     if ExitClass::of(exit) == ExitClass::Environment {
-        let log = told.is_none_or(|t| t.elapsed() >= ENVIRONMENT_TOLD_EVERY);
+        let log = told.is_none_or(|t| now.saturating_duration_since(t) >= ENVIRONMENT_TOLD_EVERY);
         if log {
-            *told = Some(Instant::now());
+            *told = Some(now);
         }
         let why = match exit {
             Some(crate::contract::exit::EX_CONFIG) => "its node.toml is wrong",
@@ -423,7 +424,14 @@ impl Supervisor {
         // backoff and never a step toward the rollback of the release (REVIEW28 B5-4); it is told
         // after the restart line, which is what the status keeps
         let words = if !counted && self.name == roles::S3D {
-            exit_words(self.name, &code, exit, &restart, &mut self.environment_told)
+            exit_words(
+                self.name,
+                &code,
+                exit,
+                &restart,
+                &mut self.environment_told,
+                Instant::now(),
+            )
         } else {
             vec![(restart, true)]
         };
@@ -625,7 +633,10 @@ mod tests {
     fn x_delta_node_init_14_the_explanation_of_an_environment_exit_is_told_last() {
         let restart = "s3d exit 75; restart 3 in 8 s";
         let mut told = None;
-        let words = exit_words("s3d", "exit 75", Some(75), restart, &mut told);
+        // (moments are built forward from now: an Instant is never taken back in time, which a
+        // machine that booted a few minutes ago cannot do)
+        let t0 = Instant::now();
+        let words = exit_words("s3d", "exit 75", Some(75), restart, &mut told, t0);
         assert_eq!(words.len(), 2, "{words:?}");
         assert_eq!(words[0], (restart.to_string(), true));
         assert!(
@@ -635,19 +646,20 @@ mod tests {
         );
         assert!(words[1].1, "the first one is logged too");
         // the next exit within the time: the status still ends with the explanation, the log does not
-        let again = exit_words("s3d", "exit 75", Some(75), restart, &mut told);
+        let soon = t0 + Duration::from_secs(5);
+        let again = exit_words("s3d", "exit 75", Some(75), restart, &mut told, soon);
         assert_eq!(again.len(), 2);
         assert_eq!(again[1].0, words[1].0);
         assert!(!again[1].1, "logged once per ENVIRONMENT_TOLD_EVERY");
         // after the time it is logged again
-        told = Some(Instant::now() - ENVIRONMENT_TOLD_EVERY - Duration::from_secs(1));
-        assert!(exit_words("s3d", "exit 75", Some(75), restart, &mut told)[1].1);
+        let later = t0 + ENVIRONMENT_TOLD_EVERY + Duration::from_secs(1);
+        assert!(exit_words("s3d", "exit 75", Some(75), restart, &mut told, later)[1].1);
         // 78 is the configuration's
-        let config = exit_words("s3d", "exit 78", Some(78), restart, &mut None);
+        let config = exit_words("s3d", "exit 78", Some(78), restart, &mut None, t0);
         assert!(config[1].0.contains("its node.toml is wrong"), "{config:?}");
         // the release's crashes and a clean exit say the restart line only
         for exit in [Some(1), Some(70), None, Some(0)] {
-            let words = exit_words("s3d", "exit", exit, restart, &mut None);
+            let words = exit_words("s3d", "exit", exit, restart, &mut None, t0);
             assert_eq!(words, [(restart.to_string(), true)], "{exit:?}");
         }
     }
