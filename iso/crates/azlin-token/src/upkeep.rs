@@ -12,9 +12,10 @@
 //! epochs ahead adds no secret to it. The Platform API token is one more: scope it to the
 //! environment's group and `db:mint-token` alone.
 //!
-//! A node token reaches only the tables a node uses (M10, Turso's fine-grained permissions): it
-//! reads [`NODE_READS`], writes [`NODE_WRITES`], and never sees the payment side, the tax books,
-//! the drives' tokens or the schema.
+//! A node token reaches only the tables a node uses (M10, Turso's fine-grained permissions): the
+//! tables [`azlin_proto::authority::TABLES`] gives the node role, read-only or with all four verbs
+//! ([`node_permissions`]), and never the payment side, the tax books, the drives' tokens or the
+//! schema.
 
 use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::{Check, Client, HttpPost, Stmt, Tx, TxError};
@@ -53,76 +54,19 @@ pub struct TursoPlatform {
     pub base: Option<String>,
 }
 
-/// The control tables a node reads (M10): its poll (blocks, nodes, keys, secrets, buckets, the
-/// signed rows it trusts), the release images it upgrades to, the cluster map, its TLS rows and its
-/// own renewed tokens. A statement of the node on another table is refused by Turso. A pin (ARCH27
-/// RF12): `rf12_pin_node_token_tables` reads the tables from the node's SQL and fails until this
-/// and [`NODE_WRITES`] are exactly them; `UPDATE_PINS=1` writes both (iso/docs/TESTING.md "Pins").
-pub const NODE_READS: &[&str] = &[
-    "master_generations",
-    "nodes",
-    "blocks",
-    "block_keys",
-    "block_secrets",
-    "buckets",
-    "revocations",
-    "access_keys",
-    "link_blocks",
-    "tls_certs",
-    "tls_domain_certs",
-    "tls_node_certs",
-    "node_config",
-    "share_grants",
-    "images",
-    "image_profiles",
-    "image_sigs",
-    "image_approvals",
-    "approver_sets",
-    "release_blobs",
-    "map_keys",
-    "cluster_maps",
-    "node_tokens",
-    // B10: the sealed read-only token of the daily export (only the node it is sealed to opens it)
-    "export_tokens",
-];
-
-/// The control tables a node writes (and reads): its heartbeat and reports, its logs, and what a
-/// block's leader keeps (rollups, compaction, quota, restore and cold-export queues).
-pub const NODE_WRITES: &[&str] = &[
-    "node_status",
-    "node_events",
-    "disk_health",
-    "disk_health_daily",
-    "block_stats",
-    "stats_rollups",
-    "event_rollups",
-    "event_archives",
-    "quota_usage",
-    // CONTRACT27: a read-only bucket's bytes at its freeze, sealed to its block, by its leader
-    "bucket_frozen",
-    "node_logs",
-    "node_boot",
-    "disk_states",
-    "burnin_records",
-    "node_inventory",
-    "tls_requests",
-    "restore_requests",
-    "cold_bundles",
-    "cold_bundle_bodies",
-    // ARCH27 M41: each block's leader runs the storage canary and records its rounds
-    "canary_runs",
-];
-
 /// The body of a node token's mint: Turso's fine-grained permissions (`turso db tokens create
-/// -p <tables>:<actions>`, the Platform API's `fine_grained_permissions`), reads on
-/// [`NODE_READS`], reads and writes on [`NODE_WRITES`], nothing else and no schema action.
+/// -p <tables>:<actions>`, the Platform API's `fine_grained_permissions`), generated from the write
+/// authority matrix ([`azlin_proto::authority`]): the tables the node role may read - its poll
+/// (blocks, nodes, keys, secrets, buckets, the signed rows it trusts), the release images it upgrades
+/// to, the cluster map, its TLS rows and its own renewed tokens - and the tables it may write: its
+/// heartbeat and reports, its logs, and what a block's leader keeps (rollups, compaction, quota,
+/// restore and cold-export queues). Nothing else and no schema action; a statement of the node on
+/// another table is refused by Turso. A pin (ARCH27 RF12): `rf12_pin_node_token_tables` reads the
+/// tables from the node's SQL and fails until the matrix grants exactly them (RF19 step 2: the hand
+/// lists `NODE_READS` and `NODE_WRITES` this came from are gone; the matrix is edited by hand, where a
+/// human reads it).
 pub fn node_permissions() -> serde_json::Value {
-    serde_json::json!({
-        "fine_grained_permissions": [
-            {"t": NODE_READS, "a": ["data_read"]},
-            {"t": NODE_WRITES, "a": ["data_read", "data_add", "data_update", "data_delete"]},
-        ]
-    })
+    azlin_proto::authority::node_permissions()
 }
 
 /// `POST .../databases/{db}/auth/tokens?expiration=<days>d`, the permissions in the body
@@ -720,13 +664,13 @@ mod tests {
                 .into_iter()
                 .map(|(t, _, _)| t)
                 .collect();
-        for t in NODE_READS.iter().chain(NODE_WRITES) {
+        use azlin_proto::authority::{tables_with, Role, Verb};
+        let reads = tables_with(Role::Node, Verb::READ);
+        let writes = tables_with(Role::Node, Verb::ALL);
+        for t in reads.iter().chain(&writes) {
             assert!(tables.contains(*t), "{t} is no table of control.sql");
         }
-        assert!(
-            !NODE_READS.iter().any(|t| NODE_WRITES.contains(t)),
-            "each table once"
-        );
+        assert!(!reads.iter().any(|t| writes.contains(t)), "each table once");
         for kept_away in [
             "checkouts",
             "payment_events",
@@ -740,7 +684,7 @@ mod tests {
             "reports",
         ] {
             assert!(
-                !NODE_READS.contains(&kept_away) && !NODE_WRITES.contains(&kept_away),
+                !reads.contains(&kept_away) && !writes.contains(&kept_away),
                 "{kept_away}"
             );
         }
@@ -754,7 +698,7 @@ mod tests {
     /// (`TlsRequest`'s `.upsert()`). A table counts when control.sql has it.
     mod node_sql {
         use std::collections::{BTreeMap, BTreeSet};
-        use std::path::{Path, PathBuf};
+        use std::path::PathBuf;
 
         use azlin_proto::pins::source::{self, Tok};
 
@@ -936,20 +880,6 @@ mod tests {
             reads.retain(|t, _| !writes.contains_key(t));
             (reads, writes, exempted)
         }
-
-        /// A table list as upkeep.rs holds it (rustfmt's layout).
-        pub fn rust_list(tables: &BTreeSet<String>) -> String {
-            let mut s = String::from("&[\n");
-            for t in tables {
-                s.push_str(&format!("    {t:?},\n"));
-            }
-            s.push(']');
-            s
-        }
-
-        pub fn upkeep_rs() -> PathBuf {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/upkeep.rs")
-        }
     }
 
     /// ARCH27 M41: the block leader's canary writes `canary_runs` with the node's own token; the
@@ -961,7 +891,11 @@ mod tests {
             .get("canary_runs")
             .expect("the node writes canary_runs");
         assert!(at.iter().any(|w| w.contains("canary")), "{at:?}");
-        assert!(NODE_WRITES.contains(&"canary_runs"));
+        assert!(azlin_proto::authority::tables_with(
+            azlin_proto::authority::Role::Node,
+            azlin_proto::authority::Verb::ALL
+        )
+        .contains(&"canary_runs"));
         let p = node_permissions();
         let rules = p["fine_grained_permissions"].as_array().unwrap();
         assert!(rules.iter().any(|r| r["t"]
@@ -972,11 +906,28 @@ mod tests {
                 .is_some_and(|a| a.iter().any(|a| a == "data_delete"))));
     }
 
-    /// The pin (ARCH27 RF12, K9-11, C04): [`NODE_READS`] and [`NODE_WRITES`] are exactly the
-    /// tables the node's SQL reads and writes. A statement on a table the token does not grant is
-    /// refused by Turso in production only (the local stack's node tokens are full ones), and a
-    /// grant no statement uses is access the node does not need. `UPDATE_PINS=1` writes both
-    /// lists, sorted.
+    /// What the matrix grants the node role: the tables it only reads, the tables it writes.
+    fn granted() -> (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    ) {
+        use azlin_proto::authority::{Role, Verb, TABLES};
+        let by = |keep: fn(Verb) -> bool| -> std::collections::BTreeSet<String> {
+            TABLES
+                .iter()
+                .filter(|t| keep(t.verbs(Role::Node)))
+                .map(|t| t.name.to_string())
+                .collect()
+        };
+        (by(|v| v == Verb::READ), by(Verb::writes))
+    }
+
+    /// The pin (ARCH27 RF12, K9-11, C04): the tables the matrix ([`azlin_proto::authority`]) grants
+    /// the node role are exactly the tables the node's SQL reads and writes. A statement on a table
+    /// the token does not grant is refused by Turso in production only (the local stack's node tokens
+    /// are full ones), and a grant no statement uses is access the node does not need. Since RF19
+    /// step 2 the matrix is the policy and is edited by hand, where a human reads it: this test never
+    /// writes it (it wrote the lists `NODE_READS` and `NODE_WRITES` under `UPDATE_PINS=1`).
     #[test]
     fn rf12_pin_node_token_tables() {
         use std::collections::BTreeSet;
@@ -997,45 +948,118 @@ mod tests {
         );
         let want_reads: BTreeSet<String> = reads.keys().cloned().collect();
         let want_writes: BTreeSet<String> = writes.keys().cloned().collect();
-        let have_reads: BTreeSet<String> = NODE_READS.iter().map(|t| t.to_string()).collect();
-        let have_writes: BTreeSet<String> = NODE_WRITES.iter().map(|t| t.to_string()).collect();
+        let (have_reads, have_writes) = granted();
         if (&have_reads, &have_writes) == (&want_reads, &want_writes) {
-            return;
-        }
-        if updating {
-            let file = node_sql::upkeep_rs();
-            azlin_proto::pins::rust_const(&file, "NODE_READS", &node_sql::rust_list(&want_reads));
-            azlin_proto::pins::rust_const(&file, "NODE_WRITES", &node_sql::rust_list(&want_writes));
             return;
         }
         let mut why = Vec::new();
         for (t, at) in &writes {
             if !have_writes.contains(t) {
                 why.push(format!(
-                    "the node writes {t} ({at:?}): NODE_WRITES lacks it"
+                    "the node writes {t} ({at:?}): authority::TABLES gives the node role no write on it"
                 ));
             }
         }
         for (t, at) in &reads {
             if !have_reads.contains(t) {
-                why.push(format!("the node reads {t} ({at:?}): NODE_READS lacks it"));
+                why.push(format!(
+                    "the node reads {t} ({at:?}): authority::TABLES gives the node role no read on it"
+                ));
             }
         }
         for t in have_reads.difference(&want_reads) {
             why.push(format!(
-                "NODE_READS grants {t}, which no statement of the node reads only"
+                "authority::TABLES lets the node read {t}, which no statement of the node reads only"
             ));
         }
         for t in have_writes.difference(&want_writes) {
             why.push(format!(
-                "NODE_WRITES grants {t}, which no statement of the node writes"
+                "authority::TABLES lets the node write {t}, which no statement of the node writes"
             ));
         }
         panic!(
-            "the node token's tables are not the node's SQL's (regenerate: {}):\n{}",
-            azlin_proto::pins::REGENERATE,
+            "the node token's tables (authority::TABLES, edited by hand{}) are not the node's SQL's:\n{}",
+            if updating {
+                "; UPDATE_PINS=1 does not write the matrix"
+            } else {
+                ""
+            },
             why.join("\n")
         );
+    }
+
+    /// REVIEW28 X-AR2-A3: the node needs `restore_requests` to read and to update (the leader's
+    /// loop: the queued rows, then the status of one it ran or refused). It never adds a row and never
+    /// deletes one - that is the token server's and the operator's - so the grant of all four verbs is
+    /// wider than the code, and narrowing it is safe for the node the moment Turso is shown to enforce
+    /// the narrower grant (`authority::C04_RUN`; the experiment is `azctl`'s
+    /// `c04_turso_refuses_the_verbs_a_token_does_not_hold`, which needs the owner's Turso account). This
+    /// holds the first half now: no statement of the node inserts into, replaces in or deletes from the
+    /// table, and it does update it.
+    #[test]
+    fn x_ar2_a3_the_node_never_adds_or_deletes_restore_requests() {
+        let known = node_sql::known();
+        let mut updates = 0;
+        let mut wide = Vec::new();
+        for (stmt, at) in node_sql::statements() {
+            let (_, written) = node_sql::tables_of(&stmt, &known);
+            if !written.iter().any(|t| t == "restore_requests") {
+                continue;
+            }
+            let low = stmt.trim().to_ascii_lowercase();
+            if low.starts_with("update") {
+                updates += 1;
+            } else {
+                wide.push(format!("{at}: {}", &stmt[..stmt.len().min(80)]));
+            }
+        }
+        assert!(
+            updates >= 2,
+            "the leader updates a request's status where it ran it and where it refused it: {updates}"
+        );
+        assert!(
+            wide.is_empty(),
+            "the node adds to or deletes from restore_requests, so its grant cannot be narrowed to read and update: {wide:#?}"
+        );
+    }
+
+    /// X-AR2-A3 / Q38: until the experiment has been run, the matrix grants the node all four verbs
+    /// on `restore_requests`: a narrowing nobody has seen enforced would state more than Turso does.
+    /// Once `C04_RUN` is set, the grant is read and update, the minted body says so, and nothing else
+    /// moves.
+    #[test]
+    fn x_ar2_a3_the_narrowing_follows_the_experiment_and_nothing_else() {
+        use azlin_proto::authority::{table, Role, Verb, C04_RUN, TABLES};
+        let want = if C04_RUN {
+            Verb::READ.with(Verb::UPDATE)
+        } else {
+            Verb::ALL
+        };
+        assert_eq!(
+            table("restore_requests").unwrap().verbs(Role::Node),
+            want,
+            "the node's grant on restore_requests"
+        );
+        // no other table's node grant depends on the experiment: only this row can be narrowed
+        let narrow: Vec<&str> = TABLES
+            .iter()
+            .filter(|t| {
+                let v = t.verbs(Role::Node);
+                v != Verb::NONE && v != Verb::READ && v != Verb::ALL
+            })
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(
+            narrow,
+            if C04_RUN {
+                vec!["restore_requests"]
+            } else {
+                vec![]
+            }
+        );
+        let body = node_permissions();
+        let rules = body["fine_grained_permissions"].as_array().unwrap();
+        assert_eq!(rules.len(), if C04_RUN { 3 } else { 2 });
     }
 
     /// K9-11: a table the node's SQL writes is one its token may write. `buckets` is written by
@@ -1075,10 +1099,8 @@ mod tests {
             "not a statement"
         );
         let (_, writes, _) = node_sql::node_tables();
-        let refused: Vec<&String> = writes
-            .keys()
-            .filter(|t| !NODE_WRITES.contains(&t.as_str()))
-            .collect();
+        let (_, may_write) = granted();
+        let refused: Vec<&String> = writes.keys().filter(|t| !may_write.contains(*t)).collect();
         assert!(
             refused.is_empty(),
             "the node writes tables its token may not: {refused:?} ({writes:?})"

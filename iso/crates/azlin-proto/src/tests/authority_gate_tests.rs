@@ -3,51 +3,17 @@
 //! node-writable table is read to alert and to display, and today's exceptions are named findings
 //! that only go down.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::authority::{
-    permissions, table, tables_with, Auth, Role, Use, Verb, ADVISORY_ALLOWS, TABLES,
+    permissions, table, tables_with, Allow, Auth, Basis, Role, Use, Verb, ADVISORY_ALLOWS, TABLES,
     UNSIGNED_ACTED_ON,
 };
-use crate::pins::{gate, source};
+use crate::pins::gate;
 use crate::stamps::schema_tables;
 
 fn read(rel: &str) -> String {
     std::fs::read_to_string(gate::repo().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
-}
-
-/// The strings of the array `name` is defined as in `src` (`pub const NAME: &[&str] = &[..];`).
-fn const_strings(src: &str, name: &str) -> Vec<String> {
-    let toks = source::lex(src);
-    let at = toks
-        .windows(2)
-        .position(|w| w[0].is_ident(name) && w[1].is_punct(':'))
-        .unwrap_or_else(|| panic!("{name} is not defined"));
-    let open = toks[at..]
-        .iter()
-        .position(|t| t.is_punct('='))
-        .map(|i| at + i)
-        .expect("a value");
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    for t in &toks[open + 1..] {
-        match t {
-            source::Tok::Punct('[') => depth += 1,
-            source::Tok::Punct(']') => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            source::Tok::Str(s) => out.push(s.clone()),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn set(v: &[String]) -> BTreeSet<String> {
-    v.iter().cloned().collect()
 }
 
 fn names(v: Vec<&str>) -> BTreeSet<String> {
@@ -73,50 +39,41 @@ fn every_create_table_has_a_row_and_every_row_a_table() {
     );
 }
 
-/// (2) The matrix's grants are today's hand lists: the node's (azlin-token's upkeep.rs, which the
-/// pin `rf12_pin_node_token_tables` keeps equal to the node's SQL) and the watcher's. When step 2
-/// generates the lists from the matrix, this test says they still agree.
+/// The verbs a minted rule names, as the matrix holds them.
+fn verbs_of_rule(rule: &serde_json::Value) -> Verb {
+    rule["a"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .fold(Verb::NONE, |acc, a| {
+            acc.with(match a.as_str().unwrap() {
+                "data_read" => Verb::READ,
+                "data_add" => Verb::ADD,
+                "data_update" => Verb::UPDATE,
+                "data_delete" => Verb::DELETE,
+                other => panic!("a verb Turso does not know: {other}"),
+            })
+        })
+}
+
+/// (2) The tokens are minted from the matrix (RF19 step 2): the hand lists `NODE_READS`,
+/// `NODE_WRITES`, `WATCHER_READS` and `WATCHER_WRITES` are gone, so a grant can only be changed in
+/// [`TABLES`], where a human reads it. A minted body is one rule per set of verbs a role holds (reads,
+/// all four, and read-and-update on `restore_requests` once the experiment C04 allows it), each table in
+/// one rule, every table the role holds anything on in one. azlin-token's `rf12_pin_node_token_tables`
+/// holds the matrix to what the node's SQL does.
 #[test]
-fn the_matrix_grants_are_the_hand_lists() {
-    let upkeep = read("iso/crates/azlin-token/src/upkeep.rs");
-    let node_reads = set(&const_strings(&upkeep, "NODE_READS"));
-    let node_writes = set(&const_strings(&upkeep, "NODE_WRITES"));
-    assert!(
-        node_reads.len() >= 20 && node_writes.len() >= 15,
-        "{node_reads:?} {node_writes:?}"
-    );
-    assert!(
-        node_reads.is_disjoint(&node_writes),
-        "a table in both lists: {:?}",
-        node_reads.intersection(&node_writes).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        names(tables_with(Role::Node, Verb::READ)),
-        node_reads,
-        "the node's read-only tables"
-    );
-    assert_eq!(
-        names(tables_with(Role::Node, Verb::ALL)),
-        node_writes,
-        "the node's writable tables"
-    );
-    let w_reads: BTreeSet<String> = crate::watcher::WATCHER_READS
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let w_writes: BTreeSet<String> = crate::watcher::WATCHER_WRITES
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(names(tables_with(Role::Watcher, Verb::READ)), w_reads);
-    assert_eq!(names(tables_with(Role::Watcher, Verb::ALL)), w_writes);
-    // no table has half a set of verbs: the lists know only read and all four
+fn the_tokens_are_minted_from_the_matrix() {
     for t in TABLES {
         for role in [Role::Node, Role::Watcher] {
             let v = t.verbs(role);
+            let narrowed = crate::authority::C04_RUN
+                && role == Role::Node
+                && t.name == "restore_requests"
+                && v == Verb::READ.with(Verb::UPDATE);
             assert!(
-                v == Verb::NONE || v == Verb::READ || v == Verb::ALL,
-                "{} {role:?}",
+                v == Verb::NONE || v == Verb::READ || v == Verb::ALL || narrowed,
+                "{} {role:?}: a verb set the token body does not say",
                 t.name
             );
         }
@@ -124,31 +81,70 @@ fn the_matrix_grants_are_the_hand_lists() {
         assert_eq!(t.verbs(Role::TokenServer), Verb::ALL, "{}", t.name);
         assert_eq!(t.verbs(Role::Exporter), Verb::READ, "{}", t.name);
     }
-    // the generated Turso bodies are the hand-built ones: two rules, the tables of each
-    for (role, reads, writes) in [
-        (Role::Node, &node_reads, &node_writes),
-        (Role::Watcher, &w_reads, &w_writes),
-    ] {
+    for role in [Role::Node, Role::Watcher] {
         let body = permissions(role).unwrap();
         let rules = body["fine_grained_permissions"].as_array().unwrap();
-        assert_eq!(rules.len(), 2, "{role:?}");
-        let tables = |r: &serde_json::Value| -> BTreeSet<String> {
-            r["t"]
+        assert!(rules.len() >= 2, "{role:?}: reads and all four at least");
+        assert_eq!(rules[0]["a"], serde_json::json!(["data_read"]));
+        assert_eq!(
+            rules[rules.len() - 1]["a"],
+            serde_json::json!(["data_read", "data_add", "data_update", "data_delete"])
+        );
+        let mut seen = BTreeSet::new();
+        for rule in rules {
+            let listed: Vec<&str> = rule["t"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|t| t.as_str().unwrap().to_string())
-                .collect()
-        };
-        assert_eq!(tables(&rules[0]), *reads);
-        assert_eq!(rules[0]["a"], serde_json::json!(["data_read"]));
-        assert_eq!(tables(&rules[1]), *writes);
-        assert_eq!(
-            rules[1]["a"],
-            serde_json::json!(["data_read", "data_add", "data_update", "data_delete"])
+                .map(|t| t.as_str().unwrap())
+                .collect();
+            let mut sorted = listed.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                listed, sorted,
+                "{role:?}: sorted, so a new token's body is the same"
+            );
+            let expect = names(tables_with(role, verbs_of_rule(rule)));
+            let got: BTreeSet<String> = listed.iter().map(|t| t.to_string()).collect();
+            assert_eq!(got, expect, "{role:?}: the tables of one verb set");
+            for t in got {
+                assert!(seen.insert(t.clone()), "{role:?}: {t} is in two rules");
+            }
+        }
+        let held: BTreeSet<String> = TABLES
+            .iter()
+            .filter(|t| t.verbs(role) != Verb::NONE)
+            .map(|t| t.name.to_string())
+            .collect();
+        assert_eq!(seen, held, "{role:?}: every table the role holds, once");
+    }
+    assert_eq!(
+        permissions(Role::Node).unwrap(),
+        crate::authority::node_permissions()
+    );
+    assert_eq!(
+        permissions(Role::Watcher).unwrap(),
+        crate::authority::watcher_permissions()
+    );
+    assert!(permissions(Role::Operator).is_none() && permissions(Role::TokenServer).is_none());
+    assert!(
+        permissions(Role::Exporter).is_none(),
+        "its token is minted read-only, whole"
+    );
+    // the lists are gone from the sources that held them
+    let upkeep = read("iso/crates/azlin-token/src/upkeep.rs");
+    let watcher = read("iso/crates/azlin-proto/src/watcher.rs");
+    for gone in [
+        "pub const NODE_READS",
+        "pub const NODE_WRITES",
+        "pub const WATCHER_READS",
+        "pub const WATCHER_WRITES",
+    ] {
+        assert!(
+            !upkeep.contains(gone) && !watcher.contains(gone),
+            "{gone}: a hand-kept grant list is back (RF19: the grants are the matrix's)"
         );
     }
-    assert!(permissions(Role::Operator).is_none() && permissions(Role::TokenServer).is_none());
 }
 
 /// (3) An unsigned table a node can write is read to alert and to display; the exceptions are
@@ -173,7 +169,7 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
     }
     let allowed: BTreeSet<(String, String)> = ADVISORY_ALLOWS
         .iter()
-        .map(|(t, u, _)| (t.to_string(), format!("{u:?}")))
+        .map(|a| (a.table.to_string(), format!("{:?}", a.used.expect("a use"))))
         .collect();
     assert_eq!(allowed.len(), ADVISORY_ALLOWS.len(), "an allowance twice");
     let new: Vec<_> = found.difference(&allowed).collect();
@@ -190,15 +186,15 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
         ADVISORY_ALLOWS.len() <= 3,
         "ADVISORY_ALLOWS only shrinks (4 at the start of round 30; bucket_frozen left it with its signature)"
     );
-    for (t, _, why) in ADVISORY_ALLOWS {
-        assert!(why.contains(|c: char| c.is_ascii_digit()), "{t}: {why}");
+    for a in ADVISORY_ALLOWS.iter().chain(UNSIGNED_ACTED_ON) {
+        assert!(!a.why.is_empty(), "{}: say what the reader does", a.table);
     }
     let unsigned: BTreeSet<&str> = TABLES
         .iter()
         .filter(|t| !t.mutable_unsigned.is_empty())
         .map(|t| t.name)
         .collect();
-    let listed: BTreeSet<&str> = UNSIGNED_ACTED_ON.iter().map(|(t, _)| *t).collect();
+    let listed: BTreeSet<&str> = UNSIGNED_ACTED_ON.iter().map(|a| a.table).collect();
     assert_eq!(
         unsigned, listed,
         "tables with an unsigned column that decides vs UNSIGNED_ACTED_ON"
@@ -287,5 +283,110 @@ fn a_table_with_a_signature_column_says_what_signs_it() {
                 row.auth
             );
         }
+    }
+}
+
+/// The register's `id -> status` (`notes/audits/closeout-2026-11/ISSUES.tsv`: id first, status the
+/// eleventh column).
+fn register() -> BTreeMap<String, String> {
+    read("notes/audits/closeout-2026-11/ISSUES.tsv")
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            Some((c.first()?.to_string(), c.get(10)?.to_string()))
+        })
+        .collect()
+}
+
+/// What is wrong with `allows`, judged against `register`: a [`Basis::Open`] row that is not in the
+/// register, or that it calls FIXED or a duplicate (the allowance outlived its finding, or never had
+/// one), and a [`Basis::Decided`] that names no decision of ARCH28 section 5 (`Q<number>`).
+fn judge_allows(allows: &[Allow], register: &BTreeMap<String, String>) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for a in allows {
+        match a.basis {
+            Basis::Open(id) => match register.get(id).map(|s| s.split(':').next().unwrap_or("")) {
+                None => wrong.push(format!(
+                    "{}: {id} is no row of the register, so nothing ends this allowance",
+                    a.table
+                )),
+                Some("FIXED" | "DUPLICATE-OF") => wrong.push(format!(
+                    "{}: {id} is closed in the register, so the allowance is stale: delete it with the fix",
+                    a.table
+                )),
+                Some(_) => {}
+            },
+            Basis::Decided(q) => {
+                let number = q.strip_prefix('Q').unwrap_or("");
+                if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+                    wrong.push(format!("{}: {q} is no decision (Q<number>)", a.table));
+                }
+            }
+        }
+    }
+    wrong
+}
+
+/// (7) REVIEW28-delta X-DELTA-NODE-DATA-2: 68087410 listed the allowances B2-6, X-AR2-A2, X-AR2-A4,
+/// X-AR2-A9 and WO-1 as exceptions that stay, and the register called each FIXED by that commit. An
+/// allowance now names a register row that is open, or an owner's decision; when its row is closed, or
+/// was never there, the gate fails until the allowance is deleted with the fix.
+#[test]
+fn x_delta_node_data_2_an_allowance_names_an_open_register_row_or_a_decision() {
+    let register = register();
+    assert!(
+        register.len() > 800,
+        "the register is read: {} rows",
+        register.len()
+    );
+    let all: Vec<Allow> = ADVISORY_ALLOWS
+        .iter()
+        .chain(UNSIGNED_ACTED_ON)
+        .copied()
+        .collect();
+    let wrong = judge_allows(&all, &register);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The judge tells the cases apart: an open row and a decision pass; a closed row, a duplicate, a row
+/// that is not there and a decision that is no `Q<number>` fail.
+#[test]
+fn x_delta_node_data_2_the_judge_fails_a_closed_or_missing_row() {
+    let register: BTreeMap<String, String> = [
+        ("X-1", "OPEN"),
+        ("X-2", "FIXED:abc123"),
+        ("X-3", "DUPLICATE-OF:X-1"),
+        ("X-4", "PARTIAL:abc123"),
+        ("X-5", "NEEDS-RUN"),
+        ("X-6", "OWNER"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let allow = |basis| Allow {
+        table: "t",
+        used: None,
+        basis,
+        why: "w",
+    };
+    for ok in [
+        Basis::Open("X-1"),
+        Basis::Open("X-4"),
+        Basis::Open("X-5"),
+        Basis::Open("X-6"),
+        Basis::Decided("Q9"),
+    ] {
+        assert!(judge_allows(&[allow(ok)], &register).is_empty(), "{ok:?}");
+    }
+    for bad in [
+        Basis::Open("X-2"),
+        Basis::Open("X-3"),
+        Basis::Open("X-9"),
+        Basis::Decided("9"),
+        Basis::Decided("Q"),
+        Basis::Decided("Qx"),
+    ] {
+        assert_eq!(judge_allows(&[allow(bad)], &register).len(), 1, "{bad:?}");
     }
 }

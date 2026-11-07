@@ -2,12 +2,11 @@
 //! what it may decide with it (RF19, class K22). The control database is written by five parties
 //! (the operator, the token server, the watcher, the nodes, the daily exporter) and the only
 //! statement of who may write what was three hand-kept grant lists (`NODE_READS`/`NODE_WRITES` in
-//! azlin-token's upkeep.rs, [`crate::watcher::WATCHER_READS`]/[`crate::watcher::WATCHER_WRITES`],
-//! the export token) plus a pin that derives them from the node's SQL, so the code could only widen
-//! them. Every node token may write all four verbs on 20 tables, and readers decide with unsigned
-//! node-writable rows: `node_status` routes new drives (a block with no report reads fill 0.0 and
-//! wins), `node_boot` suppresses pages, `restore_requests.status` triggers the leader,
-//! `bucket_frozen` authorizes.
+//! azlin-token's upkeep.rs, `WATCHER_READS`/`WATCHER_WRITES` in watcher.rs, the export token) plus a
+//! pin that derives them from the node's SQL, so the code could only widen them. Every node token
+//! may write all four verbs on 20 tables, and readers decided with unsigned node-writable rows:
+//! `node_status` routes new drives, `node_boot` suppresses pages, `restore_requests.status`
+//! triggers the leader, `bucket_frozen` authorized.
 //!
 //! [`TABLES`] is the policy, one row per `create table` of `iso/schema/control.sql`: the verbs each
 //! role holds today, how a reader knows the row is genuine ([`Auth`]), the columns a reader acts on
@@ -15,12 +14,15 @@
 //! readers decide with a row ([`Use`]). Turso enforces grants per table and per verb, never per row
 //! or per column, so the matrix states the residual instead of hiding it: an [`Auth::Advisory`]
 //! table (an unsigned table a node can write) may be read only to alert and to display, and
-//! each exception is an allowance that names its finding ([`ADVISORY_ALLOWS`],
-//! [`UNSIGNED_ACTED_ON`]) and only goes down.
+//! each exception is an allowance that names its open register row or the owner's decision
+//! ([`ADVISORY_ALLOWS`], [`UNSIGNED_ACTED_ON`], [`Basis`]) and only goes down.
 //!
-//! This is step 1 of RF19: today's reality, no behaviour change. The tests keep it equal to the
-//! hand lists. Step 2 (B30-T-SCHEMA) generates the grants from it ([`permissions`]) and narrows
-//! `restore_requests` for nodes to read and update; `NodeSigned<T>` and the schema batch follow.
+//! Step 1 of RF19 wrote it down as today's reality; step 2 (B30-T-SCHEMA) makes it the source: the
+//! tokens of the nodes and of the watcher are minted from it ([`node_permissions`],
+//! [`watcher_permissions`]) and the hand lists they came from are gone, so a grant changes here and
+//! nowhere else. What the node's code does is held to it by azlin-token's
+//! `rf12_pin_node_token_tables`. The narrowing of `restore_requests` for nodes to read and update
+//! waits for the experiment that shows Turso refuses the other verbs ([`C04_RUN`]).
 
 use serde_json::{json, Value};
 
@@ -188,33 +190,92 @@ const GRANTS_READ_NONE: &[(Role, Verb)] = grants!(Verb::READ, Verb::NONE);
 const GRANTS_READ_READ: &[(Role, Verb)] = grants!(Verb::READ, Verb::READ);
 const GRANTS_ALL_NONE: &[(Role, Verb)] = grants!(Verb::ALL, Verb::NONE);
 const GRANTS_ALL_READ: &[(Role, Verb)] = grants!(Verb::ALL, Verb::READ);
+const GRANTS_UPDATE_NONE: &[(Role, Verb)] = grants!(Verb::READ.with(Verb::UPDATE), Verb::NONE);
 
-/// The unsigned, node-writable tables that readers decide with beyond alerting and display, and the
-/// finding that ends each (RF19 steps 3 to 6, RF18, RF21). `(table, use, finding)`; the set of
-/// such rows in [`TABLES`] is exactly this list, and it only goes down.
-pub const ADVISORY_ALLOWS: &[(&str, Use, &str)] = &[
-    (
-        "node_status",
-        Use::Route,
-        "X-AR2-A1: pick_block and node_list route on unsigned, unaged reports",
-    ),
-    (
-        "node_boot",
-        Use::Suppress,
-        "X-AR2-A2: an unsigned boot row explains another node's silence",
-    ),
-    (
-        "node_events",
-        Use::Suppress,
-        "X-AR2-A2: an unsigned event row explains another node's silence",
-    ),
+/// Whether the experiment ARCH28 E1 (C04, decision Q38) has been run on a Turso database and showed
+/// that a token that holds `data_read` and `data_update` on a table is refused an `insert`, a `delete`,
+/// an `insert or replace` and an `on conflict do update`. The node's code needs `restore_requests`
+/// only to read and to update (`azlin-token`'s `x_ar2_a3_the_node_never_adds_or_deletes_restore_requests`
+/// holds it to that), so the grant could be narrowed - but a narrowing nobody has seen enforced is a
+/// policy, not a protection, and the matrix is not to say more than Turso does. `false`: a node's token
+/// keeps all four verbs on it (X-AR2-A3, status NEEDS-RUN: the owner's Turso account is the input).
+/// Set it to `true` only with the run's evidence in the commit; the grant, the minted body and
+/// the tests follow from this one constant. The run is written as an ignored test
+/// (`azctl`'s `c04_turso_refuses_the_verbs_a_token_does_not_hold`).
+pub const C04_RUN: bool = false;
+
+/// What a node's token holds on `restore_requests`: read and update once [`C04_RUN`], else all four.
+const GRANTS_RESTORE_REQUESTS: &[(Role, Verb)] = if C04_RUN {
+    GRANTS_UPDATE_NONE
+} else {
+    GRANTS_ALL_NONE
+};
+
+/// Why the matrix allows what it states is not yet as strong as it should be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// A register row that is still open (OPEN, PARTIAL, NEEDS-RUN, OWNER or PARKED): the allowance
+    /// is a debt, and the commit that closes the row deletes it. `authority_gate_tests` reads
+    /// `notes/audits/closeout-2026-11/ISSUES.tsv`: an id that is not there, or is FIXED or a
+    /// duplicate, fails the gate (REVIEW28-delta X-DELTA-NODE-DATA-2: four allowances stayed listed
+    /// beside rows the register called FIXED).
+    Open(&'static str),
+    /// An owner's decision (ARCH28 section 5, `Qn`) that the residual stays: policy, not a debt.
+    Decided(&'static str),
+}
+
+/// One thing the matrix allows although it is not the goal: an unsigned table a node writes that is
+/// read for more than alerting and display ([`ADVISORY_ALLOWS`]), or an unsigned column a reader
+/// acts on ([`UNSIGNED_ACTED_ON`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Allow {
+    pub table: &'static str,
+    /// The use of an Advisory table that is allowed; none for an unsigned column.
+    pub used: Option<Use>,
+    pub basis: Basis,
+    /// What the reader does, in a sentence.
+    pub why: &'static str,
+}
+
+/// The unsigned, node-writable tables that readers decide with beyond alerting and display, and
+/// what ends each (RF19, RF18, RF21, RF35). The set of such rows in [`TABLES`] is exactly this
+/// list, and it only goes down; a [`Basis::Open`] row leaves it with its finding.
+pub const ADVISORY_ALLOWS: &[Allow] = &[
+    Allow {
+        table: "node_status",
+        used: Some(Use::Route),
+        basis: Basis::Decided("Q9"),
+        why: "pick_block and node_list route on a node's report: it stays Advisory (no node signing now), and they read only a report younger than HEARTBEAT_DOWN and clamp disk_used to disk_total (X-AR2-A1, closed by B30-T-LIFE)",
+    },
+    Allow {
+        table: "node_boot",
+        used: Some(Use::Suppress),
+        basis: Basis::Open("X-AR2-A2"),
+        why: "an unsigned boot row explains another node's silence",
+    },
+    Allow {
+        table: "node_events",
+        used: Some(Use::Suppress),
+        basis: Basis::Open("X-AR2-A2"),
+        why: "an unsigned event row explains another node's silence",
+    },
 ];
 
-/// The tables with a column a reader acts on that no signature covers, and the finding.
-/// `(table, finding)`; exactly the tables of [`TABLES`] whose `mutable_unsigned` is not empty.
-pub const UNSIGNED_ACTED_ON: &[(&str, &str)] = &[
-    ("restore_requests", "X-AR2-A4: a node token can set a signed restore's status to done; the leader decides from the replica (RF18)"),
-    ("drives", "WO-1: status, tier, quota_bytes and period_until decide the unpaid hold and carry no MAC (B30-T-SCHEMA)"),
+/// The tables with a column a reader acts on that no signature covers. Exactly the tables of
+/// [`TABLES`] whose `mutable_unsigned` is not empty; it only goes down.
+pub const UNSIGNED_ACTED_ON: &[Allow] = &[
+    Allow {
+        table: "restore_requests",
+        used: None,
+        basis: Basis::Open("X-AR2-A4"),
+        why: "a node token can set a signed restore's status to done and the leader works only 'queued' rows; the leader is to decide from its replica (RF18, B30-N-OFFSITE)",
+    },
+    Allow {
+        table: "drives",
+        used: None,
+        basis: Basis::Open("WO-1"),
+        why: "status, tier, quota_bytes and period_until decide the unpaid hold and carry no MAC (B30-T-SCHEMA)",
+    },
 ];
 
 /// Every table of `iso/schema/control.sql`, with what the roles hold on it today.
@@ -788,7 +849,7 @@ pub const TABLES: &[Table] = &[
     ),
     row(
         "restore_requests",
-        GRANTS_ALL_NONE,
+        GRANTS_RESTORE_REQUESTS,
         Auth::MasterSigned,
         &["status", "done_at", "objects", "error"],
         &[Use::Authorize],
@@ -915,18 +976,40 @@ pub fn tables_with(role: Role, verbs: Verb) -> Vec<&'static str> {
 /// server hold the database's full token, the exporter's is minted `read-only`).
 #[must_use]
 pub fn permissions(role: Role) -> Option<Value> {
-    if !matches!(role, Role::Node | Role::Watcher) {
-        return None;
-    }
+    matches!(role, Role::Node | Role::Watcher).then(|| body(role))
+}
+
+/// A storage node's token: the tables of [`TABLES`] with a read, and the ones with all four verbs
+/// (M10). Minted by azlin-token's `upkeep::mint`, and by azctl for a local environment's nodes.
+#[must_use]
+pub fn node_permissions() -> Value {
+    body(Role::Node)
+}
+
+/// The watcher's token (ARCH27 C41): its tables only, never the drives' tokens, the payment side's
+/// books or the schema. Minted at Setup's database step, and by azctl for a local environment.
+#[must_use]
+pub fn watcher_permissions() -> Value {
+    body(Role::Watcher)
+}
+
+fn body(role: Role) -> Value {
+    // one rule per set of verbs the role holds somewhere, the smaller set first: reads, then (once the
+    // narrowing of `restore_requests` is allowed) read and update, then all four
+    let mut sets: Vec<u8> = TABLES
+        .iter()
+        .map(|t| t.verbs(role).0)
+        .filter(|v| *v != Verb::NONE.0)
+        .collect();
+    sets.sort_unstable();
+    sets.dedup();
     let mut rules = Vec::new();
-    for verbs in [Verb::READ, Verb::ALL] {
+    for verbs in sets.into_iter().map(Verb) {
         let mut names = tables_with(role, verbs);
         names.sort_unstable();
-        if !names.is_empty() {
-            rules.push(json!({"t": names, "a": verbs.actions()}));
-        }
+        rules.push(json!({"t": names, "a": verbs.actions()}));
     }
-    Some(json!({ "fine_grained_permissions": rules }))
+    json!({ "fine_grained_permissions": rules })
 }
 
 #[cfg(test)]
