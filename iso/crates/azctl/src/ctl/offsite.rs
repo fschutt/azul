@@ -11,24 +11,47 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::config::CtlConfig;
+use super::keychain::Read;
 use super::ops::Ops;
 use super::secrets;
+
+/// One of the off-site target's values in the secrets repo (`<env>/offsite.<k>`): none when it is
+/// not stored (no store, no such file or key, an empty value); an error when the store did not
+/// read, which is not "not stored" (X-DELTA-OPS-CMD-5: a target read with `.ok()` made a node
+/// without its off-site copy, and a key that did not read was made again).
+fn repo_value(cfg: &CtlConfig, env: &str, k: &str) -> anyhow::Result<Option<String>> {
+    match secrets::read(cfg, &format!("{env}/offsite.{k}")) {
+        Read::Found(v) => Ok(Some(v)),
+        Read::Absent => Ok(None),
+        Read::Failed(why) => Err(secrets::store_not_read(&format!("the off-site {k}"), &why)),
+    }
+}
 
 /// The off-site target for the operator's uploads: `--to` (with `AZLIN_OFFSITE_USER` and
 /// `AZLIN_OFFSITE_PASSWORD`), else the secrets repo's `<env>/offsite.url`, `.user`, `.password`,
 /// and `.roots` when the target is not under DigiCert's roots.
 pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<OffsiteToml> {
-    let from_repo = |k: &str| secrets::get(cfg, &format!("{env}/offsite.{k}")).ok();
-    let url = to.or_else(|| from_repo("url")).ok_or_else(|| {
+    let url = match to {
+        Some(url) => Some(url),
+        None => repo_value(cfg, env, "url")?,
+    }
+    .ok_or_else(|| {
         anyhow::anyhow!("no off-site target: --to, or {env}/offsite.url in the secrets repo")
     })?;
     // live takes its own secrets repo's, never a stand-in from the shell
     let kind = super::env::Env::of(env);
-    let user = super::env::var(kind, "AZLIN_OFFSITE_USER").or_else(|| from_repo("user"));
-    let password =
-        super::env::var(kind, "AZLIN_OFFSITE_PASSWORD").or_else(|| from_repo("password"));
+    let user = match super::env::var(kind, "AZLIN_OFFSITE_USER") {
+        Some(u) => Some(u),
+        None => repo_value(cfg, env, "user")?,
+    };
+    let password = match super::env::var(kind, "AZLIN_OFFSITE_PASSWORD") {
+        Some(p) => Some(p),
+        None => repo_value(cfg, env, "password")?,
+    };
     // a target under another CA than DigiCert names its roots here (PEM)
-    let roots = from_repo("roots").map(|pem| vec![pem]).unwrap_or_default();
+    let roots = repo_value(cfg, env, "roots")?
+        .map(|pem| vec![pem])
+        .unwrap_or_default();
     Ok(OffsiteToml {
         url: Some(url),
         user,
@@ -42,20 +65,62 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
 /// `.password`, `.roots`): what a new node's node.toml gets. None when the repo names no URL.
 /// Unlike [`target`] the operator's environment variables do not count: node.toml outlives the
 /// shell it was made in.
-pub fn repo_target(cfg: &CtlConfig, env: &str) -> Option<OffsiteToml> {
-    let from_repo = |k: &str| {
-        secrets::get(cfg, &format!("{env}/offsite.{k}"))
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+///
+/// # Errors
+/// The secrets store did not read: that is no "no target", and a node provisioned on it would
+/// keep no off-site copy.
+pub fn repo_target(cfg: &CtlConfig, env: &str) -> anyhow::Result<Option<OffsiteToml>> {
+    let Some(url) = repo_value(cfg, env, "url")? else {
+        return Ok(None);
     };
-    Some(OffsiteToml {
-        url: Some(from_repo("url")?),
-        user: from_repo("user"),
-        password: from_repo("password").map(Into::into),
-        roots: from_repo("roots").map(|pem| vec![pem]).unwrap_or_default(),
-        key: from_repo("key").map(Into::into),
+    Ok(Some(OffsiteToml {
+        url: Some(url),
+        user: repo_value(cfg, env, "user")?,
+        password: repo_value(cfg, env, "password")?.map(Into::into),
+        roots: repo_value(cfg, env, "roots")?
+            .map(|pem| vec![pem])
+            .unwrap_or_default(),
+        key: repo_value(cfg, env, "key")?.map(Into::into),
         ..Default::default()
-    })
+    }))
+}
+
+/// The key that seals the copy's metadata (`<env>/offsite.key` of the secrets repo): the stored
+/// one, else a new one made and kept there. A stored key is never made over: a node holding another
+/// key than the rest cannot restore the copy ([`azinit::s3d::offsite`] `OtherKey`), and at the
+/// one-server stage the copy is the only backup. So a store that did not read stops the run, the
+/// new key is stored only if the (pulled) store still holds none, and a key another computer stored
+/// meanwhile is the key (X-DELTA-OPS-CMD-5). The key is stored before node.toml gets it.
+fn offsite_key(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
+    offsite_key_with(cfg, env, &|| azlin_proto::b64(&azlin_proto::random_vec(32)))
+}
+
+/// [`offsite_key`] with the key maker `make`.
+fn offsite_key_with(
+    cfg: &CtlConfig,
+    env: &str,
+    make: &dyn Fn() -> String,
+) -> anyhow::Result<String> {
+    let path = format!("{env}/offsite.key");
+    let stored = |why: &str| secrets::store_not_read("the off-site metadata key", why);
+    match secrets::read(cfg, &path) {
+        Read::Found(k) => Ok(k),
+        Read::Failed(why) => Err(stored(&why)),
+        Read::Absent => {
+            let k = make();
+            if secrets::set_if_absent(cfg, &path, &k)? {
+                return Ok(k);
+            }
+            // the pull brought one in: it is the key, this run's is dropped
+            match secrets::read(cfg, &path) {
+                Read::Found(k) => Ok(k),
+                Read::Absent => Err(anyhow::anyhow!(
+                    "{path} was stored meanwhile and is empty now: nothing was changed"
+                )),
+                Read::Failed(why) => Err(stored(&why)),
+            }
+        }
+    }
 }
 
 /// The `[offsite]` a new node's node.toml gets, `t` completed: the key that seals the copy's
@@ -71,19 +136,7 @@ pub fn complete_for_node(
         return Ok(t);
     }
     if t.key.is_none() {
-        let path = format!("{env}/offsite.key");
-        let key = match secrets::get(cfg, &path)
-            .ok()
-            .filter(|k| !k.trim().is_empty())
-        {
-            Some(k) => k,
-            None => {
-                let k = azlin_proto::b64(&azlin_proto::random_vec(32));
-                secrets::set(cfg, &path, &k)?;
-                k
-            }
-        };
-        t.key = Some(key.into());
+        t.key = Some(offsite_key(cfg, env)?.into());
     }
     t.env = Some(env.to_string());
     t.recipients = secrets::recipient_lines(&secrets::repo(cfg, false)?)?;
@@ -939,5 +992,160 @@ mod tests {
         ]);
         let r = wait_restore(moving, FAST, STALL).await.unwrap();
         assert_eq!(r.report().map(|r| r.done), Some(9));
+    }
+
+    // ---- X-DELTA-OPS-CMD-5: the off-site key is not made over the stored one ------------------
+
+    /// A trial store (its identity in `store`) that names an off-site target; the run stays
+    /// entered while the guard lives.
+    fn trial_store_with_target(
+        dir: &std::path::Path,
+        store: &std::sync::Arc<super::super::keychain::tests::Counting>,
+    ) -> (CtlConfig, crate::ctx::Entered) {
+        let (_run, entered) =
+            crate::ctx::begin(super::super::keychain::tests::run_with(store, dir));
+        let mut cfg = CtlConfig::default();
+        secrets::init(&mut cfg, true).expect("secrets init --local");
+        secrets::recovery_handed_over().expect("handed over");
+        for (k, v) in [
+            ("url", "https://dav.example/azlin/"),
+            ("user", "u123"),
+            ("password", "pw"),
+        ] {
+            secrets::set(&cfg, &format!("trial/offsite.{k}"), v).expect("set");
+        }
+        (cfg, entered)
+    }
+
+    fn with_url() -> OffsiteToml {
+        OffsiteToml {
+            url: Some("https://dav.example/azlin/".into()),
+            ..Default::default()
+        }
+    }
+
+    /// The stored key read once and failed (a cancelled prompt on the age identity), the read inside
+    /// the write worked: the key was made again and written over the first computer's. A key
+    /// sealed with it is a copy the nodes of the old key cannot restore. Now the failed read stops
+    /// `node provision`'s completion of the node.toml section, and the stored key stays.
+    #[test]
+    fn x_delta_ops_cmd_5_a_stored_key_that_did_not_read_is_not_made_over() {
+        use super::super::keychain::tests::{Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (cfg, _entered) = trial_store_with_target(dir.path(), &store);
+        secrets::set(&cfg, "trial/offsite.key", "THE-FIRST-KEY").unwrap();
+        store.fail_next_reads(1);
+        let e = complete_for_node(&cfg, "trial", with_url())
+            .expect_err("X-DELTA-OPS-CMD-5: a key that did not read was taken for none");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        assert_eq!(
+            secrets::get(&cfg, "trial/offsite.key").unwrap(),
+            "THE-FIRST-KEY",
+            "the stored key was written over"
+        );
+        // read again, the stored key is the node's
+        let t = complete_for_node(&cfg, "trial", with_url()).expect("complete");
+        assert_eq!(
+            t.key.as_ref().map(|k| k.expose().as_str()),
+            Some("THE-FIRST-KEY")
+        );
+    }
+
+    /// The first node makes the key and stores it before node.toml names it; the next node gets
+    /// the same one.
+    #[test]
+    fn x_delta_ops_cmd_5_the_first_node_makes_the_key_and_the_next_gets_the_same() {
+        use super::super::keychain::tests::Counting;
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (cfg, _entered) = trial_store_with_target(dir.path(), &store);
+        assert!(matches!(
+            secrets::read(&cfg, "trial/offsite.key"),
+            super::super::keychain::Read::Absent
+        ));
+        let first = complete_for_node(&cfg, "trial", with_url()).expect("first");
+        let key = first.key.as_ref().expect("a key").expose().clone();
+        assert!(!key.is_empty());
+        assert_eq!(
+            secrets::get(&cfg, "trial/offsite.key").unwrap(),
+            key,
+            "stored"
+        );
+        let second = complete_for_node(&cfg, "trial", with_url()).expect("second");
+        assert_eq!(second.key.as_ref().map(|k| k.expose().clone()), Some(key));
+        assert_eq!(second.env.as_deref(), Some("trial"));
+        assert!(!second.recipients.is_empty());
+    }
+
+    /// A key another computer stored while this run made its own (this clone was behind): the
+    /// stored one is the key and this run's is dropped; it used to be written over the stored one.
+    #[test]
+    fn x_delta_ops_cmd_5_a_key_stored_meanwhile_is_the_key() {
+        use super::super::keychain::tests::Counting;
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (cfg, _entered) = trial_store_with_target(dir.path(), &store);
+        let make = || {
+            // the other computer's run lands between this run's read and its write
+            secrets::set(&cfg, "trial/offsite.key", "THEIR-KEY").expect("their key");
+            "MY-KEY".to_string()
+        };
+        let key = offsite_key_with(&cfg, "trial", &make).expect("the key");
+        assert_eq!(
+            key, "THEIR-KEY",
+            "X-DELTA-OPS-CMD-5: this run's key replaced theirs"
+        );
+        assert_eq!(
+            secrets::get(&cfg, "trial/offsite.key").unwrap(),
+            "THEIR-KEY"
+        );
+    }
+
+    /// No key is made on a copy of the store that could not be brought up to date with its remote.
+    #[test]
+    fn x_delta_ops_cmd_5_no_key_is_made_on_a_store_that_may_be_behind() {
+        use super::super::keychain::tests::Counting;
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (mut cfg, _entered) = trial_store_with_target(dir.path(), &store);
+        cfg.secrets.repo = Some("https://git.example.invalid/secrets.git".into());
+        let e = complete_for_node(&cfg, "trial", with_url())
+            .expect_err("a creator on a copy that may be behind");
+        assert!(format!("{e:#}").contains("brought up to date"), "{e:#}");
+        assert!(matches!(
+            secrets::read(&cfg, "trial/offsite.key"),
+            super::super::keychain::Read::Absent
+        ));
+    }
+
+    /// The target of a new node is read three ways: a store that did not read is no "no target"
+    /// (the node would be provisioned without its off-site copy), a target that is not stored is
+    /// none, and the operator's uploads read the same way.
+    #[test]
+    fn x_delta_ops_cmd_5_the_target_of_a_new_node_is_not_none_when_the_store_did_not_read() {
+        use super::super::keychain::tests::{Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (cfg, _entered) = trial_store_with_target(dir.path(), &store);
+        let t = repo_target(&cfg, "trial").expect("read").expect("a target");
+        assert_eq!(t.url.as_deref(), Some("https://dav.example/azlin/"));
+        assert_eq!(t.user.as_deref(), Some("u123"));
+        assert!(
+            repo_target(&cfg, "live").expect("read").is_none(),
+            "nothing stored for live"
+        );
+        store.lock_up(true);
+        let e = repo_target(&cfg, "trial").expect_err("X-DELTA-OPS-CMD-5: no target was read");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        let e = target(&cfg, "trial", None).expect_err("the operator's upload target too");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        // `--to` names the url, the login still comes from the store, which cannot be read
+        let e = target(&cfg, "trial", Some("https://other.example/".into()))
+            .expect_err("the login of a --to target");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        store.lock_up(false);
+        let t = target(&cfg, "trial", None).expect("target");
+        assert_eq!(t.user.as_deref(), Some("u123"));
     }
 }

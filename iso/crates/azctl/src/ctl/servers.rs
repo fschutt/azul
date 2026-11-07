@@ -322,10 +322,10 @@ pub async fn add(
             .is_some_and(|(old, _)| super::fleet::keeps_no_offsite(&old.name));
     // `--offsite` names the target as `backup export --offsite` takes it; without it the secrets
     // repo's, which is then required
-    let found = spec
-        .offsite
-        .clone()
-        .or_else(|| super::offsite::repo_target(cfg, env));
+    let found = match spec.offsite.clone() {
+        Some(t) => Some(t),
+        None => super::offsite::repo_target(cfg, env)?,
+    };
     let offsite = super::offsite::for_new_node(found, no_offsite);
     match &offsite {
         Ok(t) => match &t.url {

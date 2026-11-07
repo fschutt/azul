@@ -310,7 +310,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 plain_http: true,
                 // its chunks live in the remote S3 target, so a missing off-site target does not
                 // stop an overflow; a configured one is still written
-                no_offsite: super::offsite::repo_target(cfg, env).is_none(),
+                no_offsite: super::offsite::repo_target(cfg, env)?.is_none(),
                 wipe_labelled: false,
                 dry_run: false,
                 yes: true,

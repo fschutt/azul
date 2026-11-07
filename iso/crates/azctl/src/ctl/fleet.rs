@@ -1833,7 +1833,8 @@ async fn provision_steps(
         "slot_taken_by": slot_taken_by,
     });
     // N-22: the node's only backup at the one-server stage, from the secrets repo or refused
-    let offsite = super::offsite::for_new_node(super::offsite::repo_target(cfg, env), o.no_offsite);
+    let offsite =
+        super::offsite::for_new_node(super::offsite::repo_target(cfg, env)?, o.no_offsite);
     match &offsite {
         Ok(t) => match &t.url {
             Some(u) => a.steps.push(format!("node.toml [offsite]: the off-site copy to {u}")),
