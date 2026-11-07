@@ -374,8 +374,16 @@ pub fn boot_stmt(node_id: u64, st: &BootStatus) -> Stmt {
 
 /// The ring's root directories: the one on tmpfs, then each data disk's, sorted.
 pub fn ring_roots() -> Vec<PathBuf> {
-    let mut roots = vec![PathBuf::from(super::ring::TMP_ROOT)];
-    if let Ok(rd) = std::fs::read_dir(super::disks::DATA_ROOT) {
+    ring_roots_in(
+        Path::new(super::ring::TMP_ROOT),
+        Path::new(super::disks::DATA_ROOT),
+    )
+}
+
+/// [`ring_roots`] for the tmpfs ring `tmp` and the data disks mounted under `data`.
+pub(crate) fn ring_roots_in(tmp: &Path, data: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![tmp.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(data) {
         let mut disks: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path().join(super::ring::DISK_DIR))
@@ -390,10 +398,15 @@ pub fn ring_roots() -> Vec<PathBuf> {
 /// The boots in the rings: boot key -> its directories (a boot can have one on tmpfs and one on a
 /// disk), and the keys oldest first.
 fn boots_on_disk() -> (HashMap<String, Vec<PathBuf>>, Vec<String>) {
+    boots_in(&ring_roots())
+}
+
+/// [`boots_on_disk`] in the ring roots `roots`.
+pub(crate) fn boots_in(roots: &[PathBuf]) -> (HashMap<String, Vec<PathBuf>>, Vec<String>) {
     let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut order: Vec<(u64, String)> = Vec::new();
-    for root in ring_roots() {
-        for dir in super::ring::boot_dirs(&root) {
+    for root in roots {
+        for dir in super::ring::boot_dirs(root) {
             let Some(boot) = super::ring::boot_of(&dir).map(String::from) else {
                 continue;
             };
@@ -409,14 +422,19 @@ fn boots_on_disk() -> (HashMap<String, Vec<PathBuf>>, Vec<String>) {
 
 /// The running boot: the newest directory of the tmpfs ring (tmpfs holds this boot only).
 fn current_boot() -> Option<String> {
-    let dirs = super::ring::boot_dirs(Path::new(super::ring::TMP_ROOT));
+    current_boot_in(Path::new(super::ring::TMP_ROOT))
+}
+
+/// [`current_boot`] of the tmpfs ring `tmp`.
+pub(crate) fn current_boot_in(tmp: &Path) -> Option<String> {
+    let dirs = super::ring::boot_dirs(tmp);
     dirs.last()
         .and_then(|d| super::ring::boot_of(d.as_path()))
         .map(String::from)
 }
 
 /// The newest `boot.json` of a boot's directories.
-fn boot_status(dirs: &[PathBuf]) -> Option<(String, BootStatus)> {
+pub(crate) fn boot_status(dirs: &[PathBuf]) -> Option<(String, BootStatus)> {
     dirs.iter()
         .filter_map(|d| {
             let bytes = safe_fs::read_regular(&d.join(super::ring::STATUS_FILE), 64 * 1024).ok()?;
@@ -429,11 +447,21 @@ fn boot_status(dirs: &[PathBuf]) -> Option<(String, BootStatus)> {
 
 /// Prints one of logship's own lines on stderr. init forwards stderr into the ring.
 fn say(level: &str, msg: &str) {
+    // stderr is init's pipe; when that is gone there is nobody to tell
     let _ = writeln!(
         std::io::stderr(),
+        "{}",
+        say_line(crate::util::now(), level, msg)
+    );
+}
+
+/// One of logship's own lines, without its newline: the time, the level in five columns, `logship:`
+/// and the text - the shape of every line of the binary's log, which init reads the level from.
+pub(crate) fn say_line(now: i64, level: &str, msg: &str) -> String {
+    format!(
         "{} {level:<5} logship: {msg}",
-        azlin_proto::time::rfc3339(crate::util::now())
-    ); // stderr is init's pipe; when that is gone there is nobody to tell
+        azlin_proto::time::rfc3339(now)
+    )
 }
 
 /// What logship knows about shipping one boot.
@@ -477,7 +505,7 @@ struct Shipper {
 }
 
 /// Records of a boot after `after` from all its directories, in order, at most `limit`.
-fn records_after(dirs: &[PathBuf], after: u64, limit: usize) -> Vec<Record> {
+pub(crate) fn records_after(dirs: &[PathBuf], after: u64, limit: usize) -> Vec<Record> {
     let mut recs: Vec<Record> = dirs
         .iter()
         .flat_map(|d| super::ring::read_records_after(d, after, limit))
@@ -689,11 +717,7 @@ impl Shipper {
             state.status_sent_at = Some(Instant::now());
         }
         if current {
-            let shipped = format!("{boot} {last}\n");
-            if let Err(e) =
-                crate::util::durable::DurableFile::new(Path::new(super::ring::SHIPPED_FILE))
-                    .replace(shipped.as_bytes())
-            {
+            if let Err(e) = mark_shipped_in(Path::new(super::ring::SHIPPED_FILE), boot, last) {
                 say("WARN", &format!("{}: {e}", super::ring::SHIPPED_FILE));
             }
         }
@@ -753,6 +777,14 @@ impl Shipper {
     }
 }
 
+/// Tells the ring's writer, in the marker file `path` ([`super::ring::SHIPPED_FILE`]), that logship
+/// has the lines of `boot` up to `last`: the lines it pushes out of a full ring after that are not
+/// lost.
+pub(crate) fn mark_shipped_in(path: &Path, boot: &str, last: u64) -> std::io::Result<()> {
+    crate::util::durable::DurableFile::new(path)
+        .replace(super::ring::shipped_line(boot, last).as_bytes())
+}
+
 /// The address in a `nodes` column: `1.2.3.4`, `2a01::2/64`, `host:port`, `[v6]:port`.
 fn host_ip(v: &str) -> Option<std::net::IpAddr> {
     let v = v.trim();
@@ -777,8 +809,8 @@ fn turso_error(e: HranaError) -> String {
     }
 }
 
-/// `azinit logship [--node-toml <path>]`: runs until killed.
-pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
+/// The node.toml `azinit logship` reads: `--node-toml <path>`, else init's copy.
+pub(crate) fn node_toml_of(args: &[String]) -> PathBuf {
     let mut node_toml = PathBuf::from(super::NODE_TOML);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -788,6 +820,12 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
             }
         }
     }
+    node_toml
+}
+
+/// `azinit logship [--node-toml <path>]`: runs until killed.
+pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
+    let node_toml = node_toml_of(&args);
     say(
         "INFO",
         &format!("shipping the log ring of {}", node_toml.display()),

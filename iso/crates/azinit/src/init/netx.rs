@@ -36,11 +36,13 @@ pub struct NetExtras {
     status_path: PathBuf,
     /// Why the peers file was last refused (said once).
     peers_error: Option<String>,
+    /// Why node.toml was last not followed (said once).
+    node_error: Option<String>,
     /// Why the status file was last not written (said once).
     status_error: Option<String>,
-    /// node.toml's (length, modified) when last read: a change of `[vswitch]` or `[firewall]`
-    /// at runtime (`POST /admin/vswitch`) is applied without a reboot.
-    node_seen: Option<(u64, i64)>,
+    /// node.toml as it looked when last read: a change of `[vswitch]` or `[firewall]` at runtime
+    /// (`POST /admin/vswitch`) is applied without a reboot.
+    node_seen: Option<Stamp>,
     /// node.toml's sections as last applied.
     applied: (
         Option<azlin_proto::node_toml::Vswitch>,
@@ -51,12 +53,33 @@ pub struct NetExtras {
 /// The largest node.toml init reads back.
 const MAX_NODE_TOML_BYTES: u64 = 1024 * 1024;
 
-/// (length, modified) of `path`.
-fn seen(path: &Path) -> Option<(u64, i64)> {
+/// What a file looked like when it was last read: its length, its modification time to the
+/// nanosecond and its inode. Every write of a file s3d or init keeps current (a `DurableFile`
+/// replace) is a new file, so the inode changes with each, even when the length and the second do
+/// not: a peers file of the same length, rewritten within the same second as the one before, was
+/// not read again when the stamp was the length and the whole second (`firewall_peers_pair`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    len: u64,
+    sec: i64,
+    nsec: i64,
+    ino: u64,
+}
+
+/// The stamp of `path` as it is now: none when nothing is there; an error when the look failed
+/// (the caller says so once and looks again at its next pass).
+fn seen(path: &Path) -> Result<Option<Stamp>, String> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .ok()
-        .map(|m| (m.len(), m.mtime()))
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(Stamp {
+            len: m.len(),
+            sec: m.mtime(),
+            nsec: m.mtime_nsec(),
+            ino: m.ino(),
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 impl NetExtras {
@@ -70,7 +93,7 @@ impl NetExtras {
 
     /// The extras of `firewall` and `vlan` as they came up, their status written to `status_path`
     /// (and the firewall's `failed_since` read from it first).
-    fn with(
+    pub(crate) fn with(
         firewall: Firewall,
         vlan: super::vlan::Vlan,
         node: Option<&NodeToml>,
@@ -83,8 +106,10 @@ impl NetExtras {
             firewall_failed_since: failed_since_in(status_path),
             status_path: status_path.to_path_buf(),
             peers_error: None,
+            node_error: None,
             status_error: None,
-            node_seen: seen(Path::new(super::NODE_TOML)),
+            // (a look that failed is none: the first pass of the loop looks again and says so)
+            node_seen: seen(Path::new(super::NODE_TOML)).ok().flatten(),
             applied: (
                 node.and_then(|n| n.vswitch.clone()),
                 node.map(|n| n.firewall.clone()).unwrap_or_default(),
@@ -98,14 +123,24 @@ impl NetExtras {
     /// writes the status when it changed.
     pub fn tick(&mut self) {
         self.follow_node_toml();
+        self.settle(
+            Path::new(firewall::PEERS_FILE),
+            &mut Kernel,
+            super::liveness::mono(),
+        );
+    }
+
+    /// What [`NetExtras::tick`] does after its look at node.toml: the peers in `peers_file` (when
+    /// the firewall is enabled and the file changed), the firewall and the VLAN retried or
+    /// updated, the status written when it changed. `nf` is the kernel, `now` init's monotonic time.
+    pub(crate) fn settle(&mut self, peers_file: &Path, nf: &mut dyn firewall::Netfilter, now: u64) {
         let peers = if self.firewall.enabled {
-            self.read_peers()
+            self.read_peers_in(peers_file)
         } else {
             None
         };
-        self.firewall
-            .tick(peers, &mut Kernel, super::liveness::mono());
-        self.vlan.tick(super::liveness::mono());
+        self.firewall.tick(peers, nf, now);
+        self.vlan.tick(now);
         self.write_status();
     }
 
@@ -113,24 +148,31 @@ impl NetExtras {
     /// rewrote the file for a request from s3d.
     fn follow_node_toml(&mut self) {
         let path = Path::new(super::NODE_TOML);
-        let now_seen = seen(path);
-        if now_seen.is_none() || now_seen == self.node_seen {
+        let now_seen = match seen(path) {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                self.say_node_error(e);
+                return;
+            }
+        };
+        if Some(now_seen) == self.node_seen {
             return;
         }
-        self.node_seen = now_seen;
+        // the stamp is kept only for a node.toml that was read and parsed: one that could not be
+        // is looked at again at the next pass (said once), not given up until it changes
         let node = match crate::util::safe_fs::read_regular_string(path, MAX_NODE_TOML_BYTES)
             .map_err(|e| e.to_string())
             .and_then(|t| NodeToml::parse(&t).map_err(|e| e.to_string()))
         {
             Ok(n) => n,
             Err(e) => {
-                crate::initwarn!(
-                    "{}: {e}; the VLAN and the firewall stay as they are",
-                    super::NODE_TOML
-                );
+                self.say_node_error(e);
                 return;
             }
         };
+        self.node_error = None;
+        self.node_seen = Some(now_seen);
         let now = super::liveness::mono();
         if node.vswitch != self.applied.0 {
             self.vlan.reconfigure(
@@ -153,33 +195,56 @@ impl NetExtras {
         self.applied = (node.vswitch.clone(), node.firewall.clone());
     }
 
-    /// [`firewall::PEERS_FILE`] when it changed since the last read and holds a valid list.
-    fn read_peers(&mut self) -> Option<Vec<Ipv4Addr>> {
-        let path = Path::new(firewall::PEERS_FILE);
-        let now_seen = seen(path);
-        if now_seen.is_none() || now_seen == self.firewall.peers_seen {
+    /// Says why node.toml was not followed, once for each reason.
+    fn say_node_error(&mut self, why: String) {
+        if self.node_error.as_deref() != Some(why.as_str()) {
+            crate::initwarn!(
+                "{}: {why}; the VLAN and the firewall stay as they are",
+                super::NODE_TOML
+            );
+        }
+        self.node_error = Some(why);
+    }
+
+    /// The peers file at `path` ([`firewall::PEERS_FILE`]) when it changed since the last read and
+    /// holds a valid list. A file that cannot be read or is refused is looked at again at the next
+    /// pass (said once for each reason): the cluster port keeps the peers it has until s3d leaves
+    /// a file that is right.
+    pub(crate) fn read_peers_in(&mut self, path: &Path) -> Option<Vec<Ipv4Addr>> {
+        let now_seen = match seen(path) {
+            Ok(Some(s)) => s,
+            Ok(None) => return None,
+            Err(e) => {
+                self.say_peers_error(e);
+                return None;
+            }
+        };
+        if Some(now_seen) == self.firewall.peers_seen {
             return None;
         }
-        self.firewall.peers_seen = now_seen;
         let parsed = crate::util::safe_fs::read_regular(path, firewall::MAX_PEERS_BYTES.get())
-            .map_err(|e| e.to_string())
-            .and_then(|b| firewall::parse_peers(&b));
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|b| {
+                firewall::parse_peers(&b).map_err(|e| format!("{}: {e}", path.display()))
+            });
         match parsed {
             Ok(p) => {
                 self.peers_error = None;
+                self.firewall.peers_seen = Some(now_seen);
                 Some(p)
             }
             Err(e) => {
-                if self.peers_error.as_deref() != Some(e.as_str()) {
-                    crate::initwarn!(
-                        "firewall: {}: {e}; the cluster port keeps its peers",
-                        firewall::PEERS_FILE
-                    );
-                }
-                self.peers_error = Some(e);
+                self.say_peers_error(e);
                 None
             }
         }
+    }
+
+    fn say_peers_error(&mut self, why: String) {
+        if self.peers_error.as_deref() != Some(why.as_str()) {
+            crate::initwarn!("firewall: {why}; the cluster port keeps its peers");
+        }
+        self.peers_error = Some(why);
     }
 
     /// The status for s3d (without its time), written when it changed.

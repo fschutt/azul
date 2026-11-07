@@ -193,13 +193,18 @@ fn remount(rw: bool) -> std::io::Result<()> {
 /// file is read through `safe_fs`, and anything but a small regular file is refused and answered
 /// as a failure.
 pub fn pending_handoff() -> Option<String> {
-    let ready = Path::new(NEXT_DIR).join(next::READY);
+    pending_handoff_in(Path::new(NEXT_DIR))
+}
+
+/// [`pending_handoff`] of the hand-over directory `dir`.
+pub fn pending_handoff_in(dir: &Path) -> Option<String> {
+    let ready = dir.join(next::READY);
     match safe_fs::read_regular_string(&ready, SMALL_CAP) {
         Ok(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
             initwarn!("upgrade: {}: {e}; refused", ready.display());
-            record_failure(&format!("{}: {e}", ready.display()));
+            record_failure_in(dir, &format!("{}: {e}", ready.display()));
             None
         }
     }
@@ -764,11 +769,16 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
 /// Tells s3d the hand-over failed (`next/failed`, written without following anything s3d planted)
 /// and takes `ready` away, so the loop does not try again until s3d hands over anew.
 pub fn record_failure(why: &str) {
-    let failed = Path::new(NEXT_DIR).join(next::FAILED);
+    record_failure_in(Path::new(NEXT_DIR), why);
+}
+
+/// [`record_failure`] in the hand-over directory `dir`.
+pub fn record_failure_in(dir: &Path, why: &str) {
+    let failed = dir.join(next::FAILED);
     if let Err(e) = crate::util::durable::DurableFile::new(&failed).replace(why.as_bytes()) {
         initwarn!("upgrade: {}: {e}", failed.display());
     }
-    let ready = Path::new(NEXT_DIR).join(next::READY);
+    let ready = dir.join(next::READY);
     match std::fs::remove_file(&ready) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

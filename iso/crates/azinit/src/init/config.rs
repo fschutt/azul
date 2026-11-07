@@ -462,7 +462,7 @@ pub fn changes_pending() -> bool {
 }
 
 /// [`changes_pending`] of the request directory `dir`.
-fn changes_pending_in(dir: &std::path::Path) -> bool {
+pub(crate) fn changes_pending_in(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -487,13 +487,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         return;
     }
     sweep_non_regular(dir);
-    let refuse = match source {
-        Some(Source::Esp) => None,
-        Some(Source::FwCfg) => Some("node.toml comes from QEMU's fw_cfg: change it on the host"),
-        Some(Source::Metadata) => Some("node.toml comes from the cloud's metadata service"),
-        None => Some("this node has no node.toml"),
-    };
-    if let Some(why) = refuse {
+    if let Some(why) = refusal(source) {
         crate::s3d::admin::answer_requests(dir, &[], Some(why));
         return;
     }
@@ -541,15 +535,9 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     }
     targets.push(std::path::PathBuf::from(super::NODE_TOML));
     let n = crate::s3d::admin::answer_requests(dir, &targets, None);
-    let uid = super::supervisor::S3D_UID;
     // answer_requests wrote a new root-owned /run/azlin/node.toml. s3d must be able to read it,
     // but not change it.
-    if let Err(e) = super::sys::chown(super::NODE_TOML, uid, uid).and_then(|()| {
-        std::fs::set_permissions(
-            super::NODE_TOML,
-            std::os::unix::fs::PermissionsExt::from_mode(0o400),
-        )
-    }) {
+    if let Err(e) = super::hand_to_s3d(super::NODE_TOML, super::supervisor::S3D_UID) {
         crate::initwarn!(
             "{}: {e}: s3d may not read the changed node.toml",
             super::NODE_TOML
@@ -572,6 +560,18 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     );
 }
 
+/// Why every change s3d asks for is refused when node.toml came from `source` (none: this node has
+/// no node.toml); None when it came from the ESP, the one place init can write a change back to.
+/// The words go back to s3d as the `.failed` answer and from there to the operator.
+pub(crate) fn refusal(source: Option<Source>) -> Option<&'static str> {
+    match source {
+        Some(Source::Esp) => None,
+        Some(Source::FwCfg) => Some("node.toml comes from QEMU's fw_cfg: change it on the host"),
+        Some(Source::Metadata) => Some("node.toml comes from the cloud's metadata service"),
+        None => Some("this node has no node.toml"),
+    }
+}
+
 /// Removes every entry in `dir` that is not a regular file (a symlink, a FIFO, a device, a
 /// directory). s3d owns `dir`, and init runs as root: a symlink planted there could make init read
 /// or write some other file. Every step goes through a handle on `dir` ([`Beneath`]): an entry is
@@ -579,7 +579,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
 /// so an entry swapped for a link between the two is removed as the link (REVIEW28 X-AR4-29).
 /// s3d could still swap an entry after this sweep, so `answer_requests` also reads and writes only
 /// through `util::safe_fs`.
-fn sweep_non_regular(dir: &std::path::Path) {
+pub(crate) fn sweep_non_regular(dir: &std::path::Path) {
     let Ok(tree) = Beneath::open(dir) else {
         return;
     };

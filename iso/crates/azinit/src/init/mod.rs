@@ -135,11 +135,24 @@ fn prepare_run_dirs() {
 /// only root can read it while it is incomplete, and then it is given to s3d's user, read-only
 /// (0400).
 fn install_node_toml(text: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    crate::util::durable::DurableFile::secret(std::path::Path::new(NODE_TOML))
+    install_node_toml_as(NODE_TOML, text, supervisor::S3D_UID)
+}
+
+/// [`install_node_toml`] for the file `path`, given to the user `owner`.
+pub(crate) fn install_node_toml_as(path: &str, text: &str, owner: u32) -> std::io::Result<()> {
+    crate::util::durable::DurableFile::secret(std::path::Path::new(path))
         .replace(text.as_bytes())?;
-    sys::chown(NODE_TOML, supervisor::S3D_UID, supervisor::S3D_UID)?;
-    std::fs::set_permissions(NODE_TOML, std::fs::Permissions::from_mode(0o400))
+    hand_to_s3d(path, owner)
+}
+
+/// Gives the node.toml at `path` to s3d's user `owner`, read-only (0400): s3d and logship read it,
+/// and neither can change it - a change goes through init ([`config::answer_node_toml_changes`]).
+/// The one place that says who owns node.toml and with which mode: the install at boot and the
+/// rewrite for a change s3d asked for both end here.
+pub(crate) fn hand_to_s3d(path: &str, owner: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    sys::chown(path, owner, owner)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
 }
 
 /// One of the mounts init makes first.
@@ -380,7 +393,10 @@ fn sysctls() {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "/init".into());
-    if let Err(e) = sys::sysctl("kernel.poweroff_cmd", &format!("{exe} poweroff")) {
+    if let Err(e) = sys::sysctl(
+        "kernel.poweroff_cmd",
+        &format!("{exe} {}", crate::contract::roles::POWEROFF),
+    ) {
         initwarn!("sysctl kernel.poweroff_cmd: {e}");
     }
 }

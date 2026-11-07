@@ -18,6 +18,7 @@ use azlin_proto::units::Secs;
 
 use super::ring::Source;
 use crate::contract::exit::ExitClass;
+use crate::contract::roles;
 use crate::{initlog, initwarn};
 
 /// The unprivileged user (and group) both children run as.
@@ -209,7 +210,7 @@ pub struct Supervisor {
 impl Supervisor {
     fn args_for(node_toml: &str, data_dirs: &[String]) -> Vec<String> {
         let mut args = vec![
-            "s3d".to_string(),
+            roles::S3D.to_string(),
             "--node-toml".into(),
             node_toml.to_string(),
         ];
@@ -250,7 +251,7 @@ impl Supervisor {
 
     pub fn s3d(node_toml: &str, data_dirs: &[String]) -> Supervisor {
         Supervisor::new(
-            "s3d",
+            roles::S3D,
             Source::S3d,
             super::panic::S3D,
             Self::args_for(node_toml, data_dirs),
@@ -260,16 +261,33 @@ impl Supervisor {
 
     pub fn logship(node_toml: &str) -> Supervisor {
         Supervisor::new(
-            "logship",
+            roles::LOGSHIP,
             Source::Logship,
             super::panic::LOGSHIP,
             vec![
-                "logship".to_string(),
+                roles::LOGSHIP.to_string(),
                 "--node-toml".into(),
                 node_toml.to_string(),
             ],
             false,
         )
+    }
+
+    /// The command line the child is started with after the program: its role (`roles`), then its
+    /// flags. The child's own parser takes exactly this (the `children` interface).
+    pub fn command_line(&self) -> &[String] {
+        &self.args
+    }
+
+    /// The environment of a child: nothing the kernel handed init as a command-line parameter, a
+    /// `PATH` that finds no program, s3d's own HOME ([`super::S3D_HOME`], since `/run/azlin` is
+    /// root's) and the log level the child reads ([`crate::util::logging::LOG_ENV`]).
+    pub fn child_env() -> [(&'static str, String); 3] {
+        [
+            ("PATH", "/".to_string()),
+            ("HOME", super::S3D_HOME.to_string()),
+            (crate::util::logging::LOG_ENV, "info".to_string()),
+        ]
     }
 
     /// Updates the `--data-dir` arguments, so the next start of s3d sees the disks mounted since
@@ -287,9 +305,7 @@ impl Supervisor {
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.args)
             .env_clear()
-            .env("PATH", "/")
-            .env("HOME", super::S3D_HOME)
-            .env("AZLIN_LOG", "info")
+            .envs(Self::child_env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -381,7 +397,7 @@ impl Supervisor {
             // waitpid runs without WUNTRACED, so a child that did not exit was killed by a signal.
             None => format!("signal {}", status.terminating_signal().unwrap_or(0)),
         };
-        if !counted && self.name == "s3d" {
+        if !counted && self.name == roles::S3D {
             // an exit of the environment or the configuration, or a clean one: restarted with the
             // backoff below, never a step toward the rollback of the release (REVIEW28 B5-4)
             say_environment_exit(self.name, &code, exit, &mut self.environment_told);

@@ -760,9 +760,21 @@ pub fn start(boot: String) {
 
 /// What logship says it has of `boot`: the file holds `<boot> <seq>`.
 fn shipped_of(boot: &str) -> Option<u64> {
-    let text = safe_fs::read_regular_string(Path::new(SHIPPED_FILE), 256).ok()?;
+    shipped_in(Path::new(SHIPPED_FILE), boot)
+}
+
+/// [`shipped_of`] in the marker file `path`. A marker that cannot be read says nothing shipped, and
+/// the writer counts the lines it pushes out as lost: the safe side.
+pub(crate) fn shipped_in(path: &Path, boot: &str) -> Option<u64> {
+    let text = safe_fs::read_regular_string(path, 256).ok()?;
     let (b, seq) = text.trim().split_once(' ')?;
     (b == boot).then(|| seq.parse().ok()).flatten()
+}
+
+/// The marker's contents when logship has the lines of `boot` up to `last`: the one spelling of
+/// what [`shipped_in`] reads.
+pub(crate) fn shipped_line(boot: &str, last: u64) -> String {
+    format!("{boot} {last}\n")
 }
 
 /// The writer thread's state.

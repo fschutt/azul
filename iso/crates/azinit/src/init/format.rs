@@ -32,8 +32,13 @@ const MAX_RUNNING: usize = 4;
 /// only when the head is zero (a disk with data at its start is not blank, and says so without
 /// the second read). None when either end does not read, or the disk is too small to have two.
 fn blank_ends(dev: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    blank_ends_in(Path::new(&format!("/dev/{dev}")))
+}
+
+/// [`blank_ends`] of the device or file at `path`.
+fn blank_ends_in(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(format!("/dev/{dev}")).ok()?;
+    let mut f = std::fs::File::open(path).ok()?;
     let mut head = vec![0u8; parse::BLANK_HEAD];
     f.read_exact(&mut head).ok()?;
     if !parse::is_blank(&head) {
@@ -57,15 +62,27 @@ pub(super) fn ends_are_blank(dev: &str) -> Option<bool> {
     Some(parse::disk_is_blank(&head, &tail))
 }
 
+/// [`ends_are_blank`] of the device or file at `path` (the pair test of `mkfs`, which formats a file).
+#[cfg(test)]
+pub(crate) fn ends_are_blank_in(path: &Path) -> Option<bool> {
+    let (head, tail) = blank_ends_in(path)?;
+    Some(parse::disk_is_blank(&head, &tail))
+}
+
 /// The arguments of mkfs.xfs for `disk` as `label`: quiet, no discard (`-K`: a 24 TB disk formats in
 /// seconds), the label, checksummed metadata and the free-inode btree, then the whole disk. There is
 /// no `-f`, and that is the point: with libblkid linked (`image/mkxfs.sh`) mkfs.xfs itself refuses a
 /// disk that already carries a signature, whatever init believed it read (REVIEW28 B7-TS2).
 pub fn mkfs_args(disk: &str, label: &str) -> Vec<String> {
+    mkfs_args_in(Path::new("/dev"), disk, label)
+}
+
+/// [`mkfs_args`] for a disk in the directory `dev` (`/dev`; a test's own).
+pub fn mkfs_args_in(dev: &Path, disk: &str, label: &str) -> Vec<String> {
     ["-q", "-K", "-L", label, "-m", "crc=1,finobt=1"]
         .iter()
         .map(|a| a.to_string())
-        .chain(std::iter::once(format!("/dev/{disk}")))
+        .chain(std::iter::once(dev.join(disk).display().to_string()))
         .collect()
 }
 
@@ -125,7 +142,7 @@ pub(crate) fn answer_in(dir: &Path, disk: &str, label: &str, error: Option<Strin
 }
 
 /// What a format request reads and starts: the system's ([`System`]), a fake in the tests.
-trait Host {
+pub(crate) trait Host {
     /// One look at the node's devices: the data labels the disks carry (mounted or not) and the
     /// whole disks that read blank now.
     fn look(&self) -> (Vec<String>, Vec<String>);
@@ -136,17 +153,25 @@ trait Host {
 }
 
 /// This node: its disks, its mkfs, its answer files.
-struct System {
+pub(crate) struct System {
     /// The program that makes the file system: [`MKFS`], or a program of the test's own that records
     /// its arguments.
     mkfs: std::path::PathBuf,
+    /// The directory the disks are in: `/dev`.
+    dev: std::path::PathBuf,
 }
 
 impl System {
     fn real() -> System {
-        System {
-            mkfs: std::path::PathBuf::from(MKFS),
-        }
+        System::at(
+            std::path::PathBuf::from(MKFS),
+            std::path::PathBuf::from("/dev"),
+        )
+    }
+
+    /// The system with `mkfs` as its program and the disks in the directory `dev`.
+    pub(crate) fn at(mkfs: std::path::PathBuf, dev: std::path::PathBuf) -> System {
+        System { mkfs, dev }
     }
 }
 
@@ -158,7 +183,7 @@ impl Host for System {
 
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
         let c = std::process::Command::new(&self.mkfs)
-            .args(mkfs_args(disk, label))
+            .args(mkfs_args_in(&self.dev, disk, label))
             .stdin(std::process::Stdio::null())
             .spawn()?;
         // the main loop's reaper takes the exit; the handle is not waited on
@@ -380,7 +405,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let host = System { mkfs: program };
+        let host = System::at(program, "/dev".into());
         let pid = host.mkfs("sdm", "azlin-data5").unwrap();
         // the child is ours: wait for it here, as the main loop's reaper does
         let status = rustix::process::waitpid(

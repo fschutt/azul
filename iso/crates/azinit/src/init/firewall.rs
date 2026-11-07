@@ -738,8 +738,8 @@ pub struct Firewall {
     pub tried_at: Option<u64>,
     /// The peers in the set now.
     pub peers: Vec<Ipv4Addr>,
-    /// The peers file's (length, modified) when last read.
-    pub peers_seen: Option<(u64, i64)>,
+    /// The peers file as it looked when last read ([`super::netx::Stamp`]).
+    pub peers_seen: Option<super::netx::Stamp>,
     /// The next batch's first netlink sequence number: each batch its own range.
     seq: u32,
     /// A release build: s3d waits for the first apply ([`Firewall::start_verdict`]).

@@ -105,10 +105,16 @@ pub fn finish(result: anyhow::Result<i32>) -> i32 {
     match result {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            eprintln!("{}", error_line(&e));
             code_of(&e)
         }
     }
+}
+
+/// The line a role that ended in `e` says on stderr: `error: ` and the chain. init reads it as an
+/// error of the child ([`crate::init::parse::s3d_level`]).
+pub fn error_line(e: &anyhow::Error) -> String {
+    format!("error: {e:#}")
 }
 
 /// A release whose s3d fails this many starts ...

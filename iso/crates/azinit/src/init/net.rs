@@ -166,21 +166,50 @@ pub trait DhcpLink {
 }
 
 /// The real link: a UDP socket on port 68, bound to the interface.
-struct Udp(UdpSocket);
+pub(crate) struct Udp {
+    sock: UdpSocket,
+    /// Where a broadcast goes: `255.255.255.255:67`.
+    broadcast: SocketAddrV4,
+    /// The port of a server a request is sent to: 67.
+    server_port: u16,
+}
+
+impl Udp {
+    /// The link on `sock`, the socket of port 68: the broadcast goes to port 67.
+    fn on(sock: UdpSocket) -> Udp {
+        Udp {
+            sock,
+            broadcast: SocketAddrV4::new(Ipv4Addr::BROADCAST, 67),
+            server_port: 67,
+        }
+    }
+
+    /// The link on `sock` to a server at `server`, which stands for the broadcast address as well
+    /// (a test's socket pair; the server is at its own port, so a request to the server named in
+    /// the lease goes to that port too).
+    #[cfg(test)]
+    pub(crate) fn toward(sock: UdpSocket, server: SocketAddrV4) -> Udp {
+        Udp {
+            sock,
+            broadcast: server,
+            server_port: server.port(),
+        }
+    }
+}
 
 impl DhcpLink for Udp {
     fn send(&mut self, pkt: &[u8]) -> io::Result<()> {
-        self.0
-            .send_to(pkt, SocketAddrV4::new(Ipv4Addr::BROADCAST, 67))
-            .map(|_| ())
+        self.sock.send_to(pkt, self.broadcast).map(|_| ())
     }
     fn send_to(&mut self, pkt: &[u8], to: Ipv4Addr) -> io::Result<()> {
-        self.0.send_to(pkt, SocketAddrV4::new(to, 67)).map(|_| ())
+        self.sock
+            .send_to(pkt, SocketAddrV4::new(to, self.server_port))
+            .map(|_| ())
     }
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
-        self.0
+        self.sock
             .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
-        self.0.recv_from(buf).map(|(n, _)| n)
+        self.sock.recv_from(buf).map(|(n, _)| n)
     }
 }
 
@@ -372,7 +401,7 @@ fn renew_on(iface: &str, lease: &Lease, to: Option<Ipv4Addr>) -> io::Result<Rene
     let sock = dhcp_socket(iface)?;
     let xid = (crate::util::now() as u32).wrapping_mul(2_654_435_761);
     renew_exchange(
-        &mut Udp(sock),
+        &mut Udp::on(sock),
         mac(iface),
         lease,
         to,
@@ -387,7 +416,7 @@ pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
     let deadline = Instant::now() + timeout;
     let sock = dhcp_socket(iface)?;
     let xid = (crate::util::now() as u32).wrapping_mul(2_654_435_761);
-    exchange(&mut Udp(sock), mac, xid, deadline)
+    exchange(&mut Udp::on(sock), mac, xid, deadline)
 }
 
 /// The interfaces DHCP is tried on when node.toml names none, in order: (name, physical, carrier).

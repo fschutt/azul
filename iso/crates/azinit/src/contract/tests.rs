@@ -2,8 +2,10 @@
 //! real producer of an interface against its real consumer, and each says in its comment which
 //! change to either half it was seen to fail on.
 //!
-//! The names are the ones `azlin_proto::interfaces::INTERFACES` lists: a pair test that is not
-//! written yet is in `PAIR_TESTS_TODO` until it is.
+//! The names are the ones `azlin_proto::interfaces::INTERFACES` lists. The pair tests of the
+//! interfaces that carry files and settings between init and its children (the hand-over
+//! directory, the node.toml requests, the firewall's peers, node.toml, the log ring, DHCP, mkfs,
+//! the children) are in `pairs.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

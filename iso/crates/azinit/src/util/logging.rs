@@ -127,13 +127,7 @@ impl Log for Logger {
             return;
         }
         let now = crate::util::now();
-        let line = format!(
-            "{} {:<5} {}{}\n",
-            azlin_proto::time::rfc3339(now),
-            record.level(),
-            self.prefix,
-            record.args()
-        );
+        let line = format_line(now, record.level(), &self.prefix, record.args());
         if self.to_stderr {
             let _ = std::io::stderr().write_all(line.as_bytes());
         }
@@ -395,15 +389,37 @@ macro_rules! event {
     };
 }
 
+/// The environment variable that sets the log level: init gives it to the children it starts.
+pub const LOG_ENV: &str = "AZLIN_LOG";
+
 /// The level from `AZLIN_LOG` (`trace`, `debug`, `warn`, `error`); info when unset or unknown.
 pub fn level_from_env() -> LevelFilter {
-    match std::env::var("AZLIN_LOG").as_deref() {
-        Ok("trace") => LevelFilter::Trace,
-        Ok("debug") => LevelFilter::Debug,
-        Ok("warn") => LevelFilter::Warn,
-        Ok("error") => LevelFilter::Error,
+    level_of(std::env::var(LOG_ENV).ok().as_deref())
+}
+
+/// The level `value` of [`LOG_ENV`] names (`trace`, `debug`, `warn`, `error`); info when it is
+/// unset or unknown.
+pub fn level_of(value: Option<&str>) -> LevelFilter {
+    match value {
+        Some("trace") => LevelFilter::Trace,
+        Some("debug") => LevelFilter::Debug,
+        Some("warn") => LevelFilter::Warn,
+        Some("error") => LevelFilter::Error,
         _ => LevelFilter::Info,
     }
+}
+
+/// One line of the log as the process prints it on stderr (init copies the lines of its children
+/// into the log ring and reads the level from the second word, [`crate::init::parse::s3d_level`]):
+/// the time, the level in five columns, the process's prefix, the text, a newline.
+pub fn format_line(now: i64, level: Level, prefix: &str, args: &std::fmt::Arguments<'_>) -> String {
+    format!(
+        "{} {:<5} {}{}\n",
+        azlin_proto::time::rfc3339(now),
+        level,
+        prefix,
+        args
+    )
 }
 
 #[cfg(test)]

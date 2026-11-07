@@ -710,7 +710,7 @@ pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azinit/src/s3d/upgrade.rs",
         "a defaulted decision read of the node (s3d)",
-        4,
+        3,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(

@@ -14,9 +14,10 @@
 //! - `contract_every_outbound_primitive_in_init_is_declared`: every network client and every
 //!   child process of init is counted against the interface it serves.
 //!
-//! B30-N-INIT builds the `azinit/src/contract/` modules (the spellings, the typed requests, the
-//! exit classes) and the pair tests, and shortens [`PAIR_TESTS_TODO`] as it does; this is the
-//! registry it works against. A new interface is a row here in the commit that adds it.
+//! The `azinit/src/contract/` modules (the spellings, the typed requests, the exit classes, the
+//! roles) and the pair tests (`contract/tests.rs`, `contract/pairs.rs`) were built against this
+//! registry, and [`PAIR_TESTS_TODO`] is empty since round 30 (B30-N-INIT). A new interface is a row
+//! here, with its pair test, in the commit that adds it.
 
 /// One interface: its halves and the test that drives both.
 #[derive(Debug, Clone, Copy)]
@@ -173,18 +174,10 @@ pub const INTERFACES: &[Interface] = &[
     ),
 ];
 
-/// The pair tests that are not written yet, each with the lane that writes it. It only shrinks:
-/// a pair test that exists but is still listed here fails `every_interface_names_a_test_that_exists`.
-pub const PAIR_TESTS_TODO: &[(&str, &str)] = &[
-    ("next-dir", "B30-N-INIT"),
-    ("config-dir", "B30-N-INIT"),
-    ("firewall-peers", "B30-N-INIT"),
-    ("node-toml", "B30-N-INIT"),
-    ("log-ring", "B30-N-INIT"),
-    ("dhcp", "B30-N-INIT"),
-    ("mkfs", "B30-N-INIT"),
-    ("children", "B30-N-INIT"),
-];
+/// The pair tests that are not written yet, each with the lane that writes it. It only shrinks
+/// (and is empty): a pair test that exists but is still listed here fails
+/// `every_interface_names_a_test_that_exists`.
+pub const PAIR_TESTS_TODO: &[(&str, &str)] = &[];
 
 /// The interface that owns `path` (a `/run/azlin/...` path a program names), if any.
 #[must_use]

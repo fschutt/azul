@@ -27,7 +27,7 @@
 )]
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -547,13 +547,50 @@ pub async fn stage(
         }
     };
     azlin_proto::image::check_kernel(&checked.manifest, &kernel)?;
-    std::fs::create_dir_all(NEXT_DIR).map_err(|e| format!("{NEXT_DIR}: {e}"))?;
-    let staged = PathBuf::from(NEXT_DIR).join(crate::contract::files::next::KERNEL);
-    crate::util::durable::DurableFile::new(&staged)
-        .replace(&kernel)
+    leave_in(
+        Path::new(NEXT_DIR),
+        &Leave {
+            kernel: &kernel,
+            manifest,
+            sig: &sig,
+            approvals,
+            lists,
+            permission: floor.permission_for(version),
+        },
+    )?;
+    Ok(Plan {
+        version: version.to_string(),
+    })
+}
+
+/// What s3d leaves in the hand-over directory for init, which checks all of it again.
+pub struct Leave<'a> {
+    /// The kernel, checked against the manifest.
+    pub kernel: &'a [u8],
+    /// The signed manifest, and the one signature of it that was accepted.
+    pub manifest: &'a [u8],
+    pub sig: &'a str,
+    /// The image's phone approvals, and the approver lists of the control database.
+    pub approvals: &'a [String],
+    pub lists: &'a [azlin_proto::approval::ListRow],
+    /// The release key's permission to run this version below the floor, when the operator gave one.
+    pub permission: Option<&'a str>,
+}
+
+/// Writes the hand-over into `dir` ([`NEXT_DIR`]; `/run/azlin/next` is s3d's): the kernel, then the
+/// manifest, its signature, the approvals and the approver lists, then the downgrade permission, or
+/// no permission file when there is none, so that one an earlier hand-over left is not carried over
+/// to this version. `ready` ([`ready_in`]) is the signal that all of it is there.
+pub fn leave_in(dir: &Path, leave: &Leave<'_>) -> Result<(), String> {
+    use crate::contract::files::next;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let staged = dir.join(next::KERNEL);
+    DurableFile::new(&staged)
+        .replace(leave.kernel)
         .map_err(|e| format!("{}: {e}", staged.display()))?;
     let lists_json = serde_json::to_vec(
-        &lists
+        &leave
+            .lists
             .iter()
             .map(|l| serde_json::json!({"seq": l.seq, "doc": l.doc, "sigs": l.sigs}))
             .collect::<Vec<_>>(),
@@ -562,18 +599,18 @@ pub async fn stage(
     // init checks the hand-over again before it kexecs: the manifest and its signature, the
     // approvals and the approver lists, the kernel, and (for an allowed downgrade) the permission.
     for (name, bytes) in [
-        (MANIFEST_FILE, manifest),
-        (MANIFEST_SIG_FILE, sig.as_bytes()),
-        (APPROVALS_FILE, approvals.concat().as_bytes()),
+        (MANIFEST_FILE, leave.manifest),
+        (MANIFEST_SIG_FILE, leave.sig.as_bytes()),
+        (APPROVALS_FILE, leave.approvals.concat().as_bytes()),
         (APPROVERS_FILE, lists_json.as_slice()),
     ] {
-        crate::util::durable::DurableFile::new(PathBuf::from(NEXT_DIR).join(name))
+        DurableFile::new(dir.join(name))
             .replace(bytes)
-            .map_err(|e| format!("{NEXT_DIR}/{name}: {e}"))?;
+            .map_err(|e| format!("{}/{name}: {e}", dir.display()))?;
     }
-    let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
-    match floor.permission_for(version) {
-        Some(p) => crate::util::durable::DurableFile::new(&downgrade)
+    let downgrade = dir.join(DOWNGRADE_FILE);
+    match leave.permission {
+        Some(p) => DurableFile::new(&downgrade)
             .replace(p.as_bytes())
             .map_err(|e| format!("{}: {e}", downgrade.display()))?,
         None => match std::fs::remove_file(&downgrade) {
@@ -582,9 +619,31 @@ pub async fn stage(
             Err(e) => return Err(format!("{}: {e}", downgrade.display())),
         },
     }
-    Ok(Plan {
-        version: version.to_string(),
-    })
+    Ok(())
+}
+
+/// The signal for init in `dir`: everything of `version` is staged ([`leave_in`]).
+pub fn ready_in(dir: &Path, version: &str) -> Result<(), String> {
+    let ready = dir.join(crate::contract::files::next::READY);
+    DurableFile::new(&ready)
+        .replace(version.as_bytes())
+        .map_err(|e| format!("{}: {e}", ready.display()))
+}
+
+/// init's refusal of the hand-over in `dir`, when it left one: why. The file is taken away, so the
+/// next hand-over does not meet this one's refusal. A refusal that does not read is still a
+/// refusal (its text says so), never an absent one.
+pub fn take_failure_in(dir: &Path) -> Option<String> {
+    let failed = dir.join(crate::contract::files::next::FAILED);
+    let why = match std::fs::read_to_string(&failed) {
+        Ok(text) => text.trim().to_string(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => format!("(init's reason does not read: {e})"),
+    };
+    if let Err(e) = std::fs::remove_file(&failed) {
+        log::warn!(target: "azlin::upgrade", "{}: {e}; the refusal stays and meets the next hand-over", failed.display());
+    }
+    Some(why)
 }
 
 pub(crate) async fn drain(node: &Node) {
@@ -603,23 +662,17 @@ pub(crate) async fn drain(node: &Node) {
 /// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
 pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     if super::platform::Platform::current().under_init() {
-        let ready = PathBuf::from(NEXT_DIR).join(crate::contract::files::next::READY);
-        crate::util::durable::DurableFile::new(&ready)
-            .replace(plan.version.as_bytes())
-            .map_err(|e| format!("{}: {e}", ready.display()))?;
+        ready_in(Path::new(NEXT_DIR), &plan.version)?;
         super::status::status_event(
             azlin_proto::events::EventKind::Upgrade,
             format!("handing over to init for {}", plan.version),
         );
         // init stages the other slot and kexecs. If it cannot, it leaves `failed`, and the loop
         // tries again later.
-        let failed = PathBuf::from(NEXT_DIR).join(crate::contract::files::next::FAILED);
         for _ in 0..600 {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if failed.exists() {
-                let why = std::fs::read_to_string(&failed).unwrap_or_default();
-                let _ = std::fs::remove_file(&failed);
-                return Err(format!("init could not kexec: {}", why.trim()));
+            if let Some(why) = take_failure_in(Path::new(NEXT_DIR)) {
+                return Err(format!("init could not kexec: {why}"));
             }
         }
         return Err("init did not take the handover within 10 minutes".into());

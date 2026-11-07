@@ -22,6 +22,8 @@
     )
 )]
 
+use azinit::contract::roles;
+
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -32,24 +34,24 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
     if azinit::s3d::platform::this_process_is_init()
-        || args.get(1).map(String::as_str) == Some("init")
+        || args.get(1).map(String::as_str) == Some(roles::INIT)
     {
         azinit::init::main(args.get(1..).unwrap_or_default());
         return;
     }
     let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();
     let code = match args.get(1).map(String::as_str) {
-        Some("s3d") => run(azinit::s3d::main(rest)),
+        Some(roles::S3D) => run(azinit::s3d::main(rest)),
         // The log shipper only sends log lines to Turso, so one thread is enough.
         #[cfg(target_os = "linux")]
-        Some("logship") => run_on(
+        Some(roles::LOGSHIP) => run_on(
             tokio::runtime::Builder::new_current_thread(),
             azinit::init::logship::main(rest),
         ),
         // init sets the kernel's `poweroff_cmd` to this. It signals PID 1, which then shuts down in
         // order.
         #[cfg(target_os = "linux")]
-        Some("poweroff") => azinit::init::power::request_poweroff(),
+        Some(roles::POWEROFF) => azinit::init::power::request_poweroff(),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azinit {}", azlin_proto::version());
             0

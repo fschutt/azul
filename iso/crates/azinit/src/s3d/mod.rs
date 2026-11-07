@@ -1603,7 +1603,7 @@ impl Args {
 const TEST_FLAGS: [&str; 2] = ["--fast-raft", "--max-volume-bytes"];
 
 /// The command line as this build takes it ([`BUILD`]).
-fn parse_args(args: &[String]) -> anyhow::Result<Args> {
+pub(crate) fn parse_args(args: &[String]) -> anyhow::Result<Args> {
     parse_args_for(args, BUILD)
 }
 
@@ -1651,15 +1651,18 @@ fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
     Ok(out)
 }
 
+/// The node.toml at `path`, as s3d starts with it. One that does not read or parse is a
+/// [`Fault::config`]: a fault of the configuration, never one init counts toward a rollback of the
+/// release (REVIEW28 B5-4, X-AR4-1).
+pub fn load_node_toml(path: &std::path::Path) -> anyhow::Result<NodeToml> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Fault::config(format!("{}: {e}", path.display())))?;
+    NodeToml::parse(&text).map_err(|e| Fault::config(format!("{}: {e}", path.display())))
+}
+
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let a = parse_args(&args)?;
-    // a node.toml that does not read or parse ends the run as EX_CONFIG: a fault of the
-    // configuration, never one init counts toward a rollback of the release (REVIEW28 B5-4, X-AR4-1)
-    let mut cfg = NodeToml::parse(
-        &std::fs::read_to_string(&a.node_toml)
-            .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
-    )
-    .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?;
+    let mut cfg = load_node_toml(&a.node_toml)?;
     let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(

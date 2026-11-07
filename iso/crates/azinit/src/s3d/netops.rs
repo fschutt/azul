@@ -380,7 +380,7 @@ pub fn status() -> Option<NetStatus> {
 
 /// What the loop remembers between passes.
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     /// The peers file last written.
     peers: Option<String>,
     /// init's status last read (the events are its changes).
@@ -389,6 +389,46 @@ struct Seen {
     peers_error: Option<String>,
     /// Why init's status file was last not read (said once).
     status_error: Option<String>,
+}
+
+/// The block's peers for init's firewall, left in `path` ([`PEERS_FILE`]) when they changed since
+/// `seen` last wrote them: never while the snapshot names no nodes yet (the boot set from
+/// node.toml stays). A write that fails is said once for each reason, and tried again at the next
+/// pass.
+pub(crate) fn leave_peers(
+    path: &std::path::Path,
+    snap: &ControlSnapshot,
+    me: i64,
+    seen: &mut Seen,
+) {
+    if snap.nodes.is_empty() {
+        return;
+    }
+    let body = peers_body(&azlin_proto::netops::peers_of(snap, me));
+    if seen.peers.as_deref() == Some(body.as_str()) {
+        return;
+    }
+    match crate::util::durable::DurableFile::secret(path).replace(body.as_bytes()) {
+        Ok(()) => {
+            seen.peers = Some(body);
+            seen.peers_error = None;
+        }
+        Err(e) => {
+            let e = e.to_string();
+            if seen.peers_error.as_deref() != Some(e.as_str()) {
+                log::warn!(target: "azlin::firewall", "{}: {e}; init's firewall keeps the peers it has", path.display());
+            }
+            seen.peers_error = Some(e);
+        }
+    }
+}
+
+/// init's status in the file `path` ([`STATUS_FILE`]): a small regular file, read as a
+/// [`NetStatus`].
+pub(crate) fn read_status_in(path: &std::path::Path) -> Result<NetStatus, String> {
+    let bytes = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES.get())
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice::<NetStatus>(&bytes).map_err(|e| e.to_string())
 }
 
 /// One pass over the latest control snapshot.
@@ -405,34 +445,10 @@ fn tick(node: &Node, seen: &mut Seen) {
     if super::platform::Platform::current().is_process() {
         return;
     }
-    // the block's peers for init's firewall: written when they changed, never empty while the
-    // snapshot names no nodes yet (the boot set from node.toml stays)
-    if !st.snap.nodes.is_empty() {
-        let body = peers_body(&azlin_proto::netops::peers_of(&st.snap, me));
-        if seen.peers.as_deref() != Some(body.as_str()) {
-            let path = std::path::Path::new(PEERS_FILE);
-            match crate::util::durable::DurableFile::secret(path).replace(body.as_bytes()) {
-                Ok(()) => {
-                    seen.peers = Some(body);
-                    seen.peers_error = None;
-                }
-                Err(e) => {
-                    let e = e.to_string();
-                    if seen.peers_error.as_deref() != Some(e.as_str()) {
-                        log::warn!(target: "azlin::firewall", "{PEERS_FILE}: {e}; init's firewall keeps the peers it has");
-                    }
-                    seen.peers_error = Some(e);
-                }
-            }
-        }
-    }
+    leave_peers(std::path::Path::new(PEERS_FILE), &st.snap, me, seen);
     // init's status: events for its changes, the latest for /admin/status. A file that does not
     // read is said once (it used to be passed over in silence, keeping the last state shown)
-    let path = std::path::Path::new(STATUS_FILE);
-    let read = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES.get())
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice::<NetStatus>(&b).map_err(|e| e.to_string()));
-    let status = match read {
+    let status = match read_status_in(std::path::Path::new(STATUS_FILE)) {
         Ok(s) => {
             seen.status_error = None;
             s
