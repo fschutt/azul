@@ -22,11 +22,12 @@ use std::sync::atomic::Ordering;
 
 use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{Row, Stmt};
+use azlin_proto::hrana::{Client, HttpPost, Row, Stmt};
 use azlin_proto::s3req::S3Client;
 use azlin_proto::time::{day_start, ymd};
 
 use super::Node;
+use crate::util::exclusive::Running;
 use crate::util::now;
 
 /// Raw rows are kept this many days.
@@ -39,6 +40,25 @@ const DAY: i64 = 86_400;
 /// Raw events read at once: with each message at most [`azlin_proto::stmts::EVENT_MESSAGE_MAX`],
 /// a page stays under sqld's 10 MB answer (it was 4,000 rows of any size).
 const BATCH: i64 = 1000;
+
+/// The key under which a pass of the rows' compaction is single flight
+/// ([`super::leader_jobs::LeaderJobs::begin`]): the daily loop and `POST /admin/compact` take it,
+/// and [`compact`] takes the guard as the proof that one of them did (REVIEW28 B3-9).
+pub const ROWS: &str = "rows_compaction";
+
+/// Writes the statements of one fold - the rollups, the archive row and the delete of the raw rows
+/// they replace - as ONE transaction (ARCH28 RF23, REVIEW28 B3-9). They were an `execute_many`,
+/// "each independently (no transaction)": a timeout or an sqld restart between the upserts
+/// (`count = count + excluded.count`) and the delete left the raw rows to be folded again, and
+/// the day's `event_rollups.count` and `stats_rollups.requests/errors` doubled for them. Now the
+/// fold happens whole or not at all, and the next pass finds the rows it left.
+async fn commit_fold<H: HttpPost>(client: &Client<H>, stmts: &[Stmt]) -> Result<(), String> {
+    client
+        .transaction(stmts)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
 /// What one compaction pass did. The daily loop logs it, and `POST /admin/compact` returns it:
 /// the shared type the harness reads (ARCH27 RF1).
@@ -140,10 +160,13 @@ pub fn fold_day_now(day: &str, last_day: &str, batch_full: bool, days_in_batch: 
 /// Rows of `block_stats` / `disk_health` read at once.
 const PAGE: i64 = 4000;
 
-/// One compaction pass. `raw_window` overrides the 3-day raw window (test hooks only).
+/// One compaction pass. `raw_window` overrides the 3-day raw window (test hooks only). `_run` is
+/// the proof that this pass holds the rows' compaction ([`ROWS`]): the daily loop and an admin
+/// call used to run it at the same time over the same raw rows.
 pub async fn compact(
     node: &Node,
     raw_window: Option<azlin_proto::units::Secs>,
+    _run: &Running<&'static str>,
 ) -> Result<Outcome, String> {
     let raw_secs = raw_window.map(azlin_proto::units::Secs::to_i64);
     let client = node.control.client().ok_or("no control plane")?;
@@ -275,10 +298,7 @@ pub async fn compact(
             vec![],
         ));
         out.deleted_rows += ids_done.len() as u64;
-        client
-            .execute_many(&stmts)
-            .await
-            .map_err(|e| e.to_string())?;
+        commit_fold(client, &stmts).await?;
         if !batch_full {
             break;
         }
@@ -359,22 +379,20 @@ pub async fn compact(
                 args![block_id, cutoff, page_last],
             ));
             out.deleted_rows += stats.len() as u64;
-            client
-                .execute_many(&stmts)
-                .await
-                .map_err(|e| e.to_string())?;
+            commit_fold(client, &stmts).await?;
             if (stats.len() as i64) < PAGE {
                 break;
             }
             after = page_last;
         }
-        client
-            .execute_many(&[Stmt::new(
+        commit_fold(
+            client,
+            &[Stmt::new(
                 "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
                 args![block_id, t - HOURLY_DAYS.to_i64() * DAY],
-            )])
-            .await
-            .map_err(|e| e.to_string())?;
+            )],
+        )
+        .await?;
     }
 
     // 3. disk health: one row per disk and day, a page at a time. A day split over two pages
@@ -422,10 +440,7 @@ pub async fn compact(
             args![cutoff, page_last],
         ));
         out.deleted_rows += disks.len() as u64;
-        client
-            .execute_many(&stmts)
-            .await
-            .map_err(|e| e.to_string())?;
+        commit_fold(client, &stmts).await?;
         if (disks.len() as i64) < PAGE {
             break;
         }
@@ -459,17 +474,14 @@ pub async fn compact(
             args![block_id, old_day],
         ),
     ];
-    client
-        .execute_many(&stmts)
-        .await
-        .map_err(|e| e.to_string())?;
+    commit_fold(client, &stmts).await?;
     Ok(out)
 }
 
 /// Once a day (`node_config.compaction_interval_secs`), the leader compacts its block's rows: by
 /// when it last ran here ([`super::leader_jobs`]), not by the process's start.
 pub async fn compaction_loop(node: std::sync::Arc<Node>) {
-    const JOB: &str = "rows_compaction";
+    const JOB: &str = ROWS;
     loop {
         tokio::time::sleep(super::leader_jobs::look_every()).await;
         let interval = node
@@ -485,7 +497,12 @@ pub async fn compaction_loop(node: std::sync::Arc<Node>) {
         {
             continue;
         }
-        match compact(&node, None).await {
+        // an admin call running the pass now holds it: this look is skipped, the next finds the
+        // job still due (or done) by the clock
+        let Ok(run) = node.jobs.begin(ROWS, "the daily loop") else {
+            continue;
+        };
+        match compact(&node, None, &run).await {
             Ok(o) => {
                 if o.deleted_rows > 0 {
                     log::info!(
@@ -507,6 +524,114 @@ pub async fn compaction_loop(node: std::sync::Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A control database that records the requests it gets and answers every statement of a
+    /// transaction ok; `fail_at` makes the statement at that index of a transaction fail.
+    struct Recorder {
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+        fail_at: Option<usize>,
+    }
+
+    impl HttpPost for Recorder {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+        > {
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let steps = request["requests"][0]["batch"]["steps"]
+                .as_array()
+                .map_or(0, Vec::len);
+            self.requests.lock().unwrap().push(request);
+            // BEGIN, n statements, COMMIT, ROLLBACK: a step's result, or its error
+            let ok = serde_json::json!({"cols": [], "rows": [], "affected_row_count": 1});
+            let mut results = vec![ok; steps];
+            let mut errors = vec![serde_json::Value::Null; steps];
+            if let Some(i) = self.fail_at {
+                // step 0 is BEGIN
+                errors[i + 1] = serde_json::json!({"message": "disk I/O error"});
+                results[i + 1] = serde_json::Value::Null;
+            }
+            if let Some(last) = results.last_mut() {
+                // ROLLBACK runs only when something failed
+                *last = serde_json::Value::Null;
+            }
+            let answer = serde_json::json!({"results": [
+                {"type": "ok", "response": {"type": "batch", "result": {
+                    "step_results": results, "step_errors": errors}}},
+                {"type": "ok", "response": {"type": "close"}},
+            ]});
+            Box::pin(async move { Ok((200, serde_json::to_vec(&answer).unwrap())) })
+        }
+    }
+
+    fn recorder(fail_at: Option<usize>) -> (Client<Recorder>, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let db = Recorder {
+            requests: requests.clone(),
+            fail_at,
+        };
+        (Client::new(db, "libsql://db.example", None), requests)
+    }
+
+    /// REVIEW28 B3-9: a fold - the rollups' upserts and the delete of the raw rows they replace -
+    /// was an `execute_many`, each statement on its own: a failure between the upserts
+    /// (`count = count + excluded.count`) and the delete folded the same rows again and doubled
+    /// the counts. `commit_fold` sends them as one transaction (BEGIN, the statements in order,
+    /// COMMIT, and a ROLLBACK for when that fails) in one request, and a statement that fails
+    /// fails the fold. RED by reasoning: `execute_many` sends one `execute` per statement and no
+    /// BEGIN, so the first assertion on the request's kind fails.
+    #[tokio::test]
+    async fn b3_9_a_fold_is_one_transaction_that_a_failing_statement_fails_whole() {
+        let fold = vec![
+            Stmt::new(
+                "insert into event_rollups(day) values(?)",
+                args!["2026-11-01"],
+            ),
+            Stmt::new(
+                "insert into event_rollups(day) values(?)",
+                args!["2026-11-02"],
+            ),
+            Stmt::new("delete from node_events where id in (1,2,3)", vec![]),
+        ];
+        let (client, requests) = recorder(None);
+        commit_fold(&client, &fold).await.unwrap();
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1, "one request for the whole fold");
+        let batch = &sent[0]["requests"][0];
+        assert_eq!(
+            batch["type"], "batch",
+            "a transaction, not one execute per statement"
+        );
+        let sql: Vec<&str> = batch["batch"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["stmt"]["sql"].as_str().unwrap())
+            .collect();
+        assert!(sql[0].starts_with("BEGIN"), "{sql:?}");
+        assert_eq!(
+            &sql[1..4],
+            [
+                "insert into event_rollups(day) values(?)",
+                "insert into event_rollups(day) values(?)",
+                "delete from node_events where id in (1,2,3)",
+            ]
+        );
+        assert_eq!(&sql[4..], ["COMMIT", "ROLLBACK"], "{sql:?}");
+        drop(sent);
+        // the delete fails: the fold fails, and its upserts are not left to be counted twice
+        let (client, _) = recorder(Some(2));
+        let failed = commit_fold(&client, &fold).await;
+        assert!(
+            failed.as_ref().is_err_and(|e| e.contains("disk I/O error")),
+            "{failed:?}"
+        );
+    }
 
     #[test]
     fn a_day_with_more_events_than_a_batch_is_folded_in_parts_not_skipped_for_ever() {

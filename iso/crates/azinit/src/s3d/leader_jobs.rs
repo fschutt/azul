@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::util::durable::{Durable, DurableFile};
+use crate::util::exclusive::{AlreadyRunning, Exclusive, Running};
 
 /// The jobs' last runs on this server, in its state home.
 pub const FILE: &str = "leader-jobs.json";
@@ -26,16 +27,21 @@ pub fn look_every() -> Duration {
     Duration::from_secs(super::Intervals::AS_BUILT.leader_jobs)
 }
 
-/// The jobs' last runs ([`FILE`]).
+/// The jobs' last runs ([`FILE`]), and which of them run now.
 #[derive(Debug)]
 pub struct LeaderJobs {
     kept: Durable<BTreeMap<String, i64>>,
+    /// The jobs running on this server now, by name: a job takes its name before its first look
+    /// and the guard ends the run, so the daily loop and an admin call cannot run one at once
+    /// (REVIEW28 B3-9; the file above knows only when jobs ended).
+    running: Exclusive<&'static str>,
 }
 
 impl Default for LeaderJobs {
     fn default() -> Self {
         LeaderJobs {
             kept: Durable::memory(BTreeMap::new()),
+            running: Exclusive::new(),
         }
     }
 }
@@ -52,7 +58,24 @@ impl LeaderJobs {
                 "{why}: the daily jobs run at their next look"
             );
         }
-        LeaderJobs { kept }
+        LeaderJobs {
+            kept,
+            running: Exclusive::new(),
+        }
+    }
+
+    /// Takes `job` for a run by `who`, or says who has it. Whoever runs a job holds the guard for
+    /// the whole run; a second start is refused, not queued.
+    ///
+    /// # Errors
+    ///
+    /// [`AlreadyRunning`] with the holder's name while the job runs.
+    pub fn begin(
+        &self,
+        job: &'static str,
+        who: &str,
+    ) -> Result<Running<&'static str>, AlreadyRunning> {
+        self.running.begin(job, who)
     }
 
     /// Whether `job` is due at `now` with `interval` seconds between runs: it never ran here, or
@@ -94,6 +117,24 @@ impl LeaderJobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REVIEW28 B3-9: the daily loop and `POST /admin/compact` could run the rows' compaction at the
+    /// same time over the same raw rows. A job is taken by one run at a time; the refusal says who
+    /// has it; another job is free; the run's end (the guard's drop) frees it. RED by reasoning:
+    /// `begin` does not exist on the old code, where nothing stopped the second run.
+    #[test]
+    fn b3_9_a_daily_job_runs_once_at_a_time() {
+        let jobs = LeaderJobs::default();
+        let loop_run = jobs.begin("rows_compaction", "the daily loop").unwrap();
+        let admin = jobs.begin("rows_compaction", "an admin call").unwrap_err();
+        assert_eq!(admin.who, "the daily loop");
+        assert!(
+            jobs.begin("cold_export", "the daily loop").is_ok(),
+            "another job"
+        );
+        drop(loop_run);
+        assert!(jobs.begin("rows_compaction", "an admin call").is_ok());
+    }
 
     /// DURABLE27 round 2 (a K4 pattern): the daily jobs ran by the clock of the process's start. A
     /// restart lost when they last ran; now the last run is kept and a job is due once its interval

@@ -1417,7 +1417,18 @@ async fn dispatch(
                     "text/plain",
                 );
             }
-            match super::compaction::compact(&node, raw_secs).await {
+            // one pass at a time: the daily loop may be running it (REVIEW28 B3-9)
+            let run = match node.jobs.begin(super::compaction::ROWS, "an admin call") {
+                Ok(run) => run,
+                Err(held) => {
+                    return reply(
+                        StatusCode::CONFLICT,
+                        format!("the rows' compaction is running already ({})\n", held.who),
+                        "text/plain",
+                    );
+                }
+            };
+            match super::compaction::compact(&node, raw_secs, &run).await {
                 Ok(o) => reply(
                     StatusCode::OK,
                     serde_json::to_string(&o).unwrap_or_default(),

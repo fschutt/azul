@@ -601,7 +601,6 @@ const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/testing/image_store.rs", EXECUTE_MANY, 1, "safe: the harness stores one chunk at a time"),
     Allow::exactly("iso/crates/azinit/src/init/logship.rs", EXECUTE_MANY, 2, "independent on purpose: the shipped log rows and the retention deletes (each row stands alone; the cursor moves only when the batch went through)"),
     Allow::exactly("iso/crates/azinit/src/s3d/coldexport.rs", EXECUTE_MANY, 2, "convert: the cold bundle's row and its uploaded mark (257): one Tx (coldexport); safe: a batch of one (477)"),
-    Allow::exactly("iso/crates/azinit/src/s3d/compaction.rs", EXECUTE_MANY, 5, "convert: the archive rows and the deletes of a page are one Tx (compaction); one site is a batch of one"),
     Allow::exactly("iso/crates/azinit/src/s3d/control.rs", EXECUTE_MANY, 1, "safe: the poll's reads in one pipeline"),
     Allow::exactly("iso/crates/azinit/src/s3d/disklife.rs", EXECUTE_MANY, 2, "independent on purpose: the disk rows of one round (each stands alone, the next round repeats them); safe: a batch of one (the burn-in record)"),
     Allow::exactly("iso/crates/azinit/src/s3d/status.rs", EXECUTE_MANY, 3, "independent on purpose: one signal statement of the heartbeat (a request of its own: a column an older database lacks fails it alone), the report's rows (each stands alone, the next beat repeats them and a failed report goes back whole) and the queued events (each row once, insert or ignore)"),
