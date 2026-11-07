@@ -884,9 +884,18 @@ fn classify(e: std::io::Error, room: Option<Room>) -> std::io::Error {
 /// One snapshot of meta.db as a file in `snap_dir`, recorded as the current one. Nothing is
 /// written when it cannot fit ([`snapshot_room`]).
 fn build_snapshot_file(me: &StateMachine) -> std::io::Result<SnapInfo> {
+    build_snapshot_file_with(me, room)
+}
+
+/// [`build_snapshot_file`] with the room of a directory told by `room_of`: the filesystem's, or a
+/// test's own (the full disk and the missing inodes of a unit test).
+fn build_snapshot_file_with(
+    me: &StateMachine,
+    room_of: impl Fn(&Path) -> Option<Room>,
+) -> std::io::Result<SnapInfo> {
     let db_len = std::fs::metadata(&me.db_path).map(|m| m.len()).unwrap_or(0);
-    snapshot_room(db_len, room(&me.snap_dir))?;
-    build_snapshot_file_in(me).map_err(|e| classify(e, room(&me.snap_dir)))
+    snapshot_room(db_len, room_of(&me.snap_dir))?;
+    build_snapshot_file_in(me).map_err(|e| classify(e, room_of(&me.snap_dir)))
 }
 
 fn build_snapshot_file_in(me: &StateMachine) -> std::io::Result<SnapInfo> {
@@ -1406,6 +1415,111 @@ mod tests {
         };
         assert!(every >= 50_000, "a snapshot every {every} entries");
         assert!(c.replication_lag_threshold > every);
+    }
+
+    /// REVIEW28 B5-TS3: no unit test reached `StorageFull` through the mapping production uses,
+    /// and the chaos run `meta-ssd-full` passed while a SQLite `CannotOpen` (ENOSPC on a create)
+    /// went unmapped. `meta_io` keeps SQLite's `DiskFull` as `StorageFull` (so a snapshot build
+    /// waits for room), and leaves any other code to `classify`, which has the room to judge by.
+    #[test]
+    fn b5_ts3_meta_io_keeps_a_full_disk_as_storage_full_and_nothing_else() {
+        use rusqlite::ffi;
+        let sql = |code: std::os::raw::c_int| {
+            MetaError::Sql(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
+        };
+        assert_eq!(
+            meta_io(sql(ffi::SQLITE_FULL)).kind(),
+            std::io::ErrorKind::StorageFull
+        );
+        for other in [ffi::SQLITE_CANTOPEN, ffi::SQLITE_IOERR, ffi::SQLITE_BUSY] {
+            assert_ne!(
+                meta_io(sql(other)).kind(),
+                std::io::ErrorKind::StorageFull,
+                "code {other}: only a full disk is a full disk"
+            );
+        }
+        assert_ne!(
+            meta_io(MetaError::Encoding("x".into())).kind(),
+            std::io::ErrorKind::StorageFull
+        );
+    }
+
+    /// The error of a snapshot build that failed.
+    fn failed(r: std::io::Result<SnapInfo>) -> std::io::Error {
+        match r {
+            Err(e) => e,
+            Ok(built) => panic!("the snapshot was built: {}", built.file),
+        }
+    }
+
+    /// REVIEW28 B5-TS3, through the function production calls: a snapshot build on a filesystem
+    /// that says it has no room (bytes, or inodes) answers `StorageFull` and has written nothing
+    /// (no `building.db`): the build waits instead of filling the disk. The same build with room
+    /// writes the snapshot. A directory the build cannot create its file in (SQLite: `CannotOpen`)
+    /// is a full disk when the filesystem has no room and stays an error when it has.
+    #[tokio::test]
+    async fn b5_ts3_a_snapshot_build_without_room_is_a_full_disk_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snaps")).unwrap();
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        let none = |bytes: u64, inodes: Option<u64>| move |_: &Path| Some(Room { bytes, inodes });
+        for (what, room_of) in [
+            ("no bytes", none(0, Some(1000))),
+            ("no inodes", none(100 << 30, Some(0))),
+        ] {
+            let e = failed(build_snapshot_file_with(&sm, room_of));
+            assert_eq!(e.kind(), std::io::ErrorKind::StorageFull, "{what}: {e}");
+            assert!(
+                !dir.path().join("snaps").join("building.db").exists(),
+                "{what}: a snapshot was started on a full disk"
+            );
+        }
+        let built = build_snapshot_file_with(&sm, none(100 << 30, Some(1_000_000))).unwrap();
+        assert_eq!(built.meta.last_log_id.map(|l| l.index), Some(2));
+        // a build whose file cannot be made: SQLite says CannotOpen, the room says what it was
+        let mut gone =
+            StateMachine::open(&dir.path().join("m2.db"), &dir.path().join("snaps2")).unwrap();
+        gone.apply(vec![entry(1, "k1")]).await.unwrap();
+        std::fs::remove_dir_all(dir.path().join("snaps2")).unwrap();
+        // the precondition passes (room is told as roomy for the check, as the filesystem would
+        // have said before the disk filled), then the create fails; the room asked again says none
+        let calls = std::cell::Cell::new(0);
+        let filling = |_: &Path| {
+            calls.set(calls.get() + 1);
+            Some(if calls.get() == 1 {
+                Room {
+                    bytes: 100 << 30,
+                    inodes: Some(1_000_000),
+                }
+            } else {
+                Room {
+                    bytes: 0,
+                    inodes: Some(1_000_000),
+                }
+            })
+        };
+        let e = failed(build_snapshot_file_with(&gone, filling));
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::StorageFull,
+            "a create that fails on a filesystem with no room is a full disk, not a stop: {e}"
+        );
+        // the same failure with room left stays an error that stops the core
+        let roomy = |_: &Path| {
+            Some(Room {
+                bytes: 100 << 30,
+                inodes: Some(1_000_000),
+            })
+        };
+        let e = failed(build_snapshot_file_with(&gone, roomy));
+        assert_ne!(
+            e.kind(),
+            std::io::ErrorKind::StorageFull,
+            "a permissions fault must not read as a full disk for ever: {e}"
+        );
     }
 
     #[tokio::test]
