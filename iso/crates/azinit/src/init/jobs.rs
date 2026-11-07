@@ -39,14 +39,19 @@ pub enum Reply {
     AfterBoot(Option<Pending>),
 }
 
-/// How long a job may run before the loop says so (once).
+/// How long a job may run before the loop says so, and how often it says so again while the job
+/// runs: a worker parked by a disk that hangs is the node's state to tell, not one line at 300 s
+/// (X-DELTA-NODE-INIT-9).
 const SLOW: Duration = Duration::from_secs(300);
+const SLOW_AGAIN: Duration = Duration::from_secs(60);
 
 /// The jobs of the main loop: at most one at a time.
 pub struct Jobs {
     worker: &'static DiskWorker,
-    /// The job in flight and whether its slowness was said.
-    inflight: Option<(Ticket<Reply>, bool)>,
+    /// The job in flight and when its slowness was last said (none: not yet).
+    inflight: Option<(Ticket<Reply>, Option<Instant>)>,
+    /// How long a job may run before it is said to be slow, and how often it is said again.
+    slow: (Duration, Duration),
     /// Formats that ended and still wait for their disk to be mounted and answered.
     formatted: VecDeque<(Running, bool)>,
     /// When the busy worker was last said to be busy.
@@ -59,9 +64,41 @@ impl Jobs {
         Jobs {
             worker,
             inflight: None,
+            slow: (SLOW, SLOW_AGAIN),
             formatted: VecDeque::new(),
             busy_said: None,
         }
+    }
+
+    /// The jobs of the loop, saying a job slow after `slow` and again every `again` (a test's own).
+    #[cfg(test)]
+    fn saying_slow_after(worker: &'static DiskWorker, slow: Duration, again: Duration) -> Jobs {
+        Jobs {
+            slow: (slow, again),
+            ..Jobs::new(worker)
+        }
+    }
+
+    /// What to say about the job in flight if it has run too long and the last word on it is old
+    /// enough (the first time it is also the boot status' newest error): the sentence, once per
+    /// `again`.
+    fn slow_said(&mut self) -> Option<String> {
+        let (slow, again) = self.slow;
+        let (ticket, said) = self.inflight.as_mut()?;
+        if ticket.age() <= slow || said.is_some_and(|t| t.elapsed() < again) {
+            return None;
+        }
+        let first = said.is_none();
+        *said = Some(Instant::now());
+        let line = format!(
+            "disk work: {} has run for {} s (a disk that hangs?); init goes on without it, and the disk work waits for it",
+            ticket.what(),
+            ticket.age().as_secs()
+        );
+        if first {
+            super::status::note_error(&line);
+        }
+        Some(line)
     }
 
     /// Whether no job is in flight: the loop may start one.
@@ -71,7 +108,7 @@ impl Jobs {
 
     /// The answer of the job in flight if it is there. A job that panicked is said and gone.
     pub fn poll(&mut self) -> Option<Reply> {
-        let (ticket, slow_said) = self.inflight.as_mut()?;
+        let (ticket, _) = self.inflight.as_mut()?;
         match ticket.poll() {
             Poll::Ready(reply) => {
                 self.inflight = None;
@@ -83,13 +120,8 @@ impl Jobs {
                 None
             }
             Poll::Pending => {
-                if !*slow_said && ticket.age() > SLOW {
-                    *slow_said = true;
-                    initwarn!(
-                        "disk work: {} has run for {} s (a disk that hangs?); init goes on without it",
-                        ticket.what(),
-                        ticket.age().as_secs()
-                    );
+                if let Some(line) = self.slow_said() {
+                    initwarn!("{line}");
                 }
                 None
             }
@@ -104,7 +136,7 @@ impl Jobs {
         }
         match self.worker.submit(what, job) {
             Ok(ticket) => {
-                self.inflight = Some((ticket, false));
+                self.inflight = Some((ticket, None));
                 true
             }
             Err(why) => {
@@ -255,6 +287,43 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(1), "the loop waited");
         release.send(()).unwrap();
         assert_eq!(until(|| jobs.poll()), Reply::Changes);
+    }
+
+    /// X-DELTA-NODE-INIT-9: a worker parked by a disk that hangs said so once, at 300 s, and then
+    /// never again - nothing in the boot status or the log said the rollback, the hand-over and the
+    /// reconcilers were waiting. The loop says it when the job has run too long, puts it in the boot
+    /// status the first time, and says it again at every interval while the job runs; a job that
+    /// ends stops it. (The times are the test's own; the loop's are 300 s and 60 s.)
+    #[test]
+    fn x_delta_node_init_9_a_parked_worker_is_said_again_at_every_interval() {
+        let mut jobs = Jobs::saying_slow_after(
+            worker(),
+            Duration::from_millis(60),
+            Duration::from_millis(80),
+        );
+        assert_eq!(jobs.slow_said(), None, "no job, nothing to say");
+        let (release, hang) = std::sync::mpsc::channel::<()>();
+        assert!(jobs.submit("the ESP's remount", move || {
+            let _ = hang.recv();
+            Reply::Changes
+        }));
+        assert_eq!(jobs.slow_said(), None, "not yet slow");
+        std::thread::sleep(Duration::from_millis(100));
+        let first = jobs.slow_said().expect("slow: said");
+        assert!(
+            first.contains("the ESP's remount") && first.contains("has run for"),
+            "{first}"
+        );
+        assert_eq!(jobs.slow_said(), None, "once per interval");
+        std::thread::sleep(Duration::from_millis(100));
+        let again = jobs.slow_said().expect("the job still runs: said again");
+        assert!(again.contains("the ESP's remount"), "{again}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(jobs.slow_said().is_some(), "and again");
+        // the job ends: nothing more to say, and the next job starts its own count
+        release.send(()).unwrap();
+        assert_eq!(until(|| jobs.poll()), Reply::Changes);
+        assert_eq!(jobs.slow_said(), None);
     }
 
     /// A job that panics is said and gone: the loop is idle again.

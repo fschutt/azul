@@ -600,7 +600,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     // each side ESP is flushed alone before it goes (the booted one is, when the hold is dropped):
     // the files are fsynced already, and a flush of every disk waits for the dead one
     for at in side {
-        if let Err(e) = super::sys::syncfs(&at) {
+        if let Err(e) = super::sys::syncfs_bounded(&at, ESP_MOUNT_LIMIT) {
             crate::initwarn!("{at}: flush: {e}");
         }
         if let Err(e) = super::sys::umount(&at) {

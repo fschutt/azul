@@ -55,11 +55,30 @@ fn sync() {
 
 /// Flushes the file system `path` is on, and only it (REVIEW28 B7-16: the global [`sync`] waits
 /// for every mounted disk, and one that cannot flush held PID 1's main loop for good). The caller
-/// bounds it ([`run_bounded`]).
+/// bounds it: [`syncfs_bounded`], or the ESP's hold (`upgrade::EspRw`), which bounds its own flush.
 pub fn syncfs(path: &str) -> io::Result<()> {
     let dir = std::fs::File::open(path)?;
     rustix::fs::syncfs(&dir)?;
     Ok(())
+}
+
+/// [`syncfs`] on a thread of its own, waited for at most `limit` ([`run_bounded`], keyed by the
+/// mount): a flush that hangs is an error that says so, and the next flush of the same mount is
+/// refused at once while it does (X-DELTA-NODE-INIT-9: the side ESPs' flush of a node.toml change
+/// was unbounded on the disk worker).
+pub fn syncfs_bounded(path: &str, limit: std::time::Duration) -> io::Result<()> {
+    let target = path.to_string();
+    match run_bounded(&format!("flush:{path}"), "flush", limit, move || {
+        syncfs(&target)
+    }) {
+        Bounded::Done(done) => done,
+        other => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            other
+                .unanswered(&format!("the flush of {path}"), limit)
+                .unwrap_or_else(|| format!("the flush of {path} did not answer")),
+        )),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

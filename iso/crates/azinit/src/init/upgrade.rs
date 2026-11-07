@@ -89,11 +89,21 @@ fn esp() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
+/// How long the ESP's remount or flush may take before the caller goes on without it: a dying boot
+/// disk (or an iDRAC virtual-media FAT disk) sleeps in the kernel for minutes, and these two calls
+/// ran unbounded on the disk worker, under the hold's lock - the worker was parked for the rest of
+/// the boot, and with it the rollback, the hand-over, node.toml changes, the end of a format and the
+/// reconcilers, while nothing said so but one line at 300 s (X-DELTA-NODE-INIT-9).
+const ESP_CALL_LIMIT: Duration = Duration::from_secs(60);
+
 /// Shares the ESP's read-write mount between its writers: the promotion thread, the main loop's
 /// staging of a new kernel, and node.toml changes. The ESP is read-write while anyone holds it and
 /// goes back to read-only, synced, when the last holder lets go. FAT has no journal, so keeping it
 /// read-only otherwise protects it from a crash in the middle of a write. A read-only remount that
-/// fails is logged and tried again at the next release.
+/// fails is logged and tried again at the next release. The remount and the flush are bounded
+/// ([`ESP_CALL_LIMIT`], `sys::run_bounded` keyed by the hold's own key): a call that hangs is a
+/// failed hold or a warning, the next call for the same key is refused at once while it hangs, and
+/// the writers' own FAT writes are the only unbounded step left.
 pub struct EspRw {
     /// How many [`EspHold`]s are alive, and whether the ESP is mounted read-write now.
     state: std::sync::Mutex<(u32, bool)>,
@@ -102,6 +112,8 @@ pub struct EspRw {
     remount: fn(bool) -> std::io::Result<()>,
     /// Flushes the ESP's file system when the last holder lets go: [`esp_flush`], a fake in the tests.
     flush: fn() -> std::io::Result<()>,
+    /// How long a remount or a flush may take.
+    limit: Duration,
 }
 
 /// A hold of the ESP read-write; dropping it lets go.
@@ -124,6 +136,34 @@ impl EspRw {
             state: std::sync::Mutex::new((0, false)),
             remount,
             flush,
+            limit: ESP_CALL_LIMIT,
+        }
+    }
+
+    /// [`EspRw`] with `limit` for its remount and flush (a test's own).
+    #[cfg(test)]
+    const fn within(mut self, limit: Duration) -> EspRw {
+        self.limit = limit;
+        self
+    }
+
+    /// `call` on a thread of its own, waited for at most the hold's limit: its answer, or why there
+    /// is none (it hangs, or an earlier call of this hold still hangs).
+    fn bounded(
+        &self,
+        what: &str,
+        call: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        // (a key per hold: the ESP's, or a test's own)
+        let key = format!("esp@{:p}:{what}", self);
+        match sys::run_bounded(&key, "esp", self.limit, call) {
+            sys::Bounded::Done(done) => done,
+            other => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                other
+                    .unanswered(&format!("the ESP's {what}"), self.limit)
+                    .unwrap_or_else(|| format!("the ESP's {what} did not answer")),
+            )),
         }
     }
 
@@ -136,7 +176,8 @@ impl EspRw {
         let mut st = self.state();
         let (holders, rw) = *st;
         if holders == 0 && !rw {
-            (self.remount)(true)?;
+            let remount = self.remount;
+            self.bounded("remount", move || remount(true))?;
             st.1 = true;
         }
         st.0 = holders.saturating_add(1);
@@ -151,10 +192,11 @@ impl EspRw {
         }
         // The last holder left: flush the ESP's file system - not every disk's (a disk that cannot
         // flush held PID 1 for good, REVIEW28 B7-16) - then go read-only.
-        if let Err(e) = (self.flush)() {
+        let (flush, remount) = (self.flush, self.remount);
+        if let Err(e) = self.bounded("flush", flush) {
             initwarn!("the ESP did not flush: {e}");
         }
-        match (self.remount)(false) {
+        match self.bounded("remount", move || remount(false)) {
             Ok(()) => st.1 = false,
             Err(e) => initwarn!("the ESP stays read-write (tried again at the next release): {e}"),
         }
@@ -2340,5 +2382,63 @@ mod tests {
             esp_evidence(Some(d.path())).is_err(),
             "an unreadable signed floor refuses everything"
         );
+    }
+
+    static REMOUNT_HANGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    /// A remount of a dying boot disk: sleeps in the kernel until the test lets it go.
+    fn hanging_remount(_rw: bool) -> std::io::Result<()> {
+        while REMOUNT_HANGS.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    /// X-DELTA-NODE-INIT-9: the ESP's remount ran unbounded on the disk worker, under the hold's
+    /// lock; a boot disk that hung in D state parked the worker for the rest of the boot (the
+    /// rollback of a crash-looping release, a hand-over, a node.toml change, the end of a format and
+    /// the reconcilers all wait on it), the watchdog was fed all the same, and docs said the calls
+    /// were bounded. The hold's remount is bounded now: a hold that cannot get the ESP read-write is
+    /// an error after the limit, the next hold is refused AT ONCE while the first call hangs (one
+    /// stuck thread, not one per request), and the flush is bounded the same way.
+    #[test]
+    fn x_delta_node_init_9_a_remount_that_hangs_costs_the_limit_once_and_then_nothing() {
+        static ESP_HANG: EspRw = EspRw::new(hanging_remount).within(Duration::from_millis(150));
+        REMOUNT_HANGS.store(true, std::sync::atomic::Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let first = ESP_HANG.hold();
+        let first = first.err().expect("a remount that hangs is no hold");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the worker was parked for {:?}",
+            began.elapsed()
+        );
+        assert_eq!(first.kind(), std::io::ErrorKind::TimedOut);
+        assert!(first.to_string().contains("remount"), "{first}");
+        // the next request does not wait for the same hung call
+        let again = std::time::Instant::now();
+        let second = ESP_HANG.hold().err().expect("still hung");
+        assert!(
+            again.elapsed() < Duration::from_millis(100),
+            "refused at once, not another wait: {:?}",
+            again.elapsed()
+        );
+        assert!(
+            second.to_string().contains("still hangs") || second.to_string().contains("remount"),
+            "{second}"
+        );
+        // the disk answers at last: its thread returns, and the ESP can be held again
+        REMOUNT_HANGS.store(false, std::sync::atomic::Ordering::SeqCst);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let held = loop {
+            match ESP_HANG.hold() {
+                Ok(h) => break h,
+                Err(_) if std::time::Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("the ESP is never held again: {e}"),
+            }
+        };
+        drop(held);
     }
 }

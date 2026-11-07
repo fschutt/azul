@@ -19,9 +19,11 @@
 //! A worker that could not start is a worker that refuses every job ([`Refusal::NoThread`]): the
 //! node runs without disk work and says so, never panics.
 //!
-//! The calls inside a job that can hang for good (a probe, a mount) are still `sys::run_bounded`'s,
-//! keyed by device and mount point: the worker is where the main thread's disk work runs, not a
-//! replacement for the bound on each call.
+//! The calls inside a job that can hang for good (a probe, a mount, the ESP's remount and flush)
+//! are still `sys::run_bounded`'s, keyed by device and mount point: the worker is where the main
+//! thread's disk work runs, not a replacement for the bound on each call. What is not bounded - the
+//! writes of a file to the ESP's FAT - parks the worker for as long as the disk hangs; the loop says
+//! so every minute ([`super::jobs`], X-DELTA-NODE-INIT-9).
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
