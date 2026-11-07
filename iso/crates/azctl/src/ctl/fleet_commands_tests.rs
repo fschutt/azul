@@ -76,3 +76,42 @@ fn m9_the_steps_of_a_bucket_move_are_the_runs_in_order() {
     assert!(steps[2].contains(&format!("{} s", freeze_secs("trial"))));
     assert!(steps[5].contains("--to b2 --finish"), "{}", steps[5]);
 }
+
+/// X-DELTA-OPS-CMD-1: a sweep that is done deletes its freeze knob by compare-and-delete. It
+/// deleted it by its key, so a sweep that outlived a `--finish` took the knob of a NEWER move of
+/// the same bucket with it (the newer move's writers then ran unfrozen). The knob of another move
+/// stays; its own goes.
+#[test]
+fn x_delta_ops_cmd_1_a_done_sweep_deletes_its_own_freeze_knob_and_not_a_newer_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let knob = azlin_proto::control::bucket_freeze_key("d-x");
+        let held = || async {
+            ctl.client
+                .query(
+                    "select value from node_config where key = ?",
+                    args![knob.clone()],
+                )
+                .await
+                .unwrap()
+                .first()
+                .map(|r| r.str("value"))
+        };
+        // a newer move of the bucket froze it again: block 3, at 2000
+        let newer = azlin_proto::control::bucket_freeze_value(3, 2000);
+        ctl.client
+            .execute(
+                "insert into node_config(key, value) values(?, ?)",
+                args![knob.clone(), newer.clone()],
+            )
+            .await
+            .unwrap();
+        // the old sweep (block 1, frozen at 1000) finishes: the newer move's knob stays
+        end_sweep(&ctl, &knob, 1, 1000).await;
+        assert_eq!(held().await.as_deref(), Some(newer.as_str()));
+        // the newer move's own sweep finishes: its knob goes
+        end_sweep(&ctl, &knob, 3, 2000).await;
+        assert_eq!(held().await, None);
+    });
+}

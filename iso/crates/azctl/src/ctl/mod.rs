@@ -4988,7 +4988,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 BucketCmd::Sweep { name } => {
-                    let swept = fleet::run_pending_sweep(&ctl, &name).await?;
+                    // under the lease the command table names for it (X-DELTA-OPS-CMD-1)
+                    let swept = fleet::bucket_sweep(&ctl, &name).await?;
                     let summary = if swept {
                         format!("the sweep of {name}'s move is done")
                     } else {

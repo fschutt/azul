@@ -2902,7 +2902,7 @@ async fn finish_purging(
     let ctl = &ops.ctl;
     // the old copy is what a pending sweep reads: it runs first, and the old copy stays while it
     // is still pending (the old block refuses the purge then too)
-    run_pending_sweep(ctl, bucket).await?;
+    run_pending_sweep(ctl, bucket, op).await?;
     let st = finish_state(ctl, bucket, yes).await?;
     let (old_block, raw) = (st.old.id, st.raw);
     let knob = format!("bucket_move:{bucket}");
@@ -3865,6 +3865,13 @@ pub fn sweep_pending(freeze: Option<(i64, i64)>, row_block: i64) -> Option<(i64,
 /// apart), each try only once every node of both blocks reads its entries. Done, the move's
 /// freeze knob goes; not done, it stays: the sweep is pending, never dropped, and the next
 /// `bucket move` of the bucket (its `--finish` too) runs it again. Why it is not done, otherwise.
+///
+/// It runs under the move's lease `op` (X-DELTA-OPS-CMD-1): its copy pass asks the lease before
+/// each batch of deletes on the destination, as the passes before the switch do, so a sweep that
+/// outlives a `--finish` (which purges the old copy the sweep reads) stops at its next batch
+/// instead of reading the emptied old copy and deleting the live destination's objects; a try
+/// that finds the lease lost ends the sweep at once, pending. The freeze knob goes only while it
+/// is still the value this sweep read (a newer move of the bucket has written its own).
 #[allow(clippy::too_many_arguments)]
 async fn sweep_until_done(
     ctl: &Ctl,
@@ -3875,6 +3882,7 @@ async fn sweep_until_done(
     mark: &(String, String),
     blocks: [i64; 2],
     freeze_knob: &str,
+    op: &Operation,
 ) -> Result<PassStats, String> {
     let mut why = String::new();
     for attempt in 1..=SWEEP_TRIES {
@@ -3884,6 +3892,11 @@ async fn sweep_until_done(
                 attempt - 1
             );
             tokio::time::sleep(std::time::Duration::from_secs(SWEEP_RETRY_SECS)).await;
+        }
+        // a lease that is not this run's any more ends the sweep: whoever holds it now owns the
+        // move, and a try of this run would only fail at its first batch
+        if let Err(lost) = op.still() {
+            return Err(lost.to_string());
         }
         if let Err(e) = move_protocol_ready(ctl, &blocks).await {
             why = e;
@@ -3896,16 +3909,12 @@ async fn sweep_until_done(
             None,
             Some(earlier_by_skew(freeze_at)),
             mark,
-            None,
+            Some(op),
         )
         .await
         {
             Ok(p) => {
-                let end = "delete from node_config where key = ?";
-                if let Err(e) = ctl.client.execute(end, args![freeze_knob]).await {
-                    // the knob runs the (done) sweep once more next time, nothing worse
-                    say!("  the knob {freeze_knob} stays ({e}): the sweep is done");
-                }
+                end_sweep(ctl, freeze_knob, blocks[0], freeze_at).await;
                 return Ok(p);
             }
             Err(e) => why = format!("{e:#}"),
@@ -3914,9 +3923,39 @@ async fn sweep_until_done(
     Err(why)
 }
 
-/// Runs the sweep of a switched move of `bucket` that is not done ([`sweep_pending`]): `false`
-/// when there is none, `true` once it is done; an error while it stays pending.
-pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str) -> anyhow::Result<bool> {
+/// The sweep is done: its freeze knob goes - only while the knob is still the value this sweep read
+/// (`source`, `freeze_at`), by compare-and-delete. A newer move of the bucket has written its own
+/// value under the same key, and that one stays (X-DELTA-OPS-CMD-1: the sweep deleted the knob by
+/// its key). A knob that cannot be deleted stays and runs the (done) sweep once more next time,
+/// nothing worse.
+async fn end_sweep(ctl: &Ctl, freeze_knob: &str, source: i64, freeze_at: i64) {
+    let end = "delete from node_config where key = ? and value = ?";
+    let mine = azlin_proto::control::bucket_freeze_value(source, freeze_at);
+    if let Err(e) = ctl.client.execute(end, args![freeze_knob, mine]).await {
+        say!("  the knob {freeze_knob} stays ({e}): the sweep is done");
+    }
+}
+
+/// `bucket sweep <bucket>`: the pending sweep of a switched move ([`run_pending_sweep`]) under the
+/// lease the command table names for it, `bucket-move:<bucket>` - the lease a move and its
+/// `--finish` hold. The arm took none, so a sweep that was paging the old copy while a second
+/// operator's `--finish` purged it read the emptied old copy and deleted the live destination's
+/// objects (X-DELTA-OPS-CMD-1). A second run is refused while the lease is held, with who holds it
+/// and until when. `false` when no sweep is pending.
+///
+/// # Errors
+/// The lease is held by another run; the sweep stays pending.
+pub async fn bucket_sweep(ctl: &Ctl, bucket: &str) -> anyhow::Result<bool> {
+    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
+    let swept = run_pending_sweep(ctl, bucket, &op).await;
+    op.end().await;
+    swept
+}
+
+/// Runs the sweep of a switched move of `bucket` that is not done ([`sweep_pending`]), under the
+/// lease `op` of the run that calls it: `false` when there is none, `true` once it is done; an
+/// error while it stays pending.
+pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str, op: &Operation) -> anyhow::Result<bool> {
     let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
     let freeze = ctl
         .rows(
@@ -3958,7 +3997,19 @@ pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str) -> anyhow::Result<bool> 
         old.id, freeze_at, new.id,
     ));
     let blocks = [old.id, new.id];
-    match sweep_until_done(ctl, &http, &sc, &dc, freeze_at, &mark, blocks, &freeze_knob).await {
+    match sweep_until_done(
+        ctl,
+        &http,
+        &sc,
+        &dc,
+        freeze_at,
+        &mark,
+        blocks,
+        &freeze_knob,
+        op,
+    )
+    .await
+    {
         Ok(p) => {
             say!(
                 "the sweep of {bucket}'s move is done: {} late write(s) carried over, {} delete(s) made on {}",
@@ -4191,7 +4242,7 @@ async fn bucket_move_held(
         .and_then(azlin_proto::control::parse_bucket_move);
     // a switched move whose sweep is not done runs it first: never dropped, and its old copy
     // (what the sweep reads) is not deleted before (OD21)
-    let swept = run_pending_sweep(ctl, bucket).await?;
+    let swept = run_pending_sweep(ctl, bucket, op).await?;
     if swept && !finish && to == src.name {
         return Ok(MoveDone::Swept);
     }
@@ -4435,7 +4486,18 @@ async fn bucket_move_held(
     // deletes since the final pass: tried until done; not done, it stays pending in the freeze's
     // knob and the next `bucket move` of the bucket runs it (never dropped, OD21)
     tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
-    let swept = sweep_until_done(ctl, &http, &sc, &dc, freeze_at, &mark, both, &freeze_knob).await;
+    let swept = sweep_until_done(
+        ctl,
+        &http,
+        &sc,
+        &dc,
+        freeze_at,
+        &mark,
+        both,
+        &freeze_knob,
+        op,
+    )
+    .await;
     match &swept {
         Ok(p) => {
             total.copied += p.copied;

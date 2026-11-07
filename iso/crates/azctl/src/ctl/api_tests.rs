@@ -524,3 +524,67 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
     assert!(f.message.contains("holds 2 rows"), "{f:?}");
 }
+
+// ---- X-DELTA-OPS-CMD-1: `bucket sweep` holds the lease its row names -----------------------------------
+
+/// `azctl bucket sweep <bucket>` through the run the CLI makes (`crate::run`) against a stand-in
+/// control database. The command table's row names the lease `bucket-move`; the arm took none, so
+/// a sweep paged the old copy of a move while a second operator's `--finish` purged it, then read
+/// the emptied old copy and deleted the live destination's objects. The lease of a move that runs
+/// now refuses the sweep ("held by another run"); once it ended, the sweep runs, finds nothing
+/// pending, and gives its own lease back.
+#[test]
+fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_its_lease() {
+    use super::super::control::Ctl;
+    use super::super::operation::{OpKind, Operation};
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    });
+    // the schema, and the lease of another run: a `bucket move d-x --finish` that is running now
+    let mover = rt.block_on(async {
+        let ctl = Ctl::with_token(&url, None, "trial");
+        ctl.apply_schema().await.unwrap();
+        Operation::begin(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .expect("the finish's lease")
+    });
+    let sweep = |what: &str| {
+        let (io, out, err) = io_in(dir.path());
+        let io = io.with_var("AZLIN_TURSO_URL", url.clone());
+        let args = ["ctl", "--env", "trial", "bucket", "sweep", "d-x"];
+        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
+        (what.to_string(), code, out.text(), err.text())
+    };
+    let (what, code, out, err) = sweep("while the move holds the lease");
+    assert_eq!(code, 1, "{what}: stdout {out:?} stderr {err:?}");
+    assert!(
+        err.contains("held by another run"),
+        "{what}: the refusal names the holder: {err:?}"
+    );
+    rt.block_on(mover.end());
+    let (what, code, out, err) = sweep("once the move ended");
+    assert_eq!(code, 0, "{what}: stdout {out:?} stderr {err:?}");
+    assert!(
+        out.contains("no move whose sweep is pending"),
+        "{what}: {out:?}"
+    );
+    // the sweep gave its own lease back: the next move of the bucket is not refused
+    rt.block_on(async {
+        let ctl = Ctl::with_token(&url, None, "trial");
+        Operation::begin(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .expect("the sweep ended its lease")
+            .end()
+            .await;
+    });
+}
