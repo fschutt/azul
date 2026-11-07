@@ -70,8 +70,24 @@ fn k11_progress_lines_and_a_failed_runs_error_carry_no_secret() {
     }
 }
 
+/// The action document `node rescue` ends with, as it prints it: the result is the rescue
+/// system's answer (REVIEW28 WO-6).
+fn printed_rescue(ip: &str, rescue: &Rescue) {
+    let mut a = out::Action::destructive(
+        "node rescue",
+        false,
+        "Boot n3 into the provider's rescue system",
+        crate::ctl::target::Targets::one(crate::ctl::target::Target::own(
+            crate::ctl::target::TargetKind::Server,
+            "server #2345003",
+        )),
+    );
+    a.finish(super::fleet::rescue_doc(ip, rescue));
+    out::emit(&a, |a| super::fleet::rescue_text(&a.result)).unwrap();
+}
+
 /// ARCH27 K11-2: `node rescue` handed the one-time root password over as a progress line. It is
-/// now the command's document: under `--json` the `password` field on stdout and nothing of it
+/// the command's document: under `--json` the `result.password` field on stdout and nothing of it
 /// on stderr (the GUI's job log); `Debug` of the provider's answer never shows it.
 #[test]
 fn k11_2_the_rescue_password_is_the_documents_never_a_progress_line() {
@@ -83,18 +99,18 @@ fn k11_2_the_rescue_password_is_the_documents_never_a_progress_line() {
     let (stdout, stderr) = (Captured::default(), Captured::default());
     let (_run, _entered) = crate::ctx::begin(crate::Io::new(stdout.clone(), stderr.clone()));
     out::set_json(true);
-    super::fleet::answer_rescue("203.0.113.12", &rescue).unwrap();
+    printed_rescue("203.0.113.12", &rescue);
     let doc: serde_json::Value = serde_json::from_str(stdout.text().trim()).unwrap();
-    assert_eq!(doc["password"], PASSWORD, "{doc}");
-    assert_eq!(doc["ip"], "203.0.113.12", "{doc}");
+    assert_eq!(doc["result"]["password"], PASSWORD, "{doc}");
+    assert_eq!(doc["result"]["ip"], "203.0.113.12", "{doc}");
     assert!(!stderr.text().contains(PASSWORD), "{}", stderr.text());
     // the SSH key alone: no password in the document
     let stdout = Captured::default();
     let (_run, _entered) = crate::ctx::begin(crate::Io::new(stdout.clone(), std::io::sink()));
     out::set_json(true);
-    super::fleet::answer_rescue("203.0.113.12", &Rescue::default()).unwrap();
+    printed_rescue("203.0.113.12", &Rescue::default());
     let doc: serde_json::Value = serde_json::from_str(stdout.text().trim()).unwrap();
-    assert!(doc["password"].is_null(), "{doc}");
+    assert!(doc["result"]["password"].is_null(), "{doc}");
 }
 
 const NEVER: &str = "k11-never-in-a-debug";

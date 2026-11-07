@@ -997,6 +997,104 @@ fn c2_4_c_a_replace_plan_says_whether_labelled_disks_are_formatted() {
     });
 }
 
+/// REVIEW28 WO-6 (M9): `node reset` answers with an action document. Its plan (`--dry-run`) reads
+/// the provider's list, names the node's own server as the target and sends nothing; the run sends
+/// the reset and says what it did. The old command returned nothing but a line on stderr, had no
+/// plan, and printed "reset sent" for a dry run's flag it ignored.
+#[test]
+fn m9_node_reset_plans_under_dry_run_and_names_its_result() {
+    with_fleet(|ctl, _cfg, api| async move {
+        let plan = fleet::reset(&ctl, &api, "n1", true, true, false)
+            .await
+            .expect("a plan");
+        assert!(
+            plan.dry_run && plan.destructive && !plan.done && plan.result.is_null(),
+            "{plan:?}"
+        );
+        assert_eq!(plan.action, "node reset");
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets[0].kind, TargetKind::Server);
+        assert_eq!(plan.targets[0].claim, Claim::Own);
+        assert!(
+            plan.targets[0].words.contains("203.0.113.10")
+                || plan.targets[0].words.contains("2345001")
+        );
+        assert!(
+            plan.summary.starts_with("Hardware reset of n1"),
+            "{}",
+            plan.summary
+        );
+        assert_eq!(plan.details["node"], "n1");
+        assert_eq!(plan.details["server"], "2345001");
+        assert_eq!(plan.details["hard"], true);
+        no_write_reached_the_provider(&api);
+        // a software reset, run
+        let run = fleet::reset(&ctl, &api, "n1", false, false, true)
+            .await
+            .expect("a run");
+        assert!(run.done && !run.dry_run && run.destructive, "{run:?}");
+        assert_eq!(
+            run.result,
+            json!({"node": "n1", "server": "2345001", "provider": "dedicated", "hard": false})
+        );
+        let calls: Vec<String> = api
+            .calls()
+            .iter()
+            .map(|c| format!("{} {}", c.method, c.path))
+            .collect();
+        assert!(
+            calls.iter().any(|c| c == "POST /reset/2345001"),
+            "{calls:?}"
+        );
+        // a node that is not in the registry is an error, plan or run
+        assert!(fleet::reset(&ctl, &api, "n9", false, true, false)
+            .await
+            .is_err());
+    });
+}
+
+/// `node rescue` the same: the plan sends nothing and says the node leaves the block; the run's
+/// result is the rescue system's answer - the address, the one-time password (a key, null when
+/// the SSH key alone lets in) and the host keys - which is the command's document, never a
+/// progress line.
+#[test]
+fn m9_node_rescue_plans_under_dry_run_and_names_its_result() {
+    with_fleet(|ctl, _cfg, api| async move {
+        let plan = fleet::rescue(&ctl, &api, "n1", None, true, false)
+            .await
+            .expect("a plan");
+        assert!(plan.dry_run && plan.destructive && !plan.done, "{plan:?}");
+        assert_eq!(plan.action, "node rescue");
+        assert_eq!(plan.targets[0].claim, Claim::Own);
+        assert!(
+            plan.steps.iter().any(|s| s.contains("leaves the block")),
+            "{:?}",
+            plan.steps
+        );
+        assert_eq!(plan.details["node"], "n1");
+        assert_eq!(plan.details["ssh_key"], false);
+        no_write_reached_the_provider(&api);
+        let run = fleet::rescue(&ctl, &api, "n1", None, false, true)
+            .await
+            .expect("a run");
+        assert!(run.done && !run.dry_run, "{run:?}");
+        assert_eq!(run.result["ip"], "203.0.113.10");
+        assert!(run.result.get("password").is_some(), "{}", run.result);
+        assert!(run.result["host_keys"].is_array(), "{}", run.result);
+        let calls: Vec<String> = api
+            .calls()
+            .iter()
+            .map(|c| format!("{} {}", c.method, c.path))
+            .collect();
+        assert!(
+            calls.iter().any(|c| c == "POST /boot/2345001/rescue"),
+            "{calls:?}"
+        );
+        // the document is the one place the password goes: the plan, which has none, names none
+        assert!(!plan.details.to_string().contains("password"));
+    });
+}
+
 /// The claim a run makes before it resets a server carries whether a node of the command sat on
 /// it: the fact `flash` lifts the script's wall with.
 #[test]

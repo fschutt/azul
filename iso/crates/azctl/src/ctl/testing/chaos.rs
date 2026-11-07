@@ -3020,7 +3020,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     "`site drain rented --move` moves the test bucket while writes continue",
                     || async {
                         let ops = ops.as_ref().ok_or("ops")?;
-                        super::super::sites::drain(ops, "rented", true, false, true)
+                        super::super::sites::drain(ops, "rented", true, false, false, true)
                             .await
                             .map_err(|e| e.to_string())?;
                         let b = ctl

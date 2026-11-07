@@ -425,7 +425,7 @@ fn no_new_arm_guards_itself_by_hand() {
             Allow::exactly(
                 "iso/crates/azctl/src/ctl/mod.rs",
                 ARM_GUARD,
-                17,
+                15,
                 STILL_GUARDS,
             ),
             Allow::exactly(

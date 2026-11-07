@@ -2452,13 +2452,15 @@ pub enum SiteCmd {
         #[arg(long, default_value_t = 50)]
         others: i64,
     },
-    /// Plans a site's drain, changing nothing; --move marks the site draining (no new buckets) and moves its buckets to the best other block, --finish deletes the old copies.
+    /// Plans a site's drain, changing nothing; --move marks the site draining (no new buckets) and moves its buckets to the best other block, --finish deletes the old copies. --dry-run plans whatever else is given.
     Drain {
         name: String,
         #[arg(long = "move")]
         do_move: bool,
         #[arg(long)]
         finish: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
     Undrain {
         name: String,
@@ -3179,6 +3181,10 @@ pub enum BucketCmd {
         to: String,
         #[arg(long)]
         finish: bool,
+        /// The plan: what would be copied and switched (or deleted with --finish), and what the
+        /// run would refuse; nothing is changed.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Finish a bucket move whose sweep is pending (`bucket list` names it; the watcher pages
     /// move-sweep-pending; AzCtl: Buckets, Finish move): runs the sweep that brings the old
@@ -4698,7 +4704,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    fleet::reset(&ctl, &api, &node, hard, yes).await?;
+                    let a = fleet::reset(&ctl, &api, &node, hard, dry_run, yes).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "reset sent to {}\n",
+                                a.result["node"].as_str().unwrap_or("")
+                            )
+                        })
+                    })?;
                 }
                 NodeCmd::Rescue {
                     node,
@@ -4707,7 +4721,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    fleet::rescue(&ctl, &api, &node, ssh_key.as_deref(), yes).await?;
+                    let a =
+                        fleet::rescue(&ctl, &api, &node, ssh_key.as_deref(), dry_run, yes).await?;
+                    out::emit(&a, |a| action_text(a, |a| fleet::rescue_text(&a.result)))?;
                 }
                 NodeCmd::Replace {
                     old,
@@ -4902,14 +4918,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
-                BucketCmd::Move { name, to, finish } => {
-                    live_guard(&cfg, &e, yes).await?;
-                    if finish {
+                BucketCmd::Move {
+                    name,
+                    to,
+                    finish,
+                    dry_run,
+                } => {
+                    // the command table asks in live before this arm runs (a plan asks nothing)
+                    let a = if dry_run {
+                        fleet::bucket_move_plan(&ctl, &name, &to, finish, yes).await?
+                    } else if finish {
                         let ops = ops_for(&cfg, &e).await?;
-                        fleet::bucket_move_finish(&ops, &name, yes).await?;
+                        fleet::bucket_finish_action(&ops, &name, yes).await?
                     } else {
-                        fleet::bucket_move(&ctl, &name, &to, finish, yes).await?;
-                    }
+                        fleet::bucket_move_action(&ctl, &name, &to, yes).await?
+                    };
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 BucketCmd::Sweep { name } => {
                     let swept = fleet::run_pending_sweep(&ctl, &name).await?;
@@ -7421,9 +7445,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     name,
                     do_move,
                     finish,
+                    dry_run,
                 } => {
-                    live_guard(&cfg, &e, yes).await?;
-                    sites::drain(&ops, &name, do_move, finish, yes).await?;
+                    // the command table asks in live before this arm runs (a plan asks nothing)
+                    let a = sites::drain(&ops, &name, do_move, finish, dry_run, yes).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "site {name} drains: {} moved, {} old cop(ies) finished\n",
+                                a.result["moved"].as_array().map_or(0, Vec::len),
+                                a.result["finished"].as_array().map_or(0, Vec::len)
+                            )
+                        })
+                    })?;
                 }
                 SiteCmd::Undrain { name } => {
                     live_guard(&cfg, &e, yes).await?;

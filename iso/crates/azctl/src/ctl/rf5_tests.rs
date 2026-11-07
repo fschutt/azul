@@ -1307,6 +1307,283 @@ fn x_ar1_5_a_move_between_two_blocks_of_one_cluster_is_refused_before_anything_c
     });
 }
 
+/// Two blocks with a stand-in S3 each, a node in each, and bucket `d-x` on `b1`; with `one_cluster`
+/// one published cluster map lists both nodes (the blocks then share a metadata group).
+async fn two_blocks_with_a_bucket(
+    ctl: &Ctl,
+    one_cluster: bool,
+) -> (
+    azlin_proto::control::Block,
+    azlin_proto::control::Block,
+    MockS3,
+    MockS3,
+) {
+    ctl.apply_schema().await.unwrap();
+    let on_b1 = MockS3::start(&["a"], true).await;
+    let on_b2 = MockS3::start(&["a"], true).await;
+    let (b1, k1) = ctl
+        .block_create("b1", &on_b1.url, 2, 1, "local")
+        .await
+        .unwrap();
+    let (b2, k2) = ctl
+        .block_create("b2", &on_b2.url, 2, 1, "local")
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (block, key, name, ip) in [
+        (&b1, &k1, "n1", "203.0.113.10"),
+        (&b2, &k2, "n2", "203.0.113.11"),
+    ] {
+        let (node, _) = ctl
+            .node_add(
+                block,
+                key,
+                0,
+                name,
+                &format!("{ip}:7000"),
+                &format!("http://{name}.test"),
+                Some(ip),
+                None,
+                Some("a token".into()),
+                azlin_proto::node_toml::Ports::default(),
+                Vec::new(),
+                None,
+                azlin_proto::node_toml::Dev::default(),
+            )
+            .await
+            .unwrap();
+        ids.push(u32::try_from(node.id).unwrap());
+    }
+    if one_cluster {
+        publish_map(ctl, "eu1", &ids).await;
+    }
+    ctl.bucket_create(
+        "d-x",
+        &b1,
+        azlin_proto::units::ByteSize::gib(1),
+        false,
+        azlin_proto::units::Days::new(14),
+    )
+    .await
+    .unwrap();
+    (b1, b2, on_b1, on_b2)
+}
+
+/// REVIEW28 WO-6 (M9): `bucket move --dry-run` answers with an action document and changes
+/// nothing: it names the bucket and both blocks, lists the steps the run takes, writes no knob and
+/// no lease, and asks neither block. Refusals are the plan's, found by the function the run asks:
+/// a move onto the block the bucket is on, and a move between two blocks of one cluster, which the
+/// run refuses with the same words.
+#[test]
+fn m9_bucket_move_plans_under_dry_run_and_names_what_the_run_refuses() {
+    with_db(|ctl| async move {
+        let (_b1, _b2, on_b1, on_b2) = two_blocks_with_a_bucket(&ctl, false).await;
+        let fleet = super::super::fleet::bucket_move_plan;
+        let plan = fleet(&ctl, "d-x", "b2", false, false)
+            .await
+            .expect("a plan");
+        assert!(plan.dry_run && plan.destructive && !plan.done, "{plan:?}");
+        assert_eq!(plan.action, "bucket move");
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(
+            plan.targets[0].kind,
+            super::super::target::TargetKind::Bucket
+        );
+        assert!(
+            plan.targets[0].words.contains("b1") && plan.targets[0].words.contains("b2"),
+            "{:?}",
+            plan.targets
+        );
+        assert_eq!(plan.steps.len(), 6, "{:?}", plan.steps);
+        assert!(plan.steps.iter().any(|s| s.contains("pause writes")));
+        assert_eq!(plan.details["from"], "b1");
+        assert_eq!(plan.details["to"], "b2");
+        assert_eq!(plan.details["old_copy_days"], 14);
+        assert_eq!(plan.details["refuses"], serde_json::json!([]));
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        // nothing was asked, written or held
+        for (name, block) in [("b1", &on_b1), ("b2", &on_b2)] {
+            assert!(
+                block.seen.lock().unwrap().is_empty(),
+                "{name}: {:?}",
+                block.seen.lock().unwrap()
+            );
+        }
+        assert_eq!(count(&ctl, "leases").await, 0, "a plan holds no lease");
+        let knob = ctl
+            .client
+            .query(
+                "select 1 from node_config where key like 'bucket_move:%'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "no knob was written");
+        // the bucket is on b1 already: the plan says what the run says
+        let same = fleet(&ctl, "d-x", "b1", false, false).await.unwrap();
+        let refuses = same.details["refuses"].to_string();
+        assert!(refuses.contains("already on b1"), "{refuses}");
+        assert!(
+            same.warnings
+                .iter()
+                .any(|w| w.contains("already on b1") && w.ends_with("the run refuses")),
+            "{:?}",
+            same.warnings
+        );
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b1", true)
+            .await
+            .expect_err("the run refuses it");
+        assert!(format!("{e:#}").contains("already on b1"), "{e:#}");
+        // a block that does not exist is an error, plan or run
+        assert!(fleet(&ctl, "d-x", "b9", false, false).await.is_err());
+    });
+}
+
+/// The one-cluster refusal (X-AR1-5) is the plan's `refuses` too, with the words the run raises,
+/// and the plan of its `--finish` carries the refusal of an old copy that is the live one.
+#[test]
+fn m9_bucket_move_plan_carries_the_one_cluster_refusal_the_run_raises() {
+    with_db(|ctl| async move {
+        let (b1, b2, on_b1, on_b2) = two_blocks_with_a_bucket(&ctl, true).await;
+        let plan = super::super::fleet::bucket_move_plan(&ctl, "d-x", "b2", false, false)
+            .await
+            .expect("a plan");
+        let refuses = plan.details["refuses"].to_string();
+        assert!(
+            refuses.contains("one metadata group serves both"),
+            "{refuses}"
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("eu1") && w.ends_with("the run refuses")),
+            "{:?}",
+            plan.warnings
+        );
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("the run refuses it");
+        assert!(
+            format!("{e:#}").contains("one metadata group serves both"),
+            "{e:#}"
+        );
+        // a finished move whose old copy is the live one
+        ctl.node_config_set(
+            "bucket_move:d-x",
+            &azlin_proto::control::bucket_move_value(
+                b2.id,
+                azinit::util::now() - 30 * 86_400,
+                b1.id,
+            ),
+        )
+        .await
+        .unwrap();
+        let finish = super::super::fleet::bucket_move_plan(&ctl, "d-x", "b1", true, true)
+            .await
+            .expect("a plan");
+        assert!(finish.dry_run && finish.destructive);
+        assert!(
+            finish.details["refuses"]
+                .to_string()
+                .contains("one metadata group serves both"),
+            "{}",
+            finish.details["refuses"]
+        );
+        for (name, block) in [("b1", &on_b1), ("b2", &on_b2)] {
+            assert!(
+                block.seen.lock().unwrap().is_empty(),
+                "{name}: {:?}",
+                block.seen.lock().unwrap()
+            );
+        }
+    });
+}
+
+/// The plan of a `--finish` before the old copy's time is over names the refusal (the retention of
+/// the bucket's versions), and with `--yes` the plan has none; the run's document, for a finish
+/// that deletes, names the old block and the objects that went.
+#[test]
+fn m9_bucket_move_finish_plans_the_refusal_and_names_the_deleted_copy() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let row_block = MockS3::start(&[], true).await;
+        let old_block = MockS3::start(&["a", "b"], true).await;
+        let (b1, _) = ctl
+            .block_create("b1", &row_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, _) = ctl
+            .block_create("b2", &old_block.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        ctl.node_config_set(
+            "bucket_move:d-x",
+            &azlin_proto::control::bucket_move_value(
+                b2.id,
+                azinit::util::now() - 3 * 86_400,
+                b1.id,
+            ),
+        )
+        .await
+        .unwrap();
+        let plan = |yes: bool| {
+            let ctl = &ctl;
+            async move {
+                super::super::fleet::bucket_move_plan(ctl, "d-x", "b1", true, yes)
+                    .await
+                    .unwrap()
+            }
+        };
+        let refused = plan(false).await;
+        assert!(
+            refused.details["refuses"]
+                .to_string()
+                .contains("kept for 14 days"),
+            "{}",
+            refused.details["refuses"]
+        );
+        let forced = plan(true).await;
+        assert_eq!(forced.details["refuses"], serde_json::json!([]));
+        assert!(
+            forced.targets[0].words.contains("old copy") && forced.targets[0].words.contains("b2")
+        );
+        assert!(
+            old_block.seen.lock().unwrap().is_empty(),
+            "the plan asked the old block"
+        );
+        // the run: the document names what went
+        let ops = crate::ctl::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: crate::ctl::config::CtlConfig::default(),
+            http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
+            down_secs: azlin_proto::units::Secs::new(30),
+        };
+        let done = super::super::fleet::bucket_finish_action(&ops, "d-x", true)
+            .await
+            .expect("--yes deletes it now");
+        assert!(done.done && done.destructive && !done.dry_run);
+        assert_eq!(done.result["bucket"], "d-x");
+        assert_eq!(done.result["old_block"], "b2");
+        assert_eq!(done.result["deleted_objects"], 2);
+        assert_eq!(
+            old_block.deletes(),
+            1,
+            "{:?}",
+            old_block.seen.lock().unwrap()
+        );
+    });
+}
+
 /// A signed map of `cluster` that lists `ids` as its servers, published.
 async fn publish_map(ctl: &Ctl, cluster: &str, ids: &[u32]) {
     use azlin_proto::keys::Seed;

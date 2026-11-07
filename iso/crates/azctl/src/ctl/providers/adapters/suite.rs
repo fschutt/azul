@@ -316,8 +316,8 @@ pub async fn run(ctl: &Ctl) -> Suite {
         let api = api();
         // a node whose IP the fixtures know
         ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nfix', 'x', 'y', '203.0.113.10:7000', 'https://nfix', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
-        let r1 = fleet::reset(ctl, &api, "nfix", true, true).await;
-        let r2 = fleet::rescue(ctl, &api, "nfix", None, true).await;
+        let r1 = fleet::reset(ctl, &api, "nfix", true, false, true).await;
+        let r2 = fleet::rescue(ctl, &api, "nfix", None, false, true).await;
         let _ = ctl.client.execute("delete from nodes where name = 'nfix'", vec![]).await;
         r1.map_err(|e| e.to_string())?;
         r2.map_err(|e| e.to_string())?;

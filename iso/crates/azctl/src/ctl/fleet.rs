@@ -2100,8 +2100,16 @@ fn wait_port(ip: &str, port: u16, what: &str, wait: Secs) -> anyhow::Result<()> 
 }
 
 /// `node reset <node> [--hard]`: a reset (software, or hardware) at the provider whose server has
-/// the node's IP.
-pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> anyhow::Result<()> {
+/// the node's IP. The plan (`dry_run`) reads the provider's list and sends nothing; the run asks,
+/// resets, and answers with what it did (REVIEW28 WO-6).
+pub async fn reset(
+    ctl: &Ctl,
+    api: &Api,
+    node: &str,
+    hard: bool,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
     let n = ctl.node_by_name(node).await?;
     let ip = n
         .ipv4
@@ -2110,37 +2118,73 @@ pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> a
     let (provider, server) = find_server(api, &ip).await?;
     // the node's own server, found by the address its row names: right by construction
     let claim = target::claim_of_node(&n, server, ip.clone());
+    let kind = if hard { "hardware" } else { "software" };
+    let mut a = Action::destructive(
+        "node reset",
+        dry_run,
+        format!(
+            "{} reset of {node} ({})",
+            if hard { "Hardware" } else { "Software" },
+            claim.words()
+        ),
+        Targets::one(Target::own(TargetKind::Server, claim.words())),
+    );
+    a.steps = vec![
+        format!(
+            "send a {kind} reset to {} at {}",
+            claim.words(),
+            provider.name
+        ),
+        format!("{node} restarts; it serves again when `azctl status` shows it healthy"),
+    ];
+    a.details = json!({
+        "node": node,
+        "server": claim.get().id,
+        "provider": provider.name,
+        "ip": ip,
+        "hard": hard,
+    });
+    if dry_run {
+        return Ok(a);
+    }
     anyhow::ensure!(
-        confirm(
-            &format!(
-                "{} reset of {node} ({})?",
-                if hard { "hardware" } else { "software" },
-                claim.words()
-            ),
-            yes
-        )?,
+        confirm(&format!("{kind} reset of {node} ({})?", claim.words()), yes)?,
         "cancelled"
     );
     providers::adapter_of(&provider)?
         .reset(api, &provider, &claim.get().rented(), hard)
         .await?;
-    ctl.log_done(
-        "ctl",
-        "node-reset",
-        Some(&format!("{node}: {}", if hard { "hw" } else { "sw" })),
-    )
-    .await;
-    say!("reset sent to {node}");
-    Ok(())
+    if let Some(w) = ctl
+        .log_done(
+            "ctl",
+            "node-reset",
+            Some(&format!("{node}: {}", if hard { "hw" } else { "sw" })),
+        )
+        .await
+    {
+        a.warnings.push(w);
+    }
+    a.finish(json!({
+        "node": node,
+        "server": claim.get().id,
+        "provider": provider.name,
+        "hard": hard,
+    }));
+    Ok(a)
 }
 
+/// `node rescue <node>`: boots the node's server into the provider's rescue system. The plan
+/// (`dry_run`) sends nothing; the run's result is [`rescue_doc`] - the address, the one-time root
+/// password and the host keys - because the password is the operator's to use, so it is the
+/// command's document and never a progress line (ARCH27 K11-2, REVIEW28 WO-6).
 pub async fn rescue(
     ctl: &Ctl,
     api: &Api,
     node: &str,
     ssh_key: Option<&str>,
+    dry_run: bool,
     yes: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Action> {
     let n = ctl.node_by_name(node).await?;
     let ip = n
         .ipv4
@@ -2148,42 +2192,76 @@ pub async fn rescue(
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
     let (provider, server) = find_server(api, &ip).await?;
     let claim = target::claim_of_node(&n, server, ip.clone());
+    let mut a = Action::destructive(
+        "node rescue",
+        dry_run,
+        format!(
+            "Boot {node} ({}) into the provider's rescue system",
+            claim.words()
+        ),
+        Targets::one(Target::own(TargetKind::Server, claim.words())),
+    );
+    a.steps = vec![
+        format!(
+            "boot {} into {}'s rescue system (a reset into it)",
+            claim.words(),
+            provider.name
+        ),
+        format!("{node} leaves the block until it boots the image again"),
+        "the one-time root password and the rescue system's host keys are this command's answer"
+            .to_string(),
+    ];
+    a.details = json!({
+        "node": node,
+        "server": claim.get().id,
+        "provider": provider.name,
+        "ip": ip,
+        "ssh_key": ssh_key.is_some(),
+    });
+    if dry_run {
+        return Ok(a);
+    }
     anyhow::ensure!(confirm(&format!("boot {node} ({}) into the rescue system? It leaves the block until it boots the image again", claim.words()), yes)?, "cancelled");
     let rescue = boot_rescue(api, &provider, &claim, ssh_key).await?;
-    ctl.log_done("ctl", "node-rescue", Some(node)).await;
-    answer_rescue(&ip, &rescue)
+    if let Some(w) = ctl.log_done("ctl", "node-rescue", Some(node)).await {
+        a.warnings.push(w);
+    }
+    a.finish(rescue_doc(&ip, &rescue));
+    Ok(a)
 }
 
 /// What `node rescue` answers: the address, the one-time root password (none when the SSH key
 /// alone lets in) and the fingerprints of the host keys to check a manual login against. The
 /// password is the operator's to use, so it is the command's document (stdout), never a progress
 /// line: those go through the scrubber and into the AzCtl GUI's job log (ARCH27 K11-2).
-pub fn answer_rescue(ip: &str, rescue: &providers::adapter::Rescue) -> anyhow::Result<()> {
+pub fn rescue_doc(ip: &str, rescue: &providers::adapter::Rescue) -> Value {
     let password = Some(rescue.password.expose().as_str()).filter(|p| !p.is_empty());
-    let doc = json!({
+    json!({
         "ip": ip,
         "password": password,
         "host_keys": fingerprints(&rescue.host_keys),
-    });
-    out::emit(&doc, |d| {
-        let how = match d["password"].as_str() {
-            Some(p) => format!(" (password {p})"),
-            None => " (your SSH key)".to_string(),
-        };
-        let keys: Vec<&str> = d["host_keys"]
-            .as_array()
-            .map(|k| k.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let keys = if keys.is_empty() {
-            String::new()
-        } else {
-            format!("; its SSH host keys: {}", keys.join(", "))
-        };
-        format!(
-            "rescue system on {}{how}{keys}\n",
-            d["ip"].as_str().unwrap_or("")
-        )
     })
+}
+
+/// The text of [`rescue_doc`].
+pub fn rescue_text(d: &Value) -> String {
+    let how = match d["password"].as_str() {
+        Some(p) => format!(" (password {p})"),
+        None => " (your SSH key)".to_string(),
+    };
+    let keys: Vec<&str> = d["host_keys"]
+        .as_array()
+        .map(|k| k.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let keys = if keys.is_empty() {
+        String::new()
+    } else {
+        format!("; its SSH host keys: {}", keys.join(", "))
+    };
+    format!(
+        "rescue system on {}{how}{keys}\n",
+        d["ip"].as_str().unwrap_or("")
+    )
 }
 
 /// `node replace <old> <new-server>`: provisions the new server into the old slot, changes the Raft
@@ -2652,23 +2730,58 @@ pub async fn bucket_move_finish(
     bucket: &str,
     yes: bool,
 ) -> anyhow::Result<()> {
-    let op = Operation::begin(&ops.ctl, OpKind::BucketMove, bucket).await?;
-    let done = finish_purging(ops, bucket, yes, &op).await;
-    op.end().await;
-    done
+    bucket_finish_action(ops, bucket, yes).await.map(|_| ())
 }
 
-/// [`bucket_move_finish`] under its lease.
-async fn finish_purging(
+/// [`bucket_move_finish`], answering with the action document (REVIEW28 WO-6): its result is the
+/// bucket and the old copy that went.
+pub async fn bucket_finish_action(
     ops: &super::ops::Ops,
     bucket: &str,
     yes: bool,
-    op: &Operation,
-) -> anyhow::Result<()> {
-    let ctl = &ops.ctl;
-    // the old copy is what a pending sweep reads: it runs first, and the old copy stays while it
-    // is still pending (the old block refuses the purge then too)
-    run_pending_sweep(ctl, bucket).await?;
+) -> anyhow::Result<Action> {
+    let op = Operation::begin(&ops.ctl, OpKind::BucketMove, bucket).await?;
+    let done = finish_purging(ops, bucket, yes, &op).await;
+    op.end().await;
+    match done? {
+        MoveDone::Finished { block, objects } => {
+            let mut a = finish_action(bucket, &block, false);
+            a.finish(json!({ "bucket": bucket, "old_block": block, "deleted_objects": objects }));
+            Ok(a)
+        }
+        // `--finish` ends in a finish or in an error; any other end is a bug, not a document
+        other => anyhow::bail!("bucket move --finish of {bucket} ended as {other:?}"),
+    }
+}
+
+/// What the finish of `bucket`'s move acts on, for the plan and the run: the old copy on `old`.
+fn finish_action(bucket: &str, old: &str, dry_run: bool) -> Action {
+    let mut a = Action::destructive(
+        "bucket move",
+        dry_run,
+        format!("Delete the old copy of bucket {bucket} on block {old}"),
+        Targets::one(Target::own(
+            TargetKind::Bucket,
+            format!("the old copy of bucket {bucket} on block {old}"),
+        )),
+    );
+    a.steps = vec![format!(
+        "the old block purges its moved-away copy of {bucket} through Raft, then what is left is deleted through S3 and the move's knob goes"
+    )];
+    a
+}
+
+/// What a `--finish` of `bucket` acts on, with every refusal that comes before anything is asked
+/// or deleted: there is a finished move whose old copy is on another block than the bucket's row
+/// names, its time is over (or `--yes`), and the two blocks are not one cluster's (REVIEW28 C1-16,
+/// X-AR1-5). The run and the plan ask this one function; `raw` is the move's knob as the database
+/// has it now, the text a cleanup compares against.
+struct FinishState {
+    old: Block,
+    raw: String,
+}
+
+async fn finish_state(ctl: &Ctl, bucket: &str, yes: bool) -> anyhow::Result<FinishState> {
     let knob = format!("bucket_move:{bucket}");
     let text = ctl
         .rows(
@@ -2701,7 +2814,45 @@ async fn finish_purging(
             .find(|x| x.id == id)
             .ok_or_else(|| anyhow::anyhow!("block {id} of {bucket}'s move"))
     };
-    refuse_one_group(ctl, find(old_block)?, find(row.block_id)?).await?;
+    let (old, live) = (find(old_block)?, find(row.block_id)?);
+    refuse_one_group(ctl, old, live).await?;
+    Ok(FinishState {
+        old: old.clone(),
+        raw,
+    })
+}
+
+/// How a `bucket move` run ended, for the action document (REVIEW28 WO-6).
+#[derive(Debug)]
+enum MoveDone {
+    /// A switched move's pending sweep ran, and nothing else was asked.
+    Swept,
+    /// The bucket moved: what the passes carried.
+    Moved {
+        from: String,
+        to: String,
+        objects: u64,
+        bytes: u64,
+        deleted: u64,
+    },
+    /// The old copy on `block` went: `objects` of them deleted through S3.
+    Finished { block: String, objects: u64 },
+}
+
+/// [`bucket_move_finish`] under its lease.
+async fn finish_purging(
+    ops: &super::ops::Ops,
+    bucket: &str,
+    yes: bool,
+    op: &Operation,
+) -> anyhow::Result<MoveDone> {
+    let ctl = &ops.ctl;
+    // the old copy is what a pending sweep reads: it runs first, and the old copy stays while it
+    // is still pending (the old block refuses the purge then too)
+    run_pending_sweep(ctl, bucket).await?;
+    let st = finish_state(ctl, bucket, yes).await?;
+    let (old_block, raw) = (st.old.id, st.raw);
+    let knob = format!("bucket_move:{bucket}");
     // the purge goes through Raft on the old block and cannot be taken back: under the proof
     let _proof = op
         .own(ctl, old_copy_checks(bucket, old_block, &knob, &raw))
@@ -3477,8 +3628,13 @@ const OLD_COPY_MIN: Days = Days::new(7);
 /// so the versions a restore needs (REVIEW28 C1-16) are on the old copy alone until they age out.
 #[must_use]
 pub fn old_copy_kept(retention: Days) -> Secs {
-    let days = retention.get().max(OLD_COPY_MIN.get());
-    Secs::hours(24).saturating_mul(u64::from(days))
+    Secs::hours(24).saturating_mul(u64::from(old_copy_days(retention).get()))
+}
+
+/// [`old_copy_kept`] in days, for the words that say it.
+#[must_use]
+pub fn old_copy_days(retention: Days) -> Days {
+    Days::new(retention.get().max(OLD_COPY_MIN.get()))
 }
 
 /// The old copy of the move that switched at `moved_at` may be deleted: its time is over, or the
@@ -3495,7 +3651,7 @@ fn ensure_old_copy_may_go(
     anyhow::ensure!(
         age.is_some_and(|a| a >= kept) || yes,
         "the old copy is kept for {} days after the switch - 7, or the bucket's {} days of version history when that is longer: the versions a restore needs are on the old copy alone (moved {} ago); --yes deletes it now, and that history with it",
-        kept.get() / 86_400,
+        old_copy_days(row.retention_days).get(),
         row.retention_days.get(),
         age.map_or_else(
             || "an unknown time".to_string(),
@@ -3798,7 +3954,148 @@ pub async fn bucket_move(
     let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
     let done = bucket_move_held(ctl, bucket, to, finish, yes, &op).await;
     op.end().await;
-    done
+    done.map(|_| ())
+}
+
+/// [`bucket_move`] (without `--finish`), answering with the action document (REVIEW28 WO-6): the
+/// result is the bucket, the blocks and what the passes carried.
+pub async fn bucket_move_action(
+    ctl: &Ctl,
+    bucket: &str,
+    to: &str,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
+    let done = bucket_move_held(ctl, bucket, to, false, yes, &op).await;
+    op.end().await;
+    Ok(move_result(bucket, to, done?))
+}
+
+/// The action document of a finished `bucket move`: what the passes carried, or - when the run
+/// only ran the pending sweep of an earlier move - that.
+fn move_result(bucket: &str, to: &str, done: MoveDone) -> Action {
+    let (summary, words, result) = match done {
+        MoveDone::Moved {
+            from,
+            to,
+            objects,
+            bytes,
+            deleted,
+        } => (
+            format!("Moved bucket {bucket} from block {from} to block {to}"),
+            format!("bucket {bucket}: its objects were copied from block {from} to block {to} and the bucket switched to it"),
+            json!({ "bucket": bucket, "from": from, "to": to, "objects": objects, "bytes": bytes, "deleted": deleted }),
+        ),
+        // the pending sweep of an earlier move ran and the bucket is where it was asked to be
+        _ => (
+            format!("Finished the sweep of bucket {bucket}'s earlier move"),
+            format!("bucket {bucket}: the late writes of its earlier move were carried over"),
+            json!({ "bucket": bucket, "from": Value::Null, "to": to, "objects": 0, "bytes": 0, "deleted": 0 }),
+        ),
+    };
+    let mut a = Action::destructive(
+        "bucket move",
+        false,
+        summary,
+        Targets::one(Target::own(TargetKind::Bucket, words)),
+    );
+    a.finish(result);
+    a
+}
+
+/// The plan of `bucket move <bucket> --to <to>` (or of its `--finish`): reads only, no lease, and
+/// every refusal the run would raise before it asks or changes anything is the plan's
+/// `details.refuses` and a warning, found by the same functions the run asks
+/// ([`refusal_of_move`], [`finish_state`]).
+pub async fn bucket_move_plan(
+    ctl: &Ctl,
+    bucket: &str,
+    to: &str,
+    finish: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    let b = ctl
+        .buckets(None)
+        .await?
+        .into_iter()
+        .find(|x| x.name == bucket)
+        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+    let blocks = ctl.blocks().await?;
+    let src = blocks
+        .iter()
+        .find(|x| x.id == b.block_id)
+        .ok_or_else(|| anyhow::anyhow!("source block"))?
+        .clone();
+    let days = old_copy_days(b.retention_days);
+    let mut a;
+    let mut refuses: Vec<String> = Vec::new();
+    if finish {
+        a = match finish_state(ctl, bucket, yes).await {
+            Ok(st) => finish_action(bucket, &st.old.name, true),
+            Err(e) => {
+                refuses.push(format!("{e:#}"));
+                finish_action(bucket, "(unknown)", true)
+            }
+        };
+        a.details =
+            json!({ "bucket": bucket, "finish": true, "block": src.name, "refuses": refuses });
+    } else {
+        let Some(dst) = blocks.iter().find(|x| x.name == to).cloned() else {
+            anyhow::bail!("no block {to}");
+        };
+        let pending = ctl
+            .rows(
+                "select value from node_config where key = ?",
+                args![format!("bucket_move:{bucket}")],
+            )
+            .await?
+            .first()
+            .and_then(|r| r.get("value"))
+            .and_then(|v| azlin_proto::control::parse_bucket_move(v));
+        if let Err(e) = refusal_of_move(ctl, bucket, &src, &dst, pending).await {
+            refuses.push(format!("{e:#}"));
+        }
+        a = Action::destructive(
+            "bucket move",
+            true,
+            format!(
+                "Move bucket {bucket} from block {} to block {}",
+                src.name, dst.name
+            ),
+            Targets::one(Target::own(
+                TargetKind::Bucket,
+                format!(
+                    "bucket {bucket}: its objects are copied from block {} to block {} and the bucket switches to it; the old copy stays {} days",
+                    src.name, dst.name, days.get()
+                ),
+            )),
+        );
+        a.steps = move_steps(bucket, &src.name, &dst.name, &ctl.env, days);
+        a.details = json!({
+            "bucket": bucket,
+            "finish": false,
+            "from": src.name,
+            "to": dst.name,
+            "old_copy_days": days.get(),
+            "refuses": refuses,
+        });
+    }
+    for r in &refuses {
+        a.warnings.push(format!("{r}: the run refuses"));
+    }
+    Ok(a)
+}
+
+/// The steps of a bucket move, in order (the plan lists them; the run does them).
+fn move_steps(bucket: &str, src: &str, dst: &str, env: &str, days: Days) -> Vec<String> {
+    vec![
+        format!("wait until every node of {src} and {dst} reads a move's entries (Raft protocol {})", azlin_proto::raft::MOVE_PROTOCOL),
+        format!("copy the current version of every key of {bucket} to {dst} in passes while {src} takes writes"),
+        format!("pause writes for about {} s and copy the last difference", freeze_secs(env)),
+        format!("switch the bucket's row and its drive to {dst}; clients follow at their next credential refresh (within 12 h)"),
+        format!("sweep the writes {src} took after the pause"),
+        format!("the old copy stays {} days on {src} (`azctl bucket move {bucket} --to {dst} --finish`)", days.get()),
+    ]
 }
 
 /// [`bucket_move`] under its lease.
@@ -3809,7 +4106,7 @@ async fn bucket_move_held(
     finish: bool,
     yes: bool,
     op: &Operation,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<MoveDone> {
     let b = ctl
         .buckets(None)
         .await?
@@ -3843,24 +4140,12 @@ async fn bucket_move_held(
     // (what the sweep reads) is not deleted before (OD21)
     let swept = run_pending_sweep(ctl, bucket).await?;
     if swept && !finish && to == src.name {
-        return Ok(());
+        return Ok(MoveDone::Swept);
     }
     if finish {
-        // the old copy, 7 days after the switch
-        let (old_block_id, moved_at, raw) = match (pending, &pending_text) {
-            (Some((old, at, _)), Some(raw)) if old != b.block_id => (old, at, raw.clone()),
-            _ => anyhow::bail!("no finished move of {bucket} to clean up"),
-        };
-        ensure_old_copy_may_go(&b, UnixSecs::new(moved_at), yes)?;
-        let old = blocks
-            .iter()
-            .find(|x| x.id == old_block_id)
-            .ok_or_else(|| anyhow::anyhow!("old block"))?;
-        let live = blocks
-            .iter()
-            .find(|x| x.id == b.block_id)
-            .ok_or_else(|| anyhow::anyhow!("the bucket's block"))?;
-        refuse_one_group(ctl, old, live).await?;
+        // the old copy, 7 days after the switch: what it acts on, and every refusal before it
+        let st = finish_state(ctl, bucket, yes).await?;
+        let (old, old_block_id, raw) = (&st.old, st.old.id, st.raw.clone());
         let c = move_client(ctl, &master, old, bucket);
         // the old copy goes only while the row still names another block than the one it is on
         // and the knob is the one read above; the proof is made again before each batch
@@ -3883,34 +4168,18 @@ async fn bucket_move_held(
             "deleted the old copy of {bucket} on {} ({n} objects)",
             old.name
         );
-        return Ok(());
+        return Ok(MoveDone::Finished {
+            block: old.name.clone(),
+            objects: n,
+        });
     }
     let dst = blocks
         .iter()
         .find(|x| x.name == to)
         .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
         .clone();
-    anyhow::ensure!(src.id != dst.id, "{bucket} is already on {to}");
-    // one knob per bucket: a move in progress may be resumed, a finished one's old copy must be
-    // finished first, unless the bucket moves back onto it (the copy passes bring it up to date)
-    match pending {
-        Some((from, _, towards)) if from == src.id => anyhow::ensure!(
-            towards.is_none() || towards == Some(dst.id),
-            "a move of {bucket} to block {} is in progress; resume it or undo it first",
-            towards.unwrap_or_default()
-        ),
-        Some((from, _, _)) => anyhow::ensure!(
-            from == dst.id,
-            "the old copy of {bucket}'s last move is still on block {from}: `bucket move {bucket} --to {} --finish` first",
-            src.name
-        ),
-        None => {}
-    }
-    // refused before anything is asked or changed (REVIEW28 C1-N1, X-AR1-5, C1-4): blocks one
-    // cluster serves, and keys sealed to the source block's key
-    refuse_one_group(ctl, &src, &dst).await?;
-    refuse_sealed_keys(ctl, bucket, &src).await?;
-    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h). Each key's current version is carried, not its history: restore points before the move stay on {} for {} days, then go with the old copy", src.name, dst.name, freeze_secs(&ctl.env), src.name, old_copy_kept(b.retention_days).get() / 86_400), yes)?, "cancelled");
+    refusal_of_move(ctl, bucket, &src, &dst, pending).await?;
+    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h). Each key's current version is carried, not its history: restore points before the move stay on {} for {} days, then go with the old copy", src.name, dst.name, freeze_secs(&ctl.env), src.name, old_copy_days(b.retention_days).get()), yes)?, "cancelled");
     let sc = move_client(ctl, &master, &src, bucket);
     let dc = move_client(ctl, &master, &dst, bucket);
     // 0. every node of both blocks reads the entries the switch and the sweep need, and honours
@@ -4155,7 +4424,7 @@ async fn bucket_move_held(
     if let Some(w) = ctl.log_done("ctl", "bucket-move", Some(&detail)).await {
         say!("  {w}");
     }
-    say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays {} days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, old_copy_kept(b.retention_days).get() / 86_400, dst.name);
+    say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays {} days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, old_copy_days(b.retention_days).get(), dst.name);
     if let Err(why) = swept {
         anyhow::bail!(
             "{bucket} switched to {}, but its sweep is pending ({why}): `azctl bucket move {bucket} --to {}` runs it again",
@@ -4163,6 +4432,44 @@ async fn bucket_move_held(
             dst.name
         );
     }
+    Ok(MoveDone::Moved {
+        from: src.name.clone(),
+        to: dst.name.clone(),
+        objects: total.copied,
+        bytes: total.bytes,
+        deleted: total.deleted,
+    })
+}
+
+/// Why a move of `bucket` from `src` to `dst` is refused before anything is asked or changed:
+/// it is on `dst` already; another move is in the way (one knob per bucket: a move in progress
+/// may be resumed, a finished one's old copy must be finished first, unless the bucket moves back
+/// onto it - the copy passes bring it up to date); the two blocks are one cluster's; keys are
+/// sealed to the source block's key (REVIEW28 C1-N1, X-AR1-5, C1-4). The run and the plan
+/// ([`bucket_move_plan`]) ask this one function, in this order.
+async fn refusal_of_move(
+    ctl: &Ctl,
+    bucket: &str,
+    src: &Block,
+    dst: &Block,
+    pending: Option<(i64, i64, Option<i64>)>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(src.id != dst.id, "{bucket} is already on {}", dst.name);
+    match pending {
+        Some((from, _, towards)) if from == src.id => anyhow::ensure!(
+            towards.is_none() || towards == Some(dst.id),
+            "a move of {bucket} to block {} is in progress; resume it or undo it first",
+            towards.unwrap_or_default()
+        ),
+        Some((from, _, _)) => anyhow::ensure!(
+            from == dst.id,
+            "the old copy of {bucket}'s last move is still on block {from}: `bucket move {bucket} --to {} --finish` first",
+            src.name
+        ),
+        None => {}
+    }
+    refuse_one_group(ctl, src, dst).await?;
+    refuse_sealed_keys(ctl, bucket, src).await?;
     Ok(())
 }
 
@@ -5227,3 +5534,7 @@ mod labelled_tests;
 #[cfg(test)]
 #[path = "fleet_cancel_tests.rs"]
 mod cancel_tests;
+
+#[cfg(test)]
+#[path = "fleet_commands_tests.rs"]
+mod commands_tests;

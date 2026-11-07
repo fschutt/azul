@@ -91,7 +91,7 @@ async fn count(ops: &Ops, sql: &str) -> i64 {
 #[test]
 fn c2_12_a_drain_without_move_or_finish_is_a_plan_and_changes_nothing() {
     with_sites(true, |ops| async move {
-        drain(&ops, "dc-a", false, false, false)
+        drain(&ops, "dc-a", false, false, false, false)
             .await
             .expect("a plan");
         assert_eq!(
@@ -109,7 +109,9 @@ fn c2_12_a_drain_without_move_or_finish_is_a_plan_and_changes_nothing() {
             0
         );
         // and a site that does not exist is still an error, plan or not
-        assert!(drain(&ops, "dc-none", false, false, false).await.is_err());
+        assert!(drain(&ops, "dc-none", false, false, false, false)
+            .await
+            .is_err());
     });
 }
 
@@ -118,7 +120,9 @@ fn c2_12_a_drain_without_move_or_finish_is_a_plan_and_changes_nothing() {
 #[test]
 fn x_ar1_7_a_drain_with_move_marks_the_site_and_gives_its_lease_back() {
     with_sites(false, |ops| async move {
-        drain(&ops, "dc-a", true, false, true).await.expect("a run");
+        drain(&ops, "dc-a", true, false, false, true)
+            .await
+            .expect("a run");
         assert_eq!(
             count(&ops, "select draining as n from sites where name = 'dc-a'").await,
             1
@@ -144,7 +148,7 @@ fn x_ar1_7_a_second_drain_of_one_site_is_refused_before_it_changes_anything() {
         let first = Operation::begin(&ops.ctl, OpKind::SiteDrain, "dc-a")
             .await
             .expect("the first run");
-        let e = drain(&ops, "dc-a", true, false, true)
+        let e = drain(&ops, "dc-a", true, false, false, true)
             .await
             .expect_err("a second run");
         assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
@@ -154,7 +158,7 @@ fn x_ar1_7_a_second_drain_of_one_site_is_refused_before_it_changes_anything() {
             "the refused run marked the site"
         );
         // another site is another lease
-        drain(&ops, "dc-b", true, false, true)
+        drain(&ops, "dc-b", true, false, false, true)
             .await
             .expect("another site");
         first.end().await;
@@ -178,5 +182,86 @@ fn c2_12_the_destination_is_the_best_block_outside_the_site_without_the_flag() {
             Some("b1")
         );
         assert!(best_block(&ps, &[b1, b2]).is_none(), "nothing outside");
+    });
+}
+
+/// REVIEW28 WO-6 (M9): `site drain` answers with an action document. Its plan - the bare command,
+/// or `--dry-run` with whatever else - names the buckets that would move and where, marks nothing
+/// and holds no lease; a plan of `--finish` alone lists no move; the run's result names the site
+/// and what moved, what was finished and what failed.
+#[test]
+fn m9_site_drain_plans_under_dry_run_and_names_its_result() {
+    with_sites(true, |ops| async move {
+        // bare, then --move --dry-run, then --move --finish --dry-run: three plans
+        for (mv, finish, dry_run) in [
+            (false, false, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let plan = drain(&ops, "dc-a", mv, finish, dry_run, false)
+                .await
+                .expect("a plan");
+            assert!(
+                plan.dry_run && !plan.done && plan.result.is_null(),
+                "{plan:?}"
+            );
+            assert_eq!(plan.action, "site drain");
+            assert!(plan.destructive, "a bucket moves: {plan:?}");
+            assert_eq!(plan.targets[0].kind, target::TargetKind::Bucket);
+            assert!(plan.targets[0].words.contains("d-x") && plan.targets[0].words.contains("b2"));
+            assert_eq!(plan.details["site"], "dc-a");
+            assert_eq!(plan.details["blocks"], json!(["b1"]));
+            assert_eq!(plan.details["moves"][0]["bucket"], "d-x");
+            assert_eq!(plan.details["moves"][0]["to"], "b2");
+            assert_eq!(
+                count(&ops, "select draining as n from sites where name = 'dc-a'").await,
+                0,
+                "{mv} {finish} {dry_run}: a plan marked the site"
+            );
+            assert_eq!(count(&ops, "select count(*) as n from leases").await, 0);
+        }
+        // the bare plan says what each flag would do
+        let bare = drain(&ops, "dc-a", false, false, false, false)
+            .await
+            .unwrap();
+        assert!(
+            bare.summary.contains("--move") && bare.summary.contains("--finish"),
+            "{}",
+            bare.summary
+        );
+        assert!(
+            bare.steps
+                .iter()
+                .any(|s| s.starts_with("with --move: move bucket d-x")),
+            "{:?}",
+            bare.steps
+        );
+        // --finish alone: no move is listed, and with nothing to finish nothing is destroyed
+        let finish = drain(&ops, "dc-a", false, true, true, false).await.unwrap();
+        assert!(
+            !finish.steps.iter().any(|s| s.contains("move bucket")),
+            "{:?}",
+            finish.steps
+        );
+        assert!(
+            !finish.destructive && finish.targets.is_empty(),
+            "{finish:?}"
+        );
+        // a site no bucket is on: nothing to move, a plan that is no destruction
+        let empty = drain(&ops, "dc-b", true, false, true, false).await.unwrap();
+        assert!(!empty.destructive && empty.targets.is_empty(), "{empty:?}");
+        assert_eq!(empty.details["moves"], json!([]));
+    });
+    // the run's result
+    with_sites(false, |ops| async move {
+        let run = drain(&ops, "dc-a", true, false, false, true)
+            .await
+            .expect("a run");
+        assert!(run.done && !run.dry_run, "{run:?}");
+        assert_eq!(
+            run.result,
+            json!({"site": "dc-a", "moved": [], "finished": [], "failed": []})
+        );
+        assert!(!run.degraded);
     });
 }

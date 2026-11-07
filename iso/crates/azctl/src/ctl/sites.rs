@@ -409,9 +409,13 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
 /// `site drain <name> [--move] [--finish]`: the site takes no new buckets; `--move` moves every bucket
 /// of its blocks to the best other block (copy + switch, §7.10); `--finish` deletes the old copies
 /// once their time is over ([`fleet::old_copy_kept`]: 7 days, or the bucket's version history when
-/// that is longer; or with `--yes`). Without `--move` or `--finish` only the plan is
-/// printed and nothing is changed: the site is not marked draining (REVIEW28 C2-12 - it was, and
-/// `bucket create` stopped placing there while the output said "plan only").
+/// that is longer; or with `--yes`). Without `--move` or `--finish`, or with `--dry-run`, only the
+/// plan is returned and nothing is changed: the site is not marked draining (REVIEW28 C2-12 - it
+/// was, and `bucket create` stopped placing there while the output said "plan only").
+///
+/// The answer is the action document (REVIEW28 WO-6): the plan names the buckets that move and the
+/// old copies that go; the run's result lists what moved, what was finished and what failed (a
+/// finish that failed for some bucket makes the run degraded, as it exits 1).
 ///
 /// A run holds the site's lease (`site-drain:<site>`) from its first change to its end and goes on
 /// from one bucket to the next only while it is its own (X-AR1-7); a plan holds none.
@@ -420,13 +424,14 @@ pub async fn drain(
     name: &str,
     do_move: bool,
     finish: bool,
+    dry_run: bool,
     yes: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
     site_by_name(ctl, name).await?;
-    let op =
-        Operation::begin_unless_plan(ctl, OpKind::SiteDrain, name, !(do_move || finish)).await?;
-    let done = drain_held(ops, name, do_move, finish, yes, op.as_ref()).await;
+    let plan_only = dry_run || !(do_move || finish);
+    let op = Operation::begin_unless_plan(ctl, OpKind::SiteDrain, name, plan_only).await?;
+    let done = drain_held(ops, name, do_move, finish, plan_only, yes, op.as_ref()).await;
     operation::end(op).await;
     done
 }
@@ -437,11 +442,12 @@ async fn drain_held(
     name: &str,
     do_move: bool,
     finish: bool,
+    plan_only: bool,
     yes: bool,
     op: Option<&Operation>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
-    if do_move || finish {
+    if !plan_only {
         set_draining(ctl, name, true).await?;
     }
     let ps = placements(ops).await?;
@@ -452,25 +458,18 @@ async fn drain_held(
     let here_ids: Vec<i64> = here.iter().map(|p| p.block.id).collect();
     let moves = pending_moves(ctl).await?;
     let buckets = ctl.buckets(None).await?;
-    say!(
-        "site {name} {}: no new buckets go to {}",
-        if do_move || finish {
-            "drains"
-        } else {
-            "would drain"
-        },
-        if here.is_empty() {
-            "it (no block has a node there)".to_string()
-        } else {
-            here.iter()
-                .map(|p| p.block.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    );
+    let blocks_here = if here.is_empty() {
+        "it (no block has a node there)".to_string()
+    } else {
+        here.iter()
+            .map(|p| p.block.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     // the best block outside the site: its own blocks are left out by id, whether or not the site
     // is marked draining yet
     let mut plan: Vec<(Bucket, Block)> = Vec::new();
+    let mut no_destination: Vec<String> = Vec::new();
     for p in &here {
         for b in buckets
             .iter()
@@ -481,51 +480,108 @@ async fn drain_held(
             }
             match best_block(&ps, &here_ids) {
                 Some(dst) => plan.push((b.clone(), dst.block.clone())),
-                None => say!(
-                    "  {}: no block outside {name} takes new buckets; add capacity elsewhere first",
-                    b.name
-                ),
+                None => no_destination.push(b.name.clone()),
             }
         }
-    }
-    for (b, dst) in &plan {
-        say!(
-            "  move {} ({}) -> {}",
-            b.name,
-            human_bytes(b.quota_bytes.get()),
-            dst.name
-        );
     }
     let pending_here: Vec<(&String, &(i64, i64))> = moves
         .iter()
         .filter(|(_, (old, _))| here.iter().any(|p| p.block.id == *old))
         .collect();
-    for (b, (_, at)) in &pending_here {
-        // how long the old copy stays: 7 days, or the bucket's version history when that is longer
-        let kept = fleet::old_copy_kept(
-            buckets
-                .iter()
-                .find(|x| &x.name == *b)
-                .map_or(azlin_proto::units::Days::new(0), |x| x.retention_days),
-        );
-        let over = u64::try_from(now() - at).is_ok_and(|age| age >= kept.get());
-        say!(
-            "  {b}: moved {} ago; `--finish` deletes the old copy{}",
-            azinit::util::human_secs(now() - at),
-            if over {
-                String::new()
-            } else {
+    // how long each old copy stays: 7 days, or the bucket's version history when that is longer
+    let retention_of = |bucket: &str| {
+        buckets
+            .iter()
+            .find(|x| x.name == bucket)
+            .map_or(azlin_proto::units::Days::new(0), |x| x.retention_days)
+    };
+    let kept_of = |bucket: &str| fleet::old_copy_kept(retention_of(bucket));
+    let block_name = |id: i64| {
+        ps.iter()
+            .find(|p| p.block.id == id)
+            .map_or_else(|| format!("#{id}"), |p| p.block.name.clone())
+    };
+    // what each flag does is listed beside it; a bare plan lists both as "with --move" and
+    // "with --finish"
+    let bare = !do_move && !finish;
+    let (show_moves, show_finish) = (do_move || bare, finish || bare);
+    let mut targets = Vec::new();
+    let mut steps = vec![format!(
+        "mark site {name} draining: no new buckets go to {blocks_here}"
+    )];
+    let mut warnings = Vec::new();
+    if show_moves {
+        for (b, dst) in &plan {
+            let days = fleet::old_copy_days(retention_of(&b.name)).get();
+            steps.push(format!(
+                "{}move bucket {} ({}) to block {} (copy, switch, redirect)",
+                if bare { "with --move: " } else { "" },
+                b.name,
+                human_bytes(b.quota_bytes.get()),
+                dst.name
+            ));
+            targets.push(Target::own(
+                TargetKind::Bucket,
                 format!(
-                    " ({} days not over; --yes forces it, and the versions a restore needs go with it)",
-                    kept.get() / 86_400
-                )
+                    "bucket {} is copied to block {} and switched to it; the old copy stays {days} days",
+                    b.name, dst.name
+                ),
+            ));
+        }
+        for b in &no_destination {
+            warnings.push(format!(
+                "{b}: no block outside {name} takes new buckets; add capacity elsewhere first"
+            ));
+        }
+    }
+    if show_finish {
+        for (b, (old, at)) in &pending_here {
+            let kept = kept_of(b);
+            let over = u64::try_from(now() - at).is_ok_and(|age| age >= kept.get());
+            steps.push(format!(
+                "{}delete the old copy of {b} on block {} (moved {} ago)",
+                if bare { "with --finish: " } else { "" },
+                block_name(*old),
+                azinit::util::human_secs(now() - at)
+            ));
+            targets.push(Target::own(
+                TargetKind::Bucket,
+                format!("the old copy of bucket {b} on block {}", block_name(*old)),
+            ));
+            if !over {
+                warnings.push(format!(
+                    "{b}: its old copy has {} days to stay and they are not over; --yes forces it, and the versions a restore needs go with it",
+                    fleet::old_copy_days(retention_of(b)).get()
+                ));
             }
-        );
+        }
     }
-    if !do_move && !finish {
-        say!("(plan only, nothing was changed; `--move` marks the site draining and moves the buckets, `--finish` deletes the old copies)");
-        return Ok(());
+    let summary = if bare && plan_only {
+        format!("Plan to drain site {name} (add --move to move its buckets, --finish to delete the old copies)")
+    } else {
+        format!("Drain site {name}: no new buckets go to {blocks_here}")
+    };
+    let mut a = Action::destroying("site drain", plan_only, summary, Targets::of(targets));
+    a.steps = steps;
+    a.warnings = warnings;
+    a.details = json!({
+        "site": name,
+        "blocks": here.iter().map(|p| p.block.name.clone()).collect::<Vec<_>>(),
+        "moves": plan.iter().map(|(b, dst)| json!({
+            "bucket": b.name, "quota_bytes": b.quota_bytes.get(), "to": dst.name,
+        })).collect::<Vec<_>>(),
+        "old_copies": pending_here.iter().map(|(b, (old, at))| json!({
+            "bucket": b, "from": block_name(*old), "moved_at": at,
+            "over": u64::try_from(now() - at).is_ok_and(|age| age >= kept_of(b).get()),
+        })).collect::<Vec<_>>(),
+        "without_destination": no_destination,
+        "move": do_move,
+        "finish": finish,
+    });
+    if plan_only {
+        return Ok(a);
     }
+    let mut moved: Vec<Value> = Vec::new();
     if do_move {
         anyhow::ensure!(
             plan.is_empty()
@@ -539,8 +595,11 @@ async fn drain_held(
             // between buckets: a run whose lease went to another stops before the next move
             operation::checkpoint(op)?;
             fleet::bucket_move(ctl, &b.name, &dst.name, false, true).await?;
+            moved.push(json!({ "bucket": b.name, "to": dst.name }));
         }
     }
+    let mut finished: Vec<String> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
     if finish {
         for (b, (old, _)) in pending_here {
             operation::checkpoint(op)?;
@@ -557,12 +616,28 @@ async fn drain_held(
             if to.is_none() {
                 continue;
             }
-            if let Err(e) = fleet::bucket_move_finish(ops, b, yes).await {
-                say!("  {b} (from block {old}): {e}");
+            match fleet::bucket_move_finish(ops, b, yes).await {
+                Ok(()) => finished.push(b.clone()),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    say!("  {b} (from block {}): {why}", block_name(*old));
+                    a.warnings.push(format!(
+                        "{b} (old copy on block {}) was not finished: {why}",
+                        block_name(*old)
+                    ));
+                    failed.push(json!({ "bucket": b, "error": why }));
+                }
             }
         }
     }
-    Ok(())
+    let degraded = !failed.is_empty();
+    a.finish(json!({
+        "site": name,
+        "moved": moved,
+        "finished": finished,
+        "failed": failed,
+    }));
+    Ok(if degraded { a.degraded() } else { a })
 }
 
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
