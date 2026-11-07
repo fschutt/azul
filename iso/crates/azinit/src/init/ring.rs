@@ -1380,7 +1380,7 @@ mod tests {
         let healthy_s = healthy.to_string_lossy().to_string();
         assert!(out.contains(&broken_s), "the failed disk is left: {out:?}");
         // the reconciler's next pick is the other disk
-        let mounted = vec![broken_s.clone(), healthy_s.clone()];
+        let mounted = [broken_s.clone(), healthy_s.clone()];
         let pick = mounted
             .iter()
             .find(|d| !left_at(Instant::now()).contains(d));

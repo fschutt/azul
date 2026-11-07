@@ -805,7 +805,7 @@ mod tests {
         // an error (said), not a disk given away
         let dir = tempfile::tempdir().unwrap();
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(dir.path()).unwrap());
-        assert_eq!(give_to(&dir.path().to_string_lossy(), uid).unwrap(), false);
+        assert!(!give_to(&dir.path().to_string_lossy(), uid).unwrap());
         assert!(give_to(&dir.path().join("none").to_string_lossy(), uid).is_err());
     }
 

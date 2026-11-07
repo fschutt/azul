@@ -5422,7 +5422,7 @@ mod tests {
                 .is_none_or(|v| v.as_bytes() != b"close"),
             "while the start runs the connection is kept alive"
         );
-        first.bytes().await.unwrap();
+        crate::util::http::bytes_capped(first, 4096).await.unwrap();
         let handed = waiting.finish().await.unwrap();
         // the node has taken over; the held connection answers once more and says it is the last
         let second = client.get(&url).send().await.unwrap();
@@ -5435,7 +5435,7 @@ mod tests {
             Some("close"),
             "the old server's connection is told to close after the hand-over"
         );
-        second.bytes().await.unwrap();
+        crate::util::http::bytes_capped(second, 4096).await.unwrap();
         // the client's next request opens a connection of its own: the handed socket gets it
         let accepted = tokio::spawn(async move {
             tokio::time::timeout(Duration::from_secs(3), handed.accept())

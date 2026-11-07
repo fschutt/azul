@@ -529,12 +529,9 @@ fn x_delta_node_init_18_main_sets_the_reverse_path_filter_after_the_network_is_c
     }
     // the code after main is not main's
     let after = "pub fn main(a: &[String]) {\n    sysctls();\n}\nfn other() {\n    net::configure(n, &d);\n}\n";
-    assert_eq!(
-        function_body(after, "pub fn main(")
-            .unwrap()
-            .contains("net::configure("),
-        false
-    );
+    assert!(!function_body(after, "pub fn main(")
+        .unwrap()
+        .contains("net::configure("));
     let files = gate::files(&ROOTS);
     let init = files
         .iter()

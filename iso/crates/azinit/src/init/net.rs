@@ -1231,7 +1231,7 @@ pub fn renewal_thread(
                         Err(e) => {
                             let tries = wanting.failed(&iface, Instant::now());
                             // said at the first and then every tenth, not at every minute
-                            if tries == 1 || tries % 10 == 0 {
+                            if tries == 1 || tries.is_multiple_of(10) {
                                 initwarn!(
                                     "{iface}: dhcp (try {tries} since the boot's): {e}; asked again every {} s",
                                     DHCP_RETRY.as_secs()
