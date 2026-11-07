@@ -218,12 +218,13 @@ pub fn check_server(
     };
     let rows = match listed {
         Ok(rows) => rows,
-        Err(why) => return unchecked(
-            format!(
+        Err(why) => {
+            let refusal = format!(
                 "{provider}'s server list could not be read ({why}): no server is reset on a guess"
-            ),
-            format!("server #{server} at {provider} (not read)"),
-        ),
+            );
+            let words = format!("server #{server} at {provider} (not read)");
+            return unchecked(refusal, words);
+        }
     };
     let Some(row) = rows.iter().find(|s| s.id == server) else {
         return unchecked(

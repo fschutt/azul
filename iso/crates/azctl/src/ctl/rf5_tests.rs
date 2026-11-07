@@ -1106,12 +1106,14 @@ impl MockS3 {
     }
 }
 
-/// TESTREVIEW27 fleet.rs:3065 (lane update: the 7-day/--yes rule untested): `bucket move
-/// --finish` keeps the old copy for 7 days after the switch unless `--yes`: three days after it,
-/// without `--yes`, nothing is asked of the old block and the knob stays; eight days after it the
-/// old block's copy is deleted there (and only there) and the knob goes.
+/// TESTREVIEW27 fleet.rs:3065 (the 7-day/--yes rule untested), REVIEW28 C1-16: `bucket move
+/// --finish` keeps the old copy after the switch for 7 days or the bucket's retention when that is
+/// longer (14 days here: the move carries each key's current version only, the versions a restore
+/// needs are on the old copy alone) unless `--yes`: three days and eight days after it, without
+/// `--yes`, nothing is asked of the old block and the knob stays; with `--yes` at eight days, and
+/// without it at fifteen, the old block's copy is deleted there (and only there) and the knob goes.
 #[test]
-fn finish_keeps_the_old_copy_seven_days_unless_yes() {
+fn c1_16_finish_keeps_the_old_copy_for_the_versions_retention_unless_yes() {
     with_db(|ctl| async move {
         ctl.apply_schema().await.unwrap();
         let row_block = MockS3::start(&[], true).await;
@@ -1143,30 +1145,31 @@ fn finish_keeps_the_old_copy_seven_days_unless_yes() {
                 .unwrap()
                 .len()
         };
-        // moved from b2 to b1 three days ago
+        // moved from b2 to b1 some days ago
         let day = 86_400;
         let switched = |ago: i64| {
             azlin_proto::control::bucket_move_value(b2.id, azinit::util::now() - ago, b1.id)
         };
-        ctl.node_config_set("bucket_move:d-x", &switched(3 * day))
+        for days in [3, 8] {
+            ctl.node_config_set("bucket_move:d-x", &switched(days * day))
+                .await
+                .unwrap();
+            let e = super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
+                .await
+                .expect_err("kept for the retention");
+            let said = format!("{e:#}");
+            assert!(said.contains("kept for 14 days"), "{days} days: {said}");
+            assert!(said.contains("--yes"), "{said}");
+            assert!(
+                old_block.seen.lock().unwrap().is_empty(),
+                "{days} days: the old block was asked"
+            );
+            assert_eq!(knob().await, 1, "{days} days: the knob stays");
+        }
+        // eight days after the switch with --yes: the operator knows what goes with the copy
+        super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, true)
             .await
-            .unwrap();
-        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
-            .await
-            .expect_err("kept for 7 days");
-        assert!(format!("{e:#}").contains("kept for 7 days"), "{e:#}");
-        assert!(
-            old_block.seen.lock().unwrap().is_empty(),
-            "the old block was asked"
-        );
-        assert_eq!(knob().await, 1, "the knob stays");
-        // eight days after the switch: deleted on the old block, nothing asked of the row's
-        ctl.node_config_set("bucket_move:d-x", &switched(8 * day))
-            .await
-            .unwrap();
-        super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
-            .await
-            .expect("the old copy goes after 7 days");
+            .expect("--yes deletes it now");
         assert_eq!(
             old_block.deletes(),
             1,
@@ -1179,6 +1182,216 @@ fn finish_keeps_the_old_copy_seven_days_unless_yes() {
             row_block.seen.lock().unwrap()
         );
         assert_eq!(knob().await, 0, "the knob goes with the old copy");
+        // fifteen days after a switch, without --yes: the history has aged out, the copy goes
+        let second = MockS3::start(&["c"], true).await;
+        let (b3, _) = ctl
+            .block_create("b3", &second.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.node_config_set(
+            "bucket_move:d-x",
+            &azlin_proto::control::bucket_move_value(b3.id, azinit::util::now() - 15 * day, b1.id),
+        )
+        .await
+        .unwrap();
+        super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, false)
+            .await
+            .expect("the old copy goes after its retention");
+        assert_eq!(second.deletes(), 1);
+    });
+}
+
+/// REVIEW28 C1-N1, X-AR1-5: two blocks that one published cluster map lists share a metadata
+/// group (every server of the map fronts S3 for every bucket of the cluster). A move from one to
+/// the other would copy the bucket onto itself and its cleanup would delete the only copy; it is
+/// refused before the knob is written or a block is asked, and so is the `--finish` of such a move
+/// (an old copy that is the live one).
+#[test]
+fn x_ar1_5_a_move_between_two_blocks_of_one_cluster_is_refused_before_anything_changes() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let on_b1 = MockS3::start(&["a"], true).await;
+        let on_b2 = MockS3::start(&["a"], true).await;
+        let (b1, k1) = ctl
+            .block_create("b1", &on_b1.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, k2) = ctl
+            .block_create("b2", &on_b2.url, 2, 1, "local")
+            .await
+            .unwrap();
+        // one node in each block, the cluster map lists both
+        let mut ids = Vec::new();
+        for (block, key, name, ip) in [
+            (&b1, &k1, "n1", "203.0.113.10"),
+            (&b2, &k2, "n2", "203.0.113.11"),
+        ] {
+            let (node, _) = ctl
+                .node_add(
+                    block,
+                    key,
+                    0,
+                    name,
+                    &format!("{ip}:7000"),
+                    &format!("http://{name}.test"),
+                    Some(ip),
+                    None,
+                    Some("a token".into()),
+                    azlin_proto::node_toml::Ports::default(),
+                    Vec::new(),
+                    None,
+                    azlin_proto::node_toml::Dev::default(),
+                )
+                .await
+                .unwrap();
+            ids.push(u32::try_from(node.id).unwrap());
+        }
+        publish_map(&ctl, "eu1", &ids).await;
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b2", false, true)
+            .await
+            .expect_err("one metadata group serves both");
+        assert_eq!(
+            crate::ctl::out::kind_of(&e),
+            crate::ctl::out::REFUSED,
+            "{e:#}"
+        );
+        let said = format!("{e:#}");
+        assert!(said.contains("one metadata group serves both"), "{said}");
+        assert!(said.contains("eu1"), "{said}");
+        for (name, block) in [("b1", &on_b1), ("b2", &on_b2)] {
+            assert!(
+                block.seen.lock().unwrap().is_empty(),
+                "{name} was asked: {:?}",
+                block.seen.lock().unwrap()
+            );
+        }
+        let knob = ctl
+            .client
+            .query(
+                "select 1 from node_config where key = 'bucket_move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "no knob was written");
+        // a move that was begun before: the "old" copy on b2 is the live one, and is not deleted
+        ctl.node_config_set(
+            "bucket_move:d-x",
+            &azlin_proto::control::bucket_move_value(
+                b2.id,
+                azinit::util::now() - 30 * 86_400,
+                b1.id,
+            ),
+        )
+        .await
+        .unwrap();
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b1", true, true)
+            .await
+            .expect_err("the old copy is the live one");
+        assert!(
+            format!("{e:#}").contains("one metadata group serves both"),
+            "{e:#}"
+        );
+        assert_eq!(on_b2.deletes(), 0, "{:?}", on_b2.seen.lock().unwrap());
+        assert_eq!(on_b2.held(), ["a"]);
+    });
+}
+
+/// A signed map of `cluster` that lists `ids` as its servers, published.
+async fn publish_map(ctl: &Ctl, cluster: &str, ids: &[u32]) {
+    use azlin_proto::keys::Seed;
+    use azlin_proto::placement::map::Server;
+    let (key, _) = super::super::map::key_init(ctl, "trial").await.unwrap();
+    let mut draft = super::super::map::Draft::on(None, cluster, 1_000);
+    let dc = super::super::map::ensure_dc(&mut draft.map, "ams1", "ams");
+    for id in ids {
+        let seed = Seed([u8::try_from(*id).unwrap(); 32]);
+        super::super::map::put_server(
+            &mut draft.map,
+            Server {
+                id: *id,
+                dc,
+                name: format!("s{id}"),
+                sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
+                cluster_addr: format!("10.0.0.{id}:9001"),
+                public_url: String::new(),
+            },
+        )
+        .unwrap();
+    }
+    super::super::map::publish(ctl, &key.sign(&draft.map).unwrap())
+        .await
+        .unwrap();
+}
+
+/// REVIEW28 C1-4: a bucket's long-lived access keys are sealed to its block's box key. After the
+/// switch no node of the destination opens them, and `block rekey` of the destination (so `node
+/// replace` of any of its nodes) fails for good until they are revoked. A move of such a bucket is
+/// refused before anything is asked or written, naming the keys; a revoked key is none.
+#[test]
+fn c1_4_a_move_of_a_bucket_with_long_lived_keys_is_refused_before_anything_changes() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let on_b1 = MockS3::start(&["a"], true).await;
+        let on_b2 = MockS3::start(&[], true).await;
+        let (b1, _) = ctl
+            .block_create("b1", &on_b1.url, 2, 1, "local")
+            .await
+            .unwrap();
+        let _ = ctl
+            .block_create("b2", &on_b2.url, 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &b1,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
+        exec(
+            &ctl,
+            "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values('AKX', 'd-x', 'sealed', 'rw', 1, 4000000000), ('AKY', 'd-x', 'sealed', 'rw', 1, 4000000000)",
+        )
+        .await;
+        exec(
+            &ctl,
+            "update access_keys set revoked_at = 2 where id = 'AKY'",
+        )
+        .await;
+        let e = super::super::fleet::bucket_move(&ctl, "d-x", "b2", false, true)
+            .await
+            .expect_err("a long-lived key is sealed to the source block's key");
+        let said = format!("{e:#}");
+        assert!(said.contains("1 long-lived access key(s) (AKX)"), "{said}");
+        assert!(said.contains("azctl key revoke"), "{said}");
+        for (name, block) in [("b1", &on_b1), ("b2", &on_b2)] {
+            assert!(
+                block.seen.lock().unwrap().is_empty(),
+                "{name} was asked: {:?}",
+                block.seen.lock().unwrap()
+            );
+        }
+        let knob = ctl
+            .client
+            .query(
+                "select 1 from node_config where key = 'bucket_move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "no knob was written");
     });
 }
 

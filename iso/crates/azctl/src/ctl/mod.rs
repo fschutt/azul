@@ -3159,7 +3159,7 @@ pub enum NodeCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum BucketCmd {
-    /// Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy.
+    /// Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy after 7 days or the bucket's version retention, if longer (`--yes`: earlier). Refused between two blocks of one cluster, and for a bucket with long-lived access keys.
     Move {
         name: String,
         #[arg(long)]

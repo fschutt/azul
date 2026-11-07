@@ -408,7 +408,8 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
 
 /// `site drain <name> [--move] [--finish]`: the site takes no new buckets; `--move` moves every bucket
 /// of its blocks to the best other block (copy + switch, §7.10); `--finish` deletes the old copies
-/// once the 7 days are over (or with `--yes`). Without `--move` or `--finish` only the plan is
+/// once their time is over ([`fleet::old_copy_kept`]: 7 days, or the bucket's version history when
+/// that is longer; or with `--yes`). Without `--move` or `--finish` only the plan is
 /// printed and nothing is changed: the site is not marked draining (REVIEW28 C2-12 - it was, and
 /// `bucket create` stopped placing there while the output said "plan only").
 ///
@@ -500,13 +501,24 @@ async fn drain_held(
         .filter(|(_, (old, _))| here.iter().any(|p| p.block.id == *old))
         .collect();
     for (b, (_, at)) in &pending_here {
+        // how long the old copy stays: 7 days, or the bucket's version history when that is longer
+        let kept = fleet::old_copy_kept(
+            buckets
+                .iter()
+                .find(|x| &x.name == *b)
+                .map_or(azlin_proto::units::Days::new(0), |x| x.retention_days),
+        );
+        let over = u64::try_from(now() - at).is_ok_and(|age| age >= kept.get());
         say!(
             "  {b}: moved {} ago; `--finish` deletes the old copy{}",
             azinit::util::human_secs(now() - at),
-            if now() - at >= 7 * 86_400 {
-                ""
+            if over {
+                String::new()
             } else {
-                " (7 days not over; --yes forces it)"
+                format!(
+                    " ({} days not over; --yes forces it, and the versions a restore needs go with it)",
+                    kept.get() / 86_400
+                )
             }
         );
     }

@@ -1081,15 +1081,9 @@ fn k10_skip_burnin_outside_dev_is_refused_and_no_disk_comes_in() {
         assert!(super::map::skip_burnin_allowed(env, false).is_ok(), "{env}");
     }
     assert!(super::map::skip_burnin_allowed("dev", true).is_ok());
-    // the check is the first thing apply does: nothing above it reads the draft
-    let src = include_str!("map.rs");
-    let body = src
-        .split("pub async fn apply(")
-        .nth(1)
-        .and_then(|b| b.split(") -> anyhow::Result<Action> {").nth(1))
-        .expect("apply's body");
-    let first = body.trim_start().lines().next().unwrap_or("");
-    assert_eq!(first.trim(), "skip_burnin_allowed(env, dev_skip_burnin)?;");
+    // that the check is made before `apply` reads or promotes anything is the next test's: it runs
+    // `apply`, and a check moved below a write fails it (REVIEW28 C1-TS10: this one asserted the
+    // first line of apply's body as text)
 }
 
 /// TESTREVIEW27 map_tests.rs:1044: the K10 test above checks a helper and a source line;

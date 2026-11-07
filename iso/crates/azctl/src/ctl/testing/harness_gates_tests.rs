@@ -1288,7 +1288,7 @@ const SOURCE_TEXT_ALLOWS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/map_tests.rs",
         SOURCE_TEXT,
-        2,
+        1,
         WHY_TEXT,
     ),
     Allow::exactly(

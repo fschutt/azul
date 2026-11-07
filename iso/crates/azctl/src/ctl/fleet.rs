@@ -5,11 +5,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 use azlin_proto::args;
-use azlin_proto::control::{Block, Node};
+use azlin_proto::control::{Block, Bucket, Node};
 use azlin_proto::hrana::{Check, Stmt, Tx};
 use azlin_proto::node_toml::{Dev, Ports, Tls};
 use azlin_proto::s3req::{xml_all, xml_text, xml_unescape, S3Client};
-use azlin_proto::units::{ByteSize, PartPlan};
+use azlin_proto::units::{ByteSize, Days, OperatorClock, PartPlan, Secs, UnixSecs};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -2393,33 +2393,69 @@ pub fn placement_text(p: &azlin_proto::control::Placement, warnings: &[String]) 
 /// `bucket move <bucket> --finish` with the node admin tokens at hand (RC31): the old block's leader
 /// purges its moved-away copy through Raft (`/admin/purge-moved`; tombstones under the retention would
 /// stay for ever on a block that stops loading the row), then [`bucket_move`]'s finish deletes what
-/// is left through S3 and removes the knob.
+/// is left through S3 and removes the knob. All of it under the bucket's lease, and the purge only
+/// after the old copy's time is over (or `--yes`), the blocks are not served by one cluster, and the
+/// proof of the run (REVIEW28 C1-1, C1-16, X-AR1-5): it used to purge first, with no lease and no
+/// look at the 7 days, which the later deletion checked.
 pub async fn bucket_move_finish(
     ops: &super::ops::Ops,
     bucket: &str,
     yes: bool,
+) -> anyhow::Result<()> {
+    let op = Operation::begin(&ops.ctl, OpKind::BucketMove, bucket).await?;
+    let done = finish_purging(ops, bucket, yes, &op).await;
+    op.end().await;
+    done
+}
+
+/// [`bucket_move_finish`] under its lease.
+async fn finish_purging(
+    ops: &super::ops::Ops,
+    bucket: &str,
+    yes: bool,
+    op: &Operation,
 ) -> anyhow::Result<()> {
     let ctl = &ops.ctl;
     // the old copy is what a pending sweep reads: it runs first, and the old copy stays while it
     // is still pending (the old block refuses the purge then too)
     run_pending_sweep(ctl, bucket).await?;
     let knob = format!("bucket_move:{bucket}");
-    let pending = ctl
-        .rows("select value from node_config where key = ?", args![knob])
+    let text = ctl
+        .rows(
+            "select value from node_config where key = ?",
+            args![knob.clone()],
+        )
         .await?
         .first()
         .and_then(|r| r.get("value"))
-        .and_then(|v| azlin_proto::control::parse_bucket_move(v));
+        .cloned();
     let row = ctl
         .buckets(None)
         .await?
         .into_iter()
         .find(|x| x.name == bucket)
         .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
-    let old_block = match pending {
-        Some((old, _, _)) if old != row.block_id => old,
+    let (old_block, moved_at, raw) = match (
+        text.as_deref()
+            .and_then(azlin_proto::control::parse_bucket_move),
+        &text,
+    ) {
+        (Some((old, at, _)), Some(raw)) if old != row.block_id => (old, at, raw.clone()),
         _ => anyhow::bail!("no finished move of {bucket} to clean up"),
     };
+    ensure_old_copy_may_go(&row, UnixSecs::new(moved_at), yes)?;
+    let blocks = ctl.blocks().await?;
+    let find = |id: i64| {
+        blocks
+            .iter()
+            .find(|x| x.id == id)
+            .ok_or_else(|| anyhow::anyhow!("block {id} of {bucket}'s move"))
+    };
+    refuse_one_group(ctl, find(old_block)?, find(row.block_id)?).await?;
+    // the purge goes through Raft on the old block and cannot be taken back: under the proof
+    let _proof = op
+        .own(ctl, old_copy_checks(bucket, old_block, &knob, &raw))
+        .await?;
     let mut last = String::from("no node of the old block");
     let mut purged = None;
     for n in ctl.nodes(Some(old_block)).await? {
@@ -2437,7 +2473,7 @@ pub async fn bucket_move_finish(
         Some(t) => say!("  the old block purged its copy of {bucket}: {}", t.trim()),
         None => say!("  the old block's leader did not purge the copy of {bucket} ({last}); it is deleted through S3 (its tombstones stay under the retention there)"),
     }
-    bucket_move(ctl, bucket, "", true, yes).await
+    bucket_move_held(ctl, bucket, "", true, yes, op).await
 }
 
 /// One object as a listing names it (the move's copy passes, RC4).
@@ -2591,6 +2627,20 @@ pub fn part_plan(key: &str, size: ByteSize, preferred: ByteSize) -> anyhow::Resu
         )
     })
 }
+/// How far two nodes' clocks may be apart as the copy passes judge them: a key's `LastModified` is
+/// stamped by the leader that took the write, and "when the pass began" is the `Date` of whichever
+/// node answered the probe. Nodes keep SNTP time to the second with 0-1 s of error (ARCH27 K8-7), so
+/// two of them are up to 2 s apart, the `Date` header has whole seconds (1 s more), and 5 s leaves
+/// slack. A write stamped in the margin before a pass began is copied again, which is harmless: the
+/// copy is idempotent (REVIEW28 C1-15).
+const COPY_CLOCK_MARGIN: Secs = Secs::new(5);
+
+/// `t`, a time on the source's clock, less [`COPY_CLOCK_MARGIN`]: from where a pass looks for
+/// writes since `t`.
+fn earlier_by_skew(t: i64) -> i64 {
+    t.saturating_sub(COPY_CLOCK_MARGIN.to_i64())
+}
+
 /// Copy passes while the source stays writable; a pass that changes at most
 /// [`MOVE_SMALL_DELTA`] objects lets the final, frozen pass begin.
 const MOVE_MAX_PASSES: usize = 6;
@@ -3084,17 +3134,146 @@ pub fn move_members(
 ) -> Vec<i64> {
     let mut out: Vec<i64> = block_nodes.to_vec();
     for m in maps {
-        let lists = m
-            .servers
-            .iter()
-            .any(|s| block_nodes.contains(&i64::from(s.id)));
-        if lists {
+        if map_lists(m, block_nodes) {
             out.extend(map_group(m));
         }
     }
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// Whether the cluster map `m` lists one of `nodes` (node ids) among its servers.
+fn map_lists(m: &azlin_proto::placement::map::ClusterMap, nodes: &[i64]) -> bool {
+    m.servers.iter().any(|s| nodes.contains(&i64::from(s.id)))
+}
+
+/// The cluster whose published map lists a node of both blocks (`a` and `b`: their nodes' ids):
+/// one metadata group serves both. Every server of a map fronts S3 for every bucket of the cluster
+/// (REVIEW27 R03), so a bucket "moved" from one of its blocks to the other is copied onto itself,
+/// and the cleanup of its "old" copy deletes the only one (REVIEW28 C1-N1, X-AR1-5).
+pub fn shared_cluster<'a>(
+    maps: &'a [azlin_proto::placement::map::ClusterMap],
+    a: &[i64],
+    b: &[i64],
+) -> Option<&'a str> {
+    maps.iter()
+        .find(|m| map_lists(m, a) && map_lists(m, b))
+        .map(|m| m.cluster.as_str())
+}
+
+/// Refuses a move of a bucket between blocks one published cluster map serves, and `--finish` of
+/// such a move: the published maps are read now, and a map that cannot be read is a refusal, not
+/// "no map" (nothing is moved or deleted on a guess).
+async fn refuse_one_group(ctl: &Ctl, a: &Block, b: &Block) -> anyhow::Result<()> {
+    let maps = published_maps(ctl).await.map_err(|why| {
+        out::err(
+            out::REFUSED,
+            format!(
+                "{why}: whether blocks {} and {} are served by one cluster is not known, and nothing is moved or deleted on a guess",
+                a.name, b.name
+            ),
+        )
+    })?;
+    let na: Vec<i64> = ctl.nodes(Some(a.id)).await?.iter().map(|n| n.id).collect();
+    let nb: Vec<i64> = ctl.nodes(Some(b.id)).await?.iter().map(|n| n.id).collect();
+    match shared_cluster(&maps, &na, &nb) {
+        Some(cluster) => Err(out::err(
+            out::REFUSED,
+            format!(
+                "blocks {} and {} are both listed by cluster {cluster}'s published map: one metadata group serves both, so the \"destination\" of a copy between them is the source itself, and deleting the \"old\" copy would delete the only one. A bucket of one cluster is not moved between its blocks (refused, not rebuilt)",
+                a.name, b.name
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a move of a bucket that has long-lived access keys: they are sealed to the source
+/// block's box key, so after the switch no node of the destination opens them (their holders are
+/// cut off, and have no refresh to learn the new endpoint), and `block rekey` of the destination,
+/// hence `node replace` of any of its nodes, fails for good until they are revoked (REVIEW28
+/// C1-4). The keys are revoked first and made again on the destination (refused, not re-sealed).
+async fn refuse_sealed_keys(ctl: &Ctl, bucket: &str, src: &Block) -> anyhow::Result<()> {
+    let rows = ctl
+        .rows(
+            "select id from access_keys where bucket = ? and revoked_at is null order by id",
+            args![bucket],
+        )
+        .await?;
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r.get("id").map(String::as_str))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    Err(out::err(
+        out::REFUSED,
+        format!(
+            "{bucket} has {} long-lived access key(s) ({}), sealed to {}'s box key: after the switch no node of the destination opens them and `block rekey` of the destination fails for good until they are revoked. Revoke them first (`azctl key revoke <id>`), move, and make new keys afterwards (refused, not re-sealed)",
+            ids.len(),
+            ids.join(", "),
+            src.name
+        ),
+    ))
+}
+
+/// The least a moved bucket's old copy is kept after the switch.
+const OLD_COPY_MIN: Days = Days::new(7);
+
+/// How long the old copy of a moved bucket is kept: 7 days, and as long as the bucket keeps its
+/// versions when that is longer (`retention`): the move carries each key's current version only,
+/// so the versions a restore needs (REVIEW28 C1-16) are on the old copy alone until they age out.
+#[must_use]
+pub fn old_copy_kept(retention: Days) -> Secs {
+    let days = retention.get().max(OLD_COPY_MIN.get());
+    Secs::hours(24).saturating_mul(u64::from(days))
+}
+
+/// The old copy of the move that switched at `moved_at` may be deleted: its time is over, or the
+/// operator said `--yes` knowing what it holds.
+fn ensure_old_copy_may_go(
+    row: &Bucket,
+    moved: UnixSecs<OperatorClock>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let kept = old_copy_kept(row.retention_days);
+    // a switch stamped in the future (another operator's computer ahead) is no age at all: the
+    // copy is not old enough, never "just now" and never "long ago"
+    let age = UnixSecs::<OperatorClock>::new(azinit::util::now()).since(moved);
+    anyhow::ensure!(
+        age.is_some_and(|a| a >= kept) || yes,
+        "the old copy is kept for {} days after the switch - 7, or the bucket's {} days of version history when that is longer: the versions a restore needs are on the old copy alone (moved {} ago); --yes deletes it now, and that history with it",
+        kept.get() / 86_400,
+        row.retention_days.get(),
+        age.map_or_else(
+            || "an unknown time".to_string(),
+            |a| azinit::util::human_secs(a.to_i64())
+        )
+    );
+    Ok(())
+}
+
+/// What an old copy's deletion rests on, read in the proof before each step: the row names a
+/// block other than the one the copy is on, and the move's knob is still the text this run read.
+fn old_copy_checks(bucket: &str, old_block_id: i64, knob: &str, raw: &str) -> Vec<(Check, String)> {
+    vec![
+        (
+            Check::Absent(
+                "select 1 from buckets where name = ? and block_id = ?".into(),
+                args![bucket, old_block_id],
+            ),
+            "the bucket's row names the old block: its copy there is the live one".to_string(),
+        ),
+        (
+            Check::Exists(
+                "select 1 from node_config where key = ? and value = ?".into(),
+                args![knob, raw],
+            ),
+            "the move's knob is not the one this run read".to_string(),
+        ),
+    ]
 }
 
 /// Every cluster's newest published map that verifies (the move's metadata groups).
@@ -3251,7 +3430,17 @@ async fn sweep_until_done(
             why = e;
             continue;
         }
-        match copy_pass(http, sc, dc, None, Some(freeze_at), mark, None).await {
+        match copy_pass(
+            http,
+            sc,
+            dc,
+            None,
+            Some(earlier_by_skew(freeze_at)),
+            mark,
+            None,
+        )
+        .await
+        {
             Ok(p) => {
                 let end = "delete from node_config where key = ?";
                 if let Err(e) = ctl.client.execute(end, args![freeze_knob]).await {
@@ -3412,37 +3601,20 @@ async fn bucket_move_held(
             (Some((old, at, _)), Some(raw)) if old != b.block_id => (old, at, raw.clone()),
             _ => anyhow::bail!("no finished move of {bucket} to clean up"),
         };
-        anyhow::ensure!(
-            now() - moved_at >= 7 * 86_400 || yes,
-            "the old copy is kept for 7 days (moved {} ago); --yes to delete it now",
-            azinit::util::human_secs(now() - moved_at)
-        );
+        ensure_old_copy_may_go(&b, UnixSecs::new(moved_at), yes)?;
         let old = blocks
             .iter()
             .find(|x| x.id == old_block_id)
             .ok_or_else(|| anyhow::anyhow!("old block"))?;
+        let live = blocks
+            .iter()
+            .find(|x| x.id == b.block_id)
+            .ok_or_else(|| anyhow::anyhow!("the bucket's block"))?;
+        refuse_one_group(ctl, old, live).await?;
         let c = move_client(ctl, &master, old, bucket);
         // the old copy goes only while the row still names another block than the one it is on
         // and the knob is the one read above; the proof is made again before each batch
-        let still_old = || {
-            vec![
-                (
-                    Check::Absent(
-                        "select 1 from buckets where name = ? and block_id = ?".into(),
-                        args![bucket, old_block_id],
-                    ),
-                    "the bucket's row names the old block: its copy there is the live one"
-                        .to_string(),
-                ),
-                (
-                    Check::Exists(
-                        "select 1 from node_config where key = ? and value = ?".into(),
-                        args![knob.clone(), raw.clone()],
-                    ),
-                    "the move's knob is not the one this run read".to_string(),
-                ),
-            ]
-        };
+        let still_old = || old_copy_checks(bucket, old_block_id, &knob, &raw);
         let proof = op.own(ctl, still_old()).await?;
         let n = delete_all(&http, &c, now, ctl, &proof, &still_old).await?;
         ctl.client
@@ -3484,7 +3656,11 @@ async fn bucket_move_held(
         ),
         None => {}
     }
-    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h)", src.name, dst.name, freeze_secs(&ctl.env)), yes)?, "cancelled");
+    // refused before anything is asked or changed (REVIEW28 C1-N1, X-AR1-5, C1-4): blocks one
+    // cluster serves, and keys sealed to the source block's key
+    refuse_one_group(ctl, &src, &dst).await?;
+    refuse_sealed_keys(ctl, bucket, &src).await?;
+    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h). Each key's current version is carried, not its history: restore points before the move stay on {} for {} days, then go with the old copy", src.name, dst.name, freeze_secs(&ctl.env), src.name, old_copy_kept(b.retention_days).get() / 86_400), yes)?, "cancelled");
     let sc = move_client(ctl, &master, &src, bucket);
     let dc = move_client(ctl, &master, &dst, bucket);
     // 0. every node of both blocks reads the entries the switch and the sweep need, and honours
@@ -3520,7 +3696,7 @@ async fn bucket_move_held(
             total.copied += p.copied;
             total.bytes += p.bytes;
             total.deleted += p.deleted;
-            since = Some(began);
+            since = Some(earlier_by_skew(began));
             if p.copied + p.deleted + p.skipped + p.gone <= MOVE_SMALL_DELTA {
                 break;
             }
@@ -3729,7 +3905,7 @@ async fn bucket_move_held(
     if let Some(w) = ctl.log_done("ctl", "bucket-move", Some(&detail)).await {
         say!("  {w}");
     }
-    say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, dst.name);
+    say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays {} days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, old_copy_kept(b.retention_days).get() / 86_400, dst.name);
     if let Err(why) = swept {
         anyhow::bail!(
             "{bucket} switched to {}, but its sweep is pending ({why}): `azctl bucket move {bucket} --to {}` runs it again",
@@ -4259,6 +4435,131 @@ mod move_tests {
             Some(MoveStep::Delete)
         );
         assert_eq!(move_step(None, None, Some(500)), None);
+    }
+
+    /// REVIEW28 C1-N1, X-AR1-5: two blocks that one published cluster map lists share a metadata
+    /// group, and every server of the map fronts S3 for every bucket of it. A move between them
+    /// copies a bucket onto itself, and the cleanup of the "old" copy deletes the only one; the
+    /// move and its `--finish` are refused. Two clusters are two groups, and a block no map lists
+    /// has its own.
+    #[test]
+    fn x_ar1_5_blocks_one_published_map_serves_share_a_cluster() {
+        use azlin_proto::placement::map::Server;
+        let server = |id: u32| Server {
+            id,
+            dc: 0,
+            name: format!("s{id}"),
+            sign_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+        };
+        let map = |cluster: &str, ids: &[u32]| {
+            let mut m = crate::ctl::map::Draft::on(None, cluster, 0).map;
+            m.servers = ids.iter().map(|i| server(*i)).collect();
+            m
+        };
+        let maps = [map("eu1", &[1, 2, 3, 10]), map("eu2", &[20, 21])];
+        assert_eq!(shared_cluster(&maps, &[1, 2], &[3]), Some("eu1"));
+        assert_eq!(
+            shared_cluster(&maps, &[3], &[1, 2]),
+            Some("eu1"),
+            "either way round"
+        );
+        assert_eq!(
+            shared_cluster(&maps, &[1, 2], &[20]),
+            None,
+            "two clusters, two groups"
+        );
+        assert_eq!(
+            shared_cluster(&maps, &[1, 2], &[30]),
+            None,
+            "a block no map lists"
+        );
+        assert_eq!(
+            shared_cluster(&maps, &[30], &[31]),
+            None,
+            "no map lists either"
+        );
+        assert_eq!(shared_cluster(&[], &[1], &[2]), None);
+    }
+
+    /// REVIEW28 C1-16: the move carries each key's current version only; the versions a restore
+    /// needs stay on the old copy, so the old copy is kept 7 days or the bucket's retention when
+    /// that is longer, and deleted earlier only by `--yes`, which says what goes with it.
+    #[test]
+    fn c1_16_the_old_copy_is_kept_as_long_as_the_bucket_keeps_its_versions() {
+        let day = 86_400;
+        assert_eq!(old_copy_kept(Days::new(14)).get(), 14 * day);
+        assert_eq!(old_copy_kept(Days::new(30)).get(), 30 * day);
+        assert_eq!(
+            old_copy_kept(Days::new(3)).get(),
+            7 * day,
+            "never less than 7 days"
+        );
+        assert_eq!(old_copy_kept(Days::new(0)).get(), 7 * day);
+        let row = azlin_proto::control::Bucket {
+            name: "d-x".into(),
+            block_id: 1,
+            quota_bytes: azlin_proto::units::ByteSize::gib(1),
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: Days::new(14),
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::default(),
+        };
+        let ago = |days: i64| UnixSecs::new(azinit::util::now() - days * day as i64);
+        let refused = ensure_old_copy_may_go(&row, ago(8), false).unwrap_err();
+        let said = refused.to_string();
+        assert!(said.contains("kept for 14 days"), "{said}");
+        assert!(said.contains("--yes"), "{said}");
+        assert!(
+            ensure_old_copy_may_go(&row, ago(8), true).is_ok(),
+            "--yes says it knows"
+        );
+        assert!(ensure_old_copy_may_go(&row, ago(15), false).is_ok());
+        assert!(ensure_old_copy_may_go(&row, ago(13), false).is_err());
+        // a switch stamped ahead of this computer's clock has no age: not old enough, not "now"
+        assert!(ensure_old_copy_may_go(&row, ago(-1), false).is_err());
+    }
+
+    /// REVIEW28 C1-15: "since the previous pass began" is a `Date` of one node and a key's
+    /// `LastModified` is another's. A write stamped a second or two before the time the pass
+    /// began, by a leader whose clock is behind, was never copied: neither the final pass nor the
+    /// sweep saw it as newer. The passes look from the margin before.
+    #[test]
+    fn c1_15_a_write_stamped_within_the_clock_margin_before_a_pass_began_is_copied_next() {
+        let began = 1_000;
+        let since = earlier_by_skew(began);
+        assert_eq!(since, began - 5);
+        let old_copy = obj("k", "e1", 50);
+        let skewed = obj("k", "e2", began - 2);
+        assert_eq!(
+            move_step(Some(&skewed), Some(&old_copy), Some(since)),
+            Some(MoveStep::Copy),
+            "two seconds behind"
+        );
+        assert_eq!(
+            move_step(
+                Some(&obj("k", "e2", began - 60)),
+                Some(&old_copy),
+                Some(since)
+            ),
+            None,
+            "a minute before: copied by the pass that began then"
+        );
+        // the sweep after the switch looks from the margin before the freeze, the same way
+        let frozen = earlier_by_skew(began);
+        assert_eq!(
+            sweep_step(Some(&skewed), None, frozen),
+            Some((
+                MoveStep::Copy,
+                vec![("if-none-match".to_string(), "*".to_string())]
+            ))
+        );
+        assert_eq!(earlier_by_skew(i64::MIN), i64::MIN, "saturates");
     }
 
     /// After the switch the sweep carries late writes over and deletes on the new block what the
