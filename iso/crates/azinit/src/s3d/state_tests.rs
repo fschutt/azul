@@ -29,12 +29,23 @@ fn get(dir: &Path, f: StateFile) -> Option<String> {
     Some(text)
 }
 
+/// A marker from before the move counter: ordered by its time.
 fn mark(dir: &Path, since: i64) {
+    mark_moves(dir, since, 0);
+}
+
+/// A marker written after `moves` home moves.
+fn mark_moves(dir: &Path, since: i64, moves: u64) {
     std::fs::write(
         dir.join(MARKER),
-        serde_json::to_vec(&Marker { since }).unwrap(),
+        serde_json::to_vec(&Marker { since, moves }).unwrap(),
     )
     .unwrap();
+}
+
+/// The move counter `dir` keeps (`state-home-moves.json`), if it keeps one.
+fn moves_in(dir: &Path) -> Option<u64> {
+    read_moves(dir).unwrap()
 }
 
 /// K1-2: the signed revocations, revoked keys, link blocks and highest row versions
@@ -68,7 +79,10 @@ fn k1_2_the_sticky_revocations_move_with_the_state_home() {
     assert_eq!(get(d0.path(), StateFile::ControlSticky), None);
     assert_eq!(
         read_marker(ssd.path()).unwrap(),
-        Some(Marker { since: 1_000 })
+        Some(Marker {
+            since: 1_000,
+            moves: 1
+        })
     );
 }
 
@@ -127,7 +141,10 @@ fn k4_12_when_the_home_flips_back_the_newer_set_wins() {
     assert_eq!(read_marker(d1.path()).unwrap(), None);
     assert_eq!(
         read_marker(ssd.path()).unwrap(),
-        Some(Marker { since: 300 })
+        Some(Marker {
+            since: 300,
+            moves: 1
+        })
     );
 }
 
@@ -152,10 +169,13 @@ fn an_older_set_on_a_data_disk_never_wins_and_is_removed() {
     );
     assert_eq!(get(d1.path(), StateFile::ControlSticky), None);
     assert_eq!(get(d1.path(), StateFile::EventsUnsent), None);
-    // a home already marked keeps its time
+    // a home already marked keeps its marker as it is
     assert_eq!(
         read_marker(ssd.path()).unwrap(),
-        Some(Marker { since: 300 })
+        Some(Marker {
+            since: 300,
+            moves: 0
+        })
     );
 }
 
@@ -201,12 +221,16 @@ fn a_failed_carry_removes_nothing_and_marks_nothing() {
 }
 
 /// Where the state files that are not in the home live (each one's own place), by name.
-const NOT_IN_HOME: [(&str, &str); 13] = [
+const NOT_IN_HOME: [(&str, &str); 14] = [
     ("current.json", "meta/snapshots: moves with the metadata"),
     ("previous.json", "meta/snapshots: moves with the metadata"),
     ("offsite.json", "meta/: moves with the metadata"),
     ("cursor.json", "in the off-site copy"),
     ("state-home.json", "the home's own marker"),
+    (
+        "state-home-moves.json",
+        "the marker's move counter, on the home and on every data disk",
+    ),
     ("state.json", "each data disk's burn-in directory"),
     ("disklife.json", "each data disk"),
     ("compact.json", "each shard directory"),
@@ -432,7 +456,10 @@ fn a_damaged_marker_moves_nothing_and_is_a_problem() {
     );
     assert_eq!(
         read_marker(ssd.path()).unwrap(),
-        Some(Marker { since: 100 }),
+        Some(Marker {
+            since: 100,
+            moves: 0
+        }),
         "re-marked"
     );
     // the home's marker damaged, an older marked set on d1
@@ -914,4 +941,222 @@ fn round3_settling_twice_changes_nothing() {
         .map(|f| std::fs::read(home.file(*f)).ok())
         .collect();
     assert_eq!(before, after, "a second settle changed a file");
+}
+
+// ---- REVIEW28 B1-13: the order of two homes is a counter, not the clock -----------------------------
+
+/// The scenario of the register row: the SSD did not mount at one boot and the node ran with a data
+/// disk as its home, with a clock a week behind (a bad RTC); the marker it wrote was ordered by that
+/// clock, so when the SSD came back its older set (marker time later than the data disk's) won over
+/// the newer one. Now every disk keeps the move counter, the boot without the SSD counts on from
+/// what the data disk kept, and the newer home is the one that moved last whatever the clocks said.
+/// (RED not run: the old marker has no counter and the old order took the SSD's later time.)
+#[test]
+fn b1_13_a_flip_boot_whose_clock_is_behind_does_not_hand_the_win_to_the_older_ssd() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    let on_d1 = vec![d1.path().to_path_buf()];
+    // boot A: the SSD is the home and the clock is right
+    put(ssd.path(), StateFile::EventsUnsent, "the SSD's events");
+    let a = settle(&StateHome::at(ssd.path()), &on_d1, UnixSecs::new(1_000_000));
+    assert_eq!(a.problems, Vec::<String>::new());
+    assert_eq!(
+        moves_in(d1.path()),
+        Some(1),
+        "the data disk keeps the counter"
+    );
+    // boot B: the SSD did not mount; the data disk is the home; its clock is a week behind
+    let behind = 1_000_000 - 7 * 86_400;
+    put(
+        d1.path(),
+        StateFile::EventsUnsent,
+        "the events of the boot without the SSD",
+    );
+    let b = settle(&StateHome::at(d1.path()), &on_d1, UnixSecs::new(behind));
+    assert_eq!(b.problems, Vec::<String>::new());
+    assert_eq!(
+        read_marker(d1.path()).unwrap(),
+        Some(Marker {
+            since: behind,
+            moves: 2
+        }),
+        "the boot without the SSD counted on from the data disk's counter"
+    );
+    // boot C: the SSD is back and the clock is right again
+    let c = settle(&StateHome::at(ssd.path()), &on_d1, UnixSecs::new(1_000_600));
+    assert_eq!(c.problems, Vec::<String>::new());
+    assert_eq!(
+        c.took_from.as_deref(),
+        Some(d1.path()),
+        "the older set won because the clock of the newer home was behind"
+    );
+    assert_eq!(
+        get(ssd.path(), StateFile::EventsUnsent).as_deref(),
+        Some("the events of the boot without the SSD")
+    );
+    assert_eq!(
+        read_marker(ssd.path()).unwrap(),
+        Some(Marker {
+            since: 1_000_600,
+            moves: 3
+        })
+    );
+    assert_eq!(moves_in(d1.path()), Some(3));
+    assert_eq!(moves_in(ssd.path()), Some(3));
+}
+
+/// The order itself: a higher counter is the newer home whatever the times say, the same counter
+/// goes by time, equal markers leave the set where it is, a marker from before the counter (0) is
+/// ordered by its time among its own kind and is older than any with a counter.
+#[test]
+fn b1_13_two_homes_are_ordered_by_their_counter_then_by_their_time() {
+    // (the SSD's counter and time, the data disk's, who wins)
+    let cases: [((u64, i64), (u64, i64), &str); 7] = [
+        ((1, 9_000), (2, 5), "d1"),
+        ((2, 5), (1, 9_000), "ssd"),
+        ((3, 100), (3, 200), "d1"),
+        ((3, 200), (3, 100), "ssd"),
+        ((3, 100), (3, 100), "ssd"),
+        ((0, 100), (0, 200), "d1"),
+        ((0, 9_000), (1, 5), "d1"),
+    ];
+    for ((ssd_moves, ssd_since), (d1_moves, d1_since), winner) in cases {
+        let ssd = tempfile::tempdir().unwrap();
+        let d1 = tempfile::tempdir().unwrap();
+        mark_moves(ssd.path(), ssd_since, ssd_moves);
+        mark_moves(d1.path(), d1_since, d1_moves);
+        put(ssd.path(), StateFile::EventsUnsent, "ssd");
+        put(d1.path(), StateFile::EventsUnsent, "d1");
+        let s = settle(
+            &StateHome::at(ssd.path()),
+            &[d1.path().to_path_buf()],
+            UnixSecs::new(1_000_000),
+        );
+        assert_eq!(s.problems, Vec::<String>::new());
+        assert_eq!(
+            get(ssd.path(), StateFile::EventsUnsent).as_deref(),
+            Some(winner),
+            "ssd ({ssd_moves}, {ssd_since}) against d1 ({d1_moves}, {d1_since})"
+        );
+        assert_eq!(s.took_from.is_some(), winner == "d1");
+    }
+}
+
+/// Every disk keeps the counter, a second settle writes nothing, a data disk that came later gets
+/// it, a disk that is not there is not made, and a counter that does not read stops nothing: it is
+/// said and written again with the highest known.
+#[test]
+fn b1_13_every_disk_keeps_the_counter_and_a_second_settle_writes_nothing() {
+    let ssd = tempfile::tempdir().unwrap();
+    let (d0, d1) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = StateHome::at(ssd.path());
+    let dirs = vec![d0.path().to_path_buf(), d1.path().to_path_buf()];
+    let first = settle(&home, &dirs, UnixSecs::new(100));
+    assert_eq!(first.problems, Vec::<String>::new());
+    for d in [ssd.path(), d0.path(), d1.path()] {
+        assert_eq!(moves_in(d), Some(1), "{}", d.display());
+    }
+    let bytes = |d: &Path| std::fs::read(d.join(MOVES_FILE)).unwrap();
+    let before: Vec<Vec<u8>> = [ssd.path(), d0.path(), d1.path()]
+        .iter()
+        .map(|d| bytes(d))
+        .collect();
+    let marker = std::fs::read(ssd.path().join(MARKER)).unwrap();
+    let again = settle(&home, &dirs, UnixSecs::new(200));
+    assert_eq!(again.problems, Vec::<String>::new());
+    let after: Vec<Vec<u8>> = [ssd.path(), d0.path(), d1.path()]
+        .iter()
+        .map(|d| bytes(d))
+        .collect();
+    assert_eq!(before, after, "a second settle wrote a counter");
+    assert_eq!(
+        std::fs::read(ssd.path().join(MARKER)).unwrap(),
+        marker,
+        "a second settle marked the home again"
+    );
+    // a data disk that came later gets the counter, a disk that is not there is not made
+    let d2 = tempfile::tempdir().unwrap();
+    let gone = ssd.path().join("not-mounted");
+    let mut more = dirs.clone();
+    more.push(d2.path().to_path_buf());
+    more.push(gone.clone());
+    let third = settle(&home, &more, UnixSecs::new(300));
+    assert_eq!(third.problems, Vec::<String>::new());
+    assert_eq!(moves_in(d2.path()), Some(1));
+    assert!(!gone.exists(), "a disk that is not there was made");
+    // a counter that does not read: said, written again with the highest known
+    std::fs::write(d1.path().join(MOVES_FILE), b"{torn").unwrap();
+    let fourth = settle(&home, &dirs, UnixSecs::new(400));
+    assert_eq!(fourth.problems, Vec::<String>::new());
+    assert_eq!(moves_in(d1.path()), Some(1));
+}
+
+/// The marker reads both ways (a new durable field is additive): one from before the counter has
+/// none, and a release that does not know the counter reads past it.
+#[test]
+fn b1_13_the_marker_reads_both_ways() {
+    #[derive(Serialize, Deserialize)]
+    struct OldMarker {
+        since: i64,
+    }
+    let old = serde_json::to_vec(&OldMarker { since: 7 }).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Marker>(&old).unwrap(),
+        Marker { since: 7, moves: 0 }
+    );
+    let new = serde_json::to_vec(&Marker { since: 7, moves: 3 }).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<OldMarker>(&new).unwrap().since,
+        7,
+        "an older release reads the marker it did not write"
+    );
+    assert_eq!(
+        serde_json::to_vec(&Marker { since: 7, moves: 0 }).unwrap(),
+        old,
+        "a marker with no counter is written as before"
+    );
+}
+
+/// RF20's property over the memory files: whichever of three disks is the home, and whichever is
+/// the newest, the memory of all three (each has a revocation of its own, a row version of its
+/// own) is in the home's file afterwards: no fact is lost to the order.
+#[test]
+fn rf20_whichever_disk_is_the_home_the_memory_of_all_three_is_joined() {
+    let disks: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let paths: Vec<std::path::PathBuf> = disks.iter().map(|d| d.path().to_path_buf()).collect();
+    for home in 0..3 {
+        // fresh copies each round: every disk has its own marker (a counter of its own) and memory
+        for (i, d) in paths.iter().enumerate() {
+            for f in [STICKY, MARKER, MOVES_FILE] {
+                let _ = std::fs::remove_file(d.join(f));
+            }
+            mark_moves(d, 100 + i as i64, 1 + i as u64);
+            let mut s = azlin_proto::rowsig::Sticky::default();
+            s.revoked_keys.insert(format!("key-of-{i}"), (1, 2));
+            s.versions.insert(format!("row-{i}"), i as i64 + 1);
+            std::fs::write(d.join(STICKY), serde_json::to_vec(&s).unwrap()).unwrap();
+        }
+        let others: Vec<std::path::PathBuf> = paths
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != home)
+            .map(|(_, p)| p.clone())
+            .collect();
+        let s = settle(&StateHome::at(&paths[home]), &others, UnixSecs::new(1_000));
+        assert_eq!(s.problems, Vec::<String>::new(), "home {home}");
+        let joined: azlin_proto::rowsig::Sticky =
+            serde_json::from_slice(&std::fs::read(paths[home].join(STICKY)).unwrap()).unwrap();
+        let keys: Vec<&String> = joined.revoked_keys.keys().collect();
+        assert_eq!(
+            keys,
+            vec!["key-of-0", "key-of-1", "key-of-2"],
+            "home {home}: a revocation was lost to the order"
+        );
+        assert_eq!(
+            joined.versions.len(),
+            3,
+            "home {home}: {:?}",
+            joined.versions
+        );
+    }
 }

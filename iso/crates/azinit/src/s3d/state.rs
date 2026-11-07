@@ -6,14 +6,17 @@
 //! [`StateHome::file`]: a file kept there is carried when the home moves (R01's SSD, `node replace
 //! --meta-disk`, an SSD that did not mount and came back), never left behind.
 //!
-//! Each home carries a marker ([`MARKER`]) with the time it became the node's home. At start
-//! [`settle`] takes the set of the newest home the disks show, as a whole, and moves it: the copies
-//! left behind are removed, so the events a previous home did not send are not sent again at
-//! every start, and an older set never wins over a newer one (K4-12). The node's memory of signed
-//! rows (the sticky file, the generations and map keys it trusted, the newest map) is merged over
-//! every copy ([`Carry::Merge`]): a set that wins whole must not drop what an older copy
-//! remembered. Only the release floor stays everywhere: every copy counts and the highest wins
-//! ([`super::raise_floor_from`]).
+//! Each home carries a marker ([`MARKER`]) with the time it became the node's home and how many
+//! times the home had moved by then. At start [`settle`] takes the set of the newest home the
+//! disks show, as a whole, and moves it: the copies left behind are removed, so the events a
+//! previous home did not send are not sent again at every start, and an older set never wins over
+//! a newer one (K4-12). Which home is newer is decided by the move counter, which every disk the
+//! node sees keeps ([`MOVES_FILE`]), and only then by the clock: a clock that stepped back (a bad
+//! RTC at the boot the SSD was missing) must not hand the win to the older set (REVIEW28 B1-13).
+//! The node's memory of signed rows (the sticky file, the generations and map keys it trusted, the
+//! newest map) is merged over every copy ([`Carry::Merge`]): a set that wins whole must not drop
+//! what an older copy remembered. Only the release floor stays everywhere: every copy counts and
+//! the highest wins ([`super::raise_floor_from`]).
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +26,14 @@ use crate::util::durable::DurableFile;
 
 /// The marker of a state home: when it became the node's home.
 pub const MARKER: &str = "state-home.json";
+
+/// The highest move counter the node has seen, kept on the home and on every other data disk it
+/// sees at a start: `{"moves": N}`. A marker lives only in the home (a copy on another disk would
+/// claim a set that was moved away), so a boot that runs without the SSD cannot read the SSD's
+/// marker; it reads this file on the data disks, written while the SSD was the home, and counts on
+/// from there. Not a registry file: it is the marker's own, the highest wins, and no start
+/// carries or removes it.
+pub const MOVES_FILE: &str = "state-home-moves.json";
 
 /// The largest state file carried over (the control cache is the big one).
 const CARRY_MAX: u64 = 256 << 20;
@@ -237,8 +248,25 @@ impl StateHome {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Marker {
-    /// When this directory became the node's state home (unix seconds).
+    /// When this directory became the node's state home (unix seconds): the order of two markers
+    /// from before the counter, and the tie-break of two with the same counter.
     since: i64,
+    /// How many times the home had moved when this directory became it, counted over every disk
+    /// the node saw ([`MOVES_FILE`]); 0 in a marker from before the counter. A newer home has a
+    /// higher number, whatever the clock said at either boot (REVIEW28 B1-13).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    moves: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Marker {
+    /// What two markers are ordered by: the counter first, then the time.
+    fn order(self) -> (u64, i64) {
+        (self.moves, self.since)
+    }
 }
 
 /// What the marker in `dir` says: none when there is none; an error when one is there and does not
@@ -253,6 +281,43 @@ fn read_marker(dir: &Path) -> Result<Option<Marker>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// [`MOVES_FILE`]'s content.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Moves {
+    moves: u64,
+}
+
+/// The move counter `dir` keeps: none when there is no file; an error (said by the caller, and the
+/// counter then read from the other disks) when one is there and does not read.
+fn read_moves(dir: &Path) -> Result<Option<u64>, String> {
+    let path = dir.join(MOVES_FILE);
+    match crate::util::safe_fs::read_regular(&path, 4096) {
+        Ok(b) => serde_json::from_slice::<Moves>(&b)
+            .map(|m| Some(m.moves))
+            .map_err(|e| format!("{}: does not decode: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Raises the counter `dir` keeps to `want` (never lowers it; writes nothing when it already is
+/// that). The directory must be there: a data disk that is not mounted is not made a plain
+/// directory on the root. An error says why it could not be written.
+fn raise_moves(dir: &Path, want: u64) -> Result<(), String> {
+    match read_moves(dir) {
+        Ok(Some(n)) if n >= want => return Ok(()),
+        // lower, absent, or one that does not read: overwritten, the value written is the highest
+        // known (a counter only ever matters at its highest)
+        Ok(_) | Err(_) => {}
+    }
+    let path = dir.join(MOVES_FILE);
+    let body = serde_json::to_vec(&Moves { moves: want })
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    DurableFile::new(&path)
+        .replace(&body)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// What [`settle`] did.
@@ -289,7 +354,8 @@ fn remove_staging_left(home: &StateHome, s: &mut Settled) {
         let ours = StateFile::ALL
             .iter()
             .any(|f| crate::util::durable::is_staging_of(&name, f.name()))
-            || crate::util::durable::is_staging_of(&name, MARKER);
+            || crate::util::durable::is_staging_of(&name, MARKER)
+            || crate::util::durable::is_staging_of(&name, MOVES_FILE);
         if ours && std::fs::remove_file(e.path()).is_ok() {
             s.removed.push(e.path());
         }
@@ -393,8 +459,9 @@ fn merge_memories(
 
 /// Settles the node's state into `home` at start, from the data disks `dirs` (the home may be one
 /// of them): the set of the newest home the disks show is moved in, whole; a home that never had
-/// a marker (before RF3) takes the newest copy of each file it lacks. Then the home is marked, and
-/// the copies left on the other disks are removed, except the release floor's.
+/// a marker (before RF3) takes the newest copy of each file it lacks. Then the home is marked (one
+/// move after the highest counter any disk has seen, which every disk then keeps: [`MOVES_FILE`]),
+/// and the copies left on the other disks are removed, except the release floor's.
 pub fn settle(
     home: &StateHome,
     dirs: &[PathBuf],
@@ -423,6 +490,24 @@ pub fn settle(
     if !s.damaged.is_empty() {
         return s;
     }
+    // the highest move counter any marker or any disk's counter file says: a boot that ran
+    // without the SSD could not read the SSD's marker, but the data disks kept the counter
+    let mut highest = marked
+        .iter()
+        .map(|(_, m)| m.moves)
+        .chain(mine.map(|m| m.moves))
+        .max()
+        .unwrap_or(0);
+    for dir in std::iter::once(home.dir()).chain(others.iter().copied()) {
+        match read_moves(dir) {
+            Ok(Some(n)) => highest = highest.max(n),
+            Ok(None) => {}
+            // said; the counter is the highest of the others', and the file is written again below
+            Err(why) => {
+                log::warn!(target: "azlin::meta", "{why}: the move counter is read from the other disks")
+            }
+        }
+    }
     remove_staging_left(home, &mut s);
     // every copy of the node's memory of signed rows, the generations and map keys it trusted
     // and the newest map, before anything moves: merged into the home's below, so a set winning
@@ -435,9 +520,11 @@ pub fn settle(
         // a copy that does not read: nothing moves over it, nothing is removed
         return s;
     }
-    let newest: Option<(&Path, Marker)> = marked.into_iter().max_by_key(|(_, m)| m.since);
+    // the newer home is the one with the higher counter, then the later time (a marker from
+    // before the counter has 0, so it is ordered by its time among its own kind)
+    let newest: Option<(&Path, Marker)> = marked.into_iter().max_by_key(|(_, m)| m.order());
     let take = match (mine, newest) {
-        (Some(m), Some((d, o))) if o.since > m.since => Some(d),
+        (Some(m), Some((d, o))) if o.order() > m.order() => Some(d),
         (None, Some((d, _))) => Some(d),
         _ => None,
     };
@@ -510,11 +597,36 @@ pub fn settle(
         return s;
     }
     if mine.is_none() || take.is_some() {
-        let body = serde_json::to_vec(&Marker { since: now }).unwrap_or_default();
-        if let Err(e) = DurableFile::new(home.dir().join(MARKER)).replace(&body) {
-            s.problems
-                .push(format!("{}: {e}", home.dir().join(MARKER).display()));
+        // one move more than any disk has counted
+        highest = highest.saturating_add(1);
+        let marker = Marker {
+            since: now,
+            moves: highest,
+        };
+        let path = home.dir().join(MARKER);
+        let written = serde_json::to_vec(&marker)
+            .map_err(|e| e.to_string())
+            .and_then(|body| {
+                DurableFile::new(&path)
+                    .replace(&body)
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = written {
+            s.problems.push(format!("{}: {e}", path.display()));
             return s;
+        }
+    }
+    // the counter on the home and on every data disk, so that a boot without the SSD counts on
+    // from it: the home's must be written, a data disk that cannot take it is said
+    if highest > 0 {
+        if let Err(e) = raise_moves(home.dir(), highest) {
+            s.problems.push(e);
+            return s;
+        }
+        for d in &others {
+            if let Err(e) = raise_moves(d, highest) {
+                log::warn!(target: "azlin::meta", "the move counter is not kept on that disk: {e}");
+            }
         }
     }
     // moved, not copied: what stays elsewhere would be acted on again, or win when the home flips
@@ -538,7 +650,7 @@ pub fn settle(
 }
 
 /// Tests: the files under `dir` (paths relative to it) that are neither a registry file nor the
-/// marker. A writer that runs against a state home must leave this empty.
+/// marker or its move counter. A writer that runs against a state home must leave this empty.
 #[cfg(test)]
 pub(crate) fn unregistered_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -557,7 +669,9 @@ pub(crate) fn unregistered_files(dir: &Path) -> Vec<String> {
                 .strip_prefix(dir)
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            let known = rel == MARKER || StateFile::ALL.iter().any(|f| f.name() == rel);
+            let known = rel == MARKER
+                || rel == MOVES_FILE
+                || StateFile::ALL.iter().any(|f| f.name() == rel);
             if !known {
                 out.push(rel);
             }

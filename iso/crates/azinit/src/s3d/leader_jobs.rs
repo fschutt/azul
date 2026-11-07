@@ -17,6 +17,10 @@ pub const FILE: &str = "leader-jobs.json";
 /// A job that failed is tried again after this long rather than after its whole interval.
 pub const RETRY_SECS: i64 = 3600;
 
+/// How far past `now` a last run may be stamped and still count as a run: a step back of the clock
+/// (an NTP correction) is no reason to run a job twice in a row.
+const FUTURE_SLACK: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
+
 /// How often the loops look whether a job is due.
 pub fn look_every() -> Duration {
     Duration::from_secs(super::Intervals::AS_BUILT.leader_jobs)
@@ -52,11 +56,17 @@ impl LeaderJobs {
     }
 
     /// Whether `job` is due at `now` with `interval` seconds between runs: it never ran here, or
-    /// the interval passed since.
+    /// the interval passed since, or its last run is stamped further ahead of `now` than a step of
+    /// the clock explains ([`FUTURE_SLACK`]): such a stamp is not a run, it is a clock that was
+    /// ahead when the job ran (a bad RTC before SNTP) and has been corrected since, and holding
+    /// the job back until `now` caught up with it, plus its interval, delayed a daily job by the
+    /// whole error (REVIEW28 B1-13). The job runs again, which each of them is safe to do.
     pub fn due(&self, job: &str, interval: i64, now: i64) -> bool {
         self.kept.with(|m| {
-            m.get(job)
-                .is_none_or(|at| now.saturating_sub(*at) >= interval)
+            m.get(job).is_none_or(|at| {
+                *at > now.saturating_add(FUTURE_SLACK.to_i64())
+                    || now.saturating_sub(*at) >= interval
+            })
         })
     }
 
@@ -110,6 +120,36 @@ mod tests {
         assert!(again.due("compaction", 86_400, t + RETRY_SECS));
         std::fs::write(&file, b"{torn").unwrap();
         assert!(LeaderJobs::load(Some(file)).due("cold_export", 86_400, t + 600));
+    }
+
+    /// REVIEW28 B1-13: a node's clock was six days ahead when the cold export ran (a bad RTC before
+    /// SNTP); the stamp was in the future, and the daily job was not due again for seven days. A
+    /// last run stamped past what a clock step explains is no run; a small step back still is one.
+    /// (RED not run: on the old code the first assertion fails, the job is due only after the
+    /// stamp plus the interval.)
+    #[test]
+    fn b1_13_a_run_stamped_in_the_future_does_not_hold_a_job_back() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(FILE);
+        let t = 1_800_000_000;
+        let jobs = LeaderJobs::load(Some(file.clone()));
+        jobs.ran("cold_export", t + 6 * 86_400);
+        assert!(
+            jobs.due("cold_export", 86_400, t),
+            "a stamp six days ahead held the job back for seven"
+        );
+        // kept in the file, it is the same after a restart
+        drop(jobs);
+        assert!(LeaderJobs::load(Some(file)).due("cold_export", 86_400, t));
+        // an NTP step back of a few seconds is no reason to run it again at once
+        let jobs = LeaderJobs::default();
+        jobs.ran("compaction", t + 5);
+        assert!(!jobs.due("compaction", 86_400, t));
+        assert!(!jobs.due("compaction", 86_400, t + 600));
+        // ordinary runs as before: not due inside the interval, due at its end
+        jobs.ran("remote_reconcile", t);
+        assert!(!jobs.due("remote_reconcile", 86_400, t + 86_399));
+        assert!(jobs.due("remote_reconcile", 86_400, t + 86_400));
     }
 
     /// TESTREVIEW27 (DURABLE27, a K5 default inside RF3): a `Durable` fact whose file does not
