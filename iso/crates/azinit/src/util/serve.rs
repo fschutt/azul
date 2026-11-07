@@ -20,7 +20,7 @@ use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::deadline_io::WriteDeadline;
+use super::deadline_io::{FirstBytes, WriteDeadline};
 use super::panics::{guard, CatchPanic, GuardedExecutor, Panicked};
 
 /// What a connection ends with.
@@ -70,6 +70,9 @@ impl ConnLimits {
 }
 
 /// Serves `service` on `io` until the connection ends, held to `limits`:
+/// - the first bytes of the connection within `limits.head` ([`FirstBytes`]: the server that speaks
+///   HTTP/2 too reads up to 24 bytes to tell the versions apart before hyper's timeouts begin, and a
+///   peer that connected and sent nothing held its task for ever),
 /// - a request's head within `limits.head` (hyper applies its timeouts only with a timer: without
 ///   one the head could take for ever),
 /// - writes that move within `limits.send` ([`WriteDeadline`]),
@@ -98,7 +101,12 @@ where
     B::Data: Send,
     B::Error: Into<BoxError> + Send,
 {
-    let io = TokioIo::new(WriteDeadline::new(io, limits.send));
+    // the first bytes of the connection within the head's time (the HTTP/2 sniff of the auto
+    // server has no timeout of its own), then writes that move
+    let io = TokioIo::new(WriteDeadline::new(
+        FirstBytes::new(io, limits.head),
+        limits.send,
+    ));
     let service = CatchPanic {
         inner: service,
         on_panic,
@@ -333,6 +341,39 @@ mod tests {
                 matches!(ended, Ok(Ok(_))),
                 "h2 {h2:?}: the server's task ended: {ended:?}"
             );
+        }
+    }
+
+    /// A peer that connects and sends NOT ONE BYTE is cut off within the head's time, on the HTTP/1
+    /// server and on the one that speaks HTTP/2 too. hyper's header timeout starts only when its
+    /// HTTP/1 connection reads a head, and the other server first sniffs the version with no timeout
+    /// of its own (hyper-util `ReadVersion`), so a plain TCP peer that said nothing held its task and
+    /// its permit for ever (the N-DATA note of 2026-11-07). The server's task ends and the connection closes.
+    #[tokio::test]
+    async fn a_peer_that_sends_not_one_byte_is_cut_off_on_either_server() {
+        for h2 in [None, Some(h2())] {
+            let limits = ConnLimits { h2, ..quick() };
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("a connection");
+                let svc = hyper::service::service_fn(|_: Request<Incoming>| async {
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
+                });
+                serve_conn(stream, svc, panicked, limits).await
+            });
+            let mut c = TcpStream::connect(addr).await.expect("connect");
+            // (the HTTP/1 server reports a read that failed before any byte as a close, the other
+            // as an error: the connection is over, not how it is told)
+            let ended = tokio::time::timeout(Duration::from_secs(5), server).await;
+            assert!(
+                matches!(ended, Ok(Ok(_))),
+                "h2 {h2:?}: a silent peer was still served after 5 s: {ended:?}"
+            );
+            let mut rest = Vec::new();
+            let closed =
+                tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut rest)).await;
+            assert!(closed.is_ok(), "h2 {h2:?}: the connection stayed open");
         }
     }
 
