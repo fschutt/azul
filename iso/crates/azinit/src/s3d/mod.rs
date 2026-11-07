@@ -5057,7 +5057,7 @@ mod tests {
     /// REVIEW28 B7-2 / X-AR4-1: a step of the start that lasts past its budget ends the process with
     /// exit 70 (EX_SOFTWARE), which init counts toward its rollback as the release's fault, never as
     /// the environment's (75). Run in a process of its own: the watch exits the process. Mutation
-    /// check, written down and run by hand: exit 75 in the watch and the class assertion fails.
+    /// check, written down, not run (the RUN step applies it): exit 75 in the watch and the class assertion fails.
     #[test]
     fn b7_2_a_step_past_its_budget_ends_the_process_with_the_release_s_exit_code() {
         let exe = std::env::current_exe().expect("this test binary");
@@ -5113,7 +5113,7 @@ mod tests {
     /// recovery of a big meta.db past 20 minutes was ended with exit 70 at every start, for ever);
     /// the same step, once it stops saying so, is ended with the release's exit code a budget
     /// later. Run in a process of its own, the watch exits the process. Mutation check, written
-    /// down and run by hand: take the progress mark out of `StartSteps::overdue` and the child is
+    /// down, not run (the RUN step applies it): take the progress mark out of `StartSteps::overdue` and the child is
     /// ended in its first second of work.
     #[test]
     fn x_delta_node_init_2_a_step_that_reports_progress_lives_and_one_that_stops_is_ended() {

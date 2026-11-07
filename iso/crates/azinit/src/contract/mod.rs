@@ -4,8 +4,10 @@
 //! server half of one of them became TLS-only and the hand-written client half in init did not
 //! (REVIEW28 B7-1), and no test started the real server and ran the real client.
 //!
-//! One module per interface, compiled on every platform (`init/` is Linux-only, so a pair test
-//! that lives here runs in the unit round of a Mac too):
+//! One module per interface, compiled on every platform (`init/` is Linux-only: a pair test in
+//! `tests.rs` that calls only what is compiled everywhere runs in the unit round of a Mac too, and
+//! the ones that call init - all of `pairs.rs` and four of `tests.rs`'s, `cfg(target_os = "linux")` -
+//! run where Linux does, the VM round):
 //!
 //! - [`exit`]: how an s3d run ended, as init reads it (and the classes that decide whether a
 //!   release is rolled back);

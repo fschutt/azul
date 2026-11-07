@@ -1,6 +1,7 @@
 //! The pair tests of the contract module (ARCH28 RF28; REVIEW28 X-AR4-1 to X-AR4-5). Each drives the
 //! real producer of an interface against its real consumer, and each says in its comment which
-//! change to either half it was seen to fail on.
+//! change to either half it is expected to fail on (reasoned when the test was written;
+//! the RUN step applies the changes).
 //!
 //! The names are the ones `azlin_proto::interfaces::INTERFACES` lists. The pair tests of the
 //! interfaces that carry files and settings between init and its children (the hand-over
@@ -75,7 +76,7 @@ fn an_exit_code_is_clean_environment_or_a_fault_of_the_release() {
 /// directory that was not this node's rolled a release back that had done nothing wrong. Driven
 /// through the window the supervisor feeds (`CrashWindow::record_exit`): ten exits of the
 /// environment or the configuration count for nothing; five faults of the release are the crash
-/// loop. Mutation check (written down, run by hand): count every exit in `record_exit` (drop the
+/// loop. Mutation check (written down, not run: the RUN step applies it): count every exit in `record_exit` (drop the
 /// `counts` test) and the first assertion fails.
 #[test]
 fn an_environment_exit_does_not_count_toward_a_rollback() {
@@ -141,7 +142,7 @@ fn node_toml(extra: &str) -> String {
 /// order names, as the code `finish` turns it into. A node.toml that is missing or does not parse
 /// is the configuration's (78); a data directory that cannot be used is the environment's (75), and
 /// so is none named at all (init starts s3d without one while no disk is mounted); anything else (a
-/// bad command line, an unclassified error) is the release's (1). Mutation check (run by hand): return 1 instead of 75
+/// bad command line, an unclassified error) is the release's (1). Mutation check (written down, not run: the RUN step applies it): return 1 instead of 75
 /// from `finish` for a `Fault::Environment` and the third assertion fails.
 #[tokio::test]
 async fn s3d_main_maps_each_known_error_to_its_code() {
@@ -198,7 +199,7 @@ fn node_of_seven() -> azlin_proto::node_toml::NodeToml {
 /// code by `finish`, the function the binary's `main` ends every role with) against the REAL
 /// consumer (`CrashWindow::record_exit`, what the supervisor calls with the code it reaped). Each
 /// cause the work order names must reach the window as the class the work order gives it. Mutation
-/// checks, written down and run by hand: `finish` returning 1 for every error (the old
+/// checks, written down, not run (the RUN step applies them): `finish` returning 1 for every error (the old
 /// `run_on`), or `record_exit` counting every class, each turn the test red.
 #[tokio::test]
 async fn exit_classes_pair() {
@@ -252,7 +253,7 @@ async fn exit_classes_pair() {
 /// goes the other way (`HealthFiles::request` against the reader's `take_requests_in`). The
 /// scenario is B7-15: a format cut off leaves a disk with the label `azlin-data5` and no file
 /// system; init lists it, and s3d gives the next disk `azlin-data6` where it gave `azlin-data5`
-/// again, to be refused by init every time. Mutation checks, written down and run by hand: name a
+/// again, to be refused by init every time. Mutation checks, written down, not run (the RUN step applies them): name a
 /// file differently in one half (`{label}.jsn` in `smartd::write_in`), or leave the labels out of
 /// `labels_in_use`, and the test fails.
 #[cfg(target_os = "linux")]
@@ -385,7 +386,7 @@ fn health_dir_pair() {
 /// with `ConfigRequest::apply`) against the REAL consumer (init's `plan_for` reading that
 /// node.toml). A list s3d takes for a build is a list init applies in full, with nothing said about
 /// it; a list s3d refuses, put into node.toml by hand, opens the admin port to no more than the
-/// rule allows for that build. Mutation checks, written down and run by hand: leave the
+/// rule allows for that build. Mutation checks, written down, not run (the RUN step applies them): leave the
 /// `covers_half` test out of `AdminFrom::parse` (the whole internet is accepted by s3d and the first
 /// assertion of the refused branch fails), or put `parse_cidr4` back into `plan_for` (a /1 pair
 /// opens the admin port in a release build).
@@ -794,7 +795,7 @@ fn a_misspelt_or_malformed_request_is_refused_not_dropped() {
 /// s3d request goes through, staging file and rename included) against the REAL consumer (init's
 /// `pending_in`, the reader of its request loop). Every request s3d can make comes out as the same
 /// typed request, a file s3d never made is refused by name, and a request still being written is
-/// left alone. Mutation checks, written down and run by hand: write the file under another name in
+/// left alone. Mutation checks, written down, not run (the RUN step applies them): write the file under another name in
 /// `send_to_init_in` (`format!("{what}.req")`) and every request comes out `UnknownName`; spell
 /// `FORMAT_PREFIX` differently on one side only is impossible, it is one constant (the golden
 /// spellings above pin it).
@@ -1178,4 +1179,69 @@ fn the_image_ends_before_the_data_partition() {
         1 << 30,
         "the data partition starts at 1 GiB"
     );
+}
+
+/// X-DELTA-NODE-INIT-29: RUNBOOKS.md and COMMANDS2.md named `azlin.metadata_url=` on the kernel line as
+/// a source of node.toml, and init reads only `azlin.slot` and `azlin.soak` from it (the parameter
+/// is listed open in HARDCODED.md): an operator followed the line and the node idled without a
+/// node.toml. A kernel parameter a document names (`azlin.<name>=`) is one the code reads
+/// (`cmdline_value("azlin.<name>")`) or the line that names it says that init does not read it
+/// (yet). The words are the finding's: a document that lies is a defect, and this is the check that
+/// reads it. RED by reasoning: both lines named the parameter and said nothing of init.
+#[test]
+fn x_delta_node_init_29_a_document_names_no_kernel_parameter_that_init_does_not_read() {
+    const ROOTS: [gate::Root; 1] = [gate::Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    }];
+    let mut read: Vec<String> = Vec::new();
+    for f in gate::files(&ROOTS) {
+        let mut rest = f.source.as_str();
+        while let Some(at) = rest.find("cmdline_value(\"azlin.") {
+            let after = &rest[at + "cmdline_value(\"".len()..];
+            if let Some(end) = after.find('"') {
+                read.push(after[..end].to_string());
+            }
+            rest = &rest[at + 1..];
+        }
+    }
+    for known in ["azlin.slot", "azlin.soak"] {
+        assert!(
+            read.iter().any(|r| r == known),
+            "the scan finds the parameters the code reads: {read:?}"
+        );
+    }
+    let docs = [
+        ("RUNBOOKS.md", include_str!("../../../../docs/RUNBOOKS.md")),
+        (
+            "COMMANDS2.md",
+            include_str!("../../../../docs/COMMANDS2.md"),
+        ),
+    ];
+    let mut named = 0;
+    for (doc, text) in docs {
+        for (n, line) in text.lines().enumerate() {
+            let mut rest = line;
+            while let Some(at) = rest.find("azlin.") {
+                let tail = &rest[at..];
+                let name: String = tail
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '.' || *c == '_')
+                    .collect();
+                if tail[name.len()..].starts_with('=') {
+                    named += 1;
+                    let says_so = ["not read", "does not read"]
+                        .iter()
+                        .any(|w| line.contains(w));
+                    assert!(
+                        read.contains(&name) || says_so,
+                        "{doc}:{}: names the kernel parameter {name}=, which init does not read, and does not say so: {line}",
+                        n + 1
+                    );
+                }
+                rest = &tail[1..];
+            }
+        }
+    }
+    assert!(named >= 2, "the documents name kernel parameters ({named})");
 }

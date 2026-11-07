@@ -7,12 +7,13 @@
 //! node's request paths, the cluster server, the iroh copy and a Worker share one rule, and a test
 //! drives it without sleeping.
 //!
-//! This module holds the TYPES. The budgets of the node's paths (the S3 body and GET, the cluster
-//! RPC body, the admin body) are constants of the lane that moves that path onto a [`Meter`]
-//! (B30-N-DATA, B30-N-STATUS); each says in a comment why it has its numbers. Today the admin
-//! body is `status.rs` `ADMIN_BODY_MAX` within `ADMIN_BODY_SECS`, the cluster body is
-//! `RPC_BODY_MAX` with no time limit at all, and the S3 front has per-request idle limits only
-//! (REVIEW28 B6-1: no total deadline, no rate floor).
+//! This module holds the TYPES. The budgets of the node's paths are constants beside the code that
+//! puts the path on a [`Meter`], each with a comment that says why it has its numbers: the admin
+//! body (`s3d/status.rs` `ADMIN_BODY_MAX` within `ADMIN_BODY_SECS`), the cluster RPC body
+//! (`s3d/cluster` `RPC_BODY`: an idle limit, a floor of 1 MiB/s and a total; 408 for a body that
+//! stalls or trickles, 413 past `RPC_BODY_MAX`), and the S3 front's request bodies and GET streams
+//! (`s3d/s3/limits.rs` `S3_BODY` and `S3_GET`: an idle limit and a rate floor, and no total on
+//! purpose - a slow link is not a fault, REVIEW28 B6-1).
 
 use crate::units::{ByteSize, Millis, Secs, Throughput};
 

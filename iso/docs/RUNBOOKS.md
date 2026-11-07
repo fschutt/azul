@@ -158,8 +158,10 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    `<config>/trial/servers/s1/`.
 4. **The configuration volume**: the T640 has no metadata service, so `node.json` goes onto a small FAT image
    labelled `AZLINESP` (made by `--format esp`), attached through iDRAC as a USB disk. Servers at a provider with a
-   metadata service (Hetzner Cloud, an EC2-style or OpenStack cloud) take `node.json` as user-data instead; a server
-   booted over the network takes `azlin.metadata_url=<https URL>` on the kernel line.
+   metadata service (Hetzner Cloud, an EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server
+   booted over the network has no source of its own yet: init reads `node.toml` from fw_cfg, the `AZLINESP` volumes and
+   the EC2-style metadata path only, and the kernel line's `azlin.metadata_url=` is not read by this release
+   (`HARDCODED.md` lists it open), so give such a server the `AZLINESP` volume.
 5. **Boot it** as `boot.txt` says: the ISO (`azctl release media generic-x86-v1 v1 --iso`, checked against its signed
    manifest) and the `AZLINESP` volume as virtual media, boot once from the virtual CD. Within minutes the console
    (iDRAC's virtual console, or serial-over-LAN on COM2) shows the status line:

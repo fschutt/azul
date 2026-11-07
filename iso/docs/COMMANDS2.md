@@ -311,7 +311,7 @@ GUI: **Releases & Images**.
 | `upload` | `<slug>` | the signed image's chunks into `rel`, then its rows | W `rel` |
 | `verify` | `<slug>` | everything read back as a node reads it | R `rel` |
 | `activate` | `<slug>` | a verified image goes live after a paired phone approves | W `rel` |
-| `media` | `<profile> <version> [--iso\|--usb\|--pxe] [--metadata-url <url>]` | a new server's boot media from `rel`, checked against the signed manifest. `--pxe` gives a kernel and an iPXE line; `--metadata-url` puts `azlin.metadata_url=` on the kernel line | R `rel` |
+| `media` | `<profile> <version> [--iso\|--usb\|--pxe] [--metadata-url <url>]` | a new server's boot media from `rel`, checked against the signed manifest. `--pxe` gives a kernel and an iPXE line; `--metadata-url` puts `azlin.metadata_url=` on the kernel line (planned: init does not read that parameter yet, `HARDCODED.md` lists it open) | R `rel` |
 | `push` | `<node> <slug>` | the signed image straight to a node over its admin port on `wg0` (a fix while the control databases are unreachable) | wg0 |
 | `retire` | `<slug>` | no node may be told to run it | W `rel` |
 | `gc` | `[--apply]` | the chunks no node can need (a plan unless `--apply`) | W `rel` |
