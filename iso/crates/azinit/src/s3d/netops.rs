@@ -127,7 +127,14 @@ pub fn status_events(old: Option<&NetStatus>, new: &NetStatus) -> Vec<NetEvent> 
         (
             "firewall",
             "the node firewall",
-            "the node serves without it: the cluster port behind mutual TLS with pinned keys, the admin port behind its token",
+            // what still protects the node depends on the state: only the minimal table in the kernel
+            // (the full ruleset was refused) is a filter that admits the peers and admin_from, and
+            // the words for no filter at all were told of it too (X-DELTA-NODE-INIT-19)
+            if new.firewall.minimal {
+                "only the minimal table is in force: the S3 port(s) are open, the cluster port to the peers and the admin port to admin_from; the iroh port is closed and invalid packets are not dropped until the full ruleset applies"
+            } else {
+                "the node serves without a filter: the cluster port behind mutual TLS with pinned keys, the admin port behind its token"
+            },
         ),
         (
             "vswitch",
@@ -144,6 +151,17 @@ pub fn status_events(old: Option<&NetStatus>, new: &NetStatus) -> Vec<NetEvent> 
         };
         let error = error.as_deref().unwrap_or("no reason given");
         match (was, *is) {
+            // still failed, but behind another filter than the one the last event told of
+            // (the minimal table went in, or went out again)
+            (Some(Part::Failed), Part::Failed)
+                if i == 0 && old.is_some_and(|o| o.firewall.minimal != new.firewall.minimal) =>
+            {
+                out.push(NetEvent {
+                    level: log::Level::Warn,
+                    kind,
+                    message: format!("{what} is still not up ({error}); {fallback}"),
+                })
+            }
             (Some(w), now) if w == now => {}
             (_, Part::Failed) => out.push(NetEvent {
                 level: log::Level::Error,
@@ -860,6 +878,34 @@ mod tests {
             status_events(Some(&failed), &failed).is_empty(),
             "the same state: no new event"
         );
+        // X-DELTA-NODE-INIT-19: behind the minimal table the node does not serve "without a filter"
+        let mut minimal = failed.clone();
+        minimal.firewall.minimal = true;
+        let ev = status_events(None, &minimal);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert!(
+            ev[0].message.contains("minimal table") && ev[0].message.contains("admin_from"),
+            "{}",
+            ev[0].message
+        );
+        assert!(
+            !ev[0].message.contains("without a filter") && !ev[0].message.contains("mutual TLS"),
+            "the words for no filter at all are false behind the minimal table: {}",
+            ev[0].message
+        );
+        // the minimal table going in after "no filter" is news: still failed, another state
+        let news = status_events(Some(&failed), &minimal);
+        assert_eq!(
+            (news.len(), news[0].level),
+            (1, log::Level::Warn),
+            "{news:?}"
+        );
+        assert!(
+            news[0].message.contains("minimal table"),
+            "{}",
+            news[0].message
+        );
+        assert!(status_events(Some(&minimal), &minimal).is_empty());
         let back = status_events(Some(&failed), &on);
         assert_eq!((back.len(), back[0].level), (1, log::Level::Warn));
         assert!(status_events(Some(&off), &off).is_empty());

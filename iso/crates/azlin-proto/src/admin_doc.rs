@@ -1217,6 +1217,10 @@ pub struct FirewallStatus {
     /// Who may reach the admin port (`address/prefix`); empty: anyone.
     pub admin_from: Vec<String>,
     pub warnings: Vec<String>,
+    /// Only the minimal table is in the kernel (the full ruleset was refused): the node is `failed`
+    /// and filtered all the same, the iroh port closed. s3d's events say which of the two it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minimal: bool,
     /// Since when it is `failed` (unix seconds), as init counts it: init outlives s3d, so a
     /// restarted s3d does not start the `firewall` alert's 10 minutes over (K4-10). Written in
     /// init's status file only.

@@ -49,11 +49,11 @@ pub fn may_start_s3d(
         Start::Go => {}
         Start::Wait(why) => waits.push(why),
         Start::GoMinimal => notes.push(
-            "firewall-minimal: s3d starts behind the minimal firewall table; the cluster and admin ports are closed until the full ruleset applies"
+            "firewall-minimal: s3d starts behind the minimal firewall table: the S3 port(s) are open, the cluster port to the peers s3d names, the admin port to admin_from; the iroh port is closed and invalid packets are not dropped until the full ruleset applies"
                 .to_string(),
         ),
         Start::GoUnfiltered => notes.push(
-            "firewall-minimal: s3d starts with no firewall in the kernel (the ruleset and the minimal table were both refused); the cluster port is behind mutual TLS, the admin port behind its token"
+            "firewall-unfiltered: s3d starts with no firewall in the kernel (the ruleset and the minimal table were both refused); the cluster port is behind mutual TLS, the admin port behind its token"
                 .to_string(),
         ),
     }
@@ -106,8 +106,11 @@ mod tests {
     }
 
     /// REVIEW28 B7-8: in a release build s3d waits for the firewall; behind the minimal table it
-    /// starts and says `firewall-minimal`; with no filter at all it starts and says so; with the
-    /// ruleset in the kernel (or a build that does not wait) it starts without a word.
+    /// starts and says `firewall-minimal`, which names what that table lets in (the peers and
+    /// admin_from, since the minimal table admits them: it said the two ports were closed); with no
+    /// filter at all it starts and says `firewall-unfiltered`, another key, because one that marked
+    /// both read as one state (X-DELTA-NODE-INIT-19); with the ruleset in the kernel (or a build that
+    /// does not wait) it starts without a word.
     #[test]
     fn b7_8_s3d_waits_for_the_firewall_and_says_what_it_starts_behind() {
         let ask = |fw| may_start_s3d(fw, true, true, secs(0), WINDOW);
@@ -122,11 +125,18 @@ mod tests {
             panic!("behind the minimal table s3d starts");
         };
         assert!(notes[0].starts_with("firewall-minimal"), "{notes:?}");
-        assert!(notes[0].contains("closed"), "{notes:?}");
+        assert!(
+            notes[0].contains("cluster port to the peers") && notes[0].contains("admin_from"),
+            "{notes:?}"
+        );
+        assert!(
+            !notes[0].contains("are closed"),
+            "the minimal table admits the peers and admin_from: {notes:?}"
+        );
         let Gate::Go { notes } = ask(Start::GoUnfiltered) else {
             panic!("without a filter s3d starts, and the alert pages");
         };
-        assert!(notes[0].starts_with("firewall-minimal"), "{notes:?}");
+        assert!(notes[0].starts_with("firewall-unfiltered"), "{notes:?}");
         assert!(notes[0].contains("no firewall"), "{notes:?}");
     }
 

@@ -31,7 +31,16 @@ pub struct NetExtras {
     /// Since when the firewall is `failed` (unix seconds), kept by init, which outlives s3d: a
     /// restart of s3d no longer starts the `firewall` alert's 10 minutes over (K4-10). A
     /// re-executed init takes it from the status file the run before it wrote (DURABLE27 round 2).
+    /// It is worked out from [`NetExtras::firewall_failed_mono`] at every look, so a wall clock
+    /// that SNTP steps after the first stamp moves it along (X-DELTA-NODE-INIT-19).
     firewall_failed_since: Option<i64>,
+    /// When the firewall began to fail by init's monotonic clock (seconds; before this run's start
+    /// for a failure an earlier run of init began): the first stamp is made before SNTP has set the
+    /// clock (`boot` runs before `sntp::start`), and an RTC ahead by D delayed the `firewall` alert,
+    /// which tests `now - failed_since >= 600`, by D.
+    firewall_failed_mono: Option<i64>,
+    /// The `failed_since` the status file holds.
+    written_since: Option<i64>,
     /// Where the status goes ([`STATUS_FILE`]; a test's own).
     status_path: PathBuf,
     /// Why the peers file was last refused (said once).
@@ -99,11 +108,37 @@ impl NetExtras {
         node: Option<&NodeToml>,
         status_path: &Path,
     ) -> NetExtras {
+        NetExtras::with_clocks(
+            firewall,
+            vlan,
+            node,
+            status_path,
+            crate::util::now(),
+            super::liveness::mono(),
+        )
+    }
+
+    /// [`NetExtras::with`] at the wall clock `wall` (unix seconds) and init's monotonic clock `mono`.
+    pub(crate) fn with_clocks(
+        firewall: Firewall,
+        vlan: super::vlan::Vlan,
+        node: Option<&NodeToml>,
+        status_path: &Path,
+        wall: i64,
+        mono: u64,
+    ) -> NetExtras {
+        // a re-executed init takes the stamp of the run before it, as the monotonic time it makes
+        let earlier = failed_since_in(status_path);
         let mut x = NetExtras {
             firewall,
             vlan,
             written: None,
-            firewall_failed_since: failed_since_in(status_path),
+            firewall_failed_since: earlier,
+            firewall_failed_mono: earlier.map(|since| {
+                let age = wall.saturating_sub(since).max(0);
+                mono_secs(mono).saturating_sub(age)
+            }),
+            written_since: None,
             status_path: status_path.to_path_buf(),
             peers_error: None,
             node_error: None,
@@ -115,7 +150,7 @@ impl NetExtras {
                 node.map(|n| n.firewall.clone()).unwrap_or_default(),
             ),
         };
-        x.write_status();
+        x.write_status_at(wall, mono);
         x
     }
 
@@ -263,14 +298,30 @@ impl NetExtras {
     }
 
     fn write_status(&mut self) {
+        self.write_status_at(crate::util::now(), super::liveness::mono());
+    }
+
+    /// [`NetExtras::write_status`] at the wall clock `wall` and the monotonic clock `mono`: whether
+    /// it wrote. The status is written when it changed, and when the clock was stepped under the
+    /// firewall's `failed_since` (SNTP set it after the stamp was first made): the stamp is worked
+    /// out from the monotonic time the failure began at, so it is right on the clock the alert
+    /// reads it against, and a second's rounding between the two clocks is no move.
+    pub(crate) fn write_status_at(&mut self, wall: i64, mono: u64) -> bool {
         let now = self.status();
-        if self.written.as_ref() == Some(&now) {
-            return;
-        }
-        let t = crate::util::now();
         let failed = now.firewall.state == azlin_proto::admin_doc::FirewallState::Failed;
-        self.firewall_failed_since =
-            azlin_proto::alerts::since(self.firewall_failed_since, failed, t);
+        let mono = mono_secs(mono);
+        self.firewall_failed_mono = failed.then(|| self.firewall_failed_mono.unwrap_or(mono));
+        let derived = self
+            .firewall_failed_mono
+            .map(|began| wall.saturating_sub(mono.saturating_sub(began)));
+        self.firewall_failed_since = match (derived, self.firewall_failed_since) {
+            (Some(d), Some(kept)) if d.abs_diff(kept) <= 2 => Some(kept),
+            (d, _) => d,
+        };
+        if self.written.as_ref() == Some(&now) && self.written_since == self.firewall_failed_since {
+            return false;
+        }
+        let t = wall;
         let doc = NetStatus {
             at: Some(UnixSecs::new(t)),
             firewall: azlin_proto::admin_doc::FirewallStatus {
@@ -286,13 +337,15 @@ impl NetExtras {
                     "{}: {e}; s3d does not see the firewall's state",
                     self.status_path.display()
                 );
-                return;
+                return false;
             }
         };
         match crate::util::durable::DurableFile::new(&self.status_path).replace(body.as_bytes()) {
             Ok(()) => {
                 self.written = Some(now);
+                self.written_since = self.firewall_failed_since;
                 self.status_error = None;
+                true
             }
             Err(e) => {
                 let e = e.to_string();
@@ -303,9 +356,15 @@ impl NetExtras {
                     );
                 }
                 self.status_error = Some(e);
+                false
             }
         }
     }
+}
+
+/// Init's monotonic seconds as a signed count (a stamp before this run's start is negative).
+fn mono_secs(mono: u64) -> i64 {
+    i64::try_from(mono).unwrap_or(i64::MAX)
 }
 
 /// The firewall's `failed_since` in the status file at `path` (an earlier run of init's this boot:
@@ -380,5 +439,61 @@ mod tests {
         again.write_status();
         assert!(failed_since(&path).is_none(), "{:?}", status(&path));
         assert_eq!(failed_since_in(&path), None);
+    }
+
+    /// X-DELTA-NODE-INIT-19 (c): the stamp was `crate::util::now()` at the first status, which is
+    /// `NetExtras::boot` - before `sntp::start`. An RTC ahead by D made the failure begin D in the
+    /// future of the clock SNTP then set, and the alert, which tests `now - failed_since >= 600` with
+    /// a saturating subtraction, paged D late. The stamp is worked out from the monotonic time the
+    /// failure began at: when the clock is stepped the status is written again with the stamp on the
+    /// new clock; a second's rounding between the clocks is no move; a firewall that is up has none.
+    #[test]
+    fn x_delta_node_init_19_the_failed_since_follows_a_clock_that_is_stepped_after_the_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netx.json");
+        let failed = || {
+            let mut fw = Firewall::boot(None, &mut NoKernel, 0);
+            fw.enabled = true;
+            fw.applied = false;
+            fw.error = Some("no nf_tables here".into());
+            fw
+        };
+        // boot: the RTC reads 3 years ahead, init has run 50 s
+        let ahead = 1_900_000_000;
+        let mut x = NetExtras::with_clocks(failed(), Default::default(), None, &path, ahead, 50);
+        assert_eq!(failed_since(&path), Some(ahead));
+        // 30 s later, same clock: nothing to write
+        assert!(!x.write_status_at(ahead + 30, 80));
+        // a second's rounding between the wall and the monotonic clock is no move
+        assert!(!x.write_status_at(ahead + 31, 80));
+        assert_eq!(failed_since(&path), Some(ahead));
+        // SNTP stepped the clock back to the true time at mono 90: the failure began 40 s ago
+        let truth = 1_790_000_000;
+        assert!(
+            x.write_status_at(truth, 90),
+            "the clock moved under the stamp"
+        );
+        assert_eq!(failed_since(&path), Some(truth - 40));
+        // the alert's 10 minutes count from there, not 3 years late; and no more writes without a move
+        assert!(!x.write_status_at(truth + 100, 190));
+        assert_eq!(failed_since(&path), Some(truth - 40));
+        // up again: no stamp; a later failure starts a new one
+        x.firewall.applied = true;
+        x.firewall.error = None;
+        assert!(x.write_status_at(truth + 200, 290));
+        assert_eq!(failed_since(&path), None);
+        x.firewall.applied = false;
+        x.firewall.error = Some("again".into());
+        assert!(x.write_status_at(truth + 300, 390));
+        assert_eq!(failed_since(&path), Some(truth + 300));
+        // a re-executed init takes the stamp of the run before it, as the monotonic time it makes
+        let again =
+            NetExtras::with_clocks(failed(), Default::default(), None, &path, truth + 330, 20);
+        assert_eq!(
+            again.firewall_failed_mono,
+            Some(-10),
+            "30 s ago, 20 s into this run of init"
+        );
+        assert_eq!(failed_since(&path), Some(truth + 300));
     }
 }

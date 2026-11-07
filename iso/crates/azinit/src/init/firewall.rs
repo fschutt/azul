@@ -59,6 +59,12 @@ pub const BOOT_RETRY: azlin_proto::units::Secs = azlin_proto::units::Secs::new(5
 /// How many applies of the full ruleset may fail, before one has worked, before the minimal table
 /// is tried (ARCH28 decision Q26).
 pub const MINIMAL_AFTER: u32 = 5;
+/// What the status says while only the minimal table is in force: two states of a firewall that
+/// is not the full ruleset are two keys (`firewall-minimal`, `firewall-unfiltered`), because one
+/// that marked both read as one state to whoever looked for it (X-DELTA-NODE-INIT-19).
+pub const MINIMAL_WARNING: &str = "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset";
+/// What the status says while neither the full ruleset nor the minimal table is in the kernel.
+pub const UNFILTERED_WARNING: &str = "firewall-unfiltered: no filter is in force (the full ruleset and the minimal table were both refused); the cluster port is behind mutual TLS and the admin port behind its token";
 
 /// What the ruleset opens, from node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -792,8 +798,9 @@ pub struct Firewall {
     /// The peers the minimal table in the kernel names (a rule each): it is put in again when
     /// s3d names others.
     minimal_peers: Vec<Ipv4Addr>,
-    /// The minimal table was refused too.
-    minimal_refused: bool,
+    /// Why the minimal table was refused too (the last time it was tried): none while it is in force
+    /// or has not been tried. It is tried again with every retry of the full ruleset.
+    minimal_refusal: Option<String>,
 }
 
 /// Whether s3d may start, as far as the firewall says (REVIEW28 B7-8).
@@ -846,7 +853,7 @@ impl Firewall {
             tries: 0,
             minimal: false,
             minimal_peers: Vec::new(),
-            minimal_refused: false,
+            minimal_refusal: None,
         };
         match node.filter(|n| on(n)) {
             Some(n) => {
@@ -917,7 +924,7 @@ impl Firewall {
                 self.tries = 0;
                 self.minimal = false;
                 self.minimal_peers.clear();
-                self.minimal_refused = false;
+                self.minimal_refusal = None;
             }
             Err(e) => {
                 let waits = self.release && !self.ever_applied;
@@ -944,11 +951,10 @@ impl Firewall {
                 self.error = Some(e);
                 if !self.ever_applied {
                     self.tries = self.tries.saturating_add(1);
-                    if self.release
-                        && self.tries >= MINIMAL_AFTER
-                        && !self.minimal
-                        && !self.minimal_refused
-                    {
+                    // (a minimal table the kernel refused is tried again with every retry of the full
+                    // ruleset: one transient refusal - a 5 s acknowledgement that did not come - left
+                    // the node without a filter until the full ruleset applied, X-DELTA-NODE-INIT-19)
+                    if self.release && self.tries >= MINIMAL_AFTER && !self.minimal {
                         self.apply_minimal(nf);
                     } else if self.minimal && self.minimal_peers != self.peers {
                         // the peers changed and the put-in-again before was refused
@@ -974,8 +980,12 @@ impl Firewall {
             Ok(()) => {
                 self.minimal = true;
                 self.minimal_peers = p.peers.clone();
+                let after = match self.minimal_refusal.take() {
+                    Some(earlier) => format!(" (it was refused before: {earlier})"),
+                    None => String::new(),
+                };
                 format!(
-                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
+                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force{after} (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
                     self.tries,
                     p.tcp_any,
                     p.cluster_port,
@@ -990,9 +1000,15 @@ impl Firewall {
                 )
             }
             Err(e) => {
-                self.minimal_refused = true;
+                // said when it is news: the first refusal, and one for another reason
+                let news = self.minimal_refusal.as_deref() != Some(e.as_str());
+                self.minimal_refusal = Some(e.clone());
+                if !news {
+                    return;
+                }
                 format!(
-                    "firewall-minimal: the minimal table was refused too ({e}); s3d starts without a filter, the cluster port behind mutual TLS and the admin port behind its token"
+                    "firewall-unfiltered: the minimal table was refused too ({e}); s3d starts without a filter, the cluster port behind mutual TLS and the admin port behind its token; both are tried again every {} s",
+                    RETRY_SECS.get()
                 )
             }
         };
@@ -1037,7 +1053,7 @@ impl Firewall {
         if self.minimal {
             return Start::GoMinimal;
         }
-        if self.minimal_refused {
+        if self.minimal_refusal.is_some() {
             return Start::GoUnfiltered;
         }
         Start::Wait(format!(
@@ -1048,9 +1064,24 @@ impl Firewall {
 
     /// Carries over what `earlier` knew about this boot: a ruleset that was in the kernel once. A
     /// firewall made again for a changed node.toml never replaces a table that worked with the
-    /// minimal one.
+    /// minimal one. And the minimal table the earlier one put in the kernel is still there when this
+    /// one's full ruleset was refused: it keeps the table's peers, the refusals counted (a made-again
+    /// firewall started its tries over, said nothing of the minimal table in its status and put it
+    /// in again from the start) and the refusal of a minimal table that never went in
+    /// (X-DELTA-NODE-INIT-19).
     pub fn keep_history(&mut self, earlier: &Firewall) {
         self.ever_applied |= earlier.ever_applied;
+        if !self.enabled || !earlier.enabled || self.applied || self.ever_applied {
+            return;
+        }
+        self.tries = self.tries.max(earlier.tries);
+        if earlier.minimal {
+            self.minimal = true;
+            self.minimal_peers = earlier.minimal_peers.clone();
+        }
+        if !self.minimal && self.minimal_refusal.is_none() {
+            self.minimal_refusal = earlier.minimal_refusal.clone();
+        }
     }
 
     /// The peers s3d named (`peers`: from [`PEERS_FILE`]): the set updated when they changed. A
@@ -1137,10 +1168,13 @@ impl Firewall {
                 .map(|p| p.warnings.clone())
                 .unwrap_or_default()
                 .into_iter()
-                .chain(self.minimal.then(|| {
-                    "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset".to_string()
-                }))
+                .chain(self.minimal.then(|| MINIMAL_WARNING.to_string()))
+                .chain(
+                    (self.minimal_refusal.is_some() && !self.minimal)
+                        .then(|| UNFILTERED_WARNING.to_string()),
+                )
                 .collect(),
+            minimal: self.minimal,
             // init's NetExtras sets it when it writes the status file
             failed_since: None,
         }
@@ -1900,8 +1934,9 @@ mod tests {
     }
 
     /// A kernel that takes no table at all: after the five refusals the minimal table is refused
-    /// too and s3d starts without a filter (the alert pages) - once, and the minimal table is not
-    /// tried again at every retry.
+    /// too and s3d starts without a filter (the alert pages); the minimal table is tried again with
+    /// every retry of the full ruleset (X-DELTA-NODE-INIT-19: it was tried once, and one transient
+    /// refusal left the node unfiltered until the full ruleset applied), and said when it is news.
     #[test]
     fn b7_8_a_minimal_table_the_kernel_refuses_too_is_said_and_s3d_starts_unfiltered() {
         let mut nf = Picky::new(false, false);
@@ -1915,16 +1950,127 @@ mod tests {
             fw.tick(None, &mut nf, t);
         }
         assert_eq!(nf.sent.len(), 6, "five full batches and one minimal");
-        assert!(fw.minimal_refused && !fw.minimal);
+        assert!(fw.minimal_refusal.is_some() && !fw.minimal);
         assert_eq!(fw.start_verdict(), Start::GoUnfiltered);
         assert_eq!(fw.status().state, FirewallState::Failed);
         fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
         fw.tick(None, &mut nf, 20 + 2 * RETRY_SECS.get());
         assert_eq!(
             nf.sent.len(),
-            8,
-            "the full ruleset again, the minimal table not"
+            10,
+            "the full ruleset and the minimal table again, at each retry"
         );
+        assert_eq!(nf.fulls(), 7);
+    }
+
+    /// X-DELTA-NODE-INIT-19 (b): a kernel that refuses the minimal table once (a netlink acknowledgement
+    /// that did not come in 5 s) and takes it later: the retry at the next attempt puts it in, the
+    /// start verdict is the minimal table's, and the status says so - with the key of that state,
+    /// and the key of the other state while nothing is in force.
+    #[test]
+    fn x_delta_node_init_19_a_minimal_table_refused_once_is_put_in_at_the_next_retry() {
+        let mut nf = Picky::new(false, false);
+        let mut fw = Firewall::boot_for(
+            Some(&node(on())),
+            &mut nf,
+            azlin_proto::units::Secs::new(0),
+            true,
+        );
+        for t in [5u64, 10, 15, 20] {
+            fw.tick(None, &mut nf, t);
+        }
+        let status = fw.status();
+        assert_eq!(status.state, FirewallState::Failed);
+        assert!(!status.minimal, "nothing is in force");
+        assert!(
+            status.warnings.iter().any(|w| w == UNFILTERED_WARNING)
+                && !status
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with("firewall-minimal")),
+            "{:?}",
+            status.warnings
+        );
+        assert!(UNFILTERED_WARNING.starts_with("firewall-unfiltered"));
+        // the kernel takes the minimal table now
+        nf.takes_minimal = true;
+        fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
+        assert!(fw.minimal && fw.minimal_refusal.is_none());
+        assert_eq!(fw.start_verdict(), Start::GoMinimal);
+        let status = fw.status();
+        assert!(status.minimal && status.state == FirewallState::Failed);
+        assert!(
+            status.warnings.iter().any(|w| w == MINIMAL_WARNING)
+                && !status
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with("firewall-unfiltered")),
+            "{:?}",
+            status.warnings
+        );
+    }
+
+    /// X-DELTA-NODE-INIT-19 (b): a change of node.toml's `[firewall]` while only the minimal table is
+    /// in the kernel makes the firewall again; it kept `ever_applied` and nothing else, so the new
+    /// one started its tries over, its status lost the minimal warning and the typed flag while the
+    /// kernel still held the minimal table. It keeps the table, its peers and the count; a made-again
+    /// firewall whose ruleset applied, or one that is off, keeps none of it.
+    #[test]
+    fn x_delta_node_init_19_a_firewall_made_again_behind_the_minimal_table_keeps_it() {
+        let mut nf = Picky::new(false, true);
+        let mut fw = Firewall::boot_for(
+            Some(&node(on())),
+            &mut nf,
+            azlin_proto::units::Secs::new(0),
+            true,
+        );
+        for t in [5u64, 10, 15, 20] {
+            fw.tick(None, &mut nf, t);
+        }
+        fw.tick(Some(vec![ip("203.0.113.13")]), &mut nf, 21);
+        assert!(fw.minimal && fw.tries >= MINIMAL_AFTER);
+        // node.toml changes: the made-again firewall's ruleset is refused too
+        let mut again = Firewall::boot_for(
+            Some(&node(on())),
+            &mut nf,
+            azlin_proto::units::Secs::new(30),
+            true,
+        );
+        assert!(
+            !again.minimal && again.tries == 1,
+            "without history it starts over"
+        );
+        again.keep_history(&fw);
+        assert!(again.minimal);
+        assert_eq!(again.minimal_peers, fw.minimal_peers);
+        assert_eq!(again.tries, fw.tries);
+        assert!(again.status().minimal);
+        assert!(again.status().warnings.iter().any(|w| w == MINIMAL_WARNING));
+        assert_eq!(again.start_verdict(), Start::GoMinimal);
+        // the ruleset applied: the minimal table is gone from the kernel, and from the history
+        let mut ok = Picky::new(true, true);
+        let mut applied = Firewall::boot_for(
+            Some(&node(on())),
+            &mut ok,
+            azlin_proto::units::Secs::new(40),
+            true,
+        );
+        applied.keep_history(&fw);
+        assert!(applied.applied && !applied.minimal && applied.tries == 0);
+        // a firewall that is off (a dev build's choice; a release build keeps it on) keeps nothing of
+        // a table that is being removed
+        let off_cfg = FwCfg {
+            enabled: false,
+            ..FwCfg::default()
+        };
+        let mut off = Firewall::boot_for(
+            Some(&node(off_cfg)),
+            &mut ok,
+            azlin_proto::units::Secs::new(50),
+            false,
+        );
+        off.keep_history(&fw);
+        assert!(!off.minimal && off.tries == 0 && !off.status().minimal);
     }
 
     /// Nothing waits that should not: a dev build, a firewall that is off, and a ruleset that was in
@@ -1964,7 +2110,7 @@ mod tests {
         }
         assert!(!fw.applied, "the update failed");
         assert!(
-            !fw.minimal && !fw.minimal_refused,
+            !fw.minimal && fw.minimal_refusal.is_none(),
             "the minimal table is for a boot that never worked"
         );
         assert_eq!(fw.start_verdict(), Start::Go);
