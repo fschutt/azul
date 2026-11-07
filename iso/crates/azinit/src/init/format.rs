@@ -202,6 +202,9 @@ pub struct Running {
     disk: String,
     label: String,
     started: Instant,
+    /// It ran past [`FORMAT_LIMIT`] and was sent SIGKILL: once, not at every pass (a pid is only
+    /// signalled while its exit has not been reported, and never again after it).
+    killed: bool,
 }
 
 /// The formats init runs: a handle the main loop and the disk worker share (the running list is
@@ -259,17 +262,31 @@ impl Formats {
             );
             return;
         }
+        // The child is registered under the SAME hold of the list that spawns it. The main loop's
+        // reaper looks the pid up here ([`Formats::exited`]); a child that exited between the spawn
+        // and a later push was reaped and found on no list, its exit was dropped, and the entry was
+        // pushed afterwards and never left: that disk answered "a format of this disk runs already"
+        // for the rest of the boot, s3d waited its 900 s for an answer, and after 600 s the tick
+        // killed the pid at every pass - a pid the kernel reuses (X-DELTA-NODE-INIT-12). The reaper
+        // waits for the lock for as long as a spawn takes. (Requests come one at a time from the disk
+        // worker, so the limits checked above still hold.)
+        let mut running = self.running();
         match host.mkfs(&disk, &label) {
             Ok(pid) => {
-                initlog!("formatting /dev/{disk} as {label} (mkfs.xfs pid {pid})");
-                self.running().push(Running {
+                running.push(Running {
                     pid,
-                    disk,
-                    label,
+                    disk: disk.clone(),
+                    label: label.clone(),
                     started: Instant::now(),
+                    killed: false,
                 });
+                drop(running);
+                initlog!("formatting /dev/{disk} as {label} (mkfs.xfs pid {pid})");
             }
-            Err(e) => refuse(format!("{MKFS}: {e}")),
+            Err(e) => {
+                drop(running);
+                refuse(format!("{MKFS}: {e}"));
+            }
         }
     }
 
@@ -312,10 +329,20 @@ impl Formats {
         mounts
     }
 
-    /// Kills the formats that ran past [`FORMAT_LIMIT`]; their exit reports them failed.
+    /// Kills the formats that ran past [`FORMAT_LIMIT`]; their exit reports them failed. Each is
+    /// killed once, and only a pid that is on the list: one this module spawned and whose exit has
+    /// not been reported (a pid it did not register is never signalled).
     pub fn tick(&self) {
-        for r in self.running().iter() {
-            if r.started.elapsed() > FORMAT_LIMIT {
+        self.tick_at(Instant::now());
+    }
+
+    /// [`Formats::tick`] at `now`: how many pids it signalled.
+    fn tick_at(&self, now: Instant) -> usize {
+        let mut signalled = 0;
+        for r in self.running().iter_mut() {
+            if now.saturating_duration_since(r.started) > FORMAT_LIMIT && !r.killed {
+                r.killed = true;
+                signalled += 1;
                 initwarn!(
                     "mkfs.xfs of /dev/{} ran past {} s: killed",
                     r.disk,
@@ -326,6 +353,7 @@ impl Formats {
                 }
             }
         }
+        signalled
     }
 }
 
@@ -440,6 +468,98 @@ mod tests {
         );
         // the label and the disk are the request's, nothing else is spliced in
         assert_eq!(got.iter().filter(|a| a.starts_with("/dev/")).count(), 1);
+    }
+
+    /// A node whose mkfs is reaped at once: the main loop's reaper reports the pid the moment the
+    /// child is spawned, from another thread, while `request_on` has not registered it yet.
+    struct Racing {
+        formats: Formats,
+        reaper: RefCell<Option<std::thread::JoinHandle<Option<Running>>>>,
+        answers: RefCell<Vec<Option<String>>>,
+    }
+
+    impl Host for Racing {
+        fn look(&self) -> (Vec<String>, Vec<String>) {
+            (vec!["azlin-data0".into()], vec!["sdb".into()])
+        }
+
+        fn mkfs(&self, _disk: &str, _label: &str) -> std::io::Result<i32> {
+            let formats = self.formats.clone();
+            // the reaper: the child exited and `sys::reap()` returned its pid
+            *self.reaper.borrow_mut() = Some(std::thread::spawn(move || formats.exited(4242)));
+            // long enough for the reaper to ask before this returns
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(4242)
+        }
+
+        fn answer(&self, _disk: &str, _label: &str, error: Option<String>) {
+            self.answers.borrow_mut().push(error);
+        }
+    }
+
+    /// X-DELTA-NODE-INIT-12: since 3525cf8b the request runs on the disk worker, and the spawn, the
+    /// log line and the push to the running list were three steps with the main loop's reaper able to
+    /// run between them. mkfs that exits within milliseconds (a refusal at open: the device busy, a
+    /// signature found without `-f`) was reaped, found on no list and forgotten; the entry pushed
+    /// afterwards stayed for the boot, blocked its disk, and was killed at every pass after 600 s - a
+    /// pid the kernel reuses. The reaper's lookup now waits for the push: it finds the format.
+    #[test]
+    fn x_delta_node_init_12_a_format_reaped_before_it_is_registered_is_still_found() {
+        let formats = Formats::default();
+        let host = Racing {
+            formats: formats.clone(),
+            reaper: RefCell::new(None),
+            answers: RefCell::new(Vec::new()),
+        };
+        let disk = DiskName::parse("sdb").expect("a whole disk's name");
+        let label = DataLabel::parse("azlin-data1").expect("a data label");
+        formats.request_on(&host, &disk, &label);
+        let reaper = host.reaper.borrow_mut().take().expect("mkfs ran");
+        let found = reaper.join().expect("the reaper ended");
+        let found = found.expect("the reaper found the format it reaped");
+        assert_eq!((found.disk.as_str(), found.pid), ("sdb", 4242));
+        assert!(
+            formats.running().is_empty(),
+            "nothing stale is left to block the disk or to be killed"
+        );
+        assert!(host.answers.borrow().is_empty(), "no refusal");
+        // the disk can be formatted again at once
+        let again = Racing {
+            formats: formats.clone(),
+            reaper: RefCell::new(None),
+            answers: RefCell::new(Vec::new()),
+        };
+        formats.request_on(&again, &disk, &label);
+        assert!(again.answers.borrow().is_empty(), "{:?}", again.answers);
+        let second = again.reaper.borrow_mut().take();
+        if let Some(h) = second {
+            let _ = h.join();
+        }
+    }
+
+    /// X-DELTA-NODE-INIT-12: the kill of a format that ran past its limit is one signal to a pid on
+    /// the list, not one at every pass.
+    #[test]
+    fn x_delta_node_init_12_a_format_past_its_limit_is_killed_once() {
+        let formats = Formats::default();
+        let started = Instant::now();
+        formats.running().push(Running {
+            // not a pid of this test: -1 is refused by `sys::kill` (EINVAL), which is all that is asked
+            pid: -1,
+            disk: "sdb".into(),
+            label: "azlin-data1".into(),
+            started,
+            killed: false,
+        });
+        // within its limit it is not touched
+        assert_eq!(formats.tick_at(started + FORMAT_LIMIT), 0);
+        assert!(!formats.running()[0].killed);
+        // past it: one signal at the first pass, none at the next (the kernel reuses pids)
+        let past = started + FORMAT_LIMIT + Duration::from_secs(1);
+        assert_eq!(formats.tick_at(past), 1);
+        assert!(formats.running()[0].killed);
+        assert_eq!(formats.tick_at(past + Duration::from_secs(1)), 0);
+        assert_eq!(formats.tick_at(past + Duration::from_secs(60)), 0);
     }
 
     /// TESTREVIEW27 (format.rs:104): the only code that runs mkfs refuses, each with its answer
