@@ -140,6 +140,51 @@ pub fn human_secs(s: i64) -> String {
     format!("{}d {}h", s / 86_400, (s % 86_400) / 3600)
 }
 
+/// A test that needs what this machine lacks - root and a network namespace, the image's
+/// `mkfs.xfs`, the `nft` tool - says so on stderr and passes, unless `require` (an
+/// `AZLIN_REQUIRE_*` variable) is set: then the skip is a failure. A skip that is silent and can
+/// never be turned into a failure is a test that cannot go red; these ran nowhere, because
+/// nothing set the variable and the CI job runs as the runner's user (X-DELTA-NODE-INIT-18).
+/// The drill that has the kernel, the tool and the binary sets them.
+#[cfg(test)]
+pub(crate) fn skipped(test: &str, require: &str, why: &str) {
+    assert!(
+        std::env::var_os(require).is_none(),
+        "{test}: {require} is set and the test cannot run here: {why}"
+    );
+    eprintln!("{test}: SKIPPED ({why}); set {require}=1 to make this a failure");
+}
+
+#[cfg(test)]
+mod skip_tests {
+    /// X-DELTA-NODE-INIT-18: a skip passes unless its variable is set, and then it fails with the
+    /// reason.
+    #[test]
+    fn x_delta_node_init_18_a_skip_is_a_failure_where_the_run_requires_the_test() {
+        const VAR: &str = "AZLIN_REQUIRE_TEST_OF_THE_SKIP";
+        assert!(
+            std::env::var_os(VAR).is_none(),
+            "{VAR} is for this test alone"
+        );
+        super::skipped("a_test", VAR, "no such thing here");
+        // set in this process for a moment; no other test reads it
+        std::env::set_var(VAR, "1");
+        let failed =
+            std::panic::catch_unwind(|| super::skipped("a_test", VAR, "no such thing here"));
+        std::env::remove_var(VAR);
+        let why = failed.expect_err("a required test that cannot run fails");
+        let said = why
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| why.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(
+            said.contains(VAR) && said.contains("no such thing here"),
+            "{said}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod dependency_tests {
     /// Every crate in the node's graph is code that runs as PID 1 or faces the network, and a

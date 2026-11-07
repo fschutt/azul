@@ -298,9 +298,11 @@ fn node_toml_text(extra: &str) -> String {
 
 /// The interface `config-dir`: the REAL producer in s3d (`persist` with `Persist::Init`, which
 /// admin-token rotation, `POST /admin/master-keys`, `/admin/vswitch`, `/admin/firewall` and the
-/// control token's renewal go through) against the REAL consumer in init (`changes_pending_in`,
-/// the sweep of the directory, the refusal for a node.toml that is not the ESP's, and
-/// `answer_requests`, which rewrites the node.toml of the ESP and the one in `/run/azlin`), in a
+/// control token's renewal go through) against the REAL consumer in init (`answer_in`, the function
+/// `answer_node_toml_changes` calls: the sweep of the directory, the refusal for a node.toml that
+/// is not the ESP's, `answer_requests`, which rewrites the node.toml of the ESP and the one in
+/// `/run/azlin`, the hand-over of s3d's copy and the site's release - the files, the hand-over and
+/// the release are the test's own, where init mounts disks), in a
 /// directory of the test's own, on the virtual clock of tokio so s3d's 30 s wait for an answer
 /// costs nothing. What s3d asks for is what both node.toml files hold afterwards, key for key; the
 /// words of a refusal reach s3d whole (the operator reads them); an entry s3d planted in the
@@ -313,12 +315,31 @@ fn node_toml_text(extra: &str) -> String {
 /// for the metadata service (step 3).
 #[tokio::test(start_paused = true)]
 async fn config_dir_pair() {
-    use crate::init::config::{changes_pending_in, refusal, sweep_non_regular, Source};
+    use crate::init::config::{answer_in, changes_pending_in, refusal, ChangeSite, Source};
     use crate::s3d::admin::{
-        answer_requests, persist, AdminError, ConfigRequest, FirewallChange, Persist, VswitchChange,
+        persist, AdminError, ConfigRequest, FirewallChange, Persist, VswitchChange,
     };
     use azlin_proto::node_toml::{NodeToml, Vswitch};
     use std::path::PathBuf;
+
+    /// The machine under init's answering: the files it writes are the test's own, and what it
+    /// is asked to do is counted.
+    struct Site {
+        files: Vec<PathBuf>,
+        handed: usize,
+        released: usize,
+    }
+    impl ChangeSite for Site {
+        fn targets(&mut self) -> Result<Vec<PathBuf>, String> {
+            Ok(self.files.clone())
+        }
+        fn hand_over(&mut self) {
+            self.handed += 1;
+        }
+        fn release(&mut self) {
+            self.released += 1;
+        }
+    }
 
     let root = tempfile::tempdir().expect("a temp dir");
     let requests = root.path().join("config");
@@ -359,7 +380,9 @@ async fn config_dir_pair() {
     };
 
     // one round of init's loop: the question its main loop asks (once the request `id` is there),
-    // then the worker's job
+    // then the worker's job - init's own `answer_in`, with the files of the test as its targets.
+    // Mutation checks: take `sweep_non_regular`, the refusal or the hand-over out of `answer_in` and
+    // steps 3 to 5 of this test (and `handed` below) fail.
     let round = |id: &'static str, source: Option<Source>, targets: Vec<PathBuf>| {
         let requests = requests.clone();
         async move {
@@ -369,11 +392,27 @@ async fn config_dir_pair() {
                 looks += 1;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            sweep_non_regular(&requests);
+            let mut site = Site {
+                files: targets,
+                handed: 0,
+                released: 0,
+            };
+            let answered = answer_in(&requests, source, &mut site);
+            // s3d's copy is handed over once the requests were answered on files, and the site is
+            // let go of; a change refused whole for its source touches no disk at all
             match refusal(source) {
-                None => answer_requests(&requests, &targets, None),
-                Some(why) => answer_requests(&requests, &[], Some(why)),
+                None => assert_eq!(
+                    (site.handed, site.released),
+                    (1, 1),
+                    "{id}: s3d's copy handed over and the site let go of"
+                ),
+                Some(_) => assert_eq!(
+                    (site.handed, site.released),
+                    (0, 0),
+                    "{id}: a refused change touched the disks"
+                ),
             }
+            answered
         }
     };
 
@@ -1556,14 +1595,13 @@ fn mkfs_pair() {
     use std::io::Read;
 
     let Some(mkfs) = static_mkfs() else {
-        assert!(
-            std::env::var_os("AZLIN_REQUIRE_MKFS").is_none(),
-            "AZLIN_REQUIRE_MKFS is set and there is no mkfs.xfs for {} (azctl build --image-binaries, or AZLIN_MKFS_XFS)",
-            std::env::consts::ARCH
-        );
-        eprintln!(
-            "mkfs_pair: SKIPPED, no iso/out/mkfs.xfs-{} and no AZLIN_MKFS_XFS",
-            std::env::consts::ARCH
+        crate::util::skipped(
+            "mkfs_pair",
+            "AZLIN_REQUIRE_MKFS",
+            &format!(
+                "no iso/out/mkfs.xfs-{} (azctl build --image-binaries) and no AZLIN_MKFS_XFS",
+                std::env::consts::ARCH
+            ),
         );
         return;
     };

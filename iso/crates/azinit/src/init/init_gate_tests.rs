@@ -438,3 +438,141 @@ fn b7_10_root_mutates_nothing_in_a_tree_s3d_owns_by_path() {
     let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The top-level function `name` of `text` (code with comments and test items blanked, as
+/// `gate::files` gives it): from its signature to the next item at the start of a line.
+fn function_body<'a>(text: &'a str, signature: &str) -> Option<&'a str> {
+    let start = text.find(signature)?;
+    let rest = text.get(start..)?;
+    // the next top-level item starts at the beginning of a line
+    let end = [
+        "\nfn ",
+        "\npub fn ",
+        "\npub(crate) fn ",
+        "\nstruct ",
+        "\nimpl ",
+        "\n#[",
+    ]
+    .iter()
+    .filter_map(|next| rest.get(signature.len()..)?.find(next))
+    .min()
+    .map_or(rest.len(), |at| at + signature.len());
+    rest.get(..end)
+}
+
+/// Checks that `calls` each stand once in `body`, in this order. The first fault, in words.
+fn in_this_order(body: &str, calls: &[&str]) -> Result<(), String> {
+    let mut last = 0;
+    for call in calls {
+        let mut found = body.match_indices(call).map(|(at, _)| at);
+        let at = found
+            .next()
+            .ok_or_else(|| format!("`{call}` is never called"))?;
+        if found.next().is_some() {
+            return Err(format!("`{call}` is called more than once"));
+        }
+        if at < last {
+            return Err(format!(
+                "`{call}` comes before the step the order puts first"
+            ));
+        }
+        last = at;
+    }
+    Ok(())
+}
+
+/// X-DELTA-NODE-INIT-18: the tests of the sysctls pinned the partition of `SYSCTLS` and not the
+/// order `main` runs them in, so deleting `sysctls_after_network();` or moving it above
+/// `net::configure` kept every test green - and with the reverse-path filter set before the lease
+/// is applied the kernel calls the DHCP offer a martian (X-DELTA-NODE-DATA-6). The order is read
+/// from the code of `main`; the helper finds a planted misorder and not the right one.
+#[test]
+fn x_delta_node_init_18_main_sets_the_reverse_path_filter_after_the_network_is_configured() {
+    let order = ["sysctls();", "net::configure(", "sysctls_after_network();"];
+    let right = "pub fn main(a: &[String]) {\n    sysctls();\n    let x = net::configure(n, &d);\n    sysctls_after_network();\n}\n";
+    assert_eq!(
+        in_this_order(function_body(right, "pub fn main(").unwrap(), &order),
+        Ok(())
+    );
+    for (planted, why) in [
+        (
+            "pub fn main(a: &[String]) {\n    sysctls();\n    sysctls_after_network();\n    net::configure(n, &d);\n}\n",
+            "comes before",
+        ),
+        (
+            "pub fn main(a: &[String]) {\n    sysctls();\n    net::configure(n, &d);\n}\n",
+            "never called",
+        ),
+        (
+            "pub fn main(a: &[String]) {\n    sysctls();\n    net::configure(n, &d);\n    sysctls_after_network();\n    sysctls_after_network();\n}\n",
+            "more than once",
+        ),
+    ] {
+        let err = in_this_order(function_body(planted, "pub fn main(").unwrap(), &order)
+            .expect_err(planted);
+        assert!(err.contains(why), "{err}");
+    }
+    // the code after main is not main's
+    let after = "pub fn main(a: &[String]) {\n    sysctls();\n}\nfn other() {\n    net::configure(n, &d);\n}\n";
+    assert_eq!(
+        function_body(after, "pub fn main(")
+            .unwrap()
+            .contains("net::configure("),
+        false
+    );
+    let files = gate::files(&ROOTS);
+    let init = files
+        .iter()
+        .find(|f| f.rel == "iso/crates/azinit/src/init/mod.rs")
+        .expect("init/mod.rs is compiled");
+    let main = function_body(&init.text, "pub fn main(").expect("init has a main");
+    assert_eq!(in_this_order(main, &order), Ok(()));
+}
+
+/// X-DELTA-NODE-INIT-18: no test entered the wiring of the start gate in `main`: that the loop asks
+/// `may_start_s3d` with the firewall's verdict, the disks' readiness and the clock's state, and
+/// that s3d is started only in the arm that says Go. Read from the code of `main`.
+#[test]
+fn x_delta_node_init_18_s3d_is_started_only_where_the_start_gate_says_go() {
+    let files = gate::files(&ROOTS);
+    let init = files
+        .iter()
+        .find(|f| f.rel == "iso/crates/azinit/src/init/mod.rs")
+        .expect("init/mod.rs is compiled");
+    let main = function_body(&init.text, "pub fn main(").expect("init has a main");
+    // s3d is started once, after the gate is asked, in the arm of its Go
+    assert_eq!(
+        in_this_order(
+            main,
+            &[
+                "start::may_start_s3d(",
+                "start::Gate::Go",
+                "Some(start_s3d("
+            ]
+        ),
+        Ok(())
+    );
+    // what the gate is asked with: the call, up to the `) {` that opens the match
+    let at = main.find("start::may_start_s3d(").expect("asked");
+    let call = main
+        .get(at..)
+        .and_then(|rest| rest.find(") {").and_then(|end| rest.get(..end)))
+        .expect("the call of the start gate is closed");
+    for source in [
+        "extras.firewall.start_verdict()",
+        "disks_ready",
+        "status::clock_ok()",
+        "sntp_began.elapsed()",
+        "sntp::FIRST_SYNC",
+    ] {
+        assert!(
+            call.contains(source),
+            "the start gate is not asked with {source}: {call}"
+        );
+    }
+    // and the gate has its Wait arm: a node that waits is not started
+    assert!(
+        main.contains("start::Gate::Wait("),
+        "the Wait arm of the start gate is gone"
+    );
+}

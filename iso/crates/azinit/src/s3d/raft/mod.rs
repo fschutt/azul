@@ -1882,7 +1882,10 @@ mod tests {
     /// X-DELTA-NODE-DATA-3, the other half of the fix: a write that finds a member nobody has
     /// heard (one just added) asks the loop for a round at once, and the round comes within
     /// [`MIN_ROUND_GAP`] and not at the next turn, [`SPOKE_EVERY`] away. The write does not wait
-    /// for it. (RED not run: the old loop sleeps its whole turn.)
+    /// for it. (RED: the old loop sleeps its whole turn. The test lets the loop settle into that
+    /// turn first - its own round after the 1 s retry and the hold of the last one comes about
+    /// 3 s in, and a window that opened before it passed with the kick deleted:
+    /// X-DELTA-NODE-INIT-18.)
     #[tokio::test]
     async fn review28_delta_node_data_3_a_member_nobody_heard_is_asked_at_once() {
         let proto = azlin_proto::raft::PROTOCOL;
@@ -1890,6 +1893,9 @@ mod tests {
         let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
         node.set_asker(|_| None);
         assert!(node.ask_members().await);
+        // the loop's own round (after its retry, once MIN_ROUND_GAP has passed) has run, and it
+        // sleeps its whole turn now: only the kick can bring the next round before SPOKE_EVERY
+        tokio::time::sleep(MIN_ROUND_GAP + Duration::from_secs(1)).await;
         let started = tokio::time::Instant::now();
         assert!(
             !node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
@@ -1901,14 +1907,16 @@ mod tests {
         );
         // it answers from now on
         node.set_asker(move |id| (id == 2).then_some(proto));
-        let deadline = tokio::time::Instant::now() + SPOKE_EVERY / 2;
+        // the kicked round waits out MIN_ROUND_GAP after the last one at the most; the loop's own
+        // next turn is SPOKE_EVERY after it
+        let deadline = tokio::time::Instant::now() + MIN_ROUND_GAP + Duration::from_secs(1);
         loop {
             if node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "no round came before the loop's next turn ({SPOKE_EVERY:?} after the last)"
+                "no round came within {MIN_ROUND_GAP:?} of the kick (the loop's own turn is {SPOKE_EVERY:?} after the last)"
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }

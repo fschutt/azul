@@ -2073,46 +2073,59 @@ mod tests {
     /// our own constants. This one asks a real kernel: in a network namespace of the test's own
     /// thread (nothing else on the machine is filtered) the whole ruleset batch, the same batch
     /// again (it replaces the table), the minimal table and the ruleset over it, a peers update and
-    /// the removal are all acknowledged. It
-    /// needs root (a network namespace) and a kernel with nf_tables; without them it says so
-    /// and passes. Run it on the Linux PC (`sudo cargo test -p azinit --features dev
+    /// the removal are all acknowledged. It needs root (a network namespace) and a kernel with
+    /// nf_tables; without them it says so and passes, unless `AZLIN_REQUIRE_NETNS` is set - the run
+    /// that has root and the kernel (a VM, `sudo`) sets it, and then a skip is a failure
+    /// (X-DELTA-NODE-INIT-18). Whether the kernel has nf_tables at all is asked with a batch that
+    /// carries none of our expressions (a table made and removed): only that refusal is a skip, and
+    /// every refusal of OUR batches after it is a failure - nf_tables answers EOPNOTSUPP to an
+    /// unknown meta or conntrack key or payload base, which is what a wrong constant produces, and
+    /// the refusal was sorted by its words into "the kernel lacks nf_tables" and skipped. Run it on
+    /// the Linux PC (`sudo AZLIN_REQUIRE_NETNS=1 cargo test -p azinit --features dev
     /// the_ruleset_is_accepted_by_a_real_kernel`).
     #[test]
     #[allow(deprecated)]
     fn the_ruleset_is_accepted_by_a_real_kernel() {
+        const TEST: &str = "the_ruleset_is_accepted_by_a_real_kernel";
+        const REQUIRE: &str = "AZLIN_REQUIRE_NETNS";
         if !rustix::process::geteuid().is_root() {
-            eprintln!("the_ruleset_is_accepted_by_a_real_kernel: skipped, it needs root for a network namespace");
+            crate::util::skipped(TEST, REQUIRE, "it needs root for a network namespace");
             return;
         }
         // rustix marks the safe `unshare` deprecated because FILES is unsafe; NEWNET is not
         if let Err(e) = rustix::thread::unshare(rustix::thread::UnshareFlags::NEWNET) {
-            eprintln!("the_ruleset_is_accepted_by_a_real_kernel: skipped, no network namespace here ({e})");
+            crate::util::skipped(TEST, REQUIRE, &format!("no network namespace here ({e})"));
+            return;
+        }
+        let mut kernel = Kernel;
+        // nf_tables is there, or this is the image's problem (CONFIG_NF_TABLES), not a wrong batch
+        let (probe, acks) = remove_batch(1);
+        if let Err(e) = kernel.send(&probe, &acks) {
+            crate::util::skipped(TEST, REQUIRE, &format!("the kernel has no nf_tables: {e}"));
             return;
         }
         let p = plan(&node(on()));
-        let mut kernel = Kernel;
-        let (b, acks) = ruleset_batch(&p, 1);
-        if let Err(e) = kernel.send(&b, &acks) {
-            // a kernel without nf_tables is the image's problem (CONFIG_NF_TABLES), not a wrong batch
-            assert!(
-                e.contains("CONFIG_NF_TABLES") || e.contains("not supported"),
-                "the kernel refused the ruleset: {e}"
-            );
-            eprintln!("the_ruleset_is_accepted_by_a_real_kernel: skipped, {e}");
-            return;
-        }
-        // the table is there: with the nft tool at hand it lists the input chain with policy drop
-        if let Ok(out) = std::process::Command::new("nft")
+        let (b, acks) = ruleset_batch(&p, 100);
+        kernel.send(&b, &acks).unwrap_or_else(|e| {
+            panic!("the kernel has nf_tables and refused the ruleset - a wrong batch: {e}")
+        });
+        // the table is there: with the nft tool at hand it lists the input chain with policy drop,
+        // the peers set and the rules that let an answer in and the invalid drop
+        match std::process::Command::new("nft")
             .args(["list", "table", "inet", TABLE])
             .output()
         {
-            if out.status.success() {
+            Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
-                assert!(
-                    text.contains(CHAIN) && text.contains("policy drop"),
-                    "the table the kernel holds: {text}"
-                );
+                for want in [CHAIN, "policy drop", PEERS_SET, "established", "invalid"] {
+                    assert!(text.contains(want), "the table the kernel holds lacks {want}: {text}");
+                }
             }
+            other => crate::util::skipped(
+                TEST,
+                "AZLIN_REQUIRE_NFT",
+                &format!("the nft tool does not list the table ({other:?}): the batch is checked by its acknowledgements alone"),
+            ),
         }
         // the batch replaces the table: again, with other sequence numbers
         let (b, acks) = ruleset_batch(&p, 1000);
