@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use azlin_proto::admin_doc::{OffsiteLocate, PgDiskList, PgObjectDoc};
+use azlin_proto::admin_doc::{OffsiteLocate, PgDiskList, PgDiskRequest, PgObjectDoc};
 use azlin_proto::control::Node;
 use azlin_proto::placement::locate::{locate as place_chunk, ChunkPlace, ChunkWhere, Spread};
 use azlin_proto::placement::{ClusterMap, Placer};
@@ -48,9 +48,26 @@ pub enum LocateCmd {
         /// Continue from this placement group (the last answer's `next_pg`).
         #[arg(long)]
         after_pg: Option<u32>,
+        /// With `--after-pg` and `--after-pos`: continue after this shard of the group (the last
+        /// answer's `next_chunk`), for a group with more shards on the disk than a page.
+        #[arg(long)]
+        after_chunk: Option<String>,
+        /// The position of the shard `--after-chunk` names (the last answer's `next_pos`).
+        #[arg(long)]
+        after_pos: Option<u8>,
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+}
+
+/// Where a `locate disk` page continues: the last answer's `next_pg`, with its `next_chunk` and
+/// `next_pos` when the page ended inside a group (REVIEW28 B6-9: `--after-pg` alone restarted a
+/// group with more shards than a page from its first shard, for ever).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiskAfter {
+    pub pg: Option<u32>,
+    pub chunk: Option<String>,
+    pub pos: Option<u8>,
 }
 
 /// The map's rule, the two numbers an operator compares the spread with.
@@ -182,6 +199,11 @@ pub struct DiskDoc {
     pub shown: usize,
     pub more: bool,
     pub next_pg: Option<u32>,
+    /// With `next_pos`: the page ended inside `next_pg`, after this shard (a chunk id, hex).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_pos: Option<u8>,
     pub entries: Vec<DiskShardDoc>,
     pub errors: Vec<String>,
 }
@@ -447,6 +469,18 @@ pub async fn chunk(ops: &Ops, cluster: &str, hex: &str) -> anyhow::Result<ChunkO
     })
 }
 
+/// The body of `POST /admin/pg/disk` for `disk`: the type the node reads, so a field the node
+/// does not know cannot be sent (REVIEW28 B6-9).
+pub fn disk_body(disk: u32, limit: u32, after: &DiskAfter) -> serde_json::Value {
+    json!(PgDiskRequest {
+        disk,
+        limit: Some(limit),
+        after_pg: after.pg,
+        after_chunk: after.chunk.clone(),
+        after_pos: after.pos,
+    })
+}
+
 /// `azctl locate disk <node> <disk>`: `disk` is the map's tag or id.
 pub async fn disk(
     ops: &Ops,
@@ -454,7 +488,7 @@ pub async fn disk(
     node: &str,
     disk: &str,
     limit: u32,
-    after_pg: Option<u32>,
+    after: DiskAfter,
 ) -> anyhow::Result<DiskDoc> {
     let (m, nodes) = fleet(ops, cluster).await?;
     let n = nodes
@@ -471,7 +505,7 @@ pub async fn disk(
                 format!("{node} has no disk {disk} in the map"),
             )
         })?;
-    let body = json!({ "disk": d.id, "limit": limit, "after_pg": after_pg });
+    let body = disk_body(d.id, limit, &after);
     // a refusal (no shard disks, no map) comes back as Err with the node's reason
     let text = sites::admin_post_with(ops, n, "/admin/pg/disk", body, LOCATE_TIMEOUT)
         .await
@@ -500,6 +534,8 @@ pub async fn disk(
         shown: entries.len(),
         more: v.more,
         next_pg: v.next_pg,
+        next_chunk: v.next_chunk,
+        next_pos: v.next_pos,
         entries,
         errors: v.errors,
     })
@@ -591,6 +627,15 @@ pub fn chunk_text(d: &ChunkOnlyDoc) -> String {
     t
 }
 
+/// The flags that continue a `locate disk` listing after `d`'s page.
+fn disk_after_flags(d: &DiskDoc) -> String {
+    let mut flags = format!("--after-pg {}", d.next_pg.unwrap_or(0));
+    if let (Some(chunk), Some(pos)) = (&d.next_chunk, d.next_pos) {
+        flags.push_str(&format!(" --after-chunk {chunk} --after-pos {pos}"));
+    }
+    flags
+}
+
 pub fn disk_text(d: &DiskDoc) -> String {
     let mut t = format!(
         "{}/{} (disk {}): {} live shards in {} groups; {} shown{}\n",
@@ -601,7 +646,7 @@ pub fn disk_text(d: &DiskDoc) -> String {
         d.groups,
         d.shown,
         if d.more {
-            format!(", more from --after-pg {}", d.next_pg.unwrap_or(0))
+            format!(", more from {}", disk_after_flags(d))
         } else {
             String::new()
         }
@@ -734,6 +779,67 @@ mod tests {
         }
         .ok());
         assert!(!Summary::default().ok(), "no chunks is no proof");
+    }
+
+    /// REVIEW28 B6-9: `azctl locate disk` could not continue past a group with more shards on the
+    /// disk than a page: its request carried the group only. The request is the node's own type, with
+    /// the shard the last page ended on, and the text of a truncated page prints the flags that
+    /// continue it. RED by reasoning: the old body was a literal with `after_pg` alone and the
+    /// hint had `--after-pg` alone.
+    #[test]
+    fn b6_9_a_locate_disk_page_carries_its_place_inside_a_group() {
+        let after = DiskAfter {
+            pg: Some(7),
+            chunk: Some("ab".repeat(16)),
+            pos: Some(3),
+        };
+        let body = disk_body(5, 200, &after);
+        // the node reads it as the type it is
+        let read: PgDiskRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(
+            read,
+            PgDiskRequest {
+                disk: 5,
+                limit: Some(200),
+                after_pg: Some(7),
+                after_chunk: Some("ab".repeat(16)),
+                after_pos: Some(3),
+            }
+        );
+        // a first page names no place
+        let first = disk_body(5, 200, &DiskAfter::default());
+        assert_eq!(first, json!({"disk": 5, "limit": 200}));
+
+        let mut doc = DiskDoc {
+            cluster: "c".into(),
+            epoch: 4,
+            node: "n1".into(),
+            disk: 5,
+            disk_tag: "t5".into(),
+            total_shards: 3000,
+            groups: 2,
+            shown: 200,
+            more: true,
+            next_pg: Some(7),
+            next_chunk: Some("ab".repeat(16)),
+            next_pos: Some(3),
+            entries: Vec::new(),
+            errors: Vec::new(),
+        };
+        let text = disk_text(&doc);
+        assert!(
+            text.contains(&format!(
+                "more from --after-pg 7 --after-chunk {} --after-pos 3",
+                "ab".repeat(16)
+            )),
+            "{text}"
+        );
+        // a page that ended between groups continues at the group
+        doc.next_chunk = None;
+        doc.next_pos = None;
+        let text = disk_text(&doc);
+        assert!(text.contains("more from --after-pg 7"), "{text}");
+        assert!(!text.contains("--after-chunk"), "{text}");
     }
 
     #[test]

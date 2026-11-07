@@ -1658,6 +1658,26 @@ pub struct OkAnswer {
     pub ok: bool,
 }
 
+/// `POST /admin/pg/disk`'s body: one page of the live shards a disk holds. The page starts at
+/// group `after_pg` (the last answer's `next_pg`), and with `after_chunk` and `after_pos` (its
+/// `next_chunk` and `next_pos`: the page ended inside the group) after that shard of it.
+/// One type for both sides (azctl sends it, the node reads it): the cursor's field names were a
+/// literal in each (REVIEW28 B6-9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgDiskRequest {
+    pub disk: u32,
+    /// Shards in the page; 200 when absent, at most 2000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_pg: Option<u32>,
+    /// The chunk id (32 hex digits) of the shard the page resumes after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_chunk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_pos: Option<u8>,
+}
+
 /// `POST /admin/pg/disk`: the live shards a disk holds, a page at a time over its non-empty
 /// groups, with the totals from the disk's digests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1672,7 +1692,15 @@ pub struct PgDiskList {
     /// Entries in this page; more follow from `next_pg`.
     pub shown: u64,
     pub more: bool,
+    /// Where the next page starts: this group, after the shard `next_chunk` / `next_pos` names
+    /// when it has them (a group with more shards on the disk than a page), else at its first.
     pub next_pg: Option<u32>,
+    /// The chunk id (hex) of the last shown shard of `next_pg` when the page ended inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_chunk: Option<String>,
+    /// Its position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_pos: Option<u8>,
     pub entries: Vec<PgDiskEntry>,
     /// Groups that could not be listed.
     pub errors: Vec<String>,
