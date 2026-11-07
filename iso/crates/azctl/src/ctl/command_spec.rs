@@ -14,7 +14,7 @@
 //! - [`DocKind`]: whether the command answers with an action document, a plan under `--dry-run`.
 //! - [`Flight`]: what a second run of the same thing at once is (the GUI's job book serialises
 //!   changes of one flight).
-//! - the lease a command holds while it runs (`control::take_lease` names it).
+//! - the lease a command holds while it runs (`operation::OpKind` names it).
 //!
 //! The tests walk the clap tree both ways (`every_leaf_command_has_a_spec`), so a command added
 //! without a row, or a row left behind, fails.
@@ -87,7 +87,7 @@ pub struct CommandSpec {
     pub live: Live,
     pub doc: DocKind,
     pub flight: Flight,
-    /// The lease the command takes while it runs (the name `Ctl::take_lease` is given, without
+    /// The lease the command takes while it runs (the name `OpKind::lease_name` gives, without
     /// the target): two runs of it cannot both hold it.
     pub lease: Option<&'static str>,
 }

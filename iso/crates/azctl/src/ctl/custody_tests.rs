@@ -8,13 +8,15 @@ use std::sync::Arc;
 
 use azlin_proto::args;
 use azlin_proto::keys::{BoxKey, Seed};
-use azlin_proto::master::MasterKey;
+use azlin_proto::master::{GenerationRow, MasterKey};
 use azlin_proto::node_toml::{Dev, Ports};
+use azlin_proto::rowsig;
 
 use super::super::config::secret_name;
 use super::super::faulty_db_tests::{fail_from, fail_once, with_faulty_db_keys, Fail};
 use super::super::keychain::tests::{Counting, LOCKED};
 use super::super::keychain::{KeyStore, Keyring};
+use super::super::operation::{OpKind, Operation};
 use super::*;
 
 fn master() -> MasterKey {
@@ -44,6 +46,42 @@ fn failed<T>(r: anyhow::Result<T>, what: &str) -> anyhow::Error {
         Ok(_) => panic!("{what}"),
         Err(e) => e,
     }
+}
+
+/// [`with_keys_db`] with more variables of the run.
+fn with_keys_db_vars<F, Fut>(fail: Fail, extra: &[(&str, String)], f: F)
+where
+    F: FnOnce(Ctl, Arc<Counting>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let store = Arc::new(Counting::default());
+    let keys = Arc::new(Keyring::new(store.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let mut vars = vec![("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    vars.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
+    let held = store.clone();
+    with_faulty_db_keys(dir.path(), "trial", &vars, fail, Some(keys), move |ctl| {
+        f(ctl, held)
+    });
+}
+
+/// `f` with a stand-in database and a key store that HOLDS the token master `g0` (and nothing
+/// stands in through the environment), so the keychain's outcome of a rotation is seen.
+fn with_masters_in_store<F, Fut>(f: F)
+where
+    F: FnOnce(Ctl, Arc<Counting>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let store = Arc::new(Counting::default());
+    store
+        .set("trial/token-master", &MasterKey::new(0, [3; 32]).entry())
+        .unwrap();
+    let keys = Arc::new(Keyring::new(store.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let held = store.clone();
+    with_faulty_db_keys(dir.path(), "trial", &[], never(), Some(keys), move |ctl| {
+        f(ctl, held)
+    });
 }
 
 fn never() -> Fail {
@@ -734,6 +772,662 @@ fn x_delta_ops_cmd_25_a_node_add_stops_when_the_jwt_seed_did_not_read() {
             "a token minted from the seed"
         );
         assert_eq!(toml.seed.public_keys().0, node.sign_pubkey);
+    });
+}
+
+// ---- C1-2, C1-3: the rotation's owed signing, and the adoption that is no keychain note -------------
+
+/// Whether the block and the node of the test database verify under exactly `masters`.
+async fn signed_by(ctl: &Ctl, masters: &[MasterKey]) -> bool {
+    use azlin_proto::control::rows::{row_block, row_node, row_sig};
+    let b = ctl
+        .client
+        .query("select * from blocks", vec![])
+        .await
+        .unwrap();
+    let n = ctl
+        .client
+        .query("select * from nodes", vec![])
+        .await
+        .unwrap();
+    let block = b.first().expect("a block");
+    let node = n.first().expect("a node");
+    rowsig::block_signed(masters, &row_block(block), &row_sig(block))
+        && rowsig::node_signed(masters, &row_node(node), &row_sig(node))
+}
+
+/// A block and a node, signed by `g0` (the keychain's master).
+async fn a_block_and_a_node(ctl: &Ctl) {
+    ctl.apply_schema().await.unwrap();
+    let (block, key) = ctl
+        .block_create("b1", "http://b1.test", 2, 1, "local")
+        .await
+        .unwrap();
+    add_n1(ctl, &block, &key).await.expect("a node");
+}
+
+/// REVIEW28 C1-2: a rotation ended after its activation's transaction (the process stopped, the
+/// answer was lost): Turso names generation 1, the keychain still holds 0 and `-next` holds 1, and
+/// the signing the activation owes never ran - every `blocks`, `nodes`, `buckets` and `node_config`
+/// row is still signed by generation 0. `finish_interrupted` stored the new master and nothing
+/// else; after the overlap (13 h) the nodes refused all of those rows and the cluster stopped
+/// loading buckets. It signs them first now, under the rotation's lease, then stores the master.
+#[test]
+fn c1_2_an_interrupted_rotation_finished_signs_what_the_activation_owed() {
+    with_masters_in_store(|ctl, store| async move {
+        let (g0, g1) = (MasterKey::new(0, [3; 32]), MasterKey::new(1, [4; 32]));
+        a_block_and_a_node(&ctl).await;
+        assert!(
+            ctl.ensure_generations(&g0).await.unwrap().is_some(),
+            "the root"
+        );
+        // the interrupted run: generation 1 is active, the passes never ran
+        let activated_at = azinit::util::now() - 3_600;
+        ctl.client
+            .execute(
+                INSERT_GENERATION,
+                generation_args(&GenerationRow::vouched(&g0, &g1, activated_at)),
+            )
+            .await
+            .unwrap();
+        store.set("trial/token-master-next", &g1.entry()).unwrap();
+        assert!(
+            signed_by(&ctl, std::slice::from_ref(&g0)).await,
+            "setup: signed by generation 0"
+        );
+        assert!(
+            !signed_by(&ctl, std::slice::from_ref(&g1)).await,
+            "setup: not yet by generation 1"
+        );
+
+        let cfg = super::super::config::CtlConfig::default();
+        let a = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false)
+            .await
+            .expect("the interrupted rotation is finished");
+        assert_eq!(a.result["resumed"], true, "{:?}", a.result);
+        assert!(
+            signed_by(&ctl, std::slice::from_ref(&g1)).await,
+            "C1-2: finishing stored the new master and left every row signed by the old one"
+        );
+        // the keychain: the new master first, the old one beside it; `-next` gone
+        let kept = MasterKey::parse_list(&store.held("trial/token-master").unwrap()).unwrap();
+        assert_eq!(kept.iter().map(|m| m.gen).collect::<Vec<_>>(), [1, 0]);
+        assert!(store.held("trial/token-master-next").is_none());
+        // the rotation's lease is free again, and the audit row says it was done
+        Operation::begin(&ctl, OpKind::TokenMaster, "")
+            .await
+            .expect("the lease was given back")
+            .end()
+            .await;
+        let logged = ctl
+            .rows(
+                "select count(*) as n from rollout_log where action = 'secrets-rotate'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(logged[0]["n"], "1");
+    });
+}
+
+/// C1-2: the signing runs BEFORE the new master is stored. A pass that fails (here the database
+/// refuses the first row it signs) leaves `-next` in place and the keychain's master as it was, so
+/// the run can be made again; the old finish had already stored the master by then.
+#[test]
+fn c1_2_a_finish_whose_signing_fails_leaves_the_rotation_resumable() {
+    with_masters_in_store(|ctl, store| async move {
+        let (g0, g1) = (MasterKey::new(0, [3; 32]), MasterKey::new(1, [4; 32]));
+        a_block_and_a_node(&ctl).await;
+        ctl.ensure_generations(&g0).await.unwrap();
+        ctl.client
+            .execute(
+                INSERT_GENERATION,
+                generation_args(&GenerationRow::vouched(
+                    &g0,
+                    &g1,
+                    azinit::util::now() - 3_600,
+                )),
+            )
+            .await
+            .unwrap();
+        store.set("trial/token-master-next", &g1.entry()).unwrap();
+        // a database that refuses every write to blocks
+        ctl.client
+            .execute(
+                "create trigger refuse_block_writes before update on blocks begin select raise(abort, 'refused by the test'); end",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let cfg = super::super::config::CtlConfig::default();
+        let e = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false)
+            .await
+            .expect_err("the signing was refused");
+        assert!(format!("{e:#}").contains("refused by the test"), "{e:#}");
+        assert_eq!(
+            store.held("trial/token-master-next").as_deref(),
+            Some(g1.entry().as_str()),
+            "C1-2: `-next` was dropped before the signing was done"
+        );
+        let kept = MasterKey::parse_list(&store.held("trial/token-master").unwrap()).unwrap();
+        assert_eq!(
+            kept.iter().map(|m| m.gen).collect::<Vec<_>>(),
+            [0],
+            "the keychain keeps 0"
+        );
+        // and the lease was given back
+        Operation::begin(&ctl, OpKind::TokenMaster, "")
+            .await
+            .expect("the lease was given back")
+            .end()
+            .await;
+    });
+}
+
+/// C1-2: a resumed rotation refuses when Turso names a generation NEWER than the one it would
+/// finish (another machine rotated meanwhile), before it signs or stores anything.
+#[test]
+fn c1_2_a_resumed_rotation_refuses_when_turso_has_a_newer_generation() {
+    with_masters_in_store(|ctl, store| async move {
+        let (g0, g1, g2) = (
+            MasterKey::new(0, [3; 32]),
+            MasterKey::new(1, [4; 32]),
+            MasterKey::new(2, [5; 32]),
+        );
+        a_block_and_a_node(&ctl).await;
+        ctl.ensure_generations(&g0).await.unwrap();
+        let t = azinit::util::now() - 3_600;
+        for row in [
+            GenerationRow::vouched(&g0, &g1, t),
+            GenerationRow::vouched(&g1, &g2, t + 60),
+        ] {
+            ctl.client
+                .execute(INSERT_GENERATION, generation_args(&row))
+                .await
+                .unwrap();
+        }
+        store.set("trial/token-master-next", &g1.entry()).unwrap();
+        let writes = store.writes();
+        let cfg = super::super::config::CtlConfig::default();
+        let e = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false)
+            .await
+            .expect_err("another machine rotated");
+        assert_eq!(super::super::out::kind_of(&e), super::super::out::REFUSED);
+        assert!(
+            format!("{e:#}").contains("another machine rotated"),
+            "{e:#}"
+        );
+        assert_eq!(store.writes(), writes, "nothing was stored");
+        assert!(signed_by(&ctl, &[g0]).await, "nothing was signed");
+    });
+}
+
+/// C1-2: the plan of the resumed finish says what it signs (it used to say only "store it").
+#[test]
+fn c1_2_the_plan_of_a_resumed_rotation_names_the_signing() {
+    with_masters_in_store(|ctl, store| async move {
+        let (g0, g1) = (MasterKey::new(0, [3; 32]), MasterKey::new(1, [4; 32]));
+        a_block_and_a_node(&ctl).await;
+        ctl.ensure_generations(&g0).await.unwrap();
+        ctl.client
+            .execute(
+                INSERT_GENERATION,
+                generation_args(&GenerationRow::vouched(
+                    &g0,
+                    &g1,
+                    azinit::util::now() - 3_600,
+                )),
+            )
+            .await
+            .unwrap();
+        store.set("trial/token-master-next", &g1.entry()).unwrap();
+        let writes = store.writes();
+        let cfg = super::super::config::CtlConfig::default();
+        let plan = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, false, true)
+            .await
+            .expect("a plan");
+        assert!(plan.dry_run);
+        assert!(
+            plan.steps
+                .iter()
+                .any(|s| s.contains("sign every row the nodes trust")),
+            "{:?}",
+            plan.steps
+        );
+        assert_eq!(store.writes(), writes, "a plan stores nothing");
+        assert!(!signed_by(&ctl, &[g1]).await, "a plan signs nothing");
+    });
+}
+
+/// C1-2 / X-AR1-7: the activation's transaction holds only while the rotation's lease is this
+/// run's. A run whose lease was taken over (it stalled, another run took it) activates nothing:
+/// no generation row, no re-sealed block secret.
+#[test]
+fn x_ar1_7_the_activation_holds_only_while_the_rotation_s_lease_is_this_run_s() {
+    with_masters_in_store(|ctl, _store| async move {
+        let (g0, g1) = (MasterKey::new(0, [3; 32]), MasterKey::new(1, [4; 32]));
+        a_block_and_a_node(&ctl).await;
+        ctl.ensure_generations(&g0).await.unwrap();
+        let op = Operation::begin(&ctl, OpKind::TokenMaster, "")
+            .await
+            .unwrap();
+        // another run took the lease over
+        ctl.client
+            .execute(
+                "update leases set holder = 'run-2' where name = 'token-master'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let blocks = ctl.blocks().await.unwrap();
+        let e = ctl
+            .activate_generation(&g0, &g1, &blocks, &[1], azinit::util::now(), op.held())
+            .await
+            .expect_err("the lease is run-2's");
+        assert_eq!(super::super::out::kind_of(&e), super::super::out::REFUSED);
+        assert!(
+            format!("{e:#}").contains("lease is not this run's"),
+            "{e:#}"
+        );
+        let n = ctl
+            .rows(
+                "select count(*) as n from master_generations where gen = 1",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            n[0]["n"], "0",
+            "a generation was activated under a lost lease"
+        );
+        op.end().await;
+    });
+}
+
+/// REVIEW28 C1-3: `adoption` was "the root, dev, the variable, or no keychain note of an earlier
+/// adoption". The note is per computer: a new Mac, a restored or reset keychain, or a keychain
+/// read that failed (it warned and said none) adopted at the next rollout - every unsigned row a
+/// Turso writer had planted was signed by the master and trusted by the nodes. Nothing about the
+/// computer decides it now.
+#[test]
+fn c1_3_a_signing_run_without_a_note_adopts_nothing() {
+    with_keys_db(never(), |ctl, store| async move {
+        let g0 = master();
+        a_block_and_a_node(&ctl).await;
+        ctl.ensure_generations(&g0).await.unwrap();
+        // what a Turso writer plants after the root: rows with no signature
+        for sql in [
+            "insert into node_config(key, value, version) values('planted', 'x', 1)",
+            "insert into buckets(name, block_id, quota_bytes, created_at) values('planted-bucket', 1, 1, 1)",
+            "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values('AKPLANTED', 'planted-bucket', 'x', 'rw', 1, 4102444800)",
+            "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 'planted-node', 'p', 'p', 'x', 'x', 1)",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        let writes = store.writes();
+        let signed = ctl.resign().await.expect("a signing run");
+        for (what, sql) in [
+            (
+                "node_config",
+                "select sig from node_config where key = 'planted'",
+            ),
+            (
+                "buckets",
+                "select sig from buckets where name = 'planted-bucket'",
+            ),
+            (
+                "access_keys",
+                "select sig from access_keys where id = 'AKPLANTED'",
+            ),
+            ("nodes", "select sig from nodes where name = 'planted-node'"),
+        ] {
+            let rows = ctl.client.query(sql, vec![]).await.unwrap();
+            assert_eq!(
+                rows.first().and_then(|r| r.opt_str("sig")),
+                None,
+                "C1-3: a signing run without a note signed the planted {what} row"
+            );
+        }
+        assert!(
+            signed.left >= 4,
+            "the planted rows are counted as left: {signed:?}"
+        );
+        assert_eq!(store.writes(), writes, "no note is written either");
+    });
+}
+
+/// C1-3: a keychain that cannot read the old note changes nothing: there is no note to read.
+#[test]
+fn c1_3_a_keychain_that_cannot_be_read_changes_nothing_about_the_adoption() {
+    with_keys_db(never(), |ctl, store| async move {
+        a_block_and_a_node(&ctl).await;
+        ctl.ensure_generations(&master()).await.unwrap();
+        ctl.client
+            .execute(
+                "insert into node_config(key, value, version) values('planted', 'x', 1)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        store.lock_up_item(Some("trial/rows-adopted"));
+        ctl.resign()
+            .await
+            .expect("a signing run does not read a note");
+        let rows = ctl
+            .client
+            .query("select sig from node_config where key = 'planted'", vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.first().and_then(|r| r.opt_str("sig")), None);
+    });
+}
+
+/// C1-3, the controls: the root's publication DOES adopt (the legitimate moment) and records it
+/// as a signed `node_config` row; `AZLIN_ADOPT_ROWS=1` adopts in trial.
+#[test]
+fn c1_3_the_root_adopts_and_records_it_signed_and_the_variable_adopts_in_trial() {
+    with_keys_db(never(), |ctl, _store| async move {
+        a_block_and_a_node(&ctl).await;
+        // a row from before the signatures
+        ctl.client
+            .execute(
+                "insert into node_config(key, value, version) values('legacy', 'x', 1)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let note = ctl
+            .ensure_generations(&master())
+            .await
+            .unwrap()
+            .expect("the root is published");
+        assert!(!note.contains("could not be recorded"), "{note}");
+        let legacy = ctl
+            .client
+            .query("select sig from node_config where key = 'legacy'", vec![])
+            .await
+            .unwrap();
+        assert!(
+            legacy.first().and_then(|r| r.opt_str("sig")).is_some(),
+            "the root adopts the rows from before"
+        );
+        let recorded = ctl
+            .client
+            .query(
+                "select value, sig from node_config where key = ?",
+                args![ROWS_ADOPTED_KEY],
+            )
+            .await
+            .unwrap();
+        let r = recorded.first().expect("the adoption is recorded");
+        assert!(r.opt_str("sig").is_some(), "signed");
+        assert!(
+            r.str("value").parse::<i64>().is_ok(),
+            "when: {}",
+            r.str("value")
+        );
+    });
+    // the variable adopts in trial
+    with_keys_db_vars(
+        never(),
+        &[("AZLIN_ADOPT_ROWS", "1".to_string())],
+        |ctl, _store| async move {
+            a_block_and_a_node(&ctl).await;
+            ctl.ensure_generations(&master()).await.unwrap();
+            ctl.client
+                .execute(
+                    "insert into node_config(key, value, version) values('late', 'x', 1)",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            ctl.resign().await.unwrap();
+            let rows = ctl
+                .client
+                .query("select sig from node_config where key = 'late'", vec![])
+                .await
+                .unwrap();
+            assert!(rows.first().and_then(|r| r.opt_str("sig")).is_some());
+        },
+    );
+}
+
+/// X-AR1-7: `block rekey` is one run per block. While another run holds the block's lease the
+/// rekey is refused before it makes a key or writes the keychain; a run whose lease was taken over
+/// between its plan and its transaction writes nothing.
+#[test]
+fn x_ar1_7_a_rekey_is_one_run_per_block_and_holds_only_under_its_lease() {
+    with_keys_db(never(), |ctl, store| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let secret = |leaf: &str| secret_name("trial", &format!("block/b1/{leaf}"));
+        // another run holds the block's lease
+        let other = Operation::begin(&ctl, OpKind::BlockRekey, "b1")
+            .await
+            .unwrap();
+        let writes = store.writes();
+        let e = ctl
+            .block_rekey(&block)
+            .await
+            .expect_err("the block is being rekeyed");
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        assert_eq!(store.writes(), writes, "a refused rekey wrote the keychain");
+        assert!(store.held(&secret("box-secret-next")).is_none());
+        other.end().await;
+        // a run whose lease was taken over before its transaction
+        let mine = Operation::begin(&ctl, OpKind::BlockRekey, "b1")
+            .await
+            .unwrap();
+        ctl.client
+            .execute(
+                "update leases set holder = 'run-2' where name = 'block-rekey:b1'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let e = ctl
+            .block_rekey_under(&block, &mine)
+            .await
+            .expect_err("the lease is run-2's");
+        assert!(
+            format!("{e:#}").contains("lease is not this run's"),
+            "{e:#}"
+        );
+        let now = ctl.block_by_name("b1").await.unwrap();
+        assert_eq!(
+            now.box_pubkey, block.box_pubkey,
+            "the block's key changed under a lost lease"
+        );
+        assert_eq!(
+            store.held(&secret("box-secret")).as_deref(),
+            Some(key.to_b64().as_str())
+        );
+        mine.end().await;
+        // the rekey itself goes when nobody else is at it (run-2's lease is gone)
+        ctl.client
+            .execute("delete from leases where name = 'block-rekey:b1'", vec![])
+            .await
+            .unwrap();
+        ctl.block_rekey(&block).await.expect("the rekey");
+    });
+}
+
+// ---- RF22 / X-AR1-6, X-AR1-7: rollouts, rollbacks and restores hold a lease ---------------------
+
+/// An active image at `version` covering a hardware profile (the image gate of a rollout), with
+/// the profile named by node `n1`; the profile's slug.
+async fn an_active_image(ctl: &Ctl, version: &str) -> String {
+    for t in ["image_profiles_match", "image_profiles_confirmed"] {
+        ctl.client
+            .execute(&format!("drop trigger if exists {t}"), vec![])
+            .await
+            .unwrap();
+    }
+    let slug = super::super::profiles::slugs()[0].to_string();
+    super::super::profiles::register(ctl, std::slice::from_ref(&slug), false)
+        .await
+        .unwrap();
+    ctl.client
+        .execute(
+            "insert into images(image_slug, version, arch, cpu_baseline, kernel_size, kernel_sha256, manifest, manifest_sha256, state, uploaded_at, uploaded_by, verified_at, activated_at) values('generic-x86-v1', ?, 'x86', 'v1', 1, 'k', 'm', 'ms', 'active', 1, 'key', 1, 1)",
+            args![version],
+        )
+        .await
+        .unwrap();
+    let id = ctl
+        .client
+        .query("select id from images where version = ?", args![version])
+        .await
+        .unwrap()
+        .first()
+        .map(|r| r.i64("id"))
+        .unwrap();
+    ctl.client
+        .execute(
+            "insert into image_profiles(image_id, slug, devices_sha256) values(?, ?, 'd')",
+            args![id, slug.clone()],
+        )
+        .await
+        .unwrap();
+    let n1 = ctl.node_by_name("n1").await.unwrap();
+    let wanted = Some(slug.clone());
+    ctl.node_change(n1.id, |n| n.profile = wanted.clone())
+        .await
+        .unwrap();
+    slug
+}
+
+async fn desired_release(ctl: &Ctl) -> Option<String> {
+    ctl.client
+        .query(
+            "select desired_release from nodes where name = 'n1'",
+            vec![],
+        )
+        .await
+        .unwrap()
+        .first()
+        .and_then(|r| r.opt_str("desired_release"))
+}
+
+/// X-AR1-6: a rollout signs every row the nodes trust with the keychain's generation; a rotation
+/// that retires one meanwhile would leave rows signed by the generation it retires. The rollout
+/// refuses to start beside a rotation - before it signs or sets anything - and runs once the
+/// rotation ended. (A planted unsigned row, which `AZLIN_ADOPT_ROWS=1` would let a signing run
+/// sign, shows whether the signing ran.)
+#[test]
+fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
+    with_keys_db_vars(
+        never(),
+        &[("AZLIN_ADOPT_ROWS", "1".to_string())],
+        |ctl, _store| async move {
+            crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
+            a_block_and_a_node(&ctl).await;
+            an_active_image(&ctl, "v2").await;
+            ctl.ensure_generations(&master()).await.unwrap();
+            ctl.client
+                .execute(
+                    "insert into node_config(key, value, version) values('planted', 'x', 1)",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            let signed = |ctl: &Ctl| {
+                let c = ctl.client.clone();
+                async move {
+                    c.query("select sig from node_config where key = 'planted'", vec![])
+                        .await
+                        .unwrap()
+                        .first()
+                        .and_then(|r| r.opt_str("sig"))
+                        .is_some()
+                }
+            };
+            let rotation = Operation::begin(&ctl, OpKind::TokenMaster, "")
+                .await
+                .unwrap();
+            let e = super::super::release::rollout(&ctl, "v2", None, false, true, None)
+                .await
+                .expect_err("a rollout beside a rotation");
+            assert!(format!("{e:#}").contains("does not run beside"), "{e:#}");
+            assert_eq!(desired_release(&ctl).await, None, "X-AR1-6: a node was set");
+            assert!(
+                !signed(&ctl).await,
+                "X-AR1-6: the rollout signed beside a rotation"
+            );
+            rotation.end().await;
+            // once the rotation ended it goes (the first node, --no-wait), signs, and lets go
+            let a = super::super::release::rollout(&ctl, "v2", None, false, true, None)
+                .await
+                .expect("a rollout");
+            assert_eq!(a.result["complete"], false);
+            assert_eq!(desired_release(&ctl).await.as_deref(), Some("v2"));
+            assert!(signed(&ctl).await, "the signing ran");
+            Operation::begin(&ctl, OpKind::Rollout, "")
+                .await
+                .expect("the rollout gave its lease back")
+                .end()
+                .await;
+        },
+    );
+}
+
+/// X-AR1-7: a second rollout of the environment is refused while another holds the lease, before
+/// it sets anything.
+#[test]
+fn x_ar1_7_a_second_rollout_is_refused_while_another_holds_the_lease() {
+    with_keys_db(never(), |ctl, _store| async move {
+        crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
+        a_block_and_a_node(&ctl).await;
+        an_active_image(&ctl, "v2").await;
+        let first = Operation::begin(&ctl, OpKind::Rollout, "").await.unwrap();
+        let e = super::super::release::rollout(&ctl, "v2", None, false, true, None)
+            .await
+            .expect_err("another rollout holds the lease");
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        assert_eq!(desired_release(&ctl).await, None);
+        first.end().await;
+    });
+}
+
+/// X-AR1-7: a rollback does not wait for the rollout it is the way out of. It takes the lease
+/// over; the rollout finds it gone at its next proof and sets no more.
+#[test]
+fn x_ar1_7_a_rollback_takes_the_lease_from_a_running_rollout() {
+    with_keys_db(never(), |ctl, _store| async move {
+        crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
+        a_block_and_a_node(&ctl).await;
+        an_active_image(&ctl, "v1").await;
+        let rollout = Operation::begin(&ctl, OpKind::Rollout, "").await.unwrap();
+        rollout
+            .own(&ctl, Vec::new())
+            .await
+            .expect("the rollout holds it");
+        let ops = super::super::ops::Ops {
+            ctl: Ctl::with_token(&ctl.url, None, "trial"),
+            env: "trial".into(),
+            cfg: super::super::config::CtlConfig::default(),
+            http: super::super::testing::http_client(),
+            down_secs: azlin_proto::units::Secs::new(30),
+        };
+        let a = super::super::release::rollback(&ops, "v1", None, None, false, true)
+            .await
+            .expect("the rollback goes");
+        assert!(a.done);
+        assert_eq!(desired_release(&ctl).await.as_deref(), Some("v1"));
+        match rollout.own(&ctl, Vec::new()).await {
+            Err(super::super::operation::Lost::Taken(name)) => assert_eq!(name, "rollout"),
+            other => panic!("the rollout still holds a lease a rollback took: {other:?}"),
+        }
+        rollout.end().await;
+        // the rollback gave the lease back: nothing holds "rollout" now
+        Operation::begin(&ctl, OpKind::Rollout, "")
+            .await
+            .expect("free")
+            .end()
+            .await;
     });
 }
 

@@ -21,6 +21,7 @@ use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
+use super::operation::{OpKind, Operation};
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
@@ -280,35 +281,53 @@ fn foreign_key_check(conn: &rusqlite::Connection) -> anyhow::Result<Vec<String>>
         .collect())
 }
 
-/// Loads an export into the Turso database `ctl` is connected to: the schema, then the rows a
-/// page per transaction.
-pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> {
-    restore_into(&ctl.client, e, force).await
-}
-
 /// What the audit row of a restore says: the file's name and the moment the export was made.
 #[must_use]
-pub fn restore_detail(from: &std::path::Path, made_at: i64) -> String {
+pub fn restore_detail(from: &std::path::Path, e: &Export) -> String {
     let name = from
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    format!("{name} (made {})", azlin_proto::time::rfc3339(made_at))
+    format!("{name} (made {})", azlin_proto::time::rfc3339(e.made_at))
 }
 
-/// [`restore`], and then, in live, the command's audit row (`live backup restore`): written AFTER
+/// Restores the export, and then, in live, the command's audit row (`live backup restore`): written AFTER
 /// the restore, on the trail it brought back. Written first, as the other live commands do, it
 /// would have been the first row of a trail the restore then writes over (a restored row of the
 /// same id), and a database without tables could not take it at all (X-DELTA-OPS-CMD-7: "the most
 /// destructive live command leaves no row of its own"). The restore is done when the row is
 /// tried, so a row that Turso refuses is a warning ([`Ctl::log_done`]), never an error that
 /// invites a second restore. Returns the rows written and that warning.
+///
+/// One restore at a time ([`OpKind::Restore`], X-AR1-7): a database that has tables has a `leases`
+/// table, and two restores (or a restore beside a rollout's rows) over one `--force` would
+/// interleave their `insert or replace` pages; a database without tables has nothing else running
+/// against it, so it has no lease to take.
 pub async fn restore_recorded(
     ctl: &Ctl,
     e: &Export,
     force: bool,
     detail: &str,
 ) -> anyhow::Result<(u64, Option<String>)> {
-    let written = restore(ctl, e, force).await?;
+    let has_leases = ctl
+        .client
+        .query(
+            "select count(*) as n from sqlite_master where type = 'table' and name = 'leases'",
+            vec![],
+        )
+        .await?
+        .first()
+        .is_some_and(|r| r.i64("n") > 0);
+    let op = if has_leases {
+        Some(Operation::begin(ctl, OpKind::Restore, "database").await?)
+    } else {
+        None
+    };
+    let done = restore_into_with(&ctl.client, e, force, &|| {
+        super::operation::checkpoint(op.as_ref())
+    })
+    .await;
+    super::operation::end(op).await;
+    let written = done?;
     let warning = if super::env::Env::of(&ctl.env).is_live() {
         ctl.log_done("ctl", "live backup restore", Some(detail))
             .await
@@ -365,11 +384,26 @@ pub async fn existing_rows<H: HttpPost>(
     Ok(existing)
 }
 
-/// [`restore`] into the database `db`.
+/// Loads an export into the database `db`: the schema, then the rows a page per transaction. The
+/// restore of the commands is [`restore_recorded`], which holds the lease and writes the audit row;
+/// this is the load without them, for the tests.
+#[cfg(test)]
 pub async fn restore_into<H: HttpPost>(
     db: &Client<H>,
     e: &Export,
     force: bool,
+) -> anyhow::Result<u64> {
+    restore_into_with(db, e, force, &|| Ok(())).await
+}
+
+/// [`restore_into`] that asks `go_on` before every page of rows it writes: the restore of a run
+/// that lost its lease stops between two pages (a `--force` restore of a big database is a long
+/// run, ARCH28 RF22).
+pub async fn restore_into_with<H: HttpPost>(
+    db: &Client<H>,
+    e: &Export,
+    force: bool,
+    go_on: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<u64> {
     let existing = existing_rows(db, e, force).await?;
     may_restore(existing, force).map_err(|e| anyhow::anyhow!(e))?;
@@ -397,6 +431,7 @@ pub async fn restore_into<H: HttpPost>(
             cols.join(",")
         );
         for page in restore_pages(&t.rows) {
+            go_on()?;
             let stmts: Vec<Stmt> = page
                 .iter()
                 .map(|r| Stmt::new(sql.clone(), r.iter().map(Value::from_json).collect()))

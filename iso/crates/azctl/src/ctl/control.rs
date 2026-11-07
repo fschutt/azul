@@ -17,6 +17,7 @@ use azlin_proto::units::{ByteSize, Days};
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
+use super::operation::{OpKind, Operation};
 use azinit::s3d::control::{row_block, row_bucket, row_node};
 use azinit::util::http::{control_client, ControlClient};
 use azinit::util::now;
@@ -84,9 +85,11 @@ pub fn sign_again_secs(dev: bool) -> azlin_proto::units::Secs {
     azlin_proto::units::Secs::new(if dev { 5 } else { 60 })
 }
 
-/// The keychain entry (`<env>/rows-adopted`) noting that the rows from before the signatures and
-/// MACs were adopted (AZLINSEC17 F25, F33, [`Ctl::sign_rows`]).
-const ROWS_ADOPTED: &str = "rows-adopted";
+/// The signed `node_config` row noting that the rows from before the signatures and MACs were
+/// adopted, and when (AZLINSEC17 F25, F33): written by the root's publication, which is the one
+/// moment they are adopted. It replaces a keychain note (`<env>/rows-adopted`) that was per
+/// computer: a new Mac, a reset keychain or a keychain read that failed adopted again (C1-3).
+pub const ROWS_ADOPTED_KEY: &str = "rows_adopted";
 
 /// Why a rekey's transaction is planned again: a long-lived key of the block appeared after its
 /// read (ARCH27 K2-10).
@@ -136,48 +139,6 @@ pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
     pub url: String,
-}
-
-/// A lease this run holds ([`Ctl::take_lease`]), renewed in the background until it is released
-/// or dropped. It only holds: the runs that judge whether they still hold it, and prove it before a
-/// destructive step, are [`super::operation::Operation`]s (RF22; the token master's rotation moves
-/// there with its lane).
-pub struct HeldLease {
-    pub lease: azlin_proto::lease::Lease,
-    db: ControlClient,
-    renewal: tokio::task::JoinHandle<()>,
-}
-
-impl HeldLease {
-    fn keep(lease: azlin_proto::lease::Lease, db: ControlClient, ttl: i64) -> HeldLease {
-        let (l, d) = (lease.clone(), db.clone());
-        let every = std::time::Duration::from_secs(u64::try_from(ttl / 3).unwrap_or(1).max(1));
-        let renewal = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(every).await;
-                match l.renew(&d, ttl).await {
-                    Ok(true) => {}
-                    // another run took it after it ended: nothing left to renew
-                    Ok(false) => return,
-                    // the database did not answer: try again at the next turn
-                    Err(_) => {}
-                }
-            }
-        });
-        HeldLease { lease, db, renewal }
-    }
-
-    /// Gives it up.
-    pub async fn release(&self) {
-        self.renewal.abort();
-        let _ = self.lease.release(&self.db).await;
-    }
-}
-
-impl Drop for HeldLease {
-    fn drop(&mut self) {
-        self.renewal.abort();
-    }
 }
 
 impl Ctl {
@@ -587,10 +548,32 @@ impl Ctl {
         Ok((first("token-master")?, first("token-master-next")?))
     }
 
-    /// The new master an interrupted `secrets rotate token-master` left (`<env>/token-master-next`).
+    /// The new master an interrupted `secrets rotate token-master` left (`<env>/token-master-next`),
+    /// none when the keychain holds none or could not be read: for a check that takes more masters
+    /// as held (more only accepts what a held master signed). A step that decides on it reads
+    /// [`Ctl::token_master_next_read`].
     pub fn token_master_next(&self) -> Option<MasterKey> {
-        let s = keychain::get(&secret_name(&self.env, "token-master-next"))?;
-        MasterKey::parse(&s).ok()
+        self.token_master_next_read().ok().flatten()
+    }
+
+    /// [`Ctl::token_master_next`] read three ways.
+    ///
+    /// # Errors
+    /// The keychain could not be read, or what it holds is no master: whether a rotation was
+    /// interrupted is not known, and a rotation that took that for "none" would make a new master
+    /// beside one Turso may already name (C1-2).
+    pub fn token_master_next_read(&self) -> anyhow::Result<Option<MasterKey>> {
+        let name = secret_name(&self.env, "token-master-next");
+        match keychain::read(&name) {
+            keychain::Read::Found(s) => MasterKey::parse(&s)
+                .map(Some)
+                .map_err(|e| anyhow::anyhow!("{name}: {e}")),
+            keychain::Read::Absent => Ok(None),
+            keychain::Read::Failed(why) => Err(keychain::not_read(
+                "the token master an interrupted rotation left",
+                &why,
+            )),
+        }
     }
 
     /// `master_generations`, oldest first; none in a database from before generations.
@@ -793,7 +776,19 @@ impl Ctl {
     /// that came first refuses it) and no long-lived key it did not re-seal is there (ARCH27
     /// K2-10: one the token server made after the read, sealed to the old key, would open with the
     /// key a fenced node holds); then it is planned again.
+    ///
+    /// One rekey of a block at a time ([`OpKind::BlockRekey`], keyed by the block's name; ARCH28
+    /// RF22, X-AR1-7): two at once would each make a key, and the second's transaction would be
+    /// refused after the first's keychain write made its key the block's. The transaction holds
+    /// only while the lease is this run's.
     pub async fn block_rekey(&self, block: &Block) -> anyhow::Result<Rekeyed> {
+        let op = Operation::begin(self, OpKind::BlockRekey, &block.name).await?;
+        let done = self.block_rekey_under(block, &op).await;
+        op.end().await;
+        done
+    }
+
+    async fn block_rekey_under(&self, block: &Block, op: &Operation) -> anyhow::Result<Rekeyed> {
         self.check_sealing_key(block).await?;
         let old = self.block_key(&block.name)?;
         let master = self.token_master()?;
@@ -802,7 +797,9 @@ impl Ctl {
         keychain::set(&secret("box-secret-next"), &new.to_b64())
             .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
         for _ in 0..rowsig::CAS_TRIES {
-            let (tx, done) = self.rekey_plan(block, &old, &new, &master).await?;
+            op.checkpoint()?;
+            let (mut tx, done) = self.rekey_plan(block, &old, &new, &master).await?;
+            tx.check(op.held(), "the rekey's lease is not this run's any more");
             match self.client.commit(&tx).await {
                 Ok(_) => {
                     keychain::set(&secret("box-secret"), &new.to_b64()).map_err(|e| {
@@ -1058,18 +1055,19 @@ impl Ctl {
     }
 
     /// Whether this signing adopts the rows from before the signatures and MACs (AZLINSEC17 F25,
-    /// F33): the root (`first`), dev, `AZLIN_ADOPT_ROWS=1`, or no keychain note of an earlier
-    /// adoption. Also whether this is dev.
+    /// F33): the root's publication (`first`), dev, or `AZLIN_ADOPT_ROWS=1` (a trial setup upgraded
+    /// out of order; live takes no variable left in a shell, K10-6) - and nothing else. A row
+    /// without a signature is what a Turso writer plants; signing it makes it the operator's. The
+    /// rule used to add "or this computer has no keychain note of an earlier adoption": a note is
+    /// per computer, so a new Mac, a restored or reset keychain, or a keychain read that failed
+    /// (the read warned and said none) signed every unsigned row at the next rollout (REVIEW28 C1-3).
+    /// Also whether this is dev.
     fn adoption(&self, first: bool) -> (bool, bool) {
-        let marker = secret_name(&self.env, ROWS_ADOPTED);
         let dev = super::env::Env::of(&self.env).is_dev();
         // live never adopts on a variable left in a shell (K10-6)
         let forced = super::env::var(super::env::Env::of(&self.env), "AZLIN_ADOPT_ROWS")
             .is_some_and(|v| v == "1");
-        (
-            first || dev || forced || keychain::get(&marker).is_none(),
-            dev,
-        )
+        (first || dev || forced, dev)
     }
 
     /// Generations (§4.9): the first `ctl` with them publishes `master` as the root - the current
@@ -1093,8 +1091,24 @@ impl Ctl {
             self.client
                 .execute(INSERT_GENERATION, generation_args(&root))
                 .await?;
+            // the adoption happened here and only here: recorded, signed, where every computer
+            // reads it (the root is published once, so a failure is said, not retried by a rerun)
+            let recorded = rowsig::set_config(
+                &self.client,
+                master,
+                ROWS_ADOPTED_KEY,
+                &now().to_string(),
+                now(),
+            )
+            .await;
+            let note = match recorded {
+                Ok(_) => String::new(),
+                Err(e) => {
+                    format!("; the adoption could not be recorded as {ROWS_ADOPTED_KEY} ({e})")
+                }
+            };
             return Ok(Some(format!(
-                "token-master generation {} published as the root ({signed} long-lived keys and {} rows signed)",
+                "token-master generation {} published as the root ({signed} long-lived keys and {} rows signed){note}",
                 master.gen,
                 rows.total()
             )));
@@ -1120,7 +1134,9 @@ impl Ctl {
 
     /// Activates `next`, vouched for by `prev`, in ONE transaction (§4.9): its sealed and signed
     /// secrets of `epochs` for every block, every active long-lived key re-signed by it, and its
-    /// `master_generations` row. Returns how many keys were re-signed.
+    /// `master_generations` row; the transaction holds only while `lease` (the rotation's) is still
+    /// this run's. Returns how many keys were re-signed, and the activation's signing passes owed
+    /// after it are [`Ctl::finish_activation`]'s.
     pub async fn activate_generation(
         &self,
         prev: &MasterKey,
@@ -1128,6 +1144,7 @@ impl Ctl {
         blocks: &[Block],
         epochs: &[u32],
         activated_at: i64,
+        lease: Check,
     ) -> anyhow::Result<usize> {
         let mut stmts = Vec::new();
         for b in blocks {
@@ -1135,37 +1152,81 @@ impl Ctl {
             self.check_sealing_key(b).await?;
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
-        let mut held = vec![next.clone(), prev.clone()];
-        // K5: masters the keychain could not give are no "no older masters": a key signed by one
-        // would be left unsigned by the rotation and refused by every node after it
-        held.extend(self.token_masters()?);
+        let held = self.held_for_activation(prev, next)?;
         let (adopt, _) = self.adoption(false);
         let (keys, _) = self.access_key_signatures(&held, next, adopt).await?;
         let resigned = keys.len();
         stmts.extend(keys);
         let row = GenerationRow::vouched(prev, next, activated_at);
         stmts.push(Stmt::new(INSERT_GENERATION, generation_args(&row)));
-        self.client.transaction(&stmts).await?;
-        // then every other row the nodes trust (AZLINSEC17 fix 5): the previous generation's
-        // signatures count for the overlap, so this need not be in the transaction (nodes judge
-        // rows by the generations they read after the rows)
-        // and the token server's rows MAC'd again (AZLINSEC17 F25): it holds both meanwhile
-        let rows = self.sign_rows(&held, next, false).await?;
+        let mut tx = Tx::new();
+        tx.check(
+            lease,
+            "the rotation's lease is not this run's any more: nothing was activated",
+        );
+        tx.extend(stmts);
+        match self.client.commit(&tx).await {
+            Ok(_) => {}
+            Err(TxError::Refused(why)) => {
+                return Err(super::out::err(super::out::REFUSED, why));
+            }
+            Err(TxError::Failed(e)) => return Err(e.into()),
+        }
+        self.finish_activation(&held, next, azlin_proto::units::UnixSecs::new(activated_at))
+            .await?;
+        Ok(resigned)
+    }
+
+    /// The masters whose signatures an activation of `next` after `prev` re-signs: the new one, the
+    /// previous, and whatever else the keychain holds (K5: masters the keychain could not give are
+    /// no "no older masters": a key signed by one would be left unsigned by the rotation and
+    /// refused by every node after it).
+    pub fn held_for_activation(
+        &self,
+        prev: &MasterKey,
+        next: &MasterKey,
+    ) -> anyhow::Result<Vec<MasterKey>> {
+        let mut held = vec![next.clone(), prev.clone()];
+        held.extend(self.token_masters()?);
+        Ok(held)
+    }
+
+    /// What an activation owes after its transaction (AZLINSEC17 fix 5, F25, F34): every other row
+    /// the nodes trust signed by `next` and the token server's rows MAC'd, then once more
+    /// [`sign_again_secs`] after the activation (`activated_at`) - a token-server write that began
+    /// before it (a pool refill, an approval) lands with the previous generation's signature after
+    /// the first pass, and once the keychain keeps only the new master nothing could take it again.
+    /// A run that finishes an activation hours later (C1-2: an interrupted rotation) does the first
+    /// pass at once and does not wait for the time that is long gone. The signatures of the
+    /// previous generation count for the overlap (nodes judge rows by the generations they read
+    /// after the rows), so this need not be in the activation's transaction. Idempotent: a row
+    /// `next` signed is signed again with the same signature.
+    ///
+    /// Returns what the late pass left: `left` counts rows no held master signed (a Turso
+    /// writer's, refused by the nodes).
+    pub async fn finish_activation(
+        &self,
+        held: &[MasterKey],
+        next: &MasterKey,
+        activated_at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
+    ) -> anyhow::Result<rowsig::Resigned> {
+        let rows = self.sign_rows(held, next, false).await?;
         say!("{} rows re-signed by generation {}", rows.total(), next.gen);
         let n = rows.token_rows.families + rows.token_rows.recovery_keys;
         say!("{n} token rows MAC'd again by generation {}", next.gen);
-        // once more a little later (AZLINSEC17 F34): a token-server write that began before the
-        // activation (a pool refill, an approval) lands with the previous generation's signature
-        // after the pass above; the keychain keeps only the new master, so no later signing could
-        // take it, and the nodes would refuse it once the previous generation retires
-        let wait = sign_again_secs(super::env::Env::of(&self.env).is_dev()).get();
-        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-        let late = self.sign_rows(&held, next, false).await?;
+        let again = sign_again_secs(super::env::Env::of(&self.env).is_dev()).to_i64();
+        let wait = activated_at
+            .get()
+            .saturating_add(again)
+            .saturating_sub(now())
+            .clamp(0, again);
+        tokio::time::sleep(std::time::Duration::from_secs(wait.unsigned_abs())).await;
+        let late = self.sign_rows(held, next, false).await?;
         let macs = &late.token_rows;
         let n = late.total() + macs.families + macs.recovery_keys;
         let gen = next.gen;
-        say!("{n} rows signed again by generation {gen} after {wait} s");
-        Ok(resigned)
+        say!("{n} rows signed again by generation {gen} after {again} s");
+        Ok(late)
     }
 
     /// Registers a node: seed, node.toml, the sealed block key, its Turso token.
@@ -1528,31 +1589,26 @@ impl Ctl {
         Ok(rowsig::update_bucket_with(&self.client, &master, name, with, change).await?)
     }
 
-    /// Takes the lease `name` for this run (RF5, `azlin_proto::lease`) until `ttl` seconds from
-    /// now, renewed in the background every third of that while the run holds it. Refused when
-    /// another run holds it: two operators, or a run beside the remains of a crashed one, never
-    /// interleave. Release it with [`HeldLease::release`] at the end, whatever the outcome.
-    pub async fn take_lease(&self, name: &str, ttl: i64) -> anyhow::Result<HeldLease> {
-        use azlin_proto::lease;
-        let holder = lease::holder(&super::drives::operator());
-        match lease::take(&self.client, name, &holder, ttl).await? {
-            lease::Taken::Ours(l) => Ok(HeldLease::keep(l, self.client.clone(), ttl)),
-            lease::Taken::Held { holder, until } => Err(super::out::err(
-                super::out::REFUSED,
-                format!(
-                    "{name} is held by another run ({holder}) until {}: let it finish, or run this again after that time (a crashed run's lease ends there)",
-                    azlin_proto::time::rfc3339(until)
-                ),
-            )),
-        }
-    }
-
     /// Changes a `nodes` row, signed by the keychain's generation (AZLINSEC17 fix 5).
     pub async fn node_change(&self, id: i64, change: impl Fn(&mut Node)) -> anyhow::Result<()> {
         let master = self.token_master()?;
         let found = rowsig::update_node(&self.client, &master, id, now(), change).await?;
         anyhow::ensure!(found, "no node with id {id}");
         Ok(())
+    }
+
+    /// [`Ctl::node_change`] in one transaction with `with` (its statements and checks first):
+    /// written only while every check of `with` holds, on the row's version. A check that does not
+    /// hold is [`rowsig::NodeWrite::Refused`] and nothing is written (a conditional clear: the
+    /// rollout's timeout takes `desired_release` off only while the row still names its release).
+    pub async fn node_change_with(
+        &self,
+        id: i64,
+        with: &Tx,
+        change: impl Fn(&mut Node),
+    ) -> anyhow::Result<rowsig::NodeWrite> {
+        let master = self.token_master()?;
+        Ok(rowsig::update_node_with(&self.client, &master, id, now(), with, change).await?)
     }
 
     /// A link block, signed (AZLINSEC17 fix 5: a lift needs a signature too).
@@ -1609,18 +1665,18 @@ impl Ctl {
 
     /// Signs again, with `master`, the rows the nodes trust and MACs the token server's rows: those
     /// one of `held` signed or MAC'd (AZLINSEC17 fix 5, F25, F33). A row without a signature or a
-    /// MAC (from before them) is adopted by the first signing after the upgrade only (the root's,
-    /// `first`, or the rollout's once the token server that signs and MACs its rows is deployed)
-    /// and never again: one after that is a Turso writer's, left as it is and refused.
-    /// `AZLIN_ADOPT_ROWS=1` adopts again (an upgrade done out of order); dev always adopts.
+    /// MAC (from before them) is adopted by the root's publication only (`first`,
+    /// [`Ctl::ensure_generations`], which records it as [`ROWS_ADOPTED_KEY`]) and never again: one
+    /// after that is a Turso writer's, left as it is and refused. `AZLIN_ADOPT_ROWS=1` adopts
+    /// again in trial (an upgrade done out of order, never in live); dev always adopts. Nothing
+    /// about this computer or its keychain decides it ([`Ctl::adoption`]).
     pub async fn sign_rows(
         &self,
         held: &[MasterKey],
         master: &MasterKey,
         first: bool,
     ) -> anyhow::Result<rowsig::Resigned> {
-        let marker = secret_name(&self.env, ROWS_ADOPTED);
-        let (adopt, dev) = self.adoption(first);
+        let (adopt, _) = self.adoption(first);
         let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
         out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
         // the drives' entitlement is MAC'd on every row now (WO-1): from here the token server
@@ -1645,11 +1701,6 @@ impl Ctl {
         }
         out.access_keys = keys.len();
         out.left += keys_left;
-        if adopt && !dev {
-            if let Err(e) = keychain::set(&marker, &now().to_string()) {
-                say!("the keychain did not take {marker} ({e}): the next signing adopts again");
-            }
-        }
         let adopted = out.token_rows.adopted;
         if adopted > 0 {
             say!("{adopted} token rows from before the MACs adopted");
@@ -1657,7 +1708,7 @@ impl Ctl {
         let left = out.left + out.token_rows.left;
         if left > 0 {
             say!(
-                "{left} rows without a valid signature or MAC left as they are: the nodes and the token server refuse them (a Turso writer's, or an older release's after the first signing: AZLIN_ADOPT_ROWS=1 adopts them)"
+                "{left} rows without a valid signature or MAC left as they are: the nodes and the token server refuse them (a Turso writer's, or an older release's after the root's publication: a trial or dev setup adopts them with AZLIN_ADOPT_ROWS=1; live never does)"
             );
         }
         Ok(out)

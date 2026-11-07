@@ -7034,7 +7034,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     // a new, empty database is what a disaster restore goes into: it has no tables
                     // yet, which the plain gate would refuse
                     let ctl = ctl_for_apply(&cfg, &into_env).await?;
-                    let detail = backup::restore_detail(&from, ex.made_at);
+                    let detail = backup::restore_detail(&from, &ex);
                     let (written, warning) =
                         backup::restore_recorded(&ctl, &ex, force, &detail).await?;
                     if let Some(w) = &warning {

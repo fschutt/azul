@@ -444,7 +444,7 @@ pub fn golive_backup_restore(
             if dry_run {
                 return Ok(a);
             }
-            let detail = super::backup::restore_detail(&file, ex.made_at);
+            let detail = super::backup::restore_detail(&file, &ex);
             let (written, warning) =
                 super::backup::restore_recorded(&ctl, &ex, false, &detail).await?;
             a.warnings.extend(warning);

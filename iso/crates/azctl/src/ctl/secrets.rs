@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::config::{self, config_dir, CtlConfig};
 use super::git;
 use super::keychain;
+use super::operation::{OpKind, Operation};
 use super::out::{self, Action};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
@@ -1815,11 +1816,17 @@ pub(super) async fn rotate_on(
 ) -> anyhow::Result<Action> {
     let current = ctl.token_master()?;
     let gens = ctl.generations().await?;
-    let pending = if dev { None } else { ctl.token_master_next() };
+    // read three ways: a keychain that could not say whether a rotation was interrupted must not
+    // start a second one beside a master Turso may already name (C1-2)
+    let pending = if dev {
+        None
+    } else {
+        ctl.token_master_next_read()?
+    };
     // an interrupted run: the new master is active in Turso already, only the keychain lags
     let resumed = pending.as_ref().filter(|n| is_active(&gens, n));
     if let Some(next) = resumed {
-        return finish_interrupted(env, next, yes, dry_run);
+        return finish_interrupted(env, ctl, &current, next, &gens, yes, dry_run).await;
     }
     let blocks = ctl.blocks().await?;
     let names: Vec<String> = blocks.iter().map(|b| b.name.clone()).collect();
@@ -1855,15 +1862,13 @@ pub(super) async fn rotate_on(
     );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     // one rotation at a time (ARCH27 K2-9): two at once would leave the token server on one
-    // run's master and Turso on the other's, and every new credential refused fleet-wide
-    let lease = ctl.take_lease("token-master", ROTATION_LEASE_SECS).await?;
-    let done = rotate_held(cfg, env, ctl, &current, &blocks, &epochs, dev, a).await;
-    lease.release().await;
+    // run's master and Turso on the other's, and every new credential refused fleet-wide; and none
+    // beside a rollout, which signs every row with the keychain's generation (ARCH28 RF22)
+    let op = Operation::begin(ctl, OpKind::TokenMaster, "").await?;
+    let done = rotate_held(cfg, env, ctl, &op, &current, &blocks, &epochs, dev, a).await;
+    op.end().await;
     done
 }
-
-/// How long a token-master rotation's lease lasts without a renewal.
-const ROTATION_LEASE_SECS: i64 = 30 * 60;
 
 /// [`rotate`] under its lease, from its step 0.
 #[allow(clippy::too_many_arguments)]
@@ -1871,6 +1876,7 @@ async fn rotate_held(
     cfg: &CtlConfig,
     env: &str,
     ctl: &super::control::Ctl,
+    op: &Operation,
     current: &MasterKey,
     blocks: &[azlin_proto::control::Block],
     epochs: &[u32],
@@ -1884,6 +1890,7 @@ async fn rotate_held(
     // 1. the new master
     let next = MasterKey::generate(current.gen + 1);
     let both = MasterKey::list_string(&[next.clone(), current.clone()]);
+    op.checkpoint()?;
     // 2. the token server first: it holds both and keeps minting the active one
     let token_server = if dev {
         super::config::write_private(
@@ -1911,10 +1918,11 @@ async fn rotate_held(
         })?;
         "pushed"
     };
-    // 3. the activation: one transaction
+    // 3. the activation: one transaction, and only while the lease is this run's
+    op.checkpoint()?;
     let activated_at = azinit::util::now();
     let resigned = ctl
-        .activate_generation(current, &next, blocks, epochs, activated_at)
+        .activate_generation(current, &next, blocks, epochs, activated_at, op.held())
         .await?;
     say!(
         "generation {} active at {}; {resigned} long-lived key(s) re-signed",
@@ -1923,7 +1931,10 @@ async fn rotate_held(
     );
     // 4. the keychain (dev: the state file holds both already)
     if !dev {
-        keep(&config::secret_name(env, "token-master"), &next.entry())?;
+        keep(
+            &config::secret_name(env, "token-master"),
+            &masters_after(&next, current),
+        )?;
         let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
     }
     if let Some(w) = ctl
@@ -1947,6 +1958,19 @@ async fn rotate_held(
     Ok(a)
 }
 
+/// What the keychain keeps as `<env>/token-master` once `next` is active: `next` first and the
+/// generation before it beside it (C1-2, ARCH28 RF36). A token-server write that began before the
+/// activation lands with the old generation's signature after the signing passes, and only a
+/// computer that still holds that generation can sign it again while the nodes still accept it;
+/// the next rotation writes `[N+2, N+1]` and the old one goes with it.
+fn masters_after(next: &MasterKey, current: &MasterKey) -> String {
+    if current.gen < next.gen {
+        MasterKey::list_string(&[next.clone(), current.clone()])
+    } else {
+        next.entry()
+    }
+}
+
 /// `value` into the keychain as `name`.
 fn keep(name: &str, value: &str) -> anyhow::Result<()> {
     keychain::set(name, value).map_err(|e| anyhow::anyhow!("keychain: {e}"))
@@ -1958,21 +1982,49 @@ fn is_active(gens: &[GenerationRow], m: &MasterKey) -> bool {
     gens.iter().any(|g| g.gen == m.gen && g.pubkey == key)
 }
 
-/// An interrupted rotation whose generation is active in Turso already: only the keychain lags.
-fn finish_interrupted(
+/// An interrupted rotation whose generation is active in Turso already: the keychain lags, and so
+/// may the signing the activation owes. The activation's transaction is in, but its passes (every
+/// other row the nodes trust signed by the new generation, the token server's rows MAC'd, once
+/// more a minute later) run after it; a run that ended between left every `blocks`, `nodes`,
+/// `buckets` and `node_config` row signed by the old generation. Finishing only stored the new
+/// master, which then could not take them: after the overlap (13 h) every node refused those rows
+/// and the cluster stopped loading buckets (REVIEW28 C1-2). Now it runs the passes first
+/// ([`super::control::Ctl::finish_activation`], at once if the minute has passed), under the
+/// rotation's lease, and only then stores the new master (the old one beside it, [`masters_after`])
+/// and drops `-next`: a failure leaves `-next` in place, so the run can be made again.
+async fn finish_interrupted(
     env: &str,
+    ctl: &super::control::Ctl,
+    current: &MasterKey,
     next: &MasterKey,
+    gens: &[GenerationRow],
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
+    let newest = gens.iter().map(|g| g.gen).max().unwrap_or(0);
+    if newest > next.gen {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "Turso's newest token-master generation is {newest}, newer than the {} this interrupted rotation made: another machine rotated meanwhile; nothing was changed (`azctl secrets status`)",
+                next.gen
+            ),
+        ));
+    }
     let summary = format!(
-        "Finish the rotation of {env}: generation {} is active; store it in the keychain",
+        "Finish the rotation of {env}: generation {} is active; sign what it owes and store it in the keychain",
         next.gen
     );
     let mut a = Action::new("secrets rotate", dry_run, summary);
     a.steps.push(format!(
-        "keep generation {} as {env}/token-master and drop {env}/token-master-next",
-        next.gen
+        "sign every row the nodes trust with generation {} and MAC the token server's rows again (the interrupted run may not have reached them; rows generation {} signed are taken), now, and once more {} s after the activation if that time has not passed",
+        next.gen,
+        current.gen,
+        super::control::sign_again_secs(false).get()
+    ));
+    a.steps.push(format!(
+        "keep generation {} as {env}/token-master (generation {} beside it while the nodes accept it) and drop {env}/token-master-next",
+        next.gen, current.gen
     ));
     a.details = json!({
         "name": "token-master",
@@ -1987,12 +2039,61 @@ fn finish_interrupted(
     if dry_run {
         return Ok(a);
     }
-    let question = format!("store generation {} in the keychain?", next.gen);
+    let question = format!(
+        "sign what generation {} owes and store it in the keychain?",
+        next.gen
+    );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    keep(&config::secret_name(env, "token-master"), &next.entry())?;
-    let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
-    a.finish(json!({"generation": next.gen, "resumed": true}));
+    let op = Operation::begin(ctl, OpKind::TokenMaster, "").await?;
+    let done = finish_held(env, ctl, &op, current, next, gens).await;
+    op.end().await;
+    let left = done?;
+    if let Some(w) = ctl
+        .log_done("ctl", "secrets-rotate", Some("token-master"))
+        .await
+    {
+        a.warnings.push(w);
+    }
+    a.finish(json!({"generation": next.gen, "resumed": true, "rows_left": left}));
     Ok(a)
+}
+
+/// The signing an interrupted activation owes and the keychain's hand-over, under the lease:
+/// how many rows no held master signed (a Turso writer's, refused by the nodes).
+async fn finish_held(
+    env: &str,
+    ctl: &super::control::Ctl,
+    op: &Operation,
+    current: &MasterKey,
+    next: &MasterKey,
+    gens: &[GenerationRow],
+) -> anyhow::Result<usize> {
+    let row = gens.iter().find(|g| g.gen == next.gen).ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!(
+                "Turso names no generation {}: nothing was changed",
+                next.gen
+            ),
+        )
+    })?;
+    op.checkpoint()?;
+    let held = ctl.held_for_activation(current, next)?;
+    let late = ctl
+        .finish_activation(
+            &held,
+            next,
+            azlin_proto::units::UnixSecs::new(row.activated_at),
+        )
+        .await?;
+    op.checkpoint()?;
+    // only now: the new master is the keychain's current one
+    keep(
+        &config::secret_name(env, "token-master"),
+        &masters_after(next, current),
+    )?;
+    let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
+    Ok(late.left + late.token_rows.left)
 }
 
 /// `azctl secrets issuer-keys [--year YYYY] [--dry-run]`: the blind-RSA issuer keys of every tier

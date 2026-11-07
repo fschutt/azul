@@ -3,7 +3,7 @@
 
 use azlin_proto::args;
 use azlin_proto::hrana::Check;
-use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
+use azlin_proto::pins::gate::{self, Gate, Needle, Root};
 use azlin_proto::pins::source::{lex, Tok};
 use azlin_proto::units::Secs;
 
@@ -222,13 +222,9 @@ fn c1_1_the_proof_includes_the_checks_of_the_step_and_fails_closed_on_a_failed_r
     });
 }
 
-/// The leases of the command table whose commands have not moved to [`Operation`] yet (their lanes
-/// do: the token master's rotation, release rollouts, block rekeys and restores). Only shrinks.
-const LEASES_NOT_YET_MOVED: &[&str] = &["block-rekey", "restore", "rollout", "token-master"];
-
 /// The command table's `lease` column and the kinds of run name the same leases: a kind of run is
-/// a lease some command says it takes, and the leases of the table that are no kind yet are the
-/// listed ones, no others.
+/// a lease some command says it takes, and every lease of the table is a kind of run (every long
+/// command moved to [`Operation`], X-AR1-7).
 #[test]
 fn every_kind_of_run_is_a_lease_of_the_command_table() {
     use crate::ctl::command_spec::COMMANDS;
@@ -236,16 +232,23 @@ fn every_kind_of_run_is_a_lease_of_the_command_table() {
         OpKind::ALL.iter().map(|k| k.lease_name()).collect();
     assert_eq!(kinds.len(), OpKind::ALL.len(), "two kinds, one lease name");
     let named: std::collections::BTreeSet<&str> = COMMANDS.iter().filter_map(|c| c.lease).collect();
-    assert!(kinds.is_subset(&named), "{kinds:?} against {named:?}");
-    let rest: Vec<&str> = named.difference(&kinds).copied().collect();
-    assert_eq!(rest, LEASES_NOT_YET_MOVED);
-    // the commands of this lane's runs
+    assert_eq!(
+        kinds, named,
+        "a lease of the table that is no kind, or the other way round"
+    );
+    // the commands of the runs
     for (command, lease) in [
         ("node provision", "node-provision"),
         ("node move", "node-provision"),
         ("node replace", "node-replace"),
         ("site drain", "site-drain"),
         ("bucket move", "bucket-move"),
+        ("secrets rotate", "token-master"),
+        ("rollout start", "rollout"),
+        ("rollback", "rollout"),
+        ("block rekey", "block-rekey"),
+        ("backup restore", "restore"),
+        ("offsite restore", "restore"),
     ] {
         let row = COMMANDS
             .iter()
@@ -253,6 +256,101 @@ fn every_kind_of_run_is_a_lease_of_the_command_table() {
             .unwrap_or_else(|| panic!("no row for {command}"));
         assert_eq!(row.lease, Some(lease), "{command}");
     }
+}
+
+/// A kind with no target (`token-master`, `rollout`) is its bare lease name, the name the command
+/// table and the runs before [`Operation`] used; one with a target adds it.
+#[test]
+fn x_ar1_7_a_kind_without_a_target_is_its_bare_lease_name() {
+    assert_eq!(OpKind::TokenMaster.lease_for(""), "token-master");
+    assert_eq!(OpKind::Rollout.lease_for(""), "rollout");
+    assert_eq!(OpKind::BlockRekey.lease_for("b1"), "block-rekey:b1");
+    assert_eq!(OpKind::Restore.lease_for("database"), "restore:database");
+    for k in OpKind::ALL {
+        assert!(k.ttl().get() > 0, "{k:?}");
+    }
+}
+
+/// A rollout and a token-master rotation do not run beside each other: the rollout signs every row
+/// the nodes trust with the keychain's generation, and a rotation retires one meanwhile (X-AR1-6).
+/// Each refuses to start while the other's lease is held, gives its own lease back when it
+/// refuses, and starts once the other ended.
+#[test]
+fn x_ar1_6_a_rollout_and_a_token_master_rotation_exclude_each_other() {
+    with_db(|ctl| async move {
+        let rotation = Operation::begin(&ctl, OpKind::TokenMaster, "")
+            .await
+            .expect("a rotation");
+        let e = Operation::begin(&ctl, OpKind::Rollout, "")
+            .await
+            .expect_err("a rollout beside a rotation");
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("token-master") && said.contains("does not run beside"),
+            "{said}"
+        );
+        assert_eq!(crate::ctl::out::kind_of(&e), crate::ctl::out::REFUSED);
+        // the refused rollout gave its lease back
+        let n: i64 = ctl
+            .rows(
+                "select count(*) as n from leases where name = 'rollout'",
+                vec![],
+            )
+            .await
+            .unwrap()[0]["n"]
+            .parse()
+            .unwrap();
+        assert_eq!(n, 0, "a refused run kept its lease");
+        rotation.end().await;
+        let rollout = Operation::begin(&ctl, OpKind::Rollout, "")
+            .await
+            .expect("a rollout once the rotation ended");
+        let e = Operation::begin(&ctl, OpKind::TokenMaster, "")
+            .await
+            .expect_err("a rotation beside a rollout");
+        assert!(format!("{e:#}").contains("rollout"), "{e:#}");
+        // the other kinds exclude nothing
+        let rekey = Operation::begin(&ctl, OpKind::BlockRekey, "b1")
+            .await
+            .expect("a rekey beside a rollout");
+        rekey.end().await;
+        rollout.end().await;
+    });
+}
+
+/// `rollback` is the way out of a rollout that goes wrong and does not wait for it: it takes the
+/// lease over, and the rollout it took it from finds the lease gone at its next proof. Only a
+/// kind that pre-empts may.
+#[test]
+fn x_ar1_7_a_rollback_takes_the_rollouts_lease_over_and_the_rollout_stops() {
+    with_db(|ctl| async move {
+        let rollout = Operation::begin(&ctl, OpKind::Rollout, "")
+            .await
+            .expect("a rollout");
+        rollout.own(&ctl, Vec::new()).await.expect("its lease");
+        let e = Operation::begin(&ctl, OpKind::Rollout, "")
+            .await
+            .expect_err("a second rollout waits for the first");
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        let rollback = Operation::begin_preempting(&ctl, OpKind::Rollout, "")
+            .await
+            .expect("a rollback takes it over");
+        rollback
+            .own(&ctl, Vec::new())
+            .await
+            .expect("the rollback holds it now");
+        match rollout.own(&ctl, Vec::new()).await {
+            Err(Lost::Taken(name)) => assert_eq!(name, "rollout"),
+            other => panic!("the rollout still thinks it holds the lease: {other:?}"),
+        }
+        // a kind that does not pre-empt cannot take a lease over
+        let e = Operation::begin_preempting(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .expect_err("a bucket move does not pre-empt");
+        assert!(format!("{e:#}").contains("does not pre-empt"), "{e:#}");
+        rollback.end().await;
+        rollout.end().await;
+    });
 }
 
 // ---- the gates ---------------------------------------------------------------------------------
@@ -322,10 +420,10 @@ fn ar1_gate_destructive_functions_take_a_proof() {
     }
 }
 
-/// A lease is taken through `Operation::begin`; `Ctl::take_lease` (the flag-judged `HeldLease`) is
-/// called where the lane that owns the call has not moved it yet, and the count only goes down.
+/// A lease is taken through `Operation::begin` and nowhere else: `Ctl::take_lease` (the flag-judged
+/// `HeldLease`) is gone, and a call of it would not compile (RF22 gate, X-AR1-7).
 #[test]
-fn x_ar1_7_take_lease_is_called_only_where_its_owner_has_not_moved_to_operation() {
+fn x_ar1_7_no_lease_is_taken_outside_operation() {
     const NEEDLE: &str = ".take_lease(";
     Gate {
         name: "Ctl::take_lease outside operation.rs",
@@ -338,12 +436,63 @@ fn x_ar1_7_take_lease_is_called_only_where_its_owner_has_not_moved_to_operation(
             &["    let l = ctl.take_lease(name, ttl).await?;"],
             &["    let op = Operation::begin(ctl, kind, target).await?;"],
         )],
-        allows: &[Allow::exactly(
-            "iso/crates/azctl/src/ctl/secrets.rs",
-            NEEDLE,
-            1,
-            "B30-OPS-B: the token master's rotation moves to Operation::begin(OpKind::TokenMaster)",
-        )],
+        // every long command moved to Operation::begin (B30-OPS-B moved the token master's rotation
+        // last): the count is 0 and `Ctl::take_lease` and `HeldLease` are gone
+        allows: &[],
     }
     .run();
+}
+
+/// Every kind of run is begun by some command (RF22 gate): a kind nobody begins is a lease the
+/// command table names and nothing takes. `begin`, `begin_preempting` and `begin_unless_plan`
+/// with `OpKind::<Kind>` in the call, in code a build compiles (tests left out).
+#[test]
+fn x_ar1_7_every_kind_of_run_is_begun_by_some_command() {
+    let files = gate::files(&[Root {
+        dir: "iso/crates/azctl/src",
+        min_files: 100,
+    }]);
+    let begins = |kind: &str| -> usize {
+        files
+            .iter()
+            .filter(|f| !f.rel.ends_with("ctl/operation.rs"))
+            .map(|f| {
+                let t = lex(&f.text);
+                (0..t.len())
+                    .filter(|&i| {
+                        ["begin", "begin_preempting", "begin_unless_plan"]
+                            .iter()
+                            .any(|b| t[i].is_ident(b))
+                            && t.get(i + 1).is_some_and(|x| x.is_punct('('))
+                            && t[i + 2..t.len().min(i + 14)].windows(4).any(|w| {
+                                w[0].is_ident("OpKind")
+                                    && w[1].is_punct(':')
+                                    && w[2].is_punct(':')
+                                    && w[3].is_ident(kind)
+                            })
+                    })
+                    .count()
+            })
+            .sum()
+    };
+    for (kind, name) in [
+        (OpKind::BucketMove, "BucketMove"),
+        (OpKind::NodeReplace, "NodeReplace"),
+        (OpKind::NodeProvision, "NodeProvision"),
+        (OpKind::SiteDrain, "SiteDrain"),
+        (OpKind::TokenMaster, "TokenMaster"),
+        (OpKind::Rollout, "Rollout"),
+        (OpKind::BlockRekey, "BlockRekey"),
+        (OpKind::Restore, "Restore"),
+    ] {
+        assert!(
+            begins(name) > 0,
+            "no command begins {kind:?}: its lease is in the table and nothing takes it"
+        );
+    }
+    // the finder finds what it should: a begin of a kind, and not a mention of one
+    let t = lex("fn f() { let op = Operation::begin(&ctl, OpKind::Rollout, \"\").await?; }");
+    let found = (0..t.len())
+        .any(|i| t[i].is_ident("begin") && t[i + 2..].windows(4).any(|w| w[3].is_ident("Rollout")));
+    assert!(found);
 }

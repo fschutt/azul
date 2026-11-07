@@ -653,14 +653,13 @@ fn rf5_a_lease_has_one_holder_until_it_is_released_or_ends() {
 fn k2_8_a_second_move_of_one_bucket_is_refused() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
-        let held = ctl
-            .take_lease("bucket-move:d-x", 600)
+        let held = Operation::begin(&ctl, OpKind::BucketMove, "d-x")
             .await
             .expect("the first run's lease");
         let second = super::super::fleet::bucket_move(&ctl, "d-x", "b2", false, true).await;
         let e = second.expect_err("refused");
         assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
-        held.release().await;
+        held.end().await;
     });
 }
 
@@ -694,8 +693,7 @@ fn k2_8_a_second_replace_of_one_node_is_refused() {
         )
         .await
         .unwrap();
-        let held = ctl
-            .take_lease("node-replace:n1", 600)
+        let held = Operation::begin(&ctl, OpKind::NodeReplace, "n1")
             .await
             .expect("the first run's lease");
         let cfg = super::super::config::CtlConfig::default();
@@ -720,7 +718,7 @@ fn k2_8_a_second_replace_of_one_node_is_refused() {
         let e = second.expect_err("refused");
         assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
         assert_eq!(count(&ctl, "nodes").await, 1, "the old node stays");
-        held.release().await;
+        held.end().await;
     });
 }
 

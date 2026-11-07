@@ -30,10 +30,8 @@ use azlin_proto::units::{OperatorClock, Secs, UnixSecs};
 use super::control::Ctl;
 use super::out;
 
-/// What a run is, for the lease it holds. The kinds of the commands that have moved to
-/// [`Operation`]; the token master's rotation, release rollouts and rollbacks, block rekeys and
-/// restores add theirs when their lanes do (the command table already names their leases:
-/// `operation_tests::LEASES_NOT_YET_MOVED`).
+/// What a run is, for the lease it holds. Every kind of run the command table names a lease for
+/// (`command_spec::COMMANDS`, `operation_tests::every_kind_of_run_is_a_lease_of_the_command_table`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpKind {
     /// `bucket move`: the copy passes, the switch, the sweep, the cleanup.
@@ -45,16 +43,33 @@ pub enum OpKind {
     NodeProvision,
     /// `site drain`.
     SiteDrain,
+    /// `secrets rotate token-master`, and the finish of one that was interrupted: one rotation at
+    /// a time for the environment (no target).
+    TokenMaster,
+    /// `rollout start` and `rollback` (which pre-empts it): one at a time for the environment (no
+    /// target). It excludes [`OpKind::TokenMaster`]: a rollout signs every row the nodes trust
+    /// with the keychain's generation, and a rotation that retires a generation meanwhile would
+    /// leave rows signed by the one it retires.
+    Rollout,
+    /// `block rekey`: the block's new key, keyed by the block's name.
+    BlockRekey,
+    /// `backup restore` (the control database) and `offsite restore` (a server from the copy):
+    /// keyed by what is restored (`database`, `server:<name>`).
+    Restore,
 }
 
 impl OpKind {
     /// Every kind.
     #[cfg(test)]
-    pub const ALL: [OpKind; 4] = [
+    pub const ALL: [OpKind; 8] = [
         OpKind::BucketMove,
         OpKind::NodeReplace,
         OpKind::NodeProvision,
         OpKind::SiteDrain,
+        OpKind::TokenMaster,
+        OpKind::Rollout,
+        OpKind::BlockRekey,
+        OpKind::Restore,
     ];
 
     /// The lease's name before its target: the `lease` of the commands that take it
@@ -66,6 +81,10 @@ impl OpKind {
             OpKind::NodeReplace => "node-replace",
             OpKind::NodeProvision => "node-provision",
             OpKind::SiteDrain => "site-drain",
+            OpKind::TokenMaster => "token-master",
+            OpKind::Rollout => "rollout",
+            OpKind::BlockRekey => "block-rekey",
+            OpKind::Restore => "restore",
         }
     }
 
@@ -73,15 +92,44 @@ impl OpKind {
     #[must_use]
     pub const fn ttl(self) -> Secs {
         match self {
-            OpKind::BucketMove => Secs::mins(15),
-            OpKind::NodeReplace | OpKind::NodeProvision | OpKind::SiteDrain => Secs::mins(30),
+            OpKind::BucketMove | OpKind::BlockRekey => Secs::mins(15),
+            OpKind::NodeReplace
+            | OpKind::NodeProvision
+            | OpKind::SiteDrain
+            | OpKind::TokenMaster
+            | OpKind::Rollout
+            | OpKind::Restore => Secs::mins(30),
         }
     }
 
-    /// The lease of this kind on `target` (`bucket-move:d-x`, `node-provision:n7`).
+    /// Whether a run of this kind may take the lease over from the run that holds it
+    /// ([`Operation::begin_preempting`]): a `rollback` is the way out of a rollout that goes wrong,
+    /// and does not wait for it.
+    #[must_use]
+    pub const fn preempts(self) -> bool {
+        matches!(self, OpKind::Rollout)
+    }
+
+    /// The kinds that must not run beside this one, whatever their targets: a run of this kind
+    /// refuses to start while the lease of one of them is held, and the other way round.
+    #[must_use]
+    pub const fn excludes(self) -> &'static [OpKind] {
+        match self {
+            OpKind::TokenMaster => &[OpKind::Rollout],
+            OpKind::Rollout => &[OpKind::TokenMaster],
+            _ => &[],
+        }
+    }
+
+    /// The lease of this kind on `target` (`bucket-move:d-x`, `node-provision:n7`); a kind with no
+    /// target (`token-master`, `rollout`) is its bare name.
     #[must_use]
     pub fn lease_for(self, target: &str) -> String {
-        format!("{}:{target}", self.lease_name())
+        if target.is_empty() {
+            self.lease_name().to_string()
+        } else {
+            format!("{}:{target}", self.lease_name())
+        }
     }
 }
 
@@ -156,16 +204,105 @@ impl Operation {
         let name = kind.lease_for(target);
         let ttl = kind.ttl();
         let holder = lease::holder(&super::drives::operator());
-        match lease::take(&ctl.client, &name, &holder, ttl.to_i64()).await? {
-            Taken::Ours(l) => Ok(Operation::keep(kind, name, l, ctl.client.clone(), ttl)),
-            Taken::Held { holder, until } => Err(out::err(
-                out::REFUSED,
-                format!(
-                    "{name} is held by another run ({holder}) until {}: let it finish, or run this again after that time (a crashed run's lease ends there)",
-                    azlin_proto::time::rfc3339(until)
+        let op = match lease::take(&ctl.client, &name, &holder, ttl.to_i64()).await? {
+            Taken::Ours(l) => Operation::keep(kind, name, l, ctl.client.clone(), ttl),
+            Taken::Held { holder, until } => {
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "{name} is held by another run ({holder}) until {}: let it finish, or run this again after that time (a crashed run's lease ends there)",
+                        azlin_proto::time::rfc3339(until)
+                    ),
+                ))
+            }
+        };
+        op.refuse_beside_excluded(ctl).await?;
+        Ok(op)
+    }
+
+    /// [`Operation::begin`] that takes the lease over from the run that holds it, for a kind that
+    /// [`OpKind::preempts`] (a `rollback` does not wait for the rollout it is the way out of): the
+    /// run that held it finds the lease taken at its next proof ([`Operation::own`]) and stops,
+    /// and its background renewal finds it at its next turn.
+    ///
+    /// # Errors
+    /// The kind does not pre-empt; the database's own error; an excluded kind's lease is held.
+    pub async fn begin_preempting(
+        ctl: &Ctl,
+        kind: OpKind,
+        target: &str,
+    ) -> anyhow::Result<Operation> {
+        anyhow::ensure!(
+            kind.preempts(),
+            "{} does not pre-empt a run that holds its lease",
+            kind.lease_name()
+        );
+        let name = kind.lease_for(target);
+        let ttl = kind.ttl();
+        let holder = lease::holder(&super::drives::operator());
+        let now = azlin_proto::control::DB_NOW_SQL;
+        ctl.client
+            .execute(
+                &format!(
+                    "insert into leases(name, holder, until, taken_at) values(?, ?, {now} + ?, {now}) \
+                     on conflict(name) do update set holder = excluded.holder, until = excluded.until, taken_at = excluded.taken_at"
                 ),
-            )),
+                azlin_proto::args![name.as_str(), holder.as_str(), ttl.to_i64()],
+            )
+            .await?;
+        let l = Lease {
+            name: name.clone(),
+            holder,
+        };
+        let op = Operation::keep(kind, name, l, ctl.client.clone(), ttl);
+        op.refuse_beside_excluded(ctl).await?;
+        Ok(op)
+    }
+
+    /// Refuses (and gives this run's lease back) while the lease of a kind this one excludes is
+    /// held, by the database's clock. Taken first and looked at second: of two runs that start at
+    /// once, at least one sees the other's lease.
+    async fn refuse_beside_excluded(&self, ctl: &Ctl) -> anyhow::Result<()> {
+        for other in self.kind.excludes() {
+            let prefix = format!("{}%", other.lease_name());
+            let held = ctl
+                .client
+                .query(
+                    &format!(
+                        "select name, holder, until from leases where name like ? and until >= {} limit 1",
+                        azlin_proto::control::DB_NOW_SQL
+                    ),
+                    azlin_proto::args![prefix.as_str()],
+                )
+                .await;
+            let held = match held {
+                Ok(rows) => rows
+                    .first()
+                    .map(|r| (r.str("name"), r.str("holder"), r.i64("until"))),
+                Err(e) => {
+                    self.end_ref().await;
+                    return Err(e.into());
+                }
+            };
+            if let Some((name, holder, until)) = held {
+                self.end_ref().await;
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "{name} is held by another run ({holder}) until {}: a {} does not run beside it (let it finish, or run this again after that time)",
+                        azlin_proto::time::rfc3339(until),
+                        self.kind.lease_name()
+                    ),
+                ));
+            }
         }
+        Ok(())
+    }
+
+    /// Gives the lease up without consuming the run (the refusal of [`Operation::begin`]).
+    async fn end_ref(&self) {
+        self.renewal.abort();
+        let _ = self.lease.release(&self.db).await;
     }
 
     /// [`Operation::begin`] for a run, none for a plan: a plan changes nothing and holds nothing.

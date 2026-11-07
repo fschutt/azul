@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::config::CtlConfig;
 use super::keychain::Read;
+use super::operation::{OpKind, Operation};
 use super::ops::Ops;
 use super::secrets;
 
@@ -288,13 +289,28 @@ pub async fn repair(ops: &Ops, node: &str, bucket: &str, key: &str) -> anyhow::R
 /// (without `wait`, the state just after it started).
 pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<RestoreState> {
     let n = ops.ctl.node_by_name(node).await?;
-    super::sites::admin_post(ops, &n, "/admin/offsite/restore", json!({})).await?;
+    // one restore of a server at a time (X-AR1-7); the lease lasts as long as this command waits
+    let op = Operation::begin(&ops.ctl, OpKind::Restore, &format!("server:{node}")).await?;
+    let done = restore_held(ops, &n, node, wait, &op).await;
+    op.end().await;
+    done
+}
+
+async fn restore_held(
+    ops: &Ops,
+    n: &azlin_proto::control::Node,
+    node: &str,
+    wait: bool,
+    op: &Operation,
+) -> anyhow::Result<RestoreState> {
+    super::sites::admin_post(ops, n, "/admin/offsite/restore", json!({})).await?;
     if !wait {
         return Ok(RestoreState::Starting);
     }
-    let n = &n;
-    let poll =
-        move || async move { Ok::<RestoreState, anyhow::Error>(status_of(ops, n).await?.restore) };
+    let poll = move || async move {
+        op.checkpoint()?;
+        Ok::<RestoreState, anyhow::Error>(status_of(ops, n).await?.restore)
+    };
     wait_restore(poll, RESTORE_POLL, RESTORE_STALL)
         .await
         .map_err(|e| anyhow::anyhow!("{node}: {e}"))

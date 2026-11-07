@@ -1361,8 +1361,48 @@ fn x_delta_ops_cmd_7_a_restore_into_trial_records_nothing() {
 fn x_delta_ops_cmd_7_the_audit_detail_names_the_file_and_not_its_folder() {
     let d = restore_detail(
         std::path::Path::new("/Users/me/secret-folder/turso-live-2026-11-06.azlb"),
-        1_790_000_000,
+        &Export {
+            made_at: 1_790_000_000,
+            ..export()
+        },
     );
     assert!(d.starts_with("turso-live-2026-11-06.azlb (made 20"), "{d}");
     assert!(!d.contains("secret-folder"), "{d}");
+}
+
+/// X-AR1-7: a restore is one run at a time. Two restores over one database interleave their
+/// `insert or replace` pages (a `--force` restore of a big database is a long run). The database
+/// that has tables has a `leases` table: while another restore holds the lease the second is
+/// refused before it writes a row; a database without tables has no lease to take (the restore
+/// into a new database, above, needs none).
+#[test]
+fn x_ar1_7_a_restore_is_refused_while_another_restore_holds_the_lease() {
+    use super::super::operation::{OpKind, Operation};
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let ex = export_of_a_used_database(src_dir.path()).await;
+        let other = Operation::begin(&ctl, OpKind::Restore, "database")
+            .await
+            .expect("the first restore's lease");
+        let e = restore_recorded(&ctl, &ex, true, "x")
+            .await
+            .expect_err("another restore is running");
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        let kinds = ctl
+            .client
+            .query("select count(*) as n from kinds", vec![])
+            .await;
+        assert!(
+            kinds.is_err(),
+            "a table of the export was created before the lease was asked"
+        );
+        other.end().await;
+        // free again: the restore goes (the database holds only its set-up rows)
+        let (written, warning) = restore_recorded(&ctl, &ex, true, "x")
+            .await
+            .expect("restored");
+        assert!(written > 1200 && warning.is_none());
+    });
 }

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use super::build::iso_dir;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::operation::{OpKind, Operation};
 use super::out::{self, Action};
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
@@ -773,42 +774,52 @@ pub async fn rollback(
         )?,
         "cancelled"
     );
-    if let (true, Some(permission)) = (ordered, permission) {
-        for n in &targets {
-            let body = json!({ "version": version, "permission": permission });
-            match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
-                Ok(_) => say!("{}: allows {version}", n.name),
-                Err(e) => a.warnings.push(format!(
-                    "{}: the downgrade was not allowed ({e:#}); it stays where it is",
-                    n.name
-                )),
+    // a rollback does not wait for a rollout it is the way out of: it takes the lease over, and
+    // the rollout stops at its next proof (ARCH28 RF22, X-AR1-7)
+    let op = Operation::begin_preempting(ctl, OpKind::Rollout, "").await?;
+    let done: anyhow::Result<Action> = async {
+        if let (true, Some(permission)) = (ordered, permission) {
+            for n in &targets {
+                let body = json!({ "version": version, "permission": permission });
+                match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
+                    Ok(_) => say!("{}: allows {version}", n.name),
+                    Err(e) => a.warnings.push(format!(
+                        "{}: the downgrade was not allowed ({e:#}); it stays where it is",
+                        n.name
+                    )),
+                }
             }
         }
+        let mut set = Vec::new();
+        for n in &targets {
+            // the proof, node by node: a run that lost the lease sets no more
+            op.own(ctl, Vec::new()).await?;
+            // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+            let wanted = Some(version.to_string());
+            ctl.node_change(n.id, |row| row.desired_release = wanted.clone())
+                .await?;
+            say!("{}: desired_release -> {version}", n.name);
+            set.push(json!({"block": block_of(n), "node": n.name}));
+        }
+        ctl.log_done(
+            "ctl",
+            "rollback",
+            Some(&format!(
+                "{} -> {version}",
+                blocks
+                    .iter()
+                    .map(|b| b.name.clone())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )),
+        )
+        .await;
+        a.finish(json!({ "set": set }));
+        Ok(a)
     }
-    let mut set = Vec::new();
-    for n in &targets {
-        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
-        let wanted = Some(version.to_string());
-        ctl.node_change(n.id, |row| row.desired_release = wanted.clone())
-            .await?;
-        say!("{}: desired_release -> {version}", n.name);
-        set.push(json!({"block": block_of(n), "node": n.name}));
-    }
-    ctl.log_done(
-        "ctl",
-        "rollback",
-        Some(&format!(
-            "{} -> {version}",
-            blocks
-                .iter()
-                .map(|b| b.name.clone())
-                .collect::<Vec<_>>()
-                .join(",")
-        )),
-    )
     .await;
-    a.finish(json!({ "set": set }));
-    Ok(a)
+    op.end().await;
+    done
 }
 
 /// The operator's view of the environment `ctl` talks to (the admin endpoints, for the anchors).
@@ -823,35 +834,59 @@ fn rollout_ops(ctl: &Ctl) -> anyhow::Result<super::ops::Ops> {
 enum Waited {
     /// The node is where the wait wanted it.
     Reached,
-    /// The time ran out first.
+    /// The time ran out before the node ran the release.
     TimedOut,
+    /// The node ran the release, and was not ready and healthy for the soak before the time ran
+    /// out (REVIEW28 X-AR6-40b8b0e7-3: this was `TimedOut` too, and the stop said "did not reach").
+    Unhealthy,
     /// The operator halted rollouts while the wait ran.
     Halted,
 }
 
 /// Whether a rollout that stops after `waited` must clear the node's `desired_release`. A time-out
-/// must: the row keeps asking for a release the node did not reach, and when init rolls the node
-/// back, or the node restarts, the old release read the row and handed the node over to the same
-/// bad release again (REVIEW28 B2-2). A halt leaves the row as the operator's halt left it: the
-/// operator decides what the nodes should do next (`azctl rollback`).
+/// must (the node did not run the release, or did not stay healthy on it): the row keeps asking
+/// for a release the node did not hold, and when init rolls the node back, or the node restarts,
+/// the old release read the row and handed the node over to the same bad release again (REVIEW28
+/// B2-2). A halt leaves the row as the operator's halt left it: the operator decides what the
+/// nodes should do next (`azctl rollback`).
 fn clears_the_row(waited: Waited) -> bool {
-    waited == Waited::TimedOut
+    matches!(waited, Waited::TimedOut | Waited::Unhealthy)
+}
+
+/// What became of the node's `desired_release` when a stopped rollout cleared it.
+#[derive(Debug)]
+enum Cleared {
+    /// It named the release and is cleared.
+    Done,
+    /// It names another release now (a rollback, an operator): it was left as it is, and `String`
+    /// says what the row held (X-AR1-1).
+    Left(String),
+    /// The write failed.
+    Failed(anyhow::Error),
 }
 
 /// The error a stopped rollout ends with. `cleared` says what became of the node's row when it was
-/// cleared (`None`: it was not).
+/// cleared (`None`: it was not); `waited` why it stopped.
 fn rollout_stopped(
     block: &str,
     node: &str,
     version: &str,
-    cleared: Option<&anyhow::Result<()>>,
+    waited: Waited,
+    cleared: Option<&Cleared>,
 ) -> String {
+    let why = match waited {
+        Waited::Unhealthy => format!("it ran {version} but was not ready and healthy in time"),
+        _ => format!("it did not reach {version}"),
+    };
     match cleared {
         None => format!("rollout stopped at {block}/{node}"),
-        Some(Ok(())) => format!(
-            "rollout stopped at {block}/{node}: it did not reach {version}; its desired_release is cleared, so it is not handed over to {version} again"
+        Some(Cleared::Done) => format!(
+            "rollout stopped at {block}/{node}: {why}; its desired_release is cleared, so it is not handed over to {version} again"
         ),
-        Some(Err(e)) => format!(
+        Some(Cleared::Left(held)) => format!(
+            "rollout stopped at {block}/{node}: {why}; its desired_release names {held} now, not {version}, and was left as it is"
+        ),
+        Some(Cleared::Failed(e)) => format!(
             "rollout stopped at {block}/{node}: desired_release could NOT be cleared, the node still \
              asks for {version} ({e:#}); set it to the release the node runs (`azctl rollback`)"
         ),
@@ -862,6 +897,7 @@ fn rollout_stopped(
 /// generation until the rollout anchors it, AZLINSEC17 fix 6); how it ended otherwise.
 async fn wait_for_release(
     ctl: &Ctl,
+    op: &Operation,
     node_id: i64,
     name: &str,
     version: &str,
@@ -870,6 +906,7 @@ async fn wait_for_release(
     let started = std::time::Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
+        op.checkpoint()?;
         if halted(ctl).await? {
             say!("{name}: rollout halted while waiting");
             return Ok(Waited::Halted);
@@ -892,6 +929,7 @@ async fn wait_for_release(
 /// ended otherwise.
 async fn wait_for_node(
     ctl: &Ctl,
+    op: &Operation,
     node_id: i64,
     name: &str,
     version: &str,
@@ -902,6 +940,7 @@ async fn wait_for_node(
     let mut healthy_since: Option<std::time::Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(if soak_secs < 30 { 1 } else { 5 })).await;
+        op.checkpoint()?;
         if halted(ctl).await? {
             say!("{name}: rollout halted while waiting");
             return Ok(Waited::Halted);
@@ -922,11 +961,11 @@ async fn wait_for_node(
         }
         if started.elapsed() > Duration::from_secs(wait_secs) {
             say!(
-                "{name}: not on {version} after {wait_secs} s (reports {}); stopping the rollout",
+                "{name}: not on {version}, ready and healthy for {soak_secs} s after {wait_secs} s (reports {}); stopping the rollout",
                 mine.and_then(|s| s.release.clone())
                     .unwrap_or_else(|| "-".into())
             );
-            return Ok(Waited::TimedOut);
+            return Ok(Waited::Unhealthy);
         }
     }
 }
@@ -1014,161 +1053,221 @@ pub async fn rollout(
         )?,
         "cancelled"
     );
-    // AZLINSEC17: every row the nodes act on is signed by the keychain's generation before a
-    // node runs a release that refuses unsigned rows (fix 5); every upgraded node is anchored (fix 6)
-    let master = ctl.token_master()?;
-    if let Some(note) = ctl.ensure_generations(&master).await? {
-        say!("{note}");
-    }
-    let signed = ctl.resign().await?;
-    let gen = master.gen;
-    say!("{} rows signed by generation {gen}", signed.total());
-    let ops = rollout_ops(ctl)?;
-    let mut set: Vec<Value> = Vec::new();
-    for b in &blocks {
-        for n in nodes.iter().filter(|n| n.block_id == b.id) {
-            if !order.iter().any(|s| s.node_id == n.id) {
-                say!("{}/{}: already on {version}", b.name, n.name);
-            }
+    // one rollout at a time, and none beside a token-master rotation: the signing below puts the
+    // keychain's generation on every row, and a rotation that retires one meanwhile would leave
+    // rows signed by the generation it retires (ARCH28 RF22, X-AR1-6, X-AR1-7)
+    let op = Operation::begin(ctl, OpKind::Rollout, "").await?;
+    let done: anyhow::Result<Action> = async {
+        // AZLINSEC17: every row the nodes act on is signed by the keychain's generation before a
+        // node runs a release that refuses unsigned rows (fix 5); every upgraded node is anchored (fix 6)
+        let master = ctl.token_master()?;
+        if let Some(note) = ctl.ensure_generations(&master).await? {
+            say!("{note}");
         }
-    }
-    for step in &order {
-        let Some(b) = blocks.iter().find(|b| b.name == step.block) else {
-            continue;
-        };
-        // the gate (§7.6): every node of the block ready and nothing repair can still rebuild,
-        // by the rule the node's own gate uses (ARCH27 K1-5: a lost chunk held it for good);
-        // heartbeats arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
-        let mut unhealthy: Vec<String> = Vec::new();
-        for attempt in 0..24 {
-            let statuses = ctl.statuses().await?;
-            unhealthy = nodes
-                .iter()
-                .filter(|x| x.block_id == b.id)
-                .filter_map(|x| {
-                    // K5-2: only a reported 0 is "nothing missing"; an unread count (-1) or
-                    // none keeps the gate closed
-                    let blockers = statuses.iter().find(|s| s.node_id == x.id).map_or_else(
-                        || vec!["no heartbeat".to_string()],
-                        |s| s.rollout_blockers(),
-                    );
-                    (!blockers.is_empty()).then(|| format!("{}: {}", x.name, blockers.join(", ")))
-                })
-                .collect();
-            if unhealthy.is_empty() {
-                break;
-            }
-            if attempt == 0 {
-                say!(
-                    "{}: gate closed ({}); waiting",
-                    b.name,
-                    unhealthy.join(", ")
-                );
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        if !unhealthy.is_empty() {
-            say!(
-                "{}: gate still closed ({}); stopping here",
-                b.name,
-                unhealthy.join(", ")
-            );
-            a.warnings.push(format!(
-                "{}: the gate stayed closed ({}); stopped before {}",
-                b.name,
-                unhealthy.join(", "),
-                step.node
-            ));
-            a.result = json!({ "set": set, "complete": false });
-            return Ok(a);
-        }
-        let running = step.from.clone().unwrap_or_default();
-        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
-        let wanted = Some(version.to_string());
-        ctl.node_change(step.node_id, |row| row.desired_release = wanted.clone())
-            .await?;
-        ctl.log_done(
-            "ctl",
-            "rollout",
-            Some(&format!("{} {}: {running} -> {version}", b.name, step.node)),
-        )
-        .await;
-        say!(
-            "{}/{}: desired_release set to {version}; the node verifies, drains and kexecs",
-            b.name,
-            step.node
-        );
-        set.push(json!({"block": b.name, "node": step.node}));
-        let Some((wait_secs, soak_secs)) = wait else {
-            a.finish(json!({ "set": set, "complete": false }));
-            return Ok(a);
-        };
-        // the node runs the release (ready or not: a release build without an anchor trusts
-        // nothing yet), then its anchor, then the soak
-        let reached = wait_for_release(ctl, step.node_id, &step.node, version, wait_secs).await?;
-        if reached == Waited::Reached {
-            let row = nodes.iter().find(|n| n.id == step.node_id);
-            let anchored = match row {
-                Some(n) => super::node_admin::anchor_after_upgrade(&ops, n).await,
-                None => Err("no nodes row".to_string()),
-            };
-            match anchored {
-                Ok(what) => say!("{}/{}: {what}", b.name, step.node),
-                Err(why) => {
-                    let line = format!("{}/{}: not anchored: {why}", b.name, step.node);
-                    say!("{line}");
-                    a.warnings.push(line);
+        let signed = ctl.resign().await?;
+        let gen = master.gen;
+        say!("{} rows signed by generation {gen}", signed.total());
+        let ops = rollout_ops(ctl)?;
+        let mut set: Vec<Value> = Vec::new();
+        for b in &blocks {
+            for n in nodes.iter().filter(|n| n.block_id == b.id) {
+                if !order.iter().any(|s| s.node_id == n.id) {
+                    say!("{}/{}: already on {version}", b.name, n.name);
                 }
             }
         }
-        let waited = if reached == Waited::Reached {
-            wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await?
-        } else {
-            reached
-        };
-        if waited != Waited::Reached {
-            // the row still asks for a release the node did not reach: when init rolls the node
-            // back, the old release would read it and hand the node over to the same release
-            // again (REVIEW28 B2-2). `--no-wait` rollouts cannot clear anything (azctl is gone
-            // by then): the node's own memory of its hand-overs is what stops those.
-            let cleared = if clears_the_row(waited) {
-                Some(
-                    ctl.node_change(step.node_id, |row| row.desired_release = None)
-                        .await,
-                )
-            } else {
-                None
+        for step in &order {
+            let Some(b) = blocks.iter().find(|b| b.name == step.block) else {
+                continue;
             };
+            // the gate (§7.6): every node of the block ready and nothing repair can still rebuild,
+            // by the rule the node's own gate uses (ARCH27 K1-5: a lost chunk held it for good);
+            // heartbeats arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
+            let mut unhealthy: Vec<String> = Vec::new();
+            for attempt in 0..24 {
+                let statuses = ctl.statuses().await?;
+                unhealthy = nodes
+                    .iter()
+                    .filter(|x| x.block_id == b.id)
+                    .filter_map(|x| {
+                        // K5-2: only a reported 0 is "nothing missing"; an unread count (-1) or
+                        // none keeps the gate closed
+                        let blockers = statuses.iter().find(|s| s.node_id == x.id).map_or_else(
+                            || vec!["no heartbeat".to_string()],
+                            |s| s.rollout_blockers(),
+                        );
+                        (!blockers.is_empty())
+                            .then(|| format!("{}: {}", x.name, blockers.join(", ")))
+                    })
+                    .collect();
+                if unhealthy.is_empty() {
+                    break;
+                }
+                if attempt == 0 {
+                    say!(
+                        "{}: gate closed ({}); waiting",
+                        b.name,
+                        unhealthy.join(", ")
+                    );
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            if !unhealthy.is_empty() {
+                say!(
+                    "{}: gate still closed ({}); stopping here",
+                    b.name,
+                    unhealthy.join(", ")
+                );
+                a.warnings.push(format!(
+                    "{}: the gate stayed closed ({}); stopped before {}",
+                    b.name,
+                    unhealthy.join(", "),
+                    step.node
+                ));
+                a.result = json!({ "set": set, "complete": false });
+                return Ok(a);
+            }
+            let running = step.from.clone().unwrap_or_default();
+            // the proof, node by node: a run whose lease a rollback took sets no more
+            op.own(ctl, Vec::new()).await?;
+            // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+            let wanted = Some(version.to_string());
+            ctl.node_change(step.node_id, |row| row.desired_release = wanted.clone())
+                .await?;
             ctl.log_done(
                 "ctl",
-                "rollout-stopped",
-                Some(&format!(
-                    "{} {}: {}{version}{}",
-                    b.name,
-                    step.node,
-                    if waited == Waited::Halted {
-                        "halted before it reached "
-                    } else {
-                        "did not reach "
-                    },
-                    match &cleared {
-                        None => String::new(),
-                        Some(Ok(())) => "; desired_release cleared".to_string(),
-                        Some(Err(_)) => "; desired_release NOT cleared".to_string(),
-                    }
-                )),
+                "rollout",
+                Some(&format!("{} {}: {running} -> {version}", b.name, step.node)),
             )
             .await;
-            anyhow::bail!(
-                "{}",
-                rollout_stopped(&b.name, &step.node, version, cleared.as_ref())
+            say!(
+                "{}/{}: desired_release set to {version}; the node verifies, drains and kexecs",
+                b.name,
+                step.node
             );
+            set.push(json!({"block": b.name, "node": step.node}));
+            let Some((wait_secs, soak_secs)) = wait else {
+                a.finish(json!({ "set": set, "complete": false }));
+                return Ok(a);
+            };
+            // the node runs the release (ready or not: a release build without an anchor trusts
+            // nothing yet), then its anchor, then the soak
+            let reached =
+                wait_for_release(ctl, &op, step.node_id, &step.node, version, wait_secs).await?;
+            if reached == Waited::Reached {
+                let row = nodes.iter().find(|n| n.id == step.node_id);
+                let anchored = match row {
+                    Some(n) => super::node_admin::anchor_after_upgrade(&ops, n).await,
+                    None => Err("no nodes row".to_string()),
+                };
+                match anchored {
+                    Ok(what) => say!("{}/{}: {what}", b.name, step.node),
+                    Err(why) => {
+                        let line = format!("{}/{}: not anchored: {why}", b.name, step.node);
+                        say!("{line}");
+                        a.warnings.push(line);
+                    }
+                }
+            }
+            let waited = if reached == Waited::Reached {
+                wait_for_node(
+                    ctl,
+                    &op,
+                    step.node_id,
+                    &step.node,
+                    version,
+                    wait_secs,
+                    soak_secs,
+                )
+                .await?
+            } else {
+                reached
+            };
+            if waited != Waited::Reached {
+                // the row still asks for a release the node did not reach: when init rolls the node
+                // back, the old release would read it and hand the node over to the same release
+                // again (REVIEW28 B2-2). `--no-wait` rollouts cannot clear anything (azctl is gone
+                // by then): the node's own memory of its hand-overs is what stops those.
+                let cleared = if clears_the_row(waited) {
+                    Some(clear_release(ctl, step.node_id, version).await)
+                } else {
+                    None
+                };
+                ctl.log_done(
+                    "ctl",
+                    "rollout-stopped",
+                    Some(&format!(
+                        "{} {}: {}{version}{}",
+                        b.name,
+                        step.node,
+                        match waited {
+                            Waited::Halted => "halted before it reached ",
+                            Waited::Unhealthy => "was not ready and healthy on ",
+                            _ => "did not reach ",
+                        },
+                        match &cleared {
+                            None => String::new(),
+                            Some(Cleared::Done) => "; desired_release cleared".to_string(),
+                            Some(Cleared::Left(held)) => {
+                                format!("; desired_release left as it is ({held})")
+                            }
+                            Some(Cleared::Failed(_)) => "; desired_release NOT cleared".to_string(),
+                        }
+                    )),
+                )
+                .await;
+                anyhow::bail!(
+                    "{}",
+                    rollout_stopped(&b.name, &step.node, version, waited, cleared.as_ref())
+                );
+            }
         }
+        ctl.log_done("ctl", "rollout-done", Some(version)).await;
+        say!("rollout of {version} complete");
+        a.finish(json!({ "set": set, "complete": true }));
+        Ok(a)
     }
-    ctl.log_done("ctl", "rollout-done", Some(version)).await;
-    say!("rollout of {version} complete");
-    a.finish(json!({ "set": set, "complete": true }));
-    Ok(a)
+    .await;
+    op.end().await;
+    done
+}
+
+/// Takes the release off the node's row after a rollout stopped at it, only while the row still
+/// names `version` (REVIEW28 X-AR1-1): a `rollback` that set the row to the release the node
+/// should go back to, or an operator who set it by hand, between the rollout's wait and its
+/// clear, is not undone by it. The check and the write are one transaction on the row's version.
+async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
+    let mut with = azlin_proto::hrana::Tx::new();
+    with.check(
+        azlin_proto::hrana::Check::Exists(
+            "select 1 from nodes where id = ? and desired_release = ?".into(),
+            azlin_proto::args![node_id, version],
+        ),
+        "the row names another release now",
+    );
+    match ctl
+        .node_change_with(node_id, &with, |row| row.desired_release = None)
+        .await
+    {
+        Ok(azlin_proto::rowsig::NodeWrite::Written(_)) => Cleared::Done,
+        Ok(azlin_proto::rowsig::NodeWrite::Refused(_)) => {
+            let held = ctl
+                .rows(
+                    "select desired_release from nodes where id = ?",
+                    azlin_proto::args![node_id],
+                )
+                .await
+                .ok()
+                .and_then(|r| r.first().and_then(|r| r.get("desired_release").cloned()))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "no release".to_string());
+            Cleared::Left(held)
+        }
+        Ok(azlin_proto::rowsig::NodeWrite::NoNode) => {
+            Cleared::Failed(anyhow::anyhow!("the node's row is gone"))
+        }
+        Err(e) => Cleared::Failed(e),
+    }
 }
 
 #[cfg(test)]
@@ -1454,13 +1553,14 @@ mod tests {
     /// row; a halt leaves the row as the operator's halt left it (the operator decides next).
     #[test]
     fn a_rollout_that_times_out_clears_the_row_and_one_that_is_halted_does_not() {
-        use super::{clears_the_row, rollout_stopped, Waited};
+        use super::{clears_the_row, rollout_stopped, Cleared, Waited};
         assert!(clears_the_row(Waited::TimedOut));
+        assert!(clears_the_row(Waited::Unhealthy));
         assert!(!clears_the_row(Waited::Halted));
         assert!(!clears_the_row(Waited::Reached));
-        let halted = rollout_stopped("eu1", "n1", "v2", None);
+        let halted = rollout_stopped("eu1", "n1", "v2", Waited::Halted, None);
         assert_eq!(halted, "rollout stopped at eu1/n1");
-        let cleared = rollout_stopped("eu1", "n1", "v2", Some(&Ok(())));
+        let cleared = rollout_stopped("eu1", "n1", "v2", Waited::TimedOut, Some(&Cleared::Done));
         assert!(
             cleared.contains("did not reach v2") && cleared.contains("desired_release is cleared"),
             "{cleared}"
@@ -1469,7 +1569,8 @@ mod tests {
             "eu1",
             "n1",
             "v2",
-            Some(&Err(anyhow::anyhow!("turso is down"))),
+            Waited::TimedOut,
+            Some(&Cleared::Failed(anyhow::anyhow!("turso is down"))),
         );
         assert!(
             failed.contains("NOT be cleared")
@@ -1477,5 +1578,114 @@ mod tests {
                 && failed.contains("v2"),
             "{failed}"
         );
+    }
+
+    /// REVIEW28 X-AR6-40b8b0e7-3: `wait_for_node` also ends in `TimedOut`, when the node DID run
+    /// the release and was not ready and healthy for the soak in time; the stop said "did not
+    /// reach {version}", which is false. It says what happened now.
+    #[test]
+    fn x_ar6_40b8b0e7_3_a_node_that_ran_the_release_but_was_not_healthy_did_reach_it() {
+        use super::{rollout_stopped, Cleared, Waited};
+        let late = rollout_stopped("eu1", "n1", "v2", Waited::Unhealthy, Some(&Cleared::Done));
+        assert!(
+            !late.contains("did not reach"),
+            "X-AR6-40b8b0e7-3: the node ran v2: {late}"
+        );
+        assert!(
+            late.contains("ran v2") && late.contains("not ready and healthy"),
+            "{late}"
+        );
+        let never = rollout_stopped("eu1", "n1", "v2", Waited::TimedOut, Some(&Cleared::Done));
+        assert!(never.contains("did not reach v2"), "{never}");
+        // a row that names another release is left, and the stop says so
+        let left = rollout_stopped(
+            "eu1",
+            "n1",
+            "v2",
+            Waited::TimedOut,
+            Some(&Cleared::Left("v1".to_string())),
+        );
+        assert!(
+            left.contains("names v1 now, not v2") && left.contains("left as it is"),
+            "{left}"
+        );
+    }
+
+    /// REVIEW28 X-AR1-1: a rollout's time-out cleared `desired_release` without asking whether the
+    /// row still named its release: a `rollback` that set it to the release the node should go back
+    /// to, in the seconds between the wait and the clear, was undone. The clear is a compare-and-set
+    /// on the row naming the version.
+    #[test]
+    fn x_ar1_1_a_timeout_clears_the_row_only_while_it_names_the_release() {
+        use super::{clear_release, Cleared};
+        use azlin_proto::node_toml::{Dev, Ports};
+        let dir = tempfile::tempdir().unwrap();
+        let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+        super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let (block, key) = ctl
+                .block_create("b1", "http://b1.test", 2, 1, "local")
+                .await
+                .unwrap();
+            let (node, _) = ctl
+                .node_add(
+                    &block,
+                    &key,
+                    0,
+                    "n1",
+                    "10.0.0.1:7000",
+                    "http://n1.test",
+                    None,
+                    None,
+                    Some("a token".into()),
+                    Ports::default(),
+                    Vec::new(),
+                    None,
+                    Dev::default(),
+                )
+                .await
+                .unwrap();
+            let held = |ctl: &super::super::control::Ctl| {
+                let c = ctl.client.clone();
+                async move {
+                    c.query(
+                        "select desired_release from nodes where id = ?",
+                        azlin_proto::args![node.id],
+                    )
+                    .await
+                    .unwrap()
+                    .first()
+                    .and_then(|r| r.opt_str("desired_release"))
+                }
+            };
+            // the row names the release the rollout set: cleared
+            ctl.node_change(node.id, |n| n.desired_release = Some("v2".into()))
+                .await
+                .unwrap();
+            assert!(matches!(
+                clear_release(&ctl, node.id, "v2").await,
+                Cleared::Done
+            ));
+            assert_eq!(held(&ctl).await, None);
+            // a rollback set it to v1 meanwhile: left as it is, and the stop says what it holds
+            ctl.node_change(node.id, |n| n.desired_release = Some("v1".into()))
+                .await
+                .unwrap();
+            match clear_release(&ctl, node.id, "v2").await {
+                Cleared::Left(v) => assert_eq!(v, "v1"),
+                other => panic!("X-AR1-1: the rollback's release was cleared: {other:?}"),
+            }
+            assert_eq!(
+                held(&ctl).await.as_deref(),
+                Some("v1"),
+                "X-AR1-1: the rollback's release was cleared"
+            );
+            // a row that is gone is a failure, said
+            assert!(matches!(
+                clear_release(&ctl, 9_999, "v2").await,
+                Cleared::Left(_) | Cleared::Failed(_)
+            ));
+        });
     }
 }
