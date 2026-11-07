@@ -1431,6 +1431,173 @@ fn x_ar1_7_a_rollback_takes_the_lease_from_a_running_rollout() {
     });
 }
 
+// ---- WO-7, C1-8, TR27-R2 ---------------------------------------------------------------------------
+
+/// REVIEW28 WO-7: `log_done` retries a row whose answer was lost, and the first attempt had
+/// landed: the same line stood in the trail twice. The retry asks first, by the hashes of the rows
+/// the earlier attempts tried to append, and appends nothing when one stands.
+#[test]
+fn wo_7_a_log_row_whose_answer_was_lost_is_not_appended_twice() {
+    use super::super::faulty_db_tests::{lose_once, with_db_faults};
+    let store = Arc::new(Counting::default());
+    let keys = Arc::new(Keyring::new(store));
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    with_db_faults(
+        dir.path(),
+        "trial",
+        &vars,
+        never(),
+        lose_once("insert into rollout_log"),
+        Some(keys),
+        |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let warning = ctl.log_done("ctl", "wo7-test", Some("done")).await;
+            assert_eq!(
+                warning, None,
+                "the row went in, the answer did not come back"
+            );
+            let rows = ctl
+                .rows(
+                    "select count(*) as n from rollout_log where action = 'wo7-test'",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                rows[0]["n"], "1",
+                "WO-7: the retry of a lost answer appended the line again"
+            );
+            // a second, ordinary row follows the first in the chain
+            assert_eq!(ctl.log_done("ctl", "wo7-next", None).await, None);
+            let chain = ctl
+                .rows(
+                    "select prev_hash, hash from rollout_log order by id",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(chain.len(), 2);
+            assert_eq!(chain[1]["prev_hash"], chain[0]["hash"]);
+        },
+    );
+}
+
+/// WO-7, the other direction: an attempt that failed BEFORE it applied (the database refused it) is
+/// tried again, and the row stands once.
+#[test]
+fn wo_7_an_attempt_the_database_refused_is_tried_again() {
+    with_keys_db(
+        super::super::faulty_db_tests::fail_once("insert into rollout_log"),
+        |ctl, _store| async move {
+            ctl.apply_schema().await.unwrap();
+            assert_eq!(ctl.log_done("ctl", "wo7-retry", None).await, None);
+            let rows = ctl
+                .rows(
+                    "select count(*) as n from rollout_log where action = 'wo7-retry'",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(rows[0]["n"], "1");
+        },
+    );
+}
+
+/// REVIEW28 C1-8: `key_create` signed with `token_master().ok()`, so a keychain that could not
+/// give the master stored the long-lived key unsigned and said created (the nodes refuse it). It
+/// makes no key now, and says why.
+#[test]
+fn c1_8_a_long_lived_key_is_signed_or_not_made() {
+    with_masters_in_store(|ctl, store| async move {
+        use azlin_proto::units::{ByteSize, Days, Secs};
+        a_block_and_a_node(&ctl).await;
+        let block = ctl.block_by_name("b1").await.unwrap();
+        let bucket = ctl
+            .bucket_create("bk", &block, ByteSize::gib(1), false, Days::new(14))
+            .await
+            .unwrap();
+        store.lock_up_item(Some("trial/token-master"));
+        let e = ctl
+            .key_create(&bucket, &block, Perms::Rw, Secs::hours(1))
+            .await
+            .expect_err("C1-8: the master could not be read");
+        let said = format!("{e:#}");
+        assert!(said.contains(LOCKED), "{said}");
+        assert!(
+            !said.contains("azctl init"),
+            "a failed read sends nobody to make a master: {said}"
+        );
+        let n = ctl
+            .rows("select count(*) as n from access_keys", vec![])
+            .await
+            .unwrap();
+        assert_eq!(n[0]["n"], "0", "C1-8: an unsigned key was stored");
+        store.lock_up_item(None);
+        ctl.key_create(&bucket, &block, Perms::Rw, Secs::hours(1))
+            .await
+            .expect("with the master readable");
+        let signed = ctl
+            .rows(
+                "select count(*) as n from access_keys where sig is not null",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(signed[0]["n"], "1");
+    });
+}
+
+/// C1-8, the read behind it: `token_masters` tells a keychain that holds no master from one that
+/// could not be read.
+#[test]
+fn c1_8_the_token_masters_tell_not_held_from_not_read() {
+    with_masters_in_store(|ctl, store| async move {
+        assert_eq!(ctl.token_masters().unwrap().len(), 1);
+        store.lock_up_item(Some("trial/token-master"));
+        let e = ctl.token_masters().expect_err("not read");
+        assert_eq!(super::super::out::kind_of(&e), super::super::out::FAILED);
+        assert!(format!("{e:#}").contains(LOCKED));
+        store.lock_up_item(None);
+        let fresh = Ctl::with_token("libsql://127.0.0.1:1?tls=0", None, "other");
+        let e = fresh
+            .token_masters()
+            .expect_err("none held for another environment");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::NOT_CONFIGURED
+        );
+        assert!(format!("{e:#}").contains("azctl init"));
+    });
+}
+
+/// TR27-R2: a merge left `node_add_at`'s doc comment and its `#[allow(clippy::too_many_arguments)]`
+/// above `kept_seed`, so the 14-argument function carried neither. They are on `node_add_at`.
+#[test]
+fn tr27_r2_node_add_at_carries_its_own_doc_and_allow() {
+    let src = include_str!("control.rs");
+    let lines: Vec<&str> = src.lines().collect();
+    let at = |needle: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("control.rs has no `{needle}`"))
+    };
+    let before = |i: usize| lines[i.saturating_sub(8)..i].join("\n");
+    let node_add_at = before(at("pub async fn node_add_at("));
+    assert!(
+        node_add_at.contains("#[allow(clippy::too_many_arguments)]")
+            && node_add_at.contains("`beyond_layout`"),
+        "node_add_at has not its doc comment and its allow:\n{node_add_at}"
+    );
+    let kept_seed = before(at("pub fn kept_seed("));
+    assert!(
+        !kept_seed.contains("#[allow(clippy::too_many_arguments)]")
+            && !kept_seed.contains("`beyond_layout`"),
+        "kept_seed carries node_add_at's allow or doc:\n{kept_seed}"
+    );
+}
+
 // ---- the creator gate -----------------------------------------------------------------------------
 
 use azlin_proto::pins::gate::{Gate, Needle, Root};

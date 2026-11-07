@@ -625,3 +625,52 @@ fn rf14_a_step_that_makes_a_secret_when_there_is_none_makes_it_only_on_absent() 
     assert!(said.contains("the seed") && said.contains(LOCKED), "{said}");
     assert!(said.contains("nothing was changed"), "{said}");
 }
+
+/// REVIEW28 C1-11: a debug build always opens the encrypted FILE with a passphrase that is built in
+/// when `AZLIN_KEYCHAIN_PASSPHRASE` is not set, and nothing refused `--env live` there: the live
+/// token master and signing seeds sat behind a passphrase anyone with the source knows. A live run
+/// refuses that store; trial and dev do not, nor does live with a passphrase of its own or the OS
+/// keychain.
+#[test]
+fn c1_11_a_live_run_refuses_a_debug_builds_test_file_keychain() {
+    use super::super::env::Env;
+    let run = |vars: &[(&str, &str)]| {
+        let mut io = crate::Io::new(std::io::sink(), std::io::sink());
+        for (k, v) in vars {
+            io = io.with_var(*k, *v);
+        }
+        io
+    };
+    // the file store with no passphrase of its own
+    {
+        let (_run, _entered) = crate::ctx::begin(run(&[("AZLIN_KEYCHAIN", "file")]));
+        let why = backend_for(Env::of("live")).expect_err("live on a debug build's test file");
+        assert!(
+            why.contains("debug build") && why.contains("AZLIN_KEYCHAIN_PASSPHRASE"),
+            "{why}"
+        );
+        assert_eq!(backend_for(Env::of("trial")), Ok(Backend::File));
+        assert_eq!(backend_for(Env::of("dev")), Ok(Backend::File));
+        // and the run's own gate says so before anything else is done
+        let e = super::super::checked_env("live".to_string()).expect_err("refused");
+        assert_eq!(super::super::out::kind_of(&e), super::super::out::USAGE);
+        assert!(format!("{e:#}").contains("debug build"), "{e:#}");
+        assert!(super::super::checked_env("trial".to_string()).is_ok());
+    }
+    // a passphrase of its own
+    {
+        let (_run, _entered) = crate::ctx::begin(run(&[
+            ("AZLIN_KEYCHAIN", "file"),
+            (
+                "AZLIN_KEYCHAIN_PASSPHRASE",
+                "a passphrase of the operator's",
+            ),
+        ]));
+        assert_eq!(backend_for(Env::of("live")), Ok(Backend::File));
+    }
+    // the OS keychain
+    {
+        let (_run, _entered) = crate::ctx::begin(run(&[("AZLIN_KEYCHAIN", "macos")]));
+        assert_eq!(backend_for(Env::of("live")), Ok(Backend::MacOs));
+    }
+}

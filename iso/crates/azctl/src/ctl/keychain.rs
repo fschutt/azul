@@ -373,6 +373,26 @@ pub fn backend_refusal() -> Option<String> {
     })
 }
 
+/// The key store a run on the `kind` environment uses (ARCH28 RF36, C1-11): [`backend`], except
+/// that the live environment refuses a debug build's test file. A debug build never asks the OS
+/// keychain and, with no `AZLIN_KEYCHAIN_PASSPHRASE`, opens its encrypted file with a passphrase
+/// anyone with the source knows: live's secrets (the token master, the signing keys' seeds, the
+/// provider tokens) would sit behind it, and nothing said so.
+///
+/// # Errors
+/// The run is on live, on a debug build, and its key store is the file with the built-in passphrase.
+pub fn backend_for(kind: super::env::Env) -> Result<Backend, String> {
+    let b = backend();
+    if kind.is_live()
+        && b == Backend::File
+        && cfg!(debug_assertions)
+        && crate::ctx::var("AZLIN_KEYCHAIN_PASSPHRASE").is_err()
+    {
+        return Err("the live environment's secrets are not kept in a debug build's test file: its passphrase is built in, and anyone with the source knows it. Use a release build (it asks the OS keychain), or set AZLIN_KEYCHAIN_PASSPHRASE".to_string());
+    }
+    Ok(b)
+}
+
 pub fn backend() -> Backend {
     if let Ok(b) = crate::ctx::var("AZLIN_KEYCHAIN") {
         return match b.as_str() {

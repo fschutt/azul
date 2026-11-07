@@ -43,6 +43,24 @@ pub(crate) fn with_faulty_db_keys<F, Fut>(
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    with_db_faults(state, env, vars, fail, Arc::new(|_: &str| false), keys, f);
+}
+
+/// [`with_faulty_db_keys`] that can also LOSE an answer: when `lose` says yes for a pipeline
+/// request, the database applies it and the caller is told HTTP 500 (the commit went in and its
+/// answer did not come back: the outcome an unknown failure leaves).
+pub(crate) fn with_db_faults<F, Fut>(
+    state: &Path,
+    env: &str,
+    vars: &[(&str, String)],
+    fail: Fail,
+    lose: Fail,
+    keys: Option<Arc<super::keychain::Keyring>>,
+    f: F,
+) where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let mut io = Io::new(std::io::sink(), std::io::sink())
         .with_var("AZLIN_CONFIG_DIR", state.join("config"))
         .with_var("AZLIN_KEYCHAIN", "file")
@@ -65,14 +83,24 @@ pub(crate) fn with_faulty_db_keys<F, Fut>(
         let addr = listener.local_addr().unwrap();
         let db = Arc::new(Standin::open(None, None).unwrap());
         let handle = move |m: &str, p: &str, a: Option<&str>, body: &[u8]| -> Reply {
-            if p == "/v2/pipeline" && fail(&String::from_utf8_lossy(body)) {
+            let text = String::from_utf8_lossy(body);
+            let pipeline = p == "/v2/pipeline";
+            if pipeline && fail(&text) {
                 return Reply {
                     status: 500,
                     content_type: "text/plain; charset=utf-8",
                     body: b"injected failure".to_vec(),
                 };
             }
-            db.handle(m, p, a, body)
+            let reply = db.handle(m, p, a, body);
+            if pipeline && lose(&text) {
+                return Reply {
+                    status: 500,
+                    content_type: "text/plain; charset=utf-8",
+                    body: b"the answer was lost".to_vec(),
+                };
+            }
+            reply
         };
         tokio::spawn(serve_with(listener, Arc::new(handle)));
         f(Ctl::with_token(
@@ -82,6 +110,14 @@ pub(crate) fn with_faulty_db_keys<F, Fut>(
         ))
         .await;
     });
+}
+
+/// A [`Fail`] that LOSES (see [`with_db_faults`]) the first request whose body holds `needle`.
+pub(crate) fn lose_once(needle: &'static str) -> Fail {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    Arc::new(move |body: &str| {
+        body.contains(needle) && !done.swap(true, std::sync::atomic::Ordering::SeqCst)
+    })
 }
 
 /// A [`Fail`] that fails every request whose body holds `needle`, from the `after`th such request

@@ -935,3 +935,49 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         assert_eq!(knobs().await, Some(0), "a dry run sets no knob");
     });
 }
+
+/// REVIEW28 X-AR1-19: `VerifiedExport` is the proof `release_live` drops a live copy with, and its
+/// fields were public and it derived `Deserialize`: a document, a window or a test could build one
+/// from words. Its fields are private and it cannot be read from a document; `of` makes it.
+#[test]
+fn x_ar1_19_a_verified_export_cannot_be_built_from_words() {
+    use azlin_proto::pins::source::{lex, Tok};
+    let t = lex(include_str!("archive.rs"));
+    let at = t
+        .windows(3)
+        .position(|w| {
+            w[0].is_ident("pub") && w[1].is_ident("struct") && w[2].is_ident("VerifiedExport")
+        })
+        .expect("pub struct VerifiedExport");
+    // its derives: the attribute right before the struct
+    let attr_start = (0..at)
+        .rev()
+        .find(|&i| t[i].is_punct('#'))
+        .expect("an attribute before the struct");
+    let derives: Vec<&str> = t[attr_start..at].iter().filter_map(Tok::ident).collect();
+    assert!(derives.contains(&"derive"), "{derives:?}");
+    assert!(
+        !derives.contains(&"Deserialize"),
+        "X-AR1-19: the proof derives Deserialize: {derives:?}"
+    );
+    // its fields: no `pub` between the braces
+    let open = (at..t.len()).find(|&i| t[i].is_punct('{')).unwrap();
+    let mut depth = 0;
+    let mut end = open;
+    for (i, tok) in t.iter().enumerate().skip(open) {
+        if tok.is_punct('{') {
+            depth += 1;
+        } else if tok.is_punct('}') {
+            depth -= 1;
+            if depth == 0 {
+                end = i;
+                break;
+            }
+        }
+    }
+    assert!(end > open + 8, "the struct has its fields");
+    assert!(
+        !t[open..end].iter().any(|x| x.is_ident("pub")),
+        "X-AR1-19: a field of the proof is public"
+    );
+}

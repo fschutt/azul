@@ -517,13 +517,23 @@ impl Ctl {
     }
 
     /// Every token-master generation the keychain holds, newest first.
+    ///
+    /// Read three ways (C1-8): a keychain that could not be read is its own error with the
+    /// keychain's reason, not "no token-master secret: run `azctl init`" (which sends a person to
+    /// make another), and nothing that signs goes on without the master.
     pub fn token_masters(&self) -> anyhow::Result<Vec<MasterKey>> {
-        let s = keychain::get(&secret_name(&self.env, "token-master")).ok_or_else(|| {
-            super::out::err(
-                super::out::NOT_CONFIGURED,
-                "no token-master secret: run `azctl init`",
-            )
-        })?;
+        let s = match keychain::read(&secret_name(&self.env, "token-master")) {
+            keychain::Read::Found(s) => s,
+            keychain::Read::Absent => {
+                return Err(super::out::err(
+                    super::out::NOT_CONFIGURED,
+                    "no token-master secret: run `azctl init`",
+                ))
+            }
+            keychain::Read::Failed(why) => {
+                return Err(keychain::not_read("the token master", &why))
+            }
+        };
         MasterKey::parse_list(&s).map_err(|e| anyhow::anyhow!("token-master: {e}"))
     }
 
@@ -1743,8 +1753,10 @@ impl Ctl {
             expires_at,
             secret_sealed: &sealed,
         };
-        let sig = self.token_master().ok().map(|m| m.sign_access_key(&fields));
-        let row = azlin_proto::stmts::access_key(&fields, sig.as_deref());
+        // signed, or not made: a keychain that cannot give the master (`.ok()` stored the key
+        // unsigned and said created, C1-8) makes no key, and an unsigned key is refused by the nodes
+        let sig = self.token_master()?.sign_access_key(&fields);
+        let row = azlin_proto::stmts::access_key(&fields, Some(&sig));
         self.client.execute_many(&[row]).await?;
         Ok((akid, secret))
     }
@@ -1828,6 +1840,21 @@ impl Ctl {
         detail: Option<&str>,
         with: &[Stmt],
     ) -> anyhow::Result<()> {
+        let (stmts, _) = self.audit_prepare(actor, action, detail, with).await?;
+        self.client.transaction(&stmts).await?;
+        Ok(())
+    }
+
+    /// The statements of one audit row chained after the newest one, and the row's hash: the key
+    /// is the machine's, the row is signed and follows the newest row's hash (or the digest of the
+    /// rows from before the chain).
+    async fn audit_prepare(
+        &self,
+        actor: &str,
+        action: &str,
+        detail: Option<&str>,
+        with: &[Stmt],
+    ) -> anyhow::Result<(Vec<Stmt>, String)> {
         let key = super::audit::audit_key(&self.env)?;
         let who = super::drives::operator();
         let actor = if actor == "ctl" { who.as_str() } else { actor };
@@ -1850,11 +1877,33 @@ impl Ctl {
                 super::audit::pre_chain_digest(&super::audit::chain_rows(&before))
             }
         };
-        let mut stmts =
-            super::audit::append_stmts(&key, login, &prev, now(), actor, action, detail);
+        let at = now();
+        let mut stmts = super::audit::append_stmts(&key, login, &prev, at, actor, action, detail);
+        let hash = super::audit::entry_hash(&prev, at, actor, action, detail, &key.id);
         stmts.extend_from_slice(with);
-        self.client.transaction(&stmts).await?;
-        Ok(())
+        Ok((stmts, hash))
+    }
+
+    /// Whether the audit row with one of `hashes` stands in the chain.
+    async fn audit_landed(&self, hashes: &[String]) -> anyhow::Result<bool> {
+        if hashes.is_empty() {
+            return Ok(false);
+        }
+        let marks = vec!["?"; hashes.len()].join(", ");
+        let args = hashes
+            .iter()
+            .map(|h| azlin_proto::hrana::Value::from(h.clone()))
+            .collect();
+        let n = self
+            .client
+            .query(
+                &format!("select count(*) as n from rollout_log where hash in ({marks})"),
+                args,
+            )
+            .await?
+            .first()
+            .map_or(0, |r| r.i64("n"));
+        Ok(n > 0)
     }
 
     /// A live action's audit row before it runs (M13): without the row, no action.
@@ -1883,6 +1932,11 @@ impl Ctl {
     /// The `rollout_log` row of a change that is DONE: tried three times, and when Turso still
     /// refuses, a warning (said, and for the document) instead of an error: a done change that
     /// answers with an error is done twice by its re-run.
+    ///
+    /// An attempt whose answer was lost may have landed; the next one asks first, by the hashes of
+    /// the rows the earlier attempts tried to append, and appends nothing when one stands (REVIEW28
+    /// WO-7: a retry after a lost answer put the same line in the trail twice). An attempt whose
+    /// outcome cannot be told is not repeated blind: it is a warning.
     pub async fn log_done(
         &self,
         actor: &str,
@@ -1890,12 +1944,27 @@ impl Ctl {
         detail: Option<&str>,
     ) -> Option<String> {
         let mut last = String::new();
+        let mut tried: Vec<String> = Vec::new();
         for attempt in 0..3u64 {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(500 * attempt)).await;
+                match self.audit_landed(&tried).await {
+                    Ok(true) => return None,
+                    Ok(false) => {}
+                    Err(e) => {
+                        last = format!("{e:#}");
+                        continue;
+                    }
+                }
             }
-            match self.rollout_log(actor, action, detail).await {
-                Ok(()) => return None,
+            match self.audit_prepare(actor, action, detail, &[]).await {
+                Ok((stmts, hash)) => {
+                    tried.push(hash);
+                    match self.client.transaction(&stmts).await {
+                        Ok(_) => return None,
+                        Err(e) => last = format!("{e:#}"),
+                    }
+                }
                 Err(e) => last = format!("{e:#}"),
             }
         }

@@ -4125,6 +4125,8 @@ fn checked_env(name: String) -> anyhow::Result<String> {
     if let Some(m) = env::live_refusal(kind) {
         return Err(out::err(out::USAGE, m));
     }
+    // live's secrets are not kept in a debug build's test file with its built-in passphrase (C1-11)
+    keychain::backend_for(kind).map_err(|m| out::err(out::USAGE, m))?;
     Ok(name)
 }
 

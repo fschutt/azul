@@ -149,6 +149,30 @@ fn committed_releases(iso: &Path, tag: &str) -> Vec<(String, Option<u32>)> {
         .collect()
 }
 
+/// The release's commit and its tag: the commit holds the release file ONLY (a pathspec), so
+/// whatever else is staged in the source checkout - a half-done change, a file `git add -p` left -
+/// stays staged and is not in the commit the tag names and CI builds (REVIEW28 C1-14).
+fn commit_and_tag(iso: &Path, tag: &str) -> anyhow::Result<()> {
+    let path = format!("releases/{tag}");
+    git(iso, &["add", &path])?;
+    git(
+        iso,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            &format!("release {tag}: the release decisions"),
+            "--",
+            &path,
+        ],
+    )?;
+    git(
+        iso,
+        &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")],
+    )?;
+    Ok(())
+}
+
 /// `release prepare <tag> --floor <v> --min-from <v> [--approvers-min <n>]`: the release file
 /// committed and the tag set on that commit; CI builds the tag (`gh workflow run iso-image.yml`),
 /// the owner's machine builds it again.
@@ -188,20 +212,7 @@ fn prepare_at(
         confirm(&format!("commit releases/{tag} and tag {tag}?"), yes)?,
         "cancelled"
     );
-    git(&iso, &["add", &format!("releases/{tag}")])?;
-    git(
-        &iso,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            &format!("release {tag}: the release decisions"),
-        ],
-    )?;
-    git(
-        &iso,
-        &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")],
-    )?;
+    commit_and_tag(&iso, tag)?;
     say!("committed and tagged {tag}; `git push origin {tag}`, then `gh workflow run iso-image.yml -f tag={tag}`");
     Ok(())
 }
@@ -265,20 +276,7 @@ fn prepare_action_at(
     let dir = iso.join("releases").join(tag);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("release.toml"), &text)?;
-    git(&iso, &["add", &format!("releases/{tag}")])?;
-    git(
-        &iso,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            &format!("release {tag}: the release decisions"),
-        ],
-    )?;
-    git(
-        &iso,
-        &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")],
-    )?;
+    commit_and_tag(&iso, tag)?;
     a.finish(json!({ "tag": tag }));
     Ok(a)
 }
@@ -1687,5 +1685,52 @@ mod tests {
                 Cleared::Left(_) | Cleared::Failed(_)
             ));
         });
+    }
+
+    /// REVIEW28 C1-14: `release prepare` committed with no pathspec, so anything else staged in the
+    /// source checkout went into the commit the tag names - and CI builds that tag. The commit
+    /// holds the release file only; the other file stays staged. Through both entries: the command's
+    /// and the window's.
+    #[test]
+    fn c1_14_release_prepare_commits_the_release_file_and_nothing_else_that_is_staged() {
+        use super::super::git;
+        if super::super::tools::find(super::super::tools::Program::Git).is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let iso = dir.path();
+        let run = |args: &[&str]| git::run(Some(iso), args, "the test").expect("git");
+        git::init(iso).unwrap();
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "user.name", "test"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        run(&["config", "tag.gpgsign", "false"]);
+        std::fs::write(iso.join("base.txt"), "base").unwrap();
+        run(&["add", "base.txt"]);
+        run(&["commit", "-q", "-m", "base"]);
+        for (tag, window) in [("v1.3.0", false), ("v1.4.0", true)] {
+            std::fs::write(iso.join(format!("staged-{tag}.txt")), "half done").unwrap();
+            run(&["add", &format!("staged-{tag}.txt")]);
+            if window {
+                super::prepare_action_at(iso, tag, "v1.1.0", "v1.0.0", 1, false).unwrap();
+            } else {
+                super::prepare_at(iso, tag, "v1.1.0", "v1.0.0", 1, true).unwrap();
+            }
+            let shown = run(&["show", "--stat", "--format=", "HEAD"]);
+            assert!(
+                shown.contains(&format!("releases/{tag}/release.toml")),
+                "{shown}"
+            );
+            assert!(
+                !shown.contains("staged-"),
+                "C1-14: the tagged release commit holds another staged file: {shown}"
+            );
+            let status = run(&["status", "--porcelain"]);
+            assert!(
+                status.contains(&format!("A  staged-{tag}.txt")),
+                "the other file stays staged: {status}"
+            );
+            assert!(run(&["tag", "-l", tag]).contains(tag));
+        }
     }
 }

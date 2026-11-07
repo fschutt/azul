@@ -490,17 +490,20 @@ pub fn export_msg(
 }
 
 /// An export that was read back whole, as the index's MAC says: the only thing
-/// [`release_live`] drops a live copy with. Made by [`VerifiedExport::of`] alone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// [`release_live`] drops a live copy with. Made by [`VerifiedExport::of`] alone: its fields are
+/// private and it has no `Deserialize`, so no document, no window and no test outside this module
+/// builds one from words (REVIEW28 X-AR1-19: public fields and `Deserialize` made the proof
+/// forgeable). It serialises, for the plan's details, and that is all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerifiedExport {
-    pub drive: String,
-    pub locked_at: i64,
-    pub disk_label: String,
-    pub disk_path: String,
-    pub manifest_blake3: String,
-    pub objects: i64,
-    pub bytes: i64,
-    pub verified_at: i64,
+    drive: String,
+    locked_at: i64,
+    disk_label: String,
+    disk_path: String,
+    manifest_blake3: String,
+    objects: i64,
+    bytes: i64,
+    verified_at: i64,
 }
 
 impl VerifiedExport {
