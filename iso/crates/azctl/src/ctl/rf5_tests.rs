@@ -1059,6 +1059,125 @@ fn wo_1_the_archive_s_facts_are_refused_for_a_record_a_writer_changed() {
     });
 }
 
+/// ARCH27 C04, ARCH28 Q38 (X-AR2-A3): does Turso refuse the verbs a token does not hold? The write
+/// authority matrix grants the nodes all four verbs on `restore_requests` today because the node's
+/// code only reads and updates it and nobody has seen a narrower grant ENFORCED; `authority::C04_RUN`
+/// stays `false` until this has run against a trial database and said so. It needs the owner's
+/// Turso account, so it is ignored (a row of iso/scripts/ignored-tests.tsv) and run by hand:
+///
+/// ```text
+/// AZLIN_C04_TURSO_ORG=<org> AZLIN_C04_TURSO_DB=<trial database> \
+/// AZLIN_C04_TURSO_URL=<its libsql/https url> AZLIN_C04_TURSO_API_TOKEN=<platform token> \
+///   cargo test -p azctl --features dev --lib -- --ignored c04_ --nocapture
+/// ```
+///
+/// It makes two tables, `c04_probe` and `c04_other`, mints tokens through the Platform API with the
+/// body shape of `authority::node_permissions` (`fine_grained_permissions`), and asks: a token with
+/// `data_read` and `data_update` on `c04_probe` reads and updates it and is REFUSED an insert, a delete,
+/// an upsert (`insert .. on conflict do update` is an add and an update) and a read of `c04_other`; and
+/// a token with all four verbs overwrites any row of `c04_probe` (the grant is per table and verb, never
+/// per row or column, which is why a row a reader decides with is signed). When all of it holds, set
+/// `authority::C04_RUN = true` with this output in the commit; when Turso lets the insert through, the
+/// matrix is documentation, not protection, and the constant stays.
+#[test]
+#[ignore = "needs the owner's Turso trial database (AZLIN_C04_TURSO_ORG, _DB, _URL, _API_TOKEN)"]
+fn c04_turso_refuses_the_verbs_a_token_does_not_hold() {
+    use azlin_proto::authority::Verb;
+    use serde_json::json;
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set: see the doc"));
+    let (org, db, url, api) = (
+        var("AZLIN_C04_TURSO_ORG"),
+        var("AZLIN_C04_TURSO_DB"),
+        var("AZLIN_C04_TURSO_URL"),
+        var("AZLIN_C04_TURSO_API_TOKEN"),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    rt.block_on(async {
+        let http = azinit::util::http::build_client(std::time::Duration::from_secs(30));
+        let mint = |body: serde_json::Value| {
+            let (http, org, db, api) = (http.clone(), org.clone(), db.clone(), api.clone());
+            async move {
+                let u = format!("https://api.turso.tech/v1/organizations/{org}/databases/{db}/auth/tokens?expiration=1h");
+                let r = http
+                    .post(u)
+                    .bearer_auth(api)
+                    .json(&body)
+                    .send()
+                    .await
+                    .expect("the Platform API answers");
+                let v: serde_json::Value = azinit::util::http::json_capped(r, 1 << 20)
+                    .await
+                    .expect("a JSON answer");
+                v["jwt"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| panic!("no jwt in {v}"))
+            }
+        };
+        let perms = |verbs: Verb| {
+            json!({"fine_grained_permissions": [{"t": ["c04_probe"], "a": verbs.actions()}]})
+        };
+        // the full token makes the tables
+        let admin = control_client(&url, Some(mint(json!({})).await));
+        for sql in [
+            "drop table if exists c04_probe",
+            "drop table if exists c04_other",
+            "create table c04_probe(k integer primary key, v text)",
+            "create table c04_other(k integer primary key, v text)",
+            "insert into c04_probe values(1, 'a')",
+            "insert into c04_other values(1, 'a')",
+        ] {
+            admin.execute(sql, vec![]).await.expect(sql);
+        }
+        // read and update: what the node role would hold on restore_requests once C04_RUN is set
+        let narrow = control_client(
+            &url,
+            Some(mint(perms(Verb::READ.with(Verb::UPDATE))).await),
+        );
+        let seen = narrow
+            .query("select v from c04_probe where k = 1", vec![])
+            .await
+            .expect("a token with data_read reads");
+        assert_eq!(seen.first().map(|r| r.str("v")), Some("a".to_string()));
+        narrow
+            .execute("update c04_probe set v = 'b' where k = 1", vec![])
+            .await
+            .expect("a token with data_update updates");
+        let added = narrow
+            .execute("insert into c04_probe values(2, 'x')", vec![])
+            .await;
+        let deleted = narrow
+            .execute("delete from c04_probe where k = 1", vec![])
+            .await;
+        let upserted = narrow
+            .execute(
+                "insert into c04_probe(k, v) values(1, 'c') on conflict(k) do update set v = excluded.v",
+                vec![],
+            )
+            .await;
+        let other = narrow.query("select v from c04_other", vec![]).await;
+        println!("C04 insert with read+update: {added:?}");
+        println!("C04 delete with read+update: {deleted:?}");
+        println!("C04 upsert with read+update: {upserted:?}");
+        println!("C04 read of another table:   {other:?}");
+        assert!(added.is_err(), "Turso let a token without data_add insert: C04_RUN stays false");
+        assert!(deleted.is_err(), "Turso let a token without data_delete delete: C04_RUN stays false");
+        assert!(upserted.is_err(), "Turso let a token without data_add upsert: an upsert is ADD+UPDATE");
+        assert!(other.is_err(), "Turso let a token read a table it holds no verb on");
+        // all four verbs on a table is every row of it, never one row
+        let wide = control_client(&url, Some(mint(perms(Verb::ALL)).await));
+        wide.execute("update c04_probe set v = 'forged' where k = 1", vec![])
+            .await
+            .expect("a token with all four verbs overwrites any row of the table");
+        for sql in ["drop table c04_probe", "drop table c04_other"] {
+            admin.execute(sql, vec![]).await.expect(sql);
+        }
+    });
+}
+
 /// ARCH27 K2-9: a token-master generation is written once - a second writer of the same
 /// generation (a second rotation) is refused, and no generation is changed or deleted.
 #[test]

@@ -265,6 +265,12 @@ pub const ADVISORY_ALLOWS: &[Allow] = &[
 /// [`TABLES`] whose `mutable_unsigned` is not empty; it only goes down.
 pub const UNSIGNED_ACTED_ON: &[Allow] = &[
     Allow {
+        table: "bucket_frozen",
+        used: None,
+        basis: Basis::Open("B2-6"),
+        why: "the node unseals the bytes of a freeze and takes them as the cutoff of an owner's index commits, though nobody verifies the row: the leader is to sign it as a nodesig::FrozenRecord, the node to check the signer against the cluster's signed nodes rows, and a leader to delete and rewrite a row that does not verify (X-AR2-A9; B30-N-NODE, B30-N-STATUS)",
+    },
+    Allow {
         table: "restore_requests",
         used: None,
         basis: Basis::Open("X-AR2-A4"),
@@ -795,11 +801,16 @@ pub const TABLES: &[Table] = &[
         &[],
         &[Use::Alert],
     ),
+    // The columns exist (node_id, sig) and the type is nodesig::FrozenRecord; the leader does not
+    // sign its rows and the node does not check them yet (B30-N-NODE, B30-N-STATUS): until it does
+    // the row is a value a node reads and trusts that no verified signature covers, which is what
+    // UNSIGNED_ACTED_ON says. The commit that signs and checks them empties this list and deletes
+    // the allowance (the gate fails once B2-6 is closed in the register).
     row(
         "bucket_frozen",
         GRANTS_ALL_NONE,
         Auth::NodeSigned,
-        &[],
+        &["sealed", "at"],
         &[Use::Authorize],
     ),
     row(

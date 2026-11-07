@@ -128,8 +128,11 @@ pub fn keyed_message(table: &str, node_id: u64, key: &str, at: i64, body: &str) 
 /// A `bucket_frozen` row (REVIEW28 B2-6): the bytes of a read-only bucket at its freeze (decimal,
 /// sealed to the bucket's block key), recorded by the node that leads the metadata group. An owner's
 /// index commits on a frozen drive may go a fixed allowance past them, so a row any node token could
-/// write was a quota line any node token could set. The node reads a row only when it is signed by a
-/// node of its cluster, for that bucket, with these bytes at that time.
+/// write was a quota line any node token could set. The node is to read a row only when it is signed
+/// by a node of its cluster, for that bucket, with these bytes at that time, and the leader is to
+/// delete and rewrite a row that does not verify (X-AR2-A9). This is the type and the message; the
+/// leader's writer and the node's reader are B30-N-NODE's and B30-N-STATUS's, and until they land
+/// the matrix lists the table in `UNSIGNED_ACTED_ON` under B2-6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenRecord {
     /// The node that recorded it.
