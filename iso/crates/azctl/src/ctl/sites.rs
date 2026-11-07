@@ -1072,6 +1072,12 @@ async fn node_move_held(
         .join(format!("{}.toml", o.node));
     let shown = toml_path.display().to_string();
     let has_toml = toml_path.exists();
+    // the machine the node leaves, when the new server is another one (the hard reset of a node's
+    // own server leaves nothing behind)
+    let leaves = n
+        .ipv4
+        .as_deref()
+        .filter(|_| !checked.as_ref().is_some_and(|c| c.own));
     let mut a = move_plan(
         &o,
         &planned,
@@ -1083,6 +1089,7 @@ async fn node_move_held(
         Some(&MoveCheck {
             server: checked.as_ref(),
             refuses: &refuses,
+            leaves,
         }),
     );
     if o.dry_run {
@@ -1222,11 +1229,23 @@ async fn node_move_held(
             cancelled = true;
         }
     }
+    // the old machine is still up with the node's id and keys (and, drained, answers nobody's
+    // requests but still takes part in the group): azctl has no power-off, and a rescue boot would
+    // leave a public one-time password on it, so the operator is told, in the document too
+    if let Some(old_ip) = leaves {
+        let w = format!(
+            "the old server {old_ip} still runs {} with its id and keys: power it off now (azctl does not stop it)",
+            o.node
+        );
+        say!("{w}");
+        a.warnings.push(w);
+    }
     a.finish(json!({
         "node": o.node,
         "ip": ip,
         "healthy": true,
         "old_server_cancelled": cancelled,
+        "old_server": leaves,
     }));
     Ok(a)
 }
@@ -1239,6 +1258,10 @@ pub struct MoveCheck<'a> {
     /// Everything that makes the run refuse, the server's included: a plan carries them as
     /// warnings and in `details.refuses`, as `node provision`'s does.
     pub refuses: &'a [String],
+    /// The address of the server the node leaves, when it is another machine than the new
+    /// server: it keeps running the node's image with its id and keys after the move
+    /// (REVIEW28 C2-13).
+    pub leaves: Option<&'a str>,
 }
 
 /// `node move`'s document: every step in order, and whether the run refuses (no node.toml, a
@@ -1322,6 +1345,12 @@ pub fn move_plan(
         "wait up to 10 minutes for /health at the new IP; then the fresh admin token is the keychain's"
             .to_string(),
     );
+    if let Some(old_ip) = check.and_then(|c| c.leaves) {
+        a.steps.push(format!(
+            "then it is yours to power the old server {old_ip} off: it still runs {} with its id and keys, and azctl does not stop it",
+            o.node
+        ));
+    }
     if o.cancel_old {
         a.steps
             .push("cancel the old server at its provider (asks first)".to_string());
@@ -1362,6 +1391,7 @@ pub fn move_plan(
             "own": c.own,
         })),
         "refuses": check.map_or_else(Vec::new, |c| c.refuses.to_vec()),
+        "old_server": check.and_then(|c| c.leaves),
     });
     a
 }
@@ -1406,7 +1436,8 @@ async fn move_to_server(
             allowed: Some(&o.node),
         },
     )
-    .await?;
+    .await
+    .map_err(|e| fleet::note_create_unknown(p, e))?;
     let server = claim.get().clone();
     let ip = claim.ip().to_string();
     if let Some(t) = &o.create {

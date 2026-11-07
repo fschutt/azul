@@ -463,6 +463,15 @@ impl Progress {
         self.done.completed.push(step.into());
     }
 
+    /// `step` may have been done: it was sent and nothing says whether it took effect (the create
+    /// of a billed virtual server that timed out). It is listed with the steps, in words that say
+    /// so, so a run that stops reports it instead of leaving it out (REVIEW28 C2-10).
+    pub fn maybe(&mut self, step: impl Into<String>) {
+        self.done
+            .completed
+            .push(format!("MAY HAVE BEEN DONE: {}", step.into()));
+    }
+
     /// The command that finishes the run from where it is now.
     pub fn next(&mut self, command: impl Into<String>) {
         self.done.next = Some(command.into());

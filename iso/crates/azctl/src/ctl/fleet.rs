@@ -8,6 +8,7 @@ use azlin_proto::args;
 use azlin_proto::control::{Block, Bucket, Node};
 use azlin_proto::hrana::{Check, Stmt, Tx};
 use azlin_proto::node_toml::{Dev, Ports, Tls};
+use azlin_proto::outcome::{Classified, Failure};
 use azlin_proto::s3req::{xml_all, xml_text, xml_unescape, S3Client};
 use azlin_proto::units::{ByteSize, Days, OperatorClock, PartPlan, Secs, UnixSecs};
 use serde::{Deserialize, Serialize};
@@ -525,7 +526,10 @@ pub async fn resolve_server(
     match create {
         Some(t) => {
             let adapter = providers::adapter_of(p)?;
-            let s = adapter.create(api, p, server, Some(t), location).await?;
+            let s = adapter
+                .create(api, p, server, Some(t), location)
+                .await
+                .map_err(|e| after_create(p, server, e))?;
             let ip = ip
                 .or_else(|| (!s.ip.is_empty()).then(|| s.ip.clone()))
                 .ok_or_else(|| {
@@ -538,6 +542,52 @@ pub async fn resolve_server(
         }
         None => target::claim_server(api, ctl, p, server, ip.as_deref(), intent).await,
     }
+}
+
+/// A create of a billed virtual server that ended without the provider saying it refused: no
+/// answer, a 5xx, a dropped connection. The server may exist and bill by the hour, so the error
+/// says it, and the run that stops lists it among what may have been done (REVIEW28 C2-10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateUnknown {
+    pub provider: String,
+    pub name: String,
+}
+
+impl std::fmt::Display for CreateUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the create of virtual server {} at {} may have been done though it failed: look for it in `azctl providers status` (a server of ours shows `ours: -`) and delete it there before creating again",
+            self.name, self.provider
+        )
+    }
+}
+
+/// The error of a failed create: as it came when the provider judged the request or the caller
+/// (a 4xx: nothing was created), else with [`CreateUnknown`] as its context.
+fn after_create(p: &Configured, name: &str, e: anyhow::Error) -> anyhow::Error {
+    let refused = e.downcast_ref::<providers::StatusError>().is_some_and(|s| {
+        matches!(
+            s.failure(),
+            Failure::Rejected | Failure::Denied | Failure::Busy
+        )
+    }) || out::kind_of(&e) == out::DENIED;
+    if refused {
+        return e;
+    }
+    e.context(CreateUnknown {
+        provider: p.name.clone(),
+        name: name.to_string(),
+    })
+}
+
+/// A run's error after a create that may have been done: the create is listed with the run's
+/// steps (and is in the error's record when the run stops), the error is returned as it is.
+pub fn note_create_unknown(p: &mut Progress, e: anyhow::Error) -> anyhow::Error {
+    if let Some(u) = e.downcast_ref::<CreateUnknown>() {
+        p.maybe(u.to_string());
+    }
+    e
 }
 
 /// A provisioned node's network: a dedicated server's static /32 (and /64) with its provider's
@@ -1743,7 +1793,8 @@ async fn provision_steps(
         o.ip.clone(),
         intent,
     )
-    .await?;
+    .await
+    .map_err(|e| note_create_unknown(p, e))?;
     let server = claim.get().clone();
     let ip = claim.ip().to_string();
     if let Some((t, _)) = &created {
@@ -4923,3 +4974,7 @@ mod move_tests {
 #[cfg(test)]
 #[path = "fleet_copy_tests.rs"]
 mod copy_tests;
+
+#[cfg(test)]
+#[path = "fleet_create_tests.rs"]
+mod create_tests;

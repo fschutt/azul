@@ -171,3 +171,39 @@ async fn c2_11_a_planned_raw_body_is_said_not_sent() {
     assert!(plan.applied().is_empty(), "a plan changes nothing");
     assert_eq!(plan.calls().len(), 1);
 }
+
+/// REVIEW28 C2-10: a DELETE that was tried again after a 5xx may have taken effect the first time;
+/// the retry's 404 is the record gone and the call succeeds. A first try that finds nothing is still
+/// the failure it was, and a 404 on another verb is no success.
+#[tokio::test]
+async fn c2_10_a_retried_delete_that_finds_the_record_gone_is_done() {
+    let deletes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = deletes.clone();
+    let server = StubServer::start(move |req| {
+        if req.method != "DELETE" {
+            return Reply::json(404, json!({ "success": false }));
+        }
+        // the first DELETE is answered 503 after "taking effect"; every later try finds nothing
+        match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Reply::json(503, json!({ "success": false })),
+            _ => Reply::json(404, json!({ "success": false })),
+        }
+    });
+    let (_run, _entered) = trial_run(&server.base);
+    let api = Api::new(CtlConfig::default(), "trial".into(), false);
+    api.call(&cloudflare(), "DELETE", "/zones/z/records/r1", None)
+        .await
+        .expect("the retry's 404 is the record gone");
+    assert_eq!(server.seen().len(), 2, "tried twice");
+    // a first try that finds nothing is a failure; so is a 404 to a GET
+    let e = api
+        .call(&cloudflare(), "DELETE", "/zones/z/records/r2", None)
+        .await
+        .expect_err("nothing there on the first try");
+    assert!(format!("{e:#}").contains("404"), "{e:#}");
+    let e = api
+        .call(&cloudflare(), "GET", "/zones/z/records/r2", None)
+        .await
+        .expect_err("a 404 to a GET is an error");
+    assert!(format!("{e:#}").contains("404"), "{e:#}");
+}

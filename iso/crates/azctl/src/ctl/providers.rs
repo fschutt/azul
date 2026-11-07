@@ -561,12 +561,21 @@ impl Api {
             if st.is_success() {
                 return Ok(v);
             }
+            // a DELETE tried again after a dropped connection or a 5xx may have taken effect the
+            // first time: the retry's "not there" is the record gone, not a failure (REVIEW28 C2-10)
+            if method == "DELETE" && attempt > 1 && Answered(st.as_u16()).gone() {
+                return Ok(v);
+            }
             if retryable(method, Some(st.as_u16())) && attempt < RETRY_TRIES {
                 say!("{method} {path}: {st}; trying again");
                 tokio::time::sleep(retry_wait(attempt, retry_after.as_deref())).await;
                 continue;
             }
-            anyhow::bail!("{method} {path}: {st} {v}");
+            return Err(StatusError {
+                status: st.as_u16(),
+                said: format!("{method} {path}: {st} {v}"),
+            }
+            .into());
         }
     }
 
@@ -645,10 +654,43 @@ pub async fn cf_list(api: &Api, path: &str) -> anyhow::Result<Vec<Value>> {
 /// How many tries a retryable provider call gets.
 const RETRY_TRIES: u32 = 3;
 
+/// A provider's answer that was not a success: its status, and the sentence an operator reads
+/// (`GET /servers: 500 ...`). It is the error of a call the provider answered, so a caller that must
+/// tell "surely not done" from "may have been done" asks [`Classified::failure`] of it
+/// (REVIEW28 C2-10) instead of searching the sentence.
+#[derive(Debug)]
+pub struct StatusError {
+    pub status: u16,
+    said: String,
+}
+
+impl std::fmt::Display for StatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+impl std::error::Error for StatusError {}
+
+impl Classified for StatusError {
+    fn failure(&self) -> Failure {
+        Answered(self.status).failure()
+    }
+}
+
 /// A provider's answer by its status, sorted once (RF13; REVIEW28 X-AR3-NA4): the retry rule and
 /// the "credentials refused" error both ask here, where each kept a list of status numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Answered(pub u16);
+
+impl Answered {
+    /// The thing is not there (404, 410). For a DELETE that was tried again it means the first
+    /// try took effect.
+    #[must_use]
+    pub fn gone(self) -> bool {
+        matches!(self.0, 404 | 410)
+    }
+}
 
 impl Classified for Answered {
     fn failure(&self) -> Failure {

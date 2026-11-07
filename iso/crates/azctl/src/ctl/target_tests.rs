@@ -690,6 +690,67 @@ fn lane_1_1_node_move_dry_run_carries_missing_disks_as_refusals_not_as_an_error(
     });
 }
 
+/// REVIEW28 C2-13: after `node move` to another server the old machine still runs the node's image
+/// with its id and keys, drained but alive, and azctl neither stops nor fences it. The plan names the
+/// step that is the operator's, and so does the document of the run (`old_server`); a move onto the
+/// node's own server (the hard reset) leaves nothing behind and says nothing.
+#[test]
+fn c2_13_node_move_to_another_server_tells_the_operator_to_power_the_old_one_off() {
+    with_fleet(|ctl, cfg, api| async move {
+        let ops = crate::ctl::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: cfg.clone(),
+            http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
+            down_secs: azlin_proto::units::Secs::new(30),
+        };
+        let move_to = |server: &str| sites::MoveOpts {
+            node: "n1".into(),
+            new_server: server.into(),
+            provider: Some("dedicated".into()),
+            create: None,
+            location: None,
+            site: None,
+            profile: Some("kvm-x86-v3-virtio".into()),
+            ip: None,
+            ipv6: None,
+            data_disks: vec!["/dev/sdb".into()],
+            boot_disk: Some("/dev/sda".into()),
+            no_boot_disk_data: false,
+            meta_disk: None,
+            keep_data: false,
+            ssh_key: None,
+            host_key: None,
+            cancel_old: false,
+            dry_run: true,
+            yes: false,
+        };
+        // the fourth server is free and another machine than n1's
+        let elsewhere = sites::node_move(&cfg, "trial", &ops, &api, move_to("2345004"))
+            .await
+            .unwrap();
+        assert!(
+            elsewhere
+                .steps
+                .iter()
+                .any(|s| s.contains("power the old server 203.0.113.10 off")),
+            "{:?}",
+            elsewhere.steps
+        );
+        assert_eq!(elsewhere.details["old_server"], "203.0.113.10");
+        // n1's own server: nothing is left behind
+        let own = sites::node_move(&cfg, "trial", &ops, &api, move_to("2345001"))
+            .await
+            .unwrap();
+        assert!(
+            !own.steps.iter().any(|s| s.contains("power the old server")),
+            "{:?}",
+            own.steps
+        );
+        assert_eq!(own.details["old_server"], Value::Null);
+    });
+}
+
 // ---- no flag set by hand ------------------------------------------------------------------------
 
 const BY_HAND: &str = ".destructive = ";
