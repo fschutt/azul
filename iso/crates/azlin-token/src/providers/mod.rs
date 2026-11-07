@@ -1364,6 +1364,20 @@ pub trait ProviderAdapter: Shared {
         c: &'a Checkout,
         req: &'a SessionRequest<'a>,
     ) -> BoxFut<'a, Result<Session, AdapterError>>;
+    /// The objects among `objects` (a checkout's linked provider objects) that are sessions of
+    /// this provider's payment pages, in the order given: of the sessions a checkout has, the one
+    /// the checkout is on is the current, the others are the ones a surface switch replaced, and
+    /// the hourly reconcile ends them again if their expiry failed (REVIEW28 T1-1 step 7).
+    /// Default: none - the adapter has one session per checkout, or none that ends separately.
+    fn sessions_among<'a>(&self, _objects: &'a [String]) -> Vec<&'a String> {
+        Vec::new()
+    }
+    /// The objects among `objects` that are payments, in the order given: two payment objects of
+    /// one prepaid checkout that both succeeded are two payments of it (a replaced session paid
+    /// beside the new one). Default: none - the adapter does not tell its payments apart.
+    fn payments_among<'a>(&self, _objects: &'a [String]) -> Vec<&'a String> {
+        Vec::new()
+    }
     /// Ends a session nobody may pay any more (the popover closed before paying). `now` is the
     /// host's clock, for a provider whose requests are signed with the time.
     fn expire_session<'a>(

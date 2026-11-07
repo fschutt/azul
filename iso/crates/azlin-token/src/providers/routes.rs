@@ -11,7 +11,7 @@
 //! naming nothing of ours is read back once from the provider before it is dropped.
 
 use azlin_proto::args;
-use azlin_proto::hrana::{HttpPost, Row, Stmt};
+use azlin_proto::hrana::{HttpPost, Row, Stmt, Tx, TxError};
 use serde_json::{json, Value};
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
 use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal, IdempotentScope};
 
 use crate::idempotent::{Committed, Guard, Kept, Once};
-use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
+use crate::{db_err, log_err, payments, tx_err, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
 pub const SESSION_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
@@ -43,6 +43,23 @@ const BY_OBJECT: &str = "select c.* from provider_objects po join checkouts c on
 const LINK: &str =
     "insert or ignore into provider_objects(provider, object_id, checkout_id, day) values(?,?,?,?)";
 const OBJECTS_OF: &str = "select object_id from provider_objects where checkout_id = ? limit 64";
+/// The provider objects of a checkout (capped): which of them are payments.
+const OBJECTS_BY_PROVIDER: &str =
+    "select object_id from provider_objects where provider = ? and checkout_id = ? limit ?";
+/// The payments of a checkout already booked as second payments ([`payments::LATE_SECOND_PAYMENT`]).
+const SECOND_PAYMENTS_BOOKED: &str = "select provider_ref from payment_events where checkout_id = ? and kind = 'paid' and action = ?";
+/// The objects of a checkout linked on or after a day, in the order they were linked, capped: the
+/// sessions a surface switch may have left open (a session ends within [`SESSION_SECS`]).
+const RECENT_OBJECTS: &str = "select object_id from provider_objects where provider = ? and checkout_id = ? and day >= ? order by rowid limit ?";
+/// How many of a checkout's objects the two reads above take.
+const OBJECTS_READ: i64 = 64;
+/// The most replaced sessions one reconcile ends for a checkout.
+const SWEEP_MAX: usize = 4;
+/// The most earlier payments of a checkout read back to tell a second payment from the first.
+const SECOND_PAYMENT_READS: usize = 4;
+/// Why the month of a plan is not counted: the plan is not approved any more (a chargeback or a
+/// refund of its whole month reached it on another isolate after this one read it).
+const PLAN_CHANGED: &str = "the plan was reversed or ended meanwhile";
 const PERIOD_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ? limit 1";
 const REVERSAL_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = ? and provider_ref = ? limit 1";
 const DECLINE_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'declined' and provider_ref = ? limit 1";
@@ -1325,10 +1342,19 @@ pub(crate) async fn apply<H: HttpPost>(
             // the note goes with the last effect: the month or the euros when there is one, else
             // the approval (one note per event, so a second delivery at once is refused)
             let later = period.is_some() && c.recurring || eur.is_some();
-            // a checkout its reversal reached first books the sale it takes back (late_sale)
-            if c.status == "pending" || c.status == "reversed" {
+            // a checkout its reversal reached first books the sale it takes back (late_sale).
+            // What follows is judged on the checkout as the approval left it, not as it was read
+            // before the provider fetches: one that expired meanwhile got no approval, and its
+            // money is late money, never "settled" (REVIEW28-delta MONEY-APPS-8)
+            let approved_before = c.status == "approved";
+            let after;
+            let c = if c.status == "pending" || c.status == "reversed" {
                 authorize(svc, &c, now, (!later).then_some(note)).await?;
-            }
+                after = stored(svc, &c.id).await?;
+                &after
+            } else {
+                &c
+            };
             // K5: money that arrives for a checkout closed without it (expired, declined) is
             // booked for the operator to refund or approve, never answered "settled" with nothing
             // written (a transfer or a voucher paid after the reconcile expired its checkout)
@@ -1338,38 +1364,47 @@ pub(crate) async fn apply<H: HttpPost>(
                     action: LATE_PAYMENT,
                     per_period: false,
                 };
-                return book_late_payment(svc, &c, amount, paid_ref, eur, now, note, late).await;
+                return book_late_payment(svc, c, amount, paid_ref, eur, now, note, late).await;
             }
-            // a month of a plan its reversal ended: the provider goes on charging and `issue`
-            // hands out nothing for a reversed checkout, so it is booked for the operator, never
-            // counted as a paid month (REVIEW28 T1-10)
-            if c.recurring && c.status == "reversed" {
+            // a month of a plan its reversal ended, or whose mandate was stopped: the provider
+            // goes on charging and `issue` hands out nothing, so the money is booked for the
+            // operator and never counted as a paid month (REVIEW28 T1-10; MONEY-APPS-7: a stopped
+            // mandate declined the month with an amount of 0, and the money collected was booked
+            // nowhere)
+            if c.recurring {
                 if let Some(period) = period {
-                    // a stopped mandate declines the month as it always did (`credit_period`)
                     let stopped = match &c.mandate_ref {
                         Some(m) => payments::mandate_stopped(svc, m).await?,
                         None => false,
                     };
-                    if !stopped {
-                        if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period.clone()]).await? {
-                            return Ok("period counted before");
-                        }
+                    if c.status == "reversed" || stopped {
+                        return late_month(svc, c, period, amount, eur, now, note).await;
+                    }
+                }
+            }
+            // a second payment of a prepaid checkout that is paid already (the payer paid in the
+            // session a switch replaced as well as in the new one): booked for the operator to
+            // refund, keyed by the payment (REVIEW28-delta MONEY-APPS-6). Not for the event that
+            // approved the checkout just now: that payment is the sale, and its note is written
+            // already
+            if approved_before && !c.recurring && c.status == "approved" {
+                if let Some(payment) = o.settle.as_deref() {
+                    if second_payment(svc, p, c, payment, now).await? {
                         let late = LateMoney {
-                            action: LATE_PERIOD,
+                            action: payments::LATE_SECOND_PAYMENT,
                             per_period: true,
                         };
-                        let month = Some(period.clone());
-                        return book_late_payment(svc, &c, amount, month, eur, now, note, late)
-                            .await;
+                        let by = Some(payment.to_string());
+                        return book_late_payment(svc, c, amount, by, eur, now, note, late).await;
                     }
                 }
             }
             match period {
                 Some(period) if c.recurring => {
-                    credit_period(svc, &c, period, amount, eur, now, note).await
+                    credit_period(svc, c, period, amount, eur, now, note).await
                 }
                 _ => match eur {
-                    Some(e) => record_settlement(svc, &c, None, e, now, note).await,
+                    Some(e) => record_settlement(svc, c, None, e, now, note).await,
                     None => Ok("settled"),
                 },
             }
@@ -1571,9 +1606,9 @@ const CLOSED_WITHOUT_MONEY: [&str; 3] = ["expired", "declined", "rejected"];
 /// app dropped its claim key with the closed checkout), so the one remedy is the refund.
 pub(crate) const LATE_PAYMENT: &str = "paid after its checkout closed: refund it";
 
-/// What a month of a plan paid after the plan's reversal says to the operator (REVIEW28 T1-10).
-pub(crate) const LATE_PERIOD: &str =
-    "a month of a plan paid after the plan's reversal: refund it, or end the plan at the provider";
+/// What a month of a plan paid after the plan's reversal, or after its mandate was stopped, says
+/// to the operator (REVIEW28 T1-10; MONEY-APPS-7).
+pub(crate) const LATE_PERIOD: &str = "a month of a plan paid after the plan's reversal or its mandate's stop: refund it, or end the plan at the provider";
 
 /// How money that arrived for a checkout that cannot be served is booked.
 struct LateMoney {
@@ -1687,7 +1722,13 @@ async fn record_settlement<H: HttpPost>(
 }
 
 /// One more paid month of a recurring checkout, once per provider period; in another currency
-/// with the euros it became where the provider said (`eur`).
+/// with the euros it became where the provider said (`eur`). The month counts only while the plan
+/// is approved - the write that counts it is a compare-and-set on the status, in the transaction
+/// of the month's row and the event's note: a chargeback or a refund of the whole month that
+/// reached the plan on another isolate after this one read it leaves the transaction refused and
+/// nothing written, and the month is judged again on the plan as it is now (REVIEW28-delta
+/// MONEY-APPS-8: it was counted on the status read before the provider fetches, a `paid` row with
+/// no action on a reversed plan).
 async fn credit_period<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
@@ -1700,38 +1741,129 @@ async fn credit_period<H: HttpPost>(
     if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period]).await? {
         return Ok("period counted before");
     }
-    if let Some(m) = &c.mandate_ref {
-        if payments::mandate_stopped(svc, m).await? {
-            let day = azlin_proto::time::day_start(now);
-            let stmt = azlin_proto::stmts::payment_without_money(
-                day,
-                &c.id,
-                "declined",
-                "mandate stopped",
-            );
-            svc.db
-                .transaction(&[stmt, note.clone()])
-                .await
-                .map_err(db_err)?;
-            return Ok("mandate stopped");
-        }
-    }
     let day = azlin_proto::time::day_start(now);
-    let mut stmts = vec![
-        Stmt::new(crate::schema_table("payment_fx"), vec![]),
-        note.clone(),
-        Stmt::new(
+    let mut tx = Tx::new();
+    tx.push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
+        .push(note.clone())
+        .push(Stmt::new(
             "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref) values(?,?,'paid',?,?,?)",
             args![day, c.id.clone(), amount, c.vat_country.clone(), period],
-        ),
-    ];
-    stmts.extend(payments::fx_row(&c.currency, amount, eur, day));
-    stmts.push(Stmt::new(
-        "update checkouts set months = months + 1 where id = ?",
-        args![c.id.clone()],
-    ));
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
-    Ok("period paid")
+        ))
+        .extend(payments::fx_row(&c.currency, amount, eur, day))
+        .cas(
+            Stmt::new(
+                "update checkouts set months = months + 1 where id = ? and status = 'approved'",
+                args![c.id.clone()],
+            ),
+            PLAN_CHANGED,
+        );
+    match svc.db.commit(&tx).await {
+        Ok(_) => Ok("period paid"),
+        Err(TxError::Refused(why)) if why == PLAN_CHANGED => {
+            // nothing was written: the month is money for a plan that is not approved any more
+            let now_plan = stored(svc, &c.id).await?;
+            if now_plan.status == "reversed" {
+                return late_month(svc, &now_plan, period, amount, eur, now, note).await;
+            }
+            // any other state: the provider sends the event again and it is judged then
+            Err(tx_err(TxError::Refused(why)))
+        }
+        Err(e) => Err(tx_err(e)),
+    }
+}
+
+/// Books the month `period` of the plan `c`, money the provider collected that the plan cannot
+/// take (its reversal ended it, or its mandate was stopped), as late money for the operator to
+/// refund or end at the provider, and counts no month: once per provider period (REVIEW28 T1-10).
+async fn late_month<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    period: &str,
+    amount: i64,
+    eur: Option<i64>,
+    now: i64,
+    note: &Stmt,
+) -> Result<&'static str, Response> {
+    if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period]).await? {
+        return Ok("period counted before");
+    }
+    let late = LateMoney {
+        action: LATE_PERIOD,
+        per_period: true,
+    };
+    let month = Some(period.to_string());
+    book_late_payment(svc, c, amount, month, eur, now, note, late).await
+}
+
+/// Whether `payment`, which the provider says arrived for the approved prepaid checkout `c`, is a
+/// second payment of it (REVIEW28-delta MONEY-APPS-6): another payment object linked to the
+/// checkout, one not booked as a second payment yet, was read back from the provider and had
+/// succeeded too. The checkout's sale is one payment; each further payment that succeeded is
+/// booked for the operator to refund - the payer paid in a session a surface switch replaced as
+/// well as in the new one. Which event comes first does not matter: counted this way, exactly one
+/// payment of two is left unflagged, and the event of a payment already booked finds it so.
+/// A read that may work later fails the event (the provider sends it again); one that never will
+/// counts the other object as no payment.
+async fn second_payment<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    c: &Stored,
+    payment: &str,
+    now: i64,
+) -> Result<bool, Response> {
+    let Some(http) = svc.provider_http.as_deref() else {
+        return Ok(false);
+    };
+    let rows = svc
+        .db
+        .query(
+            OBJECTS_BY_PROVIDER,
+            args![p.keys.id.as_str(), c.id.clone(), OBJECTS_READ],
+        )
+        .await
+        .map_err(db_err)?;
+    let linked: Vec<String> = rows.iter().map(|r| r.str("object_id")).collect();
+    let payments = p.adapter.payments_among(&linked);
+    if payments.len() < 2 || !payments.iter().any(|o| o.as_str() == payment) {
+        return Ok(false);
+    }
+    let booked = svc
+        .db
+        .query(
+            SECOND_PAYMENTS_BOOKED,
+            args![c.id.clone(), payments::LATE_SECOND_PAYMENT],
+        )
+        .await
+        .map_err(db_err)?;
+    let booked: Vec<String> = booked
+        .iter()
+        .filter_map(|r| r.opt_str("provider_ref"))
+        .collect();
+    let others = payments
+        .iter()
+        .filter(|o| o.as_str() != payment && !booked.contains(o))
+        .take(SECOND_PAYMENT_READS);
+    for other in others {
+        match p.adapter.fetch(http, &p.keys, other, now).await {
+            Ok(ev) => {
+                let paid = p.adapter.map(&ev);
+                if matches!(
+                    paid,
+                    Some(Outcome {
+                        kind: OutcomeKind::Paid { .. },
+                        ..
+                    })
+                ) {
+                    return Ok(true);
+                }
+            }
+            Err(e) if e.retryable() => {
+                return Err(unavailable(p, "another payment was not read", &e))
+            }
+            Err(e) => log_err(&format!("{}: another payment was not read: {e}", p.keys.id)),
+        }
+    }
+    Ok(false)
 }
 
 /// A reversal of `c`, once per provider key, through the payment side's reversal path; in
@@ -1758,6 +1890,84 @@ async fn reverse<H: HttpPost>(
     let noted = Some(note.clone());
     payments::record_reversal(svc, &c.id, r.kind(), amount, key, fx, now, noted).await?;
     Ok("reversed")
+}
+
+/// Ends again the sessions of the pending checkout `c` that a surface switch replaced
+/// (REVIEW28 T1-1 step 7; MONEY-APPS-6). The switch expires the old session once the checkout
+/// names the new one and logs a failure of that expiry only, so an old session whose expiry failed
+/// stays payable for its hour beside the new one, and a payer who paid in both was charged twice.
+/// The checkout's objects are read first and its session after, so a switch running at that
+/// moment is never ended by its own sweep (a session linked after the session was stored is the
+/// new one). Only the objects of the last two days are looked at: a session ends within an hour
+/// of its making. An old session found already paid (`session_complete`) is the one the checkout
+/// waits for: it goes back to it, as the switch does, and the read that follows approves it.
+/// Problems go to `problems` (the tick's events); the checkout comes back on the session it is on.
+async fn sweep_replaced<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    http: &dyn super::Http,
+    c: Stored,
+    now: i64,
+    problems: &mut Vec<String>,
+) -> Stored {
+    let since = now.div_euclid(86_400) - 1;
+    let rows = svc
+        .db
+        .query(
+            RECENT_OBJECTS,
+            args![p.keys.id.as_str(), c.id.clone(), since, OBJECTS_READ],
+        )
+        .await;
+    let linked: Vec<String> = match rows {
+        Ok(rows) => rows.iter().map(|r| r.str("object_id")).collect(),
+        Err(e) => {
+            problems.push(format!("reconcile: {e}"));
+            return c;
+        }
+    };
+    let sessions = p.adapter.sessions_among(&linked);
+    if sessions.len() < 2 {
+        return c;
+    }
+    // the checkout's session now, read after its objects
+    let mut c = match stored(svc, &c.id).await {
+        Ok(fresh) if fresh.status == "pending" => fresh,
+        Ok(fresh) => return fresh,
+        Err(e) => {
+            problems.push(format!("reconcile: {}", crate::error_code(&e)));
+            return c;
+        }
+    };
+    let Some(on) = c.provider_session.clone() else {
+        return c;
+    };
+    for old in sessions
+        .into_iter()
+        .filter(|s| s.as_str() != on)
+        .take(SWEEP_MAX)
+    {
+        match p.adapter.expire_session(http, &p.keys, old, now).await {
+            Ok(()) => {}
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
+                let back = "update checkouts set provider_session = ? where id = ? and provider_session = ?";
+                match svc
+                    .db
+                    .execute(back, args![old.clone(), c.id.clone(), on.clone()])
+                    .await
+                {
+                    Ok(_) => c.provider_session = Some(old.clone()),
+                    Err(e) => problems.push(format!("reconcile: {e}")),
+                }
+                // the checkout is on another session now: the others wait for the next run
+                break;
+            }
+            Err(e) => problems.push(format!(
+                "reconcile: {}: a replaced session was not ended: {e}",
+                p.keys.id
+            )),
+        }
+    }
+    c
 }
 
 /// The hourly reconcile from the tick: pending provider checkouts are read back from their
@@ -1796,13 +2006,20 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
     };
     let pending: Vec<Stored> = rows.iter().map(|r| Stored::of(&r)).collect();
     for c in pending {
-        let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) else {
+        let (Some(provider), Some(_)) = (&c.provider, &c.provider_session) else {
             continue;
         };
-        let Some(p) = svc.providers.get(provider) else {
+        let provider = provider.clone();
+        let Some(p) = svc.providers.get(&provider) else {
             continue;
         };
-        let ev = match p.adapter.fetch(http, &p.keys, session, now).await {
+        // a session a surface switch replaced and could not end is ended here (REVIEW28 T1-1 step
+        // 7; MONEY-APPS-6), and the read below is of the session the checkout is on after that
+        let c = sweep_replaced(svc, p, http, c, now, &mut problems).await;
+        let Some(session) = c.provider_session.clone() else {
+            continue;
+        };
+        let ev = match p.adapter.fetch(http, &p.keys, &session, now).await {
             Ok(ev) => ev,
             Err(e) => {
                 // the code only: a checkout id next to a time would date its payment

@@ -1115,6 +1115,22 @@ fn x_delta_money_apps_2_a_session_event_with_a_66_character_id_names_its_session
     }
 }
 
+/// MONEY-APPS-6: the adapter says which of a checkout's linked objects are its sessions and which
+/// are its payments, so the reconcile can end a replaced session and the Paid arm can tell a second
+/// payment; an adapter that does not say says none and nothing is swept or flagged for it.
+#[test]
+fn x_delta_money_apps_6_stripe_tells_its_sessions_and_payments_among_a_checkout_s_objects() {
+    let objects: Vec<String> = ["cs_a", "pi_1", "sub_1", "cs_b", "re_1", "pi_2"]
+        .iter()
+        .map(|o| o.to_string())
+        .collect();
+    let a = stripe();
+    assert_eq!(a.sessions_among(&objects), [&objects[0], &objects[3]]);
+    assert_eq!(a.payments_among(&objects), [&objects[1], &objects[5]]);
+    assert!(gc().sessions_among(&objects).is_empty());
+    assert!(gc().payments_among(&objects).is_empty());
+}
+
 /// MONEY-APPS-2, the cap itself: one cap of 255 for a provider's id, the most Stripe documents; a
 /// character outside the alphabet still drops the id, and our own references (`pr_`, 29 characters
 /// made here) stay at the 64 they always had.

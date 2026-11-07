@@ -807,6 +807,17 @@ impl ProviderAdapter for Stripe {
         Box::pin(async move { self.expire(http, s, session_id).await })
     }
 
+    /// Checkout Sessions: `cs_`.
+    fn sessions_among<'a>(&self, objects: &'a [String]) -> Vec<&'a String> {
+        objects.iter().filter(|o| o.starts_with("cs_")).collect()
+    }
+
+    /// PaymentIntents: `pi_`. A Checkout Session of mode `payment` has one, so two of a checkout
+    /// are two sessions that were paid.
+    fn payments_among<'a>(&self, objects: &'a [String]) -> Vec<&'a String> {
+        objects.iter().filter(|o| o.starts_with("pi_")).collect()
+    }
+
     fn verify_webhook(
         &self,
         req: &Request,

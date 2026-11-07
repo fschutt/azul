@@ -3127,8 +3127,8 @@ fn plan_on_md1(db: &crate::sqlite_db::Sqlite, id: &str, reference: &str, pi: &st
 /// K2-22 across checkouts on Turso's SQL: one payer's plans debited from one mandate, two of them
 /// charged back once each. The second chargeback counts the first through the mandate (the join
 /// across the checkouts runs) and stops the mandate; the next month the provider says was paid
-/// on that mandate is declined and adds no month, and the payer's third plan on it mints no
-/// period token (409 mandate_stopped, nothing counted). Before, the count and the stop were
+/// on that mandate adds no month and is booked for the operator, and the payer's third plan on it
+/// mints no period token (409 mandate_stopped, nothing counted). Before, the count and the stop were
 /// scripted, and a count by checkout alone never stopped a payer who charged back each plan once.
 #[test]
 fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_follows() {
@@ -3187,7 +3187,9 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
         vec![Some(crate::payments::STOP_MANDATE.to_string())],
         "the second on the mandate stops it"
     );
-    // the next month of the other plan, paid at the provider: declined, no month added
+    // the next month of the other plan, paid at the provider: no month added, and the money the
+    // provider took is booked for the operator (REVIEW28-delta MONEY-APPS-7: it was answered
+    // "declined" with an amount of 0, and the money was booked nowhere)
     let month = json!({"id": "in_b2", "object": "invoice", "amount_paid": 599, "currency": "eur",
                        "billing_reason": "subscription_cycle",
                        "parent": {"subscription_details": {"subscription": "sub_b",
@@ -3196,10 +3198,19 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let months = db.column("select months from checkouts where id = 'ck_b'");
     assert_eq!(months[0].as_deref(), Some("1"), "no month added");
-    let declined = db.column(
-        "select reason from payment_events where checkout_id = 'ck_b' and kind = 'declined'",
+    let booked = db.column(
+        "select action from payment_events where checkout_id = 'ck_b' and kind = 'paid' and provider_ref = 'in_b2'",
     );
-    assert_eq!(declined, vec![Some("mandate stopped".to_string())]);
+    assert_eq!(
+        booked,
+        vec![Some(crate::providers::routes::LATE_PERIOD.to_string())],
+        "the month is booked for refund, not counted"
+    );
+    assert_eq!(
+        db.count("from payment_events where checkout_id = 'ck_b' and kind = 'declined'"),
+        0,
+        "no amount-0 decline for money that was taken"
+    );
     // and the payer's other plan on the stopped mandate mints no period token, counting none
     assert_eq!(issue(), (409, stopped), "no token on a stopped mandate");
     let issued = db.column("select tokens_issued from checkouts where id = 'ck_c'");
@@ -4223,6 +4234,589 @@ fn x_delta_money_apps_2_the_reconcile_reads_back_a_66_character_stripe_session()
         all.iter()
             .any(|s| s.starts_with("update checkouts set status = 'approved'")),
         "{all:#?}"
+    );
+}
+
+// ---- REVIEW28-delta MONEY-APPS-6, -7, -8: sessions left open, a month, a second payment ---------
+
+/// Links `objects` to `ck_routes` at stripe, in that order (the link order is the table's), on
+/// `day`.
+fn link_on(db: &crate::sqlite_db::Sqlite, objects: &[&str], day: i64) {
+    for o in objects {
+        db.exec(&format!(
+            "insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', '{o}', 'ck_routes', {day})"
+        ));
+    }
+}
+
+/// [`link_on`] the day of `T0`.
+fn link_in_order(db: &crate::sqlite_db::Sqlite, objects: &[&str]) {
+    link_on(db, objects, T0.div_euclid(86_400));
+}
+
+/// A server on `db` whose provider API answers `answers`, and what it was sent as
+/// `(method, url)`.
+fn spied_server(
+    db: &crate::sqlite_db::Sqlite,
+    answers: Vec<(&'static str, u16, Value)>,
+) -> (Service<crate::sqlite_db::Sqlite>, Seen) {
+    let seen: Seen = Arc::default();
+    let api = Api {
+        answers,
+        seen: seen.clone(),
+    };
+    (sqlite_server_over(db, Box::new(api)), seen)
+}
+
+/// The `(method, url)` of every call [`spied_server`] saw.
+fn calls(seen: &Seen) -> Vec<(String, String)> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|(m, u, _)| (m.clone(), u.clone()))
+        .collect()
+}
+
+/// A Checkout Session as Stripe answers a read of it.
+fn open_session(id: &str) -> Value {
+    json!({"id": id, "object": "checkout.session", "status": "open",
+           "client_reference_id": REF})
+}
+
+const SESSIONS: &str = "https://api.stripe.com/v1/checkout/sessions";
+
+/// MONEY-APPS-6, the sweep (REVIEW28 T1-1 step 7): the switch expires the replaced session after
+/// the new one is stored and only logs a failure of that expiry, so the old session stayed payable
+/// for its hour beside the new one. The hourly reconcile ends every session of a pending checkout
+/// but the one it is on - and reads that one - and ends nothing of a checkout with one session or
+/// of sessions older than their hour.
+#[test]
+fn x_delta_money_apps_6_the_reconcile_ends_a_session_a_switch_could_not_expire() {
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "card", "pending", false);
+    link_in_order(&db, &["cs_old", "cs_new"]);
+    db.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
+    let answers = || {
+        vec![
+            (
+                "cs_old/expire",
+                200,
+                json!({"id": "cs_old", "status": "expired"}),
+            ),
+            ("checkout/sessions/cs_new", 200, open_session("cs_new")),
+        ]
+    };
+    let (svc, seen) = spied_server(&db, answers());
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        calls(&seen),
+        [
+            ("POST".to_string(), format!("{SESSIONS}/cs_old/expire")),
+            ("GET".to_string(), format!("{SESSIONS}/cs_new")),
+        ],
+        "the replaced session is ended, the current one only read"
+    );
+    assert_eq!(status_of(&db).as_deref(), Some("pending"));
+    assert_eq!(session_of(&db).as_deref(), Some("cs_new"));
+    // a checkout with one session has nothing to end
+    let single = crate::sqlite_db::Sqlite::new();
+    checkout_at(&single, "stripe", "card", "pending", false);
+    link_in_order(&single, &["cs_new", "pi_1"]);
+    single.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
+    let (svc, seen) = spied_server(&single, answers());
+    assert!(ready(crate::providers::routes::reconcile(&svc, T0)).is_empty());
+    assert_eq!(
+        calls(&seen),
+        [("GET".to_string(), format!("{SESSIONS}/cs_new"))]
+    );
+    // and a session linked days ago ended within its hour: no call is made for it again
+    let old = crate::sqlite_db::Sqlite::new();
+    checkout_at(&old, "stripe", "card", "pending", false);
+    link_on(&old, &["cs_old"], T0.div_euclid(86_400) - 5);
+    link_in_order(&old, &["cs_new"]);
+    old.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
+    let (svc, seen) = spied_server(&old, answers());
+    assert!(ready(crate::providers::routes::reconcile(&svc, T0)).is_empty());
+    assert_eq!(
+        calls(&seen),
+        [("GET".to_string(), format!("{SESSIONS}/cs_new"))]
+    );
+}
+
+/// MONEY-APPS-6, the sweep never ends the session the checkout is on: after a switch whose old
+/// session was found paid the checkout goes back to it (`provider_session` = the old one) and the
+/// new one is the replaced one.
+#[test]
+fn x_delta_money_apps_6_the_sweep_ends_the_other_session_whichever_way_the_switch_went() {
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "card", "pending", false);
+    link_in_order(&db, &["cs_old", "cs_new"]);
+    db.exec("update checkouts set provider_session = 'cs_old' where id = 'ck_routes'");
+    let (svc, seen) = spied_server(
+        &db,
+        vec![
+            (
+                "cs_new/expire",
+                200,
+                json!({"id": "cs_new", "status": "expired"}),
+            ),
+            ("checkout/sessions/cs_old", 200, open_session("cs_old")),
+        ],
+    );
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        calls(&seen),
+        [
+            ("POST".to_string(), format!("{SESSIONS}/cs_new/expire")),
+            ("GET".to_string(), format!("{SESSIONS}/cs_old")),
+        ]
+    );
+}
+
+/// MONEY-APPS-6, the sweep finds the replaced session paid (the payer paid in the old tab and its
+/// webhook was lost): the expiry is refused as `session_complete`, the checkout goes back to that
+/// session, as the switch does, and the read of the same run approves it - one drive, one sale.
+#[test]
+fn x_delta_money_apps_6_a_replaced_session_the_sweep_finds_paid_approves_the_checkout() {
+    let db = crate::sqlite_db::Sqlite::new();
+    let secret = checkout_at(&db, "stripe", "card", "pending", false);
+    pool_slot(&db);
+    link_in_order(&db, &["cs_old", "cs_new"]);
+    db.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
+    let (svc, seen) = spied_server(
+        &db,
+        vec![
+            (
+                "cs_old/expire",
+                400,
+                json!({"error": {"type": "invalid_request_error", "code": "checkout_session_not_expirable"}}),
+            ),
+            (
+                "checkout/sessions/cs_old",
+                200,
+                json!({"id": "cs_old", "object": "checkout.session", "status": "complete",
+                       "payment_status": "paid", "client_reference_id": REF,
+                       "amount_total": 5999, "payment_intent": "pi_1"}),
+            ),
+            ("checkout/sessions/cs_new", 200, open_session("cs_new")),
+        ],
+    );
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "{:?}",
+        calls(&seen)
+    );
+    assert_eq!(
+        session_of(&db).as_deref(),
+        Some("cs_old"),
+        "back to the paid session"
+    );
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "one sale"
+    );
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
+}
+
+/// A Stripe read of payment `id` in `state` (`succeeded`, `processing`, a payment that never went
+/// through).
+fn intent_read(id: &str, state: &str) -> Value {
+    json!({"id": id, "object": "payment_intent", "status": state, "amount": 5999,
+           "currency": "eur", "metadata": {"provider_ref": REF}})
+}
+
+/// A prepaid checkout approved by its first payment (its sale booked, `pi_1`), with the sessions
+/// `cs_old` and `cs_new` and the payment linked.
+fn paid_once_db() -> crate::sqlite_db::Sqlite {
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "card", "approved", false);
+    link_in_order(&db, &["cs_old", "pi_1", "cs_new"]);
+    db.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
+    db.exec(&format!(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values({}, 'ck_routes', 'paid', 5999, 'DE')",
+        azlin_proto::time::day_start(T0 - 3600)
+    ));
+    db
+}
+
+/// [`paid_once_db`] on a server whose provider API answers a read of `pi_1` as `state`.
+fn paid_once(
+    state: &str,
+) -> (
+    Service<crate::sqlite_db::Sqlite>,
+    crate::sqlite_db::Sqlite,
+    Seen,
+) {
+    let db = paid_once_db();
+    let (svc, seen) = spied_server(
+        &db,
+        vec![("payment_intents/pi_1", 200, intent_read("pi_1", state))],
+    );
+    (svc, db, seen)
+}
+
+/// Stripe's `payment_intent.succeeded` for payment `id` of [`REF`]'s checkout.
+fn intent_paid(svc: &Service<crate::sqlite_db::Sqlite>, event: &str, id: &str, at: i64) {
+    let object = json!({"id": id, "object": "payment_intent", "amount": 5999, "currency": "eur",
+                        "status": "succeeded", "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(stripe_event(event, "payment_intent.succeeded", object), at));
+    assert_eq!(r.status, 200, "{event}: {}", body_of(&r));
+}
+
+/// The `paid` rows of `ck_routes` as `(provider_ref, action)`.
+fn paid_rows(db: &crate::sqlite_db::Sqlite) -> Vec<(Option<String>, Option<String>)> {
+    let refs = db.column("select provider_ref from payment_events where checkout_id = 'ck_routes' and kind = 'paid' order by id");
+    let actions = db.column("select action from payment_events where checkout_id = 'ck_routes' and kind = 'paid' order by id");
+    refs.into_iter().zip(actions).collect()
+}
+
+/// MONEY-APPS-6, the second payment: the payer paid in the replaced session as well as in the new
+/// one. The second session's `payment_intent.succeeded` reached the `Paid` arm with the checkout
+/// approved and ended "settled" - the payer was charged twice and neither the books nor the
+/// operator saw it. A payment object linked after another one that succeeded too is the second
+/// payment: booked as a `paid` row keyed by that payment, with the action that tells the operator
+/// to refund it; the first payment's own event books nothing; a redelivery under another event id
+/// books nothing more.
+#[test]
+fn x_delta_money_apps_6_a_second_payment_of_an_approved_checkout_is_booked_for_refund() {
+    let (svc, db, seen) = paid_once("succeeded");
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0);
+    assert!(
+        calls(&seen).is_empty(),
+        "the first payment reads nothing: {:?}",
+        calls(&seen)
+    );
+    assert_eq!(paid_rows(&db), [(None, None)], "the sale stands alone");
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0 + 60);
+    assert_eq!(
+        paid_rows(&db),
+        [
+            (None, None),
+            (
+                Some("pi_2".to_string()),
+                Some(crate::payments::LATE_SECOND_PAYMENT.to_string())
+            ),
+        ],
+        "the second payment is booked for the operator, keyed by the payment"
+    );
+    assert_eq!(
+        calls(&seen),
+        [(
+            "GET".to_string(),
+            "https://api.stripe.com/v1/payment_intents/pi_1?expand%5B%5D=latest_charge.balance_transaction".to_string()
+        )],
+        "the earlier payment was read back"
+    );
+    // the same payment under another event id: once per payment
+    intent_paid(&svc, "evt_pi_2_again", "pi_2", T0 + 120);
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 2);
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+}
+
+/// MONEY-APPS-6, whichever event comes first: the second session's payment event delivered before
+/// the first's flags the payment linked later, and the first's own event books nothing - one
+/// payment is the sale, one is the late money.
+#[test]
+fn x_delta_money_apps_6_exactly_one_of_two_payments_is_the_late_one_in_either_order() {
+    let (svc, db, _) = paid_once("succeeded");
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0 + 60);
+    assert_eq!(
+        paid_rows(&db),
+        [
+            (None, None),
+            (
+                Some("pi_2".to_string()),
+                Some(crate::payments::LATE_SECOND_PAYMENT.to_string())
+            ),
+        ]
+    );
+}
+
+/// MONEY-APPS-6, the order the link order does not tell: the checkout was approved by `pi_2` while
+/// `pi_1`, linked first, was still processing; `pi_1` succeeds later. Its event finds `pi_2`
+/// succeeded and not booked as a second payment, so `pi_1` is the one booked for refund - one of the
+/// two, not none; and `pi_2`'s event delivered again finds `pi_1` booked and books nothing.
+#[test]
+fn x_delta_money_apps_6_a_payment_that_succeeds_after_the_other_was_taken_is_the_one_booked() {
+    let db = paid_once_db();
+    let (svc, _) = spied_server(
+        &db,
+        vec![(
+            "payment_intents/pi_1",
+            200,
+            intent_read("pi_1", "processing"),
+        )],
+    );
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    assert_eq!(paid_rows(&db), [(None, None)], "pi_1 is not a payment yet");
+    let (svc, _) = spied_server(
+        &db,
+        vec![(
+            "payment_intents/pi_2",
+            200,
+            intent_read("pi_2", "succeeded"),
+        )],
+    );
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0 + 60);
+    assert_eq!(
+        paid_rows(&db),
+        [
+            (None, None),
+            (
+                Some("pi_1".to_string()),
+                Some(crate::payments::LATE_SECOND_PAYMENT.to_string())
+            ),
+        ],
+        "the payment that came second in time is the one booked"
+    );
+    let (svc, _) = spied_server(
+        &db,
+        vec![(
+            "payment_intents/pi_1",
+            200,
+            intent_read("pi_1", "succeeded"),
+        )],
+    );
+    intent_paid(&svc, "evt_pi_2_again", "pi_2", T0 + 120);
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 2);
+}
+
+/// MONEY-APPS-6: the event that approves a checkout carries the payment that is its sale, never a
+/// second payment - even when another payment object linked before it has succeeded already and its
+/// own event is still to come. (The approval wrote the event's note; a second write of it would
+/// have failed the event and lost the booking.) The other payment's event finds the sale taken and
+/// is the one booked.
+#[test]
+fn x_delta_money_apps_6_the_event_that_approves_a_checkout_is_never_its_second_payment() {
+    let db = crate::sqlite_db::Sqlite::new();
+    let secret = checkout_at(&db, "stripe", "card", "pending", false);
+    pool_slot(&db);
+    link_in_order(&db, &["cs_old", "pi_1", "cs_new"]);
+    db.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
+    let (svc, seen) = spied_server(
+        &db,
+        vec![
+            (
+                "payment_intents/pi_1",
+                200,
+                intent_read("pi_1", "succeeded"),
+            ),
+            (
+                "payment_intents/pi_2",
+                200,
+                intent_read("pi_2", "succeeded"),
+            ),
+        ],
+    );
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x");
+    assert_eq!(
+        paid_rows(&db),
+        [(None, None)],
+        "the approval's sale, nothing more"
+    );
+    assert!(
+        calls(&seen).is_empty(),
+        "nothing was read for the approving payment"
+    );
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0 + 60);
+    assert_eq!(
+        paid_rows(&db),
+        [
+            (None, None),
+            (
+                Some("pi_1".to_string()),
+                Some(crate::payments::LATE_SECOND_PAYMENT.to_string())
+            ),
+        ],
+        "the payment whose event came after the approval is the second"
+    );
+}
+
+/// MONEY-APPS-6, no false second payment: an earlier payment object that never succeeded (a card
+/// that was declined in the first session) is no payment, and nothing is booked.
+#[test]
+fn x_delta_money_apps_6_an_earlier_payment_that_never_succeeded_makes_no_second_payment() {
+    let (svc, db, seen) = paid_once("requires_payment_method");
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    assert_eq!(calls(&seen).len(), 1, "the earlier object was read");
+    assert_eq!(paid_rows(&db), [(None, None)], "nothing booked");
+}
+
+/// MONEY-APPS-6, a read of the earlier payment that may work later fails the event, so the
+/// provider sends it again and it is judged then; nothing is booked by a guess.
+#[test]
+fn x_delta_money_apps_6_an_earlier_payment_that_cannot_be_read_fails_the_event_for_a_retry() {
+    let (_, db, _) = paid_once("succeeded");
+    let (svc, _) = spied_server(&db, vec![("payment_intents/pi_1", 503, json!({}))]);
+    let object = json!({"id": "pi_2", "object": "payment_intent", "amount": 5999, "currency": "eur",
+                        "status": "succeeded", "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(
+        stripe_event("evt_pi_2", "payment_intent.succeeded", object),
+        T0,
+    ));
+    assert!(r.status >= 500, "{}", body_of(&r));
+    assert_eq!(paid_rows(&db), [(None, None)]);
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'stripe:evt_pi_2'"),
+        0,
+        "not noted: the retry is taken"
+    );
+}
+
+/// MONEY-APPS-6, the remedy the action names: refunding the second payment (a refund of its
+/// whole amount, `azctl payments refund` of the late row) must not reverse the checkout whose
+/// first payment is good - that would stop the months the payer paid once. The refunds reverse it
+/// when they reach what was paid in all.
+#[test]
+fn x_delta_money_apps_6_refunding_the_second_payment_leaves_the_checkout_approved() {
+    let (svc, db, _) = paid_once("succeeded");
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    let refund = |id: &str, pi: &str| {
+        json!({"id": id, "object": "refund", "amount": 5999, "currency": "eur",
+               "payment_intent": pi, "metadata": {"provider_ref": REF}, "status": "succeeded"})
+    };
+    let r = ready(svc.handle(
+        stripe_event("evt_re_2", "refund.created", refund("re_2", "pi_2")),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(db.count("from payment_events where kind = 'refund'"), 1);
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "the first payment stands: the checkout is not reversed by the refund of the second"
+    );
+    // the refund of the first payment too: everything paid is back
+    let r = ready(svc.handle(
+        stripe_event("evt_re_1", "refund.created", refund("re_1", "pi_1")),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"));
+}
+
+/// An approved plan of [`REF`] on mandate `MD1`, whose mandate was stopped by a reversal of
+/// another checkout of it (`other`).
+fn plan_with_stopped_mandate(db: &crate::sqlite_db::Sqlite, status: &str) {
+    checkout_row(db, status, true);
+    db.exec("update checkouts set mandate_ref = 'MD1' where id = 'ck_routes'");
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, provider, provider_ref, recurring, mandate_ref) values('ck_other', '1TB', 'sepa_debit', 1, 599, 'reversed', {}, 'EUR', 'stripe', 'pr_otherrrrrrrrrrrrrrrrrrrrrr', 1, 'MD1')",
+        T0 - 86_400
+    ));
+    db.exec(&format!(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, action) values({}, 'ck_other', 'chargeback', 599, '{}')",
+        T0 - 3600,
+        crate::payments::STOP_MANDATE
+    ));
+}
+
+/// MONEY-APPS-7: a plan its reversal ended whose mandate was stopped by a second reversal. The
+/// provider's subscription goes on billing; each `invoice.paid` with an amount is money collected.
+/// It was answered "mandate stopped" with an amount-0 `declined` event - no sale, no action, nothing
+/// flagged. It is booked for the operator now, once per invoice, and counts no month.
+#[test]
+fn x_delta_money_apps_7_a_month_collected_for_a_reversed_plan_with_a_stopped_mandate_is_booked() {
+    let (svc, db) = sqlite_server();
+    plan_with_stopped_mandate(&db, "reversed");
+    let deliver = |id: &str, at: i64| {
+        let r = ready(svc.handle(stripe_event(id, "invoice.paid", invoice()), at));
+        assert_eq!(r.status, 200, "{id}: {}", body_of(&r));
+        body_of(&r)
+    };
+    deliver("evt_a", T0);
+    assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
+    assert_eq!(
+        month_booked(&db),
+        (1, Some(crate::providers::routes::LATE_PERIOD.to_string())),
+        "the money is booked for the operator"
+    );
+    assert_eq!(
+        db.count("from payment_events where checkout_id = 'ck_routes' and kind = 'declined'"),
+        0,
+        "no amount-0 decline stands for money that was taken"
+    );
+    // the same invoice under another event id books nothing more
+    deliver("evt_b", T0 + 60);
+    assert_eq!(month_booked(&db).0, 1, "once per invoice");
+}
+
+/// MONEY-APPS-7, the twin: the same month for an APPROVED plan whose mandate was stopped (by the
+/// operator, or by the reversals of its other checkouts) was declined with an amount of 0 by
+/// `credit_period`'s stopped branch. The money is booked, no month counted.
+#[test]
+fn x_delta_money_apps_7_a_month_collected_under_a_stopped_mandate_of_an_approved_plan_is_booked() {
+    let (svc, db) = sqlite_server();
+    plan_with_stopped_mandate(&db, "approved");
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
+    assert_eq!(
+        month_booked(&db),
+        (1, Some(crate::providers::routes::LATE_PERIOD.to_string()))
+    );
+    assert_eq!(
+        db.count("from payment_events where checkout_id = 'ck_routes' and kind = 'declined'"),
+        0
+    );
+}
+
+/// MONEY-APPS-8: `invoice.paid` for month N on one isolate and a chargeback (or the refund of the
+/// whole month) on another. The first read the plan `approved`, the second committed `reversed`, and
+/// the first counted the month on the status it had read and wrote a `paid` row with no action -
+/// REVIEW28 T1-10's outcome with nothing flagged. The month's write is a compare-and-set on the
+/// status now: refused, nothing written, and the month is judged again on the plan as it is - booked
+/// for the operator, counted nowhere.
+#[test]
+fn x_delta_money_apps_8_a_month_is_not_counted_on_a_plan_reversed_meanwhile() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    db.interleave(
+        "update checkouts set months",
+        "update checkouts set status = 'reversed' where id = 'ck_routes'",
+    );
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"));
+    assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
+    assert_eq!(
+        month_booked(&db),
+        (1, Some(crate::providers::routes::LATE_PERIOD.to_string())),
+        "booked for the operator, with the action"
+    );
+}
+
+/// MONEY-APPS-8, the same root on a prepaid checkout: a payment whose checkout expired between the
+/// read that found it `pending` and the approval is judged on `pending` and ended "settled" with
+/// nothing written. The checkout is read again after the approval: the money is late money.
+#[test]
+fn x_delta_money_apps_8_a_payment_for_a_checkout_that_expired_meanwhile_is_booked_for_refund() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    db.interleave(
+        "select * from checkouts where id",
+        "update checkouts set status = 'expired' where id = 'ck_routes'",
+    );
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0);
+    db.assert_spent();
+    assert_eq!(status_of(&db).as_deref(), Some("expired"));
+    assert_eq!(
+        paid_rows(&db),
+        [(
+            Some(REF.to_string()),
+            Some(crate::providers::routes::LATE_PAYMENT.to_string())
+        )],
+        "the money is booked for the operator to refund"
     );
 }
 

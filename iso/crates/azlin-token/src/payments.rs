@@ -40,6 +40,14 @@ pub const REFUNDED_ON_REQUEST: &str = "refunded on the operator's request";
 /// The action `payments accept` records: the loss of one period is accepted (§18.2).
 pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
 
+/// The action of a `paid` event that is a second payment of a checkout paid already (the payer paid
+/// in a session a surface switch had replaced as well as in the new one, REVIEW28-delta
+/// MONEY-APPS-6): the books hold the money, the operator refunds that payment. The checkout stays
+/// approved until the refunds reach what was paid in all - this payment's amount counts in
+/// [`record_reversal`]'s threshold.
+pub const LATE_SECOND_PAYMENT: &str =
+    "a second payment of a checkout that was paid already: refund it";
+
 /// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
 pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
 
@@ -1628,10 +1636,13 @@ pub async fn record_reversal<H: HttpPost>(
             .push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref.clone(), action]))
             .extend(fx_row(fx.currency, amount, fx.eur_cents, day))
             // a refund of a part (goodwill) leaves the checkout paid until the refunds together
-            // reach its amount (this one counted); every other reversal reverses it
+            // reach its amount (this one counted); every other reversal reverses it. A second
+            // payment booked for the checkout (LATE_SECOND_PAYMENT) raises that amount by its own:
+            // refunding the payment the payer made twice leaves the checkout, and the months the
+            // payer paid once, as they were (MONEY-APPS-6)
             .push(Stmt::new(
-                "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'refund') >= amount_cents)",
-                args![checkout, kind, checkout],
+                "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'refund') >= amount_cents + (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'paid' and action = ?))",
+                args![checkout, kind, checkout, checkout, LATE_SECOND_PAYMENT],
             ));
         match svc.db.commit(&tx).await {
             Ok(_) => return Ok(()),
