@@ -134,6 +134,16 @@ const PROPOSE_WAIT: Duration = Duration::from_secs(10);
 /// upgrade is read at its new word within this long ([`protocol_loop`]).
 const SPOKE_EVERY: Duration = Duration::from_secs(15);
 
+/// A round of questions is never started closer than this to the one before it, whoever asks
+/// for it: a write that finds a member without a word asks the loop for a round at once
+/// ([`Words::kick`]) instead of waiting for [`SPOKE_EVERY`], and a member that is down and never
+/// answered costs one connect attempt per this long, off the write path.
+const MIN_ROUND_GAP: Duration = Duration::from_secs(3);
+
+/// While the group's membership is unread (no core runs, or it has not reported yet) the loop
+/// looks again after this long: there is nobody to ask until it is.
+const UNREAD_RETRY: Duration = Duration::from_secs(1);
+
 /// The kv key of the Raft log's store that keeps [`Words`] across restarts (REVIEW28 B5-1): in
 /// the log, which both log copies carry, so the words need no file of their own.
 const PROTOCOLS_KEY: &str = "member_protocols";
@@ -156,6 +166,58 @@ pub struct Word {
     pub addr: String,
 }
 
+/// What this node knows of its group's membership (REVIEW28-delta X-DELTA-NODE-DATA-3). An empty
+/// membership is not "a group of nobody": openraft's metrics hold an empty one until a core has
+/// reported, and a node whose core did not start has none at all. Read as a group, it made the
+/// protocol gate pass with no member to ask and made a round of questions drop every word the
+/// node had kept (the members "left"), so the words of a node whose core could not start were
+/// erased and the off-site restore fell back to the commit that leaves ST-34's window open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Membership {
+    /// A running core reported a membership and it names this node: every member (voters and
+    /// learners, each of which applies the log) with the address it has now.
+    Read(BTreeMap<u64, String>),
+    /// No membership was read: nothing is asked, no kept word is dropped, no gate opens.
+    Unread(Unread),
+}
+
+/// Why no membership was read ([`Membership::Unread`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// No core runs here: the start failed and the node waits to start it again (B5-4).
+    NoCore,
+    /// A core runs and holds no membership: it has not reported yet (openraft's watch starts with
+    /// an empty one), or this node has no log and no leader has added it.
+    Empty,
+    /// The membership the core holds does not name this node: it is not one of the group.
+    NotAMember,
+}
+
+impl Unread {
+    /// Why, for a refusal's text.
+    fn why(self) -> &'static str {
+        match self {
+            Unread::NoCore => "no Raft core runs on this node",
+            Unread::Empty => "its core has reported no membership yet",
+            Unread::NotAMember => "the membership its core holds does not name this node",
+        }
+    }
+}
+
+impl Membership {
+    /// The membership a core holds (`nodes`: id and address, voters and learners) for the node
+    /// `me`, or why it is not one to act on.
+    pub(crate) fn of(me: u64, nodes: BTreeMap<u64, String>) -> Membership {
+        if nodes.is_empty() {
+            Membership::Unread(Unread::Empty)
+        } else if !nodes.contains_key(&me) {
+            Membership::Unread(Unread::NotAMember)
+        } else {
+            Membership::Read(nodes)
+        }
+    }
+}
+
 /// The Raft protocol each member of the group last answered (REVIEW28 B5-1). The gate refuses an
 /// entry a member could not read, and a member nobody heard speaks the base protocol: a leader
 /// that had not heard a member that was down treated it as a base-protocol node for as long as it
@@ -163,8 +225,9 @@ pub struct Word {
 /// protocol 6 and 7 entry stayed off: request ids, paged purges, keep-k marks, the customers'
 /// point-in-time restores. Now a member's word is kept until it says another, learned on every
 /// node and kept across restarts, and a failed ping erases nothing. A member that left the group,
-/// or answers from another address (a replacement took its id), starts unknown again. A member
-/// nobody ever heard stays the base protocol: the gate never opens on a guess.
+/// or answers from another address (a replacement took its id), starts unknown again, which is
+/// judged only against a membership that was read ([`Membership`]). A member nobody ever heard
+/// stays the base protocol: the gate never opens on a guess.
 pub struct Words {
     kept: std::sync::Mutex<BTreeMap<u64, Word>>,
     log: LogStore,
@@ -175,6 +238,11 @@ pub struct Words {
     round: tokio::sync::Mutex<()>,
     /// When a refusal for a member nobody heard was last said (unix seconds).
     told_at: AtomicI64,
+    /// A write found a member without a word: the loop asks now rather than at its next turn
+    /// ([`MIN_ROUND_GAP`] still holds it back from asking more often).
+    kick: Arc<tokio::sync::Notify>,
+    /// When the last round of questions ended, whoever ran it.
+    last_round: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Words {
@@ -197,7 +265,24 @@ impl Words {
             asked: AtomicBool::new(false),
             round: tokio::sync::Mutex::new(()),
             told_at: AtomicI64::new(0),
+            kick: Arc::new(tokio::sync::Notify::new()),
+            last_round: std::sync::Mutex::new(None),
         }
+    }
+
+    /// A round just ended.
+    fn round_ended(&self) {
+        *self.last_round.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(tokio::time::Instant::now());
+    }
+
+    /// How much longer until a round may start: none once [`MIN_ROUND_GAP`] has passed since the
+    /// last one (or none ran).
+    fn hold(&self) -> Option<Duration> {
+        let last = (*self.last_round.lock().unwrap_or_else(|p| p.into_inner()))?;
+        MIN_ROUND_GAP
+            .checked_sub(last.elapsed())
+            .filter(|left| !left.is_zero())
     }
 
     /// `id` answered `said` from `addr`: its word, up or down (an operator's rollback is followed
@@ -254,13 +339,13 @@ impl Words {
     }
 }
 
-/// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
-/// the core keeps stopping, so writes come back within half a minute of the cause going away.
 /// How long the first start of a core may take before the node stays up without one and
 /// tries again: `Raft::new` can wait inside openraft's start for a snapshot that has no room.
 const START_WAIT: Duration = Duration::from_secs(60);
 /// What a call that needs the core answers while none runs.
 const NO_CORE: &str = "this node's Raft is not running";
+/// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
+/// the core keeps stopping, so writes come back within half a minute of the cause going away.
 const RESTART_FIRST: Duration = Duration::from_secs(2);
 const RESTART_MAX: Duration = Duration::from_secs(30);
 /// A core that ran this long without stopping starts the pauses from the first again.
@@ -563,7 +648,10 @@ impl RaftNode {
             no_votes_until,
         });
         tokio::spawn(keep_running(Arc::downgrade(&node), first));
-        tokio::spawn(protocol_loop(Arc::downgrade(&node)));
+        tokio::spawn(protocol_loop(
+            Arc::downgrade(&node),
+            node.words.kick.clone(),
+        ));
         Ok(node)
     }
 
@@ -745,20 +833,37 @@ impl RaftNode {
         self.gate_for(need).await.is_ok()
     }
 
-    /// The members as this node's membership has them, each with its address.
-    fn member_addrs(&self) -> BTreeMap<u64, String> {
-        self.metrics()
-            .membership_config
-            .nodes()
-            .map(|(id, n)| (*id, n.addr.clone()))
-            .collect()
+    /// The group's membership as this node's core holds it, each member with its address; or why
+    /// there is none to act on ([`Membership`]).
+    pub(crate) fn membership(&self) -> Membership {
+        let Some(raft) = self.handle() else {
+            return Membership::Unread(Unread::NoCore);
+        };
+        // the watch's guard is let go at the end of the statement
+        let config = raft.metrics().borrow().membership_config.clone();
+        Membership::of(
+            self.id,
+            config
+                .nodes()
+                .map(|(id, n)| (*id, n.addr.clone()))
+                .collect(),
+        )
+    }
+
+    /// Whether a core runs here: a node whose start failed has none until it starts again.
+    pub fn has_core(&self) -> bool {
+        self.handle().is_some()
     }
 
     /// One round of questions: every other member is asked at once (3 s at most), a member that
     /// answers has its word kept, one that does not keeps the word it had, the words of ids that
-    /// left are dropped. The caller holds the round's lock.
-    async fn ask_round(&self) {
-        let members = self.member_addrs();
+    /// left are dropped. The caller holds the round's lock. Whether a membership was read: on one
+    /// that was not (no core runs, it has not reported yet) nobody is asked and no kept word is
+    /// dropped or written over (X-DELTA-NODE-DATA-3).
+    async fn ask_round(&self) -> bool {
+        let Membership::Read(members) = self.membership() else {
+            return false;
+        };
         let others: Vec<(u64, String)> = members
             .iter()
             .filter(|(id, _)| **id != self.id)
@@ -781,12 +886,15 @@ impl RaftNode {
         if !others.is_empty() {
             self.words.asked.store(true, Ordering::SeqCst);
         }
+        self.words.round_ended();
+        true
     }
 
-    /// A round of questions now, one at a time ([`Words::round`]).
-    async fn ask_members(&self) {
+    /// A round of questions now, one at a time ([`Words::round`]). Whether a membership was read
+    /// ([`Self::ask_round`]).
+    async fn ask_members(&self) -> bool {
         let _one = self.words.round.lock().await;
-        self.ask_round().await;
+        self.ask_round().await
     }
 
     /// The first question of a process: callers that find no round asked wait for the one that
@@ -807,7 +915,17 @@ impl RaftNode {
             return Ok(());
         }
         self.ensure_asked().await;
-        let members = self.member_addrs();
+        let members = match self.membership() {
+            Membership::Read(members) => members,
+            // a membership that was not read is not a group of nobody, for which every entry
+            // would pass: nothing can be said to speak it (X-DELTA-NODE-DATA-3)
+            Membership::Unread(why) => {
+                return Err(format!(
+                    "this entry needs Raft protocol {need} and this node has not read its group's membership ({}): it is refused until it has",
+                    why.why()
+                ));
+            }
+        };
         let verdict = azlin_proto::raft::protocol_gate(need, members.keys().copied(), |id| {
             if id == self.id {
                 return Some(azlin_proto::raft::PROTOCOL);
@@ -820,8 +938,9 @@ impl RaftNode {
         verdict
     }
 
-    /// Says, at most once a minute, which members nobody has heard: their entries wait, and the
-    /// refusal text blames an upgrade that may not be missing.
+    /// Asks the loop for a round now (a member nobody has heard may be one just added), without
+    /// this write waiting for it, and says, at most once a minute, which members nobody has
+    /// heard: their entries wait, and the refusal text blames an upgrade that may not be missing.
     fn say_unheard(&self, need: u32, members: &BTreeMap<u64, String>) {
         let unheard: Vec<u64> = members
             .iter()
@@ -831,6 +950,7 @@ impl RaftNode {
         if unheard.is_empty() {
             return;
         }
+        self.words.kick.notify_one();
         let t = crate::util::now();
         let last = self.words.told_at.load(Ordering::Relaxed);
         if t.saturating_sub(last) < 60
@@ -931,20 +1051,44 @@ impl RaftNode {
 
 /// Asks the members which Raft protocol they speak, at once and every [`SPOKE_EVERY`], on every
 /// node whether it leads or not (REVIEW28 B5-1): a follower that wins the election after the
-/// leader's machine died already knows what the others said. Ends when the node is dropped or
-/// shut down.
-async fn protocol_loop(node: std::sync::Weak<RaftNode>) {
+/// leader's machine died already knows what the others said. A write that finds a member without
+/// a word asks for the next round now (`kick`); two rounds are never closer than
+/// [`MIN_ROUND_GAP`], and while the membership is unread (no core, or no report yet) the loop
+/// looks again after [`UNREAD_RETRY`] and asks nobody (X-DELTA-NODE-DATA-3). Ends when the node
+/// is dropped or shut down.
+async fn protocol_loop(node: std::sync::Weak<RaftNode>, kick: Arc<tokio::sync::Notify>) {
+    use futures::FutureExt;
     loop {
-        {
+        // the node is held only while it is looked at, never across the pause
+        let (pause, kickable) = {
             let Some(n) = node.upgrade() else {
                 return;
             };
             if n.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            n.ask_members().await;
+            match n.words.hold() {
+                Some(left) => (left, false),
+                None => {
+                    if n.ask_members().await {
+                        // a request made before or during the round is answered by it (whether
+                        // one was stored is of no interest, nothing failed)
+                        let _ = kick.notified().now_or_never();
+                        (SPOKE_EVERY, true)
+                    } else {
+                        (UNREAD_RETRY, false)
+                    }
+                }
+            }
+        };
+        if kickable {
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                () = kick.notified() => {}
+            }
+        } else {
+            tokio::time::sleep(pause).await;
         }
-        tokio::time::sleep(SPOKE_EVERY).await;
     }
 }
 
@@ -1271,7 +1415,8 @@ mod tests {
 
     /// Node 1 of a group of `members` on a log and a meta.db in `dir`; the other members have no
     /// pin, so the real ping fails and the tests script the answers. Returns once the node
-    /// sees the members.
+    /// sees the members and has asked them once (the real ping, which fails): the loop's next
+    /// round is then [`MIN_ROUND_GAP`] away at the soonest.
     async fn group_of(dir: &std::path::Path, members: &[(u64, &str)]) -> Arc<RaftNode> {
         let log = LogStore::open(&dir.join("raft.db")).unwrap();
         let sm = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
@@ -1287,15 +1432,15 @@ mod tests {
         .await
         .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while node.member_addrs().len() < members.len() {
+        while !matches!(node.membership(), Membership::Read(m) if m.len() >= members.len()) {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "the node never saw its members"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        // the first round of this process (the real ping, which fails) has run
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // the first round of this process (the real ping, which fails)
+        assert!(node.ask_members().await, "the membership was read");
         node
     }
 
@@ -1442,6 +1587,259 @@ mod tests {
             let _ = node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        node.shutdown().await;
+    }
+
+    /// The core of `node`, taken out: the node is as `restart` leaves one whose core did not start
+    /// (B5-4). Put it back with [`put_core`].
+    fn take_core(node: &RaftNode) -> Option<Raft<TypeConfig>> {
+        node.raft.write().unwrap().take()
+    }
+
+    fn put_core(node: &RaftNode, core: Option<Raft<TypeConfig>>) {
+        *node.raft.write().unwrap() = core;
+    }
+
+    /// A node whose start has no core, reached the way B5-4 reaches it: a one-node group whose
+    /// last committed entry a full meta disk cannot apply, so `Raft::new` fails at the next start
+    /// and the node stays up without one. `between` runs on the log after the first node is gone
+    /// and before the second starts. Returns the second node, its log and its state machine (the
+    /// disk is still full: lift it with `pragma max_page_count = 1073741823`).
+    async fn started_without_a_core(
+        dir: &std::path::Path,
+        between: impl FnOnce(&LogStore),
+    ) -> (Arc<RaftNode>, LogStore, StateMachine) {
+        let log = LogStore::open(&dir.join("raft.db")).unwrap();
+        let sm = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
+        let node = RaftNode::start(
+            1,
+            RaftNode::config(true),
+            test_net(),
+            log.clone(),
+            sm.clone(),
+        )
+        .await
+        .unwrap();
+        node.initialize(BTreeMap::from([(1, BasicNode::new("127.0.0.1:1"))]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !node.is_leader().await {
+            assert!(tokio::time::Instant::now() < deadline, "no leader");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let r = node.propose_to_log(put("k1", 10)).await;
+        assert!(matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        let pages: i64 = {
+            let db = sm.lock();
+            let pages: i64 = db
+                .conn
+                .query_row("pragma page_count", [], |r| r.get(0))
+                .unwrap();
+            db.conn
+                .execute_batch(&format!("pragma max_page_count = {pages}"))
+                .unwrap();
+            pages
+        };
+        let r = node.propose_to_log(put("k2", 256 << 10)).await;
+        assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        node.shutdown().await;
+        drop(node);
+        between(&log);
+        // a fresh state machine over the same files (the first one's fence moved on), still full
+        let sm2 = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
+        sm2.lock()
+            .conn
+            .execute_batch(&format!("pragma max_page_count = {pages}"))
+            .unwrap();
+        let node = RaftNode::start(
+            1,
+            RaftNode::config(true),
+            test_net(),
+            log.clone(),
+            sm2.clone(),
+        )
+        .await
+        .expect("the node starts without a core instead of failing");
+        (node, log, sm2)
+    }
+
+    /// REVIEW28-delta X-DELTA-NODE-DATA-3: a node without a Raft core (B5-4: its start failed)
+    /// held the empty membership of `Metrics::new_initial`, took every member for gone, dropped
+    /// every word it had kept and wrote the empty set over them; the off-site restore then fell
+    /// back to the commit without PutIfAbsent (ST-34: a key a client deleted can come back). A
+    /// membership that was not read is not a group of nobody: nobody is asked, nothing kept is
+    /// dropped. (RED not run: on the old code the round drops member 2's word and
+    /// `Words::load` afterwards has none.)
+    #[tokio::test]
+    async fn review28_delta_node_data_3_a_node_without_a_core_keeps_the_words_it_kept() {
+        let proto = azlin_proto::raft::PROTOCOL;
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        node.set_asker(move |id| (id == 2).then_some(proto));
+        assert!(node.ask_members().await);
+        assert_eq!(
+            Words::load(&node.log).word(2, "127.0.0.1:2"),
+            Some(proto),
+            "kept before the core went"
+        );
+        let core = take_core(&node);
+        assert_eq!(node.membership(), Membership::Unread(Unread::NoCore));
+        assert!(
+            !node.ask_members().await,
+            "a round on no membership asks nobody"
+        );
+        assert_eq!(
+            node.words.word(2, "127.0.0.1:2"),
+            Some(proto),
+            "the word in memory"
+        );
+        assert_eq!(
+            Words::load(&node.log).word(2, "127.0.0.1:2"),
+            Some(proto),
+            "the word in the log's store: a node without a core wrote the empty set over it"
+        );
+        put_core(&node, core);
+        assert!(
+            node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
+            "the word was still there when the core came back"
+        );
+        node.shutdown().await;
+    }
+
+    /// X-DELTA-NODE-DATA-3, the gate's site: `protocol_gate` over no member passes (every one of
+    /// zero speaks the protocol), so a node that had read no membership said it could log an entry
+    /// of any protocol. It refuses, and says why.
+    #[tokio::test]
+    async fn review28_delta_node_data_3_the_gate_refuses_a_membership_it_has_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        node.set_asker(|_| Some(azlin_proto::raft::PROTOCOL));
+        assert!(node.ask_members().await);
+        assert!(node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await);
+        let core = take_core(&node);
+        assert!(
+            !node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
+            "no core, no membership, no gate open"
+        );
+        let why = node
+            .gate_for(azlin_proto::raft::KEEP_K_PROTOCOL)
+            .await
+            .unwrap_err();
+        assert!(
+            why.contains("has not read its group's membership") && why.contains("no Raft core"),
+            "{why}"
+        );
+        assert!(
+            node.gate_for(azlin_proto::raft::PROTOCOL_BASE)
+                .await
+                .is_ok(),
+            "an entry of the base protocol needs no gate"
+        );
+        put_core(&node, core);
+        node.shutdown().await;
+    }
+
+    /// X-DELTA-NODE-DATA-3, the classification: an empty membership (openraft's watch holds one
+    /// until the core's first report, and a node with no log has none) and one that does not name
+    /// this node are not a group to ask or to judge a gate over.
+    #[test]
+    fn review28_delta_node_data_3_an_empty_membership_is_not_a_group_of_nobody() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            Membership::of(1, none),
+            Membership::Unread(Unread::Empty),
+            "the metrics of a core that has not reported"
+        );
+        let others = BTreeMap::from([(2, "10.0.0.2:7000".to_string())]);
+        assert_eq!(
+            Membership::of(1, others),
+            Membership::Unread(Unread::NotAMember)
+        );
+        let group = BTreeMap::from([
+            (1, "10.0.0.1:7000".to_string()),
+            (2, "10.0.0.2:7000".to_string()),
+        ]);
+        assert_eq!(
+            Membership::of(1, group.clone()),
+            Membership::Read(group),
+            "a learner or a voter that names this node is read"
+        );
+        // what the old code did with the empty one: the gate over no member passes
+        assert!(
+            azlin_proto::raft::protocol_gate(azlin_proto::raft::PROPOSED_PROTOCOL, [], |_| None)
+                .is_ok(),
+            "why an unread membership must never reach the gate"
+        );
+    }
+
+    /// X-DELTA-NODE-DATA-3, the start's site: a start that has no core (an entry a full disk
+    /// cannot apply) runs the protocol loop at once, and its first round read the empty
+    /// membership and wrote `{}` over the words in the log's store. The words survive it, and
+    /// the gate refuses meanwhile. (RED not run: the old loop's first round drops them.)
+    #[tokio::test]
+    async fn review28_delta_node_data_3_a_start_without_a_core_leaves_the_words_in_the_store() {
+        let proto = azlin_proto::raft::PROTOCOL;
+        let dir = tempfile::tempdir().unwrap();
+        let (node, log, sm) = started_without_a_core(dir.path(), |log| {
+            // what an earlier process of this node kept of member 2
+            let words = BTreeMap::from([(
+                2u64,
+                Word {
+                    protocol: azlin_proto::raft::PROTOCOL,
+                    addr: "127.0.0.1:2".into(),
+                },
+            )]);
+            log.set_kv(PROTOCOLS_KEY, &serde_json::to_vec(&words).unwrap())
+                .unwrap();
+        })
+        .await;
+        assert!(!node.has_core());
+        // the loop's first turn has run
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            Words::load(&log).word(2, "127.0.0.1:2"),
+            Some(proto),
+            "a start without a core wrote the empty set over the words"
+        );
+        assert!(!node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await);
+        node.shutdown().await;
+        drop(sm);
+    }
+
+    /// X-DELTA-NODE-DATA-3, the other half of the fix: a write that finds a member nobody has
+    /// heard (one just added) asks the loop for a round at once, and the round comes within
+    /// [`MIN_ROUND_GAP`] and not at the next turn, [`SPOKE_EVERY`] away. The write does not wait
+    /// for it. (RED not run: the old loop sleeps its whole turn.)
+    #[tokio::test]
+    async fn review28_delta_node_data_3_a_member_nobody_heard_is_asked_at_once() {
+        let proto = azlin_proto::raft::PROTOCOL;
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        node.set_asker(|_| None);
+        assert!(node.ask_members().await);
+        let started = tokio::time::Instant::now();
+        assert!(
+            !node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
+            "member 2 was never heard"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the write waited for a round"
+        );
+        // it answers from now on
+        node.set_asker(move |id| (id == 2).then_some(proto));
+        let deadline = tokio::time::Instant::now() + SPOKE_EVERY / 2;
+        loop {
+            if node.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no round came before the loop's next turn ({SPOKE_EVERY:?} after the last)"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         node.shutdown().await;
     }
 
