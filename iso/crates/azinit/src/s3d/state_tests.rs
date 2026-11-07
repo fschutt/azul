@@ -1160,3 +1160,171 @@ fn rf20_whichever_disk_is_the_home_the_memory_of_all_three_is_joined() {
         );
     }
 }
+
+// ---- ARCH28 AR6 G3: every registry row has a writer that is run ----------------------------------
+
+/// How a test writes one row of the registry.
+enum Writes {
+    /// This test runs the writer into a home.
+    Here(fn(&StateHome)),
+    /// The test of the module that owns the writer does, under this name.
+    InTest(&'static str),
+}
+
+/// The writer of each registry row, one arm per row and no `_` arm: a row added to the registry
+/// does not compile here until it says how it is written, so a hand-kept list of the writers
+/// (floor, audit, TLS key, off-site, events, dns: the `Handovers` writer was missing from it) cannot
+/// fall behind the table.
+fn writes(f: StateFile) -> Writes {
+    use crate::s3d::offsite::Offsite;
+    use crate::util::durable::{Durable, DurableFile};
+    match f {
+        StateFile::ControlCache
+        | StateFile::ControlSticky
+        | StateFile::MasterPins
+        | StateFile::MasterGenerations => {
+            Writes::InTest("k1_2_the_control_plane_writes_only_registry_files_in_the_state_home")
+        }
+        StateFile::ClusterMap | StateFile::MapPins | StateFile::MapKeys => {
+            Writes::InTest("k1_2_the_map_state_writes_only_registry_files_in_the_state_home")
+        }
+        StateFile::PgEngine | StateFile::PgMaps => {
+            Writes::InTest("k1_2_the_pg_engine_writes_only_registry_files_in_the_state_home")
+        }
+        StateFile::ReleaseFloor => Writes::Here(|home| {
+            let path = home.file(StateFile::ReleaseFloor);
+            let mut floor = crate::s3d::release_floor::Floor::load(&path);
+            floor.ran("2026.10.31");
+            floor.save(&path).unwrap();
+        }),
+        StateFile::Audit => Writes::Here(|home| {
+            crate::s3d::repair::write_last_pass(&home.file(StateFile::Audit), 5).unwrap();
+        }),
+        StateFile::TlsKey => Writes::Here(|home| {
+            crate::s3d::tls_node::load_or_make_key(&home.file(StateFile::TlsKey)).unwrap();
+        }),
+        StateFile::OffsiteTried => Writes::Here(|home| {
+            let o = Offsite::kept_in(Some(home.file(StateFile::OffsiteTried)));
+            o.tried.lock().unwrap().insert(
+                [1; 16],
+                crate::s3d::offsite::Asked {
+                    at: 1,
+                    outcome: crate::s3d::offsite::Outcome::Gone,
+                },
+            );
+            o.save_tried();
+        }),
+        StateFile::OffsiteRestore => Writes::Here(|home| {
+            Offsite::kept_in(None)
+                .with_restore_file(home.file(StateFile::OffsiteRestore))
+                .set_restore(azlin_proto::admin_doc::RestoreState::Failed {
+                    error: "a restore that stopped".into(),
+                });
+        }),
+        StateFile::EventsUnsent => Writes::Here(|home| {
+            let mut q = crate::s3d::status::EventQueue::new();
+            q.push(crate::util::logging::Event {
+                at: 1,
+                level: log::Level::Warn,
+                kind: "test".into(),
+                message: "not sent before the stop".into(),
+            });
+            assert_eq!(q.save(&home.file(StateFile::EventsUnsent)).unwrap(), 1);
+        }),
+        StateFile::DnsCache => Writes::Here(|home| {
+            let dns = crate::util::dns::NodeResolver::with_options(
+                Vec::new(),
+                Some(home.file(StateFile::DnsCache)),
+                crate::util::dns::Options::default(),
+            );
+            assert_eq!(dns.forget_request("gone.example", 5), Some(false));
+        }),
+        StateFile::GcDone => Writes::Here(|home| {
+            crate::s3d::gc::save_done(
+                &home.file(StateFile::GcDone),
+                &crate::s3d::gc::Dropped::default(),
+            )
+            .unwrap();
+        }),
+        StateFile::LeaderJobs => Writes::Here(|home| {
+            crate::s3d::leader_jobs::LeaderJobs::load(Some(home.file(StateFile::LeaderJobs)))
+                .ran("cold_export", 1);
+        }),
+        StateFile::FrozenGenerations => Writes::Here(|home| {
+            let (frozen, problem) = Durable::<std::collections::BTreeMap<String, i64>>::load(
+                Some(DurableFile::new(home.file(StateFile::FrozenGenerations))),
+                1 << 20,
+            );
+            assert_eq!(problem, None);
+            let ((), saved) = frozen.update(|m| {
+                m.insert("drive-a".into(), 3);
+            });
+            saved.unwrap();
+        }),
+        StateFile::Handovers => Writes::Here(|home| {
+            let (handovers, problem) = Durable::<crate::s3d::upgrade::Handovers>::load(
+                Some(DurableFile::new(home.file(StateFile::Handovers))),
+                1 << 20,
+            );
+            assert_eq!(problem, None);
+            let ((), saved) = handovers.update(|h| h.record("2026.11.1", UnixSecs::new(5)));
+            saved.unwrap();
+        }),
+    }
+}
+
+/// AR6 G3 (K1-2): the writers of the state home were a hand-listed set, so a new one (`Handovers`)
+/// was in none of the checks. Every registry row now names its writer ([`writes`], exhaustive);
+/// each one run here writes its own registry file into a fresh home and nothing else (no stray
+/// file, no other row's file); a row whose writer another module's test runs names that test, and
+/// the test is there. (RED not run: it fails when a writer writes a name the registry lacks, a
+/// second row's file, or no file; a new row does not compile until it is listed.)
+#[test]
+fn ar6_g3_every_registry_row_has_a_writer_that_writes_its_file_and_nothing_else() {
+    let mut named: Vec<&str> = Vec::new();
+    for f in StateFile::ALL {
+        match writes(f) {
+            Writes::Here(write) => {
+                let d = tempfile::tempdir().unwrap();
+                let home = StateHome::at(d.path());
+                write(&home);
+                assert!(
+                    home.file(f).exists(),
+                    "{f:?}: its writer wrote no {}",
+                    f.name()
+                );
+                let others: Vec<StateFile> = StateFile::ALL
+                    .into_iter()
+                    .filter(|g| *g != f && home.file(*g).exists())
+                    .collect();
+                assert_eq!(
+                    others,
+                    Vec::<StateFile>::new(),
+                    "{f:?}'s writer wrote other rows' files"
+                );
+                assert_eq!(
+                    unregistered_files(d.path()),
+                    Vec::<String>::new(),
+                    "{f:?}'s writer wrote a file the registry lacks"
+                );
+            }
+            Writes::InTest(name) => named.push(name),
+        }
+    }
+    // the named tests are tests of this crate
+    use azlin_proto::pins::gate::{self, Root};
+    let files = gate::files(&[Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    }]);
+    named.sort_unstable();
+    named.dedup();
+    assert!(!named.is_empty());
+    for name in named {
+        let needle = format!("fn {name}(");
+        assert!(
+            files.iter().any(|f| f.source.contains(&needle)),
+            "{name}: no such test in iso/crates/azinit/src"
+        );
+    }
+}
