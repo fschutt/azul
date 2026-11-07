@@ -77,7 +77,7 @@ fn record_floor(esp: &Path, version: &str) -> Result<(), String> {
         return Ok(());
     }
     let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-    crate::util::durable::DurableFile::new(&esp.join(FLOOR_FILE))
+    crate::util::durable::DurableFile::new(esp.join(FLOOR_FILE))
         .replace(format!("{version}\n").as_bytes())
         .map_err(|e| e.to_string())
 }
@@ -440,18 +440,18 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
             .and_then(|_| {
-                crate::util::durable::DurableFile::new(&slot_dir.join(SLOT_KERNEL)).replace(&bytes)
+                crate::util::durable::DurableFile::new(slot_dir.join(SLOT_KERNEL)).replace(&bytes)
             })
             .and_then(|_| {
-                crate::util::durable::DurableFile::new(&slot_dir.join(SLOT_VERSION))
+                crate::util::durable::DurableFile::new(slot_dir.join(SLOT_VERSION))
                     .replace(format!("{version}\n").as_bytes())
             })
             .and_then(|_| {
-                crate::util::durable::DurableFile::new(&esp.join(PENDING_EVIDENCE))
+                crate::util::durable::DurableFile::new(esp.join(PENDING_EVIDENCE))
                     .replace(pending_evidence.as_bytes())
             })
             .and_then(|_| {
-                crate::util::durable::DurableFile::new(&esp.join("pending"))
+                crate::util::durable::DurableFile::new(esp.join("pending"))
                     .replace(format!("{next}\n{version}\n").as_bytes())
             });
         drop(hold);
@@ -645,7 +645,7 @@ const PROMOTED_FILE: &str = "promoted";
 fn record_promotion(esp: &Path, slot: &str, version: &str) -> Result<(), String> {
     let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
     let line = format!("{} {slot} {version}\n", crate::util::now());
-    crate::util::durable::DurableFile::new(&esp.join(PROMOTED_FILE))
+    crate::util::durable::DurableFile::new(esp.join(PROMOTED_FILE))
         .replace(line.as_bytes())
         .map_err(|e| e.to_string())
 }
@@ -722,7 +722,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     });
     let record = |to: &str| -> Result<(), String> {
         let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-        crate::util::durable::DurableFile::new(&esp.join(ROLLBACK_FILE))
+        crate::util::durable::DurableFile::new(esp.join(ROLLBACK_FILE))
             .replace(format!("{now} {cur} {to}\n").as_bytes())
             .map_err(|e| e.to_string())
     };
@@ -931,7 +931,7 @@ fn record_evidence_with(esp: &Path, rw: &EspRw) -> Result<(), String> {
             .as_deref()
             .is_none_or(|h| azlin_proto::release::is_downgrade(h, f));
         if higher {
-            crate::util::durable::DurableFile::new(&esp.join(IMAGE_FLOOR_FILE))
+            crate::util::durable::DurableFile::new(esp.join(IMAGE_FLOOR_FILE))
                 .replace(format!("{f}\n").as_bytes())
                 .map_err(|e| e.to_string())?;
         }
@@ -939,7 +939,7 @@ fn record_evidence_with(esp: &Path, rw: &EspRw) -> Result<(), String> {
     if let Some(doc) = v.get("approvers").and_then(serde_json::Value::as_str) {
         let set = azlin_proto::approval::ApproverSet::parse(doc)?;
         if held.approvers.as_ref().is_none_or(|h| h.seq < set.seq) {
-            crate::util::durable::DurableFile::new(&esp.join(APPROVERS_FILE_ESP))
+            crate::util::durable::DurableFile::new(esp.join(APPROVERS_FILE_ESP))
                 .replace(doc.as_bytes())
                 .map_err(|e| e.to_string())?;
         }

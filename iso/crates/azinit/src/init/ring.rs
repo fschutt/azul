@@ -285,7 +285,7 @@ impl Store {
 
     pub fn write_status(&self, json: &str) -> std::io::Result<()> {
         real_dir(&self.dir)?;
-        crate::util::durable::DurableFile::new(&self.dir.join(STATUS_FILE)).replace(json.as_bytes())
+        crate::util::durable::DurableFile::new(self.dir.join(STATUS_FILE)).replace(json.as_bytes())
     }
 }
 

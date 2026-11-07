@@ -361,7 +361,7 @@ impl Supervisor {
             self.failures = 0;
         }
         self.failures = self.failures.saturating_add(1);
-        let exit = status.exit_status().and_then(|c| i32::try_from(c).ok());
+        let exit = status.exit_status();
         let counted = self
             .crashes
             .record_exit(Secs::new(super::liveness::mono()), exit);

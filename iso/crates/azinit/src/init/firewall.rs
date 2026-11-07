@@ -836,7 +836,9 @@ impl Firewall {
 
 #[cfg(test)]
 mod tests {
-    use super::super::nl::{self, attrs, messages};
+    #[cfg(feature = "dev")]
+    use super::super::nl;
+    use super::super::nl::{attrs, messages};
     use super::*;
     use azlin_proto::keys::Seed;
     use azlin_proto::node_toml::{Dev, Firewall as FwCfg, Iroh, Ports, Tls};

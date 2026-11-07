@@ -737,7 +737,7 @@ impl Shipper {
                     ips.dedup();
                     let body = ips.join("\n") + "\n";
                     if let Err(e) = crate::util::durable::DurableFile::new(
-                        &Path::new(super::LOGSHIP_DIR).join(ALLOW_FILE),
+                        Path::new(super::LOGSHIP_DIR).join(ALLOW_FILE),
                     )
                     .replace(body.as_bytes())
                     {
