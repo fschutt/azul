@@ -127,7 +127,12 @@ impl Log for Logger {
             return;
         }
         let now = crate::util::now();
-        let line = format_line(now, record.level(), &self.prefix, record.args());
+        let line = format_line(
+            azlin_proto::units::UnixSecs::new(now),
+            record.level(),
+            &self.prefix,
+            record.args(),
+        );
         if self.to_stderr {
             let _ = std::io::stderr().write_all(line.as_bytes());
         }
@@ -412,10 +417,15 @@ pub fn level_of(value: Option<&str>) -> LevelFilter {
 /// One line of the log as the process prints it on stderr (init copies the lines of its children
 /// into the log ring and reads the level from the second word, [`crate::init::parse::s3d_level`]):
 /// the time, the level in five columns, the process's prefix, the text, a newline.
-pub fn format_line(now: i64, level: Level, prefix: &str, args: &std::fmt::Arguments<'_>) -> String {
+pub fn format_line(
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    level: Level,
+    prefix: &str,
+    args: &std::fmt::Arguments<'_>,
+) -> String {
     format!(
         "{} {:<5} {}{}\n",
-        azlin_proto::time::rfc3339(now),
+        azlin_proto::time::rfc3339(now.get()),
         level,
         prefix,
         args

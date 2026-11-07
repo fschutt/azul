@@ -666,7 +666,7 @@ fn firewall_peers_pair() {
 
     // 4. the kernel takes it now: the ruleset is applied with the peers s3d named
     let mut kernel = Takes::default();
-    x.settle(&peers_file, &mut kernel, 100);
+    x.settle(&peers_file, &mut kernel, Secs::new(100));
     let want = ["10.0.2.2", "10.42.0.13", "203.0.113.2", "203.0.113.4"];
     assert_eq!(
         x.firewall.peers,
@@ -701,14 +701,14 @@ fn firewall_peers_pair() {
 
     // 5. nothing changed: s3d writes nothing, init sends nothing
     leave_peers(&peers_file, &snap, 1, &mut seen);
-    x.settle(&peers_file, &mut kernel, 101);
+    x.settle(&peers_file, &mut kernel, Secs::new(101));
     assert_eq!(kernel.batches.len(), 1);
 
     // 6. one node's address changes to one of the same length, within the same second: the file is
     //    as long as it was, and init reads it
     snap.nodes[3].ipv4 = Some("203.0.113.9".into());
     leave_peers(&peers_file, &snap, 1, &mut seen);
-    x.settle(&peers_file, &mut kernel, 102);
+    x.settle(&peers_file, &mut kernel, Secs::new(102));
     assert_eq!(
         kernel.batches.len(),
         2,
@@ -723,14 +723,14 @@ fn firewall_peers_pair() {
 
     // 7. a file init refuses leaves the set as it is: nothing is sent
     std::fs::write(&peers_file, r#"{"peers": ["not an address"]}"#).expect("written by hand");
-    x.settle(&peers_file, &mut kernel, 103);
+    x.settle(&peers_file, &mut kernel, Secs::new(103));
     assert_eq!(kernel.batches.len(), 2, "a refused file changed the set");
     assert_eq!(x.firewall.status().peers, 4);
     // and the next file s3d leaves is read (a refused stamp is not remembered as read)
     snap.nodes
         .push(peer_node(5, Some("203.0.113.5"), "203.0.113.5:7000"));
     leave_peers(&peers_file, &snap, 1, &mut seen);
-    x.settle(&peers_file, &mut kernel, 104);
+    x.settle(&peers_file, &mut kernel, Secs::new(104));
     assert_eq!(kernel.batches.len(), 3);
     assert!(holds(&kernel.batches[2], "203.0.113.5"));
     assert_eq!(x.firewall.status().peers, 5);
@@ -751,7 +751,7 @@ fn firewall_peers_pair() {
         ..Default::default()
     };
     leave_peers(&peers_file, &big, 1, &mut Seen::default());
-    x.settle(&peers_file, &mut kernel, 105);
+    x.settle(&peers_file, &mut kernel, Secs::new(105));
     assert_eq!(
         x.firewall.peers.len(),
         crate::init::firewall::MAX_PEERS,
@@ -1661,6 +1661,7 @@ fn children_pair() {
     use crate::init::parse::s3d_level;
     use crate::init::supervisor::Supervisor;
     use crate::util::logging::{format_line, level_of, LOG_ENV};
+    use azlin_proto::units::UnixSecs;
     use log::{Level, LevelFilter};
     use std::path::PathBuf;
 
@@ -1737,7 +1738,7 @@ fn children_pair() {
         (Level::Trace, "debug"),
     ] {
         let line = format_line(
-            1_790_000_000,
+            UnixSecs::new(1_790_000_000),
             printed,
             "[n7] ",
             &format_args!("a message with ERROR, WARN and panicked in it ({printed})"),
@@ -1746,7 +1747,7 @@ fn children_pair() {
         assert_eq!(s3d_level(line.trim_end()), filed, "{line}");
     }
     for (word, filed) in [("ERROR", "error"), ("WARN", "warn"), ("INFO", "info")] {
-        let line = say_line(1_790_000_000, word, "shipping the log ring");
+        let line = say_line(UnixSecs::new(1_790_000_000), word, "shipping the log ring");
         assert_eq!(s3d_level(&line), filed, "{line}");
     }
     let line = error_line(&anyhow::anyhow!("node.toml: line 3").context("starting s3d"));

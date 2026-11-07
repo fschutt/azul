@@ -194,8 +194,8 @@ pub fn failing_since() -> Option<i64> {
 
 /// What a sync needs of the machine (real here; the tests' own).
 pub struct Env<'a> {
-    /// The addresses of a server name.
-    pub resolve: &'a dyn Fn(&str) -> Vec<SocketAddr>,
+    /// The addresses of a server name, or why there are none.
+    pub resolve: &'a dyn Fn(&str) -> Result<Vec<SocketAddr>, String>,
     /// Sets the clock to Unix nanoseconds.
     pub set_time: &'a dyn Fn(i128) -> std::io::Result<()>,
     /// The clock, Unix seconds.
@@ -206,12 +206,13 @@ pub struct Env<'a> {
     pub answer_within: Duration,
 }
 
-/// The addresses of `server`, port 123 (at most [`MAX_ADDRS`]).
-fn resolve(server: &str) -> Vec<SocketAddr> {
+/// The addresses of `server`, port 123 (at most [`MAX_ADDRS`]); a name that does not resolve is
+/// said, not an empty list (a node without DNS asked nobody and was silent about it).
+fn resolve(server: &str) -> Result<Vec<SocketAddr>, String> {
     (server, 123u16)
         .to_socket_addrs()
         .map(|it| it.take(MAX_ADDRS).collect())
-        .unwrap_or_default()
+        .map_err(|e| format!("{server}: {e}"))
 }
 
 /// One round: the answers of up to [`SERVERS_ASKED`] distinct addresses of `servers`, those refused
@@ -230,7 +231,14 @@ fn collect(env: &Env<'_>, servers: &[String], step: Step) -> Round {
     };
     let mut asked: Vec<IpAddr> = Vec::new();
     for server in servers {
-        for addr in (env.resolve)(server) {
+        let addrs = match (env.resolve)(server) {
+            Ok(addrs) => addrs,
+            Err(why) => {
+                round.silent.push(why);
+                continue;
+            }
+        };
+        for addr in addrs {
             if round.answers.len() >= SERVERS_ASKED {
                 return round;
             }
@@ -502,12 +510,12 @@ mod tests {
     ) -> (bool, Vec<i128>) {
         let names: Vec<String> = (0..fakes.len()).map(|i| format!("s{i}")).collect();
         let addrs: Vec<SocketAddr> = fakes.iter().map(|f| f.addr).collect();
-        let resolve = move |name: &str| -> Vec<SocketAddr> {
+        let resolve = move |name: &str| -> Result<Vec<SocketAddr>, String> {
             name.strip_prefix('s')
                 .and_then(|i| i.parse::<usize>().ok())
                 .and_then(|i| addrs.get(i).copied())
-                .into_iter()
-                .collect()
+                .map(|a| vec![a])
+                .ok_or_else(|| format!("{name}: does not resolve"))
         };
         let seen = Seen::default();
         let set_time = |ns: i128| {
@@ -529,6 +537,27 @@ mod tests {
         let ok = sync_noting(&env, state, &names, timeout);
         let set = seen.set.lock().unwrap().clone();
         (ok, set)
+    }
+
+    /// A server name that does not resolve is a server that was silent, and it is said (it was an
+    /// empty list: a node without DNS asked nobody and said nothing about it).
+    #[test]
+    fn a_server_that_does_not_resolve_is_said_as_silent() {
+        let resolve = |name: &str| -> Result<Vec<SocketAddr>, String> {
+            Err(format!("{name}: no such host"))
+        };
+        let set_time = |_: i128| Ok(());
+        let now = || 1_790_000_000i64;
+        let env = Env {
+            resolve: &resolve,
+            set_time: &set_time,
+            now: &now,
+            pause: &|| {},
+            answer_within: Duration::from_millis(10),
+        };
+        let round = collect(&env, &["pool.example.net".to_string()], Step::Boot);
+        assert!(round.answers.is_empty());
+        assert_eq!(round.silent, ["pool.example.net: no such host"]);
     }
 
     fn real_clock() -> AtomicI64 {

@@ -126,21 +126,26 @@ impl NetExtras {
         self.settle(
             Path::new(firewall::PEERS_FILE),
             &mut Kernel,
-            super::liveness::mono(),
+            azlin_proto::units::Secs::new(super::liveness::mono()),
         );
     }
 
     /// What [`NetExtras::tick`] does after its look at node.toml: the peers in `peers_file` (when
     /// the firewall is enabled and the file changed), the firewall and the VLAN retried or
     /// updated, the status written when it changed. `nf` is the kernel, `now` init's monotonic time.
-    pub(crate) fn settle(&mut self, peers_file: &Path, nf: &mut dyn firewall::Netfilter, now: u64) {
+    pub(crate) fn settle(
+        &mut self,
+        peers_file: &Path,
+        nf: &mut dyn firewall::Netfilter,
+        now: azlin_proto::units::Secs,
+    ) {
         let peers = if self.firewall.enabled {
             self.read_peers_in(peers_file)
         } else {
             None
         };
-        self.firewall.tick(peers, nf, now);
-        self.vlan.tick(now);
+        self.firewall.tick(peers, nf, now.get());
+        self.vlan.tick(now.get());
         self.write_status();
     }
 

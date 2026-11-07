@@ -451,16 +451,24 @@ fn say(level: &str, msg: &str) {
     let _ = writeln!(
         std::io::stderr(),
         "{}",
-        say_line(crate::util::now(), level, msg)
+        say_line(
+            azlin_proto::units::UnixSecs::new(crate::util::now()),
+            level,
+            msg
+        )
     );
 }
 
 /// One of logship's own lines, without its newline: the time, the level in five columns, `logship:`
 /// and the text - the shape of every line of the binary's log, which init reads the level from.
-pub(crate) fn say_line(now: i64, level: &str, msg: &str) -> String {
+pub(crate) fn say_line(
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    level: &str,
+    msg: &str,
+) -> String {
     format!(
         "{} {level:<5} logship: {msg}",
-        azlin_proto::time::rfc3339(now)
+        azlin_proto::time::rfc3339(now.get())
     )
 }
 
