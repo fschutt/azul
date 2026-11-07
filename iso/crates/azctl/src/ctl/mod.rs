@@ -45,6 +45,8 @@ pub mod env;
 pub mod eric;
 pub mod failover;
 pub mod fatimg;
+// a lock between processes on one computer (single flight of the admin-token rotation)
+pub mod file_lock;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;

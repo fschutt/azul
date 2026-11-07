@@ -6,7 +6,9 @@
 //! (`<env>/node/<name>/admin-token-next`; dev: dev.json) before the node is asked; the node persists
 //! the new hash in node.toml first and answers; azctl checks that the new token works, and only then
 //! replaces the keychain entry. Whatever leaves the outcome open keeps both, and the next run asks
-//! the node which one it takes.
+//! the node which one it takes. One rotation at a time per node and computer (a lock file in the
+//! configuration folder: the GUI's polls and a CLI run share one keychain), and a pending token
+//! the keychain cannot read stops the run instead of being made over (WO-8).
 
 use std::time::Duration;
 
@@ -18,6 +20,7 @@ use serde_json::json;
 
 use super::config::{self, secret_name, CtlConfig};
 use super::dev;
+use super::file_lock::{FileLock, NotTaken};
 use super::keychain;
 use super::ops::Ops;
 use super::out::{self, Action};
@@ -96,17 +99,50 @@ fn edit_dev_node(node: &str, change: impl FnOnce(&mut dev::DevNode)) -> anyhow::
     super::config::write_private(&dev::dev_json_path(), &serde_json::to_vec_pretty(&d)?)
 }
 
-/// A second token an unfinished rotation left for `node`.
-pub fn pending_token(env: &str, node: &str) -> Option<String> {
+/// A second token an unfinished rotation left for `node`, read three ways (WO-8): `Ok(None)` when
+/// there is none, `Err` when the store could not be read. A rotation that took a store it could
+/// not read for "no pending token" would mint a new one and keep it over the stored one - the
+/// token the node may already take - and the node would be reachable by neither.
+pub fn pending_token_read(env: &str, node: &str) -> anyhow::Result<Option<String>> {
     if super::env::Env::of(env).is_dev() {
-        let d = dev::load_dev().ok()?;
-        let nd = d.nodes.into_iter().find(|n| n.name == node)?;
-        return nd
-            .admin_token_next
+        let d = dev::load_dev()?;
+        return Ok(d
+            .nodes
+            .into_iter()
+            .find(|n| n.name == node)
+            .and_then(|nd| nd.admin_token_next)
             .filter(|t| !t.is_empty())
-            .map(|t| t.expose_owned());
+            .map(|t| t.expose_owned()));
     }
-    keychain::get(&next_name(env, node))
+    match keychain::read(&next_name(env, node)) {
+        keychain::Read::Found(t) => Ok(Some(t)),
+        keychain::Read::Absent => Ok(None),
+        keychain::Read::Failed(why) => Err(keychain::not_read("the pending admin token", &why)),
+    }
+}
+
+/// [`pending_token_read`] for a display and for a try that costs one request: none when there is
+/// none OR when it could not be read. A step that decides, or makes a token over it, reads
+/// [`pending_token_read`].
+pub fn pending_token(env: &str, node: &str) -> Option<String> {
+    pending_token_read(env, node).ok().flatten()
+}
+
+/// The lock that lets one azctl at a time on this computer rotate `node`'s admin token (WO-8,
+/// RF25). The contenders are the GUI's polls (every admin request may renew a token past a third
+/// of its life) and a `secrets rotate node-admin` of the CLI: they share one keychain and one
+/// pending token, and two rotations at once each mint a token and keep it over the other's. A
+/// file lock, not a Turso lease: the admin port must stay reachable when Turso is down.
+fn rotation_lock(env: &str, node: &str) -> anyhow::Result<FileLock> {
+    FileLock::try_named(&format!("node-admin-{env}-{node}")).map_err(|e| match e {
+        NotTaken::Held => out::err(
+            out::REFUSED,
+            format!(
+                "{node}: another azctl on this computer is rotating its admin token; try again in a moment"
+            ),
+        ),
+        NotTaken::Failed(e) => anyhow::anyhow!("{node}: the rotation lock could not be taken: {e}"),
+    })
 }
 
 /// Keeps `token` as `node`'s pending token (none: drops it).
@@ -184,9 +220,14 @@ pub async fn renew_due(ops: &Ops, n: &Node) -> anyhow::Result<()> {
 /// An expired admin token (B01): a new one, its hash sent with a renewal the keychain's token
 /// master signs for this node (the node takes no request with the old token any more). Kept
 /// pending until the node confirmed it, as a rotation.
+///
+/// One renewal at a time per node and computer ([`rotation_lock`]); a keychain that cannot say
+/// whether a token is pending stops it before a new one is made over that one.
 pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
     use azlin_proto::admin_token::{renewal_message, Renewal};
     let name = &n.name;
+    let _one_at_a_time = rotation_lock(&ops.env, name)?;
+    pending_token_read(&ops.env, name)?;
     let master = ops.ctl.token_master()?;
     let new = new_token();
     set_pending(&ops.env, name, Some(&new))?;
@@ -342,9 +383,14 @@ pub fn all_done(a: &Action, flag: &str) -> bool {
 
 /// One node: finish an interrupted rotation, else mint, ask the node, check, promote. `Ok(true)`
 /// when the old token is refused afterwards (`verified`).
+///
+/// One rotation at a time per node and computer ([`rotation_lock`], taken before anything is
+/// read), and a pending token the keychain could not read is no "none" (WO-8): the run stops with
+/// the keychain's reason instead of minting a token over the one the node may take.
 async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let name = &n.name;
-    if let Some(pending) = pending_token(env, name) {
+    let _one_at_a_time = rotation_lock(env, name)?;
+    if let Some(pending) = pending_token_read(env, name)? {
         let current_ok = match ops.admin_token(n) {
             Some(c) => takes(ops, n, &c).await == Some(true),
             None => false,
@@ -654,3 +700,7 @@ mod tests {
         assert_eq!(decide(&behind), AnchorDecision::Anchor);
     }
 }
+
+#[cfg(test)]
+#[path = "node_admin_tests.rs"]
+mod node_admin_tests;

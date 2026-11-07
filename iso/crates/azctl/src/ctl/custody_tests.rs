@@ -1644,12 +1644,14 @@ fn method_call(t: &[Tok], name: &str) -> bool {
 }
 
 /// The line (from 1) of each function in `code` that MAKES a secret (`generate(`, `random_vec(`,
-/// `random_bytes(`), STORES one (the keychain's or the secrets repo's `set`, `set_if_absent`,
-/// `update_required`, the rotation's `keep`) and reads what is stored LENIENTLY - `keychain::get`,
+/// `random_bytes(`, `new_token(`), STORES one (the keychain's or the secrets repo's `set`,
+/// `set_if_absent`, `update_required`, the rotation's `keep`, a node's `set_pending`) and reads
+/// what is stored LENIENTLY - `keychain::get`,
 /// `keychain::public`, `secrets::get`, a bare `get(`, the wrappers that fold a failed read into
-/// none (`map_key`, `own_anchor`, `jwt_seed`, `.token_master_next()`): the shape of every creator
-/// that made a key over one it could not read (X-DELTA-OPS-CMD-25). A creator reads with
-/// `keychain::read` / `secrets::read` and matches Absent, Failed and Found, or goes through
+/// none (`map_key`, `own_anchor`, `jwt_seed`, `pending_token`, `.token_master_next()`): the shape
+/// of every creator that made a key over one it could not read (X-DELTA-OPS-CMD-25; the admin
+/// token a node rotation mints is one, WO-8). A creator reads with `keychain::read` /
+/// `secrets::read` / `pending_token_read` and matches Absent, Failed and Found, or goes through
 /// `keychain::kept_or_made`, which stores nothing a lenient function can see.
 fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
     let (spans, _) = lex_spans(code);
@@ -1660,12 +1662,15 @@ fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
             continue;
         }
         let body = &toks[i..item_end(&toks, i)];
-        let makes =
-            calls(body, "generate") || calls(body, "random_vec") || calls(body, "random_bytes");
+        let makes = calls(body, "generate")
+            || calls(body, "random_vec")
+            || calls(body, "random_bytes")
+            || calls(body, "new_token");
         let stores = path_call(body, "keychain", "set")
             || path_call(body, "secrets", "set")
             || path_call(body, "secrets", "set_if_absent")
             || path_call(body, "secrets", "update_required")
+            || calls(body, "set_pending")
             || ["keep", "set", "set_if_absent", "update_required"]
                 .iter()
                 .any(|f| free_call(body, f));
@@ -1676,6 +1681,7 @@ fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
             || calls(body, "map_key")
             || calls(body, "own_anchor")
             || calls(body, "jwt_seed")
+            || calls(body, "pending_token")
             || method_call(body, "token_master_next");
         if makes && stores && lenient {
             out.push(code[..spans[i].1.start].matches('\n').count() + 1);
@@ -1694,6 +1700,9 @@ fn creator_needle() -> Needle {
             "let fresh = azlin_proto::random_vec(32);\nlet old = secrets::get(cfg, \"p\").ok();\nsecrets::set(cfg, \"p\", \"v\")?;"
                 .to_string(),
             "let key = MapKey::generate(0);\nlet have = map_key(env);\nkeep(&n, &key);".to_string(),
+            // an admin token minted over a pending one that did not read (WO-8)
+            "let new = new_token();\nif pending_token(env, n).is_none() {\n    set_pending(env, n, Some(&new))?;\n}"
+                .to_string(),
         ],
         &[
             // the strict creator: its store is inside kept_or_made
@@ -1705,6 +1714,9 @@ fn creator_needle() -> Needle {
             "let key = Seed::generate();\nkeychain::set(\"n\", &key.to_b64())?;".to_string(),
             // three arms
             "match keychain::read(\"n\") {\n    Read::Absent => keychain::set(\"n\", &Seed::generate().to_b64())?,\n    _ => {}\n}"
+                .to_string(),
+            // the pending admin token read three ways before another is made (WO-8)
+            "let new = new_token();\nif pending_token_read(env, n)?.is_none() {\n    set_pending(env, n, Some(&new))?;\n}"
                 .to_string(),
         ],
     )

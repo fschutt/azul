@@ -1,0 +1,152 @@
+//! The admin-token rotation of a node (WO-8, K2-12; ARCH28 RF25): one rotation at a time per node
+//! and computer, and a pending token the keychain could not read is no "none". The pure decisions
+//! (`after_post`, `resume`) are `keyrot_tests`'.
+
+use std::sync::Arc;
+
+use super::super::config::secret_name;
+use super::super::keychain::tests::{Counting, LOCKED};
+use super::super::out;
+use super::*;
+
+/// A run whose key store is `store`, its configuration in a folder of its own.
+fn run_in(
+    store: &Arc<Counting>,
+    dir: &std::path::Path,
+) -> (Arc<crate::ctx::Run>, crate::ctx::Entered) {
+    crate::ctx::begin(super::super::keychain::tests::run_with(store, dir))
+}
+
+/// An `Ops` over a database nobody listens on: a step that reaches it fails at once.
+fn ops() -> Ops {
+    Ops {
+        ctl: super::super::control::Ctl::with_token("libsql://127.0.0.1:1?tls=0", None, "trial"),
+        env: "trial".into(),
+        cfg: CtlConfig::default(),
+        http: super::super::testing::http_client(),
+        down_secs: azlin_proto::units::Secs::new(30),
+    }
+}
+
+fn a_node(name: &str) -> Node {
+    Node {
+        id: 1,
+        block_id: 1,
+        slot: 1,
+        name: name.into(),
+        sign_pubkey: String::new(),
+        box_pubkey: String::new(),
+        cluster_addr: String::new(),
+        public_url: String::new(),
+        desired_release: None,
+        created_at: 0,
+        ipv4: None,
+        ipv6: None,
+        site: None,
+        profile: None,
+        datacenter: None,
+    }
+}
+
+/// `n1` with a current admin token and an unfinished rotation's pending one, in `store`.
+fn n1_with_both_tokens(store: &Counting) -> (String, String) {
+    use super::super::keychain::KeyStore;
+    let (current, pending) = (current_name("trial", "n1"), next_name("trial", "n1"));
+    store.set(&current, "the-current-token").unwrap();
+    store.set(&pending, "the-pending-token").unwrap();
+    (current, pending)
+}
+
+fn refused_by_the_lock(e: &anyhow::Error) -> bool {
+    out::kind_of(e) == out::REFUSED && format!("{e:#}").contains("another azctl on this computer")
+}
+
+/// WO-8: while one run holds the rotation of `n1`, the rotation of `n1`, the renewal of its
+/// expired token and the rotation a poll starts are each refused at once - before anything is
+/// read, minted or written - and the pending token stays what it was. Another node, and another
+/// environment's node of the same name, are not held.
+#[test]
+fn wo_8_a_second_rotation_of_one_node_is_refused_while_the_first_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = run_in(&store, dir.path());
+    let (_, pending) = n1_with_both_tokens(&store);
+    let writes = store.writes();
+    let ops = ops();
+    let n1 = a_node("n1");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let first = rotation_lock("trial", "n1").expect("the first run takes it");
+    rt.block_on(async {
+        let e = rotate_one(&ops, "trial", &n1).await.expect_err("held");
+        assert!(refused_by_the_lock(&e), "{e:#}");
+        let e = renew_expired(&ops, &n1).await.expect_err("held");
+        assert!(refused_by_the_lock(&e), "{e:#}");
+        let e = renew_due(&ops, &n1).await.expect_err("held");
+        assert!(refused_by_the_lock(&e), "{e:#}");
+    });
+    assert_eq!(store.writes(), writes, "nothing written beside a held lock");
+    assert_eq!(store.held(&pending).as_deref(), Some("the-pending-token"));
+    // other nodes and other environments are other locks
+    drop(rotation_lock("trial", "n2").expect("another node"));
+    drop(rotation_lock("live", "n1").expect("another environment"));
+    // and when the first run is done, the rotation is no longer held: it goes on to the
+    // unfinished rotation's question (which token does the node take?), here unanswered
+    drop(first);
+    rt.block_on(async {
+        let e = rotate_one(&ops, "trial", &n1).await.expect_err("no node");
+        assert!(!refused_by_the_lock(&e), "{e:#}");
+        assert!(format!("{e:#}").contains("takes neither"), "{e:#}");
+    });
+    // the lock is free again after that run, however it ended
+    drop(rotation_lock("trial", "n1").expect("free after the run"));
+}
+
+/// WO-8 / the key-loss class: a pending token the keychain could not read is no "none". Before,
+/// the rotation went on as if there were none, minted a token and kept it over the stored one -
+/// the token the node may already take - and the node was reachable by neither.
+#[test]
+fn wo_8_a_pending_admin_token_that_did_not_read_is_not_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = run_in(&store, dir.path());
+    let (_, pending) = n1_with_both_tokens(&store);
+    let ops = ops();
+    let n1 = a_node("n1");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    store.lock_up_item(Some(&pending));
+    let writes = store.writes();
+    // the read says why; the display's folding read says none
+    let e = pending_token_read("trial", "n1").expect_err("not read");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(pending_token("trial", "n1"), None);
+    rt.block_on(async {
+        let e = rotate_one(&ops, "trial", &n1).await.expect_err("not read");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        assert!(!refused_by_the_lock(&e), "{e:#}");
+        let e = renew_expired(&ops, &n1).await.expect_err("not read");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    });
+    assert_eq!(
+        store.writes(),
+        writes,
+        "no token was made over the unread one"
+    );
+    assert_eq!(store.held(&pending).as_deref(), Some("the-pending-token"));
+    // read again, it is what it was; and an item that is not there is the one "none"
+    store.lock_up_item(None);
+    assert_eq!(
+        pending_token_read("trial", "n1").unwrap().as_deref(),
+        Some("the-pending-token")
+    );
+    super::super::keychain::delete(&pending).unwrap();
+    assert_eq!(pending_token_read("trial", "n1").unwrap(), None);
+    assert_eq!(pending_token("trial", "n1"), None);
+    // the secret's name is the one the keychain keeps it under
+    assert_eq!(pending, secret_name("trial", "node/n1/admin-token-next"));
+}
