@@ -1328,12 +1328,6 @@ const SOURCE_TEXT_ALLOWS: &[Allow] = &[
         WHY_TEXT,
     ),
     Allow::exactly(
-        "iso/crates/azinit/src/init/panic.rs",
-        SOURCE_TEXT,
-        1,
-        WHY_TEXT,
-    ),
-    Allow::exactly(
         "iso/crates/azinit/src/s3d/raft/mod.rs",
         SOURCE_TEXT,
         1,

@@ -136,7 +136,19 @@ trait Host {
 }
 
 /// This node: its disks, its mkfs, its answer files.
-struct System;
+struct System {
+    /// The program that makes the file system: [`MKFS`], or a program of the test's own that records
+    /// its arguments.
+    mkfs: std::path::PathBuf,
+}
+
+impl System {
+    fn real() -> System {
+        System {
+            mkfs: std::path::PathBuf::from(MKFS),
+        }
+    }
+}
 
 impl Host for System {
     fn look(&self) -> (Vec<String>, Vec<String>) {
@@ -145,7 +157,7 @@ impl Host for System {
     }
 
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
-        let c = std::process::Command::new(MKFS)
+        let c = std::process::Command::new(&self.mkfs)
             .args(mkfs_args(disk, label))
             .stdin(std::process::Stdio::null())
             .spawn()?;
@@ -182,7 +194,7 @@ impl Formats {
     /// Acts on s3d's request to format `disk` as `label` (an [`InitRequest::Format`], parsed by the
     /// request loop). A request init refuses gets its answer at once. Runs on the disk worker.
     pub fn request(&self, disk: &DiskName, label: &DataLabel) {
-        self.request_on(&System, disk, label);
+        self.request_on(&System::real(), disk, label);
     }
 
     /// [`Formats::request`] on `host`.
@@ -345,6 +357,64 @@ mod tests {
         let disk = DiskName::parse(disk).expect("a whole disk's name");
         let label = DataLabel::parse(label).expect("a data label");
         f.request_on(host, &disk, &label);
+    }
+
+    /// REVIEW28 B7-TS2: the format tests ran a `Fake` host, so the arguments of the real mkfs.xfs
+    /// were proven by nothing - and what keeps a disk with a signature from being formatted is
+    /// that there is NO `-f`: with libblkid linked (`image/mkxfs.sh`) mkfs.xfs itself refuses it.
+    /// Through the host init really uses (`System::mkfs`, with a program of the test's own in
+    /// place of `/sbin/mkfs.xfs`, run for real), the arguments are those of `mkfs_args` exactly,
+    /// the disk last as `/dev/<name>`, the label after `-L`, and none of them a force flag.
+    #[test]
+    fn b7_ts2_the_mkfs_init_runs_gets_the_arguments_of_mkfs_args_and_no_force_flag() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let program = dir.path().join("mkfs.xfs");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = System { mkfs: program };
+        let pid = host.mkfs("sdm", "azlin-data5").unwrap();
+        // the child is ours: wait for it here, as the main loop's reaper does
+        let status = rustix::process::waitpid(
+            rustix::process::Pid::from_raw(pid),
+            rustix::process::WaitOptions::empty(),
+        )
+        .unwrap()
+        .expect("the program ended")
+        .1;
+        assert_eq!(status.exit_status(), Some(0));
+        let got: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(got, mkfs_args("sdm", "azlin-data5"));
+        assert_eq!(
+            got,
+            [
+                "-q",
+                "-K",
+                "-L",
+                "azlin-data5",
+                "-m",
+                "crc=1,finobt=1",
+                "/dev/sdm"
+            ]
+        );
+        assert!(
+            !got.iter().any(|a| a == "-f" || a == "--force"),
+            "a force flag formats a disk that carries a signature: {got:?}"
+        );
+        // the label and the disk are the request's, nothing else is spliced in
+        assert_eq!(got.iter().filter(|a| a.starts_with("/dev/")).count(), 1);
     }
 
     /// TESTREVIEW27 (format.rs:104): the only code that runs mkfs refuses, each with its answer

@@ -100,24 +100,112 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
 
 #[cfg(test)]
 mod tests {
-    /// ARCH27 C15: init's hook replaces the one `main` put first, so it asks the guard's question
-    /// itself before it records, kills and re-executes anything.
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    /// What the child of the hook test does: `guarded` or `loose`. The test runs in a process of its
+    /// own, since the hook it installs re-executes or aborts the process on any other panic.
+    const CHILD: &str = "AZLIN_INIT_PANIC_TEST_CHILD";
+    /// The pid the child registers as s3d, for the hook to kill.
+    const VICTIM: &str = "AZLIN_INIT_PANIC_TEST_VICTIM";
+
+    /// The child half of [`b7_ts7_the_hook_leaves_a_guarded_request_to_its_guard_and_kills_the_children_for_any_other_panic`]:
+    /// nothing unless [`CHILD`] says what to do.
     #[test]
-    fn c15_inits_hook_leaves_a_guarded_request_to_its_guard_before_anything_else() {
-        let src = include_str!("panic.rs");
-        let body = src
-            .split("fn on_panic(")
-            .nth(1)
-            .and_then(|b| b.split("\n}\n").next())
-            .unwrap();
-        let ask = body
-            .find("catch_for_guard(info)")
-            .expect("on_panic asks the guard");
-        for later in ["kmsg(", "kill(", "execv(", "abort()"] {
-            let at = body
-                .find(later)
-                .unwrap_or_else(|| panic!("{later} in on_panic"));
-            assert!(ask < at, "the guard is asked before {later}");
+    fn b7_ts7_hook_child() {
+        let Ok(what) = std::env::var(CHILD) else {
+            return;
+        };
+        let victim: u32 = std::env::var(VICTIM)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .expect("the victim's pid");
+        set_child(S3D, Some(victim));
+        // the run after the last re-execution: the hook has nothing left to execute, so it ends
+        // the process (the kernel then reboots the node)
+        install(super::super::MAX_RUNS);
+        match what.as_str() {
+            "guarded" => {
+                let got = crate::util::panics::guard_sync(|| {
+                    if crate::util::panics::in_request() {
+                        panic!("boom in a guarded request");
+                    }
+                    1
+                });
+                match got {
+                    Err(p) => println!("survived: {}", p.0),
+                    Ok(v) => println!("not caught: {v}"),
+                }
+                println!("after the guarded panic");
+            }
+            "loose" => {
+                panic!("boom in init");
+            }
+            _ => {}
         }
+    }
+
+    /// ARCH27 C15, REVIEW28 B7-TS7: init's hook replaces the one `main` put first, so it asks the
+    /// guard's question itself before it records, kills and ends anything. This was checked by
+    /// reading the order of the calls in `fn on_panic` as text; it is checked by what the hook DOES
+    /// now, in a process of its own: a guarded request's panic comes back as `Err` and the process
+    /// goes on with s3d (a process standing in for it) left alone; any other panic kills s3d and
+    /// ends the process with SIGABRT.
+    #[test]
+    fn b7_ts7_the_hook_leaves_a_guarded_request_to_its_guard_and_kills_the_children_for_any_other_panic(
+    ) {
+        let exe = std::env::current_exe().unwrap();
+        let run = |what: &str| {
+            let mut s3d = Command::new("/bin/sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let out = Command::new(&exe)
+                .args([
+                    "--exact",
+                    "init::panic::tests::b7_ts7_hook_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, what)
+                .env(VICTIM, s3d.id().to_string())
+                .output()
+                .unwrap();
+            // the kill, if it was made, was made before the child ended; a dying process needs a moment
+            let mut gone = false;
+            for _ in 0..40 {
+                if s3d.try_wait().unwrap().is_some() {
+                    gone = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = s3d.kill();
+            let _ = s3d.wait();
+            (out, gone)
+        };
+        let (guarded, gone) = run("guarded");
+        let out = String::from_utf8_lossy(&guarded.stdout);
+        assert!(guarded.status.success(), "{:?}: {out}", guarded.status);
+        assert!(
+            out.contains("survived: ") && out.contains("boom in a guarded request"),
+            "{out}"
+        );
+        assert!(out.contains("after the guarded panic"), "{out}");
+        assert!(!gone, "a guarded request's panic killed s3d");
+        let (loose, gone) = run("loose");
+        let out = String::from_utf8_lossy(&loose.stdout);
+        assert!(!loose.status.success(), "the process went on: {out}");
+        assert_eq!(
+            loose.status.signal(),
+            Some(6),
+            "SIGABRT: {:?}",
+            loose.status
+        );
+        assert!(gone, "init's hook left s3d running");
     }
 }

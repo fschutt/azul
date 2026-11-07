@@ -1767,7 +1767,7 @@ mod tests {
         let _ = nl::align(1);
     }
 
-    /// REVIEW28 B7-8: the ruleset has never run on a kernel, not even in a VM (the dev stack
+    /// REVIEW28 B7-8, B7-TS5: the ruleset has never run on a kernel, not even in a VM (the dev stack
     /// turns the firewall off for every local node). The tests above decode our own bytes with
     /// our own constants. This one asks a real kernel: in a network namespace of the test's own
     /// thread (nothing else on the machine is filtered) the whole ruleset batch, the same batch
