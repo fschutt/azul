@@ -3018,6 +3018,11 @@ pub enum NodeCmd {
         /// secrets repo's <env>/offsite.url, .user and .password are required.
         #[arg(long)]
         no_offsite: bool,
+        /// The server held an azlin node before: format its disks that carry a node's label too.
+        /// Without it the script stops, before it writes, at a disk that carries one (it is another
+        /// node's unless that node is gone).
+        #[arg(long)]
+        wipe_labelled: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -3057,6 +3062,10 @@ pub enum NodeCmd {
         /// The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log.
         #[arg(long)]
         keep_data: bool,
+        /// The new server held an azlin node before: format its disks that carry a node's label too
+        /// (as for `node provision`). The node's own server needs no flag.
+        #[arg(long, conflicts_with = "keep_data")]
+        wipe_labelled: bool,
         #[arg(long)]
         ssh_key: Option<String>,
         /// The new server's rescue system's SSH host key fingerprint (SHA256:...) as the provider's console shows it, as for `node provision`.
@@ -3117,6 +3126,10 @@ pub enum NodeCmd {
         /// stays on the data disks, mirrored.
         #[arg(long)]
         meta_disk: Option<String>,
+        /// The new server held an azlin node before: format its disks that carry a node's label too
+        /// (as for `node provision`). The old node's own server needs no flag.
+        #[arg(long)]
+        wipe_labelled: bool,
         #[arg(long)]
         cancel_old: bool,
         #[arg(long)]
@@ -4542,6 +4555,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     meta_disk,
                     plain_http,
                     no_offsite,
+                    wipe_labelled,
                     dry_run,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -4571,6 +4585,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             meta_disk,
                             plain_http,
                             no_offsite,
+                            wipe_labelled,
                             dry_run,
                             yes,
                             replacing: None,
@@ -4594,6 +4609,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     no_boot_disk_data,
                     meta_disk,
                     keep_data,
+                    wipe_labelled,
                     ssh_key,
                     host_key,
                     cancel_old,
@@ -4622,6 +4638,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             no_boot_disk_data,
                             meta_disk,
                             keep_data,
+                            wipe_labelled,
                             ssh_key,
                             host_key,
                             cancel_old,
@@ -4703,6 +4720,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     boot_disk,
                     data_disk,
                     meta_disk,
+                    wipe_labelled,
                     cancel_old,
                     dry_run,
                 } => {
@@ -4719,6 +4737,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         boot_disk,
                         data_disk,
                         meta_disk,
+                        wipe_labelled,
                         cancel_old,
                         dry_run,
                         yes,

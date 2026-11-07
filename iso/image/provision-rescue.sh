@@ -18,6 +18,11 @@
 #                          and so is the metadata SSD's azlin-meta. Only a disk that is positively blank is
 #                          formatted; one blkid cannot read, one with a damaged superblock or anybody else's
 #                          data stops the run before anything is written (xfs_repair it, or wipefs -a it).
+#   WIPE_LABELLED=1        the server held an azlin node before (azctl sets it for a node's own server, and
+#                          for `--wipe-labelled`): a disk that carries an azlin label is formatted. Without
+#                          it, and without KEEP_DATA=1, such a disk belongs to a node and stops the run before
+#                          anything is written: the registry cannot see another environment's node, a node
+#                          nobody registered, or a script run by hand, and this is the script's own wall.
 #   META_DISK=/dev/X       the server's SSD for the metadata group (`--meta-disk`, REVIEW27 R01): XFS
 #                          azlin-meta, which init mounts at /data/azlin-meta (node.toml [meta] dir).
 #                          Unset: the metadata stays on the data disks.
@@ -175,6 +180,26 @@ plan_meta_disk() {
   esac
 }
 
+# The azlin labels DEV and its partitions carry (a file system label or a GPT partition name), comma separated; nothing when
+# there are none; fails when lsblk does.
+azlin_labels() { # dev
+  local out
+  out="$(lsblk -rno LABEL,PARTLABEL "$1")" || return 1
+  printf '%s\n' "$out" | tr ' ' '\n' | { grep -E "^(${DATA_PREFIX}[0-9]*|${META_LABEL}|${ESP_LABEL})\$" || true; } | LC_ALL=C sort -u | paste -sd, -
+}
+
+# The script's own wall, before anything is written. A disk that carries an azlin label belongs to a node: it is formatted only
+# when KEEP_DATA=1 (the disks of the node being moved are kept, and the plans above stop for any other) or WIPE_LABELLED=1.
+guard_labelled() {
+  local d l seen=()
+  [ "$KEEP_DATA" != 1 ] && [ "${WIPE_LABELLED:-0}" != 1 ] || return 0
+  for d in "$BOOT_REAL" ${DATA_DISKS[@]+"${DATA_DISKS[@]}"} ${META_REAL:+"$META_REAL"}; do
+    l="$(azlin_labels "$d")" || die "lsblk could not list $d: not guessing whether it belongs to a node"
+    [ -z "$l" ] || seen+=("$d ($l)")
+  done
+  [ "${#seen[@]}" -eq 0 ] || die "these disks carry a node's labels and would be formatted: ${seen[*]}. They are another node's unless this server held an azlin node that is gone: stop if it is not the server meant; otherwise run again with WIPE_LABELLED=1 (azctl --wipe-labelled)"
+}
+
 # the tests source this file for the functions above and nothing else; run as a file or piped to `bash -s` it goes on
 [ "${BASH_SOURCE[0]:-$0}" = "$0" ] || return 0
 
@@ -183,6 +208,7 @@ DATA_DISKS=("$@")
 BOOT_DISK="${BOOT_DISK:?BOOT_DISK is required: the disk the image goes to (azctl --boot-disk); nothing is guessed}"
 BOOT_DATA="${BOOT_DATA:-0}"
 KEEP_DATA="${KEEP_DATA:-0}"
+WIPE_LABELLED="${WIPE_LABELLED:-0}"
 IMAGE_SHA256="${IMAGE_SHA256:?IMAGE_SHA256 is required: the disk image is checked against its signed hash}"
 BOOT_ARGS="${BOOT_ARGS:-}"
 META_DISK="${META_DISK:-}"
@@ -220,6 +246,9 @@ echo "== disks in this server:"
 lsblk -d -o NAME,SIZE,ROTA,TRAN,MODEL,SERIAL
 echo "== boot disk $BOOT_DISK ($BOOT_REAL), data partition on it: $BOOT_DATA; data disks ${DATA_DISKS[*]:-none}; metadata SSD ${META_DISK:-none}"
 [ -d /sys/firmware/efi ] && echo "== firmware: UEFI" || echo "== firmware: legacy BIOS (Limine handles both)"
+
+# a disk that belongs to a node stops the run here, before the image is even looked at
+guard_labelled
 
 # the image azctl copied here, checked before anything is written
 IMG="$IMAGE"

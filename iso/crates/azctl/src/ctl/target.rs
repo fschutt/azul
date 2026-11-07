@@ -342,6 +342,7 @@ pub struct Claimed<T> {
     what: T,
     ip: String,
     words: String,
+    own: bool,
 }
 
 impl<T> Claimed<T> {
@@ -361,6 +362,14 @@ impl<T> Claimed<T> {
     #[must_use]
     pub fn words(&self) -> &str {
         &self.words
+    }
+
+    /// A registered node sat on it when it was claimed and the command may act on that node
+    /// ([`Intent::allowed`]): the disks it formats are that node's own, so the provisioning script's
+    /// wall for disks that carry a node's labels is let through (`WIPE_LABELLED`, REVIEW28 C2-4).
+    #[must_use]
+    pub fn own(&self) -> bool {
+        self.own
     }
 }
 
@@ -413,6 +422,7 @@ pub async fn claim_server(
         what: Server::of(p, &row),
         ip,
         words: check.words,
+        own: check.own,
     })
 }
 
@@ -424,6 +434,7 @@ pub fn claim_created(p: &Configured, made: &RentedServer, ip: String) -> Claimed
         words: format!("{what} (created by this run)"),
         what,
         ip,
+        own: false,
     }
 }
 
@@ -435,6 +446,7 @@ pub fn claim_of_node(node: &Node, server: Server, ip: String) -> Claimed<Server>
         words: format!("{server} (node {}'s own)", node.name),
         what: server,
         ip,
+        own: true,
     }
 }
 
@@ -446,6 +458,17 @@ pub(crate) fn claimed_for_test(what: Server, ip: &str) -> Claimed<Server> {
         words: format!("{what} (a test's)"),
         what,
         ip: ip.to_string(),
+        own: false,
+    }
+}
+
+/// [`claimed_for_test`] for a server a node sits on and the command may act on.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn claimed_own_for_test(what: Server, ip: &str) -> Claimed<Server> {
+    Claimed {
+        own: true,
+        ..claimed_for_test(what, ip)
     }
 }
 

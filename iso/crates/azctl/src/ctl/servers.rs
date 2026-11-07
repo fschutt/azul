@@ -213,9 +213,9 @@ pub fn boot_instructions(spec: &AddSpec, server: u32, node_toml: &Path, iso_url:
     match spec.boot.as_str() {
         "rescue" => format!(
             "Boot {name} into the provider's rescue system, then from this machine:\n\
-             \n  azctl node provision ... (or copy image/provision-rescue.sh and {toml} over SSH and run:)\n\
-             \n  BOOT_DISK=/dev/disk/by-id/<boot disk> IMAGE_SHA256=<release sha256> ./provision-rescue.sh <disk image url> node.toml /dev/sdX ...\n\
-             \nThe script writes the image to the boot disk, node.toml to its ESP and XFS to the data disks, then reboots.\n",
+             \n  azctl node provision ... (or copy the disk image to /tmp/azlin-image.img.zst, {toml} to /tmp/node.toml and image/provision-rescue.sh over SSH and run there:)\n\
+             \n  BOOT_DISK=/dev/disk/by-id/<boot disk> IMAGE_SHA256=<release sha256> ./provision-rescue.sh /tmp/azlin-image.img.zst /tmp/node.toml /dev/sdX ...\n\
+             \nThe script fetches nothing: it writes the image to the boot disk, node.toml to its ESP and XFS to the data disks, then reboots. It stops before it writes anything if a disk carries a node's label; add WIPE_LABELLED=1 only for a server that held an azlin node that is gone.\n",
             name = spec.name
         ),
         _ => format!(

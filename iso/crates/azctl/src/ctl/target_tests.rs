@@ -321,6 +321,8 @@ fn c2_4_a_claimed_server_carries_its_address_and_its_words() {
     assert_eq!(claim.get(), &server);
     assert_eq!(claim.ip(), "203.0.113.10");
     assert!(claim.words().contains("node n1's own"), "{}", claim.words());
+    // a node's own server: the provisioning script's wall for labelled disks is let through
+    assert!(claim.own());
     let made = claim_created(
         &fake_configured(),
         &listed("vm-1", "vm-1", "203.0.113.50"),
@@ -331,6 +333,7 @@ fn c2_4_a_claimed_server_carries_its_address_and_its_words() {
         "{}",
         made.words()
     );
+    assert!(!made.own(), "a server this run created held no node");
 }
 
 /// A provider of the by-hand type, which has no API: enough for a claim's words.
@@ -448,6 +451,7 @@ fn provision_of(server: &str, name: &str, dry_run: bool) -> fleet::ProvisionOpts
         meta_disk: None,
         plain_http: true,
         no_offsite: true,
+        wipe_labelled: false,
         dry_run,
         yes: true,
         replacing: None,
@@ -591,6 +595,7 @@ fn c2_4_node_move_onto_another_nodes_server_is_refused_before_the_question_and_t
             no_boot_disk_data: false,
             meta_disk: None,
             keep_data: false,
+            wipe_labelled: false,
             ssh_key: None,
             host_key: None,
             cancel_old: false,
@@ -666,6 +671,7 @@ fn lane_1_1_node_move_dry_run_carries_missing_disks_as_refusals_not_as_an_error(
             no_boot_disk_data: false,
             meta_disk: None,
             keep_data: true,
+            wipe_labelled: false,
             ssh_key: None,
             host_key: None,
             cancel_old: false,
@@ -719,6 +725,7 @@ fn c2_13_node_move_to_another_server_tells_the_operator_to_power_the_old_one_off
             no_boot_disk_data: false,
             meta_disk: None,
             keep_data: false,
+            wipe_labelled: false,
             ssh_key: None,
             host_key: None,
             cancel_old: false,
@@ -748,6 +755,281 @@ fn c2_13_node_move_to_another_server_tells_the_operator_to_power_the_old_one_off
             own.steps
         );
         assert_eq!(own.details["old_server"], Value::Null);
+    });
+}
+
+/// `n3` out of the registry: server 2345003 (listed with n3's address, named "n3") is then a
+/// server nobody sits on, and n1's own server stays n1's.
+async fn free_up_n3(ctl: &Ctl) {
+    let n3 = ctl.node_by_name("n3").await.unwrap();
+    ctl.client
+        .transaction(&fleet::remove_node_stmts(n3.id))
+        .await
+        .unwrap();
+}
+
+fn has_step(steps: &[String], words: &[&str]) -> bool {
+    steps.iter().any(|s| words.iter().all(|w| s.contains(w)))
+}
+
+/// REVIEW28 C2-4 step C: the provision plan says whether the disks that carry a node's label are
+/// formatted. On a server nobody sits on the script stops at one (the server may be another
+/// environment's), and the plan names the flag; `--wipe-labelled` says the server held a node that
+/// is gone. The old plan said nothing, because the script formatted whatever it was given.
+#[test]
+fn c2_4_c_a_provision_plan_says_whether_labelled_disks_are_formatted() {
+    with_fleet(|ctl, cfg, api| async move {
+        free_up_n3(&ctl).await;
+        let plan = fleet::provision(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            provision_of("2345003", "n3r", true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.details["server"]["wipe_labelled"], false);
+        assert!(
+            has_step(
+                &plan.steps,
+                &["stops the script before it writes", "--wipe-labelled"]
+            ),
+            "{:?}",
+            plan.steps
+        );
+        let mut asked = provision_of("2345003", "n3r", true);
+        asked.wipe_labelled = true;
+        let plan = fleet::provision(&cfg, "trial", &ctl, &api, asked)
+            .await
+            .unwrap();
+        assert_eq!(plan.details["server"]["wipe_labelled"], true);
+        assert!(
+            has_step(
+                &plan.steps,
+                &["a disk that carries a node's label is formatted too"]
+            ),
+            "{:?}",
+            plan.steps
+        );
+    });
+}
+
+fn move_of(
+    node: &str,
+    server: &str,
+    keep_data: bool,
+    wipe_labelled: bool,
+    dry_run: bool,
+) -> sites::MoveOpts {
+    sites::MoveOpts {
+        node: node.into(),
+        new_server: server.into(),
+        provider: Some("dedicated".into()),
+        create: None,
+        location: None,
+        site: None,
+        profile: Some("kvm-x86-v3-virtio".into()),
+        ip: None,
+        ipv6: None,
+        data_disks: vec!["/dev/sdb".into()],
+        boot_disk: Some("/dev/sda".into()),
+        no_boot_disk_data: false,
+        meta_disk: None,
+        keep_data,
+        wipe_labelled,
+        ssh_key: None,
+        host_key: None,
+        cancel_old: false,
+        dry_run,
+        yes: false,
+    }
+}
+
+fn ops_of(ctl: Ctl, cfg: &CtlConfig) -> crate::ctl::ops::Ops {
+    crate::ctl::ops::Ops {
+        ctl,
+        env: "trial".into(),
+        cfg: cfg.clone(),
+        http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
+        down_secs: azlin_proto::units::Secs::new(30),
+    }
+}
+
+/// The same for `node move`: the node's own server (the hard reset) is formatted without a flag;
+/// another server is not unless asked; `--keep-data` keeps the labelled disks, whatever the server.
+#[test]
+fn c2_4_c_a_move_plan_says_whether_labelled_disks_are_formatted() {
+    with_fleet(|ctl, cfg, api| async move {
+        free_up_n3(&ctl).await;
+        let ops = ops_of(ctl, &cfg);
+        let plan_of = |o: sites::MoveOpts| {
+            let (cfg, ops, api) = (&cfg, &ops, &api);
+            async move { sites::node_move(cfg, "trial", ops, api, o).await.unwrap() }
+        };
+        // n1's own server
+        let own = plan_of(move_of("n1", "2345001", false, false, true)).await;
+        assert_eq!(own.details["server"]["own"], true);
+        assert_eq!(own.details["wipe_labelled"], true);
+        assert!(
+            has_step(
+                &own.steps,
+                &["a disk that carries a node's label is formatted too"]
+            ),
+            "{:?}",
+            own.steps
+        );
+        // another server nobody sits on
+        let other = plan_of(move_of("n1", "2345003", false, false, true)).await;
+        assert_eq!(other.details["server"]["own"], false);
+        assert_eq!(other.details["wipe_labelled"], false);
+        assert!(
+            has_step(
+                &other.steps,
+                &["stops the script before it writes", "--wipe-labelled"]
+            ),
+            "{:?}",
+            other.steps
+        );
+        // asked for
+        let asked = plan_of(move_of("n1", "2345003", false, true, true)).await;
+        assert_eq!(asked.details["wipe_labelled"], true);
+        // kept: on n1's own server too, the plan does not say they are formatted
+        let kept = plan_of(move_of("n1", "2345001", true, false, true)).await;
+        assert_eq!(kept.details["keep_data"], true);
+        assert_eq!(kept.details["wipe_labelled"], false);
+        assert!(
+            has_step(&kept.steps, &["the data disks kept"]),
+            "{:?}",
+            kept.steps
+        );
+    });
+}
+
+/// `--keep-data` keeps the disks that carry a node's labels and `--wipe-labelled` formats them: the
+/// plan carries the contradiction as a refusal (as it carries every other), and the run stops on it
+/// before the question, the drain and the first reset.
+#[test]
+fn c2_4_c_keep_data_and_wipe_labelled_together_are_refused_in_the_plan_and_in_the_run() {
+    with_fleet(|ctl, cfg, api| async move {
+        let ops = ops_of(ctl, &cfg);
+        let plan = sites::node_move(
+            &cfg,
+            "trial",
+            &ops,
+            &api,
+            move_of("n1", "2345001", true, true, true),
+        )
+        .await
+        .expect("a plan is a document");
+        assert!(
+            plan.details["refuses"]
+                .to_string()
+                .contains("--keep-data keeps the disks"),
+            "{}",
+            plan.details["refuses"]
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("not both") && w.ends_with("the run refuses")),
+            "{:?}",
+            plan.warnings
+        );
+        let e = sites::node_move(
+            &cfg,
+            "trial",
+            &ops,
+            &api,
+            move_of("n1", "2345001", true, true, false),
+        )
+        .await
+        .expect_err("the run refuses");
+        assert_eq!(crate::ctl::out::kind_of(&e), crate::ctl::out::REFUSED);
+        assert!(format!("{e:#}").contains("not both"), "{e:#}");
+        no_write_reached_the_provider(&api);
+    });
+}
+
+/// `node replace` plans the provisioning into the old node's slot: onto the old node's own server
+/// the labelled disks are formatted (the run cannot see that fact after the old rows are gone, so
+/// the plan carries it), onto another server only with the flag.
+#[test]
+fn c2_4_c_a_replace_plan_says_whether_labelled_disks_are_formatted() {
+    with_fleet(|ctl, cfg, api| async move {
+        free_up_n3(&ctl).await;
+        let n1 = ctl.node_by_name("n1").await.unwrap();
+        ctl.node_change(n1.id, |row| row.profile = Some("kvm-x86-v3-virtio".into()))
+            .await
+            .unwrap();
+        let plan_of = |server: &str, wipe: bool| {
+            let (cfg, ctl, api) = (&cfg, &ctl, &api);
+            let server = server.to_string();
+            async move {
+                fleet::replace(
+                    cfg,
+                    "trial",
+                    ctl,
+                    api,
+                    "n1",
+                    &server,
+                    Some("dedicated"),
+                    Some("/dev/sda".into()),
+                    vec!["/dev/sdb".into()],
+                    None,
+                    wipe,
+                    false,
+                    true,
+                    false,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let own = plan_of("2345001", false).await;
+        assert_eq!(own.details["provision"]["server"]["own"], true);
+        assert_eq!(own.details["provision"]["server"]["wipe_labelled"], true);
+        let other = plan_of("2345003", false).await;
+        assert_eq!(other.details["provision"]["server"]["wipe_labelled"], false);
+        let asked = plan_of("2345003", true).await;
+        assert_eq!(asked.details["provision"]["server"]["wipe_labelled"], true);
+        no_write_reached_the_provider(&api);
+    });
+}
+
+/// The claim a run makes before it resets a server carries whether a node of the command sat on
+/// it: the fact `flash` lifts the script's wall with.
+#[test]
+fn c2_4_c_claim_server_says_whether_the_server_is_the_allowed_nodes_own() {
+    with_fleet(|ctl, cfg, api| async move {
+        free_up_n3(&ctl).await;
+        let provider = providers::configured::pick(
+            &cfg,
+            "trial",
+            Some("dedicated"),
+            providers::Capability::Servers,
+        )
+        .unwrap();
+        let claim = |server: &'static str| {
+            let (api, ctl, provider) = (&api, &ctl, &provider);
+            async move {
+                claim_server(
+                    api,
+                    ctl,
+                    provider,
+                    server,
+                    None,
+                    Intent {
+                        name: "n1",
+                        allowed: Some("n1"),
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        assert!(claim("2345001").await.own(), "n1 sits on its own server");
+        assert!(!claim("2345003").await.own(), "nobody sits on this one");
     });
 }
 

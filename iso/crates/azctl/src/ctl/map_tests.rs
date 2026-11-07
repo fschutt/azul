@@ -496,6 +496,32 @@ fn every_command_the_boot_instructions_name_parses() {
     }
 }
 
+/// REVIEW28 C2-4 (servers.rs hint): the rescue instructions named `<disk image url>` for a script
+/// that takes a local file and fetches nothing, and said nothing of the wall that stops it at a
+/// disk that carries a node's label. The file the script is given is the one `azctl` copies
+/// (`/tmp/azlin-image.img.zst`, `/tmp/node.toml`), and the way past the wall is named.
+#[test]
+fn the_rescue_instructions_name_the_local_files_and_the_labelled_disk_wall() {
+    let spec = servers::AddSpec {
+        name: "ams1-s1".into(),
+        boot: "rescue".into(),
+        ..Default::default()
+    };
+    let t = servers::boot_instructions(
+        &spec,
+        7,
+        std::path::Path::new("/tmp/n/node.toml"),
+        "https://x/azlin.iso",
+    );
+    assert!(!t.contains("url"), "the script fetches nothing: {t}");
+    assert!(
+        t.contains("provision-rescue.sh /tmp/azlin-image.img.zst /tmp/node.toml"),
+        "{t}"
+    );
+    assert!(t.contains("WIPE_LABELLED=1"), "{t}");
+    assert!(t.contains("/tmp/n/node.toml"), "{t}");
+}
+
 /// TESTREVIEW27 inventory_tests.rs:230: the configuration check's fixes name commands to type;
 /// `azctl firewall enable` and `azctl node status` were named and exist nowhere (the firewall is
 /// always on), `azctl rollout` and `azctl server confirm` lacked what they need. Every backticked

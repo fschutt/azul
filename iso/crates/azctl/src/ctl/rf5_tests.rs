@@ -713,6 +713,7 @@ fn k2_8_a_second_replace_of_one_node_is_refused() {
             None,
             false,
             false,
+            false,
             true,
         )
         .await;

@@ -24,9 +24,11 @@ impl Rescue {
             "blkid",
             "dev=\"${*: -1}\"\nwhile read -r d rc out; do\n  if [ \"$d\" = \"$dev\" ]; then [ -n \"${out:-}\" ] && printf '%b\\n' \"$out\"; exit \"$rc\"; fi\ndone < \"$FAKE_BLKID_TABLE\"\nexit 2\n",
         );
+        // a device in the labels table answers its row ("<path> <exit status> <output>", as the
+        // blkid table does); anything else gets the one answer the test chose
         r.tool(
             "lsblk",
-            "printf '%b' \"${FAKE_LSBLK:-}\"\nexit \"${FAKE_LSBLK_RC:-0}\"\n",
+            "dev=\"${*: -1}\"\nif [ -f \"${FAKE_LSBLK_TABLE:-}\" ]; then\n  while read -r d rc out; do\n    if [ \"$d\" = \"$dev\" ]; then [ -n \"${out:-}\" ] && printf '%b\\n' \"$out\"; exit \"$rc\"; fi\n  done < \"$FAKE_LSBLK_TABLE\"\nfi\nprintf '%b' \"${FAKE_LSBLK:-}\"\nexit \"${FAKE_LSBLK_RC:-0}\"\n",
         );
         // anything that writes: the plan must call none of them
         for writer in ["mkfs.xfs", "sgdisk", "wipefs", "zstd", "mount"] {
@@ -69,6 +71,19 @@ impl Rescue {
         self.blkid(disk, 0, &format!("TYPE=xfs\\nLABEL={label}"));
     }
 
+    /// What the fake `lsblk -rno LABEL,PARTLABEL` prints for `disk` and its partitions (one line
+    /// each, `\n` between them), and its exit status.
+    fn labels(&self, disk: &Path, exit: i32, out: &str) {
+        use std::io::Write;
+        let t = self.dir.path().join("lsblk.table");
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(t)
+            .unwrap();
+        writeln!(f, "{} {exit} {out}", disk.display()).unwrap();
+    }
+
     /// What the writing tools were called with, one line each.
     fn writes(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("writes.log")).unwrap_or_default()
@@ -95,6 +110,7 @@ impl Rescue {
             .env("PATH", path)
             .env("DISK_STATE_RETRY_SLEEP", "0")
             .env("FAKE_BLKID_TABLE", self.dir.path().join("blkid.table"))
+            .env("FAKE_LSBLK_TABLE", self.dir.path().join("lsblk.table"))
             .env("FAKE_WRITES", self.dir.path().join("writes.log"))
             .env("FAKE_LSBLK", lsblk)
             .env("FAKE_LSBLK_RC", lsblk_rc.to_string())
@@ -526,4 +542,138 @@ fn the_script_runs_on_when_it_is_not_sourced() {
             "{how}: the script did not go on to its own checks: {err}"
         );
     }
+}
+
+// ---- the script's own wall for disks that belong to a node (REVIEW28 C2-4 step C) ------------------
+
+/// `guard_labelled` for `boot`, `data` and an optional metadata SSD, with `env` set first (the
+/// run's KEEP_DATA and WIPE_LABELLED): (exit status, stdout, stderr).
+fn wall(
+    r: &Rescue,
+    env: &str,
+    boot: &Path,
+    data: &[&Path],
+    meta: Option<&Path>,
+) -> (i32, String, String) {
+    let list: Vec<String> = data.iter().map(|d| format!("'{}'", d.display())).collect();
+    let meta = meta.map_or(String::new(), |m| format!("META_REAL='{}'; ", m.display()));
+    r.run(
+        "",
+        &format!(
+            "{env} BOOT_REAL='{}'; DATA_DISKS=({}); {meta}guard_labelled; echo passed",
+            boot.display(),
+            list.join(" ")
+        ),
+    )
+}
+
+/// The old script formatted whatever disks it was given: a mistyped server number reached another
+/// node's disks. A data disk whose file system carries a node's label, the boot disk's ESP and
+/// data partition, and the metadata SSD each stop the script, naming the disk and the labels, and
+/// no tool that writes ran.
+#[test]
+fn a_disk_that_carries_a_nodes_label_stops_the_script_naming_it() {
+    let r = Rescue::new();
+    let clean = r.disk("clean", b"", b"");
+    let data = r.disk("data", b"", b"");
+    let boot = r.disk("boot", b"", b"");
+    let ssd = r.disk("ssd", b"", b"");
+    r.labels(&clean, 0, " \\next4 ");
+    r.labels(&data, 0, "azlin-data1 ");
+    r.labels(&boot, 0, " \\nAZLINESP AZLINESP\\n azlin-data0");
+    r.labels(&ssd, 0, "azlin-meta ");
+    // nothing on any of them: passes
+    let (code, out, err) = wall(&r, "KEEP_DATA=0", &clean, &[&clean], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "passed");
+    // a data disk
+    let (code, _, err) = wall(&r, "KEEP_DATA=0", &clean, &[&clean, &data], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(&format!("{} (azlin-data1)", data.display())),
+        "{err}"
+    );
+    assert!(
+        !err.contains(&clean.display().to_string()),
+        "only the labelled disk: {err}"
+    );
+    // the boot disk: both its labels
+    let (code, _, err) = wall(&r, "KEEP_DATA=0", &boot, &[&clean], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(&format!("{} (AZLINESP,azlin-data0)", boot.display())),
+        "{err}"
+    );
+    // the metadata SSD
+    let (code, _, err) = wall(&r, "KEEP_DATA=0", &clean, &[&clean], Some(&ssd));
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(&format!("{} (azlin-meta)", ssd.display())),
+        "{err}"
+    );
+    // every labelled disk is named at once, the operator sees all of them
+    let (code, _, err) = wall(&r, "KEEP_DATA=0", &boot, &[&data], Some(&ssd));
+    assert_eq!(code, 1, "{err}");
+    for d in [&boot, &data, &ssd] {
+        assert!(err.contains(&d.display().to_string()), "{err}");
+    }
+    assert!(err.contains("WIPE_LABELLED=1"), "the way on is said: {err}");
+    assert_eq!(r.writes(), "", "the wall only reads");
+}
+
+/// The way past the wall is explicit and exact: `WIPE_LABELLED=1` (the server held a node that is
+/// gone, or it is the node's own) and `KEEP_DATA=1` (the plans above keep the node's volumes);
+/// `WIPE_LABELLED=0`, an empty value or any other word is no way past.
+#[test]
+fn the_wall_is_passed_by_wipe_labelled_or_keep_data_and_nothing_else() {
+    let r = Rescue::new();
+    let data = r.disk("data", b"", b"");
+    let clean = r.disk("clean", b"", b"");
+    r.labels(&data, 0, "azlin-data1 ");
+    for (env, passes) in [
+        ("KEEP_DATA=0", false),
+        ("KEEP_DATA=0 WIPE_LABELLED=0", false),
+        ("KEEP_DATA=0 WIPE_LABELLED=", false),
+        ("KEEP_DATA=0 WIPE_LABELLED=yes", false),
+        ("KEEP_DATA=0 WIPE_LABELLED=1", true),
+        ("KEEP_DATA=1", true),
+        ("KEEP_DATA=1 WIPE_LABELLED=0", true),
+    ] {
+        let (code, out, err) = wall(&r, &format!("{env};"), &clean, &[&data], None);
+        assert_eq!(code == 0, passes, "{env}: {out}{err}");
+    }
+}
+
+/// A failed read is not "no label": a disk `lsblk` cannot list stops the script, as `blkid` that
+/// cannot read does (B7-3), and the message says which disk.
+#[test]
+fn a_disk_lsblk_cannot_list_is_not_taken_for_one_without_labels() {
+    let r = Rescue::new();
+    let clean = r.disk("clean", b"", b"");
+    let sick = r.disk("sick", b"", b"");
+    r.labels(&clean, 0, " ");
+    r.labels(&sick, 32, "");
+    let (code, _, err) = wall(&r, "KEEP_DATA=0", &clean, &[&sick], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("lsblk could not list") && err.contains(&sick.display().to_string()),
+        "{err}"
+    );
+}
+
+/// Only a node's labels count: a name that merely contains one (`azlin-data-backup`,
+/// `my-azlin-data0`) is somebody else's label, and a script run with no data disk and no
+/// metadata SSD (empty arrays under `set -u`) has nothing to ask about but the boot disk.
+#[test]
+fn only_a_nodes_own_labels_stop_the_script() {
+    let r = Rescue::new();
+    let other = r.disk("other", b"", b"");
+    r.labels(
+        &other,
+        0,
+        "azlin-data-backup x\\nmy-azlin-data0 \\nazlin-datax ",
+    );
+    let (code, out, err) = wall(&r, "KEEP_DATA=0", &other, &[], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "passed");
 }

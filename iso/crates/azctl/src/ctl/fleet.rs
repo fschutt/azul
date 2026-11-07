@@ -59,6 +59,9 @@ pub struct ProvisionOpts {
     /// `--no-offsite`: node.toml gets no `[offsite]`; without it the secrets repo's target is
     /// required ([`super::offsite::for_new_node`]).
     pub no_offsite: bool,
+    /// `--wipe-labelled`: the server held an azlin node before, so a disk that carries a node's
+    /// label is formatted too (see [`Labelled`]); the node's own server needs no flag.
+    pub wipe_labelled: bool,
     pub dry_run: bool,
     pub yes: bool,
     /// `node replace`: the node whose slot this one takes (its slot counts as free in the plan).
@@ -175,19 +178,83 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// What the provisioning script does with a disk that carries a node's label (an XFS label or a
+/// partition name of the node's volumes, `azlin_proto::node_toml::labels`). The registry cannot see
+/// another environment's node or one nobody registered, so the script has a wall of its own
+/// (REVIEW28 C2-4): the one value keeps `--keep-data` and `--wipe-labelled` from being set at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Labelled {
+    /// The default: disks without a label are formatted; the first disk that carries one stops the
+    /// run before anything is written.
+    Stop,
+    /// `node move --keep-data`: the node's volumes are kept, only a blank disk is formatted.
+    Keep,
+    /// The server held an azlin node before: every disk is formatted. Asked for with
+    /// `--wipe-labelled`, and implied for the server a node the command acts on already sits on
+    /// ([`Claimed::own`]).
+    Wipe,
+}
+
+impl Labelled {
+    /// What a command's two flags ask for.
+    ///
+    /// # Errors
+    /// Both: `--keep-data` keeps the disks that carry a node's labels and `--wipe-labelled`
+    /// formats them.
+    pub fn of(keep_data: bool, wipe_labelled: bool) -> anyhow::Result<Labelled> {
+        match (keep_data, wipe_labelled) {
+            (true, true) => Err(out::err(
+                out::REFUSED,
+                "--keep-data keeps the disks that carry a node's labels and --wipe-labelled formats them: not both",
+            )),
+            (true, false) => Ok(Labelled::Keep),
+            (false, true) => Ok(Labelled::Wipe),
+            (false, false) => Ok(Labelled::Stop),
+        }
+    }
+
+    /// What `--wipe-labelled` alone asks for (a command that has no `--keep-data`).
+    #[must_use]
+    pub fn wiping(wipe_labelled: bool) -> Labelled {
+        if wipe_labelled {
+            Labelled::Wipe
+        } else {
+            Labelled::Stop
+        }
+    }
+
+    /// The same, for the server a registered node sits on: its own disks may go.
+    #[must_use]
+    pub fn on(self, server: &Claimed<Server>) -> Labelled {
+        match self {
+            Labelled::Stop if server.own() => Labelled::Wipe,
+            other => other,
+        }
+    }
+}
+
 /// The provisioning script's environment: `BOOT_DISK`, `BOOT_DATA`, `KEEP_DATA`, `IMAGE_SHA256`,
-/// `BOOT_ARGS`, and `META_DISK` when the server has a metadata SSD, shell-quoted.
-pub fn script_env(boot: &BootDisk, keep_data: bool, image_sha256: &str, boot_args: &str) -> String {
+/// `BOOT_ARGS`, `META_DISK` when the server has a metadata SSD, and `WIPE_LABELLED` when the
+/// labelled disks go too ([`Labelled::Wipe`]), shell-quoted.
+pub fn script_env(
+    boot: &BootDisk,
+    labelled: Labelled,
+    image_sha256: &str,
+    boot_args: &str,
+) -> String {
     let mut env = format!(
         "BOOT_DISK={} BOOT_DATA={} KEEP_DATA={} IMAGE_SHA256={} BOOT_ARGS={}",
         sh_quote(&boot.device),
         u8::from(boot.data),
-        u8::from(keep_data),
+        u8::from(labelled == Labelled::Keep),
         sh_quote(image_sha256),
         sh_quote(boot_args)
     );
     if let Some(m) = &boot.meta {
         env.push_str(&format!(" META_DISK={}", sh_quote(m)));
+    }
+    if labelled == Labelled::Wipe {
+        env.push_str(" WIPE_LABELLED=1");
     }
     env
 }
@@ -679,8 +746,10 @@ pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-res
 /// the disk image (copied over SSH from this machine's verified copy, `image media`, and checked
 /// there against `image_sha256` before a byte is written) onto `boot`, node.toml into the ESP,
 /// the profile's `boot_args` into the ESP's
-/// limine.conf, XFS on the boot disk's data partition and the data disks (kept when `keep_data`
-/// and they already carry `azlin-data*` labels). The rescue system fetches nothing. SSH takes only
+/// limine.conf, XFS on the boot disk's data partition and the data disks (kept under
+/// [`Labelled::Keep`] when they already carry `azlin-data*` labels; under [`Labelled::Stop`] the
+/// script stops at such a disk before it writes, unless a node of the command sits on the server).
+/// The rescue system fetches nothing. SSH takes only
 /// the `host_keys` the provider named for the rescue system and refuses any other (n10); when it
 /// named none, the first key the rescue system shows holds for the rest of the run ([`rescue_ssh_opts`]),
 /// and before node.toml (its secrets) goes over it must be the key `host_key` names (the operator
@@ -698,7 +767,7 @@ pub fn flash(
     toml_path: &Path,
     boot: &BootDisk,
     disks: &[String],
-    keep_data: bool,
+    labelled: Labelled,
     password: &str,
     host_keys: &[String],
     host_key: Option<&str>,
@@ -712,7 +781,7 @@ pub fn flash(
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
     let remote = format!(
         "{} bash -s -- /tmp/azlin-image.img.zst /tmp/node.toml {}",
-        script_env(boot, keep_data, image_sha256, boot_args),
+        script_env(boot, labelled.on(server), image_sha256, boot_args),
         quoted.join(" ")
     );
     if dry_run {
@@ -1322,6 +1391,7 @@ pub fn finish_replace_command(
     boot: &BootDisk,
     data_disks: &[String],
     plain_http: bool,
+    wipe_labelled: bool,
 ) -> String {
     let mut c = format!(
         "azctl node provision {server} --provider {provider} --block {block} --slot {slot} --name {name} --boot-disk {}",
@@ -1339,8 +1409,27 @@ pub fn finish_replace_command(
     if plain_http {
         c.push_str(" --plain-http");
     }
+    // the old node's own server carries its labels: the finishing run is no longer shown that
+    if wipe_labelled {
+        c.push_str(" --wipe-labelled");
+    }
     c.push_str(" --yes");
     c
+}
+
+/// Whether a provisioning plan formats the disks that carry a node's label
+/// (`details.server.wipe_labelled`): the operator said so, or the server is the node's own.
+///
+/// # Errors
+/// The plan does not say.
+fn plan_wipes_labelled(plan: &Action) -> anyhow::Result<bool> {
+    plan.details["server"]["wipe_labelled"]
+        .as_bool()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "the plan does not say whether the disks that carry a node's label are formatted"
+            )
+        })
 }
 
 /// The new server of a provisioning plan in words (the provider's record and the registry's, as
@@ -1603,11 +1692,19 @@ async fn provision_steps(
         Ok(b) => b.device.clone(),
         Err(_) => "(no --boot-disk)".into(),
     };
+    // the disks that carry a node's label: formatted when the server's own node sat on it or the
+    // operator said the server held one that is gone; else the script stops at the first
+    let wipe_labelled = o.wipe_labelled || checked.as_ref().is_some_and(|c| c.own);
     a.steps.push(format!(
-        "over SSH into the rescue system: write the disk image of {} {} (profile {target}, checked against its signed manifest) to {boot_text}, node.toml and the profile's boot arguments to the ESP, XFS on {}",
+        "over SSH into the rescue system: write the disk image of {} {} (profile {target}, checked against its signed manifest) to {boot_text}, node.toml and the profile's boot arguments to the ESP, XFS on {}; {}",
         image.image_slug,
         image.version,
-        if disks.is_empty() { "nothing else".to_string() } else { disks.join(", ") }
+        if disks.is_empty() { "nothing else".to_string() } else { disks.join(", ") },
+        if wipe_labelled {
+            "a disk that carries a node's label is formatted too"
+        } else {
+            "a disk that carries a node's label stops the script before it writes (--wipe-labelled when the server held a node that is gone)"
+        }
     ));
     a.steps.push(format!(
         "node.toml: S3 over TLS on 443 with the block's certificate{}",
@@ -1673,13 +1770,14 @@ async fn provision_steps(
         "name": name,
         "hostname": hostname,
         "server": match &created {
-            Some((t, at)) => json!({"provider": provider.name, "provider_type": provider.kind.id, "kind": "virtual", "name": o.server, "type": t, "location": at, "ip": ip}),
+            Some((t, at)) => json!({"provider": provider.name, "provider_type": provider.kind.id, "kind": "virtual", "name": o.server, "type": t, "location": at, "ip": ip, "wipe_labelled": wipe_labelled}),
             None => json!({
                 "provider": provider.name, "provider_type": provider.kind.id, "kind": planned.kind, "id": o.server, "type": Value::Null, "location": Value::Null, "ip": ip,
                 "words": words,
                 "provider_name": checked.as_ref().map(|c| c.provider_name.clone()),
                 "held_by": checked.as_ref().and_then(|c| c.held_by.clone()),
                 "own": checked.as_ref().is_some_and(|c| c.own),
+                "wipe_labelled": wipe_labelled,
             }),
         },
         "site": o.site,
@@ -1923,7 +2021,7 @@ async fn provision_steps(
         &toml_path,
         &boot,
         &disks,
-        false,
+        Labelled::wiping(o.wipe_labelled),
         rescue.password.expose(),
         &rescue.host_keys,
         o.host_key.as_deref(),
@@ -2093,6 +2191,7 @@ pub async fn replace(
     boot: Option<String>,
     data_disks: Vec<String>,
     meta_disk: Option<String>,
+    wipe_labelled: bool,
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
@@ -2109,6 +2208,7 @@ pub async fn replace(
         boot,
         data_disks,
         meta_disk,
+        wipe_labelled,
         cancel_old,
         dry_run,
         yes,
@@ -2132,6 +2232,7 @@ async fn replace_held(
     boot: Option<String>,
     data_disks: Vec<String>,
     meta_disk: Option<String>,
+    wipe_labelled: bool,
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
@@ -2150,7 +2251,7 @@ async fn replace_held(
     boot.meta = meta_disk.clone();
     let cert = has_cert(ctl, &block).await;
     let new_name = format!("{old}r");
-    let opts = |dry_run: bool| ProvisionOpts {
+    let opts = |dry_run: bool, wipe_labelled: bool| ProvisionOpts {
         server: new_server.into(),
         provider: Some(provider.name.clone()),
         create: None,
@@ -2172,12 +2273,16 @@ async fn replace_held(
         plain_http: !cert,
         // the newcomer keeps the old node's choice: no copy only when the old one had none
         no_offsite: keeps_no_offsite(old),
+        wipe_labelled,
         dry_run,
         yes: true,
         replacing: Some(old.to_string()),
     };
     // the plan: reads only, the old node still in place
-    let planned = provision(cfg, env, ctl, api, opts(true)).await?;
+    let planned = provision(cfg, env, ctl, api, opts(true, wipe_labelled)).await?;
+    // whether the disks that carry a node's label are formatted: the flag, or the new server is
+    // the old node's own. The plan answers, the run cannot: the old node's rows are gone by then
+    let wipe_labelled = plan_wipes_labelled(&planned)?;
     let refuses = refusals(&planned);
     if dry_run {
         let mut a = replace_plan(planned, old, &block.name, o.slot, &new, cancel_old);
@@ -2213,6 +2318,7 @@ async fn replace_held(
         &boot,
         &data_disks,
         !cert,
+        wipe_labelled,
     );
     p.next(format!("{} && {finish}", rekeys.join(" && ")));
     // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
@@ -2267,7 +2373,7 @@ async fn replace_held(
     }
     fence.rekey(ctl, &mut p).await?;
     p.next(finish);
-    let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p, op).await;
+    let r = provision_steps(cfg, env, ctl, api, opts(false, wipe_labelled), &mut p, op).await;
     let provisioned = p.check(r)?;
     let mut cancelled = false;
     if cancel_old {
@@ -4361,7 +4467,7 @@ mod move_tests {
             Path::new("/cache/node.toml"),
             &boot,
             &["/dev/sdb".to_string()],
-            false,
+            Labelled::Stop,
             "",
             &[],
             None,
@@ -4978,3 +5084,7 @@ mod copy_tests;
 #[cfg(test)]
 #[path = "fleet_create_tests.rs"]
 mod create_tests;
+
+#[cfg(test)]
+#[path = "fleet_labelled_tests.rs"]
+mod labelled_tests;

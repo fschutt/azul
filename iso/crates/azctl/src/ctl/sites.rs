@@ -931,6 +931,10 @@ pub struct MoveOpts {
     /// node.toml names `[meta] dir`.
     pub meta_disk: Option<String>,
     pub keep_data: bool,
+    /// `--wipe-labelled`: the new server held an azlin node before, so a disk that carries a
+    /// node's label is formatted too ([`fleet::Labelled`]); not together with `keep_data`. The
+    /// node's own server needs no flag.
+    pub wipe_labelled: bool,
     pub ssh_key: Option<String>,
     /// `--host-key`: the new server's rescue system's SSH host key fingerprint as the provider's
     /// console shows it ([`fleet::ProvisionOpts::host_key`], ARCH27 C43).
@@ -1041,6 +1045,9 @@ async fn node_move_held(
         .as_ref()
         .map(|c| c.refuses.clone())
         .unwrap_or_default();
+    if let Err(e) = fleet::Labelled::of(o.keep_data, o.wipe_labelled) {
+        refuses.push(e.to_string());
+    }
     let boot =
         fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data).map(|mut b| {
             b.meta = o.meta_disk.clone();
@@ -1328,13 +1335,25 @@ pub fn move_plan(
         "write {}'s node.toml with the new addresses, a fresh admin token and the keychain's token-master anchor",
         o.node
     ));
+    // a disk that carries a node's label: kept with --keep-data; else formatted when the node's own
+    // server is the new one or the operator said the server held a node that is gone; else the
+    // script stops at the first before it writes
+    let wipe_labelled =
+        !o.keep_data && (o.wipe_labelled || check.and_then(|c| c.server).is_some_and(|c| c.own));
     a.steps.push(format!(
         "over SSH into the rescue system: write the active image of profile {profile} to {}{}",
         boot.device,
         if o.keep_data {
-            ", the data disks kept"
+            ", the data disks kept".to_string()
         } else {
-            ", XFS on the data disks"
+            format!(
+                ", XFS on the data disks; {}",
+                if wipe_labelled {
+                    "a disk that carries a node's label is formatted too"
+                } else {
+                    "a disk that carries a node's label stops the script before it writes (--wipe-labelled when the server held a node that is gone)"
+                }
+            )
         }
     ));
     a.steps.push(format!(
@@ -1382,6 +1401,7 @@ pub fn move_plan(
         "site": o.site,
         "boot_disk": {"device": boot.device, "data_partition": boot.data},
         "keep_data": o.keep_data,
+        "wipe_labelled": wipe_labelled,
         "node_toml": node_toml,
         "cancel_old": o.cancel_old,
         "server": check.and_then(|c| c.server).map(|c| json!({
@@ -1421,6 +1441,8 @@ async fn move_to_server(
     toml_path: &std::path::Path,
     p: &mut out::Progress,
 ) -> anyhow::Result<MoveReady> {
+    // the flags first: a pair that cannot go together stops here, before the first reset
+    let labelled = fleet::Labelled::of(o.keep_data, o.wipe_labelled)?;
     // claimed again on what the destructive calls below act on: the plan's read may be minutes
     // old, and the drain has happened since (REVIEW28 C2-4)
     let claim = fleet::resolve_server(
@@ -1496,7 +1518,7 @@ async fn move_to_server(
         &moved_path,
         boot,
         &disks,
-        o.keep_data,
+        labelled,
         rescue.password.expose(),
         &rescue.host_keys,
         o.host_key.as_deref(),

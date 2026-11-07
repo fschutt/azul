@@ -85,7 +85,7 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
         meta: None,
     };
     let sha = "ab".repeat(32);
-    let env = fleet::script_env(&b, false, &sha, "console=ttyS1,115200");
+    let env = fleet::script_env(&b, fleet::Labelled::Stop, &sha, "console=ttyS1,115200");
     assert_eq!(
         env,
         format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='console=ttyS1,115200'")
@@ -95,10 +95,134 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
         data: false,
         meta: None,
     };
-    let env = fleet::script_env(&quoted, true, "", "");
+    let env = fleet::script_env(&quoted, fleet::Labelled::Keep, "", "");
     assert_eq!(
         env,
         "BOOT_DISK='/dev/disk/by-id/it'\\''s' BOOT_DATA=0 KEEP_DATA=1 IMAGE_SHA256='' BOOT_ARGS=''"
+    );
+}
+
+/// `WIPE_LABELLED` is set for the labelled disks that go, after the metadata SSD when the server has
+/// one (REVIEW28 C2-4 step C), and never together with the word that keeps them.
+#[test]
+fn the_script_is_told_wipe_labelled_only_when_the_labelled_disks_go() {
+    let sha = "ab".repeat(32);
+    let plain = BootDisk {
+        device: "/dev/sda".into(),
+        data: true,
+        meta: None,
+    };
+    assert_eq!(
+        fleet::script_env(&plain, fleet::Labelled::Wipe, &sha, ""),
+        format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='' WIPE_LABELLED=1")
+    );
+    let with_ssd = BootDisk {
+        meta: Some("/dev/nvme0n1".into()),
+        ..plain.clone()
+    };
+    assert_eq!(
+        fleet::script_env(&with_ssd, fleet::Labelled::Wipe, &sha, ""),
+        format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='' META_DISK='/dev/nvme0n1' WIPE_LABELLED=1")
+    );
+    // kept, or stopped at: no WIPE_LABELLED, the other words as before
+    let kept = fleet::script_env(&plain, fleet::Labelled::Keep, &sha, "");
+    assert!(
+        kept.contains("KEEP_DATA=1") && !kept.contains("WIPE_LABELLED"),
+        "{kept}"
+    );
+    let stop = fleet::script_env(&plain, fleet::Labelled::Stop, &sha, "");
+    assert!(
+        stop.contains("KEEP_DATA=0") && !stop.contains("WIPE_LABELLED"),
+        "{stop}"
+    );
+}
+
+/// REVIEW28 X-AR4-7: the rescue script's environment was spelled twice, in Rust (`script_env`) and
+/// in bash (`NAME="${NAME:-..}"` at the top of the script), with nothing between them: a name added
+/// to one half only was a word the script ignored, or a variable it stopped for ("BOOT_DISK is
+/// required") that azctl never set. Every name azctl can set is one the script reads and every name
+/// the script reads from its environment is one azctl sets; the ones the script requires (`:?`)
+/// are in the smallest environment azctl builds. (The labels the script formats with are the other
+/// half of that contract, `labels_pair` in azinit.) Mutation checks, written down: rename
+/// `WIPE_LABELLED` in the script and the sets differ; drop `IMAGE_SHA256` from `script_env` and the
+/// required name is missing from the smallest environment.
+#[test]
+fn rescue_env_pair() {
+    use std::collections::BTreeSet;
+    fn is_name(s: &str) -> bool {
+        !s.is_empty()
+            && s.starts_with(|c: char| c.is_ascii_uppercase())
+            && s.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+    }
+    // azctl's half: the names of `NAME=value` words
+    let names = |env: &str| -> BTreeSet<String> {
+        env.split_whitespace()
+            .filter_map(|w| w.split_once('='))
+            .filter(|(k, _)| is_name(k))
+            .map(|(k, _)| k.to_string())
+            .collect()
+    };
+    let biggest = BootDisk {
+        device: "/dev/sda".into(),
+        data: true,
+        meta: Some("/dev/nvme0n1".into()),
+    };
+    let smallest = BootDisk {
+        device: "/dev/sda".into(),
+        data: false,
+        meta: None,
+    };
+    let set = names(&fleet::script_env(
+        &biggest,
+        fleet::Labelled::Wipe,
+        &"ab".repeat(32),
+        "console=tty0 console=ttyS1,115200",
+    ));
+    let always = names(&fleet::script_env(
+        &smallest,
+        fleet::Labelled::Stop,
+        &"ab".repeat(32),
+        "",
+    ));
+    // the script's half: the lines `NAME="${NAME:-default}"` / `NAME="${NAME:?why}"` at its top level
+    let mut read = BTreeSet::new();
+    let mut required = BTreeSet::new();
+    for line in fleet::PROVISION_SCRIPT.lines() {
+        let Some((name, rest)) = line.split_once("=\"${") else {
+            continue;
+        };
+        let Some(after) = rest.strip_prefix(name).and_then(|r| r.strip_prefix(':')) else {
+            continue;
+        };
+        if !is_name(name) {
+            continue;
+        }
+        match after.chars().next() {
+            Some('-') => {
+                read.insert(name.to_string());
+            }
+            Some('?') => {
+                read.insert(name.to_string());
+                required.insert(name.to_string());
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        read.len() >= 6,
+        "the scan found the script's environment: {read:?}"
+    );
+    assert_eq!(
+        set, read,
+        "azctl sets (left) and the script reads (right) different names"
+    );
+    assert!(
+        required.is_subset(&always),
+        "the script requires {required:?} and the smallest environment azctl builds sets only {always:?}"
+    );
+    assert!(
+        required.contains("BOOT_DISK") && required.contains("IMAGE_SHA256"),
+        "{required:?}"
     );
 }
 
@@ -177,9 +301,11 @@ impl Rescue {
             "echo \"sha256sum $* <$(cat)\" >> \"$FAKE_LOG\"\nexit \"${FAKE_SHA_RC:-0}\"\n",
         );
         tool("blkid", "exit 2\n");
+        // the labels a disk and its partitions carry (the script's own wall asks `LABEL,PARTLABEL`;
+        // a server nothing was installed on has none), the partitions by path, the listing
         tool(
             "lsblk",
-            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\" ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
+            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *\" LABEL,PARTLABEL \"*) printf '%b' \"${FAKE_LABELS:-}\" ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\" ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
         );
         tool(
             "readlink",
@@ -388,6 +514,47 @@ fn c6_ts2_the_boot_disk_s_data_partition_starts_where_it_always_did() {
     assert!(log.contains(&on_part), "{log:?}");
     assert!(log.contains(&next), "numbered from 1: {log:?}");
 }
+/// REVIEW28 C2-4 step C, B7-TS3: whatever azctl's registry says, the script has a wall of its own.
+/// A server whose disk carries a node's label (a data disk's XFS label, the ESP's, a partition
+/// name) is formatted only when the run says the server held a node that is gone
+/// (`WIPE_LABELLED=1`); otherwise the whole script stops before any tool that writes ran. The
+/// old script formatted whatever it was given.
+#[test]
+fn b7_ts3_a_disk_that_carries_a_nodes_label_stops_the_whole_script_before_anything_is_written() {
+    let r = Rescue::new();
+    for labels in [
+        "azlin-data1 \\n",
+        " AZLINESP\\nAZLINESP azlin-data0\\n",
+        "azlin-meta \\n",
+    ] {
+        let (code, said, log) = r.run(&with(&r.good(), &[("FAKE_LABELS", labels)]));
+        assert_ne!(code, 0, "{labels:?}: {said}");
+        assert!(
+            said.contains("carry a node's labels") && said.contains("WIPE_LABELLED=1"),
+            "{labels:?}: {said}"
+        );
+        for tool in WRITERS {
+            assert!(
+                !called(&log, tool),
+                "{tool} ran at a disk that belongs to a node ({labels:?}): {log:?}"
+            );
+        }
+    }
+    // the same server, the run says it held a node that is gone: formatted as before
+    let (code, said, log) = r.run(&with(
+        &r.good(),
+        &[("FAKE_LABELS", "azlin-data1 \\n"), ("WIPE_LABELLED", "1")],
+    ));
+    assert_eq!(code, 0, "{said}\n{log:?}");
+    assert!(
+        called(&log, "mkfs.xfs") && called(&log, "reboot"),
+        "{log:?}"
+    );
+    // a server nothing was installed on is no concern of the wall
+    let (code, said, _) = r.run(&with(&r.good(), &[]));
+    assert_eq!(code, 0, "{said}");
+}
+
 // ---- TLS of a provisioned node --------------------------------------------------------------------
 
 #[test]
@@ -449,7 +616,12 @@ fn node_provision_hands_the_rescue_system_a_hash_and_no_url() {
         data: true,
         meta: None,
     };
-    let env = fleet::script_env(&boot, false, "ab12", "console=tty0 console=ttyS1,115200");
+    let env = fleet::script_env(
+        &boot,
+        fleet::Labelled::Stop,
+        "ab12",
+        "console=tty0 console=ttyS1,115200",
+    );
     assert!(env.contains("IMAGE_SHA256='ab12'"), "{env}");
     assert!(env.contains("BOOT_ARGS="), "{env}");
     assert!(

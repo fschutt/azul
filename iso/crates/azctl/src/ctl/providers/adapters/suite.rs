@@ -230,6 +230,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     meta_disk: None,
                     plain_http: true,
                     no_offsite: false,
+                    wipe_labelled: false,
                     dry_run: true,
                     yes: false,
                     replacing: None,

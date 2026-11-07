@@ -211,7 +211,8 @@ fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_ru
             "n3r",
             &boot,
             &["/dev/sdb".into(), "/dev/sdc".into()],
-            true
+            true,
+            false
         ),
         "azctl node provision 2345 --provider dc1 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --no-boot-disk-data --plain-http --yes"
     );
@@ -229,10 +230,54 @@ fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_ru
             "n3r",
             &with_ssd,
             &["/dev/sdb".into()],
+            false,
             false
         ),
         "azctl node provision 2345 --provider dc1 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --data-disk /dev/sdb --no-boot-disk-data --meta-disk /dev/nvme1n1 --yes"
     );
+    // onto the old node's own server: its disks carry the old node's labels, and the finishing
+    // run is no longer shown that server as the node's (the old rows are gone), so it is told
+    let own = super::fleet::finish_replace_command(
+        "dc1",
+        "2345",
+        "b1",
+        2,
+        "n3r",
+        &with_ssd,
+        &["/dev/sdb".into()],
+        false,
+        true,
+    );
+    assert!(own.ends_with(" --wipe-labelled --yes"), "{own}");
+}
+
+/// REVIEW28 C2-4 step C: `--wipe-labelled` is a flag of the three commands that format a server's
+/// disks, and `node move` refuses it together with `--keep-data` at parse time (the one keeps the
+/// disks that carry a node's labels, the other formats them).
+#[test]
+fn c2_4_c_wipe_labelled_is_a_flag_of_provision_move_and_replace_and_not_with_keep_data() {
+    use clap::Parser;
+    let parses = |args: &[&str]| {
+        let mut all = vec!["azctl", "node"];
+        all.extend_from_slice(args);
+        super::Cli::try_parse_from(all)
+    };
+    assert!(parses(&[
+        "provision",
+        "2345",
+        "--block",
+        "b1",
+        "--slot",
+        "2",
+        "--wipe-labelled"
+    ])
+    .is_ok());
+    assert!(parses(&["move", "n3", "2345", "--wipe-labelled"]).is_ok());
+    assert!(parses(&["replace", "n3", "2345", "--wipe-labelled"]).is_ok());
+    assert!(parses(&["move", "n3", "2345", "--keep-data"]).is_ok());
+    let both = parses(&["move", "n3", "2345", "--keep-data", "--wipe-labelled"])
+        .expect_err("the two cannot go together");
+    assert!(both.to_string().contains("cannot be used with"), "{both}");
 }
 
 #[test]
@@ -311,6 +356,7 @@ fn move_opts(dry_run: bool) -> super::sites::MoveOpts {
         no_boot_disk_data: false,
         meta_disk: None,
         keep_data: true,
+        wipe_labelled: false,
         ssh_key: None,
         host_key: None,
         cancel_old: true,

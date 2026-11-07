@@ -109,6 +109,13 @@ pub const INTERFACES: &[Interface] = &[
         "labels_pair",
     ),
     i(
+        "rescue-env",
+        "azctl/src/ctl/fleet.rs: script_env, the environment of the rescue script",
+        "iso/image/provision-rescue.sh: the variables it reads",
+        &[],
+        "rescue_env_pair",
+    ),
+    i(
         "admin-from",
         "azlin-proto/src/netops.rs: the one admin_from rule",
         "azinit/src/init/firewall.rs, s3d/netops.rs and azctl/src/ctl/firewall.rs",
