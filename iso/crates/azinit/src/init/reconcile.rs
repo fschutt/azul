@@ -247,6 +247,11 @@ impl<C> Runner<C> {
         self.items.iter().any(|i| i.due <= now)
     }
 
+    /// When the next reconciler is due.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.items.iter().map(|i| i.due).min()
+    }
+
     /// Ticks every reconciler that is due at `now`, in order; what each came to.
     pub fn tick(&mut self, cx: &mut C, now: Instant) -> Vec<(&'static str, Progress)> {
         let (began, pace) = (self.began, self.pace);

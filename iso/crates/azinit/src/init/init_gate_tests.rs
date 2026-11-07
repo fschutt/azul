@@ -30,7 +30,7 @@ const MAIN_THREAD: &[&str] = &[
 ];
 
 /// The disk modules: what they do with a disk runs on the disk worker.
-const DISK_MODULES: &[&str] = &["disks", "config", "format", "upgrade"];
+const DISK_MODULES: &[&str] = &["disks", "disk_reconcile", "config", "format", "upgrade"];
 
 /// The names of the disk modules the main thread may use directly, each with why it touches no
 /// disk (or is bounded on the way down).
@@ -46,6 +46,11 @@ const MAIN_MAY_USE: &[(&str, &str, &str)] = &[
         "a look at the request directory (tmpfs)",
     ),
     ("disks", "DATA_ROOT", "a constant"),
+    (
+        "disk_reconcile",
+        "DiskReconcilers",
+        "the shared handle: its state behind a lock, asked whether a pass is due without waiting; the passes are the worker's",
+    ),
     ("disks", "META_LABEL", "a constant"),
     (
         "disks",

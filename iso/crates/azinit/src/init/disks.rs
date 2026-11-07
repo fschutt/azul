@@ -341,31 +341,6 @@ pub fn mounted_data_dirs() -> Option<Vec<String>> {
         .map(|table| parse::data_mounts(&table))
 }
 
-/// The disk work of the boot, one job of the disk worker: mounts the data disks and the metadata
-/// SSD, lists the blank disks, and gives the log ring its disk. The data disks mounted afterwards.
-pub fn boot(uid: u32) -> Vec<String> {
-    // one look at the devices serves every step below
-    let census = Census::take();
-    mount_data_from(&census, uid, &[]);
-    // the metadata SSD by its label (R01): node.toml's [meta] dir, never a data disk
-    mount_meta_from(&census, uid);
-    // what s3d may offer the operator to format: disks that arrived without a file system
-    super::format::publish_blank_from(&census, "");
-    publish_labels(&census);
-    let Some(dirs) = mounted_data_dirs() else {
-        initwarn!("/proc/self/mounts does not read: which data disks are mounted is not known");
-        return Vec::new();
-    };
-    if let Some(first) = dirs.first() {
-        super::ring::attach(first);
-        // A panic of an earlier boot's init (the abort after its third run) sits in the disk ring.
-        super::ring::report_panics(&Path::new(first).join(super::ring::DISK_DIR));
-    } else {
-        initwarn!("no azlin-data* filesystem found; s3d will run without disks");
-    }
-    dirs
-}
-
 /// Tells s3d which data labels the node carries ([`crate::s3d::health::LABELS_FILE`]): every label
 /// `census` found, mounted or not, so a new disk is never given the label of one that is there and
 /// does not mount (a format that was cut off, REVIEW28 B7-15). A disk that carries a label and does
@@ -542,16 +517,16 @@ fn handle_requests_in(
                     .filter_map(|t| t.strip_prefix(&format!("{DATA_ROOT}/")))
                     .map(String::from)
                     .collect();
-                let census = Census::take();
-                let new = mount_data_from(&census, uid, &returning);
-                initlog!("rescan: {} new disk(s)", new.len());
+                // the same steps as the boot's: the data disks, the metadata SSD that enumerated
+                // late (REVIEW28 B7-6), the labels, the blank disks answering `token`
+                let new = super::disk_reconcile::rescan(
+                    &mut super::disk_reconcile::System,
+                    uid,
+                    &returning,
+                    token,
+                );
                 mounts.extend(new.iter().cloned());
                 added.extend(new);
-                // a metadata SSD that enumerated late is mounted too (REVIEW28 B7-6)
-                mount_meta_from(&census, uid);
-                // after the mounts: the answer tells s3d the new data disks are there to pick up
-                publish_labels(&census);
-                super::format::publish_blank_from(&census, token);
             }
             Ok(InitRequest::Format { disk, label }) => formats.request(disk, label),
             Ok(InitRequest::Umount { label }) => {
@@ -639,6 +614,8 @@ fn release_dead(
                 initwarn!("{target}: its file system no longer answers (the disk was pulled or died); let go of it, so the disk can be mounted again when it is back");
                 mounts.retain(|m| *m != target);
                 let _ = std::fs::remove_dir(&target);
+                // a disk that comes back there is a new one: the log ring may go on it
+                super::ring::unmounted(&target);
                 gone.push(target);
             }
             Bounded::Done(Err(e)) => {
@@ -673,6 +650,7 @@ fn unmount_evacuated(
     }) {
         Bounded::Done(Ok(())) => {
             initlog!("unmounted {target} (evacuated; the disk can be pulled)");
+            super::ring::unmounted(target);
             mounts.retain(|m| m != target);
             // An empty mount point left behind is harmless: the next rescan reuses it.
             let _ = std::fs::remove_dir(target);

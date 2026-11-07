@@ -14,7 +14,10 @@
 //!   shipped yet are counted as dropped.
 //! - The writer syncs every 2 s, and at once after a warning or an error. A disk that hangs stalls
 //!   only the writer. A disk that fails sends the ring back to tmpfs.
-//! - Before a data disk is unmounted, [`detach`] moves the ring off it.
+//! - Before a data disk is unmounted, [`detach`] moves the ring off it. The ring is put back on a
+//!   disk by `disk_reconcile`'s `LogRing` (REVIEW28 B7-14): after a detach or a failed write it was
+//!   final for the boot. Not on a disk that is being evacuated ([`left_at`]), and on one the writer
+//!   failed on only after a while that doubles with each failure.
 //! - Next to the segments the writer keeps `boot.json`, the boot status from `status.rs`.
 
 use std::collections::VecDeque;
@@ -502,6 +505,114 @@ pub fn current_dir() -> Option<PathBuf> {
     CURRENT_DIR.try_lock().ok().and_then(|g| g.clone())
 }
 
+/// The data disk the writer writes the ring on now (its mount point); none: tmpfs.
+static ATTACHED: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The data disk the ring is written on now; none: it is on tmpfs, and
+/// `disk_reconcile::LogRing` puts it on a disk when there is one to put it on.
+pub fn attached() -> Option<PathBuf> {
+    ATTACHED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+fn set_attached(mount: Option<PathBuf>) {
+    *ATTACHED.lock().unwrap_or_else(|p| p.into_inner()) = mount;
+}
+
+/// How long a disk the writer failed on stays out the first time; it doubles with each failure, up
+/// to [`LEFT_MAX`].
+const LEFT_FIRST: Duration = Duration::from_secs(5 * 60);
+const LEFT_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// A mount point the ring is not put back on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Left {
+    mount: String,
+    /// Until when. None: until the disk was unmounted (an evacuation: its data is moved away and the
+    /// disk pulled).
+    until: Option<Instant>,
+    /// The failed writes on it so far (an evacuation is none).
+    strikes: u32,
+}
+
+/// The mount points the ring was moved off and is not put back on.
+static LEFT: Mutex<Vec<Left>> = Mutex::new(Vec::new());
+
+fn left() -> std::sync::MutexGuard<'static, Vec<Left>> {
+    LEFT.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Takes `mount` out of `left` until it was unmounted ([`unmounted`]): its data is being moved
+/// away, and a ring on it would keep the unmount from finishing.
+fn mark_evacuated(left: &mut Vec<Left>, mount: &str) {
+    match left.iter_mut().find(|e| e.mount == mount) {
+        Some(e) => e.until = None,
+        None => left.push(Left {
+            mount: mount.to_string(),
+            until: None,
+            strikes: 0,
+        }),
+    }
+}
+
+/// Takes `mount` out of `left` for a while: the writer failed on it at `at`. The wait doubles with
+/// every failure; an evacuation stays an evacuation.
+fn mark_failed(left: &mut Vec<Left>, mount: &str, at: Instant) {
+    if left.iter().any(|e| e.mount == mount && e.until.is_none()) {
+        return;
+    }
+    let strikes = left
+        .iter()
+        .find(|e| e.mount == mount)
+        .map_or(0, |e| e.strikes)
+        .saturating_add(1);
+    let out = LEFT_FIRST
+        .saturating_mul(1u32 << strikes.saturating_sub(1).min(8))
+        .min(LEFT_MAX);
+    left.retain(|e| e.mount != mount);
+    left.push(Left {
+        mount: mount.to_string(),
+        until: Some(at + out),
+        strikes,
+    });
+}
+
+/// The mount points of `left` the ring is not put on at `now`.
+fn out_at(left: &[Left], now: Instant) -> Vec<String> {
+    left.iter()
+        .filter(|e| e.until.is_none_or(|u| now < u))
+        .map(|e| e.mount.clone())
+        .collect()
+}
+
+fn leave_evacuated(mount: &str) {
+    mark_evacuated(&mut left(), mount);
+}
+
+fn leave_failed(mount: &Path, at: Instant) {
+    mark_failed(&mut left(), &mount.to_string_lossy(), at);
+}
+
+/// The mount points the ring is not put on at `now`.
+pub fn left_at(now: Instant) -> Vec<String> {
+    out_at(&left(), now)
+}
+
+/// `mount` was unmounted: a disk mounted there again is a new one, and the ring may go on it.
+pub fn unmounted(mount: &str) {
+    left().retain(|e| e.mount != mount);
+}
+
+/// Forgets the mount points of `left` that are not in `mounted`.
+fn forget(left: &mut Vec<Left>, mounted: &[String]) {
+    left.retain(|e| mounted.contains(&e.mount));
+}
+
+/// Forgets the mount points that are not mounted any more (`mounted`: the data disks mounted now),
+/// whatever way they went.
+pub fn forget_gone(mounted: &[String]) {
+    forget(&mut left(), mounted);
+}
+
 fn send(cmd: Cmd) -> bool {
     CMDS.get().is_some_and(|tx| tx.send(cmd).is_ok())
 }
@@ -513,8 +624,10 @@ pub fn attach(mount_point: &str) {
     }
 }
 
-/// Moves the ring off `mount_point` before it is unmounted, back to tmpfs. Waits at most 5 s.
+/// Moves the ring off `mount_point` before it is unmounted, back to tmpfs, and keeps it off the
+/// disk until [`unmounted`] says it is gone. Waits at most 5 s.
 pub fn detach(mount_point: &str) {
+    leave_evacuated(mount_point);
     let (tx, rx) = mpsc::channel();
     if send(Cmd::Detach(PathBuf::from(mount_point), tx))
         && rx.recv_timeout(Duration::from_secs(5)).is_err()
@@ -661,6 +774,8 @@ impl Writer {
                 let again = match self.disk.take() {
                     Some((mount, _)) => {
                         crate::initwarn!("log ring: {}: {e}; back to {TMP_ROOT}", mount.display());
+                        leave_failed(&mount, Instant::now());
+                        set_attached(None);
                         set_current(self.tmp.as_ref().map(|s| s.dir().to_path_buf()));
                         match self.tmp.as_mut() {
                             Some(t) => t.append(&pending, shipped),
@@ -768,6 +883,7 @@ impl Writer {
                             }
                         }
                         set_current(Some(disk.dir().to_path_buf()));
+                        set_attached(Some(mount.clone()));
                         self.disk = Some((mount, disk));
                         self.maybe_status(true);
                     }
@@ -790,6 +906,7 @@ impl Writer {
                     if let Some((m, _)) = self.disk.take() {
                         crate::initlog!("log ring: off {} (back to {TMP_ROOT})", m.display());
                     }
+                    set_attached(None);
                     set_current(self.tmp.as_ref().map(|s| s.dir().to_path_buf()));
                 }
                 let _ = reply.send(()); // the caller may have stopped waiting
@@ -970,6 +1087,72 @@ mod tests {
         // reopening a boot finds its directory again
         let again = Store::open(d.path(), "third", 2 * SEGMENT_BYTES.get()).unwrap();
         assert_eq!(again.dir(), dirs.last().unwrap().as_path());
+    }
+
+    /// REVIEW28 B7-14: after a detach or a failed write the ring was on tmpfs for the rest of the
+    /// boot. The places it may be put back on: not a disk that is being evacuated (until it was
+    /// unmounted), a disk the writer failed on only after a while that doubles with each failure
+    /// (5 min, 10, 20 ... at most an hour), and an evacuation is not turned into a timeout by a
+    /// failed write.
+    #[test]
+    fn b7_14_the_ring_is_not_put_back_on_a_disk_being_evacuated_or_one_that_just_failed() {
+        let t0 = Instant::now();
+        let min = |m: u64| t0 + Duration::from_secs(m * 60);
+        let mut left = Vec::new();
+        mark_evacuated(&mut left, "/data/azlin-data0");
+        assert_eq!(
+            out_at(&left, min(10_000)),
+            ["/data/azlin-data0"],
+            "until unmounted"
+        );
+        mark_failed(&mut left, "/data/azlin-data1", t0);
+        assert_eq!(out_at(&left, min(4)).len(), 2);
+        assert_eq!(out_at(&left, min(6)), ["/data/azlin-data0"], "five minutes");
+        mark_failed(&mut left, "/data/azlin-data1", min(6));
+        assert_eq!(
+            out_at(&left, min(15)).len(),
+            2,
+            "ten minutes the second time"
+        );
+        assert_eq!(out_at(&left, min(17)).len(), 1);
+        for i in 0..20 {
+            mark_failed(&mut left, "/data/azlin-data1", min(20 + i));
+        }
+        assert_eq!(
+            out_at(&left, min(60)).len(),
+            2,
+            "an hour at most, from the last failure at 39"
+        );
+        assert_eq!(
+            out_at(&left, min(39) + LEFT_MAX + Duration::from_secs(1)).len(),
+            1
+        );
+        // an evacuation stays one when the disk also failed
+        mark_failed(&mut left, "/data/azlin-data0", min(1));
+        assert_eq!(
+            left.iter()
+                .find(|e| e.mount == "/data/azlin-data0")
+                .map(|e| e.until),
+            Some(None)
+        );
+    }
+
+    /// An unmounted disk is let go of at once (a disk mounted there again is a new one), and a mount
+    /// point that is not in the table any more is forgotten.
+    #[test]
+    fn b7_14_a_disk_that_was_unmounted_or_is_gone_may_hold_the_ring_again() {
+        // the global list, with mount points no other test names
+        let a = "/data/b7-14-global-a";
+        leave_evacuated(a);
+        assert!(left_at(Instant::now()).contains(&a.to_string()));
+        unmounted(a);
+        assert!(!left_at(Instant::now()).contains(&a.to_string()));
+        // a local list: only what is still mounted stays
+        let mut left = Vec::new();
+        mark_evacuated(&mut left, "/data/azlin-data0");
+        mark_evacuated(&mut left, "/data/azlin-data2");
+        forget(&mut left, &["/data/azlin-data2".to_string()]);
+        assert_eq!(out_at(&left, Instant::now()), ["/data/azlin-data2"]);
     }
 
     #[test]

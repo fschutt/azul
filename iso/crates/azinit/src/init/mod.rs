@@ -30,6 +30,7 @@
 pub mod census;
 pub mod config;
 pub mod config_source;
+pub mod disk_reconcile;
 pub mod disks;
 pub mod firewall;
 pub mod format;
@@ -612,18 +613,31 @@ pub fn main(args: &[String]) {
     }
     status::set_phase(status::TIME);
 
-    // the disks, on the disk worker, which this thread waits for (feeding the watchdog): it opens
-    // no disk path itself (REVIEW28 B7-16, X-AR4-26)
+    // the disks: the first pass of the disk reconcilers is the old boot (data disks, metadata SSD,
+    // blank disks, log ring), made on the disk worker, which this thread waits for (feeding the
+    // watchdog): it opens no disk path itself (REVIEW28 B7-16, X-AR4-26). The passes after it are
+    // jobs of the main loop below.
     let formats = format::Formats::default();
-    let mut data_dirs = match worker().ask("the boot's disks", BOOT_DISKS_LIMIT, || {
-        disks::boot(supervisor::S3D_UID)
+    let disk_recs = disk_reconcile::DiskReconcilers::new(
+        supervisor::S3D_UID,
+        node.is_some_and(|n| n.meta.dir.is_some()),
+    );
+    let first_pass = disk_recs.clone();
+    match worker().ask("the boot's disks", BOOT_DISKS_LIMIT, move || {
+        first_pass.pass(std::time::Instant::now());
     }) {
-        Bounded::Done(dirs) => dirs,
+        Bounded::Done(()) => {}
         other => {
             if let Some(said) = other.unanswered("the boot's disks", BOOT_DISKS_LIMIT) {
                 initwarn!("{said}; going on with what the kernel shows mounted");
             }
-            disks::mounted_data_dirs().unwrap_or_default()
+        }
+    }
+    let mut data_dirs = match disks::mounted_data_dirs() {
+        Some(dirs) => dirs,
+        None => {
+            initwarn!("/proc/self/mounts does not read: which data disks are mounted is not known");
+            Vec::new()
         }
     };
     status::set_phase(status::DISKS);
@@ -693,6 +707,7 @@ pub fn main(args: &[String]) {
             .into_iter()
             .flatten()
             .filter_map(supervisor::Supervisor::next_due)
+            .chain(disk_recs.next_due())
             .min()
             .map(|t| t.saturating_duration_since(now))
             .unwrap_or(Duration::from_secs(5))
@@ -730,7 +745,11 @@ pub fn main(args: &[String]) {
                     }
                     Some(Reply::Rollback(Some(p))) => break 'main p,
                     Some(
-                        Reply::Rollback(None) | Reply::Changes | Reply::Requests | Reply::Formatted,
+                        Reply::Rollback(None)
+                        | Reply::Changes
+                        | Reply::Requests
+                        | Reply::Formatted
+                        | Reply::Reconciled,
                     )
                     | None => {}
                 }
@@ -769,6 +788,10 @@ pub fn main(args: &[String]) {
                         && failures >= supervisor::CRASH_LOOP_STARTS
                     {
                         rolled_back = jobs.rollback(failures);
+                    } else if disk_recs.due(now) {
+                        // the disks again: a metadata SSD or a data disk that enumerated late, a
+                        // log ring that fell back to tmpfs (REVIEW28 B7-6, B7-14)
+                        jobs.reconcile(disk_recs.clone());
                     }
                 }
                 for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {

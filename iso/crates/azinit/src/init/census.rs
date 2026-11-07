@@ -107,6 +107,17 @@ impl Census {
     /// [`Seen::Stuck`] (said); its key stays stuck until the read returns, so asking again costs
     /// nothing.
     pub fn take_of(devices: &[String], read: Reader, limit: Duration) -> Census {
+        Census::take_saying(devices, read, limit, &mut say_once)
+    }
+
+    /// [`Census::take_of`], with what it has to say about a device that does not answer going to
+    /// `say` (which decides how often it is said: a retry offers the same text every time).
+    pub fn take_saying(
+        devices: &[String],
+        read: Reader,
+        limit: Duration,
+        say: &mut dyn FnMut(&str),
+    ) -> Census {
         let mut out = Vec::with_capacity(devices.len());
         for name in devices {
             super::watchdog::alive();
@@ -122,7 +133,7 @@ impl Census {
                         if let Some(said) =
                             other.unanswered(&format!("the read of /dev/{name}"), limit)
                         {
-                            say_once(&format!("{said}; skipped"));
+                            say(&format!("{said}; skipped"));
                         }
                         Seen::Stuck
                     }
@@ -349,29 +360,33 @@ mod tests {
         assert_eq!(c2.devices[1].seen, Seen::Stuck);
     }
 
-    /// A device that hangs is said once however often a retry takes a census (the node.toml look
-    /// takes one every second while it waits): through the real `take_of`, the lines in the ring's
-    /// queue that name the device are counted - the first census's timeout and the later ones'
-    /// refusal ("an earlier call still hangs") are one line each, not one line per census.
+    /// A device that hangs is said with the same words at every census of a retry (the node.toml
+    /// look takes one every second while it waits), so `say_once` can keep it to one line: through
+    /// the real `take_saying`, the first census says the timeout and the later ones the refusal
+    /// ("an earlier call still hangs"), and each of the two texts is the same every time.
     #[test]
-    fn a_device_that_hangs_is_said_once_however_often_it_is_looked_at() {
+    fn a_device_that_hangs_is_said_in_the_same_words_at_every_census() {
         fn hangs(_: &str, _: bool) -> Option<Seen> {
             std::thread::sleep(Duration::from_secs(30));
             None
         }
         let devs = vec!["sdq-said-once".to_string()];
+        let mut said: Vec<String> = Vec::new();
         for _ in 0..4 {
-            let c = Census::take_of(&devs, hangs, Duration::from_millis(100));
+            let c = Census::take_saying(&devs, hangs, Duration::from_millis(100), &mut |t| {
+                said.push(t.to_string())
+            });
             assert_eq!(c.devices[0].seen, Seen::Stuck);
         }
-        let lines = super::super::ring::queued()
-            .into_iter()
-            .filter(|(_, _, m)| m.contains("sdq-said-once"))
-            .count();
-        assert_eq!(
-            lines, 2,
-            "the timeout once and the refusal once, not a line per census"
-        );
+        assert_eq!(said.len(), 4, "one text per census: {said:?}");
+        assert!(said[0].contains("did not answer"), "{said:?}");
+        assert!(said[1..].iter().all(|t| t == &said[1]), "{said:?}");
+        assert!(said[1].contains("still hangs"), "{said:?}");
+        // and kept to one line by the dedup of the real sink
+        let mut once = Once::new();
+        let t0 = Instant::now();
+        let lines = said.iter().filter(|t| once.fresh(t, t0)).count();
+        assert_eq!(lines, 2, "the timeout once and the refusal once");
     }
 
     /// REVIEW28 B7-15: a disk with a superblock and no file system to mount is listed with its

@@ -70,25 +70,31 @@ pub fn mkfs_args(disk: &str, label: &str) -> Vec<String> {
 }
 
 /// Writes [`BLANK_FILE`] for s3d: the whole disks `census` found blank, answering the rescan
-/// request `rescan` held (empty when no rescan asked for it).
+/// request `rescan` held (empty when no rescan asked for it). A write that fails is said.
 pub fn publish_blank_from(census: &Census, rescan: &str) {
-    publish_blank_into(Path::new(HEALTH_DIR), census, rescan);
+    if let Err(e) = try_publish_blank_from(census, rescan) {
+        initwarn!("{e}");
+    }
+}
+
+/// [`publish_blank_from`] that says how it ended: the reconciler that keeps the list tries again
+/// when it failed.
+pub fn try_publish_blank_from(census: &Census, rescan: &str) -> Result<(), String> {
+    publish_blank_into(Path::new(HEALTH_DIR), census, rescan)
 }
 
 /// [`publish_blank_from`] into the readings directory `dir`.
-pub(crate) fn publish_blank_into(dir: &Path, census: &Census, rescan: &str) {
+pub(crate) fn publish_blank_into(dir: &Path, census: &Census, rescan: &str) -> Result<(), String> {
     let list = BlankList {
         at: crate::util::now(),
         disks: census.blank_disks(),
         rescan: rescan.to_string(),
     };
     let path = dir.join(BLANK_FILE);
-    let res = std::fs::create_dir_all(dir)
+    std::fs::create_dir_all(dir)
         .and_then(|_| serde_json::to_vec(&list).map_err(std::io::Error::other))
-        .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
-    if let Err(e) = res {
-        initwarn!("{}: {e}", path.display());
-    }
+        .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// [`publish_blank_from`] a look at the devices now.

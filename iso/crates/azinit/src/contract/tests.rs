@@ -327,7 +327,8 @@ fn health_dir_pair() {
     );
 
     // the blank disks, answering a rescan
-    crate::init::format::publish_blank_into(dir.path(), &census, "1790000000-1");
+    crate::init::format::publish_blank_into(dir.path(), &census, "1790000000-1")
+        .expect("the blank list is written");
     let blank = crate::s3d::inventory::blank_list_in(dir.path()).expect("s3d reads the blank list");
     assert_eq!(blank.disks, ["sdn"]);
     assert_eq!(blank.rescan, "1790000000-1");

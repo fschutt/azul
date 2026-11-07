@@ -31,6 +31,8 @@ pub enum Reply {
     Requests,
     /// A format ended and its disk was mounted (or not).
     Formatted,
+    /// A pass of the disk reconcilers was made.
+    Reconciled,
 }
 
 /// How long a job may run before the loop says so (once).
@@ -149,6 +151,15 @@ impl Jobs {
         self.submit("s3d's disk requests", move || {
             super::disks::handle_requests(uid, &formats);
             Reply::Requests
+        })
+    }
+
+    /// A pass of the disk reconcilers (a metadata SSD or a data disk that enumerated late, the log
+    /// ring back on a disk): they say when one is due ([`super::disk_reconcile::DiskReconcilers::due`]).
+    pub fn reconcile(&mut self, recs: super::disk_reconcile::DiskReconcilers) -> bool {
+        self.submit("the disk reconcilers", move || {
+            recs.pass(Instant::now());
+            Reply::Reconciled
         })
     }
 
