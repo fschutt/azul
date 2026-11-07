@@ -794,12 +794,25 @@ fn x_delta_money_apps_19_a_refused_row_beside_a_verified_ladder_leaves_its_tiers
     super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
         let (d, hash) = seeded(&ctl).await;
         let cfg = super::config::CtlConfig::default();
-        apply(&cfg, &ctl, "dev", "decided", None, None, None, true, false, Some(&hash))
-            .await
-            .expect("applied");
+        apply(
+            &cfg,
+            &ctl,
+            "dev",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&hash),
+        )
+        .await
+        .expect("applied");
         let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(99, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
         ctl.client.execute(row, vec![]).await.unwrap();
-        let ids = ladder_tier_ids(&ctl, "dev").await.expect("the verified ladder's");
+        let ids = ladder_tier_ids(&ctl, "dev")
+            .await
+            .expect("the verified ladder's");
         assert_eq!(ids.len(), d.ladder.tiers.len(), "{ids:?}");
     });
 }
