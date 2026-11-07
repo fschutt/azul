@@ -1451,10 +1451,10 @@ impl Ctl {
             let (check, why) = match &drive {
                 Some(d) => (
                     Check::Exists(
-                        "select 1 from drives where bucket = ? and status = ?".into(),
-                        args![name, s.clone()],
+                        "select 1 from drives where id = ? and version = ? and mac is ?".into(),
+                        args![d.fields.id.as_str(), d.version, d.mac.as_deref()],
                     ),
-                    "the drive's status as read",
+                    "the drive as read",
                 ),
                 None => (
                     Check::Absent("select 1 from drives where bucket = ?".into(), args![name]),
@@ -1462,7 +1462,9 @@ impl Ctl {
                 ),
             };
             with.check(check, why);
-            unpaid = status.as_deref() == Some("read_only");
+            unpaid = drive.as_ref().is_some_and(|d| {
+                !d.trust(&held).allows(required) || d.fields.status == "read_only"
+            });
         }
         let written = self
             .bucket_change_with(name, &with, |b, holds| {
@@ -1621,8 +1623,6 @@ impl Ctl {
         let (adopt, dev) = self.adoption(first);
         let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
         out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
-        // the long-lived keys too (AZLINSEC17 F35): an anchor, a rollout or a rotation's second
-        // pass takes a key the token server made with the previous generation
         // the drives' entitlement is MAC'd on every row now (WO-1): from here the token server
         // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
         // row left (forged, or unsigned with nothing adopted) keeps the rollout from requiring them
@@ -1637,6 +1637,8 @@ impl Ctl {
                 out.token_rows.drives_left
             );
         }
+        // the long-lived keys too (AZLINSEC17 F35): an anchor, a rollout or a rotation's second
+        // pass takes a key the token server made with the previous generation
         let (keys, keys_left) = self.access_key_signatures(held, master, adopt).await?;
         for chunk in keys.chunks(100) {
             self.client.execute_many(chunk).await?;
