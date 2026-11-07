@@ -2353,6 +2353,8 @@ const SIGNAL_RAFT_PROTOCOL: &str = "raft_protocol";
 const SIGNAL_MAP_EPOCH: &str = "map_epoch";
 const SIGNAL_BUCKET_FROZEN: &str = "bucket_frozen";
 const SIGNAL_PG_HEALTH: &str = "pg_health";
+// (the riders of a beat - `disk_health`, `block_stats`, `quota_usage` - are signals of the table's own
+// name: [`ReportRow::TABLE`], [`QUOTA_USAGE_TABLE`])
 
 /// Beats in a row a secondary statement fails before the node says so: one failed beat is a blip,
 /// the third in a row is a fact (an event, once per spell).
@@ -2367,8 +2369,58 @@ struct Spell {
     failure: Failure,
     /// The table or column it names is not there: the schema is behind this release.
     schema_gap: bool,
+    /// The error of the spell's first beat, scrubbed: what the event says the cause was (the
+    /// failure class alone, "rejected", was all the node kept of it: X-DELTA-NODE-DATA-15).
+    cause: String,
     /// Whether the event was raised for this spell.
     told: bool,
+}
+
+/// How a secondary statement of a beat failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignalFailure {
+    /// What the database made of it.
+    failure: Failure,
+    /// The table or column it names is not there.
+    schema_gap: bool,
+    /// The error, scrubbed of secrets and the operator's addresses the way events are.
+    cause: String,
+}
+
+impl SignalFailure {
+    /// The failure of a send that ended in `e`: the statement's own error ([`HranaError::through_partial`]
+    /// - the others of a batch ran), its class, whether the schema is behind, and its words.
+    fn of(e: &azlin_proto::hrana::HranaError) -> SignalFailure {
+        use azlin_proto::outcome::Classified;
+        SignalFailure {
+            failure: e.through_partial().failure(),
+            schema_gap: e.is_schema_gap(),
+            cause: azlin_proto::scrub::scrub_secrets(&e.through_partial().to_string()),
+        }
+    }
+}
+
+/// How a secondary statement or rider of a beat went (for the loop's bookkeeping).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Went {
+    /// The database took it.
+    Out,
+    /// The database judged it and refused (a statement it rejects, a token that may not): the same
+    /// rows would be refused again, so the cadence moves on and the spell tells the operator.
+    Judged,
+    /// It did not get there, or the database was not ready (a timeout, a lock, a full disk): the
+    /// next beat tries again.
+    Waits,
+}
+
+impl Went {
+    /// How a send that failed with `f` went.
+    fn of_failure(f: Failure) -> Went {
+        match f {
+            Failure::Rejected | Failure::Denied => Went::Judged,
+            Failure::Busy | Failure::NotSent | Failure::NoAnswer => Went::Waits,
+        }
+    }
 }
 
 /// Which secondary statements of the heartbeat are failing, and for how many beats in a row. Each
@@ -2391,8 +2443,8 @@ impl SignalHealth {
     /// A signal's send ended: `Ok` when it went out, else why not (what the database made of it,
     /// and whether it lacks a table or column). The line for the event of the spell's
     /// [`SIGNAL_TOLD_AFTER`]-th beat in a row, once; a send that went out ends the spell.
-    fn record(&mut self, name: &'static str, ended: Result<(), (Failure, bool)>) -> Option<String> {
-        let (failure, schema_gap) = match ended {
+    fn record(&mut self, name: &'static str, ended: Result<(), SignalFailure>) -> Option<String> {
+        let why = match ended {
             Ok(()) => {
                 self.spells.remove(name);
                 return None;
@@ -2401,13 +2453,14 @@ impl SignalHealth {
         };
         let spell = self.spells.entry(name).or_insert(Spell {
             beats: 0,
-            failure,
-            schema_gap,
+            failure: why.failure,
+            schema_gap: why.schema_gap,
+            cause: why.cause,
             told: false,
         });
         spell.beats = spell.beats.saturating_add(1);
-        spell.failure = failure;
-        spell.schema_gap = schema_gap;
+        spell.failure = why.failure;
+        spell.schema_gap = why.schema_gap;
         if spell.beats < SIGNAL_TOLD_AFTER || spell.told {
             return None;
         }
@@ -2417,8 +2470,13 @@ impl SignalHealth {
         } else {
             ""
         };
+        let cause = if spell.cause.is_empty() {
+            String::new()
+        } else {
+            format!("; the first error: {}", spell.cause)
+        };
         Some(format!(
-            "the heartbeat's `{name}` statement failed {} beats in a row (the database's answer: {}){hint}",
+            "the heartbeat's `{name}` statement failed {} beats in a row (the database's answer: {}{cause}){hint}",
             spell.beats,
             spell.failure.name()
         ))
@@ -2467,15 +2525,28 @@ async fn send_signal<H: azlin_proto::hrana::HttpPost>(
     stmts: &[Stmt],
     sent: &mut Vec<&'static str>,
 ) -> bool {
-    use azlin_proto::outcome::Classified;
+    send_signal_as(client, name, stmts, sent).await == Went::Out
+}
+
+/// [`send_signal`] that says how it went ([`Went`]): out, refused by the database (the same rows
+/// would be refused again), or not there yet.
+async fn send_signal_as<H: azlin_proto::hrana::HttpPost>(
+    client: &azlin_proto::hrana::Client<H>,
+    name: &'static str,
+    stmts: &[Stmt],
+    sent: &mut Vec<&'static str>,
+) -> Went {
     sent.push(name);
-    let ended = match client.execute_many(stmts).await {
-        Ok(_) => Ok(()),
-        Err(e) => Err((e.through_partial().failure(), e.is_schema_gap())),
+    let (ended, went) = match client.execute_many(stmts).await {
+        Ok(_) => (Ok(()), Went::Out),
+        Err(e) => {
+            let why = SignalFailure::of(&e);
+            let went = Went::of_failure(why.failure);
+            (Err(why), went)
+        }
     };
-    let went_out = ended.is_ok();
     tell_signal(signal_health().record(name, ended));
-    went_out
+    went
 }
 
 /// A signal that could not even be built (a report that does not serialise): a failed beat of that
@@ -2489,7 +2560,13 @@ fn fail_signal(
 ) {
     sent.push(name);
     log::debug!(target: "azlin::heartbeat", "{name}: {why}");
-    tell_signal(signal_health().record(name, Err((failure, schema_gap))));
+    let cause = azlin_proto::scrub::scrub_secrets(&why.to_string());
+    let failed = SignalFailure {
+        failure,
+        schema_gap,
+        cause,
+    };
+    tell_signal(signal_health().record(name, Err(failed)));
 }
 
 /// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
@@ -2640,6 +2717,9 @@ trait ReportRow {
     fn stmt(&self, node_id: i64) -> Stmt;
 }
 
+/// The table of the leader's hourly quota rows.
+const QUOTA_USAGE_TABLE: &str = "quota_usage";
+
 impl ReportRow for BlockStatsRow {
     const TABLE: &'static str = "block_stats";
 
@@ -2681,15 +2761,20 @@ impl ReportRow for DiskHealthRow<'_> {
     }
 }
 
-/// What one heartbeat sends to the control database in its first request: the node's status row,
-/// the rows of this beat and the S3 window the beat carries. The window is reserved, not taken
-/// ([`Reservation`]): a report that is dropped without [`Report::sent`] - the send failed, an
-/// early return, a cancelled future - puts its counts back.
+/// What one heartbeat sends to the control database: the node's status row, which makes it a beat
+/// and is the first request on its own, and the riders - the rows of this beat and the S3 window the
+/// beat carries - one request a table, sent after it. They used to share the status row's request:
+/// a rider the database refused (a column it lacks, a table the token may not write) failed the
+/// whole beat at every beat, though the status row was written, and `received_at` was never
+/// refreshed, so a node that served read as not heard (X-DELTA-NODE-DATA-13). The window is
+/// reserved, not taken ([`Reservation`]): a report dropped without [`Report::spend_window`] - the
+/// block_stats request did not go out, an early return, a cancelled future - puts its counts back.
 struct Report<'a> {
     node_id: i64,
-    stmts: Vec<Stmt>,
-    /// The tables the rows of the beat go in, in order.
-    tables: Vec<&'static str>,
+    /// The node's own row.
+    status: Stmt,
+    /// The riders: a request per table, in the order the rows were added.
+    riders: Vec<(&'static str, Vec<Stmt>)>,
     window: Option<Reservation<'a>>,
 }
 
@@ -2698,26 +2783,31 @@ impl<'a> Report<'a> {
     fn new(node_id: i64, status: Stmt) -> Report<'a> {
         Report {
             node_id,
-            stmts: vec![status],
-            tables: vec!["node_status"],
+            status,
+            riders: Vec::new(),
             window: None,
+        }
+    }
+
+    /// `stmts` for `table`, after what it has: a table is one request.
+    fn add(&mut self, table: &'static str, stmts: impl IntoIterator<Item = Stmt>) {
+        match self.riders.iter_mut().find(|(t, _)| *t == table) {
+            Some((_, existing)) => existing.extend(stmts),
+            None => self.riders.push((table, stmts.into_iter().collect())),
         }
     }
 
     /// A row of the beat.
     fn row<R: ReportRow>(&mut self, row: &R) {
-        self.stmts.push(row.stmt(self.node_id));
-        if self.tables.last() != Some(&R::TABLE) {
-            self.tables.push(R::TABLE);
-        }
+        let stmt = row.stmt(self.node_id);
+        self.add(R::TABLE, [stmt]);
     }
 
     /// Statements built apart for `table` (the leader's hourly quota rows).
     fn extend(&mut self, table: &'static str, stmts: Vec<Stmt>) {
         if !stmts.is_empty() {
-            self.tables.push(table);
+            self.add(table, stmts);
         }
-        self.stmts.extend(stmts);
     }
 
     /// The S3 window this report carries a row for.
@@ -2725,22 +2815,83 @@ impl<'a> Report<'a> {
         self.window = Some(window);
     }
 
-    /// The statements, in order, for one request.
-    fn stmts(&self) -> &[Stmt] {
-        &self.stmts
+    /// The node's own row, as the one request of the beat.
+    fn status_stmts(&self) -> &[Stmt] {
+        std::slice::from_ref(&self.status)
+    }
+
+    /// How many statements the report holds, the status row included.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        1 + self.riders.iter().map(|(_, s)| s.len()).sum::<usize>()
     }
 
     /// The tables the report writes, for the line that says it failed.
     fn tables(&self) -> String {
-        self.tables.join(", ")
+        std::iter::once("node_status")
+            .chain(self.riders.iter().map(|(t, _)| *t))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
-    /// The report went out: its window is spent.
-    fn sent(mut self) {
+    /// The block_stats row went out: its window is spent.
+    fn spend_window(&mut self) {
         if let Some(window) = self.window.take() {
             window.commit();
         }
     }
+}
+
+/// What a rider's fate does to the loop's cadences ([`cadence_move`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Move {
+    /// Nothing: the rider waits out its cadence, or is none that has one.
+    Stay,
+    /// The hourly disk-health report is done for this hour - it went out, or the database refused
+    /// it for good - and the SMART report a test asked for is answered.
+    DiskDone,
+    /// The hourly quota report is done for this hour.
+    QuotaDone,
+    /// The block_stats row did not get there: the next beat builds it again.
+    StatsAgain,
+}
+
+/// What the fate of the rider of `table` does to the cadences. A rider that went out, or that the
+/// database judged and refused (the same rows would be refused again: the spell of its signal tells
+/// the operator), moves its cadence on; one that did not get there stays due. The block_stats row
+/// is due at every beat after the five minutes, so a refused one is built again only when it did
+/// not get there (its cadence is the leader's `last_stats`, set when the row was built).
+fn cadence_move(table: &str, went: Went) -> Move {
+    let done = matches!(went, Went::Out | Went::Judged);
+    if table == DiskHealthRow::TABLE && done {
+        Move::DiskDone
+    } else if table == QUOTA_USAGE_TABLE && done {
+        Move::QuotaDone
+    } else if table == BlockStatsRow::TABLE && !done {
+        Move::StatsAgain
+    } else {
+        Move::Stay
+    }
+}
+
+/// The riders of a report, each table as a request of its own after the status row: how each went
+/// ([`Went`]), by table. A refused rider fails its own signal ([`SignalHealth`]: told at its third
+/// beat, with the database's words), never the beat; the block_stats window is spent only when its
+/// row went out.
+async fn send_riders<H: azlin_proto::hrana::HttpPost>(
+    client: &azlin_proto::hrana::Client<H>,
+    report: &mut Report<'_>,
+    sent: &mut Vec<&'static str>,
+) -> Vec<(&'static str, Went)> {
+    let mut fates = Vec::new();
+    for (table, stmts) in report.riders.clone() {
+        let went = send_signal_as(client, table, &stmts, sent).await;
+        if table == BlockStatsRow::TABLE && went == Went::Out {
+            report.spend_window();
+        }
+        fates.push((table, went));
+    }
+    fates
 }
 
 /// The pace of the heartbeat (REVIEW28 B2-1, ARCH28 RF30 4d): the least time between two beats,
@@ -3012,9 +3163,11 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         }
         let quota_due = m.state == openraft::ServerState::Leader && t - last_quota >= 3600;
         if quota_due {
-            report.extend("quota_usage", quota_usage_stmts(&node, t).await);
+            report.extend(QUOTA_USAGE_TABLE, quota_usage_stmts(&node, t).await);
         }
-        let delivered = client.execute_many(report.stmts()).await;
+        // the node's own row is the beat: a rider the database refuses (the next lines) fails its
+        // own signal and never this (X-DELTA-NODE-DATA-13)
+        let delivered = client.execute_many(report.status_stmts()).await;
         if let Err(e) = &delivered {
             if failing_since.is_none() {
                 log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e} (a report of {})", report.tables());
@@ -3027,16 +3180,6 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         } else {
             failing_since = None;
-            // what the report carried went out: the cadences count from now, and its window is
-            // the row's for good
-            if disk_due {
-                last_disk = t;
-                smart_asked = false;
-            }
-            if quota_due {
-                last_quota = t;
-            }
-            report.sent();
             // The secondary statements, each a request of its own so that a database without the
             // column or table refuses it alone and keeps the heartbeat whole; a failing one is
             // counted per spell, shown in `/admin/status` and told after three beats
@@ -3097,6 +3240,32 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     Err(e) => {
                         fail_signal(SIGNAL_PG_HEALTH, Failure::Rejected, false, &e, &mut sent)
                     }
+                }
+            }
+            // The riders - the disk health, the block stats, the quota rows - a request a table
+            // after the secondary statements: the cadences count from now for a rider that went out
+            // or that the database refused for good (the spell tells it), and a rider that did not
+            // get there is built and sent again by the next beat
+            let fates = send_riders(client, &mut report, &mut sent).await;
+            // a cadence that came due with nothing to send (no disks, no buckets) is done all the
+            // same, as it was when the whole report went out
+            let carried = |table: &str| fates.iter().any(|(t, _)| *t == table);
+            if disk_due && !carried(DiskHealthRow::TABLE) {
+                last_disk = t;
+                smart_asked = false;
+            }
+            if quota_due && !carried(QUOTA_USAGE_TABLE) {
+                last_quota = t;
+            }
+            for (table, went) in fates.iter().copied() {
+                match cadence_move(table, went) {
+                    Move::DiskDone => {
+                        last_disk = t;
+                        smart_asked = false;
+                    }
+                    Move::QuotaDone => last_quota = t,
+                    Move::StatsAgain => last_stats = 0,
+                    Move::Stay => {}
                 }
             }
             // a signal this beat did not send (a follower's records, a node without a map) is
@@ -4519,7 +4688,7 @@ mod tests {
             p50_ms: Some(4),
             p99_ms: Some(4),
         });
-        assert_eq!(report.stmts().len(), 2);
+        assert_eq!(report.len(), 2);
         assert_eq!(report.tables(), "node_status, block_stats");
         assert_eq!(
             stats.reserve_window().figures().0,
@@ -4536,7 +4705,7 @@ mod tests {
         // sent: spent
         let mut report = Report::new(7, status);
         report.window(stats.reserve_window());
-        report.sent();
+        report.spend_window();
         assert_eq!(stats.reserve_window().figures(), (0, 0, 0, 0));
     }
 
@@ -5788,17 +5957,29 @@ mod tests {
     #[test]
     fn ar3_7_a_signal_that_keeps_failing_is_told_once_per_spell() {
         let mut h = SignalHealth::new();
-        let gap = Err((Failure::Rejected, true));
-        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None);
-        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None);
+        let gap = || {
+            Err(failed(
+                Failure::Rejected,
+                true,
+                "no such table: node_status",
+            ))
+        };
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap()), None);
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap()), None);
         let told = h
-            .record(SIGNAL_CONDITIONS, gap)
+            .record(SIGNAL_CONDITIONS, gap())
             .expect("the third beat in a row is told");
-        for words in ["`conditions`", "3 beats", "rejected", "azctl schema apply"] {
+        for words in [
+            "`conditions`",
+            "3 beats",
+            "rejected",
+            "azctl schema apply",
+            "the first error: no such table: node_status",
+        ] {
             assert!(told.contains(words), "{words}: {told}");
         }
-        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None, "once per spell");
-        assert_eq!(h.record(SIGNAL_CONDITIONS, gap), None, "and no more");
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap()), None, "once per spell");
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap()), None, "and no more");
         // what /admin/status shows
         assert_eq!(
             h.failing(),
@@ -5812,21 +5993,21 @@ mod tests {
         // a beat that went out ends the spell; the next spell is told again
         assert_eq!(h.record(SIGNAL_CONDITIONS, Ok(())), None);
         assert!(h.failing().is_empty());
-        let busy = Err((Failure::Busy, false));
-        assert_eq!(h.record(SIGNAL_CONDITIONS, busy), None);
-        assert_eq!(h.record(SIGNAL_CONDITIONS, busy), None);
-        let again = h.record(SIGNAL_CONDITIONS, busy).expect("a new spell");
+        let busy = || Err(failed(Failure::Busy, false, ""));
+        assert_eq!(h.record(SIGNAL_CONDITIONS, busy()), None);
+        assert_eq!(h.record(SIGNAL_CONDITIONS, busy()), None);
+        let again = h.record(SIGNAL_CONDITIONS, busy()).expect("a new spell");
         assert!(
             again.contains("busy") && !again.contains("azctl schema apply"),
             "{again}"
         );
         // two failed beats and a good one are a blip, not a spell
-        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy), None);
-        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy), None);
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy()), None);
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy()), None);
         assert_eq!(h.record(SIGNAL_PG_HEALTH, Ok(())), None);
-        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy), None);
+        assert_eq!(h.record(SIGNAL_PG_HEALTH, busy()), None);
         assert_eq!(
-            h.record(SIGNAL_PG_HEALTH, busy),
+            h.record(SIGNAL_PG_HEALTH, busy()),
             None,
             "the streak was broken"
         );
@@ -5834,6 +6015,77 @@ mod tests {
         h.retain_sent(&[SIGNAL_CONDITIONS]);
         let names: Vec<String> = h.failing().into_iter().map(|f| f.name).collect();
         assert_eq!(names, ["conditions"]);
+    }
+
+    /// A secondary statement that failed.
+    fn failed(failure: Failure, schema_gap: bool, cause: &str) -> SignalFailure {
+        SignalFailure {
+            failure,
+            schema_gap,
+            cause: cause.into(),
+        }
+    }
+
+    /// X-DELTA-NODE-DATA-15 (X-AR3-D18): a node whose `conditions` never lands leaves the firewall,
+    /// time-sync and DNS rules blind, and the event said "the database's answer: rejected" - the
+    /// failure class and nothing of the cause, which `send_signal` dropped. The spell keeps the
+    /// first error of its first beat, scrubbed like every line that leaves the node (a token in
+    /// an error text is gone), and the event of the third beat says it; the failure is read from
+    /// the statement's own error, so a batch's `Partial` is its failed statement's words.
+    #[test]
+    fn x_delta_node_data_15_the_event_of_a_failing_signal_carries_its_cause() {
+        use azlin_proto::hrana::HranaError;
+        let refused = HranaError::Http(
+            403,
+            "forbidden: token eyJhbGciOiJFZERTQSJ9.eyJhIjoicnciLCJ4IjoxfQ.c2lnbmF0dXJl may not write node_status".into(),
+        );
+        let why = SignalFailure::of(&refused);
+        assert_eq!(why.failure, Failure::Denied);
+        assert!(!why.cause.contains("eyJhbGci"), "scrubbed: {}", why.cause);
+        assert!(
+            why.cause.contains("may not write node_status"),
+            "{}",
+            why.cause
+        );
+        let mut h = SignalHealth::new();
+        assert_eq!(h.record(SIGNAL_CONDITIONS, Err(why.clone())), None);
+        // the cause changes under the spell: the event keeps what began it
+        let later = SignalFailure::of(&HranaError::Transport("connection reset".into()));
+        assert_eq!(h.record(SIGNAL_CONDITIONS, Err(later.clone())), None);
+        let told = h
+            .record(SIGNAL_CONDITIONS, Err(later))
+            .expect("told at the third beat");
+        assert!(
+            told.contains("the first error:") && told.contains("may not write node_status"),
+            "{told}"
+        );
+        assert!(!told.contains("eyJhbGci"), "{told}");
+        // a batch's failure is the failed statement's words, not the batch's
+        let partial = HranaError::Partial {
+            at: 2,
+            of: 4,
+            cause: Box::new(HranaError::Stmt(
+                "SQLite error: no such table: node_events [SQLITE_ERROR]".into(),
+                "insert into node_events".into(),
+            )),
+        };
+        let why = SignalFailure::of(&partial);
+        assert_eq!(why.failure, Failure::Rejected);
+        assert!(why.schema_gap, "the table is not there");
+        assert!(
+            why.cause.contains("no such table: node_events"),
+            "{}",
+            why.cause
+        );
+        assert!(!why.cause.contains("statement 2 of 4"), "{}", why.cause);
+        // no cause, no clause (a signal that could not be built says it itself)
+        let mut h = SignalHealth::new();
+        h.record(SIGNAL_PG_HEALTH, Err(failed(Failure::Busy, false, "")));
+        h.record(SIGNAL_PG_HEALTH, Err(failed(Failure::Busy, false, "")));
+        let told = h
+            .record(SIGNAL_PG_HEALTH, Err(failed(Failure::Busy, false, "")))
+            .expect("told");
+        assert!(!told.contains("the first error"), "{told}");
     }
 
     /// A control database that answers from a script, one answer to a request, and with every
@@ -6086,6 +6338,163 @@ mod tests {
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
         assert!(requests[3].contains("events_dropped"), "{}", requests[3]);
+    }
+
+    /// A node's report for the tests: its status row and a disk-health row, a block_stats row (with
+    /// the S3 window reserved from `stats`) and a quota row.
+    fn report_with_riders<'a>(stats: &'a Stats) -> Report<'a> {
+        let smart = super::super::repair::Smart {
+            healthy: true,
+            reallocated: Some(0),
+            pending: Some(0),
+            temp_c: Some(38),
+            power_on_hours: Some(1200),
+            io_errors: Some(0),
+        };
+        let status = Stmt::new("insert into node_status(node_id) values(?1)", args![7i64]);
+        let mut report = Report::new(7, status);
+        report.row(&DiskHealthRow {
+            disk: "azlin-data0",
+            at: UnixSecs::new(1_700_000_000),
+            healthy: true,
+            smart: &smart,
+        });
+        report.window(stats.reserve_window());
+        report.row(&BlockStatsRow {
+            block_id: 1,
+            bytes: 1,
+            objects: 1,
+            garbage: None,
+            requests: Some(2),
+            errors: Some(0),
+            p50_ms: Some(4),
+            p99_ms: Some(4),
+        });
+        report.extend(
+            QUOTA_USAGE_TABLE,
+            vec![Stmt::new(
+                "insert or replace into quota_usage(bucket) values(?1)",
+                args![1i64],
+            )],
+        );
+        report
+    }
+
+    /// X-DELTA-NODE-DATA-13, through `send_riders` and `cadence_move`, what the heartbeat loop runs
+    /// after the status row: the riders shared the status row's request, so a rider the control
+    /// database refuses (a column the schema lacks, a table the token may not write) failed the whole
+    /// beat at every beat - the status row was written, `received_at` never refreshed, the node read as
+    /// not heard after 120 s while it served, and each retry wrote the disk-health row again with a new
+    /// `at` and put the S3 window back. Now each table is a request of its own: the refused one fails
+    /// its own signal and moves its cadence on (the spell tells it), the others go out, and the window
+    /// is spent when its row went out.
+    #[tokio::test]
+    async fn x_delta_node_data_13_a_rider_the_database_refuses_fails_its_own_signal_not_the_beat() {
+        let stats = Stats::default();
+        stats.record("put", 4, false);
+        stats.record("put", 4, true);
+        let mut report = report_with_riders(&stats);
+        assert_eq!(report.len(), 4, "the status row and three riders");
+        assert_eq!(
+            report.tables(),
+            "node_status, disk_health, block_stats, quota_usage"
+        );
+        // the disk-health table lacks a column of this release: refused for good; the rest goes out
+        let (db, requests) = Scripted::new([statement_error(
+            r#"{"message":"SQLite error: table disk_health has no column named received_at","code":"SQLITE_ERROR"}"#,
+        )]);
+        let client = azlin_proto::hrana::Client::new(db, "libsql://db.example", None);
+        let mut sent = Vec::new();
+        let fates = send_riders(&client, &mut report, &mut sent).await;
+        assert_eq!(
+            fates,
+            [
+                ("disk_health", Went::Judged),
+                ("block_stats", Went::Out),
+                ("quota_usage", Went::Out)
+            ]
+        );
+        assert_eq!(sent, ["disk_health", "block_stats", "quota_usage"]);
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 3, "a request a table");
+            assert!(
+                requests.iter().all(|r| !r.contains("node_status")),
+                "the status row is not among them"
+            );
+            assert!(requests[0].contains("disk_health"), "{}", requests[0]);
+            assert!(requests[1].contains("block_stats"), "{}", requests[1]);
+            assert!(requests[2].contains("quota_usage"), "{}", requests[2]);
+        }
+        // the cadences: a refused rider is done for this hour (its spell tells it), the others went
+        assert_eq!(cadence_move("disk_health", Went::Judged), Move::DiskDone);
+        assert_eq!(cadence_move("quota_usage", Went::Out), Move::QuotaDone);
+        assert_eq!(cadence_move("block_stats", Went::Out), Move::Stay);
+        // the block_stats row went out: its window is spent, not back in the counters
+        drop(report);
+        assert_eq!(stats.reserve_window().figures(), (0, 0, 0, 0), "spent");
+        // the refusal is the signal's: a spell with the database's words
+        let failing = signal_health().failing();
+        let spell = failing
+            .iter()
+            .find(|f| f.name == "disk_health")
+            .expect("the refused rider is a failing signal");
+        assert_eq!((spell.beats, spell.answer.as_str()), (1, "rejected"));
+        assert!(
+            failing.iter().all(|f| f.name == "disk_health"),
+            "{failing:?}"
+        );
+        signal_health().retain_sent(&[]);
+    }
+
+    /// X-DELTA-NODE-DATA-13: a rider that did not get there (a 503 of the front, a database that was
+    /// locked) stays due, and the block_stats row that did not go out gives its window back; one
+    /// that was refused for good moves its cadence on. The mapping of a failure to the fate is the
+    /// classifier's (`Went::of_failure`), the cadence's is `cadence_move`.
+    #[tokio::test]
+    async fn x_delta_node_data_13_a_rider_that_did_not_get_there_is_sent_again_by_the_next_beat() {
+        let stats = Stats::default();
+        stats.record("put", 4, false);
+        stats.record("put", 4, true);
+        let mut report = report_with_riders(&stats);
+        let (db, _requests) = Scripted::new([
+            Ok((503, b"unavailable".to_vec())),
+            statement_error(
+                r#"{"message":"SQLite error: database is locked","code":"SQLITE_BUSY"}"#,
+            ),
+        ]);
+        let client = azlin_proto::hrana::Client::new(db, "libsql://db.example", None);
+        let mut sent = Vec::new();
+        let fates = send_riders(&client, &mut report, &mut sent).await;
+        assert_eq!(
+            fates,
+            [
+                ("disk_health", Went::Waits),
+                ("block_stats", Went::Waits),
+                ("quota_usage", Went::Out)
+            ]
+        );
+        assert_eq!(cadence_move("disk_health", Went::Waits), Move::Stay);
+        assert_eq!(cadence_move("block_stats", Went::Waits), Move::StatsAgain);
+        assert_eq!(cadence_move("quota_usage", Went::Waits), Move::Stay);
+        // the block_stats row did not go out: the window is back when the report is dropped
+        drop(report);
+        assert_eq!(
+            stats.reserve_window().figures().0,
+            2,
+            "the unsent row gave its window back"
+        );
+        // what the database judged moves on, whatever the table
+        assert_eq!(cadence_move("block_stats", Went::Judged), Move::Stay);
+        for failure in Failure::ALL {
+            let want = matches!(failure, Failure::Rejected | Failure::Denied);
+            assert_eq!(
+                Went::of_failure(failure) == Went::Judged,
+                want,
+                "{failure:?}"
+            );
+        }
+        signal_health().retain_sent(&[]);
     }
 
     #[test]
