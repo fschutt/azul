@@ -414,6 +414,73 @@ fn x_ar1_8_an_aged_slot_taken_meanwhile_retires_nothing() {
     );
 }
 
+// ---- aged slots this server cannot open do not hide the ones behind them (MONEY-APPS-3) ------------
+
+/// `n` aged slots no master of this server holds (generation 5, a sealed text that opens nothing),
+/// named `p_a00`... so they sort before `p_old`, made on `day`.
+fn stuck_slots(db: &Sqlite, n: usize, day: i64) {
+    for i in 0..n {
+        db.exec(&format!(
+            "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values({}, 'p_a{i:02}', '100GB', 5, 'a sealed text no master here opens', {day})",
+            100 + i
+        ));
+    }
+}
+
+/// MONEY-APPS-3: the retirement read the 20 oldest aged slots at every tick and left the ones it
+/// cannot open where they are (X-AR1-8, right), so 20 or more of them - the slots a retired token
+/// master sealed - filled the batch for ever: no openable aged slot behind them was visited, its
+/// drive stayed `pool` and its bucket was never marked deleted, while every tick logged the same
+/// line. The pages walk past the last slot seen: the 21 that stay are read, and the openable one
+/// behind them is retired.
+#[test]
+fn x_delta_money_apps_3_aged_slots_this_server_cannot_open_do_not_hide_the_ones_behind_them() {
+    let (svc, db) = sqlite_service();
+    aged_pool_x(&db, 0);
+    stuck_slots(&db, 21, today() - pool::POOL_MAX_AGE_DAYS.to_i64() - 3);
+    ready(pool::ensure_pools(&svc, T0));
+    assert_eq!(
+        db.count("from drive_pool where slot = 'p_old'"),
+        0,
+        "the slot behind the 21 that stay is retired"
+    );
+    assert_eq!(
+        db.count("from drives where id = 'd_x' and status = 'retired' and deleted_at is not null"),
+        1
+    );
+    assert_eq!(
+        db.count("from buckets where name = 'd-x' and deleted_at is not null"),
+        1
+    );
+    assert_eq!(
+        db.count("from drive_pool where slot like 'p_a%'"),
+        21,
+        "the slots this server cannot open stay as they are"
+    );
+    // and the next tick finds nothing it can retire: the same rows, no write
+    let changes = db.changes();
+    ready(pool::ensure_pools(&svc, T0 + 5));
+    assert_eq!(db.changes(), changes, "nothing more was written");
+}
+
+/// MONEY-APPS-3, slots of one day: the page boundary falls inside a day, so the cursor is the pair
+/// (day, slot), not the day. 25 slots that stay, made the same day as the openable one and sorting
+/// before it, with a row id that puts it last in a scan.
+#[test]
+fn x_delta_money_apps_3_the_pages_walk_through_the_slots_of_one_day() {
+    let (svc, db) = sqlite_service();
+    aged_pool_x(&db, 0);
+    stuck_slots(&db, 25, today() - pool::POOL_MAX_AGE_DAYS.to_i64() - 1);
+    db.exec("update drive_pool set rowid = 1000 where slot = 'p_old'");
+    ready(pool::ensure_pools(&svc, T0));
+    assert_eq!(db.count("from drive_pool where slot = 'p_old'"), 0);
+    assert_eq!(
+        db.count("from drives where id = 'd_x' and status = 'retired'"),
+        1
+    );
+    assert_eq!(db.count("from drive_pool where slot like 'p_a%'"), 25);
+}
+
 // ---- one refill at a time, whatever becomes of it (X-AR1-17) --------------------------------
 
 /// A database that never answers.

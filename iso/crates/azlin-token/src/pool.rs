@@ -400,8 +400,11 @@ async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
     Ok(())
 }
 
-/// How many aged slots one [`retire`] looks at: the rest wait for the next tick.
+/// How many aged slots one page of [`retire`] holds.
 const RETIRE_BATCH: i64 = 20;
+
+/// How many pages one [`retire`] walks: the rest wait for the next tick.
+const RETIRE_PAGES: usize = 10;
 
 /// Why a retirement is refused when its drive is no pool drive any more.
 const NOT_POOL: &str = "the drive is no pool drive any more";
@@ -412,33 +415,45 @@ const NOT_POOL: &str = "the drive is no pool drive any more";
 /// strands neither a pool drive that is counted as sold nor a bucket that is never purged
 /// (REVIEW28 X-AR1-8). A slot this server cannot open is left as it is: it names the drive, and
 /// a server that holds its master retires it properly; deleting it here would lose the only
-/// pointer to the drive.
+/// pointer to the drive. The aged slots are read in pages past the last one seen (a cursor on
+/// `(day, slot)`), so slots that stay - these, a drive that is gone - never fill the batch and hide
+/// the ones behind them: a page of the oldest 20 that no master opens would have been read again at
+/// every tick and nothing after it ever (REVIEW28-delta MONEY-APPS-3).
 async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let sql = "select slot, gen, sealed from drive_pool where day < ? order by day limit ?";
-    let rows = svc
-        .db
-        .query(sql, args![oldest_ready_day(now), RETIRE_BATCH])
-        .await
-        .map_err(db_err)?;
-    let aged = slots_of(&rows)?;
-    if aged.is_empty() {
+    let at = azlin_proto::time::day_start(now);
+    let mut cursor = (i64::MIN, String::new());
+    let mut page = aged_page(svc, now, &cursor).await?;
+    if page.is_empty() {
         return Ok(());
     }
-    let at = azlin_proto::time::day_start(now);
     let masters = svc.verifying_masters(now).await?;
     let mut left = 0usize;
-    for s in aged {
-        let opened = key_of(&masters, s.gen).and_then(|k| open_slot(&k, &s.slot, &s.sealed).ok());
-        let Some((id, _)) = opened else {
-            left += 1;
-            continue;
-        };
-        // the bucket a pool drive was made with is named after it (`provision`)
-        let Some(bucket) = azlin_proto::control::drive_bucket(&id) else {
-            left += 1;
-            continue;
-        };
-        retire_one(svc, &s.slot, &id, &bucket, at).await?;
+    for _ in 0..RETIRE_PAGES {
+        let full = page.len() as i64 >= RETIRE_BATCH;
+        if let Some((day, last)) = page.last() {
+            cursor = (*day, last.slot.clone());
+        }
+        for (_, s) in page {
+            let opened =
+                key_of(&masters, s.gen).and_then(|k| open_slot(&k, &s.slot, &s.sealed).ok());
+            let Some((id, _)) = opened else {
+                left += 1;
+                continue;
+            };
+            // the bucket a pool drive was made with is named after it (`provision`)
+            let Some(bucket) = azlin_proto::control::drive_bucket(&id) else {
+                left += 1;
+                continue;
+            };
+            retire_one(svc, &s.slot, &id, &bucket, at).await?;
+        }
+        if !full {
+            break;
+        }
+        page = aged_page(svc, now, &cursor).await?;
+        if page.is_empty() {
+            break;
+        }
     }
     if left > 0 {
         log_err(&format!(
@@ -446,6 +461,36 @@ async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
         ));
     }
     Ok(())
+}
+
+/// The next page of aged slots past `cursor` (`(day, slot)` of the last one seen), oldest first,
+/// each with its day.
+async fn aged_page<H: HttpPost>(
+    svc: &Service<H>,
+    now: i64,
+    cursor: &(i64, String),
+) -> Result<Vec<(i64, Slot)>, Response> {
+    let sql = "select slot, gen, sealed, day from drive_pool where day < ? and (day > ? or (day = ? and slot > ?)) order by day, slot limit ?";
+    let rows = svc
+        .db
+        .query(
+            sql,
+            args![
+                oldest_ready_day(now),
+                cursor.0,
+                cursor.0,
+                cursor.1.clone(),
+                RETIRE_BATCH
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+    let slots = slots_of(&rows)?;
+    let days = rows
+        .iter()
+        .map(|r| r.int("day").map_err(row_err))
+        .collect::<Result<Vec<i64>, Response>>()?;
+    Ok(days.into_iter().zip(slots).collect())
 }
 
 /// One aged slot, retired in one transaction: the slot taken (a `cas`: an approval, a voucher or
