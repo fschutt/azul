@@ -71,12 +71,13 @@ pub fn esp_floor(esp: Option<&Path>) -> HandoverFloor {
 }
 
 /// Records `version`, just promoted, as the floor: the highest release this node ran, or an
-/// allowed downgrade, which init checked before it staged it.
-fn record_floor(esp: &Path, version: &str) -> Result<(), String> {
+/// allowed downgrade, which init checked before it staged it. `rw` holds the ESP read-write
+/// ([`ESP`]; a fake in the tests).
+fn record_floor_with(esp: &Path, version: &str, rw: &EspRw) -> Result<(), String> {
     if azlin_proto::release::version_key(version).is_none() {
         return Ok(());
     }
-    let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+    let _hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
     crate::util::durable::DurableFile::new(esp.join(FLOOR_FILE))
         .replace(format!("{version}\n").as_bytes())
         .map_err(|e| e.to_string())
@@ -641,9 +642,10 @@ const SLOT_KERNEL: &str = "kernel";
 /// The ESP's record of the last promotion: `<unix secs> <slot> <version>`.
 const PROMOTED_FILE: &str = "promoted";
 
-/// Records that `slot` was promoted with `version` now ([`PROMOTED_FILE`]).
-fn record_promotion(esp: &Path, slot: &str, version: &str) -> Result<(), String> {
-    let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+/// Records that `slot` was promoted with `version` now ([`PROMOTED_FILE`]); `rw` holds the ESP
+/// read-write ([`ESP`]; a fake in the tests).
+fn record_promotion_with(esp: &Path, slot: &str, version: &str, rw: &EspRw) -> Result<(), String> {
+    let _hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
     let line = format!("{} {slot} {version}\n", crate::util::now());
     crate::util::durable::DurableFile::new(esp.join(PROMOTED_FILE))
         .replace(line.as_bytes())
@@ -815,7 +817,10 @@ fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf
 ///
 /// If it is for the slot we booted from, a thread promotes that slot once s3d has been healthy for
 /// the soak time (`azlin.soak`, 600 s by default) and logship has shipped this boot's lines up to
-/// then (it waits at most 30 minutes for that). If the old slot came up instead, the new release
+/// then (it waits at most 30 minutes for that, and looks at the health again after the wait). The
+/// promotion sets the boot menu's default, writes the records that vouch for it, and clears `pending`
+/// last ([`promote_and_record`]): a promotion that left a record unwritten stays pending, and the
+/// thread's next try or the next boot finishes it. If the old slot came up instead, the new release
 /// did not make it: init reports the rollback and clears the pending promotion. Both show in the
 /// boot status (`upgrade`).
 pub fn after_boot() {
@@ -858,45 +863,29 @@ pub fn after_boot() {
     let spawned = std::thread::Builder::new()
         .name("promote".into())
         .spawn(move || {
-            let cur = slot;
+            let mut real = RealPromoter {
+                esp,
+                slot: slot.clone(),
+                version: version.clone(),
+            };
+            let soak = Duration::from_secs(soak);
             let mut retry = Duration::from_secs(10);
             let mut logs_checked = false;
             loop {
                 std::thread::sleep(retry);
-                if super::health::healthy_for().is_none_or(|h| h < Duration::from_secs(soak)) {
-                    continue;
-                }
-                // The new release's first-boot lines reach Turso before the slot counts as good.
-                if !logs_checked {
-                    logs_checked = true;
-                    let upto = super::ring::counters().0;
-                    if !super::ring::wait_shipped(upto, Duration::from_secs(30 * 60)) {
-                        initwarn!(
-                            "upgrade: logship did not confirm this boot's lines within 30 minutes; promoting slot {cur} anyway"
-                        );
-                    }
-                }
-                match promote(&esp, &cur) {
-                    Ok(()) => {
-                        initlog!("upgrade: slot {cur} ({version}) promoted to the default");
-                        if let Err(e) = record_promotion(&esp, &cur, &version) {
-                            initwarn!("upgrade: recording the promotion of slot {cur}: {e}");
-                        }
-                        if let Err(e) = record_floor(&esp, &version) {
-                            initwarn!("upgrade: recording {version} as the release floor: {e}");
-                        }
-                        if let Err(e) = record_evidence(&esp) {
-                            initwarn!("upgrade: recording {version}'s signed floor and approver list: {e}");
-                        }
+                match promotion_pass(&mut real, soak, &mut logs_checked) {
+                    Pass::Waiting => {}
+                    Pass::Promoted => {
+                        initlog!("upgrade: slot {slot} ({version}) promoted to the default");
                         super::status::set_upgrade(Some(format!("promoted:{version}")));
                         return;
                     }
-                    Err(e) => {
+                    Pass::Failed(e) => {
                         // Tried again after 1 min, 2 min, ..., at most every hour.
-                        retry = (retry.max(Duration::from_secs(30)) * 2)
-                            .min(Duration::from_secs(3600));
+                        retry =
+                            (retry.max(Duration::from_secs(30)) * 2).min(Duration::from_secs(3600));
                         initwarn!(
-                            "upgrade: promoting slot {cur}: {e}; again in {} s",
+                            "upgrade: promoting slot {slot}: {e}; again in {} s",
                             retry.as_secs()
                         );
                     }
@@ -909,12 +898,8 @@ pub fn after_boot() {
 }
 
 /// Moves the staged image's evidence (`pending-evidence`) into the ESP once it is promoted: the
-/// signed floor only ever rises, the approver list only moves to a higher `seq`.
-fn record_evidence(esp: &Path) -> Result<(), String> {
-    record_evidence_with(esp, &ESP)
-}
-
-/// [`record_evidence`], `rw` holding the ESP read-write ([`ESP`]; a fake in the tests).
+/// signed floor only ever rises, the approver list only moves to a higher `seq`. `rw` holds the
+/// ESP read-write ([`ESP`]; a fake in the tests).
 fn record_evidence_with(esp: &Path, rw: &EspRw) -> Result<(), String> {
     let p = esp.join(PENDING_EVIDENCE);
     let text = match safe_fs::read_regular_string(&p, 2 << 20) {
@@ -959,6 +944,18 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
 /// pending promotion: a "promotion" that changed nothing would leave a later rollback booting the
 /// same crash-looping slot (TESTREVIEW27 upgrade.rs:788).
 fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), String> {
+    let new = default_entry_text(conf, slot)?;
+    let hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
+    let r = crate::util::durable::DurableFile::new(conf)
+        .replace(new.as_bytes())
+        .and_then(|_| crate::util::durable::DurableFile::new(esp.join("pending")).remove());
+    drop(hold);
+    r.map_err(|e| e.to_string())
+}
+
+/// The text of the limine.conf at `conf` with `slot` as its default entry; an error when `slot` is
+/// neither a nor b, or the file has no `default_entry:` line to change.
+fn default_entry_text(conf: &Path, slot: &str) -> Result<String, String> {
     let text = std::fs::read_to_string(conf).map_err(|e| format!("{}: {e}", conf.display()))?;
     let entry = match slot {
         "a" => 1,
@@ -974,7 +971,7 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
             conf.display()
         ));
     }
-    let new: String = text
+    Ok(text
         .lines()
         .map(|l| {
             if l.trim_start().starts_with("default_entry:") {
@@ -985,13 +982,115 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
         })
         .collect::<Vec<_>>()
         .join("\n")
-        + "\n";
-    let hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
-    let r = crate::util::durable::DurableFile::new(conf)
+        + "\n")
+}
+
+/// The promotion of `slot` (`version`) in an order a failure can be tried again from (REVIEW28
+/// B7-11): the boot menu's default first, then the records that vouch for it - the promotion, the
+/// release floor, the image's signed floor and approver list (`pending-evidence`) - and the
+/// `pending` marker LAST. It used to go with the menu, and a record that then failed (the ESP busy,
+/// a FAT error) was only warned of: at the next boot `after_boot` found no `pending`, the evidence
+/// was never applied and the release floor stayed behind. Now `pending` stays until every record
+/// is written; the thread tries the whole again, and so does the next boot, which finds it.
+fn promote_and_record(esp: &Path, slot: &str, version: &str) -> Result<(), String> {
+    let conf = Path::new(ESP_MOUNT).join("boot/limine/limine.conf");
+    promote_and_record_with(&conf, esp, slot, version, &ESP)
+}
+
+/// [`promote_and_record`] of the limine.conf at `conf`, `rw` holding the ESP read-write.
+fn promote_and_record_with(
+    conf: &Path,
+    esp: &Path,
+    slot: &str,
+    version: &str,
+    rw: &EspRw,
+) -> Result<(), String> {
+    let new = default_entry_text(conf, slot)?;
+    let _hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
+    crate::util::durable::DurableFile::new(conf)
         .replace(new.as_bytes())
-        .and_then(|_| crate::util::durable::DurableFile::new(esp.join("pending")).remove());
-    drop(hold);
-    r.map_err(|e| e.to_string())
+        .map_err(|e| format!("{}: {e}", conf.display()))?;
+    record_promotion_with(esp, slot, version, rw)
+        .map_err(|e| format!("recording the promotion: {e}"))?;
+    record_floor_with(esp, version, rw)
+        .map_err(|e| format!("recording {version} as the release floor: {e}"))?;
+    record_evidence_with(esp, rw)
+        .map_err(|e| format!("recording {version}'s signed floor and approver list: {e}"))?;
+    crate::util::durable::DurableFile::new(esp.join("pending"))
+        .remove()
+        .map_err(|e| format!("clearing the pending promotion: {e}"))
+}
+
+/// What the promotion thread needs of the world: the real one ([`RealPromoter`]), a fake in the
+/// tests.
+trait Promoter {
+    /// How long s3d has served without a break; none when it does not serve.
+    fn healthy_for(&self) -> Option<Duration>;
+    /// Waits for logship to ship this boot's lines up to now, at most 30 minutes; whether it did.
+    fn wait_for_logs(&mut self) -> bool;
+    /// The promotion ([`promote_and_record`]).
+    fn promote_and_record(&mut self) -> Result<(), String>;
+}
+
+/// What one look of the promotion thread came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Pass {
+    /// Not yet: s3d has not served for the soak.
+    Waiting,
+    /// The slot is the default and every record is written.
+    Promoted,
+    /// The promotion failed (why); it is tried again.
+    Failed(String),
+}
+
+/// One look of the promotion thread. Promotes when s3d has served for `soak`, after logship has
+/// shipped the boot's first lines (waited for once, at most 30 minutes) - and after the release has
+/// been looked at AGAIN: the wait can take half an hour, and a release that degraded meanwhile
+/// would have become the cold-boot default on a health reading from before it (REVIEW28 B7-11).
+fn promotion_pass(p: &mut impl Promoter, soak: Duration, logs_checked: &mut bool) -> Pass {
+    let healthy = |p: &dyn Fn() -> Option<Duration>| p().is_some_and(|h| h >= soak);
+    if !healthy(&|| p.healthy_for()) {
+        return Pass::Waiting;
+    }
+    // The new release's first-boot lines reach Turso before the slot counts as good.
+    if !*logs_checked {
+        *logs_checked = true;
+        if !p.wait_for_logs() {
+            initwarn!(
+                "upgrade: logship did not confirm this boot's lines within 30 minutes; promoting anyway"
+            );
+        }
+        if !healthy(&|| p.healthy_for()) {
+            initwarn!("upgrade: the release stopped serving while logship was waited for; the soak starts again");
+            return Pass::Waiting;
+        }
+    }
+    match p.promote_and_record() {
+        Ok(()) => Pass::Promoted,
+        Err(e) => Pass::Failed(e),
+    }
+}
+
+/// This node's ESP, health and ring.
+struct RealPromoter {
+    esp: PathBuf,
+    slot: String,
+    version: String,
+}
+
+impl Promoter for RealPromoter {
+    fn healthy_for(&self) -> Option<Duration> {
+        super::health::healthy_for()
+    }
+
+    fn wait_for_logs(&mut self) -> bool {
+        let upto = super::ring::counters().0;
+        super::ring::wait_shipped(upto, Duration::from_secs(30 * 60))
+    }
+
+    fn promote_and_record(&mut self) -> Result<(), String> {
+        promote_and_record(&self.esp, &self.slot, &self.version)
+    }
 }
 
 #[cfg(test)]
@@ -1969,6 +2068,165 @@ mod tests {
             entry(&std::fs::read_to_string(&conf).unwrap()).as_deref(),
             Some("1")
         );
+    }
+
+    /// A promotion thread's world, scripted: the health readings in order (the last one repeats),
+    /// what the wait for logship does to them, and what the promotion answers.
+    struct Scripted {
+        healthy: Vec<Option<Duration>>,
+        reads: std::cell::Cell<usize>,
+        waited: u32,
+        shipped: bool,
+        promoted: u32,
+        answer: Result<(), String>,
+    }
+
+    impl Scripted {
+        fn new(healthy: Vec<Option<Duration>>) -> Scripted {
+            Scripted {
+                healthy,
+                reads: std::cell::Cell::new(0),
+                waited: 0,
+                shipped: true,
+                promoted: 0,
+                answer: Ok(()),
+            }
+        }
+    }
+
+    impl Promoter for Scripted {
+        fn healthy_for(&self) -> Option<Duration> {
+            let i = self.reads.get();
+            self.reads.set(i + 1);
+            self.healthy
+                .get(i)
+                .or(self.healthy.last())
+                .copied()
+                .flatten()
+        }
+        fn wait_for_logs(&mut self) -> bool {
+            self.waited += 1;
+            self.shipped
+        }
+        fn promote_and_record(&mut self) -> Result<(), String> {
+            self.promoted += 1;
+            self.answer.clone()
+        }
+    }
+
+    /// REVIEW28 B7-11 (a), through the thread's own look: the release has served for the soak, the
+    /// wait for logship takes half an hour, and the release degraded meanwhile - it was promoted on
+    /// the reading from before the wait. Now it is read again after the wait: not healthy, no
+    /// promotion, and the next look (the soak served again) promotes without waiting a second time.
+    #[test]
+    fn b7_11_a_release_that_degraded_while_logship_was_waited_for_is_not_promoted() {
+        let soak = Duration::from_secs(600);
+        let secs = |s| Some(Duration::from_secs(s));
+        // before the wait: 700 s of service; after it: 5 s (it broke and came back)
+        let mut p = Scripted::new(vec![secs(700), secs(5), secs(900)]);
+        let mut logs = false;
+        assert_eq!(promotion_pass(&mut p, soak, &mut logs), Pass::Waiting);
+        assert_eq!((p.waited, p.promoted), (1, 0), "waited, not promoted");
+        assert!(logs, "the wait is made once");
+        assert_eq!(promotion_pass(&mut p, soak, &mut logs), Pass::Promoted);
+        assert_eq!(
+            (p.waited, p.promoted),
+            (1, 1),
+            "no second wait, one promotion"
+        );
+        // a release that serves throughout is promoted at once, after one wait
+        let mut p = Scripted::new(vec![secs(700)]);
+        let mut logs = false;
+        assert_eq!(promotion_pass(&mut p, soak, &mut logs), Pass::Promoted);
+        assert_eq!((p.waited, p.promoted), (1, 1));
+        // logship that does not confirm in half an hour does not hold the promotion back
+        let mut p = Scripted::new(vec![secs(700)]);
+        p.shipped = false;
+        assert_eq!(promotion_pass(&mut p, soak, &mut false), Pass::Promoted);
+        // not serving long enough, or not at all: waiting, no wait for logship yet
+        for h in [secs(599), None] {
+            let mut p = Scripted::new(vec![h]);
+            assert_eq!(promotion_pass(&mut p, soak, &mut false), Pass::Waiting);
+            assert_eq!((p.waited, p.promoted), (0, 0));
+        }
+        // a promotion that fails is reported and tried again at the next look
+        let mut p = Scripted::new(vec![secs(700)]);
+        p.answer = Err("recording the promotion: EIO".into());
+        let mut logs = false;
+        assert_eq!(
+            promotion_pass(&mut p, soak, &mut logs),
+            Pass::Failed("recording the promotion: EIO".into())
+        );
+        assert_eq!(
+            promotion_pass(&mut p, soak, &mut logs),
+            Pass::Failed("recording the promotion: EIO".into())
+        );
+        assert_eq!((p.waited, p.promoted), (1, 2));
+    }
+
+    /// REVIEW28 B7-11 (b), through `promote_and_record_with`, the sequence the thread runs: the
+    /// boot menu's default is set first, then the records, and `pending` goes LAST. A record that
+    /// fails (here the image's evidence does not parse) leaves `pending`, the default already
+    /// set and the records before it written; the next try, with the evidence readable, finishes:
+    /// the signed floor and approver list are in the ESP, and `pending` is gone. On the old code the
+    /// menu's rewrite took `pending` with it, the failed record was only warned of, and the next
+    /// boot found nothing to finish.
+    #[test]
+    fn b7_11_pending_goes_last_and_a_record_that_fails_leaves_it_for_the_next_try() {
+        let d = tempfile::tempdir().unwrap();
+        let conf = d.path().join("limine.conf");
+        std::fs::write(&conf, include_str!("../../../../image/limine.conf")).unwrap();
+        std::fs::write(d.path().join("pending"), "b\n1.3.0\n").unwrap();
+        std::fs::write(d.path().join(PENDING_EVIDENCE), b"{ not json").unwrap();
+        let err = promote_and_record_with(&conf, d.path(), "b", "1.3.0", &ESP_QUIET).unwrap_err();
+        assert!(err.contains("signed floor and approver list"), "{err}");
+        assert!(
+            d.path().join("pending").exists(),
+            "pending stays until every record is written"
+        );
+        let menu = std::fs::read_to_string(&conf).unwrap();
+        assert!(
+            menu.lines().any(|l| l.trim() == "default_entry: 2"),
+            "the default is already slot b: {menu}"
+        );
+        assert!(
+            d.path().join(PROMOTED_FILE).exists(),
+            "the promotion is recorded"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.path().join(FLOOR_FILE))
+                .unwrap()
+                .trim(),
+            "1.3.0",
+            "and so is the release floor"
+        );
+        assert!(
+            !d.path().join(IMAGE_FLOOR_FILE).exists(),
+            "the evidence is not"
+        );
+        // the next try: the evidence reads
+        let pending = serde_json::json!({"signed_floor": "v1.3.0"});
+        std::fs::write(d.path().join(PENDING_EVIDENCE), pending.to_string()).unwrap();
+        promote_and_record_with(&conf, d.path(), "b", "1.3.0", &ESP_QUIET).unwrap();
+        assert!(
+            !d.path().join("pending").exists(),
+            "done: pending goes last"
+        );
+        assert!(!d.path().join(PENDING_EVIDENCE).exists());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join(IMAGE_FLOOR_FILE))
+                .unwrap()
+                .trim(),
+            "v1.3.0"
+        );
+        // a refused slot or a menu without the line changes and records nothing
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("pending"), "c\n1.3.0\n").unwrap();
+        let conf2 = other.path().join("limine.conf");
+        std::fs::write(&conf2, include_str!("../../../../image/limine.conf")).unwrap();
+        assert!(promote_and_record_with(&conf2, other.path(), "c", "1.3.0", &ESP_QUIET).is_err());
+        assert!(other.path().join("pending").exists());
+        assert!(!other.path().join(PROMOTED_FILE).exists());
     }
 
     #[test]
