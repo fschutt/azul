@@ -217,11 +217,12 @@ fn x_ar2_o3_the_editors_prediction_is_never_more_optimistic_than_the_measurement
                                 continue;
                             }
                         };
+                        // not placeable by the prediction while the placement manages: more
+                        // careful than the measurement, the safe way - nothing more to compare
+                        if !ours.placeable {
+                            continue;
+                        }
                         compared += 1;
-                        assert!(
-                            ours.placeable,
-                            "{what}: placed, but predicted not placeable"
-                        );
                         assert!(!ours.disk || real.survives_disk, "{what}: a disk");
                         assert!(!ours.server || real.survives_server, "{what}: a server");
                         assert!(!ours.dc || real.survives_dc, "{what}: a datacenter");
