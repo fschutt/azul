@@ -759,10 +759,47 @@ fn prefix_of_mask(mask: Ipv4Addr) -> u8 {
     u32::from(mask).count_ones() as u8
 }
 
+/// Whether the route through the lease's router `gw` needs a route to the router itself first: the
+/// router lies outside the subnet the lease's mask gives the node's address. That is the shape of a
+/// cloud server's lease - a /32 (mask 255.255.255.255) with a router in the provider's own network -
+/// and the kernel refuses a default route through a gateway that no connected route covers
+/// (`fib_check_nh_v4_gw`: ENETUNREACH, "Nexthop has invalid gateway"), so the node had an address and
+/// no way out (X-DELTA-NODE-INIT-4). The static path always adds the host route
+/// ([`default_route4`] with `onlink`); a lease whose router the mask covers needs none.
+pub fn needs_host_route(lease: &Lease, gw: Ipv4Addr) -> bool {
+    let mask = u32::from(lease.mask);
+    (u32::from(lease.addr) & mask) != (u32::from(gw) & mask)
+}
+
+/// What applying a lease asks of the kernel: the real one ([`KernelStack`]), a recorder in the tests.
+trait LeaseTarget {
+    fn set_addr4(&mut self, iface: &str, addr: Ipv4Addr, prefix: u8) -> io::Result<()>;
+    fn default_route4(&mut self, iface: &str, gw: Ipv4Addr, onlink: bool) -> io::Result<()>;
+}
+
+/// The kernel's interface ioctls ([`set_addr4`], [`default_route4`]).
+struct KernelStack;
+
+impl LeaseTarget for KernelStack {
+    fn set_addr4(&mut self, iface: &str, addr: Ipv4Addr, prefix: u8) -> io::Result<()> {
+        set_addr4(iface, addr, prefix)
+    }
+    fn default_route4(&mut self, iface: &str, gw: Ipv4Addr, onlink: bool) -> io::Result<()> {
+        default_route4(iface, gw, onlink)
+    }
+}
+
 pub fn apply_lease(iface: &str, lease: &Lease) -> io::Result<()> {
-    set_addr4(iface, lease.addr, prefix_of_mask(lease.mask))?;
+    apply_lease_to(&mut KernelStack, iface, lease)
+}
+
+/// [`apply_lease`] on `target`: the address with the lease's mask, then the default route via the
+/// router, with the route to the router first where the lease's subnet does not cover it
+/// ([`needs_host_route`]).
+fn apply_lease_to(target: &mut dyn LeaseTarget, iface: &str, lease: &Lease) -> io::Result<()> {
+    target.set_addr4(iface, lease.addr, prefix_of_mask(lease.mask))?;
     if let Some(gw) = lease.router {
-        default_route4(iface, gw, false)?;
+        target.default_route4(iface, gw, needs_host_route(lease, gw))?;
     }
     Ok(())
 }
@@ -1104,18 +1141,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolv_conf_leaves_out_what_musl_cannot_read() {
-        assert_eq!(
-            resolv_conf_servers(&s(&[
-                "127.0.0.1:5353",
-                "tls://9.9.9.9#dns.quad9.net",
-                "8.8.8.8"
-            ])),
-            s(&["8.8.8.8", "9.9.9.9", "1.1.1.1"])
-        );
-    }
-}
     /// X-DELTA-NODE-INIT-1 (the sibling in the VLAN code, and the IPv6 address path): the `ifindex` file
     /// of an interface is a sysfs text attribute, 4096 bytes long to `stat` and two bytes of text. The
     /// reader that refused a file over 32 bytes refused it. Through `ifindex_in`, which `ifindex` (and
@@ -1142,3 +1167,123 @@ mod tests {
         assert_eq!(bad.kind(), io::ErrorKind::InvalidData, "{bad}");
     }
 
+    #[test]
+    fn resolv_conf_leaves_out_what_musl_cannot_read() {
+        assert_eq!(
+            resolv_conf_servers(&s(&[
+                "127.0.0.1:5353",
+                "tls://9.9.9.9#dns.quad9.net",
+                "8.8.8.8"
+            ])),
+            s(&["8.8.8.8", "9.9.9.9", "1.1.1.1"])
+        );
+    }
+
+    /// A lease for the tests: `addr`/`mask` with `router`.
+    fn lease_of(addr: [u8; 4], mask: [u8; 4], router: Option<[u8; 4]>) -> Lease {
+        Lease {
+            addr: Ipv4Addr::from(addr),
+            mask: Ipv4Addr::from(mask),
+            router: router.map(Ipv4Addr::from),
+            dns: vec![],
+            server: router.map(Ipv4Addr::from),
+            lease: azlin_proto::units::Secs::new(86_400),
+        }
+    }
+
+    /// What `apply_lease_to` asked of the kernel, in order.
+    #[derive(Default)]
+    struct Recorded {
+        calls: Vec<String>,
+        /// The address ioctl fails.
+        refuse_addr: bool,
+    }
+
+    impl LeaseTarget for Recorded {
+        fn set_addr4(&mut self, iface: &str, addr: Ipv4Addr, prefix: u8) -> io::Result<()> {
+            self.calls.push(format!("addr {iface} {addr}/{prefix}"));
+            if self.refuse_addr {
+                return Err(io::Error::other("refused"));
+            }
+            Ok(())
+        }
+        fn default_route4(&mut self, iface: &str, gw: Ipv4Addr, onlink: bool) -> io::Result<()> {
+            self.calls
+                .push(format!("default {iface} via {gw} onlink={onlink}"));
+            Ok(())
+        }
+    }
+
+    /// X-DELTA-NODE-INIT-4: a cloud server's lease is a /32 with a router in the provider's network.
+    /// The default route through it is refused by the kernel unless a route to the router itself
+    /// comes first (the static path always adds one); a lease whose subnet covers the router needs
+    /// none. The decision, on the shapes there are.
+    #[test]
+    fn x_delta_node_init_4_a_router_outside_the_leased_subnet_needs_a_route_to_it_first() {
+        let host = |l: &Lease, gw: [u8; 4]| needs_host_route(l, Ipv4Addr::from(gw));
+        // the usual /24 with its router inside: none (QEMU's, a home network's)
+        let lan = lease_of([10, 0, 2, 15], [255, 255, 255, 0], Some([10, 0, 2, 2]));
+        assert!(!host(&lan, [10, 0, 2, 2]));
+        // a /32 (the cloud server's lease) with the router elsewhere: the route to it first
+        let cloud = lease_of(
+            [65, 109, 7, 20],
+            [255, 255, 255, 255],
+            Some([172, 31, 1, 1]),
+        );
+        assert!(host(&cloud, [172, 31, 1, 1]));
+        // a /30 with its router inside, and with a router outside it
+        let p2p = lease_of([192, 0, 2, 5], [255, 255, 255, 252], Some([192, 0, 2, 6]));
+        assert!(!host(&p2p, [192, 0, 2, 6]));
+        assert!(host(&p2p, [192, 0, 2, 9]));
+        // a /16 covers a router a /24 would not
+        let wide = lease_of([10, 1, 2, 3], [255, 255, 0, 0], Some([10, 1, 200, 1]));
+        assert!(!host(&wide, [10, 1, 200, 1]));
+        assert!(host(&wide, [10, 2, 0, 1]));
+    }
+
+    /// X-DELTA-NODE-INIT-4, through `apply_lease_to`, the function `apply_lease` (init's DHCP path and
+    /// the renewal) runs on the kernel: the lease of a cloud server gets the host route to its router
+    /// before the default route through it; a lease with its router inside gets the plain route as
+    /// before; no router, no route; and a refused address ends it before any route is tried.
+    #[test]
+    fn x_delta_node_init_4_a_32_lease_with_an_off_subnet_router_gets_its_host_route_first() {
+        let mut k = Recorded::default();
+        let cloud = lease_of(
+            [65, 109, 7, 20],
+            [255, 255, 255, 255],
+            Some([172, 31, 1, 1]),
+        );
+        apply_lease_to(&mut k, "eth0", &cloud).unwrap();
+        assert_eq!(
+            k.calls,
+            [
+                "addr eth0 65.109.7.20/32",
+                "default eth0 via 172.31.1.1 onlink=true"
+            ]
+        );
+        let mut k = Recorded::default();
+        let lan = lease_of([10, 0, 2, 15], [255, 255, 255, 0], Some([10, 0, 2, 2]));
+        apply_lease_to(&mut k, "eth0", &lan).unwrap();
+        assert_eq!(
+            k.calls,
+            [
+                "addr eth0 10.0.2.15/24",
+                "default eth0 via 10.0.2.2 onlink=false"
+            ]
+        );
+        let mut k = Recorded::default();
+        apply_lease_to(
+            &mut k,
+            "eth1",
+            &lease_of([10, 0, 2, 15], [255, 255, 255, 0], None),
+        )
+        .unwrap();
+        assert_eq!(k.calls, ["addr eth1 10.0.2.15/24"], "no router, no route");
+        let mut k = Recorded {
+            refuse_addr: true,
+            ..Recorded::default()
+        };
+        assert!(apply_lease_to(&mut k, "eth0", &cloud).is_err());
+        assert_eq!(k.calls.len(), 1, "no route after a refused address");
+    }
+}
