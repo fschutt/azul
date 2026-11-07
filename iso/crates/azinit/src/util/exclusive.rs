@@ -59,11 +59,7 @@ impl<K: Ord + Clone, W: Clone> Exclusive<K, W> {
     /// # Errors
     ///
     /// [`AlreadyRunning`] with the holder when `key` is taken.
-    pub fn begin(
-        &self,
-        key: K,
-        who: impl Into<W>,
-    ) -> Result<Running<K, W>, AlreadyRunning<W>> {
+    pub fn begin(&self, key: K, who: impl Into<W>) -> Result<Running<K, W>, AlreadyRunning<W>> {
         let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(who) = held.get(&key) {
             return Err(AlreadyRunning { who: who.clone() });
