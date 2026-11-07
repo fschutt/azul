@@ -147,7 +147,7 @@ async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset()
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const LEN: usize = 8 << 20;
     let (svc, seen) = front(super::s3_config());
-    let front = super::Front(svc, None);
+    let front = super::Front(svc, None, super::limits::S3_BODY);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -186,6 +186,174 @@ async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset()
     let text = String::from_utf8_lossy(&answer);
     assert!(text.starts_with("HTTP/1.1 403"), "{text}");
     assert!(!seen.stored(), "{:?}", seen.all());
+}
+
+/// The request head as it goes on the wire: the line and the headers `signed` builds for a request
+/// with a body, for a test that sends the body itself, a piece at a time.
+fn wire_head(req: &http::Request<s3s::Body>) -> String {
+    let target = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    let mut head = format!("{} {target} HTTP/1.1\r\n", req.method());
+    for (name, value) in req.headers() {
+        head.push_str(&format!("{name}: {}\r\n", value.to_str().unwrap_or("")));
+    }
+    head.push_str("\r\n");
+    head
+}
+
+/// Serves `front` to one connection on a loopback port.
+async fn serve_one(front: super::Front) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let conn = crate::s3d::serve_builder(std::time::Duration::from_secs(5));
+            let _ = conn.serve_connection_with_upgrades(io, front).await;
+        }
+    });
+    addr
+}
+
+/// The status and the body of an HTTP/1.1 answer in `raw`, and whether all of the body is there.
+fn parse_answer(raw: &[u8]) -> Option<(u16, String, bool)> {
+    let text = String::from_utf8_lossy(raw);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let status = head.split_whitespace().nth(1)?.parse().ok()?;
+    let len = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some((status, body.to_string(), body.len() >= len))
+}
+
+/// The status and the body of the answer a client reads within `limit`; none when it reads none.
+async fn read_answer(
+    c: &mut tokio::net::TcpStream,
+    limit: std::time::Duration,
+) -> Option<(u16, String)> {
+    use tokio::io::AsyncReadExt;
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(limit, async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match c.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    raw.extend_from_slice(buf.get(..n).unwrap_or(&[]));
+                    if parse_answer(&raw).is_some_and(|(_, _, whole)| whole) {
+                        return;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    parse_answer(&raw).map(|(status, body, _)| (status, body))
+}
+
+/// A body budget that cuts a body after a second of silence (the node's is a minute).
+fn short_idle() -> azlin_proto::budget::Budget {
+    azlin_proto::budget::Budget {
+        idle: azlin_proto::units::Secs::new(1),
+        total: None,
+        floor: None,
+        window: azlin_proto::units::Secs::new(60),
+        grace: azlin_proto::units::Secs::new(120),
+        max: azlin_proto::units::ByteSize::mib(4),
+    }
+}
+
+/// X-AR4-14: the XML body of a DeleteObjects that stops after its first bytes was read by s3s with
+/// no limit of time at all, and held the request, its slots, for ever. The front puts its budget
+/// around every body, whoever reads it: the request is cut at the idle limit (here one second)
+/// and answered as the timeout it is, not as the 500 s3s gives the error it met. Over a real
+/// connection, through the front the listeners serve.
+#[tokio::test]
+async fn an_xml_body_that_stops_is_cut_at_the_idle_limit_and_answered_as_a_timeout() {
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    let xml = "<Delete><Object><Key>a</Key></Object><Object><Key>b</Key></Object></Delete>";
+    let date = now_amz();
+    let req = signed(
+        "POST",
+        "/drive-a",
+        &[("delete", "")],
+        &[],
+        xml.as_bytes(),
+        &date,
+    );
+    let (svc, seen) = front(super::s3_config());
+    let addr = serve_one(super::Front(svc, None, short_idle())).await;
+    let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    c.write_all(wire_head(&req).as_bytes()).await.expect("head");
+    c.write_all(&xml.as_bytes()[..10])
+        .await
+        .expect("the first bytes");
+    let before = super::limits::BODY_CUTS.count(azlin_proto::budget::Over::Idle);
+    let started = tokio::time::Instant::now();
+    let answer = read_answer(&mut c, Duration::from_secs(20)).await;
+    let (status, body) = answer.expect("an answer, not a connection held for ever");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "answered after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("<Code>RequestTimeout</Code>"), "{body}");
+    assert!(!seen.stored(), "{:?}", seen.all());
+    assert!(
+        super::limits::BODY_CUTS.count(azlin_proto::budget::Over::Idle) > before,
+        "the cut is counted"
+    );
+}
+
+/// B6-1 end to end (the wiring the delta found untested, X-DELTA-NODE-DATA-23): a PUT whose body
+/// goes silent after its first bytes meets the cut of the budget the front carries when it reads
+/// the body - the stub store reads it and says what it met - and a PUT that sends all of its body
+/// is stored (the control), through the front the listeners serve.
+#[tokio::test]
+async fn a_put_body_that_stops_is_cut_by_the_front_and_one_that_arrives_is_stored() {
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    let date = now_amz();
+    let req = signed("PUT", "/drive-a/k", &[], &[], b"hello world", &date);
+    // the control: the whole body arrives
+    let (svc, seen) = front(super::s3_config());
+    let addr = serve_one(super::Front(svc, None, short_idle())).await;
+    let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    c.write_all(wire_head(&req).as_bytes()).await.expect("head");
+    c.write_all(b"hello world").await.expect("the body");
+    let (status, body) = read_answer(&mut c, Duration::from_secs(20))
+        .await
+        .expect("an answer");
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        seen.all()
+            .contains(&"store PutObject drive-a/k 11".to_string()),
+        "{:?}",
+        seen.all()
+    );
+    // the cut: five bytes of eleven, then nothing
+    let (svc, seen) = front(super::s3_config());
+    let addr = serve_one(super::Front(svc, None, short_idle())).await;
+    let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    c.write_all(wire_head(&req).as_bytes()).await.expect("head");
+    c.write_all(b"hello").await.expect("the first bytes");
+    let before = super::limits::BODY_CUTS.count(azlin_proto::budget::Over::Idle);
+    let (status, body) = read_answer(&mut c, Duration::from_secs(20))
+        .await
+        .expect("an answer, not a connection held for ever");
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("went over its budget: idle"),
+        "the store met the front's cut: {body}"
+    );
+    assert!(!seen.stored(), "{:?}", seen.all());
+    assert!(super::limits::BODY_CUTS.count(azlin_proto::budget::Over::Idle) > before);
 }
 
 // ---- conformance: how the front treats odd but valid requests ----------------------------------
@@ -314,7 +482,7 @@ async fn header_values_are_folded_and_repeated_headers_joined_as_aws_signs_them(
 #[tokio::test]
 async fn a_refusal_names_its_reason_in_a_header_for_a_head_as_for_a_get() {
     let (svc, _seen) = front(super::s3_config());
-    let front = super::Front(svc, None);
+    let front = super::Front(svc, None, super::limits::S3_BODY);
     let old = azlin_proto::time::amz_date(crate::util::now() - 16 * 60);
     for method in ["HEAD", "GET"] {
         let a = send_via(&front, signed(method, "/drive-a/k", &[], &[], b"", &old)).await;
@@ -370,7 +538,7 @@ async fn the_front_answers_an_older_map_epoch_before_the_store_sees_it() {
     }
     let (svc, seen) = front(super::s3_config());
     let held: std::sync::Arc<dyn crate::s3d::cluster::shards::MapView> = std::sync::Arc::new(Held);
-    let front = super::Front(svc, Some(held));
+    let front = super::Front(svc, Some(held), super::limits::S3_BODY);
     let old = signed(
         "PUT",
         "/drive-a/k",
@@ -475,7 +643,7 @@ async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_
     assert!(super::skewed(i64::MAX, -1, false) && super::skewed(i64::MIN, 1, false));
     assert!(super::skewed(i64::MAX, now, true) && !super::skewed(i64::MIN, now, true));
     let (svc, _) = front(super::s3_config());
-    let f = super::Front(svc, None);
+    let f = super::Front(svc, None, super::limits::S3_BODY);
     let list = [("list-type", "2")];
     // the line itself over HTTP (TESTREVIEW27 front_tests.rs:389): each request is made right
     // after a second begins, so s3s's clock and the one that dated it read the same second, and

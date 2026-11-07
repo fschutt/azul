@@ -6,11 +6,15 @@
 //! stream and the XML bodies s3s reads whole alike), the cluster port reads its RPC bodies through
 //! [`collect_metered`], and the admin port's `collect_capped` is the same idea with the size alone.
 //!
-//! The meter has no clock inside; the wrapper counts from its own start on tokio's clock, so a
-//! test that pauses time drives it without a sleep.
+//! The meter has no clock inside; the wrapper counts on tokio's clock, so a test that pauses time
+//! drives it without a sleep. The clock it counts on ([`Clock`]) runs only while the node waits for
+//! the sender: not before the node first asks for the body, and not while the node has the body's
+//! last frame in hand. A GET's stream stops its own while it waits for the disks. The time one
+//! side spends is never charged to the other.
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -24,17 +28,89 @@ use http_body_util::BodyExt;
 /// within this much of its budget's limit.
 pub const TICK: Duration = Duration::from_secs(1);
 
+/// A stopwatch that does not run while it is stopped (X-DELTA-NODE-DATA-22): a meter counts on
+/// it, and the side of a transfer that is the node's own stops it for as long as it works. A GET's
+/// client is not slow for the time the node took to read the next piece from its disks, and a
+/// PUT's client is not slow for the time the node took to write the last one; before, the pace
+/// counted both, and a node that was slow cut the honest clients it was slow for.
+#[derive(Debug)]
+pub struct Clock {
+    started: tokio::time::Instant,
+    /// The time spent stopped, before the stop that is on now.
+    stopped: Duration,
+    /// When the stop that is on began; none while it runs.
+    since: Option<tokio::time::Instant>,
+}
+
+impl Clock {
+    /// Running, from now.
+    pub fn start() -> Clock {
+        Clock {
+            started: tokio::time::Instant::now(),
+            stopped: Duration::ZERO,
+            since: None,
+        }
+    }
+
+    /// Not running, from now: it counts from the first [`Clock::go`].
+    pub fn stopped() -> Clock {
+        let now = tokio::time::Instant::now();
+        Clock {
+            started: now,
+            stopped: Duration::ZERO,
+            since: Some(now),
+        }
+    }
+
+    /// Stops it if it runs; what passes now is not counted until [`Clock::go`].
+    pub fn stop(&mut self) {
+        if self.since.is_none() {
+            self.since = Some(tokio::time::Instant::now());
+        }
+    }
+
+    /// Runs it again if it was stopped.
+    pub fn go(&mut self) {
+        if let Some(since) = self.since.take() {
+            self.stopped = self.stopped.saturating_add(since.elapsed());
+        }
+    }
+
+    /// The time counted so far: the time since the start less the time stopped, and while it is
+    /// stopped, what it was when it stopped.
+    pub fn now(&self) -> Millis {
+        let end = self.since.unwrap_or_else(tokio::time::Instant::now);
+        Millis::from_duration(
+            end.saturating_duration_since(self.started)
+                .saturating_sub(self.stopped),
+        )
+    }
+}
+
+/// How a body that was cut tells the one who holds the flag, after the reader is gone: the
+/// front answers a cut body `408` even where s3s, reading an XML body, answered `500` for the
+/// error it met.
+#[derive(Debug, Clone, Default)]
+pub struct CutFlag(Arc<OnceLock<Over>>);
+
+impl CutFlag {
+    /// Why the body was cut, if it was.
+    pub fn get(&self) -> Option<Over> {
+        self.0.get().copied()
+    }
+}
+
 /// Why a metered body ended before its end.
 #[derive(Debug)]
-pub enum Cut<E> {
+pub enum Cut {
     /// The body went over its budget: more bytes than allowed, silent for too long, too slow, or
     /// too long in all.
     Over(Over),
     /// The body itself failed (a connection that broke off, a frame that does not parse).
-    Body(E),
+    Body(Box<dyn std::error::Error + Send + Sync>),
 }
 
-impl<E: std::fmt::Display> std::fmt::Display for Cut<E> {
+impl std::fmt::Display for Cut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Cut::Over(over) => write!(f, "the request body went over its budget: {}", over.name()),
@@ -43,40 +119,64 @@ impl<E: std::fmt::Display> std::fmt::Display for Cut<E> {
     }
 }
 
-impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for Cut<E> {}
+impl std::error::Error for Cut {}
 
 /// A body judged against a [`Budget`] as it is read.
 pub struct Metered<B> {
     inner: B,
     meter: Meter,
-    /// The clock the meter counts on: tokio's, from the start of the body.
-    started: tokio::time::Instant,
+    /// What the meter counts on: tokio's clock, which does not run before the reader first asks
+    /// (a handler waiting for a slot, a client waiting for its `100 Continue`) and not while the
+    /// reader has a frame in hand: what it does with the frame is its own time, not the sender's.
+    clock: Clock,
     /// Fires when a body that sends nothing is next looked at.
     tick: Pin<Box<tokio::time::Sleep>>,
     /// The body ended, or went over its budget and said so once: it is over.
     ended: bool,
+    /// Set when the body goes over its budget.
+    flag: CutFlag,
+    /// Told once, when the body goes over its budget (a counter, a log line).
+    report: Option<fn(Over)>,
 }
 
 impl<B> Metered<B> {
     /// `inner`, judged against `budget` from now.
     pub fn new(inner: B, budget: Budget) -> Metered<B> {
-        let started = tokio::time::Instant::now();
         Metered {
             inner,
             meter: Meter::new(budget, Millis::ZERO),
-            started,
-            tick: Box::pin(tokio::time::sleep_until(started + TICK)),
+            clock: Clock::stopped(),
+            tick: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now() + TICK)),
             ended: false,
+            flag: CutFlag::default(),
+            report: None,
         }
+    }
+
+    /// Calls `report` with the reason once, when the body goes over its budget.
+    #[must_use]
+    pub fn on_cut(mut self, report: fn(Over)) -> Metered<B> {
+        self.report = Some(report);
+        self
+    }
+
+    /// The flag that says why this body was cut, once it is.
+    pub fn flag(&self) -> CutFlag {
+        self.flag.clone()
+    }
+
+    fn cut(&mut self, over: Over) -> Poll<Option<Result<Frame<Bytes>, Cut>>> {
+        self.ended = true;
+        let _ = self.flag.0.set(over);
+        if let Some(report) = self.report {
+            report(over);
+        }
+        Poll::Ready(Some(Err(Cut::Over(over))))
     }
 
     /// The bytes that have passed.
     pub fn carried(&self) -> ByteSize {
         self.meter.carried()
-    }
-
-    fn now(&self) -> Millis {
-        Millis::from_duration(self.started.elapsed())
     }
 
     fn rearm(&mut self) {
@@ -87,9 +187,10 @@ impl<B> Metered<B> {
 impl<B> Body for Metered<B>
 where
     B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     type Data = Bytes;
-    type Error = Cut<B::Error>;
+    type Error = Cut;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
@@ -99,22 +200,25 @@ where
         if this.ended {
             return Poll::Ready(None);
         }
+        // the reader is back: the time since it was handed the last frame was its own
+        this.clock.go();
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => {
                 // trailers carry no bytes: nothing moved
                 if let Some(data) = frame.data_ref() {
                     let n = ByteSize::of_len(data.len());
-                    if let Err(over) = this.meter.took(n, this.now()) {
-                        this.ended = true;
-                        return Poll::Ready(Some(Err(Cut::Over(over))));
+                    if let Err(over) = this.meter.took(n, this.clock.now()) {
+                        return this.cut(over);
                     }
                 }
                 this.rearm();
+                // what the reader does with the frame is not the sender's time
+                this.clock.stop();
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(e))) => {
                 this.ended = true;
-                Poll::Ready(Some(Err(Cut::Body(e))))
+                Poll::Ready(Some(Err(Cut::Body(e.into()))))
             }
             Poll::Ready(None) => {
                 this.ended = true;
@@ -124,9 +228,8 @@ where
                 // nothing moved: the timer asks the meter whether the silence, the whole or the open
                 // window is over budget
                 if this.tick.as_mut().poll(cx).is_ready() {
-                    if let Err(over) = this.meter.waited(this.now()) {
-                        this.ended = true;
-                        return Poll::Ready(Some(Err(Cut::Over(over))));
+                    if let Err(over) = this.meter.waited(this.clock.now()) {
+                        return this.cut(over);
                     }
                     this.rearm();
                     // polled again so that the new tick has this task's waker
@@ -173,7 +276,7 @@ impl std::fmt::Display for BodyError {
 pub async fn collect_metered<B>(body: B, budget: Budget) -> Result<Bytes, BodyError>
 where
     B: Body<Data = Bytes> + Unpin,
-    B::Error: std::fmt::Display,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     match Metered::new(body, budget).collect().await {
         Ok(all) => Ok(all.to_bytes()),
@@ -308,6 +411,96 @@ mod tests {
             .collect();
         let r = collect_metered(scripted(slow, false), short).await;
         assert_eq!(r, Err(BodyError::Over(Over::Total)));
+    }
+
+    /// The seconds a clock has counted, give or take the millisecond tokio's paused timers round to.
+    fn counted(clock: &Clock, secs: u64) -> bool {
+        let got = clock.now().get();
+        got >= secs * 1000 && got <= secs * 1000 + 5
+    }
+
+    /// X-DELTA-NODE-DATA-22: a stopped clock does not count, stopping a stopped clock and going
+    /// on a running one move nothing, and it is frozen while it is stopped.
+    #[tokio::test(start_paused = true)]
+    async fn a_clock_does_not_count_the_time_it_is_stopped() {
+        let mut clock = Clock::start();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(counted(&clock, 10), "{:?}", clock.now());
+        clock.stop();
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        clock.stop();
+        assert!(
+            counted(&clock, 10),
+            "frozen while stopped: {:?}",
+            clock.now()
+        );
+        clock.go();
+        clock.go();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(counted(&clock, 15), "{:?}", clock.now());
+    }
+
+    /// X-DELTA-NODE-DATA-22 for a PUT's body: the time the node takes with a frame (writing it to
+    /// its disks) is not the sender's. A sender of 16 KiB a second, against a node that takes 100 s
+    /// per frame, is far above the floor of 8 KiB/s; judged by the wall clock it was under it from
+    /// its third frame on (101 s of the node's time, 16 KiB) and was cut.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_a_reader_holds_a_frame_is_not_charged_to_the_sender() {
+        let frames: Vec<_> = (0..6)
+            .map(|_| (Duration::from_secs(1), vec![0u8; 16 * 1024]))
+            .collect();
+        let mut body = Metered::new(scripted(frames, false), minute());
+        let mut got = 0;
+        while let Some(frame) = body.frame().await {
+            frame.expect("a sender at 16 KiB/s is inside a floor of 8");
+            got += 1;
+            // the node writes the frame to its disks
+            tokio::time::sleep(Duration::from_secs(100)).await;
+        }
+        assert_eq!(got, 6);
+        assert_eq!(body.carried(), ByteSize::kib(96));
+    }
+
+    /// The time before the reader first asks - a handler waiting for a write slot, a client
+    /// waiting for its `100 Continue` - is the node's, not the sender's: judged from the creation
+    /// of the body, a sender of 16 KiB a second was too slow after ten minutes of the node's.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_before_the_reader_first_asks_is_not_the_sender_s() {
+        let frames: Vec<_> = (0..3)
+            .map(|_| (Duration::from_secs(1), vec![0u8; 16 * 1024]))
+            .collect();
+        let mut body = Metered::new(scripted(frames, false), minute());
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let mut got = 0;
+        while let Some(frame) = body.frame().await {
+            frame.expect("a sender at 16 KiB/s is inside a floor of 8");
+            got += 1;
+        }
+        assert_eq!(got, 3);
+    }
+
+    static TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn told(_: Over) {
+        TOLD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A cut is told once - to the hook that counts it and to the flag the front reads - and a cut
+    /// body that is polled again says nothing more.
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_is_told_once_to_the_hook_and_the_flag() {
+        let mut body = Metered::new(scripted(vec![], true), minute()).on_cut(told);
+        let flag = body.flag();
+        assert_eq!(flag.get(), None, "not cut yet");
+        let first = body.frame().await;
+        assert!(
+            matches!(first, Some(Err(Cut::Over(Over::Idle)))),
+            "{first:?}"
+        );
+        assert!(body.frame().await.is_none());
+        assert!(body.frame().await.is_none());
+        assert_eq!(TOLD.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(flag.get(), Some(Over::Idle));
     }
 
     /// The body's own error is told apart from a budget's.

@@ -140,7 +140,7 @@ fn hooked(node: &Arc<TestNode>) -> (super::Front, Seen) {
         node: n.clone() as Arc<dyn AuthNode>,
     };
     let (svc, seen) = stub::front_with(super::s3_config(), hooks(node), hooks(node));
-    (super::Front(svc, None), seen)
+    (super::Front(svc, None, super::limits::S3_BODY), seen)
 }
 
 /// A principal of drive `d_x` for its bucket `d-x`, issued now.

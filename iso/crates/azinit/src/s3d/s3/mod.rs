@@ -29,6 +29,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Instant;
 
+use azlin_proto::budget::{Budget, Over};
 use azlin_proto::errors::AzlinError;
 use azlin_proto::outcome::ReadFailed;
 use azlin_proto::raft::{
@@ -43,6 +44,7 @@ use s3s::{s3_error, S3Error, S3ErrorCode, S3Request, S3Response, S3Result, S3};
 
 use self::auth::{Caller, RequestId};
 use crate::s3d::{datapath, placed, Node, NodeError};
+use crate::util::budget::{Clock, Cut, CutFlag, Metered};
 use crate::util::now;
 
 /// The S3 operations, as s3s calls them.
@@ -305,22 +307,17 @@ impl AzlinS3 {
             .map_err(|e| self.node_err(cx, e))
     }
 
+    /// A request body as the node's errors: what it ends with ([`body_error`]). Its time and rate
+    /// are judged where it enters the front ([`guard_body`], [`limits::S3_BODY`]), not here, so that
+    /// the XML bodies s3s reads whole have them too. Ended stays ended: a write that fails after the
+    /// whole body was read drains it again.
     fn body_stream(
         body: Option<StreamingBlob>,
     ) -> impl futures::Stream<Item = Result<Bytes, NodeError>> + Unpin {
         let inner = body
             .map(|b| b.boxed())
             .unwrap_or_else(|| futures::stream::empty().boxed());
-        let mapped = inner.map(|r| r.map_err(body_error));
-        // idle for a minute ends the body; so does a body slower than 8 KiB/s over a minute
-        // (REVIEW28 B6-1): a slot is scarcer than a stream. XML bodies (DeleteObjects,
-        // CompleteMultipartUpload) are read by s3s and keep s3s' own limits.
-        let pace = limits::Pace::new(
-            limits::FLOOR_WINDOW,
-            limits::BODY_FLOOR,
-            tokio::time::Instant::now(),
-        );
-        limited(mapped, BODY_IDLE_SECS.to_duration(), Some(pace))
+        inner.map(|r| r.map_err(body_error)).fuse()
     }
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
@@ -463,11 +460,7 @@ impl AzlinS3 {
     /// in the front.
     async fn read_slot(&self, cx: &Ctx, bucket: &str) -> S3Result<limits::WriteSlot> {
         let wait = READ_WAIT_SECS.to_duration();
-        let share = if cx.caller.operator() {
-            "(operator)"
-        } else {
-            bucket
-        };
+        let share = limits::read_share(cx.caller.operator(), bucket);
         match limits::read_slot(limits::reads(), share, wait).await {
             Some(slot) => Ok(slot),
             None => Err(self.azlin(
@@ -677,52 +670,6 @@ pub const READ_WAIT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::n
 /// A request body that sends nothing for this long ends its request with `RequestTimeout`.
 pub const BODY_IDLE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 
-/// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`.
-#[cfg(test)]
-pub(crate) fn idle_limited<S>(
-    s: S,
-    idle: std::time::Duration,
-) -> futures::stream::BoxStream<'static, Result<Bytes, NodeError>>
-where
-    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
-{
-    limited(s, idle, None)
-}
-
-/// [`idle_limited`], and with a `pace` also ended by a [`NodeError::BodyTimeout`] when the body
-/// moves less than the pace's floor over a window (REVIEW28 B6-1).
-pub(crate) fn limited<S>(
-    s: S,
-    idle: std::time::Duration,
-    pace: Option<limits::Pace>,
-) -> futures::stream::BoxStream<'static, Result<Bytes, NodeError>>
-where
-    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
-{
-    futures::stream::unfold(Some((s, pace)), move |state| async move {
-        let (mut s, mut pace) = state?;
-        match tokio::time::timeout(idle, s.next()).await {
-            Ok(Some(item)) => {
-                let slow = match (&item, pace.as_mut()) {
-                    (Ok(b), Some(p)) => !p.took(b.len(), tokio::time::Instant::now()),
-                    _ => false,
-                };
-                if slow {
-                    // the error ends the stream, as an idle body's does
-                    return Some((Err(NodeError::BodyTimeout), None));
-                }
-                Some((item, Some((s, pace))))
-            }
-            Ok(None) => None,
-            // the error ends the stream: nothing more is read from this body
-            Err(_) => Some((Err(NodeError::BodyTimeout), None)),
-        }
-    })
-    // ended stays ended: a write that fails after the whole body was read drains it again
-    .fuse()
-    .boxed()
-}
-
 /// What a body's digests answer against what the client sent, if they disagree: `x-amz-content-sha256`
 /// (when it is a hash; the signature check streams it too) and `Content-MD5` (base64 of 16 bytes;
 /// anything else is AWS's `InvalidDigest`).
@@ -779,12 +726,34 @@ pub fn charged(share: Option<&str>, req: RaftRequest) -> RaftRequest {
 }
 
 /// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
-/// (`EntityTooLarge`), anything else a broken body.
+/// (`EntityTooLarge`), a body the front cut for going over its budget (`guard_body`) is what the
+/// cut says (`cut_error`), anything else a broken body. The cause is looked for down the chain
+/// of sources: s3s wraps the error of the body under an aws-chunked stream's own.
 pub fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
-    if e.is::<s3s::BodySizeLimitExceeded>() {
-        return NodeError::TooLarge;
+    let mut link: Option<&(dyn std::error::Error + 'static)> = Some(e.as_ref());
+    while let Some(err) = link {
+        if err.is::<s3s::BodySizeLimitExceeded>() {
+            return NodeError::TooLarge;
+        }
+        if let Some(cut) = err.downcast_ref::<Cut>() {
+            return cut_error(cut);
+        }
+        link = err.source();
     }
     NodeError::Body(e.to_string())
+}
+
+/// What a body cut by the front is to the data path: silence is [`NodeError::BodyTimeout`], a rate
+/// under the floor [`NodeError::BodyTooSlow`] (it is not told it sent nothing), more than the body
+/// may carry `TooLarge`.
+fn cut_error(cut: &Cut) -> NodeError {
+    match cut {
+        Cut::Over(Over::Idle) => NodeError::BodyTimeout,
+        Cut::Over(Over::TooSlow) => NodeError::BodyTooSlow,
+        Cut::Over(Over::TooBig) => NodeError::TooLarge,
+        Cut::Over(Over::Total) => NodeError::Body(errors::cut_words(Over::Total).1),
+        Cut::Body(e) => NodeError::Body(e.to_string()),
+    }
 }
 
 /// User metadata (`x-amz-meta-*` names and values) a request may set, as on AWS.
@@ -1215,19 +1184,7 @@ impl S3 for AzlinS3 {
                 };
                 // charged to the bucket's bytes as it goes out
                 StreamingBlob::wrap(limits::metered(
-                    RecvStream {
-                        first,
-                        rx,
-                        _slot: slot,
-                        _read: read,
-                        pace: limits::Pace::new(
-                            limits::FLOOR_WINDOW,
-                            limits::READ_FLOOR,
-                            tokio::time::Instant::now(),
-                        ),
-                        pool: limits::reads(),
-                        cut: false,
-                    },
+                    RecvStream::new(first, rx, slot, read, limits::reads()),
                     cx.meter(&input.bucket),
                 ))
             };
@@ -2154,6 +2111,9 @@ pub struct Front(
     /// The node's cluster map, for the epoch a client's `x-azlin-map` names; none in tests of the
     /// front alone.
     pub Option<Arc<dyn crate::s3d::cluster::shards::MapView>>,
+    /// What a request body may do before the front cuts it (`guard_body`): [`limits::S3_BODY`]
+    /// on a node; a test of the cut gives a short one.
+    pub Budget,
 );
 
 /// What a client's `x-azlin-map` epoch asks of this node.
@@ -2314,13 +2274,62 @@ impl hyper::service::Service<http::Request<hyper::body::Incoming>> for Front {
             let expect_continue = linger::expects_continue(req.headers());
             let (parts, body) = req.into_parts();
             let (body, left) = linger::share(body);
-            let answer = front
-                .call(http::Request::from_parts(parts, s3s::Body::http_body(body)))
-                .await;
-            left.drain(expect_continue).await;
+            // every request body is judged from its first read, whoever reads it (X-AR4-14)
+            let (body, cut) = guard_body(body, front.2);
+            let answer = front.call(http::Request::from_parts(parts, body)).await;
+            let answer = cut_answer(answer, &cut);
+            // the rest of a body that was cut is not read: it is the sender the node just gave up
+            // on, and the drain would hold the connection for up to `linger::DRAIN_WAIT` more
+            if cut.get().is_none() {
+                left.drain(expect_continue).await;
+            }
             answer
         })
     }
+}
+
+/// `body` as s3s reads it, judged against `budget` from the first time it is read (X-AR4-14, REVIEW28 B6-1):
+/// by whoever reads it, a PUT's handler or s3s itself for an XML body (DeleteObjects,
+/// CompleteMultipartUpload), which had no limit of time at all. A body that goes over is counted
+/// ([`limits::BODY_CUTS`]) and told to the flag.
+fn guard_body<B>(body: B, budget: Budget) -> (s3s::Body, CutFlag)
+where
+    B: http_body::Body<Data = Bytes> + Send + Sync + Unpin + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let metered = Metered::new(body, budget).on_cut(limits::body_cut);
+    let flag = metered.flag();
+    (s3s::Body::http_body(metered), flag)
+}
+
+/// The answer to a request whose body the front cut. Where s3s was reading the body when it went
+/// over its budget (an XML body), s3s answers `InternalError` for the error it met, and a node that
+/// counts 5xx answers as its own faults would count every slow client as one; the answer is the
+/// cut's ([`errors::cut_words`]), the one a PUT's handler gives for the same cut.
+fn cut_answer(
+    answer: Result<s3s::HttpResponse, s3s::HttpError>,
+    cut: &CutFlag,
+) -> Result<s3s::HttpResponse, s3s::HttpError> {
+    match (answer, cut.get()) {
+        (Ok(resp), Some(over)) if resp.status().is_server_error() => Ok(cut_refusal(over)),
+        (answer, _) => answer,
+    }
+}
+
+/// The S3 error answer for a request body cut for going over its budget.
+fn cut_refusal(over: Over) -> s3s::HttpResponse {
+    let (code, words) = errors::cut_words(over);
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{}</Code><Message>{words}</Message></Error>",
+        code.as_str()
+    );
+    let mut resp = http::Response::new(s3s::Body::from(body));
+    *resp.status_mut() = code.status_code().unwrap_or(http::StatusCode::BAD_REQUEST);
+    resp.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    resp
 }
 
 /// When a SigV4 request says it was signed, and whether it is a presigned link: its
@@ -2363,12 +2372,42 @@ struct RecvStream {
     _slot: Option<limits::KeySlot>,
     /// One of the node's read streams ([`limits::reads`]): held as long, never read.
     _read: limits::WriteSlot,
-    /// How fast the client takes the pieces.
-    pace: limits::Pace,
+    /// How fast the client takes the pieces, against [`limits::S3_GET`].
+    meter: azlin_proto::budget::Meter,
+    /// What the meter counts on: it does not run while the stream waits for the node to read the
+    /// next piece (X-DELTA-NODE-DATA-22: the time the disks took was charged to the client, and a
+    /// node whose disks were slow cut the clients it was slow for).
+    clock: Clock,
     /// The pool `_read` is from, to see whether the node's read streams are short.
     pool: &'static limits::WriteSlots,
     /// Cut for reading too slowly: the body is over.
     cut: bool,
+}
+
+impl RecvStream {
+    /// The stream of a GET: `first` and then what `rx` brings, held to [`limits::S3_GET`] with
+    /// the slots it holds, `read` out of `pool`.
+    fn new(
+        first: Option<Bytes>,
+        rx: tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
+        slot: Option<limits::KeySlot>,
+        read: limits::WriteSlot,
+        pool: &'static limits::WriteSlots,
+    ) -> RecvStream {
+        RecvStream {
+            first,
+            rx,
+            _slot: slot,
+            _read: read,
+            meter: azlin_proto::budget::Meter::new(
+                limits::S3_GET,
+                azlin_proto::units::Millis::ZERO,
+            ),
+            clock: Clock::start(),
+            pool,
+            cut: false,
+        }
+    }
 }
 
 impl futures::Stream for RecvStream {
@@ -2385,19 +2424,37 @@ impl futures::Stream for RecvStream {
             Some(b) => b,
             None => match self.rx.poll_recv(cx) {
                 Poll::Ready(Some(Ok(b))) => b,
+                // the node has not read the next piece yet: the wait is its time, not the client's
+                Poll::Pending => {
+                    self.clock.stop();
+                    return Poll::Pending;
+                }
                 other => return other,
             },
         };
-        // A client that takes a frame a minute holds a read stream for a day (REVIEW28 B6-1).
-        // Judged once a window, and only while the node's read streams are short (an eighth or
-        // fewer free): an idle node never cuts a slow reader. The client retries a range.
-        let slow = !self.pace.took(piece.len(), tokio::time::Instant::now());
-        if slow && self.pool.free() <= self.pool.total() / 8 {
-            self.cut = true;
-            return Poll::Ready(Some(Err(NodeError::Body(
-                "the client reads too slowly while the node's read streams are short".into(),
-            ))));
+        self.clock.go();
+        let n = azlin_proto::units::ByteSize::of_len(piece.len());
+        let now = self.clock.now();
+        if let Err(over) = self.meter.took(n, now) {
+            // A client that takes a frame a minute holds a read stream for a day (REVIEW28 B6-1).
+            // Judged once a window, and only while the node's read streams are short (an eighth or
+            // fewer free): an idle node never cuts a slow reader. The client retries a range.
+            if over != Over::TooSlow || self.pool.free() <= self.pool.total() / 8 {
+                self.cut = true;
+                limits::read_cut(over);
+                return Poll::Ready(Some(Err(NodeError::Body(read_cut_words(over)))));
+            }
         }
         Poll::Ready(Some(Ok(piece)))
+    }
+}
+
+/// What a GET stream that was cut is told (a log line: the body breaks off, its headers went).
+fn read_cut_words(over: Over) -> String {
+    match over {
+        Over::TooSlow => {
+            "the client reads too slowly while the node's read streams are short".to_string()
+        }
+        other => format!("the GET stream went over its budget: {}", other.name()),
     }
 }

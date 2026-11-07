@@ -74,6 +74,9 @@ event_kinds! {
     AdminToken = "admin_token" => EventClass::Info, Origin::Node;
     Audit = "audit" => EventClass::Info, Origin::Node;
     BackupExport = "backup_export" => EventClass::OwnQuery, Origin::Node;
+    // the S3 front cut request bodies or GET streams that went over their budget (idle, too slow);
+    // told once a minute with the counts, naming no client
+    BodyCut = "body_cut" => EventClass::Info, Origin::Node;
     Bootstrap = "bootstrap" => EventClass::Info, Origin::Node;
     BucketArchive = "bucket_archive" => EventClass::Info, Origin::Node;
     BucketMove = "bucket_move" => EventClass::Info, Origin::Node;

@@ -2,6 +2,7 @@
 //! `Retry-After`, `x-azlin-alt-endpoints` and the request ID, so a client knows whether, when and
 //! where to retry.
 
+use azlin_proto::budget::Over;
 use azlin_proto::errors::AzlinError;
 use http::HeaderMap;
 use s3s::{S3Error, S3ErrorCode};
@@ -101,14 +102,46 @@ pub fn from_node(e: NodeError, alt: &[String], request_id: &str) -> S3Error {
         NodeError::PieceMissing | NodeError::PieceCorrupt => {
             azlin(AzlinError::Integrity, "piece unavailable", alt, request_id)
         }
-        NodeError::BodyTimeout => plain(
-            S3ErrorCode::RequestTimeout,
-            "the request body sent nothing for too long",
-            request_id,
-        ),
+        NodeError::BodyTimeout => {
+            let (code, words) = cut_words(Over::Idle);
+            plain(code, words, request_id)
+        }
+        NodeError::BodyTooSlow => {
+            let (code, words) = cut_words(Over::TooSlow);
+            plain(code, words, request_id)
+        }
         NodeError::QuotaExceeded => {
             azlin(AzlinError::QuotaExceeded, "drive is full", alt, request_id)
         }
+    }
+}
+
+/// The S3 code and the words a client is told when its request body was cut for going over its
+/// budget (`over`): said by a PUT's handler ([`from_node`]) and by the front for a body s3s read
+/// (an XML body, `cut_refusal` in the front) alike, so that the same cut is told the same way, and a
+/// body that moved too slowly is not told it sent nothing (X-DELTA-NODE-DATA-22).
+pub fn cut_words(over: Over) -> (S3ErrorCode, String) {
+    match over {
+        Over::Idle => (
+            S3ErrorCode::RequestTimeout,
+            "the request body sent nothing for too long".to_string(),
+        ),
+        Over::TooSlow => (
+            S3ErrorCode::RequestTimeout,
+            format!(
+                "the request body was sent too slowly: it must move at least {} KiB/s over {} s",
+                super::limits::BODY_FLOOR.get() / 1024,
+                super::limits::FLOOR_WINDOW.get()
+            ),
+        ),
+        Over::Total => (
+            S3ErrorCode::RequestTimeout,
+            "the request body took longer than this node allows for it".to_string(),
+        ),
+        Over::TooBig => (
+            S3ErrorCode::EntityTooLarge,
+            "the request body is larger than this node takes".to_string(),
+        ),
     }
 }
 

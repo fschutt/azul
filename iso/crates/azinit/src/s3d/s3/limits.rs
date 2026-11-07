@@ -3,12 +3,16 @@
 //! bucket, requests and bytes per second per bucket, and body-carrying requests (PUT,
 //! UploadPart) and GET streams per node, sized to its memory, of which one bucket holds a share
 //! each. Each slot is a guard that frees itself when dropped, however its request ends. A body
-//! that moves slower than a floor is cut ([`Pace`]).
+//! that is silent, or moves slower than a floor, is cut: a request body by
+//! [`crate::util::budget::Metered`] against [`S3_BODY`], a GET's stream by itself against
+//! [`S3_GET`]; both are counted ([`CutLog`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+use azlin_proto::budget::Over;
 
 /// Open S3 connections per node.
 pub const MAX_CONNECTIONS: usize = 4096;
@@ -536,6 +540,22 @@ pub fn set_read_slots(n: usize) {
     let _ = READ_SLOTS.set(n);
 }
 
+/// The share of the node's read streams a GET counts against when the operator's credential
+/// makes it: its own, not any drive's (its moves and archive runs are not held to a drive's share,
+/// as everywhere else in the front).
+pub const OPERATOR_SHARE: &str = "(operator)";
+
+/// Whose share of the node's read streams a GET of `bucket` counts against: the bucket's, or the
+/// operator's own (X-DELTA-NODE-DATA-23: the name was built inline in the handler, which no test
+/// could enter, and a share named "" for every drive passed every test).
+pub fn read_share(operator: bool, bucket: &str) -> &str {
+    if operator {
+        OPERATOR_SHARE
+    } else {
+        bucket
+    }
+}
+
 /// A GET stream's slot for `bucket` out of `slots` ([`reads`] for a GET's body), waiting at most
 /// `wait` for it (its bucket's share first, then the node's): none when either stays full that
 /// long (the GET is told SlowDown). The slot goes back when the body holding it ends, is cut off
@@ -564,46 +584,151 @@ pub const BODY_FLOOR: azlin_proto::units::Throughput =
 /// grace a slow start has.
 pub const FLOOR_WINDOW: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
 
-/// A body's rate against a floor, judged once per window (REVIEW28 B6-1). The idle limits cut a
-/// body that stops; they let one through that sends a frame a minute, 1 KB/s, for a day, and four
-/// such readers held every slot a node has. The next window starts when one is judged.
-#[derive(Debug, Clone)]
-pub struct Pace {
-    window: azlin_proto::units::Secs,
-    floor: azlin_proto::units::Throughput,
-    since: tokio::time::Instant,
-    bytes: u64,
+/// What the front lets a request body do before it cuts it (ARCH28 RF30 4a, REVIEW28 B6-1,
+/// X-AR4-14): every request body, a PUT's or an UploadPart's stream and the XML bodies s3s reads
+/// whole (DeleteObjects, CompleteMultipartUpload), judged by [`crate::util::budget::Metered`] from
+/// the first time the node reads it. The idle limit cuts a body that stops; the floor cuts one that
+/// sends a frame a minute, 1 KB/s, for a day, which four such uploads did to every slot of a node.
+/// - `idle`: [`super::BODY_IDLE_SECS`], a minute of nothing.
+/// - `total`: none. A 5 GiB part at the floor takes a week; a slow link is not a fault, and the
+///   floor is what a slot's price is judged by.
+/// - `floor`: [`BODY_FLOOR`], over windows of [`FLOOR_WINDOW`]: a client on a bad link stalls for
+///   seconds and averages well above it.
+/// - `grace`: twice the idle limit, so that a body that sends nothing is cut by the idle limit
+///   and reported as idle; the floor judges the bodies that keep sending.
+/// - `max`: twice a PUT's payload limit. The body is counted as it is on the wire: a signed
+///   aws-chunked body carries about 85 bytes of framing per chunk (0.15% at the usual 64 KiB, 1% at
+///   8 KiB), which the payload limit s3s keeps does not count. More than double is not framing.
+pub const S3_BODY: azlin_proto::budget::Budget = azlin_proto::budget::Budget {
+    idle: super::BODY_IDLE_SECS,
+    total: None,
+    floor: Some(BODY_FLOOR),
+    window: FLOOR_WINDOW,
+    grace: super::BODY_IDLE_SECS.saturating_mul(2),
+    max: azlin_proto::raft::MAX_PUT_SIZE.saturating_mul(2),
+};
+
+/// What a GET's stream is judged by (REVIEW28 B6-1). Only `floor`, `window`, `grace` and `max` are
+/// asked of it, by the GET's stream (`RecvStream`) as each piece goes out: a client that takes
+/// nothing at all loses its connection to the write deadline, which is `idle`
+/// ([`crate::s3d::datapath::GET_SEND_DEADLINE`]); no `total`, a large object takes as long as it
+/// takes. The floor is [`READ_FLOOR`], judged once a window and only while the node's read streams
+/// are short (an eighth or fewer free): an idle node never cuts a slow reader. The clock it
+/// counts on stops while the stream waits for the node, so that a node whose disks are slow does
+/// not cut the clients it is slow for.
+pub const S3_GET: azlin_proto::budget::Budget = azlin_proto::budget::Budget {
+    idle: azlin_proto::units::Secs::from_duration(crate::s3d::datapath::GET_SEND_DEADLINE),
+    total: None,
+    floor: Some(READ_FLOOR),
+    window: FLOOR_WINDOW,
+    grace: FLOOR_WINDOW,
+    max: azlin_proto::raft::MAX_OBJECT_SIZE,
+};
+
+/// How many bodies were cut, by the reason ([`Over`]).
+struct Cuts {
+    idle: AtomicU64,
+    total: AtomicU64,
+    slow: AtomicU64,
+    big: AtomicU64,
 }
 
-impl Pace {
-    pub fn new(
-        window: azlin_proto::units::Secs,
-        floor: azlin_proto::units::Throughput,
-        now: tokio::time::Instant,
-    ) -> Pace {
-        Pace {
-            window,
-            floor,
-            since: now,
-            bytes: 0,
+impl Cuts {
+    const fn new() -> Cuts {
+        Cuts {
+            idle: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            slow: AtomicU64::new(0),
+            big: AtomicU64::new(0),
         }
     }
 
-    /// `n` more bytes passed at `now`. False when a window has ended with fewer bytes than the
-    /// floor allows for its length; the next window starts either way.
-    pub fn took(&mut self, n: usize, now: tokio::time::Instant) -> bool {
-        self.bytes = self
-            .bytes
-            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
-        let elapsed = now.saturating_duration_since(self.since);
-        if elapsed < self.window.to_duration() {
-            return true;
+    fn of(&self, over: Over) -> &AtomicU64 {
+        match over {
+            Over::Idle => &self.idle,
+            Over::Total => &self.total,
+            Over::TooSlow => &self.slow,
+            Over::TooBig => &self.big,
         }
-        let ok = self.bytes >= self.floor.get().saturating_mul(elapsed.as_secs());
-        self.since = now;
-        self.bytes = 0;
-        ok
     }
+}
+
+/// Bodies cut for going over a budget, counted by reason and told once a minute (a flood of slow
+/// clients must not flood the log, as with [`refused_connection`]). The line becomes a
+/// `node_events` row, so it names no client: how many, and why, is what an operator acts on.
+pub struct CutLog {
+    /// What was cut, for the line: "request body", "GET stream".
+    what: &'static str,
+    /// When the line was last told (the node's unix seconds); 0: never.
+    told_at: AtomicI64,
+    /// Cut since the line was last told.
+    pending: Cuts,
+    /// Cut since the process started.
+    ever: Cuts,
+}
+
+impl CutLog {
+    pub const fn new(what: &'static str) -> CutLog {
+        CutLog {
+            what,
+            told_at: AtomicI64::new(0),
+            pending: Cuts::new(),
+            ever: Cuts::new(),
+        }
+    }
+
+    /// One cut for `over` at `now`; the line goes out when a minute has passed since the last.
+    pub fn note(
+        &self,
+        over: Over,
+        now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    ) {
+        self.pending.of(over).fetch_add(1, Ordering::Relaxed);
+        self.ever.of(over).fetch_add(1, Ordering::Relaxed);
+        let last = self.told_at.load(Ordering::Relaxed);
+        let now = now.get();
+        if now.saturating_sub(last) >= 60
+            && self
+                .told_at
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let take = |over| self.pending.of(over).swap(0, Ordering::Relaxed);
+            let (idle, long, slow, big) = (
+                take(Over::Idle),
+                take(Over::Total),
+                take(Over::TooSlow),
+                take(Over::TooBig),
+            );
+            let all = idle
+                .saturating_add(long)
+                .saturating_add(slow)
+                .saturating_add(big);
+            log::warn!(target: "azlin::body_cut", "{all} S3 {}(s) cut since the last report: {idle} sent nothing, {slow} went too slowly, {long} took too long, {big} were too big", self.what);
+        }
+    }
+
+    /// How many were cut for `over` since the process started.
+    pub fn count(&self, over: Over) -> u64 {
+        self.ever.of(over).load(Ordering::Relaxed)
+    }
+}
+
+/// The node's request bodies cut by the front ([`S3_BODY`]).
+pub static BODY_CUTS: CutLog = CutLog::new("request body");
+
+/// The node's GET streams cut for reading too slowly ([`S3_GET`]).
+pub static GET_CUTS: CutLog = CutLog::new("GET stream");
+
+/// Counts a request body the front cut ([`BODY_CUTS`]); what [`crate::util::budget::Metered`]
+/// tells when its body goes over the budget.
+pub fn body_cut(over: Over) {
+    BODY_CUTS.note(over, azlin_proto::units::UnixSecs::new(crate::util::now()));
+}
+
+/// Counts a GET stream cut for reading too slowly ([`GET_CUTS`]).
+pub fn read_cut(over: Over) {
+    GET_CUTS.note(over, azlin_proto::units::UnixSecs::new(crate::util::now()));
 }
 
 /// The node's body-carrying requests: [`write_slots`] of its memory.
@@ -689,28 +814,115 @@ mod tests {
         assert_eq!(reads.total(), 8);
     }
 
-    /// REVIEW28 B6-1: the floor is judged once per window and the first window is the grace. 1 KiB
-    /// every 59 s against 8 KiB/s is not judged at 59 s and is cut at the second piece (118 s);
-    /// 480 KiB every 30 s is never cut; a window that moved exactly the floor is not cut.
+    /// X-DELTA-NODE-DATA-23: a GET counts against its bucket's share of the node's read streams, the
+    /// operator's against its own. A share named "" for every drive (the mutant the old tests let
+    /// through) makes the second drive wait for the first one's streams.
     #[tokio::test(start_paused = true)]
-    async fn a_body_that_crawls_is_cut_at_the_end_of_its_window_and_one_that_flows_is_not() {
+    async fn a_get_counts_against_its_bucket_s_share_and_the_operator_against_its_own() {
         use std::time::Duration;
-        let now = tokio::time::Instant::now;
-        let mut crawl = Pace::new(FLOOR_WINDOW, BODY_FLOOR, now());
-        tokio::time::advance(Duration::from_secs(59)).await;
-        assert!(crawl.took(1024, now()), "inside the first window");
-        tokio::time::advance(Duration::from_secs(59)).await;
-        assert!(!crawl.took(1024, now()), "118 s and 2 KiB: under 8 KiB/s");
-        let mut flow = Pace::new(FLOOR_WINDOW, BODY_FLOOR, now());
-        for n in 0..20 {
-            tokio::time::advance(Duration::from_secs(30)).await;
-            assert!(flow.took(480 * 1024, now()), "piece {n}");
+        let reads = WriteSlots::new(8);
+        let wait = Duration::from_secs(10);
+        let mut held = Vec::new();
+        for _ in 0..bucket_write_slots(8) {
+            let share = read_share(false, "d-a");
+            held.push(read_slot(&reads, share, wait).await.expect("its share"));
         }
-        let mut exact = Pace::new(FLOOR_WINDOW, BODY_FLOOR, now());
-        tokio::time::advance(Duration::from_secs(60)).await;
-        assert!(exact.took(60 * 8 * 1024, now()), "exactly the floor");
-        tokio::time::advance(Duration::from_secs(60)).await;
-        assert!(!exact.took(60 * 8 * 1024 - 1, now()), "one byte under it");
+        assert!(
+            read_slot(&reads, read_share(false, "d-a"), wait)
+                .await
+                .is_none(),
+            "d-a is at its share"
+        );
+        for (operator, bucket) in [(false, "d-b"), (true, "d-a")] {
+            let got = tokio::time::timeout(
+                Duration::from_millis(50),
+                read_slot(&reads, read_share(operator, bucket), wait),
+            )
+            .await;
+            assert!(
+                matches!(got, Ok(Some(_))),
+                "{bucket} (operator: {operator}) is not held to d-a's share"
+            );
+        }
+        assert_eq!(read_share(true, "d-a"), OPERATOR_SHARE);
+        assert_eq!(read_share(false, "d-a"), "d-a");
+    }
+
+    /// REVIEW28 B6-1 on the budget as written: a request body that sends a byte every 59 s is not
+    /// judged inside its grace (twice the idle limit) and is cut by the floor in the first full
+    /// window after it; 480 KiB every 30 s is twice the floor and never cut; a window that moved
+    /// exactly the floor is not cut, one byte under it is.
+    #[test]
+    fn the_request_body_budget_cuts_a_crawl_after_its_grace_and_not_a_flow() {
+        use azlin_proto::budget::Meter;
+        use azlin_proto::units::{ByteSize, Millis};
+        let at = |secs: u64| Millis::new(secs * 1000);
+        let mut crawl = Meter::new(S3_BODY, Millis::ZERO);
+        assert_eq!(crawl.took(ByteSize::new(1), at(59)), Ok(()));
+        assert_eq!(crawl.took(ByteSize::new(1), at(118)), Ok(()), "the grace");
+        assert_eq!(crawl.took(ByteSize::new(1), at(177)), Ok(()), "window open");
+        assert_eq!(crawl.waited(at(177)), Ok(()));
+        assert_eq!(crawl.waited(at(178)), Err(Over::TooSlow), "a full window");
+        let mut flow = Meter::new(S3_BODY, Millis::ZERO);
+        for n in 1..=20 {
+            let got = flow.took(ByteSize::kib(480), at(n * 30));
+            assert_eq!(got, Ok(()), "piece {n}");
+        }
+        let minute = ByteSize::kib(8).saturating_mul(60);
+        let mut exact = Meter::new(S3_BODY, Millis::ZERO);
+        assert_eq!(exact.took(minute, at(60)), Ok(()), "the grace");
+        assert_eq!(exact.took(minute, at(120)), Ok(()), "exactly the floor");
+        let under = ByteSize::new(minute.get() - 1);
+        assert_eq!(exact.took(under, at(180)), Err(Over::TooSlow), "one under");
+    }
+
+    /// REVIEW28 B6-1 on the GET budget as written: the first window is judged (no grace beyond it),
+    /// 64 KiB every 50 s is cut at 100 s, and a client at the floor is not.
+    #[test]
+    fn the_get_budget_judges_the_first_full_window() {
+        use azlin_proto::budget::Meter;
+        use azlin_proto::units::{ByteSize, Millis};
+        let at = |secs: u64| Millis::new(secs * 1000);
+        let mut slow = Meter::new(S3_GET, Millis::ZERO);
+        assert_eq!(slow.took(ByteSize::kib(64), at(50)), Ok(()));
+        assert_eq!(slow.took(ByteSize::kib(64), at(100)), Err(Over::TooSlow));
+        let mut at_floor = Meter::new(S3_GET, Millis::ZERO);
+        let minute = ByteSize::kib(64).saturating_mul(60);
+        assert_eq!(at_floor.took(minute, at(60)), Ok(()), "exactly the floor");
+        assert_eq!(at_floor.took(minute, at(120)), Ok(()), "and again");
+    }
+
+    /// X-DELTA-NODE-DATA-22: a cut is counted by reason, and the line goes out once a minute with
+    /// the counts since the last one, naming no client.
+    #[test]
+    fn cut_bodies_are_counted_by_reason_and_told_once_a_minute() {
+        crate::util::logging::tap();
+        let log = CutLog::new("request body");
+        let at = |secs: i64| azlin_proto::units::UnixSecs::new(secs);
+        log.note(Over::Idle, at(1_000));
+        log.note(Over::TooSlow, at(1_010));
+        log.note(Over::TooSlow, at(1_020));
+        log.note(Over::TooBig, at(1_059));
+        let told = crate::util::logging::tapped();
+        let told: Vec<_> = told.iter().filter(|e| e.kind == "body_cut").collect();
+        assert_eq!(told.len(), 1, "the first cut is told at once: {told:?}");
+        assert_eq!(
+            told[0].message,
+            "1 S3 request body(s) cut since the last report: 1 sent nothing, 0 went too slowly, 0 took too long, 0 were too big"
+        );
+        crate::util::logging::tap();
+        log.note(Over::Idle, at(1_060));
+        let told = crate::util::logging::tapped();
+        let told: Vec<_> = told.iter().filter(|e| e.kind == "body_cut").collect();
+        assert_eq!(told.len(), 1, "a minute later: {told:?}");
+        assert_eq!(
+            told[0].message,
+            "4 S3 request body(s) cut since the last report: 1 sent nothing, 2 went too slowly, 0 took too long, 1 were too big"
+        );
+        assert_eq!(log.count(Over::Idle), 2);
+        assert_eq!(log.count(Over::TooSlow), 2);
+        assert_eq!(log.count(Over::TooBig), 1);
+        assert_eq!(log.count(Over::Total), 0);
     }
 
     /// The iroh path is the same public S3 endpoint as TCP: one peer (its endpoint id) has the

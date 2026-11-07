@@ -131,64 +131,105 @@ fn a_delete_of_more_than_1000_keys_or_a_completion_of_more_than_10000_parts_is_m
     assert!(!complete_list_ok(0));
 }
 
-#[tokio::test]
+/// A request body of `frames` (each of so many bytes after its pause), then its end, or silence
+/// for good: what a client sends, for the tests of the cut the front puts around every body.
+fn sent(
+    frames: Vec<(std::time::Duration, usize)>,
+    then_silent: bool,
+) -> impl http_body::Body<Data = Bytes, Error = std::convert::Infallible> + Send + Sync + Unpin + 'static
+{
+    use futures::future::Either;
+    let frames = futures::stream::unfold(frames.into_iter(), |mut left| async move {
+        let (pause, len) = left.next()?;
+        tokio::time::sleep(pause).await;
+        let frame = http_body::Frame::data(Bytes::from(vec![b'x'; len]));
+        Some((Ok::<_, std::convert::Infallible>(frame), left))
+    });
+    let end = if then_silent {
+        Either::Left(futures::stream::pending())
+    } else {
+        Either::Right(futures::stream::empty())
+    };
+    http_body_util::StreamBody::new(Box::pin(frames.chain(end)))
+}
+
+/// REVIEW28 B6-1 / X-DELTA-NODE-DATA-23: a body that sends nothing for the idle time ends with a
+/// timeout, through the guard the front puts around every request body ([`guard_body`]) and the
+/// mapping a handler reads it by ([`AzlinS3::body_stream`]): `BodyTimeout`, the answer
+/// `RequestTimeout`. It stays ended, the flag says why, and the cut is counted. A body that keeps
+/// sending is never cut. (The wiring tests of both B6-1 limits: with the pace removed from
+/// `body_stream` this fails.)
+#[tokio::test(start_paused = true)]
 async fn a_body_that_sends_nothing_for_the_idle_time_ends_with_a_timeout() {
     use std::time::Duration;
-    let silent = futures::stream::pending::<Result<Bytes, NodeError>>();
-    let mut s = idle_limited(silent, Duration::from_millis(50));
-    let first = tokio::time::timeout(Duration::from_secs(5), s.next()).await;
+    let before = limits::BODY_CUTS.count(Over::Idle);
+    let (body, flag) = guard_body(sent(Vec::new(), true), limits::S3_BODY);
+    let started = tokio::time::Instant::now();
+    let mut s = AzlinS3::body_stream(Some(StreamingBlob::from(body)));
+    let first = s.next().await;
     assert!(
-        matches!(first, Ok(Some(Err(NodeError::BodyTimeout)))),
+        matches!(first, Some(Err(NodeError::BodyTimeout))),
         "{first:?}"
     );
-    // a body that keeps sending is never cut
-    let steady =
-        futures::stream::iter((0..3).map(|_| Ok::<Bytes, NodeError>(Bytes::from_static(b"a"))));
-    let got: Vec<_> = idle_limited(steady, Duration::from_millis(50))
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(60) && waited <= Duration::from_secs(63),
+        "cut after {waited:?}"
+    );
+    assert!(s.next().await.is_none(), "a timeout ends the body");
+    assert!(s.next().await.is_none(), "for good");
+    assert_eq!(flag.get(), Some(Over::Idle));
+    assert!(limits::BODY_CUTS.count(Over::Idle) > before, "counted");
+    // a body that keeps sending is never cut: 16 KiB a second, then the end
+    let steady = sent(vec![(Duration::from_secs(1), 16 * 1024); 5], false);
+    let (body, flag) = guard_body(steady, limits::S3_BODY);
+    let got: Vec<_> = AzlinS3::body_stream(Some(StreamingBlob::from(body)))
         .collect()
         .await;
-    assert_eq!(got.len(), 3);
+    assert_eq!(got.len(), 5);
+    assert!(got.iter().all(Result::is_ok), "{got:?}");
+    assert_eq!(flag.get(), None);
 }
 
 /// REVIEW28 B6-1: the idle limit lets a body through that sends a byte a minute, for a day, and
-/// four such uploads held every write slot of a node. One that moves under 8 KiB/s over a window is
-/// cut at the end of it; one that flows is not; a body without a pace is cut by idleness only.
+/// four such uploads held every write slot of a node. One that moves under 8 KiB/s is cut by the
+/// floor and told it was too slow - not that it sent nothing (X-DELTA-NODE-DATA-22) - one that
+/// flows is not cut. Through the guard and the mapping a PUT's handler reads the body by.
 #[tokio::test(start_paused = true)]
 async fn a_request_body_that_crawls_is_cut_while_one_that_flows_is_not() {
     use std::time::Duration;
-    let every = |secs: u64, len: usize| {
-        futures::stream::unfold(0u32, move |n| async move {
-            tokio::time::sleep(Duration::from_secs(secs)).await;
-            Some((Ok::<Bytes, NodeError>(Bytes::from(vec![b'x'; len])), n + 1))
-        })
-        .boxed()
+    let before = limits::BODY_CUTS.count(Over::TooSlow);
+    // a byte every 59 s: the idle limit (60 s) never fires, the floor does
+    let crawl = sent(vec![(Duration::from_secs(59), 1); 100], false);
+    let (body, flag) = guard_body(crawl, limits::S3_BODY);
+    let mut s = AzlinS3::body_stream(Some(StreamingBlob::from(body)));
+    let mut passed = 0;
+    let cut = loop {
+        match s.next().await {
+            Some(Ok(_)) => passed += 1,
+            other => break other,
+        }
     };
-    let pace = || {
-        limits::Pace::new(
-            limits::FLOOR_WINDOW,
-            limits::BODY_FLOOR,
-            tokio::time::Instant::now(),
-        )
-    };
-    // a byte every 59 s: the idle limit (60 s per piece) never fires, the floor does
-    let mut crawl = limited(every(59, 1), Duration::from_secs(60), Some(pace()));
-    assert!(matches!(crawl.next().await, Some(Ok(_))), "the grace");
-    let second = crawl.next().await;
     assert!(
-        matches!(second, Some(Err(NodeError::BodyTimeout))),
-        "{second:?}"
+        matches!(cut, Some(Err(NodeError::BodyTooSlow))),
+        "{cut:?} after {passed} pieces"
     );
-    assert!(crawl.next().await.is_none(), "a cut body stays cut");
+    assert!(
+        (2..=4).contains(&passed),
+        "the grace, then the window: {passed}"
+    );
+    assert!(s.next().await.is_none(), "a cut body stays cut");
+    assert_eq!(flag.get(), Some(Over::TooSlow));
+    assert!(limits::BODY_CUTS.count(Over::TooSlow) > before, "counted");
     // 480 KiB every 30 s is twice the floor: never cut
-    let mut flow = limited(every(30, 480 * 1024), Duration::from_secs(60), Some(pace()));
-    for n in 0..10 {
-        assert!(matches!(flow.next().await, Some(Ok(_))), "piece {n}");
-    }
-    // without a pace the crawl goes on, as it did
-    let mut old = limited(every(59, 1), Duration::from_secs(60), None);
-    for n in 0..5 {
-        assert!(matches!(old.next().await, Some(Ok(_))), "piece {n}");
-    }
+    let flow = sent(vec![(Duration::from_secs(30), 480 * 1024); 10], false);
+    let (body, flag) = guard_body(flow, limits::S3_BODY);
+    let all: Vec<_> = AzlinS3::body_stream(Some(StreamingBlob::from(body)))
+        .collect()
+        .await;
+    assert_eq!(all.len(), 10);
+    assert!(all.iter().all(Result::is_ok), "{all:?}");
+    assert_eq!(flag.get(), None);
 }
 
 /// REVIEW28 B6-1: a GET whose client takes a 64 KiB piece every 50 s is cut at the end of its first
@@ -205,19 +246,8 @@ async fn a_slow_reader_is_cut_only_while_the_node_s_read_streams_are_short() {
             None
         };
         let (tx, rx) = tokio::sync::mpsc::channel(2);
-        let mut body = RecvStream {
-            first: None,
-            rx,
-            _slot: None,
-            _read: mine,
-            pace: limits::Pace::new(
-                limits::FLOOR_WINDOW,
-                limits::READ_FLOOR,
-                tokio::time::Instant::now(),
-            ),
-            pool,
-            cut: false,
-        };
+        let before = limits::GET_CUTS.count(Over::TooSlow);
+        let mut body = RecvStream::new(None, rx, None, mine, pool);
         let mut cut_at = None;
         for n in 1..=4u32 {
             tokio::time::sleep(Duration::from_secs(50)).await;
@@ -240,33 +270,174 @@ async fn a_slow_reader_is_cut_only_while_the_node_s_read_streams_are_short() {
                 "pool full: cut at the first piece after the window (100 s)"
             );
             assert!(body.next().await.is_none(), "a cut body stays cut");
+            assert!(
+                limits::GET_CUTS.count(Over::TooSlow) > before,
+                "the cut is counted"
+            );
         } else {
             assert_eq!(
                 cut_at, None,
                 "a free read stream: a slow reader is left alone"
             );
+            assert_eq!(limits::GET_CUTS.count(Over::TooSlow), before);
         }
         drop(body);
         drop(other);
     }
 }
 
-#[tokio::test]
-async fn a_body_read_to_its_end_can_be_drained_again() {
-    // a PUT reads the body to its end, its last chunk's write fails (the node is cut off), and
-    // the error path drains the rest of the body: the chaos scenario partition-leader aborted the
-    // node there ("Unfold must not be polled after it returned Poll::Ready(None)")
+/// X-DELTA-NODE-DATA-22: the time the node takes to read a piece is not the client's. A node whose
+/// disks are busy with a repair needs 50 s a piece, and a client that takes each piece at once is
+/// not slow; judged by the wall clock it was under 64 KiB/s from the second piece on and, the
+/// pool being short, was cut - and came back for the same range, adding to the load.
+#[tokio::test(start_paused = true)]
+async fn the_time_the_node_takes_to_read_a_piece_is_not_the_client_s() {
     use std::time::Duration;
-    let one = futures::stream::iter([Ok::<Bytes, NodeError>(Bytes::from_static(b"a"))]);
-    let mut s = idle_limited(one, Duration::from_secs(5));
+    let pool: &'static limits::WriteSlots = Box::leak(Box::new(limits::WriteSlots::new(2)));
+    let mine = pool.acquire("d-a").await.expect("a slot");
+    let _other = pool.acquire("d-b").await.expect("the pool is short");
+    let (tx, rx) = tokio::sync::mpsc::channel(2);
+    let mut body = RecvStream::new(None, rx, None, mine, pool);
+    let node = tokio::spawn(async move {
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_secs(50)).await;
+            if tx
+                .send(Ok(Bytes::from(vec![0u8; 64 * 1024])))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    let mut got = 0;
+    while let Some(piece) = body.next().await {
+        assert!(
+            piece.is_ok(),
+            "a client that takes every piece at once is not slow: {piece:?}"
+        );
+        got += 1;
+    }
+    assert_eq!(got, 6);
+    node.await.unwrap();
+}
+
+/// A body read to its end can be drained again: a PUT reads the body to its end, its last chunk's
+/// write fails (the node is cut off), and the error path drains the rest of the body (the chaos
+/// scenario partition-leader aborted the node there: "Unfold must not be polled after it returned
+/// Poll::Ready(None)"). A cut body is over for good too.
+#[tokio::test(start_paused = true)]
+async fn a_body_read_to_its_end_can_be_drained_again() {
+    use std::time::Duration;
+    let one = sent(vec![(Duration::ZERO, 1)], false);
+    let (body, _) = guard_body(one, limits::S3_BODY);
+    let mut s = AzlinS3::body_stream(Some(StreamingBlob::from(body)));
     assert!(matches!(s.next().await, Some(Ok(_))));
     assert!(s.next().await.is_none(), "the end");
     assert!(s.next().await.is_none(), "and the end again");
-    let silent = futures::stream::pending::<Result<Bytes, NodeError>>();
-    let mut s = idle_limited(silent, Duration::from_millis(50));
+    let (body, _) = guard_body(sent(Vec::new(), true), limits::S3_BODY);
+    let mut s = AzlinS3::body_stream(Some(StreamingBlob::from(body)));
     assert!(matches!(s.next().await, Some(Err(NodeError::BodyTimeout))));
     assert!(s.next().await.is_none(), "a timeout ends the body");
     assert!(s.next().await.is_none(), "for good");
+}
+
+/// A body the front cut is what it was cut for, wherever in the chain of sources the cut sits:
+/// s3s wraps the error of the body under an aws-chunked stream's own, and a size limit it raises
+/// itself is `TooLarge` too.
+#[test]
+fn a_cut_body_is_what_it_was_cut_for_however_deep_s3s_wrapped_its_error() {
+    #[derive(Debug)]
+    struct Wrapped(Box<dyn std::error::Error + Send + Sync>);
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "wrapped: {}", self.0)
+        }
+    }
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(self.0.as_ref())
+        }
+    }
+    for deep in [false, true] {
+        let boxed = |e: Box<dyn std::error::Error + Send + Sync>| -> Box<dyn std::error::Error + Send + Sync> {
+            if deep {
+                Box::new(Wrapped(Box::new(Wrapped(e))))
+            } else {
+                e
+            }
+        };
+        let cut = |over| boxed(Box::new(Cut::Over(over)));
+        assert!(matches!(
+            body_error(cut(Over::Idle)),
+            NodeError::BodyTimeout
+        ));
+        assert!(matches!(
+            body_error(cut(Over::TooSlow)),
+            NodeError::BodyTooSlow
+        ));
+        assert!(matches!(body_error(cut(Over::TooBig)), NodeError::TooLarge));
+        assert!(matches!(body_error(cut(Over::Total)), NodeError::Body(_)));
+        let broke = boxed(Box::new(Cut::Body("connection reset".into())));
+        assert!(matches!(body_error(broke), NodeError::Body(m) if m.contains("connection reset")));
+        let limit = boxed(Box::new(s3s::BodySizeLimitExceeded { size: 9, limit: 8 }));
+        assert!(matches!(body_error(limit), NodeError::TooLarge));
+        let other = boxed("a broken pipe".into());
+        assert!(matches!(body_error(other), NodeError::Body(m) if m.contains("a broken pipe")));
+    }
+}
+
+/// X-DELTA-NODE-DATA-22: a body that moved too slowly is not told it sent nothing, and the floor
+/// it is told is the budget's.
+#[test]
+fn a_body_that_was_too_slow_is_not_told_it_sent_nothing() {
+    let slow = errors::from_node(NodeError::BodyTooSlow, &[], "rid-1");
+    let idle = errors::from_node(NodeError::BodyTimeout, &[], "rid-1");
+    assert_eq!(slow.code(), &S3ErrorCode::RequestTimeout);
+    assert_eq!(idle.code(), &S3ErrorCode::RequestTimeout);
+    let slow_words = slow.message().unwrap_or("");
+    let idle_words = idle.message().unwrap_or("");
+    assert!(idle_words.contains("sent nothing"), "{idle_words}");
+    assert!(
+        slow_words.contains("too slowly") && !slow_words.contains("sent nothing"),
+        "{slow_words}"
+    );
+    let floor = format!("{} KiB/s", limits::BODY_FLOOR.get() / 1024);
+    assert!(slow_words.contains(&floor), "{slow_words}: {floor}");
+}
+
+/// X-AR4-14: where s3s was reading the body when it was cut (an XML body: DeleteObjects), s3s
+/// answers 500 for the error it met, and the front answers the cut's words instead, the status of
+/// `RequestTimeout`; an answer that is no server error is the handler's own, and so is any answer
+/// to a body that was not cut.
+#[tokio::test(start_paused = true)]
+async fn the_answer_to_a_cut_body_is_the_cut_s_not_a_server_error() {
+    let response = |status: u16| -> Result<s3s::HttpResponse, s3s::HttpError> {
+        let mut r = http::Response::new(s3s::Body::empty());
+        *r.status_mut() = http::StatusCode::from_u16(status).unwrap();
+        Ok(r)
+    };
+    let (body, cut) = guard_body(sent(Vec::new(), true), limits::S3_BODY);
+    assert!(matches!(
+        StreamingBlob::from(body).next().await,
+        Some(Err(_))
+    ));
+    assert_eq!(cut.get(), Some(Over::Idle));
+    let told = cut_answer(response(500), &cut).expect("an answer");
+    assert_eq!(told.status(), http::StatusCode::BAD_REQUEST);
+    let text = http_body_util::BodyExt::collect(told.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("<Code>RequestTimeout</Code>"), "{text}");
+    assert!(text.contains("sent nothing"), "{text}");
+    for status in [200, 400, 403, 404] {
+        let kept = cut_answer(response(status), &cut).expect("an answer");
+        assert_eq!(kept.status().as_u16(), status, "the handler's own answer");
+    }
+    let kept = cut_answer(response(500), &CutFlag::default()).expect("an answer");
+    assert_eq!(kept.status().as_u16(), 500, "a body that was not cut");
 }
 
 #[test]

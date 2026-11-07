@@ -211,6 +211,11 @@ pub enum NodeError {
     /// A request body sent nothing for [`s3::BODY_IDLE_SECS`].
     #[error("the request body stopped")]
     BodyTimeout,
+    /// A request body kept sending but moved less than [`s3::limits::S3_BODY`]'s floor over a
+    /// window: its slot costs the node more than it is worth. Told apart from
+    /// [`NodeError::BodyTimeout`] so that the client is not told it sent nothing (X-DELTA-NODE-DATA-22).
+    #[error("the request body was too slow")]
+    BodyTooSlow,
     /// The bucket's quota has no room for the upload (its session could not hold the bytes).
     #[error("quota exceeded")]
     QuotaExceeded,
@@ -241,6 +246,7 @@ impl azlin_proto::outcome::Classified for NodeError {
             NodeError::TooLarge
             | NodeError::Body(_)
             | NodeError::BodyTimeout
+            | NodeError::BodyTooSlow
             | NodeError::QuotaExceeded => Failure::Rejected,
             // the node's own fault: a person looks
             NodeError::Integrity
@@ -2981,7 +2987,7 @@ fn s3_service(node: &Arc<Node>) -> s3::Front {
     b.set_access(s3::auth::Auth { node: node.clone() });
     b.set_route(HealthRoute { node: node.clone() });
     let maps: Arc<dyn cluster::shards::MapView> = node.maps.clone();
-    s3::Front(b.build(), Some(maps))
+    s3::Front(b.build(), Some(maps), s3::limits::S3_BODY)
 }
 
 /// "S3 over iroh": the node's Ed25519 identity is its iroh endpoint id;
