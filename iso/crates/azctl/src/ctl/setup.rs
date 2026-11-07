@@ -582,7 +582,7 @@ fn turso_steps(
     store: bool,
 ) -> Vec<String> {
     let mut steps = vec![
-        format!("make the database {} in the group {group} of the organisation {} at Turso (one of that name that exists already is used as it is: a run that stopped is finished by running it again)", p.database, p.org),
+        format!("make the database {} in the group {group} of the organisation {} at Turso (one of that name that exists already is used as it is, unless an environment is connected to it: a run that stopped is finished by running it again)", p.database, p.org),
         "make a token for azctl that may read and write it (one an earlier run kept is kept)".to_string(),
         format!("connect {env} to it: its address in the configuration, the token in this computer's key store"),
     ];
@@ -629,6 +629,93 @@ async fn platform_get(
     Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
 }
 
+/// What Turso says about the database `p.database` of `p.org` now.
+enum Described {
+    /// It exists, at this host.
+    Exists(String),
+    /// Turso knows no database of that name (404).
+    Absent,
+}
+
+/// `GET .../databases/{db}`, read as [`Described`]: 2xx with its host, 404, else an error (a
+/// token without the right, Turso not well): the plan and the run both ask it before they decide
+/// anything about the name (X-DELTA-OPS-CMD-22).
+///
+/// # Errors
+/// Turso not answering, or answering anything but a description or a 404 (`refused`).
+async fn describe(p: &azlin_token::upkeep::TursoPlatform) -> anyhow::Result<Described> {
+    let (status, body) = platform_get(p, &database_url(p)).await?;
+    match (status, created_host(&body)) {
+        (200..=299, Some(host)) => Ok(Described::Exists(host)),
+        (404, _) => Ok(Described::Absent),
+        _ => Err(out::err(
+            out::REFUSED,
+            format!(
+                "Turso does not describe the database {} of {} (status {status}): nothing was changed",
+                p.database, p.org
+            ),
+        )),
+    }
+}
+
+/// The environment, other than `env`, that is connected to `url`: the database is its control
+/// database, and `env` must not write its tokens and secrets next to it.
+fn connected_elsewhere(cfg: &CtlConfig, env: &str, url: &str) -> Option<String> {
+    cfg.envs
+        .iter()
+        .find(|(name, e)| name.as_str() != env && e.turso_url.as_deref() == Some(url))
+        .map(|(name, _)| name.clone())
+}
+
+/// Whether `env` may be given the database `described` says: not when `env` is connected to
+/// another one (a new database, or one of that name, would replace the connection and the secrets
+/// kept for it), and not when another environment is connected to this one (it is that
+/// environment's control database; `env` would share it). Only a database `env` is connected to
+/// already, or that no environment uses, is used as it is.
+fn may_take(
+    cfg: &CtlConfig,
+    env: &str,
+    p: &azlin_token::upkeep::TursoPlatform,
+    described: &Described,
+) -> anyhow::Result<()> {
+    let connected = cfg
+        .env_config(env)
+        .turso_url
+        .filter(|u| !u.trim().is_empty());
+    match (described, connected) {
+        (Described::Exists(host), connected) => {
+            let there = format!("libsql://{host}");
+            if let Some(other) = connected.filter(|c| *c != there) {
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "a database {} exists already in {}, and {env} is connected to {other}: connect it instead",
+                        p.database, p.org
+                    ),
+                ));
+            }
+            if let Some(owner) = connected_elsewhere(cfg, env, &there) {
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "the database {} in {} is {owner}'s control database ({owner} is connected to {there}): {env} would share it, with its own tokens and secrets written next to {owner}'s. Connect it instead, if that is what you mean",
+                        p.database, p.org
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        (Described::Absent, Some(other)) => Err(out::err(
+            out::REFUSED,
+            format!(
+                "{env} is connected to {other} already: a new database {} would replace that connection and the secrets kept for it. Connect {env} to the new database yourself if that is what you mean",
+                p.database
+            ),
+        )),
+        (Described::Absent, None) => Ok(()),
+    }
+}
+
 /// The host name of the database `p.database` that exists already (Turso answered 409 to making
 /// it): what the next steps connect to.
 ///
@@ -669,7 +756,8 @@ fn minted(status: u16, answer: &[u8], what: &str) -> anyhow::Result<String> {
 /// tokens. The plan (`dry_run`) changes nothing.
 ///
 /// A run that stopped halfway is finished by running it again with the same names (REVIEW28
-/// C2-18): the database that exists is used as it is (unless `env` is connected to another one),
+/// C2-18): the database that exists is used as it is (unless `env` is connected to another one,
+/// or another environment is connected to this one: X-DELTA-OPS-CMD-22),
 /// azctl's token an earlier run kept is kept, and the secrets are kept before the watcher's token
 /// is asked, so a refusal of that one leaves the rest done. The error of a run that stopped lists
 /// what it had done and says what to run.
@@ -695,9 +783,29 @@ pub async fn turso_create(
     if !store {
         a.warnings.push("the secrets store is not set up yet: enter the Platform API token on Secrets once it is".to_string());
     }
+    // the plan asks Turso for the name too: it says whether the database is made or taken as it is,
+    // and refuses what the run would refuse (X-DELTA-OPS-CMD-22: it asked Turso nothing, and an
+    // environment not connected to the live database's name adopted it, with a warning after)
     if dry_run {
+        let described = describe(p).await?;
+        may_take(cfg, env, p, &described)?;
+        if let Described::Exists(_) = described {
+            a.warnings.push(format!(
+                "the database {} exists already in {}: it is used as it is (no environment other than {env} is connected to it)",
+                p.database, p.org
+            ));
+        }
         a.finish(serde_json::Value::Null);
         return Ok(a);
+    }
+    // an environment that is connected already is told apart from a stopped run before anything is
+    // made: a database made for it now would replace the connection
+    if cfg
+        .env_config(env)
+        .turso_url
+        .is_some_and(|u| !u.trim().is_empty())
+    {
+        may_take(cfg, env, p, &describe(p).await?)?;
     }
     let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
     let api = p.api_token.expose().as_str();
@@ -715,20 +823,7 @@ pub async fn turso_create(
         // by hand. It is used as it is, unless this environment is connected to another database
         // (then the name is somebody else's, and connecting is the operator's call)
         let host = existing_host(p).await?;
-        let there = format!("libsql://{host}");
-        if let Some(other) = cfg
-            .env_config(env)
-            .turso_url
-            .filter(|connected| *connected != there)
-        {
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "a database {} exists already in {}, and {env} is connected to {other}: connect it instead",
-                    p.database, p.org
-                ),
-            ));
-        }
+        may_take(cfg, env, p, &Described::Exists(host.clone()))?;
         a.warnings.push(format!(
             "the database {} existed already in {}: it was used as it is",
             p.database, p.org
@@ -753,10 +848,21 @@ pub async fn turso_create(
     };
     let url = format!("libsql://{host}");
     // azctl's own token is made once: a run that stopped after `connect` kept it
-    let kept = (cfg.env_config(env).turso_url.as_deref() == Some(url.as_str()))
-        .then(|| keychain::get(&secret_name(env, "turso-token")))
-        .flatten()
-        .filter(|t| !t.trim().is_empty());
+    // (read three ways: a keychain that could not be read stops the run here, where it used to
+    // make another token that never ends - X-DELTA-OPS-CMD-22)
+    let kept = if cfg.env_config(env).turso_url.as_deref() == Some(url.as_str()) {
+        match keychain::read(&secret_name(env, "turso-token")) {
+            keychain::Read::Found(t) => Some(t).filter(|t| !t.trim().is_empty()),
+            keychain::Read::Absent => None,
+            keychain::Read::Failed(why) => {
+                return Err(
+                    progress.fail(keychain::not_read("azctl's token for the database", &why))
+                )
+            }
+        }
+    } else {
+        None
+    };
     let token = if let Some(t) = kept {
         t
     } else {

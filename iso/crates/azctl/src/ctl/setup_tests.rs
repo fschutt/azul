@@ -914,12 +914,20 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
     };
     let url = format!("libsql://{HOST}");
 
-    // the plan asks Turso nothing
+    // the plan asks Turso for the name (X-DELTA-OPS-CMD-22) and makes nothing
     let plan = turso_create(&mut cfg, "trial", &p, "default", true)
         .await
         .expect("a plan");
     assert!(plan.dry_run);
-    assert!(server.seen().is_empty(), "{:?}", server.seen());
+    assert_eq!(
+        server
+            .seen()
+            .iter()
+            .map(|s| (s.method.as_str(), s.path.as_str()))
+            .collect::<Vec<_>>(),
+        [("GET", DESCRIBE)],
+        "the plan describes the database and makes nothing"
+    );
 
     let e = turso_create(&mut cfg, "trial", &p, "default", false)
         .await
@@ -987,7 +995,11 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
         "azctl's token is the first run's"
     );
     assert_eq!(asked(&server, "POST", MAKE), 2);
-    assert_eq!(asked(&server, "GET", DESCRIBE), 1);
+    assert_eq!(
+        asked(&server, "GET", DESCRIBE),
+        2,
+        "the plan's, and the re-run's after the 409"
+    );
     assert_eq!(
         asked(&server, "POST", CTL_TOKEN),
         1,
@@ -1120,4 +1132,177 @@ async fn c2_18_a_database_of_that_name_is_not_taken_over_another_connection_or_a
     assert_eq!(asked(&server, "POST", WATCHER_TOKEN), 0);
     assert_eq!(keys.held("trial/turso-token"), None);
     assert!(secrets::get(&cfg, "trial/token-server.control_url").is_err());
+}
+
+// ---- X-DELTA-OPS-CMD-22: a database of that name is not taken from under another environment ----
+
+/// A run with a secrets store, a Platform API stand-in and the production-named database `azlin-
+/// trial` of `acme`; `made`: it exists at Turso already.
+async fn turso_world(
+    made: bool,
+) -> (
+    tempfile::TempDir,
+    Arc<super::super::keychain::tests::Counting>,
+    CtlConfig,
+    Arc<PlatformApi>,
+    StubServer,
+    azlin_token::upkeep::TursoPlatform,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(super::super::keychain::tests::Counting::default());
+    let api = Arc::new(PlatformApi::default());
+    api.made.store(made, SeqCst);
+    let server = api.serve();
+    let p = azlin_token::upkeep::TursoPlatform {
+        base: Some(server.base.clone()),
+        ..platform()
+    };
+    (dir, keys, CtlConfig::default(), api, server, p)
+}
+
+/// The live environment is connected to the database named `azlin-trial` here (a production
+/// database named by hand into a trial setup): `trial`, not connected to anything, was given it -
+/// Turso answered 409, the address was read, and only `trial`'s OWN connection was compared. It
+/// minted a token that never ends for it, kept seven secrets under `trial/` and said so after.
+#[tokio::test]
+async fn x_delta_ops_cmd_22_a_database_another_environment_is_connected_to_is_not_adopted() {
+    use super::super::keychain::tests::run_with;
+    use super::super::secrets;
+    let (dir, keys, mut cfg, _api, server, p) = turso_world(true).await;
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    secrets::init(&mut cfg, true).expect("secrets init");
+    let there = format!("libsql://{HOST}");
+    cfg.set("envs.live.turso_url", &there).unwrap();
+
+    // the plan says no before anything is asked of the person
+    let e = turso_create(&mut cfg, "trial", &p, "default", true)
+        .await
+        .expect_err("the plan refuses what the run refuses");
+    let said = format!("{e:#}");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{said}");
+    assert!(
+        said.contains("live") && said.contains("control database"),
+        "{said}"
+    );
+    // and so does the run, before a token is made
+    let e = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect_err("X-DELTA-OPS-CMD-22: live's database was adopted by trial");
+    let said = format!("{e:#}");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{said}");
+    assert!(said.contains("live"), "{said}");
+    assert_eq!(
+        asked(&server, "POST", CTL_TOKEN),
+        0,
+        "no token for another environment's database"
+    );
+    assert_eq!(asked(&server, "POST", WATCHER_TOKEN), 0);
+    assert_eq!(
+        cfg.env_config("trial").turso_url,
+        None,
+        "trial was not connected to it"
+    );
+    assert_eq!(keys.held("trial/turso-token"), None);
+    assert!(secrets::get(&cfg, "trial/token-server.control_url").is_err());
+}
+
+/// The plan asks Turso whether the name is taken, and says so: a database that exists is used as
+/// it is when no other environment uses it; one that does not exist is made.
+#[tokio::test]
+async fn x_delta_ops_cmd_22_the_plan_asks_turso_and_names_an_existing_database() {
+    use super::super::keychain::tests::run_with;
+    let (dir, keys, mut cfg, api, server, p) = turso_world(true).await;
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    let plan = turso_create(&mut cfg, "trial", &p, "default", true)
+        .await
+        .expect("a plan");
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("exists already") && w.contains("used as it is")),
+        "{:?}",
+        plan.warnings
+    );
+    assert_eq!(asked(&server, "GET", DESCRIBE), 1);
+    assert_eq!(asked(&server, "POST", MAKE), 0, "a plan makes nothing");
+    // Turso knows no such database: nothing to warn of
+    api.hides_it.store(true, SeqCst);
+    let plan = turso_create(&mut cfg, "trial", &p, "default", true)
+        .await
+        .expect("a plan");
+    assert!(
+        !plan.warnings.iter().any(|w| w.contains("exists already")),
+        "{:?}",
+        plan.warnings
+    );
+}
+
+/// An environment that is connected to a database has it replaced by a new one, with the seven
+/// secrets kept for the old: no word in the plan. It is refused now, before Turso is asked to
+/// make anything (a database made for nothing is billed).
+#[tokio::test]
+async fn x_delta_ops_cmd_22_an_environment_connected_elsewhere_is_not_given_a_new_database() {
+    use super::super::keychain::tests::run_with;
+    use super::super::secrets;
+    let (dir, keys, mut cfg, api, server, p) = turso_world(false).await;
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    secrets::init(&mut cfg, true).expect("secrets init");
+    api.hides_it.store(true, SeqCst);
+    cfg.set("envs.trial.turso_url", "libsql://elsewhere-acme.turso.io")
+        .unwrap();
+    for dry_run in [true, false] {
+        let e = turso_create(&mut cfg, "trial", &p, "default", dry_run)
+            .await
+            .expect_err("trial is connected to another database");
+        let said = format!("{e:#}");
+        assert_eq!(out::kind_of(&e), out::REFUSED, "{said}");
+        assert!(
+            said.contains("libsql://elsewhere-acme.turso.io") && said.contains("would replace"),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        asked(&server, "POST", MAKE),
+        0,
+        "X-DELTA-OPS-CMD-22: a database was made for it"
+    );
+    assert_eq!(
+        cfg.env_config("trial").turso_url.as_deref(),
+        Some("libsql://elsewhere-acme.turso.io")
+    );
+    assert!(secrets::get(&cfg, "trial/token-server.control_url").is_err());
+}
+
+/// azctl's own token is made once. A keychain that could not be read was taken for "none kept",
+/// and another full-access token that never ends was made for the database.
+#[tokio::test]
+async fn x_delta_ops_cmd_22_a_kept_token_that_did_not_read_is_not_made_again() {
+    use super::super::keychain::tests::{run_with, LOCKED};
+    use super::super::secrets;
+    let (dir, keys, mut cfg, _api, server, p) = turso_world(false).await;
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    secrets::init(&mut cfg, true).expect("secrets init");
+    turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect("the first run");
+    assert_eq!(asked(&server, "POST", CTL_TOKEN), 1);
+    keys.lock_up_item(Some("trial/turso-token"));
+    let e = turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect_err("the kept token cannot be read");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(
+        asked(&server, "POST", CTL_TOKEN),
+        1,
+        "X-DELTA-OPS-CMD-22: another token that never ends was made"
+    );
+    keys.lock_up_item(None);
+    turso_create(&mut cfg, "trial", &p, "default", false)
+        .await
+        .expect("the run again");
+    assert_eq!(
+        asked(&server, "POST", CTL_TOKEN),
+        1,
+        "the kept token is kept"
+    );
 }
