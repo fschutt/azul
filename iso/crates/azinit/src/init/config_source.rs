@@ -35,8 +35,12 @@ const WAITING: &str = "node.toml (on a disk, or from the metadata service)";
 
 /// The looks at the disks alone, before the network path begins.
 pub const LOCAL_ONLY: u32 = 5;
-/// How long after the network path was brought up it is brought up again while nothing is found.
+/// How long after the network path was brought up it is brought up again while nothing is found:
+/// what keeps a lease, 30 minutes.
 pub const NET_AGAIN: Duration = Duration::from_secs(30 * 60);
+/// The same while the network path got no lease at all: a DHCP server or a switch port that was
+/// ready only after the first try is found a minute later, not at minute 30 (X-DELTA-NODE-INIT-22).
+pub const NET_RETRY: Duration = Duration::from_secs(60);
 /// How long the boot waits for one look at the disks (the look goes on after that).
 const LOCAL_LIMIT: Duration = Duration::from_secs(120);
 /// How long a node.toml that does not parse must stay the same, look after look, before it is taken
@@ -44,7 +48,7 @@ const LOCAL_LIMIT: Duration = Duration::from_secs(120);
 pub const UNPARSEABLE_FOR: Duration = Duration::from_secs(30);
 
 /// The network the metadata path brought up.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct NetUp {
     /// The resolvers the leases gave.
     pub resolvers: Vec<String>,
@@ -70,6 +74,9 @@ pub trait Sources {
     fn local(&mut self) -> Looked;
     /// DHCP on the interfaces: the network the metadata path needs.
     fn network(&mut self) -> NetUp;
+    /// Puts the resolvers of `up` back in `/etc/resolv.conf`: a later `network()` that got no lease
+    /// wrote the public defaults over the ones a lease had given.
+    fn restore_resolvers(&mut self, up: &NetUp);
     /// The cloud's metadata service (the network is up).
     fn metadata(&mut self) -> Option<(Source, String)>;
 }
@@ -171,12 +178,29 @@ impl<S: Sources> ConfigSource<S> {
         if self.looks <= LOCAL_ONLY {
             return Progress::Waiting(WAITING);
         }
-        let net_due = self
-            .net
-            .as_ref()
-            .is_none_or(|(_, at)| now.saturating_duration_since(*at) >= NET_AGAIN);
+        // the network path again: every NET_AGAIN while a lease is held (it keeps the lease), every
+        // NET_RETRY while there is none
+        let net_due = self.net.as_ref().is_none_or(|(up, at)| {
+            let every = if up.leases.is_empty() {
+                NET_RETRY
+            } else {
+                NET_AGAIN
+            };
+            now.saturating_duration_since(*at) >= every
+        });
         if net_due {
-            self.net = Some((self.sources.network(), now));
+            let redo = self.sources.network();
+            let up = match self.net.take() {
+                // the redo got no lease where one was held: the held lease stays (its address was
+                // never taken off), with its resolvers - `configure` had written the public defaults
+                // over them - and is not dropped from the renewal
+                Some((held, _)) if redo.leases.is_empty() && !held.leases.is_empty() => {
+                    self.sources.restore_resolvers(&held);
+                    held
+                }
+                _ => redo,
+            };
+            self.net = Some((up, now));
         }
         if let Some((source, text)) = self.sources.metadata() {
             if self.takes(source, &text, now) {
@@ -200,6 +224,7 @@ impl<S: Sources> Reconcile<()> for ConfigSource<S> {
 }
 
 /// This machine's disks, network and metadata service.
+#[derive(Default)]
 pub struct RealSources;
 
 impl Sources for RealSources {
@@ -224,8 +249,15 @@ impl Sources for RealSources {
 
     fn network(&mut self) -> NetUp {
         initlog!("no node.toml on a disk yet; trying DHCP and the metadata service");
-        let (resolvers, leases) = net::configure(&[], &[]);
-        NetUp { resolvers, leases }
+        let configured = net::configure(&[], &[]);
+        NetUp {
+            resolvers: configured.resolvers,
+            leases: configured.leases,
+        }
+    }
+
+    fn restore_resolvers(&mut self, up: &NetUp) {
+        net::write_resolv_conf(&up.resolvers);
     }
 
     fn metadata(&mut self) -> Option<(Source, String)> {
@@ -247,6 +279,25 @@ mod tests {
         local_calls: u32,
         network_calls: u32,
         metadata_calls: u32,
+        /// The network path gets a lease (the tests of the retry give it none, or take it away).
+        leased: bool,
+        /// The resolvers `restore_resolvers` was asked to put back, in order.
+        restored: Vec<Vec<String>>,
+    }
+
+    /// A lease as the network path takes it.
+    fn a_lease() -> (String, net::Lease) {
+        (
+            "eth0".into(),
+            net::Lease {
+                addr: std::net::Ipv4Addr::new(203, 0, 113, 10),
+                mask: std::net::Ipv4Addr::new(255, 255, 255, 0),
+                router: Some(std::net::Ipv4Addr::new(203, 0, 113, 1)),
+                dns: vec![std::net::Ipv4Addr::new(203, 0, 113, 53)],
+                server: Some(std::net::Ipv4Addr::new(203, 0, 113, 1)),
+                lease: azlin_proto::units::Secs::new(3600),
+            },
+        )
     }
 
     impl Sources for Fake {
@@ -260,8 +311,15 @@ mod tests {
             self.network_calls += 1;
             NetUp {
                 resolvers: vec!["192.0.2.53".into()],
-                leases: Vec::new(),
+                leases: if self.leased {
+                    vec![a_lease()]
+                } else {
+                    Vec::new()
+                },
             }
+        }
+        fn restore_resolvers(&mut self, up: &NetUp) {
+            self.restored.push(up.resolvers.clone());
         }
         fn metadata(&mut self) -> Option<(Source, String)> {
             self.metadata_calls += 1;
@@ -334,7 +392,10 @@ mod tests {
     #[test]
     fn the_network_path_begins_after_five_looks_and_dhcp_comes_back_every_half_hour() {
         let t0 = Instant::now();
-        let mut source = ConfigSource::new(Fake::default());
+        let mut source = ConfigSource::new(Fake {
+            leased: true,
+            ..Fake::default()
+        });
         for i in 0..LOCAL_ONLY {
             let p = source.tick_at(t0 + Duration::from_secs(u64::from(i)));
             assert_eq!(p, Progress::Waiting(WAITING));
@@ -359,6 +420,84 @@ mod tests {
         );
         source.tick_at(t0 + Duration::from_secs(6) + NET_AGAIN);
         assert_eq!(source.sources.network_calls, 2, "the lease is kept");
+    }
+
+    /// X-DELTA-NODE-INIT-22: the network path was redone every 30 minutes whether or not it got a
+    /// lease. A DHCP server or a switch port that was ready only after the first try was found at
+    /// minute 30 (and the node dark until then); with no lease the path comes back every minute,
+    /// and once a lease is held, every half hour as before.
+    #[test]
+    fn x_delta_node_init_22_the_network_path_comes_back_every_minute_while_it_has_no_lease() {
+        let t0 = Instant::now();
+        let mut source = ConfigSource::new(Fake::default());
+        // (the network path begins at the look after LOCAL_ONLY, the sixth: at t0 + 5 s)
+        let first = t0 + Duration::from_secs(u64::from(LOCAL_ONLY));
+        for i in 0..=u64::from(LOCAL_ONLY) {
+            source.tick_at(t0 + Duration::from_secs(i));
+        }
+        assert_eq!(source.sources.network_calls, 1);
+        source.tick_at(first + NET_RETRY - Duration::from_secs(1));
+        assert_eq!(source.sources.network_calls, 1, "not before the minute");
+        source.tick_at(first + NET_RETRY);
+        assert_eq!(source.sources.network_calls, 2, "a minute with no lease");
+        source.tick_at(first + 2 * NET_RETRY);
+        assert_eq!(source.sources.network_calls, 3);
+        // the server is ready now: a lease is held, and it is renewed on the half hour
+        source.sources.leased = true;
+        source.tick_at(first + 3 * NET_RETRY);
+        assert_eq!(source.sources.network_calls, 4);
+        source.tick_at(first + 3 * NET_RETRY + NET_RETRY);
+        assert_eq!(
+            source.sources.network_calls, 4,
+            "a held lease waits the half hour"
+        );
+        source.tick_at(first + 3 * NET_RETRY + NET_AGAIN);
+        assert_eq!(source.sources.network_calls, 5);
+    }
+
+    /// X-DELTA-NODE-INIT-22: a redo that got no lease replaced the NetUp that held a good one: the
+    /// lease was dropped from the renewal, and `configure` had already written the public defaults
+    /// over the lease's resolvers. The held lease stays, and its resolvers are put back.
+    #[test]
+    fn x_delta_node_init_22_a_failed_redo_keeps_the_lease_that_was_held() {
+        let t0 = Instant::now();
+        let fake = Fake {
+            leased: true,
+            metadatas: VecDeque::from([None, None, Some((Source::Metadata, valid(3)))]),
+            ..Fake::default()
+        };
+        let mut source = ConfigSource::new(fake);
+        // (the network path begins at the look after LOCAL_ONLY, the sixth: at t0 + 5 s)
+        let first = t0 + Duration::from_secs(u64::from(LOCAL_ONLY));
+        for i in 0..=u64::from(LOCAL_ONLY) {
+            source.tick_at(t0 + Duration::from_secs(i));
+        }
+        assert_eq!(source.sources.network_calls, 1);
+        // the half hour: the redo gets no lease this time
+        source.sources.leased = false;
+        let p = source.tick_at(first + NET_AGAIN);
+        assert_eq!(p, Progress::Waiting(WAITING));
+        assert_eq!(source.sources.network_calls, 2);
+        assert_eq!(source.sources.restored, [vec!["192.0.2.53".to_string()]]);
+        // the metadata service answers at the next look: the network it comes with is the held lease
+        let p = source.tick_at(first + NET_AGAIN + Duration::from_secs(1));
+        assert_eq!(p, Progress::Settled);
+        let found = source.take().expect("found");
+        assert_eq!(found.source, Source::Metadata);
+        let up = found.net.expect("the network it needed");
+        assert_eq!(up.leases.len(), 1, "the lease that worked is still held");
+        assert_eq!(up.resolvers, ["192.0.2.53"]);
+        // a redo that gets a lease replaces it, and nothing is put back
+        let mut source = ConfigSource::new(Fake {
+            leased: true,
+            ..Fake::default()
+        });
+        for i in 0..=u64::from(LOCAL_ONLY) {
+            source.tick_at(t0 + Duration::from_secs(i));
+        }
+        source.tick_at(first + NET_AGAIN);
+        assert_eq!(source.sources.network_calls, 2);
+        assert!(source.sources.restored.is_empty());
     }
 
     /// node.toml from the metadata service comes with the network it needed, so init does not

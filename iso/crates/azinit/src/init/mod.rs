@@ -537,6 +537,11 @@ fn boot_key(run: u32) -> String {
     }
 }
 
+/// Whether the node has an address of its own: a lease, or a static address in node.toml.
+fn has_address(node: Option<&NodeToml>, leases: &[(String, net::Lease)]) -> bool {
+    !leases.is_empty() || node.is_some_and(|n| n.net.iter().any(|net| !net.addr.is_empty()))
+}
+
 /// The node's own addresses (node.toml's, its gateways and resolvers, the leases'): the log
 /// scrubber keeps them.
 fn own_addresses(
@@ -658,6 +663,7 @@ pub fn main(args: &[String]) {
     let (dns, ntp) = node
         .map(|n| (n.dns.clone(), n.ntp.clone()))
         .unwrap_or_default();
+    let addressed;
     let addresses = if !cfg.net_done {
         // an interface node.toml gives an IPv6 address takes it from there: router advertisements
         // are switched off on it BEFORE its link comes up (an advertisement heard first would stay)
@@ -665,10 +671,16 @@ pub fn main(args: &[String]) {
             &[],
             &net::static_ipv6_interfaces(node.map(|n| n.net.as_slice()).unwrap_or(&[])),
         ));
-        let (resolvers, leases) =
-            net::configure(node.map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
+        let net::Configured {
+            resolvers,
+            leases,
+            wanting,
+        } = net::configure(node.map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
         let addresses = own_addresses(node, &leases, &resolvers);
-        net::renewal_thread(leases, dns.clone());
+        addressed = has_address(node, &leases);
+        // an interface that got no lease asks again (and the settings that need an address wait for
+        // the first one it gets)
+        net::renewal_thread(leases, wanting, dns.clone(), sysctls_after_network);
         addresses
     } else {
         if !dns.is_empty() {
@@ -676,13 +688,24 @@ pub fn main(args: &[String]) {
             net::write_resolv_conf(&dns);
         }
         // The metadata path's leases must renew too.
-        net::renewal_thread(cfg.leases.clone(), dns.clone());
+        addressed = has_address(node, &cfg.leases);
+        net::renewal_thread(
+            cfg.leases.clone(),
+            Vec::new(),
+            dns.clone(),
+            sysctls_after_network,
+        );
         own_addresses(node, &cfg.leases, &cfg.resolvers)
     };
     log::keep_addresses(&addresses);
     status::set_phase(status::NET);
-    // the network is configured (the lease applied): the reverse-path filter can hold now
-    sysctls_after_network();
+    // the network is configured (the lease applied): the reverse-path filter can hold now - once the
+    // node has an address. With none (a DHCP server that was not ready) the filter would call the
+    // offer of the retry a martian, as it did the first one; the retry thread writes it after the
+    // first lease it gets (X-DELTA-NODE-INIT-22).
+    if addressed {
+        sysctls_after_network();
+    }
     if let Some(name) = node.map(|n| format!("n{}", n.node_id)) {
         if let Err(e) = sys::set_hostname(&name) {
             initwarn!("hostname {name}: {e}");
@@ -1112,6 +1135,44 @@ mod tests {
         assert_eq!(keys.len(), n, "a sysctl is set twice");
     }
 
+    /// X-DELTA-NODE-INIT-22: the settings that need an address are written once the node has one - a
+    /// lease or a static address - and the DHCP retry writes them after the first lease it gets. With
+    /// the reverse-path filter set before an address exists, the offer of the retry is a martian, as
+    /// the first one was (X-DELTA-NODE-DATA-6).
+    #[test]
+    fn x_delta_node_init_22_a_node_has_an_address_with_a_lease_or_a_static_one() {
+        let toml = |net: &str| {
+            NodeToml::parse(&format!(
+                "node_id = 7\nseed = \"base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"\ncontrol_token = \"t\"\n{net}"
+            ))
+            .unwrap()
+        };
+        let lease = (
+            "eth0".to_string(),
+            net::Lease {
+                addr: std::net::Ipv4Addr::new(203, 0, 113, 10),
+                mask: std::net::Ipv4Addr::new(255, 255, 255, 0),
+                router: None,
+                dns: Vec::new(),
+                server: None,
+                lease: azlin_proto::units::Secs::new(3600),
+            },
+        );
+        let dhcp_only = toml("[[net]]\niface = \"eth0\"\ndhcp = true\n");
+        let fixed = toml("[[net]]\niface = \"eth0\"\naddr = [\"203.0.113.10/32\"]\n");
+        assert!(
+            !has_address(Some(&dhcp_only), &[]),
+            "a DHCP node without a lease"
+        );
+        assert!(!has_address(None, &[]));
+        assert!(has_address(Some(&dhcp_only), std::slice::from_ref(&lease)));
+        assert!(has_address(None, std::slice::from_ref(&lease)));
+        assert!(
+            has_address(Some(&fixed), &[]),
+            "a static address is an address"
+        );
+    }
+
     /// A valid node.toml (the one the config tests parse).
     const NODE_TOML_TEXT: &str = r#"node_id = 7
 seed = "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
@@ -1154,6 +1215,7 @@ admin = 9100
         fn network(&mut self) -> config_source::NetUp {
             config_source::NetUp::default()
         }
+        fn restore_resolvers(&mut self, _: &config_source::NetUp) {}
         fn metadata(&mut self) -> Option<(config::Source, String)> {
             None
         }

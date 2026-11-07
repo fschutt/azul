@@ -462,6 +462,52 @@ mod dhcp_tests {
     use super::*;
     use azlin_proto::units::Secs;
 
+    /// X-DELTA-NODE-INIT-22: an interface that got no lease asked once, for 60 s, and nothing asked
+    /// again (the renewal thread returned at once for an empty list of leases): a DHCP server or a
+    /// switch port that was ready after the first try left the node dark for good. The renewal
+    /// thread asks each such interface again every [`DHCP_RETRY`], one at a time; the one that gets a
+    /// lease asks no more, and a try that fails waits another minute.
+    #[test]
+    fn x_delta_node_init_22_an_interface_without_a_lease_asks_again_every_minute() {
+        let t0 = Instant::now();
+        let mut w = Wanting::new(vec!["eth0".into(), "eth1".into()], t0);
+        assert!(!w.is_empty());
+        assert_eq!(w.due(t0), None, "the first retry is a minute away");
+        assert_eq!(w.due(t0 + DHCP_RETRY - Duration::from_secs(1)), None);
+        assert_eq!(w.next_in(t0), Some(DHCP_RETRY));
+        let at = t0 + DHCP_RETRY;
+        assert_eq!(
+            w.due(at).as_deref(),
+            Some("eth0"),
+            "in the order they were tried"
+        );
+        // the try fails: eth0 waits another minute, eth1 is due now
+        assert_eq!(w.failed("eth0", at), 1);
+        assert_eq!(w.due(at).as_deref(), Some("eth1"));
+        assert_eq!(w.failed("eth1", at), 1);
+        assert_eq!(w.due(at), None);
+        assert_eq!(w.next_in(at), Some(DHCP_RETRY));
+        assert_eq!(
+            w.failed("eth0", at + DHCP_RETRY),
+            2,
+            "the tries are counted"
+        );
+        // eth1 got its lease: it asks no more, and eth0 still does
+        w.got("eth1");
+        assert_eq!(w.due(at + 2 * DHCP_RETRY).as_deref(), Some("eth0"));
+        w.got("eth0");
+        assert!(w.is_empty());
+        assert_eq!(w.next_in(at), None);
+        assert_eq!(w.due(at + 10 * DHCP_RETRY), None);
+        assert_eq!(
+            w.failed("eth9", at),
+            0,
+            "an interface that was never wanted"
+        );
+        // nobody wanting a lease and no lease held: the thread has nothing to do
+        assert!(Wanting::default().is_empty());
+    }
+
     /// REVIEW28 X-DELTA-NODE-DATA-26: the interfaces that take their IPv6 from node.toml are the ones
     /// with a static IPv6 address; a DHCP interface, one with IPv4 addresses only, and a virtual
     /// server's whose IPv6 is the advertisement alone are not (router advertisements stay on them).
@@ -910,12 +956,26 @@ fn take_lease(
     leases.push((iface.to_string(), lease));
 }
 
+/// What configuring the interfaces came to.
+#[derive(Debug, Default, Clone)]
+pub struct Configured {
+    /// The DNS servers in use.
+    pub resolvers: Vec<String>,
+    /// The leases taken, for renewal.
+    pub leases: Vec<(String, Lease)>,
+    /// The interfaces that wanted a DHCP lease and got none: the renewal thread asks them again
+    /// ([`Wanting`]). A DHCP server or a switch port that was ready only after the first try left a
+    /// node dark for good: the one try was 60 s, and nothing asked again (X-DELTA-NODE-INIT-22).
+    pub wanting: Vec<String>,
+}
+
 /// Configures every `[[net]]` of node.toml. With none (a cloud's virtual server, QEMU), it tries DHCP on up to
-/// [`DHCP_TRIES`] interfaces in [`dhcp_order`] until one answers. Returns the DNS servers in use
-/// and the leases, for renewal.
-pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lease)>) {
+/// [`DHCP_TRIES`] interfaces in [`dhcp_order`] until one answers. Returns the DNS servers in use,
+/// the leases, for renewal, and the interfaces that got none.
+pub fn configure(nets: &[Net], dns: &[String]) -> Configured {
     let mut resolvers: Vec<String> = dns.to_vec();
     let mut leases = Vec::new();
+    let mut wanting = Vec::new();
     if let Err(e) = link_up("lo") {
         initwarn!("lo: up: {e}");
     }
@@ -949,6 +1009,10 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
                 Err(e) => initwarn!("{iface}: {e}"),
             }
         }
+        // none answered: every one tried asks again later
+        if leases.is_empty() {
+            wanting.extend(order.iter().take(DHCP_TRIES).cloned());
+        }
     }
     for n in nets {
         if let Err(e) = link_up(&n.iface) {
@@ -958,7 +1022,10 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
         if n.dhcp {
             match dhcp(&n.iface, Duration::from_secs(60)) {
                 Ok(lease) => take_lease(&n.iface, lease, &mut resolvers, &mut leases),
-                Err(e) => initwarn!("{}: {e}", n.iface),
+                Err(e) => {
+                    initwarn!("{}: {e}", n.iface);
+                    wanting.push(n.iface.clone());
+                }
             }
         }
         for a in &n.addr {
@@ -1010,7 +1077,71 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
         }
     }
     let resolvers = write_resolv_conf(&resolvers);
-    (resolvers, leases)
+    Configured {
+        resolvers,
+        leases,
+        wanting,
+    }
+}
+
+/// How long an interface that has no lease waits after a failed try before it asks again.
+pub const DHCP_RETRY: Duration = Duration::from_secs(60);
+
+/// The interfaces that want a DHCP lease and have none, each with when it asks next: one at a time,
+/// every [`DHCP_RETRY`] after a try that failed (the renewal thread's loop asks [`Wanting::due`]).
+#[derive(Debug, Default)]
+pub struct Wanting {
+    /// (interface, no try before this, the tries that failed so far)
+    ifaces: Vec<(String, Instant, u32)>,
+}
+
+impl Wanting {
+    /// `ifaces` asked for a lease at `now` and got none: the first retry is [`DHCP_RETRY`] away.
+    pub fn new(ifaces: Vec<String>, now: Instant) -> Wanting {
+        Wanting {
+            ifaces: ifaces
+                .into_iter()
+                .map(|i| (i, now + DHCP_RETRY, 0))
+                .collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ifaces.is_empty()
+    }
+
+    /// An interface that is due for a try at `now`.
+    pub fn due(&self, now: Instant) -> Option<String> {
+        self.ifaces
+            .iter()
+            .find(|(_, at, _)| now >= *at)
+            .map(|(i, _, _)| i.clone())
+    }
+
+    /// The try on `iface` failed at `now`: how many have failed on it.
+    pub fn failed(&mut self, iface: &str, now: Instant) -> u32 {
+        match self.ifaces.iter_mut().find(|(i, _, _)| i == iface) {
+            Some((_, at, tries)) => {
+                *at = now + DHCP_RETRY;
+                *tries = tries.saturating_add(1);
+                *tries
+            }
+            None => 0,
+        }
+    }
+
+    /// `iface` has a lease: it asks no more.
+    pub fn got(&mut self, iface: &str) {
+        self.ifaces.retain(|(i, _, _)| i != iface);
+    }
+
+    /// How long until the next try is due; none when nobody wants a lease.
+    pub fn next_in(&self, now: Instant) -> Option<Duration> {
+        self.ifaces
+            .iter()
+            .map(|(_, at, _)| at.saturating_duration_since(now))
+            .min()
+    }
 }
 
 /// Takes a renewed lease. The address is applied when it changed (an error is logged), and
@@ -1035,8 +1166,18 @@ fn take_renewal(iface: &str, held: &mut Lease, new: Lease, node_dns: &[String]) 
 /// repeated after half the time left (60 s at least). The current address stays while a renewal
 /// fails. `node_dns` are node.toml's resolvers; when there are none, a new lease's resolvers are
 /// written to resolv.conf.
-pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
-    if leases.is_empty() {
+///
+/// The interfaces in `wanting` (they asked for a lease at boot and got none) ask again every
+/// [`DHCP_RETRY`]; the first lease one of them gets is applied like any other, and `after_lease`
+/// is called once then (the settings that need an address, which the boot did not make while none
+/// existed - X-DELTA-NODE-INIT-22).
+pub fn renewal_thread(
+    leases: Vec<(String, Lease)>,
+    wanting: Vec<String>,
+    node_dns: Vec<String>,
+    after_lease: fn(),
+) {
+    if leases.is_empty() && wanting.is_empty() {
         return;
     }
     let spawned = std::thread::Builder::new()
@@ -1047,8 +1188,41 @@ pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
                 .into_iter()
                 .map(|(i, l)| (i, l, Instant::now(), None))
                 .collect();
+            let mut wanting = Wanting::new(wanting, Instant::now());
+            let mut first_lease_pending = held.is_empty();
             loop {
                 let mut wait = 3_600u64;
+                // an interface without a lease asks again, one at a time
+                if let Some(iface) = wanting.due(Instant::now()) {
+                    match dhcp(&iface, Duration::from_secs(20)) {
+                        Ok(lease) => {
+                            wanting.got(&iface);
+                            let mut resolvers = node_dns.clone();
+                            let mut taken = Vec::new();
+                            take_lease(&iface, lease, &mut resolvers, &mut taken);
+                            if node_dns.is_empty() && !resolvers.is_empty() {
+                                write_resolv_conf(&resolvers);
+                            }
+                            held.extend(taken.into_iter().map(|(i, l)| (i, l, Instant::now(), None)));
+                            if std::mem::take(&mut first_lease_pending) {
+                                after_lease();
+                            }
+                        }
+                        Err(e) => {
+                            let tries = wanting.failed(&iface, Instant::now());
+                            // said at the first and then every tenth, not at every minute
+                            if tries == 1 || tries % 10 == 0 {
+                                initwarn!(
+                                    "{iface}: dhcp (try {tries} since the boot's): {e}; asked again every {} s",
+                                    DHCP_RETRY.as_secs()
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(next) = wanting.next_in(Instant::now()) {
+                    wait = wait.min(next.as_secs());
+                }
                 for (iface, lease, since, not_before) in held.iter_mut() {
                     if let Some(t) = *not_before {
                         let left = t.saturating_duration_since(Instant::now()).as_secs();
