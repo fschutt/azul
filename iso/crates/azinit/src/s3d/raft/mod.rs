@@ -356,6 +356,13 @@ const RESTART_TELL: Duration = Duration::from_secs(600);
 /// Below this much free space on meta.db's filesystem the node logs nothing new: an entry it
 /// could not apply there would stop its core (B02). Such a write is refused for now (503) and
 /// the node goes on serving reads (M57).
+///
+/// The margin holds for EVERY entry: a delete has no reserve of its own, nor has the housekeeping
+/// that frees rows (REVIEW28 LANE-2-6, decided). A delete is a Raft entry that writes, a tombstone
+/// and its WAL frames, and an entry that cannot apply stops the core; it frees no metadata space
+/// (the tombstone keeps its row for the retention days), and the entries that do free rows (a
+/// retention or purge page, `GcDone`) write more than a delete does. A disk this full is the
+/// critical page `meta-disk-full`, and its remedy is the operator's, not a customer's deletes.
 pub(crate) const META_FREE_MIN: u64 = 8 << 20;
 
 /// What a filesystem has left for new files: the free bytes, and the free inodes where the
@@ -817,11 +824,22 @@ impl RaftNode {
     /// needs a newer Raft protocol than every member speaks is refused for now ([`Self::gate`]).
     #[allow(clippy::result_large_err)] // openraft's error types, as they come
     pub async fn propose_to_log(&self, req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        self.propose_with_room(req, free_bytes).await
+    }
+
+    /// [`Self::propose_to_log`] with the free bytes of a directory told by `free_of`: the
+    /// filesystem's, or a test's own (a full disk).
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    async fn propose_with_room(
+        &self,
+        req: RaftRequest,
+        free_of: impl Fn(&std::path::Path) -> Option<u64>,
+    ) -> Result<RaftResponse, ProposeError> {
         if let Some(free) = self
             .sm
             .db_path
             .parent()
-            .and_then(free_bytes)
+            .and_then(free_of)
             .filter(|f| *f < META_FREE_MIN)
         {
             let why = format!(
@@ -2157,6 +2175,99 @@ mod tests {
             said.starts_with("no raft leader; this node's Raft core is not running: ")
                 && said.len() > "no raft leader; this node's Raft core is not running: ".len(),
             "{said}"
+        );
+        node.shutdown().await;
+    }
+
+    /// REVIEW28 LANE-2-6 (the design question, decided: no reserve for deletes): a metadata disk
+    /// with less than [`META_FREE_MIN`] free refuses EVERY entry before the log - a delete as a
+    /// put, and the housekeeping that frees rows (a retention page, a purge page, `GcDone`) too -
+    /// and takes them all at the margin. Through the function every proposal goes through, with
+    /// the free space told by the test. (RED not run: it states the behaviour the register row
+    /// asked to decide on, which is the one the code has; it fails if a kind of entry is let
+    /// through, or if the margin moves.)
+    #[tokio::test]
+    async fn lane_2_6_a_full_metadata_disk_refuses_every_entry_and_the_margin_takes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+        let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm.clone())
+            .await
+            .unwrap();
+        node.initialize(BTreeMap::from([(1, BasicNode::new("127.0.0.1:1"))]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !node.is_leader().await {
+            assert!(tokio::time::Instant::now() < deadline, "no leader");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let r = node.propose_to_log(put("k1", 10)).await;
+        assert!(matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        let delete = |key: &str| RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at: 5,
+            if_match: None,
+        };
+        let full = |_: &std::path::Path| Some(META_FREE_MIN - 1);
+        let entries = [
+            ("a put", put("k2", 10)),
+            ("a delete", delete("k1")),
+            (
+                "a delete under its request id",
+                RaftRequest::Proposed {
+                    id: [7; 16],
+                    from: 1,
+                    at: 5,
+                    inner: Box::new(delete("k1")),
+                },
+            ),
+            (
+                "a retention page",
+                RaftRequest::RetentionPage {
+                    at: 5,
+                    uploads_before: 0,
+                    cold_before: 0,
+                    purge: Vec::new(),
+                    limit: 10,
+                },
+            ),
+            (
+                "a purge page",
+                RaftRequest::PurgeBucketPage {
+                    bucket: "b".into(),
+                    at: 5,
+                    limit: 10,
+                },
+            ),
+            (
+                "the garbage collection's end",
+                RaftRequest::GcDone { before: 1 },
+            ),
+        ];
+        for (what, req) in entries {
+            let r = node.propose_with_room(req, full).await;
+            assert!(
+                matches!(&r, Err(ProposeError::NotProposed(why)) if why.contains("the metadata disk is full")),
+                "{what} was not refused on a full disk: {r:?}"
+            );
+        }
+        {
+            let db = sm.lock();
+            assert!(
+                db.object("b", "k1", false).unwrap().is_some(),
+                "a refused delete applied"
+            );
+            assert!(db.object("b", "k2", false).unwrap().is_none());
+        }
+        // exactly the margin: the delete is taken
+        let at_margin = |_: &std::path::Path| Some(META_FREE_MIN);
+        let r = node.propose_with_room(delete("k1"), at_margin).await;
+        assert!(
+            matches!(r, Ok(RaftResponse::Deleted { existed: true })),
+            "{r:?}"
         );
         node.shutdown().await;
     }
