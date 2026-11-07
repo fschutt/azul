@@ -1315,6 +1315,52 @@ pub fn keep_record(env: &str, row: &MapRow) -> anyhow::Result<()> {
     )
 }
 
+/// Publishes `row` and keeps it on this computer (REVIEW28 WO-9): every epoch a restored control
+/// database may need again comes from here. The warning, when the copy could not be kept; the
+/// epoch stands published either way.
+pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Result<Option<String>> {
+    publish(ctl, row).await?;
+    Ok(keep_record(env, row).err().map(|e| {
+        format!(
+            "epoch {} was not kept in {}: {e:#}",
+            row.epoch,
+            records_dir(env).display()
+        )
+    }))
+}
+
+/// What a map key rotation did: the new key, the epoch signed again with it (none: no map was
+/// published yet) and, when that epoch could not be kept on this computer, why.
+pub struct Rotated {
+    pub key: MapKey,
+    pub epoch: Option<u64>,
+    pub warning: Option<String>,
+}
+
+/// The work of `map key rotate` (the command and the setup window): the new generation, vouched for
+/// by the old one, and the published map of `cluster` signed again with it as its next epoch,
+/// published and kept on this computer like the epochs `map apply` publishes. Both callers held a
+/// copy of this, and neither kept the epoch (REVIEW28 WO-9).
+pub async fn rotate_and_resign(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Rotated> {
+    let was = published(ctl, env, cluster).await?;
+    let key = key_rotate(ctl, env).await?;
+    let (epoch, warning) = match was {
+        Some((_, m)) => {
+            let row = key
+                .sign(&m.successor(now()))
+                .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+            let warning = publish_keeping(ctl, env, &row).await?;
+            (Some(row.epoch), warning)
+        }
+        None => (None, None),
+    };
+    Ok(Rotated {
+        key,
+        epoch,
+        warning,
+    })
+}
+
 /// The epoch of `cluster` this computer kept, if it has it.
 pub fn kept_record(env: &str, cluster: &str, epoch: u64) -> Option<MapRow> {
     let bytes = std::fs::read(record_path(env, cluster, epoch)).ok()?;
@@ -1559,14 +1605,9 @@ pub async fn apply(
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     // the block keys first, then the epoch that needs them (K3-9)
     a.warnings.extend(seal_keys_first(ctl, &row).await?);
-    publish(ctl, &row).await?;
     // kept on this computer too: a database restored from an older export gets it back
-    if let Err(e) = keep_record(env, &row) {
-        a.warnings.push(format!(
-            "epoch {} was not kept in {}: {e:#}",
-            row.epoch,
-            records_dir(env).display()
-        ));
+    if let Some(w) = publish_keeping(ctl, env, &row).await? {
+        a.warnings.push(w);
     }
     discard_draft(env)?;
     a.finish(serde_json::json!({ "epoch": row.epoch, "hash": row.hash, "key_gen": row.key_gen }));

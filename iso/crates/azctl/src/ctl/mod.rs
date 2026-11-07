@@ -7730,19 +7730,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         )? {
                             return Ok(1);
                         }
-                        let published = map::published(&ctl, &e, &cluster).await?;
-                        let k = map::key_rotate(&ctl, &e).await?;
-                        let epoch = match published {
-                            Some((_, m)) => {
-                                let next = m.successor(azinit::util::now());
-                                let row = k
-                                    .sign(&next)
-                                    .map_err(|err| out::err(out::REFUSED, err.to_string()))?;
-                                map::publish(&ctl, &row).await?;
-                                Some(row.epoch)
-                            }
-                            None => None,
-                        };
+                        let r = map::rotate_and_resign(&ctl, &e, &cluster).await?;
+                        if let Some(w) = &r.warning {
+                            say!("warning: {w}");
+                        }
+                        let (k, epoch) = (&r.key, r.epoch);
                         out::emit(
                             &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "resigned_epoch": epoch }),
                             |_| {

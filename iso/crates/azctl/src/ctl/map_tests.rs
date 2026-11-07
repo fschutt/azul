@@ -1025,6 +1025,130 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
     });
 }
 
+/// `f` with the stand-in database holding generation 0 of the map key and a first epoch of
+/// cluster `eu1` signed with it; `f` gets the epoch.
+fn with_a_published_epoch<F, Fut>(dir: &std::path::Path, f: F)
+where
+    F: FnOnce(super::control::Ctl, azlin_proto::placement::map::ClusterMap) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::schema::tests::with_db_vars(dir, "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (key, _) = map::key_init(&ctl, "trial").await.unwrap();
+        let seed = Seed([7; 32]);
+        let mut d = draft_with_server(&seed);
+        let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
+        map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+        for k in d.map.disks.iter_mut() {
+            k.state = DiskState::In;
+        }
+        let first = d.map.clone();
+        map::publish(&ctl, &key.sign(&first).unwrap())
+            .await
+            .unwrap();
+        f(ctl, first).await
+    });
+}
+
+/// REVIEW28 WO-9: `map key rotate` (the command and the setup window each held a copy) signed the
+/// published map again with the new generation as its next epoch, published it, and kept no copy
+/// of it on this computer as `map apply` does for every epoch. A control database restored from an
+/// older export then lacked an epoch the servers hold, and the restore named it as lost. Through
+/// the setup window's entry, which shares the one `rotate_and_resign` with the command: the epoch
+/// is kept; a cluster with no map published has no epoch and keeps nothing.
+#[test]
+fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        // a cluster with no map: a new generation, no epoch, nothing kept
+        let none = super::setup::map_key_rotate(&ctl, "trial", "us1", false)
+            .await
+            .unwrap();
+        assert_eq!(none.result["gen"], 1);
+        assert!(none.result["resigned_epoch"].is_null(), "{:?}", none.result);
+        assert!(
+            !map::records_dir("trial").exists(),
+            "something was kept for an epoch that does not exist"
+        );
+        // a cluster with one: the next epoch, signed with generation 2, published and kept
+        let a = super::setup::map_key_rotate(&ctl, "trial", "eu1", false)
+            .await
+            .unwrap();
+        assert_eq!(a.result["gen"], 2);
+        assert_eq!(a.result["resigned_epoch"], first.epoch + 1);
+        assert!(
+            !a.warnings.iter().any(|w| w.contains("was not kept")),
+            "{:?}",
+            a.warnings
+        );
+        let (row, _) = map::published(&ctl, "trial", "eu1")
+            .await
+            .unwrap()
+            .expect("the re-signed epoch is published");
+        assert_eq!((row.epoch, row.key_gen), (first.epoch + 1, 2));
+        let kept = map::kept_record("trial", "eu1", row.epoch)
+            .expect("the re-signed epoch was published but not kept on this computer");
+        assert_eq!(
+            (kept.hash.as_str(), kept.sig.as_str(), kept.key_gen),
+            (row.hash.as_str(), row.sig.as_str(), 2)
+        );
+    });
+}
+
+/// An epoch that cannot be kept (the folder for them is not one) is a warning, never a failure of
+/// a publish that already happened: the epoch stands, the operator is told, and the next
+/// `map apply` keeps its own.
+#[test]
+fn wo_9_an_epoch_that_cannot_be_kept_is_a_warning_and_stands_published() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let records = map::records_dir("trial");
+        std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+        std::fs::write(
+            &records,
+            b"a file where the folder for the epochs should be",
+        )
+        .unwrap();
+        let a = super::setup::map_key_rotate(&ctl, "trial", "eu1", false)
+            .await
+            .expect("a publish that happened is not undone by a copy that failed");
+        let epoch = first.epoch + 1;
+        assert!(
+            a.warnings
+                .iter()
+                .any(|w| w.contains(&format!("epoch {epoch} was not kept in"))),
+            "the failed copy is not said: {:?}",
+            a.warnings
+        );
+        let (row, _) = map::published(&ctl, "trial", "eu1")
+            .await
+            .unwrap()
+            .expect("published");
+        assert_eq!((row.epoch, row.key_gen), (epoch, 1), "the epoch stands");
+        assert!(map::kept_record("trial", "eu1", epoch).is_none());
+    });
+}
+
+/// WO-9, the class: the command layer publishes an epoch through `map::publish_keeping` (or
+/// `map apply`, or `rotate_and_resign`), never by `map::publish`, which keeps nothing. The dev
+/// stack's own state (`dev.rs`, `devsim.rs`) is the one place that publishes without keeping.
+#[test]
+fn wo_9_the_command_layer_publishes_epochs_through_publish_keeping() {
+    for (file, text) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("setup.rs", include_str!("setup.rs")),
+        ("mapedit.rs", include_str!("mapedit.rs")),
+        ("servers.rs", include_str!("servers.rs")),
+    ] {
+        assert!(
+            !text.contains("map::publish("),
+            "{file} publishes an epoch without keeping it on this computer"
+        );
+    }
+}
+
 /// TESTREVIEW27 (mapedit_tests.rs:516): `map apply` publishes the draft its preview showed, or
 /// nothing. A draft changed after the preview (another window, a second operator) is refused
 /// before anything is signed or published; the draft as it is now is not refused for that.

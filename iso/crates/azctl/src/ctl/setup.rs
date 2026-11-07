@@ -1026,20 +1026,9 @@ pub async fn map_key_rotate(
         a.finish(serde_json::Value::Null);
         return Ok(a);
     }
-    let published = super::map::published(ctl, env, cluster).await?;
-    let k = super::map::key_rotate(ctl, env).await?;
-    let epoch = match published {
-        Some((_, m)) => {
-            let next = m.successor(azinit::util::now());
-            let row = k
-                .sign(&next)
-                .map_err(|err| out::err(out::REFUSED, err.to_string()))?;
-            super::map::publish(ctl, &row).await?;
-            Some(row.epoch)
-        }
-        None => None,
-    };
-    a.finish(json!({ "gen": k.gen, "resigned_epoch": epoch }));
+    let r = super::map::rotate_and_resign(ctl, env, cluster).await?;
+    a.warnings.extend(r.warning);
+    a.finish(json!({ "gen": r.key.gen, "resigned_epoch": r.epoch }));
     Ok(a)
 }
 
