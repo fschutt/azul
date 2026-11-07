@@ -24,6 +24,14 @@ use super::out::{self, Action};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
 
+/// The keychain entry that says the recovery key of the identity there was not handed over yet
+/// (X-DELTA-OPS-CMD-3). `secrets init` writes it BEFORE the identity and clears it
+/// ([`recovery_handed_over`]) only once the key reached the person (the CLI printed it, the window
+/// showed it). A run that stops after the identity was stored (no repo configured, a clone that
+/// fails, a recipients file that does not read) finds both on its next run and hands the key out
+/// then: the key never exists only in an `Ok` value that a refusal threw away.
+pub const RECOVERY_PENDING: &str = "secrets/age-identity-recovery-pending";
+
 pub fn clone_dir(cfg: &CtlConfig) -> PathBuf {
     cfg.secrets
         .clone_dir
@@ -228,7 +236,9 @@ pub struct SecretsInit {
     /// The secrets repo's local folder.
     pub repo: String,
     /// A new identity's private key, which only this answer carries: the person keeps it on
-    /// paper or a USB stick. None when the keychain held the identity already.
+    /// paper or a USB stick. None when the keychain held the identity already and its key was
+    /// handed over; a key not handed over yet ([`RECOVERY_PENDING`]: an earlier run stopped
+    /// after it stored the identity) comes back here again until [`recovery_handed_over`].
     pub recovery: Option<RecoveryKey>,
 }
 
@@ -254,13 +264,20 @@ fn stored_identity() -> anyhow::Result<Option<age::x25519::Identity>> {
 /// does not read.
 pub fn init_plan(cfg: &CtlConfig, local: bool) -> anyhow::Result<Action> {
     let mut a = Action::new("secrets init", true, "a secrets store for this computer");
-    a.steps.push(match stored_identity()? {
+    let stored = stored_identity()?;
+    a.steps.push(match &stored {
         Some(id) => format!(
             "use the age identity in the keychain (public key {})",
             id.to_public()
         ),
         None => "make a new age identity and keep it in the keychain; its private key is shown once, to keep outside this computer".to_string(),
     });
+    if stored.is_some() && recovery_pending()? {
+        a.steps.push(
+            "show the private key of that identity: an earlier run made it and stopped before it was handed over (keep it outside this computer)"
+                .to_string(),
+        );
+    }
     let dir = clone_dir(cfg);
     a.steps.push(match (cfg.secrets.repo.as_deref(), local) {
         (Some(remote), _) => format!(
@@ -280,40 +297,95 @@ pub fn init_plan(cfg: &CtlConfig, local: bool) -> anyhow::Result<Action> {
     Ok(a)
 }
 
+/// Whether the recovery key of the identity in the keychain was not handed over yet
+/// ([`RECOVERY_PENDING`]).
+///
+/// # Errors
+/// A keychain that could not be read: whether the key was handed over is not known, and a run
+/// that guesses either way loses it or shows it for nothing.
+fn recovery_pending() -> anyhow::Result<bool> {
+    keychain::holds_none(
+        "the note that the recovery key was not handed over",
+        keychain::read(RECOVERY_PENDING),
+    )
+    .map(|none| !none)
+}
+
+/// The recovery key of `id`: its private key, which is the keychain's secret itself.
+fn recovery_key(id: &age::x25519::Identity) -> RecoveryKey {
+    RecoveryKey(zeroize::Zeroizing::new(
+        id.to_string().expose_secret().to_string(),
+    ))
+}
+
+/// The recovery key reached the person (the CLI printed it, the window showed it and they
+/// confirmed): the next `secrets init` does not hand it out again.
+///
+/// # Errors
+/// The keychain did not take the removal: the key is handed out once more by the next run.
+pub fn recovery_handed_over() -> anyhow::Result<()> {
+    keychain::delete(RECOVERY_PENDING).map_err(|e| {
+        anyhow::anyhow!(
+            "keychain: the note that the recovery key was not handed over stays ({e}): the next `secrets init` shows the key again"
+        )
+    })
+}
+
 /// `azctl secrets init [--local]`: the age identity (in the keychain; a new one's private key
 /// comes back in the answer to keep, never as a line of the run's output), the repo layout.
+///
+/// A new identity is stored FIRST, with the note that its key was not handed over
+/// ([`RECOVERY_PENDING`], written before the identity: a stop between the two leaves a note and
+/// no identity, which the next run takes for a keychain without one). Every step that can refuse
+/// comes after; a refusal says what was kept, and the next run that gets through hands the key out
+/// (X-DELTA-OPS-CMD-3: the key used to exist only in the `Ok` value, which a refusal after the
+/// store threw away).
 pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
-    let (id, recovery) = match stored_identity()? {
+    let mut progress = out::Progress::new();
+    let id = match stored_identity()? {
         Some(id) => {
             say!(
                 "age identity already in the keychain (public key {})",
                 id.to_public()
             );
-            (id, None)
+            id
         }
         None => {
             let id = age::x25519::Identity::generate();
             let secret = id.to_string();
+            keychain::set(RECOVERY_PENDING, "1").map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
             keychain::set(IDENTITY_SECRET, secret.expose_secret())
                 .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
             say!("new age identity stored in the keychain");
-            let key = RecoveryKey(zeroize::Zeroizing::new(secret.expose_secret().to_string()));
-            (id, Some(key))
+            id
         }
     };
-    let dir = clone_dir(cfg);
-    if local && cfg.secrets.repo.is_none() {
-        git::init(&dir)?;
+    // true for the identity this run just made (the note was written above) and for one an
+    // earlier run left; a keychain that cannot say stops the run
+    let pending = recovery_pending()?;
+    if pending {
+        progress.did(
+            "an age identity is kept in the keychain; its recovery key has not been handed over, and the next `secrets init` shows it",
+        );
+        progress.next("azctl secrets init");
     }
-    let repo = repo(cfg, false)?;
-    let pubkey = id.to_public().to_string();
-    lay_out(&repo, &pubkey)?;
-    commit_and_push(cfg, &repo, "secrets: init")?;
+    let laid = (|| -> anyhow::Result<(PathBuf, String)> {
+        let dir = clone_dir(cfg);
+        if local && cfg.secrets.repo.is_none() {
+            git::init(&dir)?;
+        }
+        let repo = repo(cfg, false)?;
+        let pubkey = id.to_public().to_string();
+        lay_out(&repo, &pubkey)?;
+        commit_and_push(cfg, &repo, "secrets: init")?;
+        Ok((repo, pubkey))
+    })();
+    let (repo, pubkey) = progress.check(laid)?;
     say!("secrets repo at {} (recipient {pubkey})", repo.display());
     Ok(SecretsInit {
         public_key: pubkey,
         repo: repo.display().to_string(),
-        recovery,
+        recovery: pending.then(|| recovery_key(&id)),
     })
 }
 
@@ -2490,6 +2562,8 @@ mod tests {
             "a new identity comes with its recovery key"
         );
         let kept = store.held(IDENTITY_SECRET).expect("the identity is stored");
+        // the key reached the person (X-DELTA-OPS-CMD-3: until then every init hands it out again)
+        recovery_handed_over().expect("handed over");
         let writes = store.writes();
 
         store.lock_up(true);
@@ -2582,6 +2656,185 @@ mod tests {
             super::super::out::NOT_CONFIGURED
         );
         assert!(format!("{e:#}").contains("secrets init"), "{e:#}");
+    }
+
+    /// X-DELTA-OPS-CMD-3: `secrets init` stored the new age identity before every step that can
+    /// refuse, and the recovery key existed only in the `Ok` value. Here the repo is not configured
+    /// (a fresh computer, no `--local`): the identity is stored, the repo refuses, and the key was
+    /// gone - the next `secrets init --local` answered "the keychain holds the identity already"
+    /// with no key. Now the refusal says what was kept and the next run hands the key out.
+    #[test]
+    fn x_delta_ops_cmd_3_a_refusal_after_the_identity_is_stored_hands_the_key_out_at_the_next_init()
+    {
+        use super::super::keychain::tests::{run_with, Counting};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        let e = init(&mut cfg, false).expect_err("no secrets repo and not --local");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::NOT_CONFIGURED,
+            "the refusal keeps its kind: {e:#}"
+        );
+        let stored = store
+            .held(IDENTITY_SECRET)
+            .expect("the identity is kept before the step that refused");
+        assert!(
+            store.held(RECOVERY_PENDING).is_some(),
+            "the key is noted as not handed over"
+        );
+        let body = super::super::out::error_body(&e).error;
+        assert!(
+            body.completed.iter().any(|c| c.contains("recovery key")),
+            "the refusal says what was kept: {:?}",
+            body.completed
+        );
+        assert_eq!(body.next.as_deref(), Some("azctl secrets init"));
+        assert!(
+            !format!("{e:#}").contains("AGE-SECRET-KEY"),
+            "the refusal carries no key"
+        );
+
+        let later = init(&mut cfg, true).expect("secrets init --local after the refusal");
+        let key = later
+            .recovery
+            .as_ref()
+            .expect("X-DELTA-OPS-CMD-3: the recovery key was thrown away with the refusal");
+        assert_eq!(
+            key.expose(),
+            stored.trim(),
+            "it is the stored identity's key"
+        );
+        // not handed over yet (nobody confirmed it): handed out again
+        let again = init(&mut cfg, true).expect("again");
+        assert!(
+            again.recovery.is_some(),
+            "the key stays until it was handed over"
+        );
+        recovery_handed_over().expect("the note goes");
+        assert!(store.held(RECOVERY_PENDING).is_none());
+        let last = init(&mut cfg, true).expect("after the hand-over");
+        assert!(last.recovery.is_none(), "handed over: not shown again");
+        assert_eq!(last.public_key, later.public_key);
+    }
+
+    /// X-DELTA-OPS-CMD-3, the typed call: the window gets the key in the answer and the next call
+    /// does not hand it out again; a window that was refused (no repo) gets it with the next
+    /// answer that works.
+    #[test]
+    fn x_delta_ops_cmd_3_the_typed_call_hands_the_key_out_once_after_a_refusal() {
+        use super::super::keychain::tests::{run_with, Counting};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let f = super::super::api::secrets_init(run_with(&store, dir.path()), Some("trial"), false)
+            .expect_err("no secrets repo");
+        assert_eq!(f.kind, super::super::api::kinds::NOT_CONFIGURED, "{f:?}");
+        assert!(
+            !f.completed.is_empty(),
+            "the window is told what was kept: {f:?}"
+        );
+        let ok = super::super::api::secrets_init(run_with(&store, dir.path()), Some("trial"), true)
+            .expect("local");
+        assert!(
+            ok.recovery.is_some(),
+            "the key reaches the window with the first answer"
+        );
+        let next =
+            super::super::api::secrets_init(run_with(&store, dir.path()), Some("trial"), true)
+                .expect("again");
+        assert!(next.recovery.is_none(), "the answer was the hand-over");
+    }
+
+    /// X-DELTA-OPS-CMD-3: a stop between the note and the identity (the note is written first)
+    /// leaves a note and no identity; the next run makes the identity and hands its key out, the
+    /// note is not an identity.
+    #[test]
+    fn x_delta_ops_cmd_3_a_note_without_an_identity_is_a_keychain_without_one() {
+        use super::super::keychain::tests::{run_with, Counting};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        super::super::keychain::KeyStore::set(&*store, RECOVERY_PENDING, "1").unwrap();
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        let done = init(&mut cfg, true).expect("secrets init --local");
+        assert!(done.recovery.is_some());
+        assert!(store.held(IDENTITY_SECRET).is_some());
+    }
+
+    /// X-DELTA-OPS-CMD-3: the note is written BEFORE the identity. A keychain that took the note
+    /// and not the identity leaves a note and no identity (a keychain without one); one that
+    /// would take the identity first and fail on the note would leave an identity whose key is
+    /// never handed out.
+    #[test]
+    fn x_delta_ops_cmd_3_the_note_is_written_before_the_identity() {
+        use super::super::keychain::tests::{run_with, Counting, REFUSED_WRITE};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        store.refuse_writes_of(Some(IDENTITY_SECRET));
+        let e = init(&mut cfg, true).expect_err("the keychain takes no identity");
+        assert!(format!("{e:#}").contains(REFUSED_WRITE), "{e:#}");
+        assert!(store.held(IDENTITY_SECRET).is_none());
+        assert!(
+            store.held(RECOVERY_PENDING).is_some(),
+            "the note comes first: an identity stored without it would never be handed out"
+        );
+        store.refuse_writes_of(None);
+        let done = init(&mut cfg, true).expect("the keychain takes it now");
+        assert!(done.recovery.is_some());
+    }
+
+    /// X-DELTA-OPS-CMD-3: a keychain that cannot say whether the key was handed over stops the init
+    /// and its plan, with the reason: a guess either loses the key or shows it for nothing.
+    #[test]
+    fn x_delta_ops_cmd_3_a_note_that_cannot_be_read_stops_the_init_and_the_plan() {
+        use super::super::keychain::tests::{run_with, Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("secrets init --local");
+        recovery_handed_over().expect("handed over");
+        let writes = store.writes();
+        store.lock_up_item(Some(RECOVERY_PENDING));
+        let e = init(&mut cfg, true).expect_err("the note cannot be read");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        let e = init_plan(&cfg, true).expect_err("the plan cannot say either");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        assert_eq!(store.writes(), writes, "nothing was written");
+        store.lock_up_item(None);
+        assert!(init(&mut cfg, true).unwrap().recovery.is_none());
+    }
+
+    /// The plan of an init that has a key to hand out says so.
+    #[test]
+    fn x_delta_ops_cmd_3_the_plan_names_a_recovery_key_that_is_still_to_be_handed_over() {
+        use super::super::keychain::tests::{run_with, Counting};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("secrets init --local");
+        let plan = init_plan(&cfg, true).expect("plan");
+        assert!(
+            plan.steps
+                .iter()
+                .any(|s| s.contains("private key of that identity")),
+            "{:?}",
+            plan.steps
+        );
+        recovery_handed_over().unwrap();
+        let plan = init_plan(&cfg, true).expect("plan");
+        assert!(
+            !plan
+                .steps
+                .iter()
+                .any(|s| s.contains("private key of that identity")),
+            "{:?}",
+            plan.steps
+        );
     }
 
     /// REVIEW28 C6-20: `secrets::set` wrote over a value another computer had set meanwhile (the

@@ -278,11 +278,19 @@ pub fn secrets_init_plan(io: Io, env: Option<&str>, local: bool) -> Result<Actio
 
 /// `secrets init [--local]`: the identity in the keychain and the repo laid out. A new
 /// identity's private key comes back in the answer ([`SecretsInit::recovery`]) and nowhere
-/// else: the run's output never carries it, so a GUI shows it once, in a step of its own.
+/// else: the run's output never carries it, so a GUI shows it once, in a step of its own. The
+/// answer is the hand-over: the key is handed out again by every run until one of them returns it
+/// (a run that stopped after it stored the identity, X-DELTA-OPS-CMD-3), and this one has.
 pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsInit, Failure> {
     call_local(io, env, move |mut cfg, env| async move {
         secrets_env(&env);
-        super::secrets::init(&mut cfg, local)
+        let done = super::secrets::init(&mut cfg, local)?;
+        if done.recovery.is_some() {
+            if let Err(e) = super::secrets::recovery_handed_over() {
+                errln!("warning: {e:#}");
+            }
+        }
+        Ok(done)
     })
 }
 

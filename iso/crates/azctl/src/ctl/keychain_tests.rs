@@ -11,6 +11,9 @@ use super::*;
 /// What a locked keychain answers a read with (the double's [`Counting::lock_up`]).
 pub(crate) const LOCKED: &str = "the test keychain is locked (the owner cancelled the prompt)";
 
+/// What the double answers a write of the item [`Counting::refuse_writes_of`] names.
+pub(crate) const REFUSED_WRITE: &str = "the test keychain took no more entries";
+
 /// A key store in memory: it counts the owner's confirmations, the signing keys it handed out
 /// and the writes it took; it refuses to confirm while `refuse` is set, and fails its reads the
 /// way a locked keychain or a cancelled prompt does while [`Counting::lock_up`] says so (a read
@@ -23,6 +26,11 @@ pub(crate) struct Counting {
     signing_reads: AtomicUsize,
     refuse: AtomicBool,
     locked: AtomicBool,
+    /// The one item whose reads fail (the rest read on): a prompt cancelled for one entry.
+    locked_item: Mutex<Option<String>>,
+    /// The one item whose writes fail (the rest write on): a keychain that took the first entry
+    /// of a run and not the second.
+    refused_item: Mutex<Option<String>>,
     fail_next: AtomicUsize,
     writes: AtomicUsize,
 }
@@ -46,6 +54,18 @@ impl Counting {
         self.locked.store(locked, Ordering::SeqCst);
     }
 
+    /// Reads of `name` fail with [`LOCKED`] from now on while every other item reads on (`None`:
+    /// they work again): one entry whose prompt was cancelled.
+    pub(crate) fn lock_up_item(&self, name: Option<&str>) {
+        *self.locked_item.lock().unwrap() = name.map(str::to_string);
+    }
+
+    /// Writes of `name` fail from now on while every other item writes on (`None`: they work
+    /// again).
+    pub(crate) fn refuse_writes_of(&self, name: Option<&str>) {
+        *self.refused_item.lock().unwrap() = name.map(str::to_string);
+    }
+
     /// The next `n` reads fail with [`LOCKED`], then it answers (a prompt cancelled once).
     pub(crate) fn fail_next_reads(&self, n: usize) {
         self.fail_next.store(n, Ordering::SeqCst);
@@ -67,7 +87,8 @@ impl KeyStore for Counting {
             .fail_next
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
-        if failing_once || self.locked.load(Ordering::SeqCst) {
+        let item_locked = self.locked_item.lock().unwrap().as_deref() == Some(name);
+        if failing_once || item_locked || self.locked.load(Ordering::SeqCst) {
             return Err(LOCKED.to_string());
         }
         let found = self.items.lock().unwrap().get(name).cloned();
@@ -78,6 +99,9 @@ impl KeyStore for Counting {
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        if self.refused_item.lock().unwrap().as_deref() == Some(name) {
+            return Err(REFUSED_WRITE.to_string());
+        }
         self.writes.fetch_add(1, Ordering::SeqCst);
         self.items
             .lock()

@@ -5855,6 +5855,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&secrets_init_action(&done_init), |a| {
                         secrets_init_text(a, done_init.recovery.as_ref())
                     })?;
+                    // the key reached the person: only now it is not handed out again
+                    if done_init.recovery.is_some() {
+                        if let Err(e) = secrets::recovery_handed_over() {
+                            errln!("warning: {e:#}");
+                        }
+                    }
                 }
                 SecretsCmd::Edit { file } => secrets::edit(&cfg, &file)?,
                 SecretsCmd::Get { path } => {
