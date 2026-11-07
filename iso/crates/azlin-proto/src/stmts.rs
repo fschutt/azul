@@ -46,7 +46,12 @@ pub fn node_event(
 /// A `node_events` row as [`node_event`], written once however often it is sent (ARCH27 K2-7): a
 /// node sends its events again after a lost answer or a failed statement of the batch, and a
 /// row it already wrote (the same node, time, level, kind, message and count) is not written
-/// twice, so the watcher's alerts and the rollups count each event once.
+/// twice, so the watcher's alerts and the rollups count each event once. The row carries the
+/// control database's own stamp (`received_at`, [`crate::control::DB_NOW_SQL`], REVIEW28 B2-7): the
+/// node's `at` is its clock's, and the watcher ages an event by the receipt, so a node whose clock
+/// runs hours ahead or behind neither keeps a page open past the fault nor hides one. The receipt
+/// is not part of the key that finds the row sent before: the first insert sets it, and a repeat
+/// that finds the row writes nothing.
 pub fn node_event_once(
     node_id: i64,
     at: crate::units::UnixSecs<crate::units::NodeClock>,
@@ -61,9 +66,12 @@ pub fn node_event_once(
     // (REVIEW28 P1-TS5)
     let message = event_message(message);
     Stmt::new(
-        "insert into node_events(node_id, at, level, kind, message, count) \
-         select ?1, ?2, ?3, ?4, ?5, ?6 where not exists (select 1 from node_events \
-         where node_id = ?1 and at = ?2 and level = ?3 and kind = ?4 and message = ?5 and count = ?6)",
+        format!(
+            "insert into node_events(node_id, at, level, kind, message, count, received_at) \
+             select ?1, ?2, ?3, ?4, ?5, ?6, {} where not exists (select 1 from node_events \
+             where node_id = ?1 and at = ?2 and level = ?3 and kind = ?4 and message = ?5 and count = ?6)",
+            crate::control::DB_NOW_SQL
+        ),
         args![node_id, at, level, kind, message, count],
     )
 }

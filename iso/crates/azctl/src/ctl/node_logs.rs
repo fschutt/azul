@@ -135,8 +135,9 @@ async fn newest_boot(ctl: &Ctl, node_id: i64) -> anyhow::Result<Option<String>> 
 const PAGE_CHUNKS: usize = 400;
 
 /// Chunks of `boot` whose last line is after `after` and, with `since`, not older than `since`
-/// seconds by the control database's clock (the node stamps `last_at`; this computer's clock is
-/// not read), in order: (last line, NDJSON). A page is cut by bytes (ARCH27 K8-14): a chunk holds
+/// seconds by the control database's clock (the chunk's receipt, `received_at`; a chunk from before
+/// the column by the node's `last_at`; this computer's clock is not read), in order: (last line,
+/// NDJSON). A page is cut by bytes (ARCH27 K8-14): a chunk holds
 /// up to 48 KiB of NDJSON, and a page of 400 was about 20 MB of JSON, over sqld's 10 MB answer,
 /// so `node logs` failed for every busy node. The chunks' sizes are listed first, then as many
 /// of them are read as fit the page.
@@ -148,7 +149,10 @@ async fn chunks_after<H: HttpPost>(
     since: Option<i64>,
 ) -> anyhow::Result<Vec<(u64, String)>> {
     let window = match since {
-        Some(_) => format!(" and last_at >= {} - ?", azlin_proto::control::DB_NOW_SQL),
+        Some(_) => format!(
+            " and coalesce(received_at, last_at) >= {} - ?",
+            azlin_proto::control::DB_NOW_SQL
+        ),
         None => String::new(),
     };
     let after = i64::try_from(after).unwrap_or(i64::MAX);
@@ -560,5 +564,45 @@ mod tests {
         assert!(newer > 0 && newer < total);
         let (_, after) = read_lines(&c, 1, "b1", seq, None, None).await.unwrap();
         assert!(after.is_empty(), "nothing after the last line");
+    }
+
+    /// REVIEW28 B2-7: `node logs --since` counts from the control database's receipt of a chunk. A
+    /// node whose clock runs a day behind stamps its newest chunk's last line a day ago; the database
+    /// took the chunk now, and "the last minute" is that chunk. The chunk of a node whose clock is
+    /// right but that shipped it a day ago is out.
+    #[tokio::test]
+    async fn b2_7_since_counts_from_the_receipt_not_from_the_nodes_clock() {
+        let db = crate::localdb::Standin::open(None, None).unwrap();
+        let c = Client::new(Capped(std::sync::Arc::new(db)), "http://local.test", None);
+        c.apply_schema(super::super::control::SCHEMA_SQL)
+            .await
+            .unwrap();
+        let now = azlin_proto::control::DB_NOW_SQL;
+        let chunk = |first: u64| {
+            (first..first + 3)
+                .map(|i| format!("{}\n", rec(i, Level::Info, "m")))
+                .collect::<String>()
+        };
+        for (seq, last_at, received_at) in [
+            (1i64, format!("{now} - 86400"), now.to_string()),
+            (4, now.to_string(), format!("{now} - 86400")),
+        ] {
+            c.execute(
+                &format!(
+                    "insert into node_logs(node_id, boot_id, seq, last_seq, at, last_at, level, lines, received_at) \
+                     values(1, 'b1', ?, ?, 0, {last_at}, 'info', ?, {received_at})"
+                ),
+                args![seq, seq + 2, chunk(seq as u64)],
+            )
+            .await
+            .unwrap();
+        }
+        let (_, recent) = read_lines(&c, 1, "b1", 0, Some(60), None).await.unwrap();
+        let seqs: Vec<u64> = recent.iter().map(|l| l.seq).collect();
+        assert_eq!(
+            seqs,
+            [1, 2, 3],
+            "the chunk the database took a minute ago, whatever its node's clock says"
+        );
     }
 }

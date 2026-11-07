@@ -138,12 +138,21 @@ pub fn paged_event_kinds() -> Vec<&'static str> {
     EventKind::of_class(EventClass::Paged)
 }
 
-/// The newest event of each [`paged_event_kinds`] kind per node in the window `? < at <= ?`, and the
-/// kinds paged at error level only (the metadata disk's `disk_full`; a data disk's is a warning, no
-/// page). A node stamps its events with its own clock: one stamped later than now plus the clock-ahead
-/// bound is from a node whose clock runs ahead, and would keep its page open for the skew and a day
-/// beyond the fault, as it kept the S3 samples ([`S3_SQL`], REVIEW28 B2-7). The node whose clock it is
-/// has the `time-sync` page.
+/// When a row a node reported counts as written, for the watcher's windows: the control database's
+/// own stamp of it (`received_at`, REVIEW28 B2-7), else the node's `at` for a row from before the
+/// column. A node stamps `at` with its own clock, and a clock hours ahead kept a paged event
+/// "recent" for the skew and a day beyond the fault, one hours behind hid it; the receipt is on the
+/// database's clock whatever the node's says.
+const SEEN_AT: &str = "coalesce(received_at, at)";
+/// [`SEEN_AT`] of a `node_boot` row, whose node stamp is `updated_at`.
+const SEEN_UPDATED: &str = "coalesce(received_at, updated_at)";
+
+/// The newest event of each [`paged_event_kinds`] kind per node in the window `? < seen <= ?` ([`SEEN_AT`]),
+/// and the kinds paged at error level only (the metadata disk's `disk_full`; a data disk's is a
+/// warning, no page). A row from a node of a release before the receipts is judged by its own stamp:
+/// one stamped later than now plus the clock-ahead bound is from a node whose clock runs ahead, and
+/// would keep its page open for the skew and a day beyond the fault, as it kept the S3 samples
+/// ([`S3_SQL`], REVIEW28 B2-7); the node whose clock it is has the `time-sync` page.
 pub fn events_sql() -> String {
     let quoted = |ks: Vec<&str>| {
         ks.iter()
@@ -152,18 +161,22 @@ pub fn events_sql() -> String {
             .join(", ")
     };
     format!(
-        "select node_id, kind, max(at) as at from node_events where (kind in ({}) or (kind in ({}) and level = 'error')) and at > ? and at <= ? group by node_id, kind",
+        "select node_id, kind, max({SEEN_AT}) as at from node_events where (kind in ({}) or (kind in ({}) and level = 'error')) and {SEEN_AT} > ? and {SEEN_AT} <= ? group by node_id, kind",
         quoted(paged_event_kinds()),
         quoted(EventKind::of_class(EventClass::PagedAtError))
     )
 }
-/// The newest boot of every node.
-const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
+/// The newest boot of every node, on the control database's clock (REVIEW28 B2-7): the newest is the
+/// one whose row was received last, `updated_at` is the receipt, and `started_at` is the receipt less the
+/// span the node's own clock measured between the boot's start and its last update (a node whose clock
+/// was set after the boot began has that span wrong, as before; one whose clock runs hours off has
+/// it right). A row from before the receipts reads as its node's stamps.
+const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, coalesce(b.received_at, b.updated_at) - (b.updated_at - b.started_at) as started_at, coalesce(b.received_at, b.updated_at) as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(coalesce(received_at, updated_at)) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = coalesce(b.received_at, b.updated_at)";
 /// Per node, the newest boot of the window that rolled its own release back: init writes
 /// `rollback:<its own release>` when that release crash-looped.
 pub fn crashes_sql() -> String {
     format!(
-        "select node_id, max(updated_at) as at from node_boot where updated_at > ? and upgrade = '{}' || release group by node_id",
+        "select node_id, max({SEEN_UPDATED}) as at from node_boot where {SEEN_UPDATED} > ? and upgrade = '{}' || release group by node_id",
         crate::upgrade_mark::ROLLBACK
     )
 }
@@ -309,7 +322,7 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
         // SMART warnings: pending or reallocated sectors growing over the last hourly samples
         smart: db
             .query(
-                "select node_id, disk, pending, reallocated from disk_health where at > ? order by at",
+                &format!("select node_id, disk, pending, reallocated from disk_health where {SEEN_AT} > ? order by {SEEN_AT}"),
                 args![now - 3 * 3600],
             )
             .await?,
@@ -352,9 +365,10 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS.to_i64()], m).await?;
     let sql = "select service, reported_at, token_until from service_status";
     t.service = rows_or_none(db, sql, vec![], m).await?;
-    let sql =
-        "select max(at) as at, max(case when ok = 0 then at end) as failed_at from canary_runs";
-    t.canary = rows_or_none(db, sql, vec![], m).await?;
+    let sql = format!(
+        "select max({SEEN_AT}) as at, max(case when ok = 0 then {SEEN_AT} end) as failed_at from canary_runs"
+    );
+    t.canary = rows_or_none(db, &sql, vec![], m).await?;
     // the token server's capacity gate and alerts (its tick writes the one row)
     let sql = "select at, growth, fill, closed from capacity_status where id = 1";
     t.capacity = rows_or_none(db, sql, vec![], m).await?;
@@ -365,10 +379,11 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let since = now - alerts::REVERSALS_WINDOW_SECS.to_i64();
     t.reversals = rows_or_none(db, sql, args![since], m).await?;
     // the control database's daily export (B10): its newest success, and whether a node makes it
-    let sql =
-        "select max(at) as at from node_events where kind = 'backup_export' and level = 'info'";
+    let sql = format!(
+        "select max({SEEN_AT}) as at from node_events where kind = 'backup_export' and level = 'info'"
+    );
     debug_assert_eq!(EventKind::BackupExport.as_str(), "backup_export");
-    t.exported = rows_or_none(db, sql, vec![], m).await?;
+    t.exported = rows_or_none(db, &sql, vec![], m).await?;
     let sql = "select value from node_config where key = ?";
     t.export_nodes = rows_or_none(db, sql, args![EXPORT_NODES_KEY], m).await?;
     // an operator's grant on a customer's bucket in live (azctl's event beside its audit row)

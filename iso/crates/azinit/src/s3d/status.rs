@@ -2021,20 +2021,28 @@ async fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         .flat_map(|(block, buckets)| {
             azlin_proto::prices::quota_classes(buckets)
                 .into_iter()
-                .map(move |c| {
-                    Stmt::new(
-                        "insert or replace into quota_usage(block_id, at, quota_bytes, buckets, stored_bytes) values(?1,?2,?3,?4,?5)",
-                        args![
-                            block,
-                            hour,
-                            c.quota_bytes,
-                            i64::try_from(c.buckets).unwrap_or(i64::MAX),
-                            i64::try_from(c.stored_bytes).unwrap_or(i64::MAX)
-                        ],
-                    )
-                })
+                .map(move |c| quota_usage_stmt(block, hour, &c))
         })
         .collect()
+}
+
+/// One `quota_usage` row of the leader's hourly report: `block`'s buckets of one quota at the hour
+/// starting `hour` (the node's clock: it names the hour), stamped by the control database's own
+/// clock when it takes the row (`received_at`, REVIEW28 B2-7).
+fn quota_usage_stmt(block: i64, hour: i64, c: &azlin_proto::prices::QuotaClass) -> Stmt {
+    Stmt::new(
+        format!(
+            "insert or replace into quota_usage(block_id, at, quota_bytes, buckets, stored_bytes, received_at) values(?1,?2,?3,?4,?5,{})",
+            azlin_proto::control::DB_NOW_SQL
+        ),
+        args![
+            block,
+            hour,
+            c.quota_bytes,
+            i64::try_from(c.buckets).unwrap_or(i64::MAX),
+            i64::try_from(c.stored_bytes).unwrap_or(i64::MAX)
+        ],
+    )
 }
 
 /// What the heartbeat and `/admin/status` report as the missing pieces: meta.db's count, or
@@ -2517,8 +2525,9 @@ fn block_stats_stmt(row: &BlockStatsRow) -> Stmt {
 /// A row a node writes about itself or its block (ARCH28 AR2-1 step 4): the table it goes in and
 /// its statement. The table has a row in `azlin_proto::authority::TABLES`, and a node's token
 /// changes only its own reports; `every_report_row_is_a_table_a_node_may_write` walks the rows
-/// against it. When the control schema gives the report tables their `received_at` (the schema
-/// batch, RF19), the stamp is written here, in one place, by the database's clock.
+/// against it. A report table that has a node's stamp (`at`) has the database's own beside it
+/// (`received_at`, the schema batch of round 30, REVIEW28 B2-7): the row's statement writes it with
+/// [`azlin_proto::control::DB_NOW_SQL`], and `every_report_row_is_stamped_by_the_database` walks them.
 trait ReportRow {
     /// The control table the row goes in.
     const TABLE: &'static str;
@@ -2548,7 +2557,10 @@ impl ReportRow for DiskHealthRow<'_> {
 
     fn stmt(&self, node_id: i64) -> Stmt {
         Stmt::new(
-            "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            format!(
+                "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors, received_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,{})",
+                azlin_proto::control::DB_NOW_SQL
+            ),
             args![
                 node_id,
                 self.disk.to_string(),
@@ -4451,7 +4463,10 @@ mod tests {
             smart: &smart,
         };
         let by_hand = Stmt::new(
-            "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            format!(
+                "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors, received_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,{})",
+                azlin_proto::control::DB_NOW_SQL
+            ),
             args![
                 7i64,
                 "azlin-data3".to_string(),
@@ -4467,6 +4482,77 @@ mod tests {
         let built = row.stmt(7);
         assert_eq!(built.sql, by_hand.sql);
         assert_eq!(built.args, by_hand.args);
+    }
+
+    /// Runs `stmt` on `db` (a Hrana value is a SQLite one).
+    fn run_stmt(db: &rusqlite::Connection, stmt: &Stmt) -> rusqlite::Result<usize> {
+        use azlin_proto::hrana::Value;
+        use rusqlite::types::Value as V;
+        let params: Vec<V> = stmt
+            .args
+            .iter()
+            .map(|v| match v {
+                Value::Null => V::Null,
+                Value::Integer(i) => V::Integer(*i),
+                Value::Float(f) => V::Real(*f),
+                Value::Text(s) => V::Text(s.clone()),
+                Value::Blob(b) => V::Blob(b.clone()),
+            })
+            .collect();
+        db.execute(&stmt.sql, rusqlite::params_from_iter(params))
+    }
+
+    /// REVIEW28 B2-7: a report row carries the control database's own stamp (`received_at`) beside
+    /// the node's (`at`), and the statement writes it with the database's clock: a node whose clock
+    /// runs six hours ahead still has its rows taken "now". The watcher ages the row by the receipt.
+    #[test]
+    fn b2_7_every_report_row_is_stamped_by_the_database() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../schema/control.sql"))
+            .unwrap();
+        let ahead = crate::util::now() + 6 * 3600;
+        let smart = super::super::repair::Smart {
+            healthy: true,
+            reallocated: Some(0),
+            pending: Some(0),
+            temp_c: Some(38),
+            power_on_hours: Some(1200),
+            io_errors: Some(0),
+        };
+        let health = DiskHealthRow {
+            disk: "azlin-data3",
+            at: UnixSecs::new(ahead),
+            healthy: true,
+            smart: &smart,
+        }
+        .stmt(7);
+        let quota = quota_usage_stmt(
+            1,
+            ahead - ahead % 3600,
+            &azlin_proto::prices::QuotaClass {
+                quota_bytes: 1 << 30,
+                buckets: 2,
+                stored_bytes: 5,
+            },
+        );
+        for s in [&health, &quota] {
+            run_stmt(&db, s).unwrap();
+        }
+        for table in ["disk_health", "quota_usage"] {
+            let receipt: i64 = db
+                .query_row(&format!("select received_at from {table}"), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(
+                (receipt - crate::util::now()).abs() <= 5,
+                "{table}: received_at is {receipt}, the database's clock - not the node's {ahead}"
+            );
+        }
+        let at: i64 = db
+            .query_row("select at from disk_health", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(at, ahead, "the node's own stamp stays beside the receipt");
     }
 
     /// REVIEW28 X-AR2-A6 (ARCH28 RF27), `POST /admin/purge-moved`: the body is the shared request

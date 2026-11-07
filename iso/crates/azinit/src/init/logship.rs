@@ -312,7 +312,7 @@ pub fn log_stmts(node_id: u64, boot: &str, chunks: &[Chunk]) -> Vec<Stmt> {
         .iter()
         .map(|c| {
             Stmt::new(
-                "insert or ignore into node_logs(node_id, boot_id, seq, last_seq, at, last_at, level, lines) values(?1,?2,?3,?4,?5,?6,?7,?8)",
+                format!("insert or ignore into node_logs(node_id, boot_id, seq, last_seq, at, last_at, level, lines, received_at) values(?1,?2,?3,?4,?5,?6,?7,?8,{})", azlin_proto::control::DB_NOW_SQL),
                 azlin_proto::args![
                     node_id,
                     boot,
@@ -351,10 +351,13 @@ pub fn retention_stmts(
 
 pub fn boot_stmt(node_id: u64, st: &BootStatus) -> Stmt {
     Stmt::new(
-        "insert into node_boot(node_id, boot_id, started_at, updated_at, phase, release, slot, upgrade, last_error, clock_ok, lines, dropped) \
-         values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) on conflict(node_id, boot_id) do update set updated_at=excluded.updated_at, phase=excluded.phase, \
-         release=excluded.release, slot=excluded.slot, upgrade=excluded.upgrade, last_error=excluded.last_error, clock_ok=excluded.clock_ok, \
-         lines=excluded.lines, dropped=excluded.dropped",
+        format!(
+            "insert into node_boot(node_id, boot_id, started_at, updated_at, phase, release, slot, upgrade, last_error, clock_ok, lines, dropped, received_at) \
+             values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,{}) on conflict(node_id, boot_id) do update set updated_at=excluded.updated_at, phase=excluded.phase, \
+             release=excluded.release, slot=excluded.slot, upgrade=excluded.upgrade, last_error=excluded.last_error, clock_ok=excluded.clock_ok, \
+             lines=excluded.lines, dropped=excluded.dropped, received_at=excluded.received_at",
+            azlin_proto::control::DB_NOW_SQL
+        ),
         azlin_proto::args![
             node_id,
             st.boot_id.clone(),
@@ -1038,6 +1041,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(gone, 1, "the first chunk (its lines at 1_790_000_001..256)");
+    }
+
+    /// REVIEW28 B2-7: a boot row and a log chunk are stamped by the control database's clock
+    /// (`received_at`) beside the node's: a machine whose clock says 1970 (its RTC never set, the
+    /// boot of `clock_ok = false`) is still heard now, and the watcher ages its boot by the receipt.
+    /// A chunk sent again keeps its first receipt; a boot row's moves with every update.
+    #[test]
+    fn b2_7_boot_rows_and_log_chunks_are_stamped_by_the_database() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../schema/control.sql"))
+            .unwrap();
+        let recs: Vec<Record> = (1..=3).map(|i| rec(i, Level::Info, 20)).collect();
+        for s in log_stmts(7, "boot-x", &chunks(&recs)) {
+            run(&db, &s).unwrap();
+        }
+        let st = parse_status(r#"{"boot_id":"boot-x","started_at":100,"updated_at":160,"phase":"net","release":"v1","slot":"a","upgrade":null,"last_error":null,"clock_ok":false,"lines":3,"dropped":0}"#).unwrap();
+        run(&db, &boot_stmt(7, &st)).unwrap();
+        let now = crate::util::now();
+        for table in ["node_logs", "node_boot"] {
+            let received: i64 = db
+                .query_row(&format!("select received_at from {table}"), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(
+                (received - now).abs() <= 5,
+                "{table}: received_at is {received}, the database's clock ({now})"
+            );
+        }
+        let (started, updated): (i64, i64) = db
+            .query_row("select started_at, updated_at from node_boot", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((started, updated), (100, 160), "the node's own stamps stay");
+        // the update moves the receipt with the row
+        db.execute("update node_boot set received_at = 5", [])
+            .unwrap();
+        run(&db, &boot_stmt(7, &st)).unwrap();
+        let again: i64 = db
+            .query_row("select received_at from node_boot", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            (again - now).abs() <= 5,
+            "{again}: the update stamps it anew"
+        );
     }
 
     /// TESTREVIEW27 logship.rs:971: the retention the node runs (not a copy of its SQL) deletes

@@ -657,6 +657,155 @@ async fn a_populated_database_reads_through_the_current_queries() {
     );
 }
 
+/// A node whose clock is `skew` seconds off writes a paged event the way the node does
+/// (`node_event_once`), and the watcher reads it on the control schema at the database's real now.
+async fn skewed_event_facts(
+    skew: i64,
+) -> (i64, azlin_proto::alerts::Facts, azlin_proto::hrana::Rows) {
+    use azlin_proto::units::{NodeClock, UnixSecs};
+    let (_db, c) = control_db(&[1]).await;
+    let now = azinit::util::now();
+    c.execute_many(&[azlin_proto::stmts::node_event_once(
+        1,
+        UnixSecs::<NodeClock>::new(now + skew),
+        "error",
+        "piece_lost",
+        "x",
+        1,
+    )])
+    .await
+    .unwrap();
+    let t = azlin_proto::watcher::read_tables(&c, now).await.unwrap();
+    assert!(t.missing.is_empty(), "{:?}", t.missing);
+    let f = azlin_proto::watcher::facts_from(&t, now, azlin_proto::units::Secs::new(120), None);
+    (now, f, t.events)
+}
+
+/// REVIEW28 B2-7: a node stamps an event with its own clock, and the watcher judged the window by
+/// that stamp: a clock six hours ahead was hidden by the clock-ahead bound (the fault never paged,
+/// and showed when the bound passed), one three days behind fell out of the window. The node's
+/// statement carries the database's receipt now, and the watcher reads the event by it.
+#[tokio::test]
+async fn b2_7_an_event_a_node_stamped_six_hours_ahead_pages_from_its_receipt() {
+    let (now, f, events) = skewed_event_facts(6 * 3600).await;
+    assert_eq!(
+        events.rows.len(),
+        1,
+        "read by its receipt: {:?}",
+        events.rows
+    );
+    let at = f.nodes[0]
+        .piece_lost_at
+        .expect("the event reaches the facts");
+    assert!(
+        (at - now).abs() <= 5,
+        "{at}: the receipt, not the node's {}",
+        now + 6 * 3600
+    );
+}
+
+#[tokio::test]
+async fn b2_7_an_event_a_node_stamped_three_days_behind_is_read_by_its_receipt() {
+    let (now, f, events) = skewed_event_facts(-3 * DAY).await;
+    assert_eq!(events.rows.len(), 1, "{:?}", events.rows);
+    let at = f.nodes[0]
+        .piece_lost_at
+        .expect("the event reaches the facts");
+    assert!((at - now).abs() <= 5, "{at}");
+}
+
+/// A row from before the receipts has only the node's stamp, and is judged by it as it was: inside
+/// the window it counts, past the clock-ahead bound it does not.
+#[tokio::test]
+async fn b2_7_an_event_from_before_the_receipts_is_judged_by_its_own_stamp() {
+    let (_db, c) = control_db(&[1, 2]).await;
+    let now = azinit::util::now();
+    event(&c, 1, now - 600, "error", "piece_lost").await;
+    event(&c, 2, now + 6 * 3600, "error", "piece_lost").await;
+    let t = azlin_proto::watcher::read_tables(&c, now).await.unwrap();
+    let f = azlin_proto::watcher::facts_from(&t, now, azlin_proto::units::Secs::new(120), None);
+    let at = |id: i64| f.nodes.iter().find(|n| n.id == id).map(|n| n.piece_lost_at);
+    assert_eq!(at(1), Some(Some(now - 600)));
+    assert_eq!(at(2), Some(None), "past the clock-ahead bound");
+}
+
+/// REVIEW28 B2-7: a node's boot row is aged on the database's clock. A node whose clock runs six
+/// hours behind started its update 45 minutes ago by every clock but its own; by its own it began six
+/// hours and 45 minutes ago and `upgrade-stuck` opened at once. The row's start is its receipt less the
+/// span the node measured, and the newest boot is the one received last.
+#[tokio::test]
+async fn b2_7_a_boot_row_is_aged_by_its_receipt() {
+    let (_db, c) = control_db(&[1]).await;
+    let now = azinit::util::now();
+    let behind = 6 * 3600;
+    c.execute(
+        "insert into node_boot(node_id, boot_id, started_at, updated_at, phase, release, upgrade, clock_ok, lines, dropped, received_at) \
+         values(1, 'b1', ?1, ?2, 'net', 'v1', 'pending:v2', 1, 0, 0, ?3)",
+        vec![
+            Value::Integer(now - behind - 2700),
+            Value::Integer(now - behind - 10),
+            Value::Integer(now - 10),
+        ],
+    )
+    .await
+    .unwrap();
+    // an older boot of the same node whose own clock says it was the newest
+    c.execute(
+        "insert into node_boot(node_id, boot_id, started_at, updated_at, phase, release, upgrade, clock_ok, lines, dropped, received_at) \
+         values(1, 'b0', ?1, ?2, 'serving', 'v1', null, 1, 0, 0, ?3)",
+        vec![
+            Value::Integer(now + 3600),
+            Value::Integer(now + 3700),
+            Value::Integer(now - 86_400),
+        ],
+    )
+    .await
+    .unwrap();
+    let t = azlin_proto::watcher::read_tables(&c, now).await.unwrap();
+    assert_eq!(t.boots.rows.len(), 1, "one newest boot: {:?}", t.boots.rows);
+    let b = t.boots.first().unwrap();
+    assert_eq!(b.str("boot_id"), "b1", "the one received last");
+    assert_eq!(b.i64("updated_at"), now - 10, "its receipt");
+    assert_eq!(
+        b.i64("started_at"),
+        now - 2700,
+        "the receipt less the span its own clock measured (2690 s)"
+    );
+}
+
+/// REVIEW28 B2-7: the SMART samples of the last three hours are the rows received in them; a node's
+/// clock that put its hourly sample five hours back (or ahead) neither hides the growth of its
+/// pending sectors nor invents it.
+#[tokio::test]
+async fn b2_7_a_smart_sample_is_read_by_its_receipt() {
+    let (_db, c) = control_db(&[1]).await;
+    let now = azinit::util::now();
+    for (disk, at, received) in [
+        ("sda", now - 5 * 3600, Some(now - 100)),
+        ("sdb", now - 100, None),
+        ("sdc", now - 100, Some(now - 5 * 3600)),
+    ] {
+        c.execute(
+            "insert into disk_health(node_id, disk, at, healthy, pending, reallocated, received_at) values(1, ?, ?, 1, 0, 0, ?)",
+            vec![
+                Value::Text(disk.into()),
+                Value::Integer(at),
+                received.map_or(Value::Null, Value::Integer),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let t = azlin_proto::watcher::read_tables(&c, now).await.unwrap();
+    let mut disks: Vec<String> = t.smart.iter().map(|r| r.str("disk")).collect();
+    disks.sort();
+    assert_eq!(
+        disks,
+        ["sda", "sdb"],
+        "sda by its receipt, sdb (no receipt) by its stamp, sdc received five hours ago: out"
+    );
+}
+
 /// TESTREVIEW27 watcher_rows_tests.rs:696: `silence expire` on the control schema moves the
 /// live silence's end to now and touches nothing else - not another silence, not one that
 /// already ended (its end stays where it was). Swapped arguments would end the wrong one or

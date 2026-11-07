@@ -299,11 +299,15 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 /// REVIEW28 B2-7: a node stamps its events with its own clock, and the watcher read them with no
 /// upper bound (`at > ?` alone): a node whose clock ran ahead kept a paged event "recent" for the skew
 /// and a day beyond the fault. The read carries the same bound as the S3 samples (`now` plus the
-/// clock-ahead bound), through the watcher's own read, and its window is both ends.
+/// clock-ahead bound), through the watcher's own read, and its window is both ends. The time it
+/// judges is the database's receipt of the row, else the node's stamp of a row from before.
 #[test]
 fn events_sql_ignores_a_row_stamped_past_the_clock_ahead_bound() {
     let sql = events_sql();
-    assert!(sql.contains("at > ? and at <= ?"), "{sql}");
+    assert!(
+        sql.contains("coalesce(received_at, at) > ? and coalesce(received_at, at) <= ?"),
+        "{sql}"
+    );
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let client = crate::hrana::Client::new(Recorder(seen.clone()), "libsql://db.example", None);
     let read = block_on(read_health_tables(&client, NOW));

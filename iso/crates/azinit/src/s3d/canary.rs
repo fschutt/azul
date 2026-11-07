@@ -325,18 +325,26 @@ pub async fn run_round(
 }
 
 /// The statements that put a round into `canary_runs` and the rows past their time out of it.
+///
+/// The row is stamped by the control database's clock, in `at` (the key, with the bucket) and in
+/// `received_at` (REVIEW28 B1-3, B2-7): the round's own time on this computer's clock is no part of
+/// it, so two leaders (or a leader and `azctl canary --loop`) whose clocks disagree still write
+/// rounds that order, and a clock hours off neither hides a round from the watcher's window nor
+/// holds `canary-stalled` open. A bucket's round of the same second replaces the one before; another
+/// bucket's does not. Rows past [`KEEP_RUNS`] go by the same clock.
 pub fn record_stmts(r: &Round) -> Vec<Stmt> {
     let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
     let count = |v: &Vec<String>| i64::try_from(v.len()).unwrap_or(i64::MAX);
     let detail = r.detail();
+    let now = azlin_proto::control::DB_NOW_SQL;
     vec![
         Stmt::new(
-            "insert or replace into canary_runs (at, bucket, ok, written, verified, lost, wrong, unreadable, detail) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            args![r.at.get(), r.bucket.as_str(), r.ok, n(r.written), n(r.verified), count(&r.lost), count(&r.wrong), count(&r.unreadable), detail.as_str()],
+            format!("insert or replace into canary_runs (at, bucket, ok, written, verified, lost, wrong, unreadable, detail, received_at) values ({now}, ?, ?, ?, ?, ?, ?, ?, ?, {now})"),
+            args![r.bucket.as_str(), r.ok, n(r.written), n(r.verified), count(&r.lost), count(&r.wrong), count(&r.unreadable), detail.as_str()],
         ),
         Stmt::new(
-            "delete from canary_runs where at < ?",
-            args![r.at.minus(KEEP_RUNS).get()],
+            format!("delete from canary_runs where at < {now} - ?"),
+            args![KEEP_RUNS],
         ),
     ]
 }

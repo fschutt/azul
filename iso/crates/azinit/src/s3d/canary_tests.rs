@@ -271,13 +271,111 @@ fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
         sql[0]
     );
     assert!(
-        sql[1].contains("delete from canary_runs where at < ?"),
+        sql[1].contains("delete from canary_runs where at < "),
         "{}",
         sql[1]
     );
     assert!(
-        sql[1].contains(&NOW.minus(KEEP_RUNS).get().to_string()),
+        sql[1].contains(&KEEP_RUNS.get().to_string()),
         "rows older than 30 days go: {}",
         sql[1]
+    );
+}
+
+/// A database made from control.sql, with `record_stmts` run on it as the leader's `record` runs
+/// them.
+fn control_db() -> rusqlite::Connection {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../../../../schema/control.sql"))
+        .unwrap();
+    db
+}
+
+fn record_on(db: &rusqlite::Connection, r: &Round) {
+    use azlin_proto::hrana::Value;
+    use rusqlite::types::Value as V;
+    for stmt in record_stmts(r) {
+        let params: Vec<V> = stmt
+            .args
+            .iter()
+            .map(|v| match v {
+                Value::Null => V::Null,
+                Value::Integer(i) => V::Integer(*i),
+                Value::Float(f) => V::Real(*f),
+                Value::Text(s) => V::Text(s.clone()),
+                Value::Blob(b) => V::Blob(b.clone()),
+            })
+            .collect();
+        db.execute(&stmt.sql, rusqlite::params_from_iter(params))
+            .unwrap();
+    }
+}
+
+fn green(bucket: &str, at: UnixSecs) -> Round {
+    let mut r = Round {
+        at,
+        bucket: bucket.into(),
+        written: 5,
+        verified: 7,
+        ..Default::default()
+    };
+    r.judge();
+    r
+}
+
+/// REVIEW28 B1-3: the round is stamped by the control database's clock, in `at` (the key) and
+/// `received_at`. A leader whose clock runs a day ahead wrote its rounds a day into the future: they
+/// ordered after every honest leader's, hid `canary-stalled` for a day beyond the fault, and a
+/// different leader's `insert or replace` of "the same second" was a matter of two clocks agreeing.
+#[test]
+fn b1_3_a_round_is_stamped_by_the_database_whatever_the_leaders_clock_says() {
+    let db = control_db();
+    let day_ahead = UnixSecs::new(crate::util::now() + 86_400);
+    record_on(&db, &green(BUCKET, day_ahead));
+    let (at, received): (i64, i64) = db
+        .query_row("select at, received_at from canary_runs", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(
+        (at - crate::util::now()).abs() <= 5,
+        "at is {at}: the database's clock, not the leader's {}",
+        day_ahead.get()
+    );
+    assert_eq!(at, received, "one moment, in both columns");
+}
+
+/// The retention is the database's clock too: the statement deleted the rows older than the round's
+/// own time minus 30 days, so a leader whose clock ran a hundred days ahead erased every round on
+/// record - the evidence of damage, and the proof that the canary ran at all.
+#[test]
+fn b1_3_a_leader_whose_clock_is_far_ahead_erases_no_evidence() {
+    let db = control_db();
+    let old = |days: i64, bucket: &str| {
+        db.execute(
+            "insert into canary_runs(at, bucket, ok, written, verified, lost, wrong, unreadable) \
+             values (cast(strftime('%s','now') as integer) - ?1 * 86400, ?2, 0, 4, 4, 1, 0, 0)",
+            rusqlite::params![days, bucket],
+        )
+        .unwrap();
+    };
+    old(40, "azlin-canary-old");
+    old(1, "azlin-canary-recent");
+    record_on(
+        &db,
+        &green(BUCKET, UnixSecs::new(crate::util::now() + 100 * 86_400)),
+    );
+    let mut buckets: Vec<String> = db
+        .prepare("select bucket from canary_runs")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    buckets.sort();
+    assert_eq!(
+        buckets,
+        ["azlin-canary", "azlin-canary-recent"],
+        "only the round past its 30 days goes"
     );
 }

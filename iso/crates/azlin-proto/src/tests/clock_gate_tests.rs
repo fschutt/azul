@@ -294,7 +294,7 @@ fn the_judging_code_reads_no_clock_and_names_the_one_it_compares() {
         Allow::exactly("iso/crates/azlin-proto/src/alerts.rs", "a bare UnixSecs", 3, "X-AR2-C3: NodeFacts::joining, heartbeat_age and clock_off take the Worker's now without naming its clock"),
         Allow::exactly("iso/crates/azlin-proto/src/alerts.rs", "now - x", 1, "the daily report's due time is the Worker's own day start (one clock)"),
         Allow::exactly("iso/crates/azlin-proto/src/pghealth.rs", "a bare UnixSecs", 1, "P2-13: the survey's stamp against the operator's now"),
-        Allow::exactly("iso/crates/azlin-proto/src/watcher.rs", "now - x", 10, "B2-7: the window bounds of the watcher's SQL are the Worker's now minus a window, read against node stamps (RF17 step 4: received_at)"),
+        Allow::exactly("iso/crates/azlin-proto/src/watcher.rs", "now - x", 10, "the window bounds of the watcher's SQL are the Worker's now minus a window, read against the database's own stamps (a node's report by its receipt, block_stats.at) or the Worker's and the operator's (pages, mutes, the token server's events); a node's clock is in none of them but in a row from before the receipts (REVIEW28 B2-7)"),
     ];
     // the files the rule covers; the gate reads the whole crate and the allowances are the debt,
     // so a clock reading in a file this rule does not name is still a finding
