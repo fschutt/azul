@@ -26,15 +26,21 @@ const NOW: i64 = 4_000_000_000;
 
 /// The metadata group's chunk lists as the R08 fix would ask them: the chunks named here were
 /// committed (an object or a part holds them); any other chunk was never committed.
-struct Committed(Vec<([u8; 16], u32, [u8; 32])>);
+struct Committed {
+    chunks: Vec<([u8; 16], u32, [u8; 32])>,
+    /// The chunks the engine asked about, in order (REVIEW28 B6-TS4: the orphan's group not being
+    /// marked Lost proves nothing unless the engine looked at the orphan).
+    asked: Arc<std::sync::Mutex<Vec<[u8; 16]>>>,
+}
 
 impl check::Catalog for Committed {
     fn chunk(
         &self,
         chunk: &[u8; 16],
     ) -> futures::future::BoxFuture<'_, azlin_proto::outcome::Read<(u32, [u8; 32])>> {
+        self.asked.lock().unwrap().push(*chunk);
         let r: azlin_proto::outcome::Read<(u32, [u8; 32])> = {
-            match self.0.iter().find(|(id, _, _)| id == chunk) {
+            match self.chunks.iter().find(|(id, _, _)| id == chunk) {
                 Some((_, len, hash)) => azlin_proto::outcome::Read::Found((*len, *hash)),
                 None => azlin_proto::outcome::Read::Absent,
             }
@@ -70,8 +76,11 @@ async fn r08_orphan_shards_of_a_failed_write_are_not_counted_lost() {
     write(&s, real, &[0, 1, 2]).await;
     // a chunk whose write was given up after 2 shards landed: never committed
     write(&s, orphan, &[2, 3, 4, 5]).await;
-    s.engine
-        .set_catalog(Arc::new(Committed(vec![committed(real)])));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    s.engine.set_catalog(Arc::new(Committed {
+        chunks: vec![committed(real)],
+        asked: asked.clone(),
+    }));
     let r = s.pass(NOW).await;
     assert_eq!(
         r.lost,
@@ -83,6 +92,18 @@ async fn r08_orphan_shards_of_a_failed_write_are_not_counted_lost() {
         s.engine.health().lost_chunks,
         1,
         "R08: the orphan of a failed write counts toward piece_lost / chunks-lost"
+    );
+    // REVIEW28 B6-TS4: this assertion alone also passed when the orphan's group was no task at
+    // all, because the engine never looked at the orphan. The engine asked the metadata about the
+    // orphan, and was told it is referenced nowhere; that is what the group not being Lost rests on.
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.contains(&orphan.id),
+        "B6-TS4: the engine never asked the metadata about the orphan chunk: {asked:?}"
+    );
+    assert!(
+        asked.contains(&real.id),
+        "B6-TS4: nor about the committed one: {asked:?}"
     );
     let orphan_group = r.tasks.iter().find(|t| t.pg == orphan.pg);
     assert!(

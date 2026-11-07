@@ -99,9 +99,13 @@ fn a_range_of_an_empty_object_is_not_satisfiable_and_no_range_arithmetic_wraps()
     assert_eq!(content_range(0, 0, 0), "bytes */0");
 }
 
+/// REVIEW28 B6-TS9: this pinned `s3_config()`, while the listeners serve with the config
+/// `service_config()` makes of it, and the dev block that rewrites one value was never run. It
+/// reads what the node serves with: every limit as `s3_config` has it, and the skew the build
+/// says.
 #[test]
 fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
-    let c = s3_config();
+    let c = crate::s3d::service_config();
     assert!(c.xml_max_body_size <= 4 << 20, "{}", c.xml_max_body_size);
     assert!(
         c.aws_chunked_stream_max_chunk_size <= 16 << 20,
@@ -114,12 +118,30 @@ fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
         "a PUT or a part: 5 GiB"
     );
     assert!(!c.enable_sig_v2);
-    assert_eq!(c.presigned_url_max_skew_time_secs, 900);
+    // a dev build widens the skew s3s judges on the system clock (the node's clock decides); a
+    // release build keeps the front's own 900 s
+    let skew = if cfg!(feature = "dev") {
+        400 * 86_400
+    } else {
+        900
+    };
+    assert_eq!(c.presigned_url_max_skew_time_secs, skew);
     assert_eq!(c.presigned_url_max_expires_secs, 7 * 86_400);
     assert!(
         c.unsigned_amz_header_allowlist.is_empty(),
         "every x-amz-* header is signed"
     );
+    // and it is `s3_config` otherwise: the rewrite touches the skew and nothing else
+    let base = s3_config();
+    assert_eq!(c.xml_max_body_size, base.xml_max_body_size);
+    assert_eq!(c.put_object_max_size, base.put_object_max_size);
+    assert_eq!(
+        c.aws_chunked_stream_max_chunk_size,
+        base.aws_chunked_stream_max_chunk_size
+    );
+    assert_eq!(c.sig_v4_allowed_services, base.sig_v4_allowed_services);
+    assert_eq!(c.allow_post_signature, base.allow_post_signature);
+    assert_eq!(c.post_object_max_file_size, base.post_object_max_file_size);
 }
 
 #[test]
@@ -646,19 +668,17 @@ fn an_expired_session_and_a_removed_device_are_named_apart() {
 /// A node whose `nodes` row is gone (replaced by `server add --replace` or `node replace`) is
 /// fenced: every S3 request is refused before credentials are even looked at, so a lost server
 /// that comes back can never serve, or take writes for, the block its replacement now holds.
+///
+/// REVIEW28 B6-TS8: the order - the fence before the credentials - was checked here by comparing
+/// byte offsets in the text of auth.rs. It is run through the real hooks now, in `auth_tests.rs`:
+/// `b6_ts8_a_fenced_node_refuses_before_it_looks_at_credentials` (an anonymous request is told
+/// 503 by a fenced node and 403 by a registered one) and
+/// `auth_a_removed_node_refuses_a_valid_request_and_serves_it_once_registered`.
 #[test]
 fn a_fenced_node_refuses_every_s3_request_before_looking_at_credentials() {
     let refused = auth::fence(true, "r1").expect_err("fenced");
     assert_eq!(refused.code(), &s3s::S3ErrorCode::ServiceUnavailable);
     assert!(auth::fence(false, "r1").is_ok());
-    // the access check asks first, before the anonymous releases read and every credential
-    let src = include_str!("auth.rs");
-    let check = &src[src.find("impl S3Access for Auth").unwrap()..];
-    let fence_at = check
-        .find("fence(node.control().removed()")
-        .expect("check() fences");
-    let creds_at = check.find("cx.credentials()").unwrap();
-    assert!(fence_at < creds_at, "the fence comes first");
 }
 
 /// A write with read-only credentials on a bucket that takes writes: a drive member's credentials

@@ -708,6 +708,33 @@ async fn auth_drive_state_by_op_table() {
     }
 }
 
+/// REVIEW28 B6-TS8: "the fence comes before the credentials" was a comparison of byte offsets in
+/// the text of auth.rs (`let _ = fence(..)` passed it, and so did a fence after the credentials'
+/// first use). Through the real hooks the order shows in what an anonymous request is told: a
+/// registered node looks at its credentials and finds none (403 AccessDenied); a fenced node has
+/// refused it already (503 ServiceUnavailable), and reaches no store.
+#[tokio::test]
+async fn b6_ts8_a_fenced_node_refuses_before_it_looks_at_credentials() {
+    let f = fx();
+    let n = node(&f, snapshot(&f));
+    let (front, seen) = hooked(&n);
+    let anonymous = || stub::plain("GET", "/d-x/a.txt");
+    let registered = send(&front, anonymous()).await;
+    assert_eq!(
+        (registered.status, registered.code.as_str()),
+        (403, "AccessDenied"),
+        "setup: the credentials are looked at, and there are none: {registered:?}"
+    );
+    n.control.note_registration(false);
+    let fenced = send(&front, anonymous()).await;
+    assert_eq!(
+        (fenced.status, fenced.code.as_str()),
+        (503, "ServiceUnavailable"),
+        "B6-TS8: the fenced node looked at the credentials first: {fenced:?}"
+    );
+    assert!(!seen.stored(), "{:?}", seen.all());
+}
+
 /// TESTREVIEW27 s3/tests.rs:373: the fence was checked by finding its call before the
 /// credentials in auth.rs's text, so `let _ = fence(..)` passed. Run through the real hooks: a
 /// valid signed GET to a node whose `nodes` row is gone is 503 ServiceUnavailable and reaches no

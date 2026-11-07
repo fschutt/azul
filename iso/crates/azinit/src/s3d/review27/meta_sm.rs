@@ -207,6 +207,72 @@ fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
     );
 }
 
+/// REVIEW28 B6-TS3: R36 above is a source gate over s3d/meta, and the property it protects - a
+/// directory sync after the rename that puts meta.db in place - was proven only by `util::durable`'s
+/// own test. Here the real install runs, with the directory sync of meta.db's directory armed to
+/// fail (the seam `durable_tests` uses): the install reports the failure, and the fault is spent -
+/// the sync was made, after the rename, on the path the install takes. An install whose rename was
+/// not followed by a directory sync leaves the fault waiting and the install succeeds.
+#[cfg(unix)]
+#[tokio::test]
+async fn b6_ts3_a_snapshot_install_syncs_meta_db_s_directory_after_its_rename() {
+    use crate::util::durable::{dir_sync_fault_waits, fail_next_dir_sync};
+    let dir = tempfile::tempdir().unwrap();
+    let mut leader =
+        StateMachine::open(&dir.path().join("l/l.db"), &dir.path().join("ls")).unwrap();
+    leader
+        .apply(vec![entry(1, "k1"), entry(2, "k2")])
+        .await
+        .unwrap();
+    let snap = leader.build_snapshot().await.unwrap();
+    let fdir = dir.path().join("f");
+    let fdb = fdir.join("f.db");
+    let mut follower = StateMachine::open(&fdb, &dir.path().join("fs")).unwrap();
+    follower.apply(vec![entry(1, "old")]).await.unwrap();
+    let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+    let mut from = snap.snapshot;
+    tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+        .await
+        .unwrap();
+    fail_next_dir_sync(&fdir);
+    let installed = follower.install_snapshot(&snap.meta, incoming).await;
+    assert!(
+        !dir_sync_fault_waits(&fdir),
+        "B6-TS3: the install renamed the received file over meta.db and never synced its directory"
+    );
+    assert!(
+        installed.is_err(),
+        "a directory that did not sync is a failed install, not a silent one"
+    );
+    // the rename had happened: the state machine answers from the file now in meta.db's place
+    let db = follower.lock();
+    assert!(
+        matches!(db.object("b", "k1", false), Ok(Some(_))),
+        "the renamed snapshot is what meta.db holds"
+    );
+}
+
+/// B6-TS3, the other put-in-place on the way: a new snapshot of meta.db is renamed from its
+/// building file to its name and the directory synced, before the pointer `current.json` may name
+/// it. The snapshot directory's sync is armed to fail; building the snapshot reports it.
+#[cfg(unix)]
+#[tokio::test]
+async fn b6_ts3_a_new_snapshot_is_renamed_into_its_name_and_the_directory_synced() {
+    use crate::util::durable::{dir_sync_fault_waits, fail_next_dir_sync};
+    let dir = tempfile::tempdir().unwrap();
+    let snaps = dir.path().join("ls");
+    let mut sm = StateMachine::open(&dir.path().join("l/l.db"), &snaps).unwrap();
+    sm.apply(vec![entry(1, "k1")]).await.unwrap();
+    fail_next_dir_sync(&snaps);
+    let built = sm.build_snapshot().await;
+    assert!(
+        !dir_sync_fault_waits(&snaps),
+        "B6-TS3: the snapshot was renamed into its name and its directory never synced"
+    );
+    assert!(built.is_err(), "the failed sync is the failed snapshot");
+}
+
 // ---- REVIEW28 -------------------------------------------------------------------------------------
 
 /// REVIEW28 B5-2: `install_snapshot` held the readers and the apply's lock until the copy of the

@@ -197,6 +197,28 @@ async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset()
     assert!(!seen.stored(), "{:?}", seen.all());
 }
 
+/// REVIEW28 B6-TS9, the enforcement through the config the node serves with (`service_config`, the
+/// dev rewrite included): a PUT that DECLARES more than 5 GiB is refused `EntityTooLarge` before the
+/// store sees it, and one that declares what fits goes through. `s3_config()` alone was read by the
+/// old test; the listeners serve with `service_config()`.
+#[tokio::test]
+async fn b6_ts9_a_put_that_declares_more_than_5_gib_is_refused_before_the_store() {
+    let (svc, seen) = front(crate::s3d::service_config());
+    let date = now_amz();
+    let mut big = signed("PUT", "/drive-a/big", &[], &[], b"x", &date);
+    big.headers_mut().insert(
+        http::header::CONTENT_LENGTH,
+        http::HeaderValue::from((5u64 << 30) + 1),
+    );
+    let a = send(&svc, big).await;
+    assert_eq!(a.status, 400, "{a:?}");
+    assert_eq!(a.code, "EntityTooLarge", "{a:?}");
+    assert!(!seen.stored(), "{:?}", seen.all());
+    let ok = send(&svc, signed("PUT", "/drive-a/small", &[], &[], b"x", &date)).await;
+    assert_eq!(ok.status, 200, "{ok:?}");
+    assert!(seen.stored(), "{:?}", seen.all());
+}
+
 /// The request head as it goes on the wire: the line and the headers `signed` builds for a request
 /// with a body, for a test that sends the body itself, a piece at a time.
 fn wire_head(req: &http::Request<s3s::Body>) -> String {

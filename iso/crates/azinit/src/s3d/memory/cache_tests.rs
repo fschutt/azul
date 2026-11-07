@@ -267,6 +267,204 @@ async fn a_block_chunk_whose_piece_moved_is_dropped() {
     assert!(!cache.contains(&key(&c, 0)));
 }
 
+/// A write as the group applies it, in every form it takes: bare, `Charged` for a share,
+/// `PutIfAbsent` and `PutIfMoved` for the off-site restore and the move, and wrapped in `Proposed`
+/// once the group speaks protocol 6 (every write then). The cache looks through each wrapper.
+fn forms_of(write: &RaftRequest) -> Vec<(&'static str, RaftRequest)> {
+    let proposed = |inner: RaftRequest| RaftRequest::Proposed {
+        id: [9; 16],
+        from: 1,
+        at: 1,
+        inner: Box::new(inner),
+    };
+    let charged = |inner: RaftRequest| RaftRequest::Charged {
+        share: "s".into(),
+        cap_bytes: 0,
+        inner: Box::new(inner),
+    };
+    let if_absent = |inner: RaftRequest| RaftRequest::PutIfAbsent {
+        inner: Box::new(inner),
+    };
+    let if_moved = |inner: RaftRequest| RaftRequest::PutIfMoved {
+        inner: Box::new(inner),
+    };
+    vec![
+        ("bare", write.clone()),
+        ("Proposed", proposed(write.clone())),
+        ("Charged", charged(write.clone())),
+        ("PutIfAbsent", if_absent(write.clone())),
+        ("PutIfMoved", if_moved(write.clone())),
+        (
+            "Proposed(Charged(PutIfAbsent))",
+            proposed(charged(if_absent(write.clone()))),
+        ),
+    ]
+}
+
+/// REVIEW28 B5-TS5: `on_applied` was tested for Put, Delete, MultipartComplete, Restore,
+/// BucketPurge and PieceRelocated bare, never for `Proposed` (the form EVERY write takes once the
+/// group speaks protocol 6), `DeleteMoved`, `PutIfAbsent`, `RestorePage`, `PurgeBucketPage` or
+/// `PieceMissing`; a removed recursion failed no test, and the effect (memory only, the keys keep
+/// reads correct) cannot fail visibly either. Each form of a write that names a key gives back
+/// that name's blocks and no other name's.
+#[tokio::test]
+async fn every_form_a_write_takes_gives_back_the_blocks_of_the_name_it_writes() {
+    let put = RaftRequest::Put {
+        bucket: "b".into(),
+        key: "k".into(),
+        meta: Default::default(),
+        if_match: None,
+        if_none_match_any: false,
+        quota: QuotaCheck::of_quota(None),
+    };
+    let delete_moved = RaftRequest::DeleteMoved {
+        bucket: "b".into(),
+        key: "k".into(),
+        at: 1,
+    };
+    let mut cases = forms_of(&put);
+    cases.extend(forms_of(&delete_moved));
+    for (form, req) in cases {
+        let cache = ObjectCache::new(64 << 20);
+        let (mine, theirs) = (data(BLOCK, 1), data(BLOCK, 2));
+        let (c_mine, c_theirs) = (placed(1, &mine), placed(2, &theirs));
+        read_all(&cache, &c_mine, &mine, &client("k")).await;
+        read_all(&cache, &c_theirs, &theirs, &client("other")).await;
+        assert!(cache.contains(&key(&c_mine, 0)), "{form}: setup");
+        cache.on_applied(&req);
+        assert!(
+            !cache.contains(&key(&c_mine, 0)),
+            "{form}: {req:?} left the name's blocks in the cache"
+        );
+        assert!(
+            cache.contains(&key(&c_theirs, 0)),
+            "{form}: another name's blocks went too"
+        );
+    }
+}
+
+/// B5-TS5, the writes that name a prefix or a bucket: `RestorePage` and `PurgeBucketPage` (the
+/// paged forms of Restore and BucketPurge that the group applies a page at a time), bare and
+/// wrapped in `Proposed`, give back the prefix's or the bucket's blocks and nothing outside.
+#[tokio::test]
+async fn the_paged_restore_and_purge_give_back_their_prefix_and_bucket_in_every_form() {
+    let restore_page = RaftRequest::RestorePage {
+        bucket: "b".into(),
+        prefix: "photos/".into(),
+        as_of: 0,
+        at: 1,
+        after: None,
+        limit: 10,
+    };
+    let purge_page = RaftRequest::PurgeBucketPage {
+        bucket: "b".into(),
+        at: 1,
+        limit: 10,
+    };
+    for (what, write, kept_in_bucket) in [
+        ("RestorePage", restore_page, true),
+        ("PurgeBucketPage", purge_page, false),
+    ] {
+        for (form, req) in forms_of(&write) {
+            let cache = ObjectCache::new(64 << 20);
+            let mut chunks = Vec::new();
+            for (i, (bucket, name)) in [("b", "photos/a"), ("b", "docs/c"), ("other", "photos/a")]
+                .iter()
+                .enumerate()
+            {
+                let v = data(BLOCK, i as u8);
+                let c = placed(i as u8 + 20, &v);
+                read_all(&cache, &c, &v, &drive(bucket, name)).await;
+                chunks.push(c);
+            }
+            let in_cache = |i: usize| cache.contains(&key(&chunks[i], 0));
+            cache.on_applied(&req);
+            assert!(!in_cache(0), "{what} {form}: the prefix's blocks stay");
+            assert_eq!(
+                in_cache(1),
+                kept_in_bucket,
+                "{what} {form}: the rest of the bucket"
+            );
+            assert!(in_cache(2), "{what} {form}: another bucket's blocks went");
+        }
+    }
+}
+
+/// B5-TS5, the writes that name a block chunk: `PieceMissing` (marked missing, so the chunk's
+/// cached blocks may no longer be right), `PieceRelocated` and `ColdMoved`, bare and in
+/// `Proposed`, drop the chunk's blocks; a no-op entry, bare or wrapped, drops nothing.
+#[tokio::test]
+async fn a_block_chunk_s_blocks_go_with_a_missing_or_moved_piece_in_every_form() {
+    let block_chunk = |id: u8| ChunkRef {
+        id: [id; 16],
+        len: BLOCK as u32,
+        piece_len: 0,
+        rot: 0,
+        pieces: vec![],
+        blake3: [0; 32],
+        epoch: 0,
+    };
+    let moved = RaftRequest::ColdMoved {
+        slot: 1,
+        moves: vec![(
+            [5; 16],
+            azlin_proto::raft::Locator {
+                disk: "d".into(),
+                volume: 1,
+                offset: 0,
+                len: 1,
+                blake3: [0; 32],
+            },
+        )],
+    };
+    let missing = RaftRequest::PieceMissing {
+        chunk_id: [5; 16],
+        slot: 1,
+        k: 2,
+    };
+    let relocated = RaftRequest::PieceRelocated {
+        chunk_id: [5; 16],
+        slot: 1,
+        locator: None,
+    };
+    let noop = RaftRequest::Noop;
+    for (what, write, drops) in [
+        ("ColdMoved", moved, true),
+        ("PieceMissing", missing, true),
+        ("PieceRelocated", relocated, true),
+        ("Noop", noop, false),
+    ] {
+        for (form, req) in forms_of(&write) {
+            // the form is a write's wrapper, which the cache looks through
+            if what == "Noop" && form != "bare" && form != "Proposed" {
+                continue;
+            }
+            let cache = ObjectCache::new(64 << 20);
+            let v = data(BLOCK, 3);
+            let (c, other) = (block_chunk(5), block_chunk(6));
+            let disks = Disks::new(&v);
+            for chunk in [&c, &other] {
+                let got = cache
+                    .read_through(chunk, 0, v.len(), &client("k"), true, disks.fetch())
+                    .await
+                    .unwrap();
+                assert_eq!(joined(got), v);
+            }
+            assert!(cache.contains(&key(&c, 0)), "{what} {form}: setup");
+            cache.on_applied(&req);
+            assert_eq!(
+                cache.contains(&key(&c, 0)),
+                !drops,
+                "{what} {form}: the chunk's blocks"
+            );
+            assert!(
+                cache.contains(&key(&other, 0)),
+                "{what} {form}: another chunk's blocks went too"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_range_read_reads_and_caches_only_the_64_kib_blocks_it_touches() {
     let cache = ObjectCache::new(64 << 20);

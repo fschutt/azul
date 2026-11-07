@@ -686,6 +686,87 @@ async fn a_stray_whose_home_holds_it_already_is_only_deleted() {
     assert_eq!((pushed.copied, pushed.deleted), (0, 1));
 }
 
+/// REVIEW28 B6-TS7, the branch that keeps the last good copy: a stray whose home holds OTHER bytes
+/// for the shard is left where it is and told (`settle`'s `Held::Live` with another BLAKE3), never
+/// dropped as if the home had it and never written over the home's. With the arm reduced to
+/// `Held::Live { .. } => true` every other stray test stayed green: this one fails, for the copy
+/// is dropped (`deleted` 1, `left` 0) and nothing is told.
+#[tokio::test]
+async fn b6_ts7_a_stray_whose_home_holds_other_bytes_stays_and_is_told() {
+    let s = Stage0::new();
+    let c = chunk(14);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 2, 2)[1];
+    let mut other = c.shards[2].clone();
+    other[3] ^= 0x5a;
+    put_on(&s, &c, 2, sub, &other).await;
+    let r = s.pass(NOW).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted, pushed.left),
+        (0, 0, 1),
+        "the home holds other bytes: the copy stays and is counted: {pushed:?}"
+    );
+    assert!(
+        pushed
+            .errors
+            .iter()
+            .any(|e| e.contains("holds other bytes")),
+        "and it is told: {:?}",
+        pushed.errors
+    );
+    assert_eq!(
+        read(&s, sub, &c, 2).await.as_deref(),
+        Some(&other[..]),
+        "the stray is still there"
+    );
+    assert_eq!(
+        read(&s, p.disks[2], &c, 2).await.as_deref(),
+        Some(&c.shards[2][..]),
+        "and the home keeps its own bytes"
+    );
+}
+
+/// REVIEW28 B6-TS7, the other branch: a stray of a shard its home DELETED (a tombstone, `Held::Dead`)
+/// is dropped, not copied back - the copy of a deleted shard must not bring it to life. The group's
+/// heal leaves the deleted shard alone in the same pass (`a_deleted_shard_does_not_come_back`); this
+/// is the stray push's half. With `Held::Dead { .. } => true` turned into a copy, the shard is live
+/// at home again.
+#[tokio::test]
+async fn b6_ts7_a_stray_of_a_shard_its_home_deleted_is_dropped_not_copied_back() {
+    let s = Stage0::new();
+    let c = chunk(15);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    let home = p.disks[1];
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 1, 2)[1];
+    // a copy of the shard on a substitute, from before the delete
+    put_on(&s, &c, 1, sub, &c.shards[1]).await;
+    assert!(s.store.delete(home, &skey(&c, 1)).await.unwrap());
+    let r = s.pass(NOW).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted, pushed.left),
+        (0, 1, 0),
+        "the home deleted the shard: its stray is only dropped: {pushed:?}"
+    );
+    assert!(
+        read(&s, home, &c, 1).await.is_none(),
+        "the deleted shard came back through its stray"
+    );
+    let held = s.store.peek(home, vec![skey(&c, 1)]).await.unwrap();
+    assert!(
+        matches!(held[0], Held::Dead { .. }),
+        "the tombstone stays: {:?}",
+        held[0]
+    );
+    assert!(
+        read(&s, sub, &c, 1).await.is_none(),
+        "and the stray is gone"
+    );
+}
+
 #[tokio::test]
 async fn a_wrong_parity_shard_from_a_buggy_writer_is_found_and_replaced() {
     let s = Stage0::new();
@@ -1752,10 +1833,28 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
         !engine.contains(&committed[1]),
         "this server's open disk is as it sees it, not as the table says"
     );
+    // REVIEW28 B6-TS6: this compared the engine's `liveness_with` (which calls `with_own`) with
+    // `with_own` itself, so "the writers' overlay is the same" could not fail. The writers' side is
+    // `MapCache::set_overlay`, the function the liveness loop installs the overlay with: its
+    // result is what the placement of every write reads.
+    let writers = crate::s3d::placed::MapCache::new(
+        Arc::new(crate::s3d::map::MapState::load(
+            "eu1",
+            Vec::new(),
+            false,
+            None,
+        )),
+        None,
+    );
+    writers.set_overlay(ClusterView::committed(committed.clone()), &own);
     assert_eq!(
         engine,
-        view.with_own(&own),
+        writers.overlay(),
         "the writers' overlay is the same"
+    );
+    assert!(
+        !writers.overlay().contains(&committed[1]),
+        "and the writers too take this server's open disk as it sees it"
     );
 
     s.engine.set_server_maintenance(NOW + 1800);

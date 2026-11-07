@@ -374,23 +374,92 @@ async fn a_restart_in_the_middle_of_a_window_removes_its_half_written_volume_and
 }
 
 /// n33: the compaction's check places every group of the map (`Placer::all`); its async callers
-/// (the admin call, the night schedule) ran it on a runtime worker, the class of the `/health`
-/// stall e730c06a fixed. They run it on the blocking pool.
+/// (the admin call, the night schedule, the restart's resume) ran it on a runtime worker, the class
+/// of the `/health` stall e730c06a fixed. They run it on the blocking pool.
+///
+/// REVIEW28 B6-TS5: the scan read compact.rs only, did not look at `.resume_compactions(`, and
+/// passed vacuously when the calls were renamed or moved (no call found was no failure). Now it
+/// reads every file azinit compiles (the shared gate: test items and comments left out by the
+/// lexer), counts the calls it expects - may_compact once, start_compaction twice, resume_compactions
+/// once, all in compact.rs - so a renamed or moved call fails on its count, and no call of the three
+/// entry points stands outside `off_runtime(move || pg...)`.
 #[test]
 fn the_compaction_check_runs_off_the_runtime() {
-    let src = include_str!("compact.rs");
-    // test items and comments left out by the lexer (the shared source gate's reading)
-    let code = azlin_proto::pins::gate::code(src);
-    for call in [".may_compact(", ".start_compaction("] {
-        for (i, _) in code.match_indices(call) {
-            let start = code[..i].rfind('\n').map_or(0, |n| n + 1);
-            let line = &code[start..i];
-            assert!(
-                line.contains("off_runtime(move || pg") || line.trim_start() == "self",
-                "{call} called on a runtime worker: {line:?}"
-            );
+    use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
+    /// The entry points, each with a line that calls it as the production code does.
+    const CALLS: [(&str, &str); 3] = [
+        (
+            ".may_compact(",
+            "    let r = off_runtime(move || pg.may_compact(&store, &map, me, disk, now()));",
+        ),
+        (
+            ".start_compaction(",
+            "    let r = off_runtime(move || pg.start_compaction(store, &map, me, disk, now()));",
+        ),
+        (
+            ".resume_compactions(",
+            "    let r = off_runtime(move || pg.resume_compactions(&store, &map, me, now()));",
+        ),
+    ];
+    const ROOTS: &[Root] = &[Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    }];
+    /// The lines where one of the entry points is called with no `off_runtime(move || pg` before
+    /// it on its line: a call on a runtime worker.
+    fn on_the_runtime(code: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (n, line) in code.lines().enumerate() {
+            for (call, _) in CALLS {
+                for (i, _) in line.match_indices(call) {
+                    if !line[..i].contains("off_runtime(move || pg") {
+                        out.push(n + 1);
+                    }
+                }
+            }
         }
+        out
     }
+    let mut needles: Vec<Needle> = vec![Needle::spanning(
+        "a compaction entry point called on a runtime worker",
+        on_the_runtime,
+        &["    let r = pg.may_compact(&store, &map, me, disk, now());".to_string()],
+        &[CALLS[0].1.to_string()],
+    )];
+    for (call, line) in CALLS {
+        needles.push(Needle::text(
+            call,
+            &[line],
+            &["    pub fn compaction_gate(&self) {}"],
+        ));
+    }
+    gate::self_test(&needles);
+    Gate {
+        name: "n33: the compaction's check runs on the blocking pool",
+        roots: ROOTS,
+        needles,
+        allows: &[
+            Allow::exactly(
+                "iso/crates/azinit/src/s3d/pg/compact.rs",
+                ".may_compact(",
+                1,
+                "the night schedule's look, in off_runtime",
+            ),
+            Allow::exactly(
+                "iso/crates/azinit/src/s3d/pg/compact.rs",
+                ".start_compaction(",
+                2,
+                "the night schedule's start and the admin call's, each in off_runtime",
+            ),
+            Allow::exactly(
+                "iso/crates/azinit/src/s3d/pg/compact.rs",
+                ".resume_compactions(",
+                1,
+                "the restart's resume, in off_runtime",
+            ),
+        ],
+    }
+    .run();
 }
 
 /// K4-5: a compaction a restart interrupted was launched again at the first look, with no gate
