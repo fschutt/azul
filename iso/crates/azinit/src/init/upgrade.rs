@@ -601,6 +601,9 @@ pub struct SlotFacts<'a> {
     pub promoted_age: Option<u64>,
     /// The release the other slot holds; none: not recorded.
     pub other_version: Option<&'a str>,
+    /// The slot the boot menu names as the cold-boot default (`limine.conf`'s `default_entry`,
+    /// [`default_slot`]); none: it does not read.
+    pub default_slot: Option<&'a str>,
     /// The highest floor a signed manifest set (`image-floor`): no release below it runs.
     /// Absent before the first signed manifest; failed when the ESP's evidence does not read
     /// (K5: read as "no floor", a crash loop rolled back below it).
@@ -608,9 +611,11 @@ pub struct SlotFacts<'a> {
 }
 
 /// The rollback for a crash-looping s3d. Before its promotion a release falls back by a reboot
-/// (the cold-boot default is still the old slot). After it, the other slot becomes the default
-/// again only within [`ROLLBACK_WINDOW_SECS`] of the promotion and only when its release is
-/// known and not below the signed floor; otherwise the node stays.
+/// (the cold-boot default is still the old slot) - unless the boot menu names it already, a
+/// promotion that is not finished (a later record or the removal of `pending` failed): that slot
+/// is promoted as of this boot. After the promotion, the other slot becomes the default again only
+/// within [`ROLLBACK_WINDOW_SECS`] of it and only when its release is known and not below the
+/// signed floor; otherwise the node stays.
 pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
     let cur = f.cur;
     if let Some(age) = f
@@ -622,16 +627,28 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
              slots)"
         ));
     }
-    if f.pending == Some(cur) {
+    // A pending slot is rolled back by a reboot: the cold-boot default is still the other slot. Not
+    // when the menu names this slot already: the promotion flips the menu FIRST and removes `pending`
+    // LAST (73183c5c, B7-11), and a record or the removal that failed leaves both for the thread's
+    // next try - a reboot then boots the crash-looping slot again and spends the quiet period.
+    // That slot was made the default during this boot, so it is a promoted slot as of just now, and
+    // the other slot becomes the default again (X-DELTA-NODE-INIT-10).
+    let half_promoted = f.pending == Some(cur) && f.default_slot == Some(cur);
+    if f.pending == Some(cur) && !half_promoted {
         return Rollback::Reboot;
     }
+    let promoted_age = if half_promoted {
+        Some(0)
+    } else {
+        f.promoted_age
+    };
     let other = other_slot(cur);
     if !f.other_bootable {
         return Rollback::Stay(format!(
             "slot {other} holds no kernel: nothing to roll back to"
         ));
     }
-    match f.promoted_age {
+    match promoted_age {
         None => {
             return Rollback::Stay(format!(
                 "no record of when slot {cur} was promoted: no automatic switch to slot {other}"
@@ -796,6 +813,10 @@ pub fn crash_loop_rollback(reason: RollbackWhy) -> Option<sys::Power> {
         },
         Err(why) => Read::Failed(why),
     };
+    // the menu's default: a pending slot the menu names already is half promoted
+    let menu_default = std::fs::read_to_string(limine_conf())
+        .ok()
+        .and_then(|text| default_slot(&text));
     let decision = rollback_decision(&SlotFacts {
         pending: pending.as_deref(),
         cur: &cur,
@@ -803,6 +824,7 @@ pub fn crash_loop_rollback(reason: RollbackWhy) -> Option<sys::Power> {
         last_rollback_age,
         promoted_age: promoted_age(&esp, &cur, now),
         other_version: other_version.as_deref(),
+        default_slot: menu_default,
         signed_floor: signed_floor.as_ref().map(String::as_str),
     });
     let record = |to: &str| -> Result<(), String> {
@@ -1029,10 +1051,14 @@ fn record_evidence_with(esp: &Path, rw: &EspRw) -> Result<(), String> {
     std::fs::remove_file(&p).map_err(|e| e.to_string())
 }
 
+/// The boot menu on the ESP: the cold-boot default is its `default_entry:` line.
+fn limine_conf() -> PathBuf {
+    Path::new(ESP_MOUNT).join("boot/limine/limine.conf")
+}
+
 /// Makes `slot` the cold-boot default in limine.conf and clears the pending promotion.
 fn promote(esp: &Path, slot: &str) -> Result<(), String> {
-    let conf = Path::new(ESP_MOUNT).join("boot/limine/limine.conf");
-    promote_with(&conf, esp, slot, &ESP)
+    promote_with(&limine_conf(), esp, slot, &ESP)
 }
 
 /// [`promote`] of the limine.conf at `conf`, `rw` holding the ESP read-write ([`ESP`]; a fake in
@@ -1048,6 +1074,19 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
         .and_then(|_| crate::util::durable::DurableFile::new(esp.join("pending")).remove());
     drop(hold);
     r.map_err(|e| e.to_string())
+}
+
+/// The slot a limine.conf's `default_entry:` names: slot a is the first entry, b the second
+/// ([`default_entry_text`]); none for any other number, no such line or text that is no number.
+fn default_slot(conf: &str) -> Option<&'static str> {
+    let value = conf
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix("default_entry:"))?;
+    match value.trim() {
+        "1" => Some("a"),
+        "2" => Some("b"),
+        _ => None,
+    }
 }
 
 /// The text of the limine.conf at `conf` with `slot` as its default entry; an error when `slot` is
@@ -1090,8 +1129,7 @@ fn default_entry_text(conf: &Path, slot: &str) -> Result<String, String> {
 /// was never applied and the release floor stayed behind. Now `pending` stays until every record
 /// is written; the thread tries the whole again, and so does the next boot, which finds it.
 fn promote_and_record(esp: &Path, slot: &str, version: &str) -> Result<(), String> {
-    let conf = Path::new(ESP_MOUNT).join("boot/limine/limine.conf");
-    promote_and_record_with(&conf, esp, slot, version, &ESP)
+    promote_and_record_with(&limine_conf(), esp, slot, version, &ESP)
 }
 
 /// [`promote_and_record`] of the limine.conf at `conf`, `rw` holding the ESP read-write.
@@ -1310,6 +1348,7 @@ mod tests {
             last_rollback_age: None,
             promoted_age: Some(3600),
             other_version: Some("1.2.0"),
+            default_slot: None,
             signed_floor: Read::Found("1.1.0"),
         }
     }
@@ -1360,6 +1399,88 @@ mod tests {
             ..pending
         };
         assert!(matches!(rollback_decision(&again), Rollback::Stay(_)));
+    }
+
+    /// X-DELTA-NODE-INIT-10: since 73183c5c the promotion flips the menu FIRST and clears `pending`
+    /// LAST, so for as long as a later record fails (the ESP busy, an FAT error) or the removal does -
+    /// the thread retries at 60 s, 120 s, ... up to an hour - `pending` names a slot the menu already
+    /// boots. A crash loop in that window was rolled back by `Reboot`: "rebooting into the default
+    /// slot", which is the crash-looping one, a `rollback` record, the 24 h quiet period spent, and the
+    /// next crash loop `Stay`. The slot the menu names is a promoted slot as of this boot's promotion, and
+    /// the other slot becomes the default again. The facts are those of the real files of a promotion
+    /// whose evidence record fails (the b7_11 test's), read as `crash_loop_rollback` reads them.
+    #[test]
+    fn x_delta_node_init_10_a_pending_slot_the_menu_names_already_is_switched_away_from_not_rebooted_into(
+    ) {
+        for (text, want) in [
+            ("default_entry: 1\n", Some("a")),
+            ("default_entry: 2\n", Some("b")),
+            ("  default_entry:2\ntimeout: 5\n", Some("b")),
+            ("default_entry: 3\n", None),
+            ("default_entry: b\n", None),
+            ("timeout: 5\n", None),
+            ("", None),
+        ] {
+            assert_eq!(default_slot(text), want, "{text:?}");
+        }
+        assert_eq!(
+            default_slot(include_str!("../../../../image/limine.conf")),
+            Some("a"),
+            "the image's menu boots slot a until a promotion says otherwise"
+        );
+        // a promotion whose last record fails: the menu names b, pending names b, the promotion is recorded
+        let d = tempfile::tempdir().unwrap();
+        let conf = d.path().join("limine.conf");
+        std::fs::write(&conf, include_str!("../../../../image/limine.conf")).unwrap();
+        std::fs::write(d.path().join("pending"), "b\n1.3.0\n").unwrap();
+        std::fs::write(d.path().join(PENDING_EVIDENCE), b"{ not json").unwrap();
+        promote_and_record_with(&conf, d.path(), "b", "1.3.0", &ESP_QUIET).unwrap_err();
+        let menu = default_slot(&std::fs::read_to_string(&conf).unwrap());
+        assert_eq!(menu, Some("b"));
+        let facts = SlotFacts {
+            pending: Some("b"),
+            cur: "b",
+            other_bootable: true,
+            last_rollback_age: None,
+            promoted_age: promoted_age(d.path(), "b", crate::util::now()),
+            other_version: Some("1.2.0"),
+            default_slot: menu,
+            signed_floor: Read::Absent,
+        };
+        assert!(facts.promoted_age.is_some(), "the promotion was recorded");
+        assert_eq!(
+            rollback_decision(&facts),
+            Rollback::SwitchTo("a".into()),
+            "the menu boots this slot already: a reboot would boot it again"
+        );
+        // without the record of the promotion (it was the record that failed) the slot is promoted as of now
+        let unrecorded = SlotFacts {
+            promoted_age: None,
+            ..facts.clone()
+        };
+        assert_eq!(
+            rollback_decision(&unrecorded),
+            Rollback::SwitchTo("a".into())
+        );
+        // the menu still names the other slot, or does not read: a pending slot is a reboot, as before
+        for default_slot in [Some("a"), None] {
+            let f = SlotFacts {
+                default_slot,
+                ..facts.clone()
+            };
+            assert_eq!(rollback_decision(&f), Rollback::Reboot, "{default_slot:?}");
+        }
+        // the quiet period holds for the half-promoted slot too, and so does the rest of the rules
+        let again = SlotFacts {
+            last_rollback_age: Some(3600),
+            ..facts.clone()
+        };
+        assert!(matches!(rollback_decision(&again), Rollback::Stay(_)));
+        let alone = SlotFacts {
+            other_bootable: false,
+            ..facts
+        };
+        assert!(matches!(rollback_decision(&alone), Rollback::Stay(_)));
     }
 
     #[test]
@@ -1489,6 +1610,7 @@ mod tests {
         assert_eq!(promoted_age(dir.path(), "b", 5600), Some(0), "just now");
         let facts = SlotFacts {
             pending: None,
+            default_slot: None,
             cur: "b",
             other_bootable: true,
             last_rollback_age: None,
