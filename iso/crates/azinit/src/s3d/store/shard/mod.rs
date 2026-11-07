@@ -1212,7 +1212,11 @@ impl ShardStore {
     /// row gone), so it reads as missing and its group's digest drops it, and wakes the PG
     /// engine ([`ShardStore::damaged`]) to rebuild it.
     async fn take_out(&self, d: &ShardDisk, key: &ShardKey, entry: &Entry) {
-        match self.forget(d.id, key, Some(entry.blake3)).await {
+        let place = (entry.volume, entry.offset);
+        match self
+            .forget_at(d.id, key, Some(entry.blake3), place)
+            .await
+        {
             Ok(true) => self.damaged.notify_one(),
             Ok(false) => {}
             Err(e) => crate::event!(
@@ -1311,7 +1315,23 @@ impl ShardStore {
         key: &ShardKey,
         blake3: Option<[u8; 32]>,
     ) -> io::Result<bool> {
-        self.take_shard_out(disk, key, blake3, false).await
+        self.take_shard_out(disk, key, blake3, false, None).await
+    }
+
+    /// [`ShardStore::forget`] for a shard found bad at a place: `at` is its needle's (volume,
+    /// offset), as the scrub's finding and the read that failed know them. Only the needle there
+    /// is voided. A late forget used to find a live row under the same key and hash and void it,
+    /// though it was the good copy a rebuild had written meanwhile (REVIEW28 B6-5); it finds the
+    /// row has moved now and answers false.
+    pub async fn forget_at(
+        &self,
+        disk: u32,
+        key: &ShardKey,
+        blake3: Option<[u8; 32]>,
+        at: (u32, u64),
+    ) -> io::Result<bool> {
+        self.take_shard_out(disk, key, blake3, false, Some(at))
+            .await
     }
 
     /// A stray copy of the shard under `key` on disk `disk` whose home holds the same bytes now
@@ -1323,7 +1343,8 @@ impl ShardStore {
         key: &ShardKey,
         blake3: [u8; 32],
     ) -> io::Result<bool> {
-        self.take_shard_out(disk, key, Some(blake3), true).await
+        self.take_shard_out(disk, key, Some(blake3), true, None)
+            .await
     }
 
     async fn take_shard_out(
@@ -1332,6 +1353,7 @@ impl ShardStore {
         key: &ShardKey,
         blake3: Option<[u8; 32]>,
         moved: bool,
+        at: Option<(u32, u64)>,
     ) -> io::Result<bool> {
         let d = self
             .disk(disk)
@@ -1345,6 +1367,7 @@ impl ShardStore {
             key: *key,
             blake3,
             moved,
+            at,
             permit,
             reply,
         })

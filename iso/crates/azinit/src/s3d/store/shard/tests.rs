@@ -1682,6 +1682,56 @@ async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_d
     assert!(store.is_failed(2));
 }
 
+/// REVIEW28 B6-5: `forget` was keyed by (shard key, hash), not by the place its caller found the
+/// shard bad at. The deep scrub scans a volume for minutes and acts on its findings afterwards; a
+/// client read of the same rotted shard took it out meanwhile and the engine rebuilt it on the same
+/// home (the same bytes, the same hash, a new needle), and the scrub's forget found the new live row
+/// with the same hash and voided the good copy. `forget_at` carries the place: the needle the
+/// caller found bad is voided, a row that has moved is left alone. RED by reasoning: `forget_at`
+/// does not exist on the old code, whose forget voided whatever was live under the key and hash.
+#[tokio::test]
+async fn b6_5_a_late_forget_does_not_void_the_good_copy_that_replaced_the_bad_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(130);
+    let key = skey(c, 0);
+    put(&store, 1, c, 0, 5_000).await;
+    let bad = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    // a read found it bad and took it out; the engine rebuilt the same bytes at a new place
+    assert!(store.forget(1, &key, Some(bad.blake3)).await.unwrap());
+    put(&store, 1, c, 0, 5_000).await;
+    let good = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    assert_eq!(good.blake3, bad.blake3, "setup: the same bytes");
+    assert_ne!(
+        (good.volume, good.offset),
+        (bad.volume, bad.offset),
+        "setup: a new place"
+    );
+    // the scrub's late forget names the place it found the bad one at
+    let late = store
+        .forget_at(1, &key, Some(bad.blake3), (bad.volume, bad.offset))
+        .await
+        .unwrap();
+    assert!(
+        !late,
+        "a forget aimed at a needle that is gone voided the copy that replaced it"
+    );
+    let (_, got) = store
+        .get(Some(1), &key, None)
+        .await
+        .expect("the good copy is still live");
+    assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
+    // aimed at the live needle it voids it
+    assert!(store
+        .forget_at(1, &key, Some(good.blake3), (good.volume, good.offset))
+        .await
+        .unwrap());
+    assert!(matches!(
+        store.get(Some(1), &key, None).await,
+        Err(GetError::Missing)
+    ));
+}
+
 /// REVIEW28 B6-10: `lookup` got a 5 s deadline (R32), the other readers of a disk's index - the
 /// digests, a listing, a peek, the volumes, the live bytes - took the same one connection with no
 /// deadline: a disk that hangs on a page-in left the engine's loop and the scrub's passes standing

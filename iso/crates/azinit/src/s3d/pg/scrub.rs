@@ -414,7 +414,12 @@ pub async fn step(
     .map_err(io::Error::other)??;
     out.needles = needles;
     for f in &findings {
-        match store.forget(disk, &f.key, Some(f.blake3)).await {
+        // at the place the scan found it bad: a shard rebuilt at a new place meanwhile is the good
+        // copy and stays (REVIEW28 B6-5)
+        match store
+            .forget_at(disk, &f.key, Some(f.blake3), (f.volume, f.offset))
+            .await
+        {
             Ok(true) => out.forgotten = out.forgotten.saturating_add(1),
             Ok(false) => {}
             Err(e) => crate::event!(

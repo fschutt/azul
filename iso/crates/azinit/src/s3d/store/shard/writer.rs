@@ -54,6 +54,10 @@ pub(super) enum Job {
         key: ShardKey,
         blake3: Option<[u8; 32]>,
         moved: bool,
+        /// The place its caller found it bad at, (volume, offset): only the needle there is
+        /// voided. A shard taken out and written again meanwhile is the good copy, at a new place
+        /// (REVIEW28 B6-5). None: whichever row is live under the key.
+        at: Option<(u32, u64)>,
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
@@ -345,10 +349,11 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                 key,
                 blake3,
                 moved,
+                at,
                 permit,
                 reply,
             } => {
-                let r = forget(st, &live, &killed, &key, blake3, moved, &mut voided);
+                let r = forget(st, &live, &killed, &key, blake3, moved, at, &mut voided);
                 if let Ok(Some(change)) = &r {
                     changes.push(change.clone());
                     killed.insert(key);
@@ -727,6 +732,7 @@ fn forget_volume(st: &mut WriterState, volume: u32) -> io::Result<u64> {
 /// volume once, [`Voided`]) and returns the change that drops its row with the batch's changes
 /// ([`Change::Forget`]); none when no such shard is live. A shard this batch put or deleted is
 /// left alone (the caller saw an older state).
+#[allow(clippy::too_many_arguments)]
 fn forget(
     st: &mut WriterState,
     live: &HashMap<ShardKey, Entry>,
@@ -734,6 +740,7 @@ fn forget(
     key: &ShardKey,
     blake3: Option<[u8; 32]>,
     moved: bool,
+    at: Option<(u32, u64)>,
     voided: &mut Vec<Voided>,
 ) -> io::Result<Option<Change>> {
     if live.contains_key(key) || killed.contains(key) {
@@ -743,6 +750,11 @@ fn forget(
         return Ok(None);
     };
     if blake3.is_some_and(|b| b != e.blake3) {
+        return Ok(None);
+    }
+    // the shard the caller found bad lay at `at`; one live elsewhere is a later write of the same
+    // bytes (a rebuild after the bad one was taken out), and is the good copy
+    if at.is_some_and(|place| place != (e.volume, e.offset)) {
         return Ok(None);
     }
     let path = volume_path(&st.dir, e.volume);
