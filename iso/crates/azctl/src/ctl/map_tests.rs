@@ -1553,3 +1553,101 @@ async fn k5_unreadable_counts_are_errors_not_zero() {
         "K5: paying customers read as {customers:?}"
     );
 }
+
+// ---- X-DELTA-OPS-CMD-19: the epoch is kept before it is published ---------------------------------
+
+/// REVIEW28-delta X-DELTA-OPS-CMD-19: `publish_keeping` published the epoch and only then kept its
+/// copy on this computer, so a process that ended between the two (or a publish whose answer was
+/// lost) left an epoch the servers hold and no record of it anywhere - the hole WO-9 was meant to
+/// close. Here the publish fails with no answer (HTTP 500: it may have applied): the copy was kept
+/// first and stays, because the epoch may be published.
+#[test]
+fn x_delta_ops_cmd_19_an_epoch_is_kept_before_it_is_published_and_stays_when_the_answer_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    let fail = super::faulty_db_tests::fail_from("insert into cluster_maps", 0);
+    super::faulty_db_tests::with_faulty_db(dir.path(), "trial", &vars, fail, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (key, _) = map::key_init(&ctl, "trial").await.unwrap();
+        let seed = Seed([7; 32]);
+        let mut d = draft_with_server(&seed);
+        let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
+        map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+        for k in d.map.disks.iter_mut() {
+            k.state = DiskState::In;
+        }
+        let row = key.sign(&d.map.clone()).unwrap();
+        let e = map::publish_keeping(&ctl, "trial", &row)
+            .await
+            .expect_err("the publish got no answer");
+        assert!(format!("{e:#}").contains("cluster_maps"), "{e:#}");
+        let kept = map::kept_record("trial", &row.cluster, row.epoch).expect(
+            "X-DELTA-OPS-CMD-19: the copy of an epoch that may be published was not kept first",
+        );
+        assert_eq!(
+            (kept.hash.as_str(), kept.sig.as_str()),
+            (row.hash.as_str(), row.sig.as_str())
+        );
+    });
+}
+
+/// The other half: a publish the database REFUSED (the epoch exists) changed nothing, so the copy
+/// of an epoch that was never published goes, and a record of an epoch published earlier - the
+/// one this computer kept when it published - comes back as it was.
+#[test]
+fn x_delta_ops_cmd_19_a_refused_publish_drops_its_copy_and_brings_back_the_earlier_record() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").expect("the map key");
+        let (published, _) = map::published(&ctl, "trial", "eu1")
+            .await
+            .unwrap()
+            .expect("published");
+        let same_epoch = key.sign(&first).unwrap();
+        assert_eq!(same_epoch.epoch, published.epoch, "setup: the same epoch");
+        // no record before: none after a refusal
+        let e = map::publish_keeping(&ctl, "trial", &same_epoch)
+            .await
+            .expect_err("the epoch is published already");
+        assert!(format!("{e:#}").contains("publish epoch"), "{e:#}");
+        assert!(
+            map::kept_record("trial", "eu1", published.epoch).is_none(),
+            "the copy of a publish that changed nothing was left behind"
+        );
+        // a record of the published epoch (kept when this computer published it) stays as it was
+        map::keep_record("trial", &published).unwrap();
+        let mut other = same_epoch.clone();
+        other.hash = "another body, the same epoch".into();
+        map::publish_keeping(&ctl, "trial", &other)
+            .await
+            .expect_err("refused");
+        let back = map::kept_record("trial", "eu1", published.epoch).expect("the record stays");
+        assert_eq!(
+            (back.hash.as_str(), back.sig.as_str()),
+            (published.hash.as_str(), published.sig.as_str()),
+            "the refused row's copy replaced the record of the epoch that is published"
+        );
+    });
+}
+
+/// A publish that works keeps its copy (the epoch it published, not an earlier stale one).
+#[test]
+fn x_delta_ops_cmd_19_a_publish_that_works_keeps_the_row_it_published() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").expect("the map key");
+        let next = key.sign(&first.successor(1_790_000_000)).unwrap();
+        // a stale record of that epoch (an earlier run that ended between the copy and the publish)
+        let mut stale = next.clone();
+        stale.hash = "an unpublished body".into();
+        map::keep_record("trial", &stale).unwrap();
+        let warning = map::publish_keeping(&ctl, "trial", &next).await.unwrap();
+        assert_eq!(warning, None);
+        let kept = map::kept_record("trial", "eu1", next.epoch).expect("kept");
+        assert_eq!(
+            kept.hash, next.hash,
+            "the record is the row that was published"
+        );
+    });
+}

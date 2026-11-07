@@ -532,7 +532,7 @@ fn x_delta_ops_cmd_25_the_moderation_key_is_not_made_over_one_that_did_not_read(
         ctl: Ctl::with_token("libsql://127.0.0.1:1?tls=0", None, "trial"),
         env: "trial".into(),
         cfg: super::super::config::CtlConfig::default(),
-        http: reqwest::Client::new(),
+        http: super::super::testing::http_client(),
         down_secs: azlin_proto::units::Secs::new(30),
     };
     let name = secret_name("trial", "moderation-key");
@@ -634,13 +634,11 @@ fn x_delta_ops_cmd_25_the_map_key_is_not_made_over_one_that_did_not_read() {
         store.lock_up_item(Some(&name));
         let e = super::super::map::key_init(&ctl, "trial")
             .await
-            .err()
-            .expect("X-DELTA-OPS-CMD-25: a map key that did not read was taken for none");
+            .expect_err("X-DELTA-OPS-CMD-25: a map key that did not read was taken for none");
         assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
         let e = super::super::map::key_rotate(&ctl, "trial")
             .await
-            .err()
-            .expect("a rotation of a key that did not read");
+            .expect_err("a rotation of a key that did not read");
         assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
         store.lock_up_item(None);
         assert_eq!(store.held(&name).as_deref(), Some(kept.as_str()));
@@ -670,7 +668,7 @@ fn x_delta_ops_cmd_25_a_jwt_seed_that_did_not_read_is_not_no_seed() {
     assert!(jwt_seed_read("trial").unwrap().is_some());
     assert!(Ctl::connect(&cfg, "trial").is_ok());
     store.lock_up_item(Some(&name));
-    let e = jwt_seed_read("trial").err().expect("not read");
+    let e = jwt_seed_read("trial").expect_err("not read");
     assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
     let e = Ctl::connect(&cfg, "trial")
         .err()

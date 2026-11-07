@@ -1370,15 +1370,38 @@ pub fn keep_record(env: &str, row: &MapRow) -> anyhow::Result<()> {
 /// Publishes `row` and keeps it on this computer (REVIEW28 WO-9): every epoch a restored control
 /// database may need again comes from here. The warning, when the copy could not be kept; the
 /// epoch stands published either way.
+///
+/// The copy is kept FIRST, then the epoch is published (stash, publish, drop; X-DELTA-OPS-CMD-19):
+/// kept after the publish, a process that ended between the two left an epoch the servers hold and
+/// no computer's record of it - the very hole the copy exists to close. A publish the database
+/// refused changed nothing, so the copy goes (what stood before it, a record of an epoch published
+/// earlier, comes back); one whose answer did not come may have been published, so its copy stays.
 pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Result<Option<String>> {
-    publish(ctl, row).await?;
-    Ok(keep_record(env, row).err().map(|e| {
-        format!(
-            "epoch {} was not kept in {}: {e:#}",
-            row.epoch,
-            records_dir(env).display()
-        )
-    }))
+    let path = record_path(env, &row.cluster, row.epoch);
+    let previous = std::fs::read(&path).ok();
+    let kept = keep_record(env, row);
+    match publish_raw(ctl, row).await {
+        Ok(()) => Ok(kept.err().map(|e| {
+            format!(
+                "epoch {} was not kept in {}: {e:#}",
+                row.epoch,
+                records_dir(env).display()
+            )
+        })),
+        Err(e) => {
+            if kept.is_ok() && !azlin_proto::outcome::MayHaveApplied::may_have_applied(&e) {
+                match previous {
+                    Some(bytes) => {
+                        let _ = super::config::write_private(&path, &bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            Err(refused_publish(row, &e))
+        }
+    }
 }
 
 /// What a map key rotation did: the new key, the epoch signed again with it (none: no map was
