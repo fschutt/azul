@@ -778,6 +778,9 @@ pub fn flash(
 
     let ip = server.ip();
     check_disks(boot, disks)?;
+    // nothing starts for a run that was told to stop (REVIEW28 RF31): not the wait, not a copy, and
+    // least of all the script that formats the disks
+    crate::ctx::checkpoint()?;
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
     let remote = format!(
         "{} bash -s -- /tmp/azlin-image.img.zst /tmp/node.toml {}",
@@ -824,7 +827,8 @@ pub fn flash(
         String::new()
     };
     say!("waiting for the rescue system on {ip} ...");
-    wait_ssh(ip, 600)?;
+    wait_ssh(ip, Secs::new(600))?;
+    crate::ctx::checkpoint()?;
     copy_image
         .args(&opts)
         .arg(image)
@@ -883,6 +887,7 @@ pub fn flash(
             }
         }
     }
+    crate::ctx::checkpoint()?;
     copy_toml
         .args(&opts)
         .arg(toml_path)
@@ -897,6 +902,8 @@ pub fn flash(
         "scp node.toml failed{why}{}",
         tools::said(&sent)
     );
+    // the last place to give up: past it the script formats disks
+    crate::ctx::checkpoint()?;
     provision.args(&opts).arg(format!("root@{ip}")).arg(&remote);
     // the script goes on ssh's stdin, which `bash -s` reads; its output is the person's (or the
     // GUI's log) while it runs
@@ -1878,7 +1885,7 @@ async fn provision_steps(
     anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
     // the question may have waited for hours: the run goes on only while its lease is its own,
     // here and before each step that cannot be taken back
-    operation::still(op)?;
+    operation::checkpoint(op)?;
     // the server is claimed again on what the destructive calls below act on: the plan's read
     // may be minutes old
     let claim = resolve_server(
@@ -1901,7 +1908,7 @@ async fn provision_steps(
             o.server
         ));
     }
-    operation::still(op)?;
+    operation::checkpoint(op)?;
     let box_key = ctl.block_key(&block.name)?;
     let net = server_net(api, &provider, &server, &ip, o.ipv6.as_deref()).await;
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
@@ -2004,14 +2011,14 @@ async fn provision_steps(
         node.id,
         toml_path.display()
     );
-    operation::still(op)?;
+    operation::checkpoint(op)?;
     let rescue = boot_rescue(api, &provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     let detail = format!("{name}: {} rescue + reset", claim.words());
     if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
         a.warnings.push(w);
     }
-    operation::still(op)?;
+    operation::checkpoint(op)?;
     let boot_args = super::profiles::get(&target)?.boot_args;
     let unverified = flash(
         &claim,
@@ -2037,7 +2044,7 @@ async fn provision_steps(
         boot.device
     ));
     p.next(format!("azctl status {}", block.name));
-    operation::still(op)?;
+    operation::checkpoint(op)?;
     let (probe, pin) = health_probe(&hostname, &ip, &tls, has_cert(ctl, &block).await);
     say!("provisioned; waiting for {probe} ...");
     wait_health_at(&probe, pin, 600).await?;
@@ -2065,11 +2072,19 @@ fn gateway_of(ip: &str) -> String {
     ip.to_string()
 }
 
-fn wait_ssh(ip: &str, secs: u64) -> anyhow::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+fn wait_ssh(ip: &str, wait: Secs) -> anyhow::Result<()> {
+    wait_port(ip, 22, "SSH", wait)
+}
+
+/// Waits up to `wait` for `ip:port` to accept a connection (`what` is the service, for the words).
+/// Each try is a place to give up ([`crate::ctx::checkpoint`]): no connection is opened for a run
+/// that was told to stop, and the wait between two ends at once with it.
+fn wait_port(ip: &str, port: u16, what: &str, wait: Secs) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait.get());
     while std::time::Instant::now() < deadline {
+        crate::ctx::checkpoint()?;
         if std::net::TcpStream::connect_timeout(
-            &format!("{ip}:22").parse()?,
+            &format!("{ip}:{port}").parse()?,
             std::time::Duration::from_secs(3),
         )
         .is_ok()
@@ -2078,10 +2093,10 @@ fn wait_ssh(ip: &str, secs: u64) -> anyhow::Result<()> {
         }
         // a cancelled run stops waiting at once, not after the minutes it would have waited
         if crate::ctx::sleep_blocking(std::time::Duration::from_secs(5)) {
-            anyhow::bail!("cancelled while waiting for SSH on {ip}");
+            anyhow::bail!("cancelled while waiting for {what} on {ip}");
         }
     }
-    anyhow::bail!("no SSH on {ip} after {secs} s")
+    anyhow::bail!("no {what} on {ip} after {} s", wait.get())
 }
 
 /// `node reset <node> [--hard]`: a reset (software, or hardware) at the provider whose server has
@@ -2344,7 +2359,7 @@ async fn replace_held(
     // membership change (old out, new in) once the new row fills the slot again (RC12). M11: the
     // old node keeps the block's box key; the block gets a new one before the newcomer. Until
     // the removal is written the old node is the node: a stop before it undrains it again.
-    let removed = match operation::still(op) {
+    let removed = match operation::checkpoint(op) {
         Ok(()) => fence.remove_under(ctl, &mut p, op).await,
         Err(e) => Err(e),
     };
@@ -3918,7 +3933,7 @@ async fn bucket_move_held(
         let mut total = PassStats::default();
         let mut since: Option<i64> = None;
         for pass in 1..=MOVE_MAX_PASSES {
-            op.still()?;
+            op.checkpoint()?;
             let began = server_time(&http, &sc).await;
             let p = copy_pass(&http, &sc, &dc, since, None, &mark, Some(op)).await?;
             say!(
@@ -3943,13 +3958,13 @@ async fn bucket_move_held(
         // The freeze's time is the source's, read before it begins (a late write counts from it).
         // A node replaced by an older release meanwhile holds it (nothing switched yet).
         wait_move_protocol(ctl, &both, &names).await?;
-        op.still()?;
+        op.checkpoint()?;
         let freeze_at = server_time(&http, &sc).await;
         let value = azlin_proto::control::bucket_freeze_value(src.id, freeze_at);
         frozen_value = Some(value.clone());
         ctl.node_config_set(&freeze_knob, &value).await?;
         tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
-        op.still()?;
+        op.checkpoint()?;
         let p = copy_pass(&http, &sc, &dc, since, None, &mark, Some(op)).await?;
         say!(
             "  final pass (writes paused): {} copied, {} deleted, {} deleted on {} meanwhile",
@@ -5166,3 +5181,7 @@ mod create_tests;
 #[cfg(test)]
 #[path = "fleet_labelled_tests.rs"]
 mod labelled_tests;
+
+#[cfg(test)]
+#[path = "fleet_cancel_tests.rs"]
+mod cancel_tests;

@@ -274,3 +274,21 @@ fn a_child_finds_programs_in_the_homebrew_folders_too() {
         );
     }
 }
+
+/// RF31 (library half): a place where a command may give up. Free while the run goes on, an error
+/// once its cancel flag is set - and only that run's: another run's flag does not stop this one.
+#[test]
+fn a_checkpoint_is_free_until_the_run_is_cancelled_and_then_an_error() {
+    let (first, _out, _err) = io();
+    let cancel = first.cancel.clone();
+    let (_run, entered) = begin(first);
+    checkpoint().expect("a running run");
+    cancel.store(true, Ordering::Relaxed);
+    let e = checkpoint().expect_err("a cancelled run");
+    assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+    // another run, in the same process, is not cancelled by it
+    drop(entered);
+    let (other, _o, _e) = io();
+    let (_run2, _entered2) = begin(other);
+    checkpoint().expect("another run goes on");
+}

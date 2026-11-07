@@ -537,13 +537,13 @@ async fn drain_held(
         );
         for (b, dst) in &plan {
             // between buckets: a run whose lease went to another stops before the next move
-            operation::still(op)?;
+            operation::checkpoint(op)?;
             fleet::bucket_move(ctl, &b.name, &dst.name, false, true).await?;
         }
     }
     if finish {
         for (b, (old, _)) in pending_here {
-            operation::still(op)?;
+            operation::checkpoint(op)?;
             let to = ctl
                 .buckets(None)
                 .await?
@@ -1122,7 +1122,7 @@ async fn node_move_held(
     );
     anyhow::ensure!(confirm(&format!("{}?", a.summary), o.yes)?, "cancelled");
     // the question may have waited for hours
-    operation::still(op)?;
+    operation::checkpoint(op)?;
     let mut p = out::Progress::new();
     // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
     let drained = match admin_post(ops, &n, "/admin/drain", serde_json::json!({})).await {
@@ -1176,7 +1176,7 @@ async fn node_move_held(
     let ip = ready.ip.clone();
     // the nodes row is the move's point of no return: it changes only while the lease is this
     // run's (a stalled run that another took over writes nothing)
-    p.check(operation::still(op))?;
+    p.check(operation::checkpoint(op))?;
     // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll (signed,
     // AZLINSEC17 fix 5: a node row no generation signed is refused)
     let r = ctl

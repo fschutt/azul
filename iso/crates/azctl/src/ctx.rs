@@ -557,6 +557,22 @@ pub fn cancelled() -> bool {
     current().cancel.load(Ordering::Relaxed)
 }
 
+/// A place where a command may give up: an error once the run was asked to stop, none before.
+/// The driver ([`block_on_value`]) drops a command's future at its next await, which a change in
+/// the middle of an external step must not suffer; a change that asks here before each step
+/// (`fleet::flash` before every copy and before the script, `wait_ssh` at each try) stops at a
+/// boundary it can describe, and never starts a step it was told not to (REVIEW28 RF31, library
+/// half).
+///
+/// # Errors
+/// The run was cancelled.
+pub fn checkpoint() -> anyhow::Result<()> {
+    if cancelled() {
+        anyhow::bail!("cancelled");
+    }
+    Ok(())
+}
+
 /// Waits `d`, or less when the run is cancelled meanwhile: `true` when it was.
 pub async fn sleep(d: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + d;

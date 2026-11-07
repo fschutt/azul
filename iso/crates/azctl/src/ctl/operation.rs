@@ -249,6 +249,17 @@ impl Operation {
         }
     }
 
+    /// [`Operation::still`] and [`crate::ctx::checkpoint`] in one: the place a step ends and the
+    /// next, destructive one begins. The run goes on only while the lease is its own and nobody
+    /// asked it to stop (REVIEW28 RF22, RF31).
+    ///
+    /// # Errors
+    /// The lease was lost, or the run was cancelled.
+    pub fn checkpoint(&self) -> anyhow::Result<()> {
+        self.still()?;
+        crate::ctx::checkpoint()
+    }
+
     /// The proof a destructive step takes: one transaction that reads the lease row (this run's
     /// holder, not ended, by the database's clock) and each of `checks` (a condition, and what is
     /// said when it does not hold), writing nothing. Nothing destructive happens on any other
@@ -316,6 +327,18 @@ pub fn still(op: Option<&Operation>) -> anyhow::Result<()> {
     match op {
         Some(op) => Ok(op.still()?),
         None => Ok(()),
+    }
+}
+
+/// [`Operation::checkpoint`] of a run that holds one; a plan holds no lease and still honours
+/// the cancel.
+///
+/// # Errors
+/// The loss of the lease, in words, or the cancel.
+pub fn checkpoint(op: Option<&Operation>) -> anyhow::Result<()> {
+    match op {
+        Some(op) => op.checkpoint(),
+        None => crate::ctx::checkpoint(),
     }
 }
 

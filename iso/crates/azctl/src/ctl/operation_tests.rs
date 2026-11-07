@@ -108,6 +108,35 @@ fn c1_1_a_run_stopped_for_the_length_of_its_lease_is_lost_before_its_renewal_say
     });
 }
 
+/// RF22/RF31: the boundary between two steps asks both questions at once - is the lease still this
+/// run's, was the run told to stop - through the function the step loops call
+/// (`operation::checkpoint`, with a lease or, for a plan, without one). The old boundary asked the
+/// first only, so a cancelled change went on to its next destructive step.
+#[test]
+fn rf31_the_boundary_between_two_steps_asks_for_the_lease_and_for_the_cancel() {
+    with_db(|ctl| async move {
+        let op = Operation::begin(&ctl, OpKind::NodeProvision, "n7")
+            .await
+            .unwrap();
+        super::checkpoint(Some(&op)).expect("a run that holds its lease and goes on");
+        super::checkpoint(None).expect("a plan that goes on");
+        // the lease lost: the loss, in words (the question that was asked before)
+        op.stalled_for_test(OpKind::NodeProvision.ttl());
+        let e = super::checkpoint(Some(&op)).expect_err("a stalled run");
+        assert!(format!("{e:#}").contains("stopped for longer"), "{e:#}");
+        // the cancel: a run that holds its lease and was told to stop, and a plan
+        op.stalled_for_test(Secs::new(0));
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        io.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (_run, entered) = crate::ctx::begin(io);
+        let e = super::checkpoint(Some(&op)).expect_err("a cancelled run");
+        assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+        assert!(super::checkpoint(None).is_err(), "a plan stops too");
+        drop(entered);
+        op.end().await;
+    });
+}
+
 /// `own` is the database's answer, not the flag a task sets: another run took the lease while
 /// this one's flag still says it holds it, and the proof is refused; the same run's proof holds.
 #[test]
