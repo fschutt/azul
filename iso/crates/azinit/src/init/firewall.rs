@@ -15,10 +15,18 @@
 //! Output is not filtered. The listeners bind 0.0.0.0 behind it (OD6).
 //!
 //! Like everything in PID 1, a failure to apply (a kernel without nf_tables, a refused rule) never
-//! stops the boot. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
+//! stops init. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
 //! event that reaches Turso, and the watcher pages on it) and retried every [`RETRY_SECS`]. The
 //! cluster port stays mutual TLS with pinned keys either way, and the admin port TLS with its
 //! token either way.
+//!
+//! In a release build s3d does not start while the first apply has not worked (REVIEW28 B7-8): the
+//! first applies are tried every [`BOOT_RETRY`], and after [`MINIMAL_AFTER`] refusals init applies
+//! the minimal table ([`minimal_batch`]: default drop, loopback, established traffic, ICMP, DHCP
+//! replies and the S3 port(s)) and s3d starts behind it, with the cluster and admin ports closed
+//! and a `firewall-minimal` line in the log and the boot status; the full ruleset is tried again
+//! every [`RETRY_SECS`]. If the minimal table is refused too, s3d starts as it always did and the
+//! `firewall` alert pages. [`Firewall::start_verdict`] says which.
 
 use std::net::Ipv4Addr;
 
@@ -44,6 +52,12 @@ pub const MAX_PEERS: usize = azlin_proto::netops::MAX_PEERS;
 pub const MAX_ADMIN_FROM: usize = azlin_proto::netops::MAX_ADMIN_FROM;
 /// How often a failed apply is tried again.
 pub const RETRY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(60);
+/// How often the first applies of a boot are tried again, until [`MINIMAL_AFTER`] of them failed:
+/// s3d waits for them (release build), so they come quickly.
+pub const BOOT_RETRY: azlin_proto::units::Secs = azlin_proto::units::Secs::new(5);
+/// How many applies of the full ruleset may fail, before one has worked, before the minimal table
+/// is tried (ARCH28 decision Q26).
+pub const MINIMAL_AFTER: u32 = 5;
 
 /// What the ruleset opens, from node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,41 +351,49 @@ fn saddr4() -> Expr {
     }
 }
 
-/// The input chain's rules, in order (each ends in its verdict).
-fn rules(p: &Plan) -> Vec<Vec<Expr>> {
+/// `iif lo accept` (the loopback is always ifindex 1).
+fn rule_loopback() -> Vec<Expr> {
+    vec![
+        Expr::Meta(META_IIF),
+        Expr::Cmp(CMP_EQ, 1u32.to_ne_bytes().to_vec()),
+        Expr::Verdict(NF_ACCEPT),
+    ]
+}
+
+/// `ct state established,related accept`: the replies to the node's own traffic.
+fn rule_established() -> Vec<Expr> {
+    vec![
+        Expr::Ct(CT_STATE),
+        Expr::Bitwise {
+            mask: CT_ESTABLISHED_RELATED.to_ne_bytes().to_vec(),
+            xor: vec![0; 4],
+        },
+        Expr::Cmp(CMP_NEQ, vec![0; 4]),
+        Expr::Verdict(NF_ACCEPT),
+    ]
+}
+
+/// `ct state invalid drop`.
+fn rule_invalid() -> Vec<Expr> {
+    vec![
+        Expr::Ct(CT_STATE),
+        Expr::Bitwise {
+            mask: CT_INVALID.to_ne_bytes().to_vec(),
+            xor: vec![0; 4],
+        },
+        Expr::Cmp(CMP_NEQ, vec![0; 4]),
+        Expr::Verdict(NF_DROP),
+    ]
+}
+
+/// What keeps the link usable: ICMP and ICMPv6 (path MTU discovery, neighbour discovery) and DHCP
+/// replies (udp sport 67 dport 68: before the lease there is no connection to relate to).
+fn rules_link() -> Vec<Vec<Expr>> {
     let accept = || Expr::Verdict(NF_ACCEPT);
-    let mut out: Vec<Vec<Expr>> = vec![
-        // iif lo accept (the loopback is always ifindex 1)
-        vec![
-            Expr::Meta(META_IIF),
-            Expr::Cmp(CMP_EQ, 1u32.to_ne_bytes().to_vec()),
-            accept(),
-        ],
-        // ct state established,related accept
-        vec![
-            Expr::Ct(CT_STATE),
-            Expr::Bitwise {
-                mask: CT_ESTABLISHED_RELATED.to_ne_bytes().to_vec(),
-                xor: vec![0; 4],
-            },
-            Expr::Cmp(CMP_NEQ, vec![0; 4]),
-            accept(),
-        ],
-        // ct state invalid drop
-        vec![
-            Expr::Ct(CT_STATE),
-            Expr::Bitwise {
-                mask: CT_INVALID.to_ne_bytes().to_vec(),
-                xor: vec![0; 4],
-            },
-            Expr::Cmp(CMP_NEQ, vec![0; 4]),
-            Expr::Verdict(NF_DROP),
-        ],
-    ];
+    let mut out: Vec<Vec<Expr>> = Vec::new();
     for proto in [IPPROTO_ICMP, IPPROTO_ICMPV6] {
         out.push([l4(proto).to_vec(), vec![accept()]].concat());
     }
-    // DHCP replies: udp sport 67 dport 68
     out.push(
         [
             l4(IPPROTO_UDP).to_vec(),
@@ -388,16 +410,30 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
         ]
         .concat(),
     );
-    for port in &p.tcp_any {
-        out.push(
+    out
+}
+
+/// `tcp dport <port> accept` for each of the S3 ports.
+fn rules_tcp_any(p: &Plan) -> Vec<Vec<Expr>> {
+    p.tcp_any
+        .iter()
+        .map(|port| {
             [
                 l4(IPPROTO_TCP).to_vec(),
                 dport(*port).to_vec(),
-                vec![accept()],
+                vec![Expr::Verdict(NF_ACCEPT)],
             ]
-            .concat(),
-        );
-    }
+            .concat()
+        })
+        .collect()
+}
+
+/// The input chain's rules, in order (each ends in its verdict).
+fn rules(p: &Plan) -> Vec<Vec<Expr>> {
+    let accept = || Expr::Verdict(NF_ACCEPT);
+    let mut out: Vec<Vec<Expr>> = vec![rule_loopback(), rule_established(), rule_invalid()];
+    out.extend(rules_link());
+    out.extend(rules_tcp_any(p));
     for port in &p.udp_any {
         out.push(
             [
@@ -451,6 +487,16 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
     out
 }
 
+/// The rules of the minimal table: loopback, established traffic, the link's upkeep and the S3
+/// port(s) - the full ruleset's own rules for those, and nothing that needs a set (no peers, no
+/// lookup), so a kernel that refused the full ruleset for a set or a range has the least to refuse.
+fn rules_minimal(p: &Plan) -> Vec<Vec<Expr>> {
+    let mut out = vec![rule_loopback(), rule_established()];
+    out.extend(rules_link());
+    out.extend(rules_tcp_any(p));
+    out
+}
+
 /// Builds a batch: BATCH_BEGIN, the messages `parts` adds, BATCH_END. Returns the bytes and the
 /// sequence numbers to acknowledge (every message but the markers).
 fn batch(seq: u32, parts: impl FnOnce(&mut Vec<Vec<u8>>, &mut u32)) -> (Vec<u8>, Vec<u32>) {
@@ -493,22 +539,58 @@ fn elements(m: super::nl::Msg, peers: &[Ipv4Addr]) -> super::nl::Msg {
     m.end()
 }
 
+/// The three messages that replace the table: made (so the delete never fails on a table that is
+/// not there), deleted with whatever an earlier ruleset left in it, and made again - in one batch,
+/// so the node is never half filtered.
+fn replace_table(msgs: &mut Vec<Vec<u8>>, s: &mut u32) {
+    use super::nl::F_CREATE;
+    msgs.push(
+        nft(MSG_NEWTABLE, F_CREATE, s)
+            .str(TABLE_NAME, TABLE)
+            .finish(),
+    );
+    msgs.push(nft(MSG_DELTABLE, 0, s).str(TABLE_NAME, TABLE).finish());
+    msgs.push(
+        nft(MSG_NEWTABLE, F_CREATE, s)
+            .str(TABLE_NAME, TABLE)
+            .finish(),
+    );
+}
+
+/// The input chain: hook input, priority 0, policy drop, type filter.
+fn input_chain(s: &mut u32) -> Vec<u8> {
+    use super::nl::F_CREATE;
+    nft(MSG_NEWCHAIN, F_CREATE, s)
+        .str(CHAIN_TABLE, TABLE)
+        .str(CHAIN_NAME, CHAIN)
+        .begin(CHAIN_HOOK)
+        .be32(HOOK_HOOKNUM, NF_INET_LOCAL_IN)
+        .be32(HOOK_PRIORITY, 0)
+        .end()
+        .be32(CHAIN_POLICY, NF_DROP)
+        .str(CHAIN_TYPE, "filter")
+        .finish()
+}
+
+/// One rule appended to the input chain.
+fn rule_message(s: &mut u32, r: &[Expr]) -> Vec<u8> {
+    use super::nl::{F_APPEND, F_CREATE};
+    let mut m = nft(MSG_NEWRULE, F_CREATE | F_APPEND, s)
+        .str(RULE_TABLE, TABLE)
+        .str(RULE_CHAIN, CHAIN)
+        .begin(RULE_EXPRESSIONS);
+    for e in r {
+        m = expr(m, e);
+    }
+    m.end().finish()
+}
+
 /// The batch that replaces the table with `plan`'s ruleset: one transaction, so the node is never
 /// half filtered. Sequence numbers start at `seq`; the second value lists those to acknowledge.
 pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
-    use super::nl::{F_APPEND, F_CREATE};
+    use super::nl::F_CREATE;
     batch(seq, |msgs, s| {
-        msgs.push(
-            nft(MSG_NEWTABLE, F_CREATE, s)
-                .str(TABLE_NAME, TABLE)
-                .finish(),
-        );
-        msgs.push(nft(MSG_DELTABLE, 0, s).str(TABLE_NAME, TABLE).finish());
-        msgs.push(
-            nft(MSG_NEWTABLE, F_CREATE, s)
-                .str(TABLE_NAME, TABLE)
-                .finish(),
-        );
+        replace_table(msgs, s);
         msgs.push(
             nft(MSG_NEWSET, F_CREATE, s)
                 .str(SET_TABLE, TABLE)
@@ -526,27 +608,24 @@ pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
                 .be32(SET_ELEM_LIST_SET_ID, PEERS_SET_ID);
             msgs.push(elements(m, &plan.peers).finish());
         }
-        msgs.push(
-            nft(MSG_NEWCHAIN, F_CREATE, s)
-                .str(CHAIN_TABLE, TABLE)
-                .str(CHAIN_NAME, CHAIN)
-                .begin(CHAIN_HOOK)
-                .be32(HOOK_HOOKNUM, NF_INET_LOCAL_IN)
-                .be32(HOOK_PRIORITY, 0)
-                .end()
-                .be32(CHAIN_POLICY, NF_DROP)
-                .str(CHAIN_TYPE, "filter")
-                .finish(),
-        );
+        msgs.push(input_chain(s));
         for r in rules(plan) {
-            let mut m = nft(MSG_NEWRULE, F_CREATE | F_APPEND, s)
-                .str(RULE_TABLE, TABLE)
-                .str(RULE_CHAIN, CHAIN)
-                .begin(RULE_EXPRESSIONS);
-            for e in &r {
-                m = expr(m, e);
-            }
-            msgs.push(m.end().finish());
+            msgs.push(rule_message(s, &r));
+        }
+    })
+}
+
+/// The batch that replaces the table with the MINIMAL one (REVIEW28 B7-8): default drop, loopback,
+/// established traffic, the link's upkeep and the S3 port(s) of `plan` - no peers set, no cluster
+/// port, no admin port. It is what a node runs behind when the kernel refused the full ruleset
+/// [`MINIMAL_AFTER`] times: a filter that closes the admin and cluster ports is better than none
+/// (the ports stay behind their TLS either way) and better than a node that never starts.
+pub fn minimal_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
+    batch(seq, |msgs, s| {
+        replace_table(msgs, s);
+        msgs.push(input_chain(s));
+        for r in rules_minimal(plan) {
+            msgs.push(rule_message(s, &r));
         }
     })
 }
@@ -663,14 +742,54 @@ pub struct Firewall {
     pub peers_seen: Option<(u64, i64)>,
     /// The next batch's first netlink sequence number: each batch its own range.
     seq: u32,
+    /// A release build: s3d waits for the first apply ([`Firewall::start_verdict`]).
+    release: bool,
+    /// The full ruleset was in the kernel at some time. From then on a failed update leaves the
+    /// table that is there, and the minimal table is never put in its place.
+    ever_applied: bool,
+    /// The applies of the full ruleset that failed before it ever worked.
+    tries: u32,
+    /// The minimal table is in the kernel instead of the full ruleset.
+    minimal: bool,
+    /// The minimal table was refused too.
+    minimal_refused: bool,
+}
+
+/// Whether s3d may start, as far as the firewall says (REVIEW28 B7-8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// The ruleset is in the kernel, or this build does not wait for it.
+    Go,
+    /// Not yet: the first applies are being tried (the reason).
+    Wait(String),
+    /// The full ruleset was refused [`MINIMAL_AFTER`] times; the minimal table is in force.
+    GoMinimal,
+    /// The minimal table was refused too: no filter at all, as before this policy; the `firewall`
+    /// alert pages.
+    GoUnfiltered,
 }
 
 impl Firewall {
     /// The firewall of `node` at boot: applied when enabled (a left-over table removed when not).
     /// Never fails: what went wrong is in [`Firewall::error`].
     pub fn boot(node: Option<&NodeToml>, nf: &mut dyn Netfilter, now: u64) -> Firewall {
+        Firewall::boot_for(
+            node,
+            nf,
+            azlin_proto::units::Secs::new(now),
+            !crate::s3d::dev_build(),
+        )
+    }
+
+    /// [`Firewall::boot`] at init's monotonic time `at`, for a `release` build or not.
+    pub fn boot_for(
+        node: Option<&NodeToml>,
+        nf: &mut dyn Netfilter,
+        at: azlin_proto::units::Secs,
+        release: bool,
+    ) -> Firewall {
+        let now = at.get();
         // a release build keeps the firewall on whatever node.toml says (OD6)
-        let release = !crate::s3d::dev_build();
         let on = |n: &NodeToml| n.firewall.policy(release).enabled;
         let mut fw = Firewall {
             enabled: node.is_some_and(on),
@@ -681,6 +800,11 @@ impl Firewall {
             peers: Vec::new(),
             peers_seen: None,
             seq: 1,
+            release,
+            ever_applied: false,
+            tries: 0,
+            minimal: false,
+            minimal_refused: false,
         };
         match node.filter(|n| on(n)) {
             Some(n) => {
@@ -739,22 +863,104 @@ impl Firewall {
                 }
                 self.applied = true;
                 self.error = None;
+                self.ever_applied = true;
+                self.tries = 0;
+                self.minimal = false;
+                self.minimal_refused = false;
             }
             Err(e) => {
-                let msg = format!(
-                    "firewall: not applied ({e}); the node serves without it, the cluster port \
-                     behind mutual TLS and the admin port behind its token; tried again in \
-                     {RETRY_SECS} s",
-                    RETRY_SECS = RETRY_SECS.get()
-                );
+                let waits = self.release && !self.ever_applied;
+                let msg = if waits {
+                    format!(
+                        "firewall: not applied ({e}); s3d waits for it, and starts behind the \
+                         minimal table if {MINIMAL_AFTER} tries fail; tried again in \
+                         {BOOT_RETRY} s",
+                        BOOT_RETRY = BOOT_RETRY.get()
+                    )
+                } else {
+                    format!(
+                        "firewall: not applied ({e}); the node serves without it, the cluster port \
+                         behind mutual TLS and the admin port behind its token; tried again in \
+                         {RETRY_SECS} s",
+                        RETRY_SECS = RETRY_SECS.get()
+                    )
+                };
                 if self.error.as_deref() != Some(e.as_str()) {
                     crate::initwarn!("{msg}");
                     super::status::note_error(&msg);
                 }
                 self.applied = false;
                 self.error = Some(e);
+                if !self.ever_applied {
+                    self.tries = self.tries.saturating_add(1);
+                    if self.release
+                        && self.tries >= MINIMAL_AFTER
+                        && !self.minimal
+                        && !self.minimal_refused
+                    {
+                        self.apply_minimal(nf);
+                    }
+                }
             }
         }
+    }
+
+    /// Puts the minimal table in the kernel in place of the full ruleset that was refused
+    /// [`MINIMAL_AFTER`] times: s3d then starts behind a filter (the cluster and admin ports
+    /// closed) and not behind none or never. The full ruleset is tried again every
+    /// [`RETRY_SECS`]; when it works the minimal table is replaced by it, in the same batch.
+    fn apply_minimal(&mut self, nf: &mut dyn Netfilter) {
+        let Some(p) = self.plan.clone() else {
+            return;
+        };
+        let (b, acks) = minimal_batch(&p, self.next_seq());
+        let msg = match nf.send(&b, &acks) {
+            Ok(()) => {
+                self.minimal = true;
+                format!(
+                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, tcp {:?}); the cluster and admin ports are closed until the full ruleset applies, tried again every {} s",
+                    self.tries,
+                    p.tcp_any,
+                    RETRY_SECS.get()
+                )
+            }
+            Err(e) => {
+                self.minimal_refused = true;
+                format!(
+                    "firewall-minimal: the minimal table was refused too ({e}); s3d starts without a filter, the cluster port behind mutual TLS and the admin port behind its token"
+                )
+            }
+        };
+        // (a warning is also the boot status' newest error)
+        crate::initwarn!("{msg}");
+    }
+
+    /// Whether s3d may start (REVIEW28 B7-8). A release build waits for the first apply of the
+    /// ruleset: it goes on when the ruleset is in the kernel, behind the minimal table when the
+    /// ruleset was refused [`MINIMAL_AFTER`] times and the minimal table worked, and without a
+    /// filter - the alert pages - when that was refused too. A dev build, a firewall turned off
+    /// (dev only) and a ruleset that was in the kernel once do not wait.
+    pub fn start_verdict(&self) -> Start {
+        if !self.release || !self.enabled || self.ever_applied {
+            return Start::Go;
+        }
+        if self.minimal {
+            return Start::GoMinimal;
+        }
+        if self.minimal_refused {
+            return Start::GoUnfiltered;
+        }
+        Start::Wait(format!(
+            "the firewall's ruleset is not in the kernel yet (try {} of {MINIMAL_AFTER})",
+            self.tries.max(1)
+        ))
+    }
+
+    /// Carries over what `earlier` knew about this boot: a ruleset that was in the kernel once. A
+    /// firewall made again for a changed node.toml never replaces a table that worked with the
+    /// minimal one.
+    pub fn keep_history(&mut self, earlier: &Firewall) {
+        self.ever_applied |= earlier.ever_applied;
     }
 
     /// The peers s3d named (`peers`: from [`PEERS_FILE`]): the set updated when they changed. A
@@ -767,9 +973,15 @@ impl Firewall {
             if let Some(p) = peers {
                 self.peers = p;
             }
+            // the first applies of a boot come quickly, s3d waits for them; later ones every minute
+            let every = if self.release && !self.ever_applied && self.tries < MINIMAL_AFTER {
+                BOOT_RETRY
+            } else {
+                RETRY_SECS
+            };
             let due = self
                 .tried_at
-                .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS.get());
+                .is_none_or(|t| now.saturating_sub(t) >= every.get());
             if due {
                 self.apply(nf, now);
             }
@@ -827,7 +1039,14 @@ impl Firewall {
                         .collect()
                 })
                 .unwrap_or_default(),
-            warnings: plan.map(|p| p.warnings.clone()).unwrap_or_default(),
+            warnings: plan
+                .map(|p| p.warnings.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .chain(self.minimal.then(|| {
+                    "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s)); the cluster and admin ports are closed until the full ruleset applies".to_string()
+                }))
+                .collect(),
             // init's NetExtras sets it when it writes the status file
             failed_since: None,
         }
@@ -1182,10 +1401,13 @@ mod tests {
             .error
             .unwrap_or_default()
             .contains("not supported"));
-        fw.tick(None, &mut nf, 10 + RETRY_SECS.get() - 1);
+        // a release build's first applies come every few seconds (s3d waits for them), a dev
+        // build's every minute
+        let every = if fw.release { BOOT_RETRY } else { RETRY_SECS }.get();
+        fw.tick(None, &mut nf, 10 + every - 1);
         assert_eq!(nf.sent.len(), 1, "not again before the retry interval");
         nf.fail = None;
-        fw.tick(None, &mut nf, 10 + RETRY_SECS.get());
+        fw.tick(None, &mut nf, 10 + every);
         assert!(fw.applied && fw.error.is_none(), "{:?}", fw.error);
         assert_eq!(fw.status().state, FirewallState::On);
         // s3d names the peers: only the set changes
@@ -1205,6 +1427,286 @@ mod tests {
         );
         assert_eq!(nf.sent.len(), sent, "the same peers: nothing sent");
         assert_eq!(fw.status().peers, 2);
+    }
+
+    /// A kernel that refuses the full ruleset (it holds the peers set) and takes the rest, or
+    /// takes everything, or nothing.
+    struct Picky {
+        /// Every batch sent, in order.
+        sent: Vec<Vec<u8>>,
+        takes_full: bool,
+        takes_minimal: bool,
+    }
+
+    impl Picky {
+        fn new(takes_full: bool, takes_minimal: bool) -> Picky {
+            Picky {
+                sent: Vec::new(),
+                takes_full,
+                takes_minimal,
+            }
+        }
+
+        fn fulls(&self) -> usize {
+            self.sent.iter().filter(|b| holds_set(b)).count()
+        }
+    }
+
+    fn holds_set(batch: &[u8]) -> bool {
+        batch.windows(7).any(|w| w == b"peers4\0")
+    }
+
+    impl Netfilter for Picky {
+        fn send(&mut self, batch: &[u8], _acks: &[u32]) -> Result<(), String> {
+            self.sent.push(batch.to_vec());
+            let takes = if holds_set(batch) {
+                self.takes_full
+            } else {
+                self.takes_minimal
+            };
+            if takes {
+                Ok(())
+            } else {
+                Err("nf_tables refused message 5: Operation not supported".to_string())
+            }
+        }
+    }
+
+    /// REVIEW28 B7-8: the minimal table is a default-drop input chain with loopback, established
+    /// traffic, the link's upkeep and the S3 ports - no peers set, no lookup, no cluster port, no
+    /// admin port: the least a kernel that refused the full ruleset has to refuse.
+    #[test]
+    fn b7_8_the_minimal_table_is_default_drop_with_the_s3_ports_and_nothing_with_a_set() {
+        let p = plan(&node(on()));
+        let (b, acks) = minimal_batch(&p, 100);
+        let msgs = decode(&b);
+        let nft = |m: u16| (10u16 << 8) | m;
+        let types: Vec<u16> = msgs.iter().map(|(t, _)| *t).collect();
+        assert_eq!(types.first(), Some(&0x10), "BATCH_BEGIN");
+        assert_eq!(types.last(), Some(&0x11), "BATCH_END");
+        assert_eq!(
+            &types[1..5],
+            &[nft(0), nft(2), nft(0), nft(3)],
+            "the table made, deleted and made again, then the chain; no set"
+        );
+        assert!(
+            !types.contains(&nft(9)) && !types.contains(&nft(12)),
+            "no peers set, no elements: {types:?}"
+        );
+        assert_eq!(acks.len(), msgs.len() - 2);
+        // the chain is the full ruleset's: input hook, policy drop
+        let chain = attrs(&msgs[4].1);
+        assert_eq!(
+            chain.iter().find(|a| a.typ == 5).unwrap().payload,
+            &0u32.to_be_bytes(),
+            "policy drop"
+        );
+        let rules: Vec<&(u16, Vec<u8>)> = msgs.iter().filter(|(t, _)| *t == nft(6)).collect();
+        // lo, established, icmp, icmpv6, dhcp, tcp 443, tcp 9000
+        assert_eq!(rules.len(), 7, "{} rules", rules.len());
+        for (_, body) in &rules {
+            let names = names_of_rule(body);
+            assert!(!names.contains(&"lookup".to_string()), "{names:?}");
+            assert_eq!(names.last().map(String::as_str), Some("immediate"));
+        }
+        let holds = |port: u16| {
+            rules
+                .iter()
+                .any(|(_, b)| b.windows(2).any(|w| w == port.to_be_bytes()))
+        };
+        assert!(holds(443) && holds(9000), "the S3 ports are open");
+        assert!(!holds(7000), "the cluster port is closed");
+        assert!(!holds(9100), "the admin port is closed");
+        assert!(!holds_set(&b), "nothing names the peers set");
+        // the full ruleset has the rules the minimal one leaves out
+        let (full, _) = ruleset_batch(&p, 100);
+        assert!(decode(&full).len() > msgs.len());
+    }
+
+    /// REVIEW28 B7-8 (the policy, through `boot_for` and `tick`, the functions init calls): a release
+    /// build whose kernel refuses the ruleset does not start s3d at the first refusal - it tries
+    /// every 5 s, five times - and then puts the minimal table in and starts s3d behind it, with the
+    /// words `firewall-minimal` in the status; the full ruleset is tried again every minute, and
+    /// when it works the minimal table is replaced and s3d's start no longer depends on anything.
+    #[test]
+    fn b7_8_a_release_build_waits_for_the_ruleset_then_starts_behind_the_minimal_table() {
+        let mut nf = Picky::new(false, true);
+        let n = node(on());
+        let mut fw = Firewall::boot_for(Some(&n), &mut nf, azlin_proto::units::Secs::new(0), true);
+        assert_eq!(nf.sent.len(), 1);
+        let Start::Wait(why) = fw.start_verdict() else {
+            panic!("a refused first apply is a wait: {:?}", fw.start_verdict());
+        };
+        assert!(why.contains("try 1 of 5"), "{why}");
+        // not again before the boot's retry interval
+        fw.tick(None, &mut nf, BOOT_RETRY.get() - 1);
+        assert_eq!(nf.sent.len(), 1);
+        for (i, t) in [5u64, 10, 15].into_iter().enumerate() {
+            fw.tick(None, &mut nf, t);
+            assert_eq!(nf.fulls(), i + 2, "try {} at {t} s", i + 2);
+            assert!(
+                matches!(fw.start_verdict(), Start::Wait(_)),
+                "still waiting at {t} s"
+            );
+        }
+        assert!(!fw.minimal);
+        // the fifth refusal puts the minimal table in
+        fw.tick(None, &mut nf, 20);
+        assert_eq!(nf.fulls(), 5);
+        assert_eq!(nf.sent.len(), 6, "five full batches, then the minimal one");
+        assert!(
+            !holds_set(nf.sent.last().unwrap()),
+            "the last is the minimal table"
+        );
+        assert!(fw.minimal && !fw.applied);
+        assert_eq!(fw.start_verdict(), Start::GoMinimal);
+        let status = fw.status();
+        assert_eq!(
+            status.state,
+            FirewallState::Failed,
+            "the full ruleset is not in: the alert pages"
+        );
+        assert!(
+            status
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("firewall-minimal")),
+            "{:?}",
+            status.warnings
+        );
+        // the full ruleset is tried again every minute, not every 5 s; the minimal table stays
+        fw.tick(None, &mut nf, 20 + RETRY_SECS.get() - 1);
+        assert_eq!(nf.sent.len(), 6);
+        fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
+        assert_eq!(nf.fulls(), 6);
+        assert_eq!(
+            nf.sent.len(),
+            7,
+            "one more full try, no second minimal table"
+        );
+        assert_eq!(fw.start_verdict(), Start::GoMinimal);
+        // the kernel takes the ruleset at last: it replaces the minimal table
+        nf.takes_full = true;
+        fw.tick(None, &mut nf, 20 + 2 * RETRY_SECS.get());
+        assert!(fw.applied && !fw.minimal);
+        assert_eq!(fw.start_verdict(), Start::Go);
+        assert_eq!(fw.status().state, FirewallState::On);
+        assert!(!fw
+            .status()
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("firewall-minimal")));
+    }
+
+    /// A kernel that takes no table at all: after the five refusals the minimal table is refused
+    /// too and s3d starts without a filter (the alert pages) - once, and the minimal table is not
+    /// tried again at every retry.
+    #[test]
+    fn b7_8_a_minimal_table_the_kernel_refuses_too_is_said_and_s3d_starts_unfiltered() {
+        let mut nf = Picky::new(false, false);
+        let mut fw = Firewall::boot_for(
+            Some(&node(on())),
+            &mut nf,
+            azlin_proto::units::Secs::new(0),
+            true,
+        );
+        for t in [5u64, 10, 15, 20] {
+            fw.tick(None, &mut nf, t);
+        }
+        assert_eq!(nf.sent.len(), 6, "five full batches and one minimal");
+        assert!(fw.minimal_refused && !fw.minimal);
+        assert_eq!(fw.start_verdict(), Start::GoUnfiltered);
+        assert_eq!(fw.status().state, FirewallState::Failed);
+        fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
+        fw.tick(None, &mut nf, 20 + 2 * RETRY_SECS.get());
+        assert_eq!(
+            nf.sent.len(),
+            8,
+            "the full ruleset again, the minimal table not"
+        );
+    }
+
+    /// Nothing waits that should not: a dev build, a firewall that is off, and a ruleset that was in
+    /// the kernel once - whose later failed update (the peers) leaves the table that is there, and
+    /// is never answered with the minimal table.
+    #[test]
+    fn b7_8_a_dev_build_a_firewall_that_is_off_and_a_ruleset_that_worked_do_not_wait() {
+        // a dev build starts at once, whatever the kernel says
+        let mut nf = Picky::new(false, false);
+        let fw = Firewall::boot_for(
+            Some(&node(on())),
+            &mut nf,
+            azlin_proto::units::Secs::new(0),
+            false,
+        );
+        assert!(fw.enabled && !fw.applied);
+        assert_eq!(fw.start_verdict(), Start::Go);
+        // a firewall that is off (a dev build's choice)
+        let mut off = fw.clone();
+        off.enabled = false;
+        off.release = true;
+        assert_eq!(off.start_verdict(), Start::Go);
+        // a release build whose ruleset worked, and whose peers update then fails every time
+        let mut kernel = Picky::new(true, true);
+        let mut fw = Firewall::boot_for(
+            Some(&node(on())),
+            &mut kernel,
+            azlin_proto::units::Secs::new(0),
+            true,
+        );
+        assert_eq!(fw.start_verdict(), Start::Go);
+        kernel.takes_full = false;
+        kernel.takes_minimal = true;
+        for i in 1..=20u64 {
+            let peers = vec![ip("203.0.113.11"), Ipv4Addr::new(10, 42, 0, i as u8)];
+            fw.tick(Some(peers), &mut kernel, i * 100);
+        }
+        assert!(!fw.applied, "the update failed");
+        assert!(
+            !fw.minimal && !fw.minimal_refused,
+            "the minimal table is for a boot that never worked"
+        );
+        assert_eq!(fw.start_verdict(), Start::Go);
+        assert!(
+            kernel.sent.iter().filter(|b| !holds_set(b)).count() == 0,
+            "no batch without the set was sent"
+        );
+    }
+
+    /// A change of node.toml's `[firewall]` makes the firewall again; the new one keeps what the old
+    /// one knew, so a ruleset the kernel then refuses never puts the minimal table in place of the
+    /// table that worked.
+    #[test]
+    fn b7_8_a_firewall_made_again_keeps_the_history_of_the_one_that_worked() {
+        let mut ok = Picky::new(true, true);
+        let worked = Firewall::boot_for(
+            Some(&node(on())),
+            &mut ok,
+            azlin_proto::units::Secs::new(0),
+            true,
+        );
+        assert!(worked.ever_applied);
+        let mut refusing = Picky::new(false, true);
+        let mut again = Firewall::boot_for(
+            Some(&node(on())),
+            &mut refusing,
+            azlin_proto::units::Secs::new(10),
+            true,
+        );
+        assert!(
+            matches!(again.start_verdict(), Start::Wait(_)),
+            "without history it would wait"
+        );
+        again.keep_history(&worked);
+        assert_eq!(again.start_verdict(), Start::Go);
+        for t in [100u64, 200, 300, 400, 500, 600] {
+            again.tick(None, &mut refusing, t);
+        }
+        assert!(!again.minimal, "the table that worked stays");
+        assert!(
+            refusing.sent.iter().all(|b| holds_set(b)),
+            "only full rulesets were sent"
+        );
     }
 
     /// K10 (BuildKind, OD6): what boot applies is the release plan exactly in a build without
@@ -1269,7 +1771,8 @@ mod tests {
     /// turns the firewall off for every local node). The tests above decode our own bytes with
     /// our own constants. This one asks a real kernel: in a network namespace of the test's own
     /// thread (nothing else on the machine is filtered) the whole ruleset batch, the same batch
-    /// again (it replaces the table), a peers update and the removal are all acknowledged. It
+    /// again (it replaces the table), the minimal table and the ruleset over it, a peers update and
+    /// the removal are all acknowledged. It
     /// needs root (a network namespace) and a kernel with nf_tables; without them it says so
     /// and passes. Run it on the Linux PC (`sudo cargo test -p azinit --features dev
     /// the_ruleset_is_accepted_by_a_real_kernel`).
@@ -1315,6 +1818,16 @@ mod tests {
         kernel
             .send(&b, &acks)
             .expect("the kernel refused the ruleset the second time");
+        // the minimal table (REVIEW28 B7-8: what s3d starts behind when the ruleset is refused five
+        // times) replaces the ruleset, and the ruleset replaces it back
+        let (b, acks) = minimal_batch(&p, 1500);
+        kernel
+            .send(&b, &acks)
+            .expect("the kernel refused the minimal table");
+        let (b, acks) = ruleset_batch(&p, 1700);
+        kernel
+            .send(&b, &acks)
+            .expect("the kernel refused the ruleset over the minimal table");
         let (b, acks) = peers_batch(&[ip("203.0.113.13"), ip("10.42.0.12")], 2000);
         kernel
             .send(&b, &acks)

@@ -6,8 +6,11 @@
 //!    (`config_source`).
 //! 4. The network (DHCP, or static addresses with on-link gateways), then the optional VLAN and
 //!    firewall.
-//! 5. logship, the clock (SNTP) and the data disks.
-//! 6. s3d, supervised, until a power button, a signal or a kexec request ends the boot.
+//! 5. logship, and the clock (SNTP, on a thread of its own).
+//! 6. The main loop: the first look at the disks (a job of the disk worker, then the disk
+//!    reconcilers go on), the firewall's retries, and s3d's start when `start` lets it - the disks
+//!    looked at, the clock set and, in a release build, the firewall on - then s3d supervised, until
+//!    a power button, a signal or a kexec request ends the run.
 //!
 //! init must never panic, because the kernel panics when PID 1 dies. So every step returns a
 //! `Result` that is logged and then retried or skipped, and the lints below keep panic paths out of
@@ -51,6 +54,7 @@ pub mod ring;
 pub use crate::util::scrub;
 pub mod smartd;
 pub mod sntp;
+pub mod start;
 pub mod status;
 pub mod supervisor;
 pub mod sys;
@@ -69,7 +73,7 @@ use azlin_proto::node_toml::NodeToml;
 
 use self::jobs::{Jobs, Reply};
 use self::power::Request;
-use self::sys::{Bounded, Power};
+use self::sys::Power;
 use self::worker::worker;
 use crate::{initlog, initwarn};
 
@@ -410,8 +414,6 @@ fn await_config_from(
 
 /// How long the boot waits for the disk worker to mount the disks (the worker goes on after that).
 const BOOT_DISKS_LIMIT: Duration = Duration::from_secs(600);
-/// How long the boot waits for the upgrade's bookkeeping in the ESP.
-const AFTER_BOOT_LIMIT: Duration = Duration::from_secs(120);
 
 /// Follows the kernel's table of mounts: the data disks mounted now are the ones s3d is started
 /// with, whichever job of the disk worker mounted them (and a job that finished after the boot
@@ -480,18 +482,31 @@ fn own_addresses(
     v
 }
 
-/// Waits until the clock is set (`status::clock_ok`) or [`sntp::FIRST_SYNC`] has passed since
-/// `began`, feeding the watchdog. Returns at once when SNTP is off.
-fn wait_for_clock(began: std::time::Instant) {
-    while !status::clock_ok() && began.elapsed() < sntp::FIRST_SYNC {
-        watchdog::alive();
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    if !status::clock_ok() {
-        initwarn!(
-            "sntp: no agreeing servers yet; s3d starts with the hardware clock, SNTP goes on"
-        );
-    }
+/// The boot's first look at the disks is done (or given up): the phase moves on, and the data disks'
+/// SMART is read for s3d (which may not talk to a disk's firmware).
+fn disks_are_ready() {
+    status::set_phase(status::DISKS);
+    smartd::start();
+}
+
+/// Starts s3d: supervised from now on, with its liveness judge and its health probe. The main loop
+/// calls it when [`start::may_start_s3d`] says so.
+fn start_s3d(
+    n: &NodeToml,
+    data_dirs: &[String],
+    tx: &mpsc::Sender<Request>,
+    hold_wd: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> supervisor::Supervisor {
+    let mut s = supervisor::Supervisor::s3d(NODE_TOML, data_dirs);
+    s.start();
+    // s3d's admin port speaks TLS with the node's identity key: the one probe loop pins it
+    let probe = health::Probe::of(n);
+    // A hung s3d is killed; one stuck in the kernel resets the machine. The judge reads what
+    // the probe loop saw, so "serving" and "hung" are one answer (X-AR4-1).
+    liveness::thread(s.started.clone(), tx.clone(), hold_wd.clone());
+    status::set_phase(status::S3D_STARTED);
+    health::start(probe);
+    s
 }
 
 /// PID 1's entry point. `--run=<n>` in `args` means init re-executed itself after a panic.
@@ -614,72 +629,28 @@ pub fn main(args: &[String]) {
     status::set_phase(status::TIME);
 
     // the disks: the first pass of the disk reconcilers is the old boot (data disks, metadata SSD,
-    // blank disks, log ring), made on the disk worker, which this thread waits for (feeding the
-    // watchdog): it opens no disk path itself (REVIEW28 B7-16, X-AR4-26). The passes after it are
-    // jobs of the main loop below.
+    // blank disks, log ring), a job of the disk worker that the main loop below starts at its
+    // first pass and looks for like any other: this thread opens no disk path itself (REVIEW28
+    // B7-16, X-AR4-26), and a disk that hangs stalls the disk work and nothing else. s3d waits for
+    // it ([`start`]) so it starts with the data disks that are there.
     let formats = format::Formats::default();
     let disk_recs = disk_reconcile::DiskReconcilers::new(
         supervisor::S3D_UID,
         node.is_some_and(|n| n.meta.dir.is_some()),
     );
-    let first_pass = disk_recs.clone();
-    match worker().ask("the boot's disks", BOOT_DISKS_LIMIT, move || {
-        first_pass.pass(std::time::Instant::now());
-    }) {
-        Bounded::Done(()) => {}
-        other => {
-            if let Some(said) = other.unanswered("the boot's disks", BOOT_DISKS_LIMIT) {
-                initwarn!("{said}; going on with what the kernel shows mounted");
-            }
-        }
-    }
-    let mut data_dirs = match disks::mounted_data_dirs() {
-        Some(dirs) => dirs,
-        None => {
-            initwarn!("/proc/self/mounts does not read: which data disks are mounted is not known");
-            Vec::new()
-        }
-    };
-    status::set_phase(status::DISKS);
-    // the data disks' SMART, for s3d (which may not talk to a disk's firmware)
-    smartd::start();
+    let disks_began = std::time::Instant::now();
+    let mut disks_ready = false;
+    let mut data_dirs: Vec<String> = Vec::new();
 
+    // s3d starts in the main loop, when its gate opens (`start`): the loop reaps, restarts logship,
+    // retries the firewall and answers the power button while s3d waits for the clock or the
+    // firewall, instead of the boot standing still for them (REVIEW28 X-AR4-30, B7-8)
     let mut s3d: Option<supervisor::Supervisor> = None;
-    if let Some(n) = node {
-        // s3d starts with the clock SNTP set, or when the first sync's window is over: TLS to Turso
-        // and to the other nodes needs a right clock, and a start without one only ends in an exit
-        // of the environment that is tried again
-        wait_for_clock(sntp_began);
-        let mut s = supervisor::Supervisor::s3d(NODE_TOML, &data_dirs);
-        s.start();
-        // s3d's admin port speaks TLS with the node's identity key: the one probe loop pins it
-        let probe = health::Probe::of(n);
-        // A hung s3d is killed; one stuck in the kernel resets the machine. The judge reads what
-        // the probe loop saw, so "serving" and "hung" are one answer (X-AR4-1).
-        liveness::thread(s.started.clone(), tx.clone(), hold_wd.clone());
-        s3d = Some(s);
-        status::set_phase(status::S3D_STARTED);
-        health::start(probe);
-        if let Some(said) = worker()
-            .ask(
-                "the upgrade's bookkeeping",
-                AFTER_BOOT_LIMIT,
-                upgrade::after_boot,
-            )
-            .unanswered("the upgrade's bookkeeping in the ESP", AFTER_BOOT_LIMIT)
-        {
-            initwarn!("{said}");
-        }
+    let mut after_boot_pending = false;
+    let mut gate_said = reconcile::Once::default();
+    if node.is_none() {
+        initlog!("ready: s3d not started (no node.toml that parses)");
     }
-    initlog!(
-        "ready: {} data dir(s), s3d {}",
-        data_dirs.len(),
-        if s3d.is_some() {
-            "supervised"
-        } else {
-            "not started"
-        }
-    );
 
     // The release keys a hand-over must be signed with: the image's, plus node.toml's `[dev]` keys
     // in a dev build only. s3d uses the same rule.
@@ -707,7 +678,12 @@ pub fn main(args: &[String]) {
             .into_iter()
             .flatten()
             .filter_map(supervisor::Supervisor::next_due)
-            .chain(disk_recs.next_due())
+            // a pass of the disk reconcilers is only waited for when the worker could take it
+            .chain(if jobs.idle() {
+                disk_recs.next_due()
+            } else {
+                None
+            })
             .min()
             .map(|t| t.saturating_duration_since(now))
             .unwrap_or(Duration::from_secs(5))
@@ -717,6 +693,12 @@ pub fn main(args: &[String]) {
             timeout
         } else {
             timeout.min(Duration::from_millis(500))
+        };
+        // the gate of s3d's start is asked four times a second
+        let timeout = if s3d.is_none() && node.is_some() {
+            timeout.min(Duration::from_millis(250))
+        } else {
+            timeout
         };
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
@@ -744,20 +726,63 @@ pub fn main(args: &[String]) {
                         upgrade::record_failure(&e);
                     }
                     Some(Reply::Rollback(Some(p))) => break 'main p,
+                    // the first pass of the disk reconcilers is the boot's look at the disks
+                    Some(Reply::Reconciled) if !disks_ready => {
+                        disks_ready = true;
+                        disks_are_ready();
+                    }
                     Some(
                         Reply::Rollback(None)
                         | Reply::Changes
                         | Reply::Requests
                         | Reply::Formatted
-                        | Reply::Reconciled,
+                        | Reply::Reconciled
+                        | Reply::AfterBoot,
                     )
                     | None => {}
+                }
+                // a first look at the disks that does not come (a hung disk, a worker that did not
+                // start) does not hold s3d back for ever: it starts with what the kernel shows mounted
+                if !disks_ready
+                    && (disks_began.elapsed() >= BOOT_DISKS_LIMIT || !worker().available())
+                {
+                    initwarn!(
+                        "the boot's disks: no first look within {} s or no disk worker; going on with what the kernel shows mounted",
+                        disks_began.elapsed().as_secs()
+                    );
+                    disks_ready = true;
+                    disks_are_ready();
                 }
                 // the data disks mounted now, whichever job mounted them
                 follow_mounts(&mut data_dirs, s3d.as_mut());
                 // The firewall's peers from s3d, and retries of the firewall and the VLAN.
                 extras.tick();
                 formats.tick();
+                // s3d starts when the clock is set (or its window is over) and, in a release build,
+                // the firewall's ruleset is in the kernel (or the minimal table is)
+                if let (None, Some(n)) = (&s3d, node) {
+                    match start::may_start_s3d(
+                        extras.firewall.start_verdict(),
+                        disks_ready,
+                        status::clock_ok(),
+                        sntp_began.elapsed(),
+                        sntp::FIRST_SYNC,
+                    ) {
+                        start::Gate::Wait(why) => {
+                            if gate_said.fresh(&why, now) {
+                                initlog!("s3d waits for {why}");
+                            }
+                        }
+                        start::Gate::Go { notes } => {
+                            for note in notes {
+                                initwarn!("{note}");
+                            }
+                            s3d = Some(start_s3d(n, &data_dirs, &tx, &hold_wd));
+                            after_boot_pending = true;
+                            initlog!("ready: {} data dir(s), s3d supervised", data_dirs.len());
+                        }
+                    }
+                }
                 // Every exited child is reaped here: ours, and the orphans the kernel gives init.
                 for (pid, status) in sys::reap() {
                     for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
@@ -777,6 +802,9 @@ pub fn main(args: &[String]) {
                 if jobs.idle() {
                     if let Some(version) = upgrade::pending_handoff() {
                         jobs.handoff(version, release_keys.clone());
+                    } else if after_boot_pending {
+                        // the upgrade's bookkeeping after s3d started (the soak, a rollback seen)
+                        after_boot_pending = !jobs.after_boot();
                     } else if config::changes_pending() {
                         jobs.changes(cfg.source);
                     } else if disks::requests_waiting() {

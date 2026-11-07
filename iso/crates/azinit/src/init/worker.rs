@@ -90,6 +90,11 @@ impl DiskWorker {
         }
     }
 
+    /// Whether the worker has a thread (false: it refuses every job).
+    pub fn available(&self) -> bool {
+        self.jobs.is_some()
+    }
+
     fn doing(&self) -> std::sync::MutexGuard<'_, Option<Doing>> {
         self.doing.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -333,5 +338,8 @@ mod tests {
             Bounded::Refused(Refusal::NoThread(_))
         ));
         assert!(w.busy_with().is_none());
+        // the main loop does not wait for a first look at the disks that cannot come
+        assert!(!w.available());
+        assert!(DiskWorker::start().available());
     }
 }

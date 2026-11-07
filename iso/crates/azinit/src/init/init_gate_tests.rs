@@ -24,6 +24,7 @@ const MAIN_THREAD: &[&str] = &[
     "iso/crates/azinit/src/init/jobs.rs",
     "iso/crates/azinit/src/init/netx.rs",
     "iso/crates/azinit/src/init/reconcile.rs",
+    "iso/crates/azinit/src/init/start.rs",
     "iso/crates/azinit/src/init/status.rs",
     "iso/crates/azinit/src/init/supervisor.rs",
     "iso/crates/azinit/src/init/sys.rs",

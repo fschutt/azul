@@ -142,7 +142,13 @@ impl NetExtras {
             );
         }
         if node.firewall != self.applied.1 {
-            self.firewall = Firewall::boot(Some(&node), &mut Kernel, now);
+            let earlier = std::mem::replace(
+                &mut self.firewall,
+                Firewall::boot(Some(&node), &mut Kernel, now),
+            );
+            // a ruleset that was in the kernel once is not put aside for the minimal table by a
+            // change of node.toml that the kernel refuses
+            self.firewall.keep_history(&earlier);
         }
         self.applied = (node.vswitch.clone(), node.firewall.clone());
     }

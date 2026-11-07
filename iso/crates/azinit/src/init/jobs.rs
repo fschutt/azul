@@ -33,6 +33,8 @@ pub enum Reply {
     Formatted,
     /// A pass of the disk reconcilers was made.
     Reconciled,
+    /// The upgrade's bookkeeping after the boot was done.
+    AfterBoot,
 }
 
 /// How long a job may run before the loop says so (once).
@@ -151,6 +153,15 @@ impl Jobs {
         self.submit("s3d's disk requests", move || {
             super::disks::handle_requests(uid, &formats);
             Reply::Requests
+        })
+    }
+
+    /// The upgrade's bookkeeping after s3d started: the other slot's `pending` promotion or the
+    /// rollback it shows, the leftovers of the last hand-over ([`super::upgrade::after_boot`]).
+    pub fn after_boot(&mut self) -> bool {
+        self.submit("the upgrade's bookkeeping", move || {
+            super::upgrade::after_boot();
+            Reply::AfterBoot
         })
     }
 

@@ -257,6 +257,9 @@ impl<C> Runner<C> {
         let (began, pace) = (self.began, self.pace);
         let mut out = Vec::new();
         for item in self.items.iter_mut().filter(|i| i.due <= now) {
+            // before the tick: one that panics (the caller's guard catches it) is asked again at
+            // the steady pace, not at the next pass
+            item.due = now + pace.steady;
             let progress = item.r.tick(cx);
             say(item.track.observe(item.r.name(), &progress, now));
             item.due = now + pace.delay(now.saturating_duration_since(began), &progress);
@@ -447,6 +450,31 @@ mod tests {
         });
         assert_eq!(stopped, Err("power"));
         assert_eq!(r.ticks, 2);
+    }
+
+    /// A reconciler that panics - the caller's guard catches it - is asked again at the steady
+    /// pace, not at the next pass: a bug in one tick is not a loop of panics.
+    #[test]
+    fn a_reconciler_that_panics_is_asked_again_at_the_steady_pace() {
+        struct Boom;
+        impl Reconcile<()> for Boom {
+            fn name(&self) -> &'static str {
+                "boom"
+            }
+            fn tick(&mut self, _: &mut ()) -> Progress {
+                panic!("a bug in a tick")
+            }
+        }
+        let t0 = Instant::now();
+        let mut run: Runner<()> = Runner::new(FAST, t0).with(Boom);
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.tick(&mut (), t0)));
+        assert!(caught.is_err());
+        assert!(
+            !run.due(t0 + Duration::from_secs(1)),
+            "not at the next pass"
+        );
+        assert!(run.due(t0 + Duration::from_secs(5)));
     }
 
     /// The runner ticks what is due, in the order the reconcilers were given, and each one's next
