@@ -31,6 +31,8 @@ pub const HEADER_EXPIRES_AT: &str = "azlin-admin-token-expires-at";
 pub const HEADER_STATE: &str = "azlin-admin-token";
 /// [`HEADER_STATE`]'s value for a token past its life.
 pub const STATE_EXPIRED: &str = "expired";
+/// [`HEADER_STATE`]'s value for a missing or wrong token.
+pub const STATE_REFUSED: &str = "refused";
 
 /// Why a node refused the admin token it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +42,20 @@ pub enum Refusal {
     /// The token is wrong or missing (a rotation that was interrupted may have left the pending
     /// one valid).
     Wrong,
+}
+
+impl Refusal {
+    /// The [`HEADER_STATE`] value a node answers a 401 with for this refusal: the one word the
+    /// node writes and [`refusal`] reads back (the node wrote its own literals beside the
+    /// constants, so a change of either turned every "expired" into "wrong token" at azctl, which
+    /// then stopped renewing through the token master: X-DELTA-NODE-DATA-21).
+    #[must_use]
+    pub const fn state(self) -> &'static str {
+        match self {
+            Refusal::Expired => STATE_EXPIRED,
+            Refusal::Wrong => STATE_REFUSED,
+        }
+    }
 }
 
 /// What a node's admin answer says of the token it was sent: its status and its [`HEADER_STATE`]
@@ -131,6 +147,19 @@ mod tests {
             assert_eq!(refusal(status, None), None, "{status}");
         }
         assert_eq!(STATE_EXPIRED, "expired");
+        assert_eq!(STATE_REFUSED, "refused");
+    }
+
+    /// X-DELTA-NODE-DATA-21: the word a node writes for a refusal is the word `refusal` reads back,
+    /// for each kind of refusal - from the one `Refusal::state`, not from two literals.
+    #[test]
+    fn x_delta_node_data_21_a_refusals_word_reads_back_as_the_same_refusal() {
+        for r in [Refusal::Expired, Refusal::Wrong] {
+            assert_eq!(refusal(401, Some(r.state())), Some(r), "{r:?}");
+        }
+        assert_eq!(Refusal::Expired.state(), STATE_EXPIRED);
+        assert_eq!(Refusal::Wrong.state(), STATE_REFUSED);
+        assert_ne!(Refusal::Expired.state(), Refusal::Wrong.state());
     }
 
     #[test]

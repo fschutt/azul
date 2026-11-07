@@ -969,19 +969,22 @@ async fn handle(
 /// The 401 for a request whose token is missing, wrong or expired, logged as an `admin_login`
 /// event (n26: the first at once, then a count once a minute).
 fn refuse(peer: std::net::SocketAddr, check: admin::Check, bearer: bool) -> Response<Full<Bytes>> {
-    let (why, state, body) = match check {
+    use azlin_proto::admin_token::Refusal;
+    // the header's word is the refusal's own ([`Refusal::state`]), the one `admin_token::refusal`
+    // reads back at azctl (X-DELTA-NODE-DATA-21)
+    let (why, refusal, body) = match check {
         admin::Check::Expired => (
             "an expired token",
-            "expired",
+            Refusal::Expired,
             "admin token expired: azctl renews it through the token master\n",
         ),
         admin::Check::NotConfigured => (
             "a token, while the node has none configured",
-            "refused",
+            Refusal::Wrong,
             "admin token required\n",
         ),
-        _ if bearer => ("a wrong token", "refused", "admin token required\n"),
-        _ => ("no token", "refused", "admin token required\n"),
+        _ if bearer => ("a wrong token", Refusal::Wrong, "admin token required\n"),
+        _ => ("no token", Refusal::Wrong, "admin token required\n"),
     };
     if let Some(line) = LOGIN_REFUSALS.refused(now(), &peer.to_string(), why) {
         log::warn!(target: "azlin::admin_login", "{line}");
@@ -989,7 +992,7 @@ fn refuse(peer: std::net::SocketAddr, check: admin::Check, bearer: bool) -> Resp
     let mut resp = reply(StatusCode::UNAUTHORIZED, body.into(), "text/plain");
     resp.headers_mut().insert(
         azlin_proto::admin_token::HEADER_STATE,
-        hyper::header::HeaderValue::from_static(state),
+        hyper::header::HeaderValue::from_static(refusal.state()),
     );
     resp
 }
@@ -4634,6 +4637,37 @@ mod tests {
             .query_row("select at from disk_health", [], |r| r.get(0))
             .unwrap();
         assert_eq!(at, ahead, "the node's own stamp stays beside the receipt");
+    }
+
+    /// X-DELTA-NODE-DATA-21: the node wrote the two words of its 401's header as literals, and
+    /// `admin_token::refusal` matched the constants: a change of either turned every "expired" into
+    /// "wrong token" at azctl, which stopped renewing through the token master. The real producer
+    /// (`refuse`) and the real consumer (`refusal`) on every case of the check, through the one
+    /// `Refusal::state`.
+    #[test]
+    fn x_delta_node_data_21_the_401_the_node_writes_is_the_refusal_azctl_reads() {
+        use azlin_proto::admin_token::{refusal, Refusal, HEADER_STATE};
+        let peer: std::net::SocketAddr = "203.0.113.9:40000".parse().unwrap();
+        for (check, bearer, want) in [
+            (admin::Check::Expired, true, Refusal::Expired),
+            (admin::Check::Expired, false, Refusal::Expired),
+            (admin::Check::Refused, true, Refusal::Wrong),
+            (admin::Check::Refused, false, Refusal::Wrong),
+            (admin::Check::NotConfigured, true, Refusal::Wrong),
+        ] {
+            let resp = refuse(peer, check, bearer);
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{check:?}");
+            let word = resp
+                .headers()
+                .get(HEADER_STATE)
+                .and_then(|v| v.to_str().ok());
+            assert_eq!(word, Some(want.state()), "{check:?}: the header's word");
+            assert_eq!(
+                refusal(resp.status().as_u16(), word),
+                Some(want),
+                "{check:?}: read back"
+            );
+        }
     }
 
     /// REVIEW28 X-AR2-A6 (ARCH28 RF27), `POST /admin/purge-moved`: the body is the shared request
