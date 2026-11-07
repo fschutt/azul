@@ -1694,6 +1694,155 @@ mod tests {
         }
     }
 
+    /// ARCH29 C8, the table of `rollback_decision`'s doc comment, every cell, from the evidence the main
+    /// loop has to the decision: the cause is made by the REAL trigger (`rollback_reason` over a
+    /// `CrashWindow` and a `PendingWatch`: five failed starts, three hung starts in three hours, a
+    /// pending release that exits 75 and never serves past its deadline), the slot's state by the
+    /// marks the ESP and the menu hold (pending, half promoted, promoted, and a pending file that does
+    /// not read), and the rules after the state - the quiet period, the other slot's kernel, the
+    /// signed floor - for every cause. NODE-INIT-5 (the deadline), NODE-INIT-10 (the half promoted
+    /// slot) and NODE-DATA-5 (the hung starts) were three patches; this is their one table. RED by
+    /// reasoning: on the code before the one function the `never healthy x half promoted` cell was a
+    /// switch (the deadline's guard ran in the code that reads the ESP and let it through).
+    #[test]
+    fn x_delta_node_init_5_10_node_data_5_c8_the_doc_table_from_the_window_to_the_decision() {
+        use crate::contract::exit::{
+            rollback_reason, CrashWindow, PendingWatch, EX_FAILED, EX_SOFTWARE, EX_TEMPFAIL,
+        };
+        let min = |m: u64| Secs::new(m * 60);
+        let pending = Pending {
+            version: "2.0.0".into(),
+            soak: DEFAULT_SOAK,
+        };
+        // the three causes, each made by the trigger the main loop asks
+        let crashes = {
+            let mut w = CrashWindow::default();
+            for t in 0..5 {
+                w.record_exit(Secs::new(100 + t), Some(EX_FAILED));
+            }
+            rollback_reason(Some(&w), None, min(5), min(5), None)
+        };
+        let hangs = {
+            let mut w = CrashWindow::default();
+            for m in [20, 40, 60] {
+                w.record_exit(min(m), Some(EX_SOFTWARE));
+            }
+            rollback_reason(Some(&w), None, min(61), min(61), None)
+        };
+        let never = {
+            let mut w = CrashWindow::default();
+            for i in 0..30 {
+                w.record_exit(Secs::new(i * 100), Some(EX_TEMPFAIL));
+            }
+            let mut watch = PendingWatch::new(&pending);
+            rollback_reason(Some(&w), Some(&mut watch), min(60), min(60), None)
+        };
+        assert_eq!(crashes, Some(RollbackWhy::Crashes(5)));
+        assert_eq!(hangs, Some(RollbackWhy::Hangs(3)));
+        assert!(
+            matches!(never, Some(RollbackWhy::NeverHealthy { .. })),
+            "{never:?}"
+        );
+        let causes = [
+            ("crashes", crashes.expect("five failed starts")),
+            ("hangs", hangs.expect("three hung starts")),
+            ("never healthy", never.expect("past the deadline")),
+        ];
+        // the states, as (pending file, the menu's default), cur is b
+        // the doc table: (cause, state) -> what is done; the unread pending file is the doc's
+        // "promoted" column for a crash loop and a stay for the deadline
+        use Do::{Reboot as R, Stay as S, Switch as W};
+        let states = [
+            ("pending", "b", Some("a")),
+            ("half promoted", "b", Some("b")),
+            ("promoted", "", Some("b")),
+            ("pending file unread", "!", Some("b")),
+        ];
+        let table = [
+            ("crashes", [R, W, W, W]),
+            ("hangs", [R, W, W, W]),
+            ("never healthy", [R, S, S, S]),
+        ];
+        for (cause, row) in table {
+            let why = causes.iter().find(|(c, _)| *c == cause).unwrap().1;
+            for ((state, pending_mark, menu), want) in states.iter().zip(row) {
+                let f = SlotFacts {
+                    why,
+                    pending: pend(pending_mark),
+                    default_slot: *menu,
+                    ..facts()
+                };
+                assert_eq!(
+                    done(&rollback_decision(&f)),
+                    want,
+                    "{cause} x {state}: {:?}",
+                    rollback_decision(&f)
+                );
+            }
+        }
+        // the rules after the state, for every cause: a rollback a minute ago stays whatever the
+        // state; a slot promoted past the window, a release below the signed floor, or a floor that
+        // does not read stay too - for the states that switch (a pending slot reboots into the old
+        // default whatever the other slot holds)
+        for (cause, why) in causes {
+            for (state, pending_mark, menu) in states {
+                let base = SlotFacts {
+                    why,
+                    pending: pend(pending_mark),
+                    default_slot: menu,
+                    ..facts()
+                };
+                let quiet = SlotFacts {
+                    last_rollback_age: Some(60),
+                    ..base.clone()
+                };
+                assert_eq!(
+                    done(&rollback_decision(&quiet)),
+                    S,
+                    "{cause} x {state}: a minute after a rollback"
+                );
+                let switches = done(&rollback_decision(&base)) == W;
+                for (what, f) in [
+                    (
+                        "promoted past the window",
+                        SlotFacts {
+                            promoted_age: Some(ROLLBACK_WINDOW_SECS.get() + 1),
+                            ..base.clone()
+                        },
+                    ),
+                    (
+                        "the other release below the floor",
+                        SlotFacts {
+                            signed_floor: Read::Found("1.3.0"),
+                            ..base.clone()
+                        },
+                    ),
+                    (
+                        "a floor that does not read",
+                        SlotFacts {
+                            signed_floor: Read::Failed("EIO".into()),
+                            ..base.clone()
+                        },
+                    ),
+                ] {
+                    // a half promoted slot is promoted as of now: its age is not in the marks
+                    let expected = if switches
+                        && !(what == "promoted past the window" && state == "half promoted")
+                    {
+                        S
+                    } else {
+                        done(&rollback_decision(&base))
+                    };
+                    assert_eq!(
+                        done(&rollback_decision(&f)),
+                        expected,
+                        "{cause} x {state}: {what}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The marks as `crash_loop_rollback` reads them (`SlotReads::read`, the one place the decision's
     /// files are read) and what the table makes of them: a `pending` that is absent, empty, names this
     /// slot or the other one, and one that does not read - a directory where the file should be -
