@@ -345,6 +345,27 @@ impl Ctl {
             .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no node named {name}")))
     }
 
+    /// The `nodes` row named `name`: none when there is no such row, and only then. A read that
+    /// failed is the error: whether the row is there is not known, and a step that makes the node
+    /// when there is none (a seed, a row) must not make it then (X-DELTA-OPS-CMD-6: a failed read
+    /// was taken for "no such row" and the kept seed was overwritten).
+    pub async fn node_row(&self, name: &str) -> anyhow::Result<Option<Node>> {
+        match self.node_by_name(name).await {
+            Ok(n) => Ok(Some(n)),
+            Err(e) if super::out::kind_of(&e) == super::out::NOT_FOUND => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Ctl::node_row`] for a block.
+    pub async fn block_row(&self, name: &str) -> anyhow::Result<Option<Block>> {
+        match self.block_by_name(name).await {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if super::out::kind_of(&e) == super::out::NOT_FOUND => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub async fn buckets(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Bucket>> {
         let rows = match block_id {
             Some(b) => {
@@ -385,6 +406,12 @@ impl Ctl {
     /// (ARCH27 K3-5, stash then publish): a run that stops in between leaves a pending secret no
     /// row names, never a row whose secret exists nowhere. A run again after a stop past the row
     /// finishes it ([`Ctl::finish_rekey`]) and answers the block.
+    ///
+    /// Whether the row is there is read three ways ([`Ctl::block_row`]), and so is the pending
+    /// secret: a read that failed stops the run, a pending secret a stopped run left (no row
+    /// names it) is the one this run publishes, and a new key is made only where none is kept
+    /// (X-DELTA-OPS-CMD-6: a failed read of either was taken for "none" and the kept key was
+    /// overwritten, then deleted).
     pub async fn block_create(
         &self,
         name: &str,
@@ -394,7 +421,7 @@ impl Ctl {
         backend: &str,
     ) -> anyhow::Result<(Block, BoxKey)> {
         let master = self.token_master()?;
-        if let Ok(existing) = self.block_by_name(name).await {
+        if let Some(existing) = self.block_row(name).await? {
             // a run that stopped after its row: its pending key is the row's
             self.finish_rekey(&existing)?;
             let exists =
@@ -419,16 +446,36 @@ impl Ctl {
             }
             return Ok((self.block_by_name(name).await?, key));
         }
-        let key = BoxKey::generate();
         let pending = secret_name(&self.env, &format!("block/{name}/box-secret-pending"));
-        keychain::set(&pending, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        let (key, fresh) = match keychain::read(&pending) {
+            // no row names it (just read): a stopped run's key, published now
+            keychain::Read::Found(kept) => (
+                BoxKey::from_b64(&kept).map_err(|e| {
+                    anyhow::anyhow!("the pending box secret of block {name} is no key: {e}")
+                })?,
+                false,
+            ),
+            keychain::Read::Absent => {
+                let key = BoxKey::generate();
+                keychain::set(&pending, &key.to_b64())
+                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+                (key, true)
+            }
+            keychain::Read::Failed(why) => {
+                return Err(keychain::not_read(
+                    &format!("the pending box secret of block {name}"),
+                    &why,
+                ))
+            }
+        };
         let inserted = self
             .client
             .execute("insert into blocks(name, endpoint, box_pubkey, k, m, backend, created_at) values(?,?,?,?,?,?,?)", args![name, endpoint, key.public_b64(), k, m, backend, now()])
             .await;
         if let Err(e) = inserted {
-            // no row names it: the pending key goes (the error said nothing went in)
-            if !e.may_have_applied() {
+            // no row names it: the pending key this run made goes (the error said nothing went
+            // in); a key a stopped run kept stays for the run after this one
+            if fresh && !e.may_have_applied() {
                 let _ = keychain::delete(&pending);
             }
             return Err(e.into());
@@ -786,8 +833,17 @@ impl Ctl {
         let name = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
         // a rekey's next key, or a new block's pending one (`block create`, K3-5)
         for leaf in ["box-secret-next", "box-secret-pending"] {
-            let Some(next) = keychain::get(&name(leaf)) else {
-                continue;
+            // a read that failed is no key that is not there: this is the function that keeps the
+            // run's key, and skipping it leaves the next seal refused (X-AR3-N4b)
+            let next = match keychain::read(&name(leaf)) {
+                keychain::Read::Found(v) => v,
+                keychain::Read::Absent => continue,
+                keychain::Read::Failed(why) => {
+                    return Err(keychain::not_read(
+                        &format!("the {leaf} of block {}", block.name),
+                        &why,
+                    ))
+                }
             };
             let key = BoxKey::from_b64(&next)
                 .map_err(|e| anyhow::anyhow!("{leaf} of block {}: {e}", block.name))?;
@@ -1149,21 +1205,36 @@ impl Ctl {
         .await
     }
 
+    /// The seed [`Ctl::node_add_at`] kept for `node` (ARCH27 K3-5) when it is the one the node's
+    /// row names: its add stopped before its node.toml, and the same add run again finishes it.
+    /// None when no seed is kept, or the kept one is not the row's.
+    ///
+    /// # Errors
+    /// The keychain did not read, or what it holds is no seed: whether a seed is kept is not
+    /// known, and a run that took that for "none" refused a node it could finish (or made a
+    /// seed over the kept one: X-DELTA-OPS-CMD-6).
+    pub fn kept_seed(&self, node: &Node) -> anyhow::Result<Option<Seed>> {
+        let pending = secret_name(&self.env, &format!("node/{}/seed-pending", node.name));
+        match keychain::read(&pending) {
+            keychain::Read::Found(s) => {
+                let seed = Seed::from_b64(&s)
+                    .map_err(|e| anyhow::anyhow!("the kept seed of node {}: {e}", node.name))?;
+                Ok(Some(seed).filter(|seed| seed.public_keys().0 == node.sign_pubkey))
+            }
+            keychain::Read::Absent => Ok(None),
+            keychain::Read::Failed(why) => Err(keychain::not_read(
+                &format!("the kept seed of node {}", node.name),
+                &why,
+            )),
+        }
+    }
+
     /// [`Ctl::node_add`]; `beyond_layout`: a server of a v1 cluster joins the cluster's block
     /// (its S3 identity: secrets, buckets, the servers of its endpoint) at a slot past the
     /// block-store layout. The map, not the slots, places its shards and names the metadata
     /// group's voters, and the block store's membership takes no row outside its layout (RC11),
     /// so the slot only keeps the node rows apart (REVIEW27 R03).
     #[allow(clippy::too_many_arguments)]
-    /// The seed [`Ctl::node_add_at`] kept for `node` (ARCH27 K3-5) when it is the one the node's
-    /// row names: its add stopped before its node.toml, and the same add run again finishes it.
-    pub fn kept_seed(&self, node: &Node) -> Option<Seed> {
-        let pending = secret_name(&self.env, &format!("node/{}/seed-pending", node.name));
-        keychain::get(&pending)
-            .and_then(|s| Seed::from_b64(&s).ok())
-            .filter(|seed| seed.public_keys().0 == node.sign_pubkey)
-    }
-
     pub async fn node_add_at(
         &self,
         block: &Block,
@@ -1192,22 +1263,40 @@ impl Ctl {
         );
         // the node's identity is kept before its row names its public keys (ARCH27 K3-5, stash
         // then publish): a run that stops after the row is finished by the same `node add` run
-        // again from the kept seed, never left with a row whose seed exists nowhere
+        // again from the kept seed, never left with a row whose seed exists nowhere. Whether the
+        // row and the kept seed are there is read three ways (X-DELTA-OPS-CMD-6): a read that
+        // failed stops the run, it is never "no such row" over which a new seed is kept
         let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
-        let resumed = match self.node_by_name(name).await {
-            Ok(existing) => match self.kept_seed(&existing) {
+        let resumed = match self.node_row(name).await? {
+            Some(existing) => match self.kept_seed(&existing)? {
                 Some(seed) => Some((seed, existing)),
                 None => anyhow::bail!("a node named {name} exists already"),
             },
-            Err(_) => None,
+            None => None,
         };
         let (seed, mut node) = match resumed {
             Some(found) => found,
             None => {
-                let seed = Seed::generate();
+                // no row (just read): a seed a stopped run kept is the one this run publishes, and
+                // a new one is made only where none is kept
+                let seed = match keychain::read(&pending) {
+                    keychain::Read::Found(kept) => Seed::from_b64(&kept).map_err(|e| {
+                        anyhow::anyhow!("the kept seed of node {name} is no seed: {e}")
+                    })?,
+                    keychain::Read::Absent => {
+                        let seed = Seed::generate();
+                        keychain::set(&pending, &seed.to_b64())
+                            .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+                        seed
+                    }
+                    keychain::Read::Failed(why) => {
+                        return Err(keychain::not_read(
+                            &format!("the kept seed of node {name}"),
+                            &why,
+                        ))
+                    }
+                };
                 let (sign_pub, box_pub) = seed.public_keys();
-                keychain::set(&pending, &seed.to_b64())
-                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
                 self.client
                     .execute(
                         "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?)",
@@ -2002,6 +2091,10 @@ mod rekey_tests;
 #[cfg(test)]
 #[path = "cluster_keys_tests.rs"]
 mod cluster_keys_tests;
+
+#[cfg(test)]
+#[path = "custody_tests.rs"]
+mod custody_tests;
 
 #[cfg(test)]
 #[path = "rf5_tests.rs"]

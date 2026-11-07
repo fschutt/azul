@@ -95,7 +95,10 @@ async fn report(ctl: &Ctl, node: &azlin_proto::control::Node, serials: &[&str], 
         .map(|(i, s)| (format!("tag{i}"), (*s).to_string()))
         .collect();
     let sealed = seal_to_b64(&to.public_b64(), &serde_json::to_vec(&by_tag).unwrap()).unwrap();
-    let seed = ctl.kept_seed(node).expect("the node's seed is kept");
+    let seed = ctl
+        .kept_seed(node)
+        .expect("the keychain reads")
+        .expect("the node's seed is kept");
     let row = InventoryRow::sign(&seed, &inventory_of(node), Some(sealed)).unwrap();
     ctl.client
         .execute(

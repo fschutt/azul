@@ -2680,7 +2680,7 @@ fn a_provision_that_stopped_after_its_row_is_let_through_into_its_own_slot() {
             .is_err());
         let row = ctl.node_by_name("n1").await.expect("its row went in");
         let nodes = ctl.nodes(Some(block.id)).await.unwrap();
-        let kept = ctl.kept_seed(&row).is_some();
+        let kept = ctl.kept_seed(&row).unwrap().is_some();
         assert!(kept, "the stopped add kept its seed");
         assert_eq!(
             registration(&nodes, block.id, 0, "n1", true, kept, None),
@@ -2702,7 +2702,7 @@ fn a_provision_that_stopped_after_its_row_is_let_through_into_its_own_slot() {
             .await
             .expect("finished");
         let row = ctl.node_by_name("n1").await.unwrap();
-        let kept = ctl.kept_seed(&row).is_some();
+        let kept = ctl.kept_seed(&row).unwrap().is_some();
         assert!(!kept);
         assert_eq!(
             registration(&nodes, block.id, 0, "n1", true, kept, None),

@@ -27,11 +27,30 @@ pub(crate) fn with_faulty_db<F, Fut>(
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    with_faulty_db_keys(state, env, vars, fail, None, f);
+}
+
+/// [`with_faulty_db`] whose run reads and writes its secrets in `keys` (a test's own key store, the
+/// `Counting` double that fails a read of one entry on demand) instead of the encrypted file.
+pub(crate) fn with_faulty_db_keys<F, Fut>(
+    state: &Path,
+    env: &str,
+    vars: &[(&str, String)],
+    fail: Fail,
+    keys: Option<Arc<super::keychain::Keyring>>,
+    f: F,
+) where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let mut io = Io::new(std::io::sink(), std::io::sink())
         .with_var("AZLIN_CONFIG_DIR", state.join("config"))
         .with_var("AZLIN_KEYCHAIN", "file")
         .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
         .with_var("AZLIN_DEV_STATE", state);
+    if let Some(keys) = keys {
+        io = io.with_keyring(keys);
+    }
     for (k, v) in vars {
         io = io.with_var(*k, v.clone());
     }
@@ -71,5 +90,14 @@ pub(crate) fn fail_from(needle: &'static str, after: usize) -> Fail {
     let seen = std::sync::atomic::AtomicUsize::new(0);
     Arc::new(move |body: &str| {
         body.contains(needle) && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= after
+    })
+}
+
+/// A [`Fail`] that fails the first request whose body holds `needle` and no other: a read that
+/// fails once and works when it is asked again (a 5xx, a timeout).
+pub(crate) fn fail_once(needle: &'static str) -> Fail {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    Arc::new(move |body: &str| {
+        body.contains(needle) && !done.swap(true, std::sync::atomic::Ordering::SeqCst)
     })
 }

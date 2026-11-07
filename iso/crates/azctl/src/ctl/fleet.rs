@@ -1570,10 +1570,13 @@ async fn provision_steps(
     // a provision that stopped after the node's row (its seed kept, before its node.toml) is
     // run again into the same slot and finished from the kept seed (TESTREVIEW27 rf5_tests.rs:940:
     // the run again was refused - its name and slot taken - and `node move` needs a node.toml)
-    let existing = ctl.node_by_name(&name).await.ok();
-    let resuming = existing
-        .as_ref()
-        .is_some_and(|n| ctl.kept_seed(n).is_some());
+    // (whether the row is there is read three ways: a read that failed stops the run, it is not
+    // "no such node" - X-DELTA-OPS-CMD-6)
+    let existing = ctl.node_row(&name).await?;
+    let resuming = match existing.as_ref() {
+        Some(n) => ctl.kept_seed(n)?.is_some(),
+        None => false,
+    };
     // the node that may already sit on the server: the one a replace replaces, or the one this
     // provision registered before it stopped
     let allowed: Option<String> = o.replacing.clone().or_else(|| {
