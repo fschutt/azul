@@ -562,7 +562,7 @@ fn withdraw_pending(esp: &Path, rw: &EspRw) -> Result<(), String> {
     Ok(())
 }
 
-/// What to do about a release whose s3d keeps crashing.
+/// What to do about a release whose s3d keeps crashing or hanging, or that, pending, never served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rollback {
     /// Nothing to roll back to, or a rollback already happened lately: stay, and say why.
@@ -586,11 +586,15 @@ pub const ROLLBACK_QUIET_SECS: azlin_proto::units::Secs = crate::s3d::upgrade::H
 /// (M04). The node stays down and pages; an operator decides.
 pub const ROLLBACK_WINDOW_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
 
-/// What init knows about the slots when s3d crash-loops ([`rollback_decision`]).
+/// What init knows when something sets a rollback off ([`rollback_decision`]): why, and what the
+/// ESP and the boot menu say about the slots.
 #[derive(Debug, Clone)]
 pub struct SlotFacts<'a> {
-    /// The slot the ESP's `pending` file names: a kexec'd release before its promotion.
-    pub pending: Option<&'a str>,
+    /// What set it off: a crash loop, a run of hung starts, or a pending release past its deadline.
+    pub why: RollbackWhy,
+    /// The slot the ESP's `pending` file names: a kexec'd release before its promotion. Absent: no
+    /// such file, or it names nothing. Failed: it does not read.
+    pub pending: Read<&'a str>,
     /// The slot this boot runs.
     pub cur: &'a str,
     /// Whether the other slot holds a kernel.
@@ -610,14 +614,62 @@ pub struct SlotFacts<'a> {
     pub signed_floor: Read<&'a str>,
 }
 
-/// The rollback for a crash-looping s3d. Before its promotion a release falls back by a reboot
-/// (the cold-boot default is still the old slot) - unless the boot menu names it already, a
-/// promotion that is not finished (a later record or the removal of `pending` failed): that slot
-/// is promoted as of this boot. After the promotion, the other slot becomes the default again only
-/// within [`ROLLBACK_WINDOW_SECS`] of it and only when its release is known and not below the
-/// signed floor; otherwise the node stays.
+/// The rollback decision, ONE function over what set it off and the marks (ARCH29 C8: it was two
+/// patches, X-DELTA-NODE-INIT-5's deadline and X-DELTA-NODE-INIT-10's half promoted slot, and the
+/// deadline's check stood inline in the code that reads the ESP, with no test).
+///
+/// A slot is in one of three states, from the ESP's `pending` file and the boot menu's default:
+/// **pending** (`pending` names `cur`, the slot this boot runs, and the menu boots the other slot:
+/// the cold-boot default is still the old slot), **half promoted** (`pending` names `cur` and the
+/// menu boots `cur` already: the promotion flipped the menu and a later record failed) and
+/// **promoted** (anything else - the file is absent, names the other slot, or does not read: a
+/// pending file that does not read is no pending slot for a crash loop, as it always was).
+///
+/// | set off by      | pending  | half promoted | promoted                           |
+/// |-----------------|----------|---------------|------------------------------------|
+/// | crashes, hangs  | `Reboot` | switch        | switch within the window           |
+/// | never healthy   | `Reboot` | `Stay`        | `Stay`; so when `pending` is unread |
+///
+/// Before any of it a rollback within [`ROLLBACK_QUIET_SECS`] of the last one stays (no ping-pong).
+/// A switch needs a kernel in the other slot, a promotion recorded within [`ROLLBACK_WINDOW_SECS`]
+/// (age 0 for a half promoted slot), a release recorded in the other slot, and that release not
+/// below the signed floor (K5: a floor that does not read, or a version that does not compare,
+/// stays).
+///
+/// - A pending release falls back by a reboot into the old default.
+/// - A half promoted slot is switched away from, never rebooted into: the menu boots it already, and
+///   a reboot would boot the crash-looping slot again and spend the quiet period (X-DELTA-NODE-INIT-10).
+/// - The deadline of a pending release (X-DELTA-NODE-INIT-5) is for a release that never served. One
+///   that was promoted meanwhile, or half promoted (the promotion thread flips the menu only after
+///   the soak), served for its soak: what happens to it later is the crash-loop rule's.
 pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
     let cur = f.cur;
+    let other = other_slot(cur);
+    let pending_here = matches!(&f.pending, Read::Found(p) if *p == cur);
+    let half_promoted = pending_here && f.default_slot == Some(cur);
+    if matches!(f.why, RollbackWhy::NeverHealthy { .. }) {
+        let stays = match &f.pending {
+            Read::Found(_) if half_promoted => Some(format!(
+                "the boot menu names slot {cur} already: it served for its soak and is promoted \
+                 (the promotion is not finished); the deadline of a pending release does not \
+                 apply to it"
+            )),
+            Read::Found(_) if pending_here => None,
+            Read::Found(p) => Some(format!(
+                "slot {cur} is not pending any more (pending names slot {p}): it was promoted \
+                 meanwhile, or the other slot came up"
+            )),
+            Read::Absent => Some(format!(
+                "nothing is pending any more: slot {cur} was promoted meanwhile"
+            )),
+            Read::Failed(why) => Some(format!(
+                "pending does not read ({why}): nothing is known of slot {cur}'s promotion"
+            )),
+        };
+        if let Some(why) = stays {
+            return Rollback::Stay(why);
+        }
+    }
     if let Some(age) = f
         .last_rollback_age
         .filter(|a| *a < ROLLBACK_QUIET_SECS.get())
@@ -627,22 +679,15 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
              slots)"
         ));
     }
-    // A pending slot is rolled back by a reboot: the cold-boot default is still the other slot. Not
-    // when the menu names this slot already: the promotion flips the menu FIRST and removes `pending`
-    // LAST (73183c5c, B7-11), and a record or the removal that failed leaves both for the thread's
-    // next try - a reboot then boots the crash-looping slot again and spends the quiet period.
-    // That slot was made the default during this boot, so it is a promoted slot as of just now, and
-    // the other slot becomes the default again (X-DELTA-NODE-INIT-10).
-    let half_promoted = f.pending == Some(cur) && f.default_slot == Some(cur);
-    if f.pending == Some(cur) && !half_promoted {
+    if pending_here && !half_promoted {
         return Rollback::Reboot;
     }
+    // a half promoted slot was made the default during this boot: promoted as of just now
     let promoted_age = if half_promoted {
         Some(0)
     } else {
         f.promoted_age
     };
-    let other = other_slot(cur);
     if !f.other_bootable {
         return Rollback::Stay(format!(
             "slot {other} holds no kernel: nothing to roll back to"
@@ -743,90 +788,101 @@ fn rollback_age(text: &str, now: UnixSecs<NodeClock>) -> Option<Secs> {
     now.since(UnixSecs::new(at))
 }
 
-/// Called when s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within
-/// ten minutes, or `supervisor::HANG_STARTS` starts that hung within three hours), or when a pending
-/// release has not served for its soak by its deadline ([`RollbackWhy`]). Decides with
-/// [`rollback_decision`] and returns how to go down, or None to stay; the reason is logged. Without an
-/// ESP (a direct kernel boot) there is nothing to roll back to. When the node goes down for a
-/// rollback, the boot status says `rollback:<release>`.
-pub fn crash_loop_rollback(reason: RollbackWhy) -> Option<sys::Power> {
-    let esp = esp()?;
-    let cur = current_slot();
-    let pending_read = std::fs::read_to_string(esp.join("pending"));
-    // (a pending file that does not read is "not pending" for a crash loop, as it always was)
-    let pending = pending_read
-        .as_ref()
+/// What the ESP and the boot menu say, read for [`rollback_decision`]; [`SlotFacts`] borrows it. The
+/// only place the decision's marks are read: the decision itself is pure.
+struct SlotReads {
+    pending: Read<String>,
+    other_bootable: bool,
+    last_rollback_age: Option<u64>,
+    promoted_age: Option<u64>,
+    other_version: Option<String>,
+    default_slot: Option<&'static str>,
+    signed_floor: Read<String>,
+}
+
+impl SlotReads {
+    /// The marks in the ESP `esp` and the boot menu `conf` as of the unix second `now`, for the slot
+    /// `cur`.
+    fn read(esp: &Path, conf: &Path, cur: &str, now: i64) -> SlotReads {
+        let other = other_slot(cur);
+        // a pending file that does not read is a state of its own, never an absent file: a release
+        // that never served is not given up on what could not be read
+        let pending = match std::fs::read_to_string(esp.join("pending")) {
+            Ok(text) => match text.lines().next().map(str::trim).filter(|l| !l.is_empty()) {
+                Some(slot) => Read::Found(slot.to_string()),
+                None => Read::Absent,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Absent,
+            Err(e) => Read::Failed(format!("{}/pending: {e}", esp.display())),
+        };
+        let other_bootable = esp
+            .join(format!("slot-{other}"))
+            .join(SLOT_KERNEL)
+            .is_file();
+        let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
+            .ok()
+            .and_then(|t| rollback_age(&t, UnixSecs::new(now)))
+            .map(Secs::get);
+        let other_version = safe_fs::read_regular_string(
+            &esp.join(format!("slot-{other}")).join(SLOT_VERSION),
+            SMALL_CAP,
+        )
         .ok()
-        .and_then(|p| p.lines().next().map(|l| l.trim().to_string()));
-    // what the log lines say happened
-    let failures = match reason {
-        RollbackWhy::Crashes(n) => format!("s3d failed {n} starts"),
-        RollbackWhy::NeverHealthy { after, deadline } => format!(
-            "s3d did not serve for its soak {} s after the hand-over (its deadline is {} s)",
-            after.get(),
-            deadline.get()
-        ),
-    };
-    // A pending release is given up for never serving only while it IS pending, as the ESP says it:
-    // one that was promoted between the main loop's look and this job (the promotion thread cleared
-    // `pending`) served for its soak and is not one to switch away from, and a file that does not
-    // read says nothing (a failed read is not an absent file)
-    if matches!(reason, RollbackWhy::NeverHealthy { .. }) {
-        match &pending_read {
-            Ok(_) if pending.as_deref() == Some(cur.as_str()) => {}
-            Ok(_) => {
-                initwarn!("upgrade: {failures} on slot {cur}, but slot {cur} is not pending any more: no rollback");
-                return None;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                initwarn!("upgrade: {failures} on slot {cur}, but nothing is pending any more: no rollback");
-                return None;
-            }
-            Err(e) => {
-                initwarn!("upgrade: {failures} on slot {cur}, but {}/pending does not read ({e}): no rollback", esp.display());
-                return None;
-            }
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+        // K5: evidence that does not read stays failed (the decision stays), never "no floor"
+        let signed_floor = match esp_evidence(Some(esp)) {
+            Ok(e) => match e.signed_floor {
+                Some(f) => Read::Found(f),
+                None => Read::Absent,
+            },
+            Err(why) => Read::Failed(why),
+        };
+        // the menu's default: a pending slot the menu names already is half promoted
+        let menu = std::fs::read_to_string(conf)
+            .ok()
+            .and_then(|text| default_slot(&text));
+        SlotReads {
+            pending,
+            other_bootable,
+            last_rollback_age,
+            promoted_age: promoted_age(esp, cur, now),
+            other_version,
+            default_slot: menu,
+            signed_floor,
         }
     }
-    let other = other_slot(&cur);
-    let other_bootable = esp
-        .join(format!("slot-{other}"))
-        .join(SLOT_KERNEL)
-        .is_file();
+
+    /// The facts [`rollback_decision`] takes: these marks and what set the rollback off.
+    fn facts<'a>(&'a self, cur: &'a str, why: RollbackWhy) -> SlotFacts<'a> {
+        SlotFacts {
+            why,
+            pending: self.pending.as_ref().map(String::as_str),
+            cur,
+            other_bootable: self.other_bootable,
+            last_rollback_age: self.last_rollback_age,
+            promoted_age: self.promoted_age,
+            other_version: self.other_version.as_deref(),
+            default_slot: self.default_slot,
+            signed_floor: self.signed_floor.as_ref().map(String::as_str),
+        }
+    }
+}
+
+/// Called when s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within
+/// ten minutes, or `supervisor::HANG_STARTS` starts that hung within three hours), or when a pending
+/// release has not served for its soak by its deadline ([`RollbackWhy`]). Reads the marks
+/// ([`SlotReads`]), decides with [`rollback_decision`] - the one place the decision is made, the
+/// deadline's "is it pending still" included - and returns how to go down, or None to stay; the
+/// reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to. When
+/// the node goes down for a rollback, the boot status says `rollback:<release>`.
+pub fn crash_loop_rollback(why: RollbackWhy) -> Option<sys::Power> {
+    let esp = esp()?;
+    let cur = current_slot();
     let now = crate::util::now();
-    let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
-        .ok()
-        .and_then(|t| rollback_age(&t, UnixSecs::new(now)))
-        .map(Secs::get);
-    let other_version = safe_fs::read_regular_string(
-        &esp.join(format!("slot-{other}")).join(SLOT_VERSION),
-        SMALL_CAP,
-    )
-    .ok()
-    .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty());
-    // K5: evidence that does not read stays failed (the decision stays), never "no floor"
-    let signed_floor: Read<String> = match esp_evidence(Some(&esp)) {
-        Ok(e) => match e.signed_floor {
-            Some(f) => Read::Found(f),
-            None => Read::Absent,
-        },
-        Err(why) => Read::Failed(why),
-    };
-    // the menu's default: a pending slot the menu names already is half promoted
-    let menu_default = std::fs::read_to_string(limine_conf())
-        .ok()
-        .and_then(|text| default_slot(&text));
-    let decision = rollback_decision(&SlotFacts {
-        pending: pending.as_deref(),
-        cur: &cur,
-        other_bootable,
-        last_rollback_age,
-        promoted_age: promoted_age(&esp, &cur, now),
-        other_version: other_version.as_deref(),
-        default_slot: menu_default,
-        signed_floor: signed_floor.as_ref().map(String::as_str),
-    });
+    let reads = SlotReads::read(&esp, &limine_conf(), &cur, now);
+    let decision = rollback_decision(&reads.facts(&cur, why));
+    let other = other_slot(&cur);
     let record = |to: &str| -> Result<(), String> {
         let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         crate::util::durable::DurableFile::new(esp.join(ROLLBACK_FILE))
@@ -835,12 +891,12 @@ pub fn crash_loop_rollback(reason: RollbackWhy) -> Option<sys::Power> {
     };
     let release = azlin_proto::version();
     match decision {
-        Rollback::Stay(why) => {
-            initwarn!("upgrade: {failures} on slot {cur}; no rollback: {why}");
+        Rollback::Stay(reason) => {
+            initwarn!("upgrade: {why} on slot {cur}; no rollback: {reason}");
             None
         }
         Rollback::Reboot => {
-            initwarn!("upgrade: {failures} on slot {cur} before its promotion: rebooting into the default slot {other}");
+            initwarn!("upgrade: {why} on slot {cur} before its promotion: rebooting into the default slot {other}");
             if let Err(e) = record(other) {
                 initwarn!("upgrade: recording the rollback: {e}");
             }
@@ -848,7 +904,9 @@ pub fn crash_loop_rollback(reason: RollbackWhy) -> Option<sys::Power> {
             Some(sys::Power::Reboot)
         }
         Rollback::SwitchTo(slot) => {
-            initwarn!("upgrade: {failures} on slot {cur}: slot {slot} becomes the default again, rebooting");
+            initwarn!(
+                "upgrade: {why} on slot {cur}: slot {slot} becomes the default again, rebooting"
+            );
             match promote(&esp, &slot) {
                 Ok(()) => {
                     if let Err(e) = record(&slot) {
@@ -1342,7 +1400,8 @@ mod tests {
     /// A crash-looping s3d on slot b, promoted an hour ago, with release 1.2.0 in slot a.
     fn facts() -> SlotFacts<'static> {
         SlotFacts {
-            pending: None,
+            why: RollbackWhy::Crashes(5),
+            pending: Read::Absent,
             cur: "b",
             other_bootable: true,
             last_rollback_age: None,
@@ -1356,7 +1415,7 @@ mod tests {
     #[test]
     fn a_crash_looping_release_before_its_promotion_reboots_into_the_old_default() {
         let f = SlotFacts {
-            pending: Some("b"),
+            pending: Read::Found("b"),
             promoted_age: None,
             ..facts()
         };
@@ -1366,15 +1425,12 @@ mod tests {
     /// X-DELTA-NODE-INIT-5, from the main loop's question to the slot's decision: a pending release
     /// that exits 75 at every start (no crash loop to the window) is given up by the deadline, and
     /// the decision for that slot - pending, so the cold-boot default is still the old one - is a
-    /// reboot into it; the same facts a day after the promotion (it was promoted meanwhile) would
-    /// have been a switch of the default, which is why the job refuses to act on a deadline for a
-    /// slot that is not pending any more. A rollback within the quiet period still stays.
+    /// reboot into it. The same deadline for a slot that is not pending any more (it was promoted
+    /// meanwhile) stays: before the decision was one function the job checked that inline, in the
+    /// code that reads the ESP, and no test saw it. A rollback within the quiet period still stays.
     #[test]
     fn x_delta_node_init_5_the_deadline_of_a_pending_release_ends_in_a_reboot_into_the_old_slot() {
-        use crate::contract::exit::{
-            rollback_reason, CrashWindow, Pending, PendingWatch, RollbackWhy, DEFAULT_SOAK,
-            EX_TEMPFAIL,
-        };
+        use crate::contract::exit::{rollback_reason, CrashWindow, PendingWatch, EX_TEMPFAIL};
         let mut exits = CrashWindow::default();
         for i in 0..40u64 {
             exits.record_exit(Secs::new(i * 60), Some(EX_TEMPFAIL));
@@ -1388,11 +1444,23 @@ mod tests {
             .expect("an hour after the hand-over, never healthy");
         assert!(matches!(why, RollbackWhy::NeverHealthy { .. }), "{why:?}");
         let pending = SlotFacts {
-            pending: Some("b"),
+            why,
+            pending: Read::Found("b"),
             promoted_age: None,
             ..facts()
         };
         assert_eq!(rollback_decision(&pending), Rollback::Reboot);
+        // promoted meanwhile (the promotion thread cleared `pending`, the promotion is recorded): it
+        // served for its soak, the deadline is not its rule
+        let promoted = SlotFacts {
+            pending: Read::Absent,
+            promoted_age: Some(30),
+            ..pending.clone()
+        };
+        let Rollback::Stay(said) = rollback_decision(&promoted) else {
+            panic!("a deadline switched a promoted release away");
+        };
+        assert!(said.contains("nothing is pending"), "{said}");
         // a rollback within the day stays on the slot, as for a crash loop: no ping-pong
         let again = SlotFacts {
             last_rollback_age: Some(3600),
@@ -1434,19 +1502,15 @@ mod tests {
         std::fs::write(&conf, include_str!("../../../../image/limine.conf")).unwrap();
         std::fs::write(d.path().join("pending"), "b\n1.3.0\n").unwrap();
         std::fs::write(d.path().join(PENDING_EVIDENCE), b"{ not json").unwrap();
+        std::fs::create_dir(d.path().join("slot-a")).unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_KERNEL), b"kernel").unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_VERSION), b"1.2.0\n").unwrap();
         promote_and_record_with(&conf, d.path(), "b", "1.3.0", &ESP_QUIET).unwrap_err();
-        let menu = default_slot(&std::fs::read_to_string(&conf).unwrap());
-        assert_eq!(menu, Some("b"));
-        let facts = SlotFacts {
-            pending: Some("b"),
-            cur: "b",
-            other_bootable: true,
-            last_rollback_age: None,
-            promoted_age: promoted_age(d.path(), "b", crate::util::now()),
-            other_version: Some("1.2.0"),
-            default_slot: menu,
-            signed_floor: Read::Absent,
-        };
+        // read the way crash_loop_rollback reads them
+        let reads = SlotReads::read(d.path(), &conf, "b", crate::util::now());
+        let facts = reads.facts("b", RollbackWhy::Crashes(5));
+        assert_eq!(facts.default_slot, Some("b"));
+        assert_eq!(facts.pending, Read::Found("b"));
         assert!(facts.promoted_age.is_some(), "the promotion was recorded");
         assert_eq!(
             rollback_decision(&facts),
@@ -1483,6 +1547,217 @@ mod tests {
         assert!(matches!(rollback_decision(&alone), Rollback::Stay(_)));
     }
 
+    /// What a cell of the rollback truth table comes to.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Do {
+        Reboot,
+        Switch,
+        Stay,
+    }
+
+    /// The kind of `r`; a switch is to slot a (the tests' current slot is b).
+    fn done(r: &Rollback) -> Do {
+        match r {
+            Rollback::Reboot => Do::Reboot,
+            Rollback::SwitchTo(slot) => {
+                assert_eq!(slot, "a", "cur is b: the other slot is a");
+                Do::Switch
+            }
+            Rollback::Stay(_) => Do::Stay,
+        }
+    }
+
+    /// The `pending` mark of a cell: "b" names this slot, "a" the other one, "" is no file and "!"
+    /// a file that does not read.
+    fn pend(code: &str) -> Read<&'static str> {
+        match code {
+            "b" => Read::Found("b"),
+            "a" => Read::Found("a"),
+            "" => Read::Absent,
+            _ => Read::Failed("Input/output error".into()),
+        }
+    }
+
+    /// ARCH29 C8: ONE decision over what set the rollback off and what the ESP and the boot menu say
+    /// about the slot (X-DELTA-NODE-INIT-5's deadline and X-DELTA-NODE-INIT-10's half promoted slot
+    /// were two patches, the deadline's check inline in the code that reads the ESP). Every cell of
+    /// (why x pending x menu) is written out. This slot is b, promoted an hour ago; slot a holds
+    /// 1.2.0, above the floor. RED by reasoning: `SlotFacts` has no `why` on the old code, and
+    /// the cells of a deadline with a half promoted slot (a switch, where the release had served)
+    /// and of one with a pending file that does not read were nobody's.
+    #[test]
+    fn x_delta_node_init_5_10_c8_every_cell_of_the_rollback_truth_table() {
+        let crashes = RollbackWhy::Crashes(5);
+        let hangs = RollbackWhy::Hangs(3);
+        let never = RollbackWhy::NeverHealthy {
+            after: Secs::new(3600),
+            deadline: Secs::new(3000),
+        };
+        use Do::{Reboot as R, Stay as S, Switch as W};
+        // (set off by, `pending`, the menu boots, what is done)
+        let table: [(RollbackWhy, &str, Option<&str>, Do); 36] = [
+            // a crash loop: a pending slot is a reboot unless the menu boots it already (then it is
+            // promoted as of this boot); every other state is a promoted slot's switch
+            (crashes, "b", None, R),
+            (crashes, "b", Some("a"), R),
+            (crashes, "b", Some("b"), W),
+            (crashes, "a", None, W),
+            (crashes, "a", Some("a"), W),
+            (crashes, "a", Some("b"), W),
+            (crashes, "", None, W),
+            (crashes, "", Some("a"), W),
+            (crashes, "", Some("b"), W),
+            (crashes, "!", None, W),
+            (crashes, "!", Some("a"), W),
+            (crashes, "!", Some("b"), W),
+            // starts that hang: the same slot rules
+            (hangs, "b", None, R),
+            (hangs, "b", Some("a"), R),
+            (hangs, "b", Some("b"), W),
+            (hangs, "a", None, W),
+            (hangs, "a", Some("a"), W),
+            (hangs, "a", Some("b"), W),
+            (hangs, "", None, W),
+            (hangs, "", Some("a"), W),
+            (hangs, "", Some("b"), W),
+            (hangs, "!", None, W),
+            (hangs, "!", Some("a"), W),
+            (hangs, "!", Some("b"), W),
+            // the deadline of a pending release that never served: only a slot that IS pending is
+            // rolled back (by a reboot); promoted meanwhile, half promoted (it served), pending on the
+            // other slot, or a pending file nobody could read, it stays
+            (never, "b", None, R),
+            (never, "b", Some("a"), R),
+            (never, "b", Some("b"), S),
+            (never, "a", None, S),
+            (never, "a", Some("a"), S),
+            (never, "a", Some("b"), S),
+            (never, "", None, S),
+            (never, "", Some("a"), S),
+            (never, "", Some("b"), S),
+            (never, "!", None, S),
+            (never, "!", Some("a"), S),
+            (never, "!", Some("b"), S),
+        ];
+        for (why, pending, menu, want) in table {
+            let f = SlotFacts {
+                why,
+                pending: pend(pending),
+                default_slot: menu,
+                ..facts()
+            };
+            assert_eq!(
+                done(&rollback_decision(&f)),
+                want,
+                "{why:?}, pending {pending:?}, the menu boots {menu:?}"
+            );
+        }
+        // the rules after the state: the quiet period holds for every state and every cause, and a
+        // slot without a kernel beside it leaves only a pending release something to do (its
+        // cold-boot default is the other slot already)
+        for why in [crashes, hangs, never] {
+            for (pending, menu, state) in [
+                ("b", Some("a"), "pending"),
+                ("b", Some("b"), "half promoted"),
+                ("", Some("b"), "promoted"),
+            ] {
+                let base = SlotFacts {
+                    why,
+                    pending: pend(pending),
+                    default_slot: menu,
+                    ..facts()
+                };
+                let quiet = SlotFacts {
+                    last_rollback_age: Some(60),
+                    ..base.clone()
+                };
+                assert_eq!(
+                    done(&rollback_decision(&quiet)),
+                    Do::Stay,
+                    "{why:?}, {state}, rolled back a minute ago"
+                );
+                let alone = SlotFacts {
+                    other_bootable: false,
+                    ..base
+                };
+                let want = if state == "pending" {
+                    Do::Reboot
+                } else {
+                    Do::Stay
+                };
+                assert_eq!(
+                    done(&rollback_decision(&alone)),
+                    want,
+                    "{why:?}, {state}, no kernel in the other slot"
+                );
+            }
+        }
+    }
+
+    /// The marks as `crash_loop_rollback` reads them (`SlotReads::read`, the one place the decision's
+    /// files are read) and what the table makes of them: a `pending` that is absent, empty, names this
+    /// slot or the other one, and one that does not read - a directory where the file should be -
+    /// which is a state of its own: a release that never served is not given up on what could not be
+    /// read, and a crash loop reads it as no pending slot, as it always did.
+    #[test]
+    fn x_delta_node_init_5_10_c8_the_marks_are_read_into_the_table() {
+        let d = tempfile::tempdir().unwrap();
+        let conf = d.path().join("limine.conf");
+        std::fs::write(&conf, "default_entry: 1\n").unwrap();
+        std::fs::create_dir(d.path().join("slot-a")).unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_KERNEL), b"kernel").unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_VERSION), b"1.2.0\n").unwrap();
+        let never = RollbackWhy::NeverHealthy {
+            after: Secs::new(3600),
+            deadline: Secs::new(3000),
+        };
+        let decide = |why: RollbackWhy| {
+            let reads = SlotReads::read(d.path(), &conf, "b", 1_000_000);
+            let pending = reads.pending.clone();
+            (pending, rollback_decision(&reads.facts("b", why)))
+        };
+        let said = |r: &Rollback| match r {
+            Rollback::Stay(why) => why.clone(),
+            other => format!("{other:?}"),
+        };
+        // no file: nothing is pending, and there is no record of a promotion either
+        let (pending, now_never) = decide(never);
+        assert_eq!(pending, Read::Absent);
+        assert!(
+            said(&now_never).contains("nothing is pending"),
+            "{now_never:?}"
+        );
+        let (_, crash) = decide(RollbackWhy::Crashes(5));
+        assert!(said(&crash).contains("no record"), "{crash:?}");
+        // this slot is pending (the menu boots slot a): both causes are a reboot into it
+        let file = d.path().join("pending");
+        std::fs::write(&file, "b\n1.3.0\n").unwrap();
+        for why in [never, RollbackWhy::Crashes(5), RollbackWhy::Hangs(3)] {
+            let (pending, r) = decide(why);
+            assert_eq!(pending, Read::Found("b".to_string()));
+            assert_eq!(r, Rollback::Reboot, "{why:?}");
+        }
+        // an empty file names nothing
+        std::fs::write(&file, "\n").unwrap();
+        assert_eq!(decide(never).0, Read::Absent);
+        // the other slot is the pending one: this one is not
+        std::fs::write(&file, "a\n1.3.0\n").unwrap();
+        let (pending, r) = decide(never);
+        assert_eq!(pending, Read::Found("a".to_string()));
+        assert!(said(&r).contains("not pending any more"), "{r:?}");
+        // a file that does not read: its own state
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let (pending, r) = decide(never);
+        assert!(matches!(pending, Read::Failed(_)), "{pending:?}");
+        assert!(said(&r).contains("does not read"), "{r:?}");
+        let (_, crash) = decide(RollbackWhy::Crashes(5));
+        assert!(
+            said(&crash).contains("no record"),
+            "a crash loop takes it for no pending slot: {crash:?}"
+        );
+    }
+
     #[test]
     fn a_crash_looping_promoted_release_makes_the_other_slot_the_default_again() {
         assert_eq!(rollback_decision(&facts()), Rollback::SwitchTo("a".into()));
@@ -1502,7 +1777,7 @@ mod tests {
         };
         assert!(matches!(rollback_decision(&f), Rollback::Stay(_)));
         let f = SlotFacts {
-            pending: Some("b"),
+            pending: Read::Found("b"),
             last_rollback_age: Some(3600),
             ..facts()
         };
@@ -1609,7 +1884,8 @@ mod tests {
         assert_eq!(promoted_age(dir.path(), "b", 4600), None, "1000 s ahead");
         assert_eq!(promoted_age(dir.path(), "b", 5600), Some(0), "just now");
         let facts = SlotFacts {
-            pending: None,
+            why: RollbackWhy::Crashes(5),
+            pending: Read::Absent,
             default_slot: None,
             cur: "b",
             other_bootable: true,

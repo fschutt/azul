@@ -213,16 +213,17 @@ impl CrashWindow {
     }
 
     /// Whether the release crash-loops at `now` - [`CRASH_LOOP_STARTS`] failed starts within
-    /// [`CRASH_LOOP_WINDOW_SECS`], or [`HANG_STARTS`] hung ones within [`HANG_WINDOW_SECS`] - and
-    /// how many starts the rule counted. The main loop asks it; `init::upgrade` decides whether the
+    /// [`CRASH_LOOP_WINDOW_SECS`] ([`RollbackWhy::Crashes`]), or [`HANG_STARTS`] hung ones within
+    /// [`HANG_WINDOW_SECS`] ([`RollbackWhy::Hangs`]) - and how many starts the rule counted. The main
+    /// loop asks it ([`rollback_reason`]); `init::upgrade::rollback_decision` decides whether the
     /// slot is one to roll back.
-    pub fn rollback_due(&self, now: Secs) -> Option<usize> {
+    pub fn rollback_due(&self, now: Secs) -> Option<RollbackWhy> {
         let failed = self.count(now);
         if failed >= CRASH_LOOP_STARTS {
-            return Some(failed);
+            return Some(RollbackWhy::Crashes(failed));
         }
         let hung = self.hang_count(now);
-        (hung >= HANG_STARTS).then_some(hung)
+        (hung >= HANG_STARTS).then_some(RollbackWhy::Hangs(hung))
     }
 
     /// The failures within [`CRASH_LOOP_WINDOW_SECS`] before `now`.
@@ -244,14 +245,43 @@ pub struct Pending {
     pub soak: Secs,
 }
 
-/// Why a release is rolled back.
+/// Why a release is rolled back: what set the decision off, the first input of the one table
+/// `init::upgrade::rollback_decision` decides from (ARCH29 C8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RollbackWhy {
-    /// s3d crash-loops: this many failed or hung starts ([`CrashWindow::rollback_due`]).
+    /// s3d fails its starts: this many within [`CRASH_LOOP_WINDOW_SECS`]
+    /// ([`CrashWindow::rollback_due`]).
     Crashes(usize),
+    /// s3d's start hangs: this many hung starts within [`HANG_WINDOW_SECS`]
+    /// ([`CrashWindow::rollback_due`]).
+    Hangs(usize),
     /// A pending release that has not served for its soak: `after` seconds since the hand-over,
     /// past the `deadline` ([`pending_deadline`]).
     NeverHealthy { after: Secs, deadline: Secs },
+}
+
+impl std::fmt::Display for RollbackWhy {
+    /// What the log line of a rollback says happened.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RollbackWhy::Crashes(n) => write!(
+                f,
+                "s3d failed {n} starts within {} s",
+                CRASH_LOOP_WINDOW_SECS.get()
+            ),
+            RollbackWhy::Hangs(n) => write!(
+                f,
+                "s3d's start hung {n} times within {} s",
+                HANG_WINDOW_SECS.get()
+            ),
+            RollbackWhy::NeverHealthy { after, deadline } => write!(
+                f,
+                "s3d did not serve for its soak {} s after the hand-over (its deadline is {} s)",
+                after.get(),
+                deadline.get()
+            ),
+        }
+    }
 }
 
 /// The main loop's watch over a pending release: it made its soak, or it is overdue. Kept in memory
@@ -305,7 +335,6 @@ pub fn rollback_reason(
 ) -> Option<RollbackWhy> {
     crashes
         .and_then(|w| w.rollback_due(now))
-        .map(RollbackWhy::Crashes)
         .or_else(|| pending.and_then(|w| w.overdue(boot_age, healthy_for)))
 }
 
@@ -437,6 +466,105 @@ mod tests {
         assert_eq!(pending_deadline(min(30)), min(70));
     }
 
+    /// ARCH29 C8, the trigger half of the rollback table (the slot half is `init::upgrade`'s
+    /// `rollback_decision`): what the main loop asks at every pass - the window's counts and, for a
+    /// release not promoted yet, its age since the hand-over and its health - and the reason it comes
+    /// to. Every row is a state of the loop; the soak is 10 minutes, so the deadline is 50.
+    #[test]
+    fn x_delta_node_init_5_c8_the_trigger_table_of_the_main_loop() {
+        let min = |m: u64| Secs::new(m * 60);
+        let pending = Pending {
+            version: "2.0.0".into(),
+            soak: DEFAULT_SOAK,
+        };
+        let nh = |age: u64| {
+            Some(RollbackWhy::NeverHealthy {
+                after: min(age),
+                deadline: min(50),
+            })
+        };
+        let now = min(120);
+        let window = |failed: usize, hung: usize, environment: usize| {
+            let mut w = CrashWindow::default();
+            for i in 0..failed {
+                w.record_exit(now.saturating_sub(Secs::new(i as u64)), Some(EX_FAILED));
+            }
+            for i in 0..hung {
+                w.record_hang(now.saturating_sub(min(i as u64 + 1)));
+            }
+            for i in 0..environment {
+                let code = if i % 2 == 0 { EX_TEMPFAIL } else { EX_CONFIG };
+                w.record_exit(now.saturating_sub(Secs::new(i as u64)), Some(code));
+            }
+            w
+        };
+        let crashes = Some(RollbackWhy::Crashes(5));
+        let hangs = Some(RollbackWhy::Hangs(3));
+        #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
+        let table: Vec<(&str, usize, usize, usize, bool, u64, Option<u64>, Option<RollbackWhy>)> = vec![
+            // what the row is,                          failed, hung, 75/78, pending?, minutes since the hand-over, minutes of 200s in a row, the reason
+            ("quiet",                                       0,    0,    0,   false,    5,    None,    None),
+            ("four failed starts",                          4,    0,    0,   false,    5,    None,    None),
+            ("five failed starts",                          5,    0,    0,   false,    5,    None,    crashes),
+            ("two hung starts",                             0,    2,    0,   false,   70,    None,    None),
+            ("three hung starts",                           0,    3,    0,   false,   70,    None,    hangs),
+            ("failed starts first",                         5,    3,    0,   false,   70,    None,    crashes),
+            ("exits 75 and 78 are no loop",                 0,    0,   30,   false,   70,    None,    None),
+            ("not pending, any age",                        0,    0,    0,   false,  600,    None,    None),
+            ("pending, young",                              0,    0,    0,   true,    49,    None,    None),
+            ("pending, at its deadline",                    0,    0,    0,   true,    50,    None,    None),
+            ("pending, past it",                            0,    0,    0,   true,    51,    None,    nh(51)),
+            ("pending, past it, 9 minutes of health",       0,    0,    0,   true,    51, Some(9),    nh(51)),
+            ("pending, past it, the soak made",             0,    0,    0,   true,    51, Some(10),   None),
+            ("pending, past it, exiting 75 and 78",         0,    0,   30,   true,    60,    None,    nh(60)),
+            ("pending, past it, a crash loop",              5,    0,    0,   true,    60,    None,    crashes),
+            ("pending, past it, hung starts",               0,    3,    0,   true,    60,    None,    hangs),
+        ];
+        for (what, failed, hung, environment, watched, age, healthy, want) in table {
+            let w = window(failed, hung, environment);
+            let mut watch = PendingWatch::new(&pending);
+            let got = rollback_reason(
+                Some(&w),
+                watched.then_some(&mut watch),
+                now,
+                min(age),
+                healthy.map(min),
+            );
+            assert_eq!(got, want, "{what}");
+        }
+        // no s3d yet (no window): a pending release is watched all the same; nothing pending, nothing
+        let mut watch = PendingWatch::new(&pending);
+        assert_eq!(
+            rollback_reason(None, Some(&mut watch), now, min(51), None),
+            nh(51)
+        );
+        assert_eq!(rollback_reason(None, None, now, min(600), None), None);
+    }
+
+    /// What the log line of a rollback says happened: the three causes in words, each with the window
+    /// it was counted in (a hang was "failed 3 starts" before, which is not what three hours of
+    /// hung starts are).
+    #[test]
+    fn x_delta_node_init_5_c8_a_rollback_says_what_set_it_off() {
+        assert_eq!(
+            RollbackWhy::Crashes(5).to_string(),
+            "s3d failed 5 starts within 600 s"
+        );
+        assert_eq!(
+            RollbackWhy::Hangs(3).to_string(),
+            "s3d's start hung 3 times within 10800 s"
+        );
+        let never = RollbackWhy::NeverHealthy {
+            after: Secs::new(3060),
+            deadline: Secs::new(3000),
+        };
+        assert_eq!(
+            never.to_string(),
+            "s3d did not serve for its soak 3060 s after the hand-over (its deadline is 3000 s)"
+        );
+    }
+
     /// REVIEW28 X-DELTA-NODE-DATA-5, through the question the main loop asks: a start that hangs
     /// ends the process after its 20-minute budget (exit 70), so the failures sit 20 minutes apart
     /// and never five in ten minutes - the rollback of a release that hangs was gone. Three hung
@@ -457,7 +585,11 @@ mod tests {
         assert_eq!(w.rollback_due(min(40)), None, "two hangs");
         w.record_exit(min(60), Some(EX_SOFTWARE));
         assert_eq!(w.count(min(60)), 1, "...and still not five");
-        assert_eq!(w.rollback_due(min(60)), Some(3), "three hangs in an hour");
+        assert_eq!(
+            w.rollback_due(min(60)),
+            Some(RollbackWhy::Hangs(3)),
+            "three hangs in an hour"
+        );
         // the first of three is older than three hours
         assert_eq!(
             w.rollback_due(
@@ -486,7 +618,10 @@ mod tests {
         for t in [0, 60, 120, 180, 240] {
             quick.record_exit(Secs::new(t), Some(EX_FAILED));
         }
-        assert_eq!(quick.rollback_due(Secs::new(250)), Some(CRASH_LOOP_STARTS));
+        assert_eq!(
+            quick.rollback_due(Secs::new(250)),
+            Some(RollbackWhy::Crashes(CRASH_LOOP_STARTS))
+        );
         // hangs from liveness kills (a signal, recorded as a hang by the supervisor) count alike
         let mut killed = CrashWindow::default();
         for m in [1, 3, 7] {
@@ -495,7 +630,7 @@ mod tests {
         }
         assert_eq!(
             killed.rollback_due(min(8)),
-            Some(3),
+            Some(RollbackWhy::Hangs(3)),
             "three kills of a hung start"
         );
         // bounded

@@ -691,7 +691,10 @@ mod tests {
             3,
             "three failed starts: under the old rule's five"
         );
-        assert_eq!(s.crashes.rollback_due(now()), Some(3));
+        assert_eq!(
+            s.crashes.rollback_due(now()),
+            Some(crate::contract::exit::RollbackWhy::Hangs(3))
+        );
         // a child init killed for hanging
         let mut k = Supervisor::s3d("/run/azlin/node.toml", &[]);
         for _ in 0..3 {
@@ -706,7 +709,10 @@ mod tests {
             3,
             "three kills of a hung start"
         );
-        assert_eq!(k.crashes.rollback_due(now()), Some(3));
+        assert_eq!(
+            k.crashes.rollback_due(now()),
+            Some(crate::contract::exit::RollbackWhy::Hangs(3))
+        );
         // a SIGKILL that was not init's: a failed start, not a hung one
         let mut oom = Supervisor::s3d("/run/azlin/node.toml", &[]);
         for _ in 0..3 {
