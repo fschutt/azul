@@ -627,13 +627,14 @@ pub fn chunk_text(d: &ChunkOnlyDoc) -> String {
     t
 }
 
-/// The flags that continue a `locate disk` listing after `d`'s page.
-fn disk_after_flags(d: &DiskDoc) -> String {
-    let mut flags = format!("--after-pg {}", d.next_pg.unwrap_or(0));
+/// The flags that continue a `locate disk` listing after `d`'s page; none when the node named no
+/// place to continue from (a flag of group 0 would list the disk from its start again).
+fn disk_after_flags(d: &DiskDoc) -> Option<String> {
+    let mut flags = format!("--after-pg {}", d.next_pg?);
     if let (Some(chunk), Some(pos)) = (&d.next_chunk, d.next_pos) {
         flags.push_str(&format!(" --after-chunk {chunk} --after-pos {pos}"));
     }
-    flags
+    Some(flags)
 }
 
 pub fn disk_text(d: &DiskDoc) -> String {
@@ -646,7 +647,10 @@ pub fn disk_text(d: &DiskDoc) -> String {
         d.groups,
         d.shown,
         if d.more {
-            format!(", more from {}", disk_after_flags(d))
+            match disk_after_flags(d) {
+                Some(flags) => format!(", more from {flags}"),
+                None => ", more (the node named no place to continue from)".to_string(),
+            }
         } else {
             String::new()
         }
@@ -840,6 +844,12 @@ mod tests {
         let text = disk_text(&doc);
         assert!(text.contains("more from --after-pg 7"), "{text}");
         assert!(!text.contains("--after-chunk"), "{text}");
+        // a page that says it is not the last and names no place gets no invented one: group 0 is
+        // the start of the disk (the old hint read `unwrap_or(0)` and sent the listing round again)
+        doc.next_pg = None;
+        let text = disk_text(&doc);
+        assert!(text.contains("named no place to continue from"), "{text}");
+        assert!(!text.contains("--after-pg"), "{text}");
     }
 
     #[test]
