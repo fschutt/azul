@@ -2,7 +2,10 @@
 
 Every test is reachable as `azctl test ...`. The suites print one line per check and a summary table; the
 exit code is 0 only when every check passed. Results of e2e, chaos, differential and cli runs are also
-recorded in `rollout_log` (`azctl trial report` counts them).
+recorded in the local stack's `rollout_log`, and `azctl trial report` of every environment counts the e2e,
+chaos and differential ones there (the evidence says "of the local stack"; the trial's own database never
+receives one). A run that started its own stack and took it away when done (no `--keep`) leaves no row, and
+says so on stderr.
 
 The v1 store's own layers (the simulation `sim --store`, the 105 chaos scenarios of `chaos --store`, the VM
 drills, the soak, the production canary) are in [STORAGE-TESTS.md](STORAGE-TESTS.md); their last results

@@ -5,6 +5,7 @@
 //! ticks on nothing is red here: for each item the green database is spoilt by the one row that
 //! says otherwise.
 
+use super::super::{dev, env};
 use super::*;
 
 const DAYS: i64 = 86_400;
@@ -122,12 +123,16 @@ fn strings(rows: &[&str]) -> Vec<String> {
 }
 
 fn state_of(verifies: &[String], suites: &[String]) -> State {
-    verify_item(verifies, suites).0
+    verify_item(verifies, suites, SuitesFrom::Here).0
 }
 
 #[test]
 fn c6_7_item1_holds_with_a_clean_whole_bucket_verify_and_a_passed_suite() {
-    let (state, evidence) = verify_item(&[clean_run()], &[suite_detail("processes", 0)]);
+    let (state, evidence) = verify_item(
+        &[clean_run()],
+        &[suite_detail("processes", 0)],
+        SuitesFrom::Here,
+    );
     assert_eq!(state, State::Held, "{evidence}");
     assert!(
         evidence.contains("1 clean") && evidence.contains("against recorded hashes"),
@@ -139,7 +144,7 @@ fn c6_7_item1_holds_with_a_clean_whole_bucket_verify_and_a_passed_suite() {
 /// or e2e run at all.
 #[test]
 fn c6_7_item1_does_not_tick_with_zero_suite_runs() {
-    let (state, evidence) = verify_item(&[clean_run()], &[]);
+    let (state, evidence) = verify_item(&[clean_run()], &[], SuitesFrom::Here);
     assert_eq!(state, State::NotHeld, "{evidence}");
     assert!(evidence.contains("0 suite runs"), "{evidence}");
 }
@@ -165,7 +170,7 @@ fn c6_7_item1_does_not_tick_over_a_size_or_etag_mismatch() {
     size.ok = false;
     for rep in [etag, size] {
         let row = verify::audit_detail(&rep, false);
-        let (state, evidence) = verify_item(&[clean_run(), row], &ok_suite);
+        let (state, evidence) = verify_item(&[clean_run(), row], &ok_suite, SuitesFrom::Here);
         assert_eq!(state, State::NotHeld, "{evidence}");
         assert!(evidence.contains("1 with findings"), "{evidence}");
     }
@@ -178,7 +183,7 @@ fn c6_7_item1_does_not_tick_over_a_verify_that_read_nothing_or_stopped_early() {
     let empty = verify::audit_detail(&report_of(0, 0), false);
     let cut = verify::audit_detail(&report_of(3, 0), true);
     for row in [empty, cut] {
-        let (state, evidence) = verify_item(&[row], &ok_suite);
+        let (state, evidence) = verify_item(&[row], &ok_suite, SuitesFrom::Here);
         assert_eq!(state, State::NotHeld, "{evidence}");
         assert!(
             evidence.contains("1 over no object or cut short"),
@@ -194,7 +199,11 @@ fn c6_7_item1_reads_an_older_text_row_as_unknown_when_it_found_nothing_and_as_ba
     let ok_suite = [suite_detail("processes", 0)];
     let old_clean = "b1: 40 objects, 0 wrong, 0 unreadable, 0 missing".to_string();
     let old_bad = "b1: 40 objects, 2 wrong, 0 unreadable, 0 missing".to_string();
-    let (state, evidence) = verify_item(std::slice::from_ref(&old_clean), &ok_suite);
+    let (state, evidence) = verify_item(
+        std::slice::from_ref(&old_clean),
+        &ok_suite,
+        SuitesFrom::Here,
+    );
     assert_eq!(
         state,
         State::NotHeld,
@@ -349,12 +358,14 @@ enum Extra {
     DropTable(&'static str),
 }
 
-/// The report over the green database without `leave_out`, with `extra` added.
+/// The report over the green database without `leave_out`, with `extra` added. The database is the
+/// local stack's, which the suites record in: the report of another environment reads them there
+/// (`x_delta_money_apps_9_*`).
 fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc {
     let dir = tempfile::tempdir().unwrap();
     let out = std::sync::Arc::new(std::sync::Mutex::new(None));
     let slot = out.clone();
-    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+    super::super::schema::tests::with_db(dir.path(), env::DEV, |ctl| async move {
         green(&ctl, leave_out).await;
         let t = azinit::util::now();
         for x in extra {
@@ -401,6 +412,11 @@ fn x_ar3_ne7_the_report_is_ready_when_every_item_has_its_evidence() {
     assert!(doc.ready, "{doc:#?}");
     assert_eq!(doc.items.len(), 6);
     assert!(doc.items.iter().all(|i| i.ok && i.state == State::Held));
+    assert!(
+        !doc.items[0].evidence.contains("of the local stack"),
+        "the report of the local stack reads its own rows: {:?}",
+        doc.items[0]
+    );
     let text = report_text(&doc);
     assert!(
         text.contains("READY") && !text.contains("NOT READY"),
@@ -481,4 +497,131 @@ fn x_ar3_ne7_an_item_whose_evidence_cannot_be_read_is_unread_and_the_report_is_n
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["items"][4]["state"], "unread");
     assert_eq!(json["items"][4]["ok"], false);
+}
+
+// ---- the suites' rows: recorded in the local stack, read by the report of any environment --------
+
+/// The local stack's control plane: a second stand-in database on a port of its own, `dev.json` in
+/// `state` naming it as `azctl dev up` writes it, the schema applied. The report's database is the
+/// environment's.
+async fn a_local_stack(state: &std::path::Path) -> Ctl {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let db = std::sync::Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+    tokio::spawn(crate::localdb::serve(listener, db));
+    let dev_json = dev::DevJson {
+        control_url: format!("libsql://{addr}?tls=0"),
+        ..dev::DevJson::default()
+    };
+    std::fs::write(
+        state.join("dev.json"),
+        serde_json::to_vec(&dev_json).unwrap(),
+    )
+    .unwrap();
+    let stack = local_stack().expect("dev.json names a stack");
+    stack.apply_schema().await.unwrap();
+    stack
+}
+
+async fn rows_of_action(ctl: &Ctl, action: &str) -> i64 {
+    let sql = "select count(*) as n from rollout_log where action = ?";
+    count(ctl, sql, args![action]).await.unwrap()
+}
+
+/// X-DELTA-MONEY-APPS-9: `azctl test ..` records a suite in the local stack and never in the
+/// trial's database, and item 1 wanted a passed suite among the rows of the database it reads - so
+/// the report of the trial could not hold it. The writer (`record_suite`) and the report run
+/// against two databases: the trial's, green but for the suite, and the stack's.
+#[test]
+fn x_delta_money_apps_9_the_report_of_the_trial_counts_the_suites_the_local_stack_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    let inner = state.clone();
+    super::super::schema::tests::with_db(&state, "trial", |trial| async move {
+        // everything the trial's database holds, but a suite's row
+        green(&trial, &["suite"]).await;
+        let stack = a_local_stack(&inner).await;
+
+        // no suite has run: item 1 is open, and says where it looked
+        let doc = report(&trial).await.unwrap();
+        assert_eq!(not_held(&doc), vec![1], "{doc:#?}");
+        assert!(
+            doc.items[0]
+                .evidence
+                .contains("0 suite runs of the local stack"),
+            "{:?}",
+            doc.items[0]
+        );
+
+        // `azctl test e2e` passed: its row goes to the stack, and the trial's report counts it there
+        record_suite("test-e2e", "processes", 0)
+            .await
+            .expect("recorded in the local stack");
+        let doc = report(&trial).await.unwrap();
+        assert!(doc.ready, "{doc:#?}");
+        assert!(
+            doc.items[0]
+                .evidence
+                .contains("1 suite runs of the local stack (1 passed, 0 failed"),
+            "{:?}",
+            doc.items[0]
+        );
+        assert_eq!(rows_of_action(&stack, "test-e2e").await, 1);
+        assert_eq!(
+            rows_of_action(&trial, "test-e2e").await,
+            0,
+            "the trial's database never received the row"
+        );
+
+        // a run that failed turns it red again
+        record_suite("test-e2e", "vms", 1).await.unwrap();
+        let doc = report(&trial).await.unwrap();
+        assert_eq!(not_held(&doc), vec![1], "{doc:#?}");
+        assert!(
+            doc.items[0].evidence.contains("1 failed"),
+            "{:?}",
+            doc.items[0]
+        );
+
+        // a stack that cannot be read is an item nobody could read, not "no suite ran"
+        stack
+            .client
+            .execute("drop table rollout_log", vec![])
+            .await
+            .unwrap();
+        let doc = report(&trial).await.unwrap();
+        let one = &doc.items[0];
+        assert_eq!(one.state, State::Unread, "{one:?}");
+        assert!(
+            one.evidence
+                .contains("the suite runs are kept in the local stack"),
+            "{one:?}"
+        );
+        assert_eq!(not_held(&doc), vec![1]);
+    });
+}
+
+/// With no local stack there is nowhere the suites' rows are: item 1 of another environment's
+/// report is unread and says why, and a suite's outcome is refused with the same reason - the
+/// rows of the report's own database are not the suites' (nothing writes one there).
+#[test]
+fn x_delta_money_apps_9_without_a_local_stack_the_trial_s_item_1_is_unread_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |trial| async move {
+        green(&trial, &[]).await;
+        let doc = report(&trial).await.unwrap();
+        let one = &doc.items[0];
+        assert_eq!(one.state, State::Unread, "{one:?}");
+        assert!(
+            one.evidence
+                .contains("the suite runs are kept in the local stack")
+                && one.evidence.contains("azctl dev up"),
+            "{one:?}"
+        );
+        assert_eq!(not_held(&doc), vec![1], "{doc:#?}");
+        let err = record_suite("test-e2e", "processes", 0)
+            .await
+            .expect_err("there is no stack to record in");
+        assert!(format!("{err:#}").contains("azctl dev up"), "{err:#}");
+    });
 }

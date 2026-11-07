@@ -4,6 +4,10 @@
 //! An item holds only on positive evidence: a row that says it went well, over something that was
 //! looked at. No row, a row that cannot be read, a run over no object, a failed run and a query
 //! that failed are each told apart, and none of them ticks (REVIEW28 C6-7, X-AR3-NE7).
+//!
+//! The suites (`azctl test ..`) run on the local stack and record their outcome there, never in the
+//! trial's or the live database. Item 1 of the report of another environment reads the suites'
+//! rows from the local stack and says so (REVIEW28-delta X-DELTA-MONEY-APPS-9).
 
 use azlin_proto::args;
 use azlin_proto::time::{rfc3339, ymd};
@@ -80,6 +84,28 @@ pub fn suite_passed(detail: &str) -> Option<bool> {
     }
 }
 
+/// The control plane the suites' outcomes are recorded in and the report reads them from: the
+/// local stack's. A suite runs on that stack, so the trial's and the live database never receive a
+/// row; the report of those environments reads the rows here, as the report of the stack itself
+/// reads its own.
+///
+/// # Errors
+/// No local stack is set up: `azctl dev up` was not run, or `azctl dev down` took it away.
+pub fn local_stack() -> anyhow::Result<Ctl> {
+    Ok(super::dev::dev_ctl(&super::dev::load_dev()?))
+}
+
+/// The outcome of a suite, `exit_code` 0 being a pass, as a row of the local stack's `rollout_log`
+/// ([`suite_detail`] is what the report reads back).
+///
+/// # Errors
+/// There is no local stack, or it did not take the row.
+pub async fn record_suite(action: &str, what: &str, exit_code: i32) -> anyhow::Result<()> {
+    local_stack()?
+        .rollout_log("ctl", action, Some(&suite_detail(what, exit_code)))
+        .await
+}
+
 fn item(state: State, what: &str, evidence: String) -> TrialItem {
     TrialItem {
         ok: state == State::Held,
@@ -146,13 +172,26 @@ fn legacy_row_found_nothing(detail: &str) -> bool {
     detail.contains(" 0 wrong, 0 unreadable, 0 missing")
 }
 
+/// Where the suites' rows of item 1 were read from; the evidence says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuitesFrom {
+    /// The report's own database: the report is of the local stack.
+    Here,
+    /// The local stack's, the report being of another environment ([`local_stack`]).
+    LocalStack,
+}
+
 /// Item 1 over the audit rows of the verify runs and of the chaos, differential and e2e suites
 /// (`rollout_log` details, newest first). It holds when at least one verify run read the whole of a
 /// bucket that held objects and found nothing, at least one suite ran and passed, and none of the
 /// rows says otherwise. Rows that cannot say (an older azctl's text, a run over no object, a run
 /// that stopped at its limit) neither help nor hurt, except an older row that found something.
 #[must_use]
-pub fn verify_item(verifies: &[String], suites: &[String]) -> (State, String) {
+pub fn verify_item(
+    verifies: &[String],
+    suites: &[String],
+    suites_from: SuitesFrom,
+) -> (State, String) {
     let (mut clean, mut findings, mut thin, mut old, mut with_records) = (0, 0, 0, 0, 0);
     for d in verifies {
         match verify::read_audit(d) {
@@ -177,15 +216,22 @@ pub fn verify_item(verifies: &[String], suites: &[String]) -> (State, String) {
         }
     }
     let state = held(clean > 0 && findings == 0 && passed > 0 && failed == 0);
+    let of = match suites_from {
+        SuitesFrom::Here => "",
+        SuitesFrom::LocalStack => " of the local stack",
+    };
     let evidence = format!(
-        "{} verify runs ({findings} with findings, {clean} clean over a whole bucket, {with_records} of them against recorded hashes, {thin} over no object or cut short, {old} older rows that cannot say); {} suite runs ({passed} passed, {failed} failed, {unsaid} unread)",
+        "{} verify runs ({findings} with findings, {clean} clean over a whole bucket, {with_records} of them against recorded hashes, {thin} over no object or cut short, {old} older rows that cannot say); {} suite runs{of} ({passed} passed, {failed} failed, {unsaid} unread)",
         verifies.len(),
         suites.len()
     );
     (state, evidence)
 }
 
-async fn item1(ctl: &Ctl) -> TrialItem {
+/// Item 1: the verify runs from the report's database, the suites' rows from the same one when the
+/// report is of the local stack and from `stack` (the local stack, or why there is none) when it
+/// is of another environment.
+async fn item1(ctl: &Ctl, stack: Option<&anyhow::Result<Ctl>>) -> TrialItem {
     // the details of the last 50 runs of each kind
     let verifies = rows(
         ctl,
@@ -193,12 +239,22 @@ async fn item1(ctl: &Ctl) -> TrialItem {
         vec![],
     )
     .await;
-    let suites = rows(
-        ctl,
-        "select detail from rollout_log where action in ('test-chaos', 'test-differential', 'test-e2e') order by at desc limit 50",
-        vec![],
-    )
-    .await;
+    let suite_rows = "select detail from rollout_log where action in ('test-chaos', 'test-differential', 'test-e2e') order by at desc limit 50";
+    let kept_in_the_stack =
+        |why: String| format!("the suite runs are kept in the local stack: {why}");
+    let (suites, suites_from) = match stack {
+        None => (rows(ctl, suite_rows, vec![]).await, SuitesFrom::Here),
+        Some(Ok(local)) => (
+            rows(local, suite_rows, vec![])
+                .await
+                .map_err(kept_in_the_stack),
+            SuitesFrom::LocalStack,
+        ),
+        Some(Err(e)) => (
+            Err(kept_in_the_stack(format!("{e:#}"))),
+            SuitesFrom::LocalStack,
+        ),
+    };
     match (verifies, suites) {
         (Ok(v), Ok(s)) => {
             let details = |list: Rows| -> Vec<String> {
@@ -206,7 +262,7 @@ async fn item1(ctl: &Ctl) -> TrialItem {
                     .map(|r| r.get("detail").cloned().unwrap_or_default())
                     .collect()
             };
-            let (state, evidence) = verify_item(&details(v), &details(s));
+            let (state, evidence) = verify_item(&details(v), &details(s), suites_from);
             item(state, ITEM1, evidence)
         }
         (Err(e), _) | (_, Err(e)) => unread(ITEM1, &e),
@@ -395,9 +451,11 @@ async fn item6(ctl: &Ctl, t: i64) -> TrialItem {
 
 pub async fn report(ctl: &Ctl) -> anyhow::Result<TrialDoc> {
     let t = azinit::util::now();
+    // the suites record in the local stack: the report of another environment reads them there
+    let stack = (!super::env::Env::of(&ctl.env).is_dev()).then(local_stack);
     let items = vec![
         // 1. 0 lost writes and 0 wrong bytes by the D49 checks (verify runs and chaos/differential results)
-        item1(ctl).await,
+        item1(ctl, stack.as_ref()).await,
         // 2. repair after a real disk pull, time measured
         item2(ctl).await,
         // 3. a full overflow drill on the object-storage provider

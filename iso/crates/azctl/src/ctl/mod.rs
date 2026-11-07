@@ -4065,12 +4065,14 @@ async fn live_guard_unless(
     live_guard(cfg, env, yes).await
 }
 
-/// Suite outcomes go to `rollout_log` (`azctl trial report` counts them, §7.13); best effort.
+/// Suite outcomes go to the local stack's `rollout_log` (`azctl trial report` counts them there, of
+/// every environment, §7.13). The suite's own result stands whether or not its row could be
+/// written, but a row that could not is said: the report would count one run fewer without a word
+/// (`azctl test e2e` on a machine with no stack starts one and takes it away when it is done).
 async fn record_suite(action: &str, what: &str, code: i32) {
-    let Ok(d) = dev::load_dev() else { return };
-    let _ = dev::dev_ctl(&d)
-        .rollout_log("ctl", action, Some(&trial::suite_detail(what, code)))
-        .await;
+    if let Err(e) = trial::record_suite(action, what, code).await {
+        errln!("the result of {action} ({what}) is not recorded: {e:#}");
+    }
 }
 
 /// The environment's control plane, the dev environment's local sqld (dev.json) or Turso, its
@@ -5466,19 +5468,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 )
                 .await;
                 let code = testing::summary(&[suite]);
-                let _ = dev::dev_ctl(&d)
-                    .rollout_log(
-                        "ctl",
-                        "test-differential",
-                        Some(&trial::suite_detail(
-                            &format!("{ops} ops seed {seed}"),
-                            code,
-                        )),
-                    )
-                    .await;
-                if started_here {
-                    dev::down(true).await?;
-                }
+                let down = if started_here {
+                    dev::down(true).await
+                } else {
+                    Ok(())
+                };
+                // after the stack this run started is gone: a row written before would go with it
+                // unsaid, and written now it says that it cannot be (a stack that would not stop
+                // takes the row, and then its error is the run's)
+                record_suite("test-differential", &format!("{ops} ops seed {seed}"), code).await;
+                down?;
                 return Ok(code);
             }
             TestCmd::S3tests {
