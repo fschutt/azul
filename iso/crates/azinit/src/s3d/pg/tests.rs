@@ -783,6 +783,89 @@ async fn the_pause_survives_a_restart() {
     assert!(!PgEngine::new(Some(dir.path())).paused(NOW));
 }
 
+/// REVIEW28 B6-11: the codeword audit's clock was `now()` at every start of the scrub loop, so a node
+/// restarted more often than hourly (an upgrade, a crash loop) never audited a codeword: each
+/// start put the first audit an hour away. The last audit is kept in the engine's state file; a
+/// restart does not move it, a file written before the field existed audits at once, and a stamp
+/// ahead of the clock (a clock that was ahead and was corrected) is no audit. RED by reasoning:
+/// the engine had no `audit_due`; the clock lived in a local of `scrub_loop`.
+#[tokio::test]
+async fn b6_11_the_audit_clock_survives_a_restart() {
+    use azlin_proto::units::{NodeClock, UnixSecs};
+    let at = |t: i64| UnixSecs::<NodeClock>::new(t);
+    let dir = tempfile::tempdir().unwrap();
+    let e = PgEngine::new(Some(dir.path()));
+    assert!(e.audit_due(at(NOW)), "none ran: due");
+    e.audited(at(NOW));
+    assert!(!e.audit_due(at(NOW + 3599)));
+    // a restart, ten minutes on: the clock is the last audit's, not the start's
+    let again = PgEngine::new(Some(dir.path()));
+    assert!(!again.audit_due(at(NOW + 600)), "a restart reset the clock");
+    assert!(
+        again.audit_due(at(NOW + 3600)),
+        "an hour after the last audit, not after the start"
+    );
+    // restarts every few minutes still reach the hour
+    let mut t = NOW;
+    for _ in 0..12 {
+        t += 300;
+        let restarted = PgEngine::new(Some(dir.path()));
+        assert_eq!(
+            restarted.audit_due(at(t)),
+            t - NOW >= 3600,
+            "at +{} s",
+            t - NOW
+        );
+    }
+    // a stamp from the future is stale: the audit runs, and its run replaces the stamp
+    e.audited(at(NOW + 10 * 86_400));
+    assert!(
+        e.audit_due(at(NOW)),
+        "a stamp ten days ahead held the audit back"
+    );
+    // a state file written before the field existed
+    let old = r#"{"v":1,"paused_until":0}"#;
+    std::fs::write(dir.path().join(STATE_FILE), old).unwrap();
+    assert!(
+        PgEngine::new(Some(dir.path())).audit_due(at(NOW)),
+        "an old file audits at once"
+    );
+}
+
+/// REVIEW28 B6-11, the stray pass: a disk with millions of unreadable strays before the probe fails
+/// it kept one key for each, and the engine kept the set for the next pass's repair. The first
+/// UNREADABLE_MAX are kept by key and the rest counted; merging two disks' lists keeps the cap.
+/// RED by reasoning: the field was an uncapped Vec and `unreadable_more` did not exist.
+#[test]
+fn b6_11_the_unreadable_strays_of_a_pass_are_kept_to_a_cap_and_counted_beyond_it() {
+    let key = |n: u32| ShardKey {
+        pg: 7,
+        chunk: {
+            let mut c = [0u8; 16];
+            c[..4].copy_from_slice(&n.to_le_bytes());
+            c
+        },
+        pos: 0,
+    };
+    let mut pushed = Pushed::default();
+    let many = u32::try_from(stray::UNREADABLE_MAX).unwrap() + 100;
+    for n in 0..many {
+        pushed.note_unreadable(key(n));
+    }
+    assert_eq!(pushed.unreadable.len(), stray::UNREADABLE_MAX);
+    assert_eq!(pushed.unreadable_more, 100);
+    assert_eq!(pushed.unreadable[0], key(0), "the first are the ones kept");
+    // a second report merges under the same cap
+    let mut other = Pushed::default();
+    for n in 0..10 {
+        other.note_unreadable(key(100_000 + n));
+    }
+    other.unreadable_more = 5;
+    pushed.add(other);
+    assert_eq!(pushed.unreadable.len(), stray::UNREADABLE_MAX);
+    assert_eq!(pushed.unreadable_more, 100 + 10 + 5);
+}
+
 /// A chunk of the same group as `of`: the store and the engine take the group they are given.
 fn sibling(of: &Chunk, n: u32) -> Chunk {
     Chunk {

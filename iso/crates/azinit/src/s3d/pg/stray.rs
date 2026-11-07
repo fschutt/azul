@@ -25,6 +25,10 @@ const PUSH_PARALLEL: usize = 4;
 /// page they went one after another, each with a slow read and a slow write of its own.
 const PUSH_WINDOW: usize = 64;
 
+/// The most unreadable strays one disk's pass remembers by key (24 bytes each): the next pass
+/// rebuilds these at home, and finds the rest unreadable again.
+pub const UNREADABLE_MAX: usize = 4096;
+
 /// What one disk's stray pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pushed {
@@ -36,8 +40,13 @@ pub struct Pushed {
     pub deleted: u64,
     /// Strays left: their home cannot be written now, or holds other bytes.
     pub left: u64,
-    /// Strays this disk could not read (I/O errors): the next pass rebuilds them at home.
+    /// Strays this disk could not read (I/O errors): the next pass rebuilds them at home. The
+    /// first [`UNREADABLE_MAX`] of a pass; the rest are counted in `unreadable_more` and found
+    /// again by the next pass, so a disk with millions of unreadable shards before the probe fails
+    /// it keeps no key for each (REVIEW28 B6-11).
     pub unreadable: Vec<ShardKey>,
+    /// Unreadable strays past [`UNREADABLE_MAX`]: counted, not kept.
+    pub unreadable_more: u64,
     /// The first [`super::ERRORS_SHOWN`] problems met; the rest are counted in `errors_more`, so
     /// a pass of days against a home that refuses keeps no string per stray.
     pub errors: Vec<String>,
@@ -45,16 +54,29 @@ pub struct Pushed {
 }
 
 impl Pushed {
-    fn add(&mut self, o: Pushed) {
+    pub(super) fn add(&mut self, o: Pushed) {
         self.copied = self.copied.saturating_add(o.copied);
         self.bytes = self.bytes.saturating_add(o.bytes);
         self.deleted = self.deleted.saturating_add(o.deleted);
         self.left = self.left.saturating_add(o.left);
-        self.unreadable.extend(o.unreadable);
+        for k in o.unreadable {
+            self.note_unreadable(k);
+        }
+        self.unreadable_more = self.unreadable_more.saturating_add(o.unreadable_more);
         for e in o.errors {
             self.error(e);
         }
         self.errors_more = self.errors_more.saturating_add(o.errors_more);
+    }
+
+    /// Notes a stray this disk could not read: kept while fewer than [`UNREADABLE_MAX`] are, else
+    /// counted.
+    pub(super) fn note_unreadable(&mut self, k: ShardKey) {
+        if self.unreadable.len() < UNREADABLE_MAX {
+            self.unreadable.push(k);
+        } else {
+            self.unreadable_more = self.unreadable_more.saturating_add(1);
+        }
     }
 
     /// Notes a problem: kept while fewer than [`super::ERRORS_SHOWN`] are, else counted.
@@ -313,7 +335,7 @@ async fn copy_home(
             // the copy stays (it may read again); its home gets the shard rebuilt from the
             // others, and then the copy goes without being read
             out.left = out.left.saturating_add(1);
-            out.unreadable.push(*k);
+            out.note_unreadable(*k);
             return false;
         }
     };

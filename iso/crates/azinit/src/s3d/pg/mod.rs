@@ -53,6 +53,7 @@ use azlin_proto::pghealth::{
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::{ClusterMap, DiskId, ServerId};
 use azlin_proto::shard::ShardKey;
+use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -135,6 +136,11 @@ struct EngineFile {
     /// up, with no event, no deep scrub and no repair of their groups).
     #[serde(default)]
     failed_disks: BTreeSet<DiskId>,
+    /// When the last codeword audit ran (the node's clock; none: never). Kept so that a node
+    /// restarted more often than hourly still audits: the clock was `now()` at every start, and
+    /// the first audit came an hour after it (REVIEW28 B6-11).
+    #[serde(default)]
+    audited_at: UnixSecs<NodeClock>,
 }
 
 /// The longest [`STATE_FILE`] read (a few thousand groups at risk at most).
@@ -501,6 +507,18 @@ impl PgEngine {
             );
         }
         r
+    }
+
+    /// Whether a codeword audit is due at `now`: none ran, or [`AUDIT_EVERY`] passed since the
+    /// last, or its stamp is ahead of `now` (a clock that was ahead and was corrected: such a
+    /// stamp is no run).
+    pub fn audit_due(&self, now: UnixSecs<NodeClock>) -> bool {
+        self.kept.with(|k| audit_due(k.audited_at, now))
+    }
+
+    /// A codeword audit began at `now`.
+    pub fn audited(&self, now: UnixSecs<NodeClock>) {
+        self.keep(|k| k.audited_at = now);
     }
 
     /// Pauses repair until `until` (unix seconds). Survey, scrub and health go on.
@@ -1460,12 +1478,19 @@ async fn audit(node: &Arc<Node>, svc: &crate::s3d::cluster::shards::ShardService
     }
 }
 
+/// How often the codeword audit runs.
+const AUDIT_EVERY: Secs = Secs::new(3600);
+
+/// Whether an audit whose last run began at `last` is due at `now`.
+fn audit_due(last: UnixSecs<NodeClock>, now: UnixSecs<NodeClock>) -> bool {
+    last.get() <= 0 || now.since(last).is_none_or(|age| age >= AUDIT_EVERY)
+}
+
 /// The scrubs' loop on a node: one volume per disk per step, all disks side by side, each within
 /// its own disk's budget, and none while groups short of shards are being rebuilt (repair goes
 /// first; [`scrub_waits`]). Once an hour it also audits a sample of codewords (all 6 shards of a
 /// chunk against each other).
 pub async fn scrub_loop(node: Arc<Node>) {
-    let mut audited_at = now();
     // the repair's count of shards rebuilt or moved, and when it last grew
     let mut repaired = node.pg.repaired.load(Ordering::Relaxed);
     let mut progress_at: Option<i64> = None;
@@ -1487,8 +1512,8 @@ pub async fn scrub_loop(node: Arc<Node>) {
         if scrub_waits(&h.backlog, progress_at, t) && !node.pg.paused(t) {
             continue;
         }
-        if t.saturating_sub(audited_at) >= 3600 {
-            audited_at = t;
+        if node.pg.audit_due(UnixSecs::new(t)) {
+            node.pg.audited(UnixSecs::new(t));
             audit(&node, svc).await;
         }
         let steps = node
