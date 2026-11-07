@@ -1682,6 +1682,50 @@ async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_d
     assert!(store.is_failed(2));
 }
 
+/// REVIEW28 B6-10: `lookup` got a 5 s deadline (R32), the other readers of a disk's index - the
+/// digests, a listing, a peek, the volumes, the live bytes - took the same one connection with no
+/// deadline: a disk that hangs on a page-in left the engine's loop and the scrub's passes standing
+/// for as long as the kernel retried. Each answers a TimedOut within INDEX_WAIT now, and a disk that
+/// failed while a call waited for the connection is not read once the connection is won. RED by
+/// reasoning: on the old code the calls below never return, and the outer timeout panics.
+#[tokio::test(start_paused = true)]
+async fn b6_10_a_hung_index_answers_every_scan_with_a_timeout_and_a_failed_disk_is_not_read_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path(), &[1], cfg()));
+    let c = chunk(120);
+    put(&store, 1, c, 0, 1000).await;
+    let pg = pg_of(&c);
+    // the connection a read that hangs on its disk holds
+    let held = store.disk(1).unwrap().lookup.clone().lock_owned().await;
+    async fn timed_out<T>(what: &str, call: impl std::future::Future<Output = io::Result<T>>) {
+        match tokio::time::timeout(INDEX_WAIT * 2, call).await {
+            Err(_) => panic!("{what} waited for a hung index for ever"),
+            Ok(Ok(_)) => panic!("{what} read an index that is held"),
+            Ok(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{what}: {e}"),
+        }
+    }
+    timed_out("volumes", store.volumes(1)).await;
+    timed_out("live_bytes", store.live_bytes(1)).await;
+    timed_out("list_pg", store.list_pg(1, pg, None, 16)).await;
+    timed_out("digest", store.digest(1, pg)).await;
+    timed_out("digests", store.digests(1, vec![pg])).await;
+    timed_out("peek", store.peek(1, vec![skey(c, 0)])).await;
+
+    // a call that waits for the connection while the disk fails: it reads nothing once it has it
+    let waiting = store.clone();
+    let late = tokio::spawn(async move { waiting.volumes(1).await });
+    tokio::task::yield_now().await;
+    assert!(store.fail_disk(1, "a test"));
+    drop(held);
+    let late = late.await.unwrap();
+    assert!(
+        late.as_ref()
+            .err()
+            .is_some_and(|e| e.to_string().contains("failed")),
+        "the index of a disk that failed meanwhile was read: {late:?}"
+    );
+}
+
 /// X-DELTA-NODE-DATA-7: a rescan released a failed disk (`lost`), the operator replaced it (a
 /// replaced disk gets a new id, the map has the old one out), and `lost` kept the old id for the
 /// life of the process: `not_serving` named it for ever, so every sweep of the delete queues was a

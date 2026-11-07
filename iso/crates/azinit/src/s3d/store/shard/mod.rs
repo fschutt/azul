@@ -87,6 +87,13 @@ const OPEN_READY: Duration = Duration::from_secs(60);
 /// included: an index on a disk that hangs must not hold every read that asks it.
 const LOOKUP_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a scan of the index (a digest, a listing, a peek, the volumes) waits for the lookup
+/// connection and for its answer ([`ShardDisk::on_index`]). Longer than [`LOOKUP_WAIT`]: it reads
+/// a placement group or a batch, not one row. A disk that hangs on a page-in holds its connection
+/// and a blocking thread; the engine's loop and the scrub's passes are told after this, not after
+/// as long as the kernel retries (REVIEW28 B6-10).
+const INDEX_WAIT: Duration = Duration::from_secs(30);
+
 /// One data disk as the map knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskSpec {
@@ -525,35 +532,59 @@ impl ShardDisk {
         };
         match tokio::time::timeout(LOOKUP_WAIT, run).await {
             Ok(r) => r,
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "{} (map disk {}): the index did not answer within {} ms",
-                    self.label,
-                    self.id,
-                    LOOKUP_WAIT.as_millis()
-                ),
-            )),
+            Err(_) => Err(self.index_timeout(LOOKUP_WAIT)),
         }
+    }
+
+    /// The error of an index that did not answer within `wait`.
+    fn index_timeout(&self, wait: Duration) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "{} (map disk {}): the index did not answer within {} ms",
+                self.label,
+                self.id,
+                wait.as_millis()
+            ),
+        )
+    }
+
+    /// The error of an index that is not read because its disk failed.
+    fn index_failed(&self) -> io::Error {
+        io::Error::other(format!(
+            "{} (map disk {}) failed: its index is not read",
+            self.label, self.id
+        ))
     }
 
     /// Runs `f` on the disk's index, off the async runtime. A failed disk's index is not read:
     /// on a pulled disk its file system is gone and every read of it fails, and what a failed
     /// disk holds is rebuilt from the others anyway.
+    ///
+    /// Within [`INDEX_WAIT`], as [`ShardDisk::lookup`] is within its own: a disk that hangs on a
+    /// page-in keeps the connection, and a pass that waits for it is told after that long, not
+    /// after as long as the kernel retries. The disk is looked at again once the connection is
+    /// won: the probe may have failed it while this waited.
     async fn on_index<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Index) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
         if self.status.failed.load(Ordering::Relaxed) {
-            return Err(io::Error::other(format!(
-                "{} (map disk {}) failed: its index is not read",
-                self.label, self.id
-            )));
+            return Err(self.index_failed());
         }
-        let ix = self.lookup.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || f(&ix))
-            .await
-            .map_err(io::Error::other)?
+        let run = async move {
+            let ix = self.lookup.clone().lock_owned().await;
+            if self.status.failed.load(Ordering::Relaxed) {
+                return Err(self.index_failed());
+            }
+            tokio::task::spawn_blocking(move || f(&ix))
+                .await
+                .map_err(io::Error::other)?
+        };
+        match tokio::time::timeout(INDEX_WAIT, run).await {
+            Ok(r) => r,
+            Err(_) => Err(self.index_timeout(INDEX_WAIT)),
+        }
     }
 
     fn stats(&self) -> DiskStats {
