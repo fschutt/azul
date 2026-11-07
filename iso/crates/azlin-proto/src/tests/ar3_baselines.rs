@@ -183,7 +183,7 @@ pub const CLASSIFIER: &[Allow] = &[
     ),
 ];
 
-/// DECISION_READS: 239 hits in 92 places
+/// DECISION_READS: 233 hits in 91 places
 pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/approvers.rs",
@@ -254,7 +254,7 @@ pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/fleet.rs",
         "a defaulted read",
-        10,
+        8,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(
@@ -398,7 +398,7 @@ pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/sites.rs",
         "a defaulted read",
-        3,
+        1,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(
@@ -558,12 +558,6 @@ pub const DECISION_READS: &[Allow] = &[
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(
-        "iso/crates/azinit/src/init/config.rs",
-        "a defaulted read",
-        1,
-        "AR3-2 debt of round 30: match the Read, or state `// policy:`",
-    ),
-    Allow::exactly(
         "iso/crates/azinit/src/init/disks.rs",
         "a defaulted read",
         2,
@@ -572,7 +566,7 @@ pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azinit/src/init/mod.rs",
         "a defaulted read",
-        4,
+        3,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(

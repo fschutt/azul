@@ -17,6 +17,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action, Progress};
 use super::providers::{self, Api, Capability, Configured, RentedServer, ServerKind};
+use super::target::{self, Claim, Claimed, Intent, Target, TargetKind, Targets};
 
 pub struct ProvisionOpts {
     /// The provider's id of the server (a dedicated server's number), or with `create` the name
@@ -505,18 +506,24 @@ pub async fn token_give(
     Ok(a)
 }
 
-/// The server behind `--create` (created at `p`) or `p`'s id for it (looked up), with its IPv4.
+/// The server behind `--create` (created at `p`) or `p`'s id for it (looked up), claimed for this
+/// command with its IPv4: the provider's own list and the registry are read now and must agree
+/// that no other node lives on it (REVIEW28 C2-4, [`target::claim_server`]). A server this run
+/// creates is the run's own.
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_server(
     api: &Api,
+    ctl: &Ctl,
     p: &Configured,
     server: &str,
     create: Option<&str>,
     location: Option<&str>,
     ip: Option<String>,
-) -> anyhow::Result<(Server, String)> {
-    let adapter = providers::adapter_of(p)?;
+    intent: Intent<'_>,
+) -> anyhow::Result<Claimed<Server>> {
     match create {
         Some(t) => {
+            let adapter = providers::adapter_of(p)?;
             let s = adapter.create(api, p, server, Some(t), location).await?;
             let ip = ip
                 .or_else(|| (!s.ip.is_empty()).then(|| s.ip.clone()))
@@ -526,22 +533,9 @@ pub async fn resolve_server(
                         p.name
                     )
                 })?;
-            Ok((Server::of(p, &s), ip))
+            Ok(target::claim_created(p, &s, ip))
         }
-        None => {
-            let listed = adapter.servers(api, p).await.unwrap_or_default();
-            let found = listed.iter().find(|s| s.id == server);
-            let ip = ip
-                .or_else(|| found.map(|s| s.ip.clone()).filter(|ip| !ip.is_empty()))
-                .ok_or_else(|| {
-                    anyhow::anyhow!("no IP for server {server} at {} (pass --ip)", p.name)
-                })?;
-            let s = match found {
-                Some(s) => Server::of(p, s),
-                None => Server::dedicated(&p.name, server),
-            };
-            Ok((s, ip))
-        }
+        None => target::claim_server(api, ctl, p, server, ip.as_deref(), intent).await,
     }
 }
 
@@ -629,9 +623,11 @@ pub fn no_image(profile: &str) -> String {
 /// into azctl: provisioning needs no checkout of the source.
 pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-rescue.sh");
 
-/// Runs [`PROVISION_SCRIPT`] on the rescue system: the disk image (copied over SSH from this
-/// machine's verified copy, `image media`, and checked there against `image_sha256` before a
-/// byte is written) onto `boot`, node.toml into the ESP, the profile's `boot_args` into the ESP's
+/// Runs [`PROVISION_SCRIPT`] on the rescue system of the claimed `server` (it formats the disks it
+/// is given, so it takes only a server the registry and the provider agreed on, REVIEW28 C2-4):
+/// the disk image (copied over SSH from this machine's verified copy, `image media`, and checked
+/// there against `image_sha256` before a byte is written) onto `boot`, node.toml into the ESP,
+/// the profile's `boot_args` into the ESP's
 /// limine.conf, XFS on the boot disk's data partition and the data disks (kept when `keep_data`
 /// and they already carry `azlin-data*` labels). The rescue system fetches nothing. SSH takes only
 /// the `host_keys` the provider named for the rescue system and refuses any other (n10); when it
@@ -644,7 +640,7 @@ pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-res
 /// server).
 #[allow(clippy::too_many_arguments)]
 pub fn flash(
-    ip: &str,
+    server: &Claimed<Server>,
     image: &Path,
     image_sha256: &str,
     boot_args: &str,
@@ -660,6 +656,7 @@ pub fn flash(
 ) -> anyhow::Result<Option<String>> {
     use super::tools::{self, Program};
 
+    let ip = server.ip();
     check_disks(boot, disks)?;
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
     let remote = format!(
@@ -1021,16 +1018,17 @@ async fn find_server(api: &Api, ip: &str) -> anyhow::Result<(Configured, Server)
         })
 }
 
-/// Boots a server into its provider's rescue system (a reset included): the one-time password, if
-/// any, and the host keys the provider names for it.
+/// Boots a claimed server into its provider's rescue system (a reset included): the one-time
+/// password, if any, and the host keys the provider names for it. It power-cycles the machine, so
+/// it takes only a server the registry and the provider agreed on (REVIEW28 C2-4).
 pub async fn boot_rescue(
     api: &Api,
     p: &Configured,
-    server: &Server,
+    server: &Claimed<Server>,
     ssh_key: Option<&str>,
 ) -> anyhow::Result<providers::adapter::Rescue> {
     providers::adapter_of(p)?
-        .rescue(api, p, &server.rented(), ssh_key)
+        .rescue(api, p, &server.get().rented(), ssh_key)
         .await
 }
 
@@ -1248,6 +1246,14 @@ pub fn finish_replace_command(
     c
 }
 
+/// The new server of a provisioning plan in words (the provider's record and the registry's, as
+/// the plan read them), else as the command named it.
+fn server_words(plan: &Action, named: &Server) -> String {
+    plan.details["server"]["words"]
+        .as_str()
+        .map_or_else(|| named.to_string(), String::from)
+}
+
 /// `node replace`'s document: the old node leaves first (one transaction), then the
 /// provisioning's steps, then (`--cancel-old`) the old server's cancellation.
 pub fn replace_plan(
@@ -1258,14 +1264,21 @@ pub fn replace_plan(
     new_server: &Server,
     cancel_old: bool,
 ) -> Action {
-    let mut a = Action::new(
+    // the new server in the provider's and the registry's words, as the provisioning plan read it
+    let words = server_words(&prov, new_server);
+    let leaving = Target::own(
+        TargetKind::Node,
+        format!("node {old} (block {block}, slot {slot}): removed from its slot"),
+    );
+    let mut a = Action::destructive(
         "node replace",
         prov.dry_run,
         format!(
-            "Replace {old} (block {block}, slot {slot}) with {new_server}: the new node rebuilds every piece of the slot from its peers"
+            "Replace {old} (block {block}, slot {slot}) with {words}: the new node rebuilds every piece of the slot from its peers"
         ),
+        Targets::one(leaving),
     );
-    a.destructive = true;
+    a.targets.extend(prov.targets.iter().cloned());
     a.costs_money = prov.costs_money;
     a.steps.push(format!(
         "remove {old} from block {block} slot {slot}: its nodes and block_keys rows in one transaction (the peers drop it from Raft on their next poll)"
@@ -1333,6 +1346,56 @@ async fn provision_steps(
         Some(_) => o.server.clone(),
         None => format!("n{}", o.server),
     });
+    // a provision that stopped after the node's row (its seed kept, before its node.toml) is
+    // run again into the same slot and finished from the kept seed (TESTREVIEW27 rf5_tests.rs:940:
+    // the run again was refused - its name and slot taken - and `node move` needs a node.toml)
+    let existing = ctl.node_by_name(&name).await.ok();
+    let resuming = existing
+        .as_ref()
+        .is_some_and(|n| ctl.kept_seed(n).is_some());
+    // the node that may already sit on the server: the one a replace replaces, or the one this
+    // provision registered before it stopped
+    let allowed: Option<String> = o.replacing.clone().or_else(|| {
+        existing
+            .as_ref()
+            .filter(|_| resuming)
+            .map(|n| n.name.clone())
+    });
+    let intent = Intent {
+        name: &name,
+        allowed: allowed.as_deref(),
+    };
+    // the server named on the command line against the provider's own record and the registry
+    // (REVIEW28 C2-4): a number typed for another node's server, an address that is not the
+    // server's, a list that could not be read. Its refusals stop the run before anything is
+    // asked, registered, reset or formatted; `--yes` and the GUI's confirm do not pass them.
+    let (checked, listed) = match &o.create {
+        Some(_) => (None, None),
+        None => {
+            let all = target::list_for_check(api, &provider).await;
+            let nodes = ctl.nodes(None).await?;
+            let check = target::check_server(
+                &provider.name,
+                &o.server,
+                all.as_deref().map_err(String::as_str),
+                &nodes,
+                o.ip.as_deref(),
+                intent,
+            );
+            let row = all
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|s| s.id == o.server));
+            (Some(check), row)
+        }
+    };
+    if let (false, Some(c)) = (o.dry_run, &checked) {
+        if !c.refuses.is_empty() {
+            return Err(out::err(
+                out::REFUSED,
+                format!("{}: {}", c.words, c.refuses.join("; ")),
+            ));
+        }
+    }
     let domain = cfg.domain(env);
     let hostname = format!("https://{name}.{domain}");
     let site = match &o.site {
@@ -1341,15 +1404,6 @@ async fn provision_steps(
     };
     // the server's IP and kind: --ip, else the provider's server list (a read); a created
     // server's once it exists
-    let listed = match &o.create {
-        Some(_) => None,
-        None => adapter
-            .servers(api, &provider)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .find(|s| s.id == o.server),
-    };
     let planned = match (&o.create, &listed) {
         (Some(_), _) => Server::vm(&provider.name, &o.server),
         (None, Some(s)) => Server::of(&provider, s),
@@ -1374,13 +1428,6 @@ async fn provision_steps(
     let cert = has_cert(ctl, &block).await;
     let tls_check = tls_preflight(cert, o.plain_http);
     let (ports, tls) = provisioned_tls(o.plain_http);
-    // a provision that stopped after the node's row (its seed kept, before its node.toml) is
-    // run again into the same slot and finished from the kept seed (TESTREVIEW27 rf5_tests.rs:940:
-    // the run again was refused - its name and slot taken - and `node move` needs a node.toml)
-    let existing = ctl.node_by_name(&name).await.ok();
-    let resuming = existing
-        .as_ref()
-        .is_some_and(|n| ctl.kept_seed(n).is_some());
     let (slot_taken_by, name_taken) = registration(
         &ctl.nodes(Some(block.id)).await?,
         block.id,
@@ -1398,31 +1445,49 @@ async fn provision_steps(
             .map(|s| s.ip.clone())
             .filter(|ip| !ip.is_empty()),
     };
+    // the server in the provider's and the registry's words: the question and the summary name
+    // whose it is, not the number the operator typed (REVIEW28 C2-4 step B)
+    let words = checked
+        .as_ref()
+        .map_or_else(|| planned.to_string(), |c| c.words.clone());
     let what = match &created {
         Some((t, at)) => format!(
             "create a {t} virtual server {} at {} in {at} and provision it as {name} in block {} slot {}?",
             o.server, provider.name, block.name, o.slot
         ),
         None => format!(
-            "provision {planned} as {name} in block {} slot {} (wipes its disks)?",
+            "provision {words} as {name} in block {} slot {} (wipes its disks)?",
             block.name, o.slot
         ),
     };
-    let mut a = Action::new(
+    let summary = match &created {
+        Some((t, at)) => format!(
+            "Create a {t} virtual server {} at {} in {at} and provision it as {name} into block {} slot {}",
+            o.server, provider.name, block.name, o.slot
+        ),
+        None => format!(
+            "Provision {words} as {name} into block {} slot {} (wipes its disks)",
+            block.name, o.slot
+        ),
+    };
+    let server_target = match (&created, &checked) {
+        (Some((t, at)), _) => Target::new(
+            TargetKind::Server,
+            format!(
+                "a new {t} virtual server {} at {} in {at}",
+                o.server, provider.name
+            ),
+        )
+        .claimed(Claim::Free),
+        (None, Some(c)) => c.target(),
+        (None, None) => Target::new(TargetKind::Server, planned.to_string()),
+    };
+    let mut a = Action::destructive(
         "node provision",
         o.dry_run,
-        match &created {
-            Some((t, at)) => format!(
-                "Create a {t} virtual server {} at {} in {at} and provision it as {name} into block {} slot {}",
-                o.server, provider.name, block.name, o.slot
-            ),
-            None => format!(
-                "Provision {planned} as {name} into block {} slot {} (wipes its disks)",
-                block.name, o.slot
-            ),
-        },
+        summary,
+        Targets::one(server_target),
     );
-    a.destructive = true;
     a.costs_money = created.is_some();
     if let Some((t, at)) = &created {
         a.steps.push(format!(
@@ -1480,6 +1545,12 @@ async fn provision_steps(
         a.warnings
             .push(format!("{}: the run refuses", no_image(&target)));
     }
+    if let Some(c) = &checked {
+        for r in &c.refuses {
+            a.warnings.push(format!("{r}: the run refuses"));
+        }
+        a.warnings.extend(c.notes.iter().cloned());
+    }
     if let Some(n) = &slot_taken_by {
         a.warnings.push(format!(
             "slot {} of {} is taken by {n}: the run refuses (`azctl node replace {n} <server>` swaps a node)",
@@ -1491,9 +1562,9 @@ async fn provision_steps(
             "a node named {name} exists already: the run refuses"
         ));
     }
-    if ip.is_none() && o.create.is_none() {
+    if ip.is_none() && listed.is_some() {
         a.warnings.push(format!(
-            "{} lists no server {}: pass --ip, or wait until it is delivered",
+            "{} lists server {} without an IPv4: pass --ip, or wait until it is delivered",
             provider.name, o.server
         ));
     }
@@ -1508,7 +1579,13 @@ async fn provision_steps(
         "hostname": hostname,
         "server": match &created {
             Some((t, at)) => json!({"provider": provider.name, "provider_type": provider.kind.id, "kind": "virtual", "name": o.server, "type": t, "location": at, "ip": ip}),
-            None => json!({"provider": provider.name, "provider_type": provider.kind.id, "kind": planned.kind, "id": o.server, "type": Value::Null, "location": Value::Null, "ip": ip}),
+            None => json!({
+                "provider": provider.name, "provider_type": provider.kind.id, "kind": planned.kind, "id": o.server, "type": Value::Null, "location": Value::Null, "ip": ip,
+                "words": words,
+                "provider_name": checked.as_ref().map(|c| c.provider_name.clone()),
+                "held_by": checked.as_ref().and_then(|c| c.held_by.clone()),
+                "own": checked.as_ref().is_some_and(|c| c.own),
+            }),
         },
         "site": o.site,
         "profile": target,
@@ -1534,7 +1611,10 @@ async fn provision_steps(
         Err(e) => a.warnings.push(format!("{e}: the run refuses")),
     }
     // what makes the run refuse, known before anything changes (`node replace` reads it)
-    let mut refuses: Vec<String> = Vec::new();
+    let mut refuses: Vec<String> = checked
+        .as_ref()
+        .map(|c| c.refuses.clone())
+        .unwrap_or_default();
     if let Err(e) = &offsite {
         refuses.push(e.clone());
     }
@@ -1561,9 +1641,9 @@ async fn provision_steps(
     if !image.found {
         refuses.push(no_image(&target));
     }
-    if ip.is_none() && o.create.is_none() {
+    if ip.is_none() && listed.is_some() {
         refuses.push(format!(
-            "{} lists no server {}: pass --ip, or wait until it is delivered",
+            "{} lists server {} without an IPv4: pass --ip, or wait until it is delivered",
             provider.name, o.server
         ));
     }
@@ -1603,15 +1683,21 @@ async fn provision_steps(
     }
     let media = super::image::media(ctl, &image.image_slug, &image.version, "disk").await?;
     anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
-    let (server, ip) = resolve_server(
+    // the server is claimed again on what the destructive calls below act on: the plan's read
+    // may be minutes old
+    let claim = resolve_server(
         api,
+        ctl,
         &provider,
         &o.server,
         o.create.as_deref(),
         o.location.as_deref(),
         o.ip.clone(),
+        intent,
     )
     .await?;
+    let server = claim.get().clone();
+    let ip = claim.ip().to_string();
     if let Some((t, _)) = &created {
         p.did(format!(
             "created {server} ({}, {t}, IP {ip}; billed by the hour until it is deleted)",
@@ -1720,15 +1806,15 @@ async fn provision_steps(
         node.id,
         toml_path.display()
     );
-    let rescue = boot_rescue(api, &provider, &server, o.ssh_key.as_deref()).await?;
+    let rescue = boot_rescue(api, &provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
-    let detail = format!("{name}: {server} rescue + reset");
+    let detail = format!("{name}: {} rescue + reset", claim.words());
     if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
         a.warnings.push(w);
     }
     let boot_args = super::profiles::get(&target)?.boot_args;
     let unverified = flash(
-        &ip,
+        &claim,
         &media,
         &image.sha256,
         &boot_args,
@@ -1806,18 +1892,21 @@ pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> a
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
     let (provider, server) = find_server(api, &ip).await?;
+    // the node's own server, found by the address its row names: right by construction
+    let claim = target::claim_of_node(&n, server, ip.clone());
     anyhow::ensure!(
         confirm(
             &format!(
-                "{} reset of {node} ({server})?",
-                if hard { "hardware" } else { "software" }
+                "{} reset of {node} ({})?",
+                if hard { "hardware" } else { "software" },
+                claim.words()
             ),
             yes
         )?,
         "cancelled"
     );
     providers::adapter_of(&provider)?
-        .reset(api, &provider, &server.rented(), hard)
+        .reset(api, &provider, &claim.get().rented(), hard)
         .await?;
     ctl.log_done(
         "ctl",
@@ -1842,8 +1931,9 @@ pub async fn rescue(
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
     let (provider, server) = find_server(api, &ip).await?;
-    anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
-    let rescue = boot_rescue(api, &provider, &server, ssh_key).await?;
+    let claim = target::claim_of_node(&n, server, ip.clone());
+    anyhow::ensure!(confirm(&format!("boot {node} ({}) into the rescue system? It leaves the block until it boots the image again", claim.words()), yes)?, "cancelled");
+    let rescue = boot_rescue(api, &provider, &claim, ssh_key).await?;
     ctl.log_done("ctl", "node-rescue", Some(node)).await;
     answer_rescue(&ip, &rescue)
 }
@@ -1998,7 +2088,7 @@ async fn replace_held(
             format!("{old} stays in its slot: {}", refuses.join("; ")),
         ));
     }
-    anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with {new}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
+    anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with {}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot, server_words(&planned, &new)), yes)?, "cancelled");
     let mut p = Progress::new();
     // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
     // does not answer, which is fine
@@ -3716,7 +3806,7 @@ mod move_tests {
             meta: None,
         };
         flash(
-            "203.0.113.10",
+            &target::claimed_for_test(Server::dedicated("dc1", "2345003"), "203.0.113.10"),
             Path::new("/cache/generic-x86-v1.img.zst"),
             &"ab".repeat(32),
             "",

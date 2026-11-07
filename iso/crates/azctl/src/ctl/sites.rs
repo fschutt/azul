@@ -16,6 +16,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::target::{self, Claim, Intent, Target, TargetKind, Targets};
 use super::{fleet, providers};
 use azinit::util::{human_bytes, now};
 
@@ -704,12 +705,15 @@ pub async fn disk_evacuate(
         .filter(|d| d.label != label && !d.failed && !d.evacuating)
         .collect();
     let free: u64 = others.iter().map(|d| d.total.saturating_sub(d.used)).sum();
-    let mut a = Action::new(
+    let mut a = Action::destructive(
         "disk evacuate",
         dry_run,
         format!("Evacuate {label} on {node}: its pieces move to the node's other disks"),
+        Targets::one(Target::own(
+            TargetKind::Disk,
+            format!("disk {label} on {node} ({} used)", human_bytes(disk.used)),
+        )),
     );
-    a.destructive = true;
     a.steps.push(format!(
         "{node} moves the pieces of {label} ({} used) to {}",
         human_bytes(disk.used),
@@ -907,6 +911,47 @@ pub async fn node_move(
         .into_iter()
         .find(|b| b.id == n.block_id)
         .ok_or_else(|| anyhow::anyhow!("block of {}", o.node))?;
+    let need = if o.create.is_some() {
+        providers::Capability::Create
+    } else {
+        providers::Capability::Servers
+    };
+    let provider = providers::configured::pick(&api.cfg, &api.env, o.provider.as_deref(), need)?;
+    // the new server against the provider's own record and the registry (REVIEW28 C2-4): a
+    // number typed for another node's server is a refusal in the plan and stops the run before
+    // anything else is read or asked, the drain and the first reset included. The node's own
+    // server is allowed (the hard reset, and the finish of a provision that stopped).
+    let intent = Intent {
+        name: &o.node,
+        allowed: Some(&o.node),
+    };
+    let (checked, listed) = match &o.create {
+        Some(_) => (None, None),
+        None => {
+            let all = target::list_for_check(api, &provider).await;
+            let nodes = ctl.nodes(None).await?;
+            let check = target::check_server(
+                &provider.name,
+                &o.new_server,
+                all.as_deref().map_err(String::as_str),
+                &nodes,
+                o.ip.as_deref(),
+                intent,
+            );
+            let row = all
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|s| s.id == o.new_server));
+            (Some(check), row)
+        }
+    };
+    if let (false, Some(c)) = (o.dry_run, &checked) {
+        if !c.refuses.is_empty() {
+            return Err(out::err(
+                out::REFUSED,
+                format!("{}: {}", c.words, c.refuses.join("; ")),
+            ));
+        }
+    }
     let site = match &o.site {
         Some(s) => Some(site_by_name(ctl, s).await?),
         None => None,
@@ -915,28 +960,42 @@ pub async fn node_move(
     if !o.dry_run {
         super::profiles::require_registered(ctl, &profile).await?;
     }
-    let need = if o.create.is_some() {
-        providers::Capability::Create
-    } else {
-        providers::Capability::Servers
+    let planned = match (&o.create, &listed) {
+        (Some(_), _) => fleet::Server::vm(&provider.name, &o.new_server),
+        (None, Some(row)) => fleet::Server::of(&provider, row),
+        (None, None) => fleet::Server::dedicated(&provider.name, &o.new_server),
     };
-    let provider = providers::configured::pick(&api.cfg, &api.env, o.provider.as_deref(), need)?;
-    let planned = match &o.create {
-        Some(_) => fleet::Server::vm(&provider.name, &o.new_server),
-        None => providers::adapter_of(&provider)?
-            .servers(api, &provider)
-            .await
-            .unwrap_or_default()
-            .iter()
-            .find(|s| s.id == o.new_server)
-            .map(|s| fleet::Server::of(&provider, s))
-            .unwrap_or_else(|| fleet::Server::dedicated(&provider.name, &o.new_server)),
-    };
-    let mut boot = fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data)?;
-    boot.meta = o.meta_disk.clone();
+    // what the run refuses is a plan's warning, as `node provision` carries it: the disks the
+    // run needs named, not an error before the plan (LANE-1-1)
+    let mut refuses: Vec<String> = checked
+        .as_ref()
+        .map(|c| c.refuses.clone())
+        .unwrap_or_default();
+    let boot =
+        fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data).map(|mut b| {
+            b.meta = o.meta_disk.clone();
+            b
+        });
+    if let Err(e) = &boot {
+        refuses.push(e.to_string());
+    }
+    let shown_boot = boot.as_ref().map_or_else(
+        |_| fleet::BootDisk {
+            device: "(no --boot-disk)".to_string(),
+            data: false,
+            meta: o.meta_disk.clone(),
+        },
+        Clone::clone,
+    );
     if o.data_disks.is_empty() {
         // M59: refused before anything changes, not after the new server is in its rescue system
-        fleet::default_data_disks(&planned, &boot)?;
+        if let Err(e) = fleet::default_data_disks(&planned, &shown_boot) {
+            refuses.push(e.to_string());
+        }
+    } else if boot.is_ok() {
+        if let Err(e) = fleet::check_disks(&shown_boot, &o.data_disks) {
+            refuses.push(e.to_string());
+        }
     }
     let toml_path = super::config::config_dir()
         .join("nodes")
@@ -949,12 +1008,20 @@ pub async fn node_move(
         &block.name,
         n.slot,
         &profile,
-        &boot,
+        &shown_boot,
         has_toml.then_some(shown.as_str()),
+        Some(&MoveCheck {
+            server: checked.as_ref(),
+            refuses: &refuses,
+        }),
     );
     if o.dry_run {
         return Ok(a);
     }
+    if !refuses.is_empty() {
+        return Err(out::err(out::REFUSED, refuses.join("; ")));
+    }
+    let boot = boot?;
     anyhow::ensure!(
         has_toml,
         "{shown} is not here: `node move` needs the node's own node.toml (written by `node provision`)"
@@ -1029,9 +1096,9 @@ pub async fn node_move(
     let r = std::fs::rename(&ready.moved_path, &toml_path);
     p.check(r.map_err(anyhow::Error::from))?;
     let detail = format!(
-        "{} -> server {} ({ip}){}{}",
+        "{} -> {} ({ip}){}{}",
         o.node,
-        o.new_server,
+        ready.words,
         o.site
             .as_ref()
             .map(|s| format!(" site {s}"))
@@ -1076,7 +1143,19 @@ pub async fn node_move(
     Ok(a)
 }
 
-/// `node move`'s document: every step in order, and whether the run refuses (no node.toml).
+/// What `node move`'s plan knows about the new server before anything runs (REVIEW28 C2-4,
+/// LANE-1-1).
+pub struct MoveCheck<'a> {
+    /// The provider's and the registry's record of the server (none: this run creates it).
+    pub server: Option<&'a target::ServerCheck>,
+    /// Everything that makes the run refuse, the server's included: a plan carries them as
+    /// warnings and in `details.refuses`, as `node provision`'s does.
+    pub refuses: &'a [String],
+}
+
+/// `node move`'s document: every step in order, and whether the run refuses (no node.toml, a
+/// server that is another node's, disks not named).
+#[allow(clippy::too_many_arguments)]
 pub fn move_plan(
     o: &MoveOpts,
     server: &fleet::Server,
@@ -1085,19 +1164,33 @@ pub fn move_plan(
     profile: &str,
     boot: &fleet::BootDisk,
     node_toml: Option<&str>,
+    check: Option<&MoveCheck<'_>>,
 ) -> Action {
+    // the server in the provider's and the registry's words when they were read: the question
+    // names whose server it is, not the number typed
+    let words = check
+        .and_then(|c| c.server)
+        .map_or_else(|| format!("server {}", o.new_server), |c| c.words.clone());
     let summary = format!(
-        "Move {} (block {block}, slot {slot}) to server {}: the node keeps its identity{}",
+        "Move {} (block {block}, slot {slot}) to {words}: the node keeps its identity{}",
         o.node,
-        o.new_server,
         if o.keep_data {
             "; the data disks keep their contents (no mkfs)"
         } else {
             "; the data disks are formatted and the slot refills from the peers"
         }
     );
-    let mut a = Action::new("node move", o.dry_run, summary);
-    a.destructive = true;
+    let aimed = match check.and_then(|c| c.server) {
+        Some(c) => c.target(),
+        None => {
+            Target::new(TargetKind::Server, server.to_string()).claimed(if o.create.is_some() {
+                Claim::Free
+            } else {
+                Claim::Unknown
+            })
+        }
+    };
+    let mut a = Action::destructive("node move", o.dry_run, summary, Targets::one(aimed));
     a.costs_money = o.create.is_some();
     a.steps.push(format!(
         "drain {}: new requests go elsewhere (a stop before the nodes row changes undrains it)",
@@ -1151,6 +1244,14 @@ pub fn move_plan(
             o.node
         ));
     }
+    if let Some(c) = check {
+        for r in c.refuses {
+            a.warnings.push(format!("{r}: the run refuses"));
+        }
+        if let Some(s) = c.server {
+            a.warnings.extend(s.notes.iter().cloned());
+        }
+    }
     a.details = json!({
         "node": o.node,
         "block": block,
@@ -1166,6 +1267,13 @@ pub fn move_plan(
         "keep_data": o.keep_data,
         "node_toml": node_toml,
         "cancel_old": o.cancel_old,
+        "server": check.and_then(|c| c.server).map(|c| json!({
+            "words": c.words,
+            "provider_name": c.provider_name,
+            "held_by": c.held_by,
+            "own": c.own,
+        })),
+        "refuses": check.map_or_else(Vec::new, |c| c.refuses.to_vec()),
     });
     a
 }
@@ -1173,6 +1281,8 @@ pub fn move_plan(
 /// What [`move_to_server`] leaves for the rest of the move.
 struct MoveReady {
     ip: String,
+    /// The server in the provider's and the registry's words, for the audit row.
+    words: String,
     tls: azlin_proto::node_toml::Tls,
     fresh: String,
     moved_path: std::path::PathBuf,
@@ -1193,22 +1303,31 @@ async fn move_to_server(
     toml_path: &std::path::Path,
     p: &mut out::Progress,
 ) -> anyhow::Result<MoveReady> {
-    let (server, ip) = fleet::resolve_server(
+    // claimed again on what the destructive calls below act on: the plan's read may be minutes
+    // old, and the drain has happened since (REVIEW28 C2-4)
+    let claim = fleet::resolve_server(
         api,
+        ctl,
         provider,
         &o.new_server,
         o.create.as_deref(),
         o.location.as_deref(),
         o.ip.clone(),
+        Intent {
+            name: &o.node,
+            allowed: Some(&o.node),
+        },
     )
     .await?;
+    let server = claim.get().clone();
+    let ip = claim.ip().to_string();
     if let Some(t) = &o.create {
         p.did(format!(
             "created {server} ({}, {t}, IP {ip}; billed by the hour until it is deleted)",
             o.new_server
         ));
     }
-    let rescue = fleet::boot_rescue(api, provider, &server, o.ssh_key.as_deref()).await?;
+    let rescue = fleet::boot_rescue(api, provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     // 3. the node's own node.toml with the new addresses
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(toml_path)?)
@@ -1251,7 +1370,7 @@ async fn move_to_server(
     };
     let _ = (cfg, env);
     let unverified = fleet::flash(
-        &ip,
+        &claim,
         &media,
         &image.sha256,
         &super::profiles::get(profile)?.boot_args,
@@ -1274,6 +1393,7 @@ async fn move_to_server(
         boot.device
     ));
     Ok(MoveReady {
+        words: claim.words().to_string(),
         ip,
         tls: toml.tls.clone(),
         fresh,

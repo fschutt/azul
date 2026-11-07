@@ -334,6 +334,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
         "cloud-x86",
         &boot,
         Some("/c/nodes/n3.toml"),
+        None,
     );
     assert_eq!(a.action, "node move");
     assert!(a.dry_run && a.destructive);
@@ -371,6 +372,7 @@ fn a_node_move_plan_without_the_nodes_toml_says_the_run_refuses() {
         "cloud-x86",
         &boot,
         None,
+        None,
     );
     assert!(
         a.warnings
@@ -398,6 +400,7 @@ fn a_cloud_move_costs_money() {
         "cloud-x86",
         &boot,
         Some("/c/nodes/n3.toml"),
+        None,
     );
     assert!(a.costs_money);
     assert!(

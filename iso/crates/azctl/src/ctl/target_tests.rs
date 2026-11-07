@@ -2,7 +2,7 @@
 //! X-AR4-25).
 
 use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::ctl::out::Action;
@@ -84,6 +84,612 @@ fn x_ar4_25_the_action_document_lists_its_targets_as_kind_words_and_claim() {
     }
 }
 
+// ---- REVIEW28 C2-4: a server another node sits on is never reset or formatted ---------------------
+
+fn listed(id: &str, name: &str, ip: &str) -> RentedServer {
+    RentedServer {
+        id: id.into(),
+        kind: providers::ServerKind::Dedicated,
+        name: name.into(),
+        ip: ip.into(),
+        product: "EX-HDD12".into(),
+        location: "FSN1".into(),
+        datacenter: Some("FSN1-DC14".into()),
+        status: "ready".into(),
+        ..RentedServer::default()
+    }
+}
+
+fn sitting(name: &str, slot: u32, ip: &str) -> Node {
+    Node {
+        id: i64::from(slot) + 1,
+        block_id: 1,
+        slot,
+        name: name.into(),
+        sign_pubkey: String::new(),
+        box_pubkey: String::new(),
+        cluster_addr: format!("{ip}:7000"),
+        public_url: format!("https://{name}.example"),
+        desired_release: None,
+        created_at: 0,
+        ipv4: Some(ip.into()),
+        ipv6: None,
+        site: None,
+        profile: None,
+        datacenter: None,
+    }
+}
+
+/// The recorded provider's three servers (n1..n3, as the fixtures name them), one unnamed fourth,
+/// and the registry's three nodes on the first three.
+fn fleet_of_three() -> (Vec<RentedServer>, Vec<Node>) {
+    (
+        vec![
+            listed("2345001", "n1", "203.0.113.10"),
+            listed("2345002", "n2", "203.0.113.11"),
+            listed("2345003", "n3", "203.0.113.12"),
+            listed("2345004", "", "203.0.113.13"),
+        ],
+        vec![
+            sitting("n1", 0, "203.0.113.10"),
+            sitting("n2", 1, "203.0.113.11"),
+            sitting("n3", 2, "203.0.113.12"),
+        ],
+    )
+}
+
+fn checked(server: &str, ip: Option<&str>, name: &str, allowed: Option<&str>) -> ServerCheck {
+    let (rows, nodes) = fleet_of_three();
+    check_server(
+        "hz",
+        server,
+        Ok(&rows),
+        &nodes,
+        ip,
+        Intent { name, allowed },
+    )
+}
+
+/// The number typed is another node's server: a provision of n4 and a move of n3 both name n2's.
+/// Both are refused, naming the node and the command that takes a dead node's server over, and the
+/// plan's target says it is somebody else's. A move of a node onto its own server (the hard
+/// reset, the finish of a stopped provision) and onto a free server are not.
+#[test]
+fn c2_4_a_server_another_node_sits_on_is_refused_before_anything_is_reset() {
+    let c = checked("2345002", None, "n4", None);
+    assert_eq!(c.held_by.as_deref(), Some("n2"));
+    assert!(
+        c.refuses
+            .iter()
+            .any(|r| r.contains("node n2's") && r.contains("azctl node replace n2")),
+        "{:?}",
+        c.refuses
+    );
+    assert_eq!(c.claim, Claim::Foreign);
+    assert_eq!(c.target().claim, Claim::Foreign);
+    assert!(c.words.contains("node n2 sits on it"), "{}", c.words);
+
+    let moved = checked("2345002", None, "n3", Some("n3"));
+    assert_eq!(moved.held_by.as_deref(), Some("n2"));
+    assert!(!moved.refuses.is_empty());
+
+    let own = checked("2345003", None, "n3", Some("n3"));
+    assert!(own.refuses.is_empty(), "{:?}", own.refuses);
+    assert!(own.own && own.held_by.is_none());
+    assert_eq!(own.claim, Claim::Own);
+
+    let free = checked("2345004", None, "n3", Some("n3"));
+    assert!(free.refuses.is_empty() && free.notes.is_empty());
+    assert_eq!(free.claim, Claim::Free);
+    for part in [
+        "203.0.113.13",
+        "EX-HDD12",
+        "FSN1-DC14",
+        "no node sits on it",
+    ] {
+        assert!(free.words.contains(part), "{part} not in {}", free.words);
+    }
+}
+
+/// A list that could not be read is not a list of no servers, and an address the operator typed
+/// does not stand in for it.
+#[test]
+fn c2_4_a_provider_list_that_could_not_be_read_refuses_and_an_ip_does_not_stand_in() {
+    let nodes = fleet_of_three().1;
+    let intent = Intent {
+        name: "n4",
+        allowed: None,
+    };
+    let c = check_server(
+        "hz",
+        "2345004",
+        Err("500"),
+        &nodes,
+        Some("203.0.113.13"),
+        intent,
+    );
+    assert!(
+        c.refuses
+            .iter()
+            .any(|r| r.contains("could not be read") && r.contains("500")),
+        "{:?}",
+        c.refuses
+    );
+    assert_eq!(c.claim, Claim::Unknown);
+    // a server the list does not have
+    let c = checked("2999999", Some("203.0.113.99"), "n4", None);
+    assert!(
+        c.refuses
+            .iter()
+            .any(|r| r.contains("lists no server #2999999")),
+        "{:?}",
+        c.refuses
+    );
+}
+
+/// `--ip` must be the provider's own address for the number: the reset would hit one machine and
+/// the image go to the other.
+#[test]
+fn c2_4_an_ip_that_is_not_the_servers_is_refused() {
+    let c = checked("2345004", Some("203.0.113.99"), "n4", None);
+    assert!(
+        c.refuses
+            .iter()
+            .any(|r| r.contains("--ip 203.0.113.99") && r.contains("203.0.113.13")),
+        "{:?}",
+        c.refuses
+    );
+    // and the address of ANOTHER node's server typed for a free number is the same refusal, plus
+    // the node that sits there
+    let c = checked("2345004", Some("203.0.113.11"), "n4", None);
+    assert!(c.refuses.len() >= 2, "{:?}", c.refuses);
+    assert_eq!(c.held_by.as_deref(), Some("n2"));
+    // the listed address named again is no refusal
+    let c = checked("2345004", Some("203.0.113.13"), "n4", None);
+    assert!(c.refuses.is_empty(), "{:?}", c.refuses);
+}
+
+/// The provider's name for a server is evidence: one that is a node's name while that node sits
+/// elsewhere is a stale registry or another environment's server (refused); the new node's own
+/// name is no objection; some other name is shown, not refused.
+#[test]
+fn c2_4_the_providers_name_for_a_server_is_read() {
+    let nodes = vec![sitting("n1", 0, "203.0.113.10")];
+    let intent = Intent {
+        name: "n4",
+        allowed: None,
+    };
+    let rows = |name: &str| vec![listed("2345004", name, "203.0.113.13")];
+    let stale = check_server("hz", "2345004", Ok(&rows("n1")), &nodes, None, intent);
+    assert!(
+        stale.refuses.iter().any(|r| r.contains("named \"n1\"")),
+        "{:?}",
+        stale.refuses
+    );
+    let own_name = check_server("hz", "2345004", Ok(&rows("n4")), &nodes, None, intent);
+    assert!(own_name.refuses.is_empty() && own_name.notes.is_empty());
+    let other = check_server("hz", "2345004", Ok(&rows("web1")), &nodes, None, intent);
+    assert!(other.refuses.is_empty(), "{:?}", other.refuses);
+    assert!(
+        other.notes.iter().any(|n| n.contains("named \"web1\"")),
+        "{:?}",
+        other.notes
+    );
+    // the node's own name for the server it is allowed to sit on
+    let moved = check_server(
+        "hz",
+        "2345004",
+        Ok(&rows("n1")),
+        &nodes,
+        None,
+        Intent {
+            name: "n1",
+            allowed: Some("n1"),
+        },
+    );
+    assert!(moved.refuses.is_empty(), "{:?}", moved.refuses);
+}
+
+/// The local stack's nodes share 127.0.0.1: no node "sits" on it.
+#[test]
+fn c2_4_the_dev_stacks_shared_loopback_address_names_nobody() {
+    let rows = vec![listed("1", "", "127.0.0.1")];
+    let nodes = vec![sitting("n1", 0, "127.0.0.1"), sitting("n2", 1, "127.0.0.1")];
+    let c = check_server(
+        "dev",
+        "1",
+        Ok(&rows),
+        &nodes,
+        Some("127.0.0.1"),
+        Intent {
+            name: "n9",
+            allowed: None,
+        },
+    );
+    assert!(c.refuses.is_empty(), "{:?}", c.refuses);
+    assert!(c.held_by.is_none());
+    assert_eq!(c.claim, Claim::Unknown, "the registry could not say");
+}
+
+/// A node's own server is claimed by its row, and a claim hands out what `boot_rescue` and `flash`
+/// act on: the server, its address and its words.
+#[test]
+fn c2_4_a_claimed_server_carries_its_address_and_its_words() {
+    let n = sitting("n1", 0, "203.0.113.10");
+    let server = Server::dedicated("hz", "2345001");
+    let claim = claim_of_node(&n, server.clone(), "203.0.113.10".into());
+    assert_eq!(claim.get(), &server);
+    assert_eq!(claim.ip(), "203.0.113.10");
+    assert!(claim.words().contains("node n1's own"), "{}", claim.words());
+    let made = claim_created(
+        &fake_configured(),
+        &listed("vm-1", "vm-1", "203.0.113.50"),
+        "203.0.113.50".into(),
+    );
+    assert!(
+        made.words().contains("created by this run"),
+        "{}",
+        made.words()
+    );
+}
+
+/// A provider of the by-hand type, which has no API: enough for a claim's words.
+fn fake_configured() -> Configured {
+    let mut cfg = crate::ctl::config::CtlConfig::default();
+    cfg.envs
+        .entry("trial".into())
+        .or_default()
+        .providers
+        .insert(
+            "hand".into(),
+            providers::ProviderConfig {
+                kind: "manual".into(),
+                fields: Default::default(),
+            },
+        );
+    providers::configured::named(&cfg, "trial", "hand").expect("the by-hand provider")
+}
+
+// ---- the same refusals through the commands production runs ---------------------------------------
+
+use azlin_proto::node_toml::{Dev, Ports};
+
+use crate::ctl::config::CtlConfig;
+use crate::ctl::providers::{ProviderConfig, Transport};
+use crate::ctl::{fleet, sites};
+
+fn token_master() -> azlin_proto::master::MasterKey {
+    azlin_proto::master::MasterKey::new(0, [3; 32])
+}
+
+/// `f` with the stand-in database, a configuration whose environment has a server provider of the
+/// type that orders and lists servers, and an `Api` that answers from the recordings
+/// (`iso/fixtures/<type>/GET server.json`: servers 2345001..2345003, named n1..n3, at
+/// 203.0.113.10..12). The registry holds block b1 (2+2) with n1..n3 on those three servers.
+fn with_fleet<F, Fut>(f: F)
+where
+    F: FnOnce(Ctl, CtlConfig, Api) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", token_master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        crate::ctl::out::set_json(true);
+        ctl.apply_schema().await.unwrap();
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 2, "local")
+            .await
+            .unwrap();
+        for (slot, name, ip) in [
+            (0, "n1", "203.0.113.10"),
+            (1, "n2", "203.0.113.11"),
+            (2, "n3", "203.0.113.12"),
+        ] {
+            ctl.node_add(
+                &block,
+                &key,
+                slot,
+                name,
+                &format!("{ip}:7000"),
+                &format!("http://{name}.test"),
+                Some(ip),
+                None,
+                Some("a token".into()),
+                Ports::default(),
+                Vec::new(),
+                None,
+                Dev::default(),
+            )
+            .await
+            .unwrap();
+        }
+        let ordering = providers::schema::types()
+            .into_iter()
+            .find(|t| t.can(providers::Capability::Order) && t.can(providers::Capability::Servers))
+            .expect("a provider type that orders and lists servers");
+        let mut cfg = CtlConfig::default();
+        cfg.envs
+            .entry("trial".into())
+            .or_default()
+            .providers
+            .insert(
+                "dedicated".into(),
+                ProviderConfig {
+                    kind: ordering.id.to_string(),
+                    fields: Default::default(),
+                },
+            );
+        let mut api = Api::new(cfg.clone(), "trial".into(), false);
+        api.transport = Transport::Fixtures {
+            dir: crate::ctl::build::iso_dir().unwrap().join("fixtures"),
+        };
+        f(ctl, cfg, api).await
+    });
+}
+
+fn provision_of(server: &str, name: &str, dry_run: bool) -> fleet::ProvisionOpts {
+    fleet::ProvisionOpts {
+        server: server.into(),
+        provider: Some("dedicated".into()),
+        create: None,
+        location: None,
+        block: "b1".into(),
+        slot: 3,
+        name: Some(name.into()),
+        ip: None,
+        ipv6: None,
+        data_disks: vec!["/dev/sdb".into()],
+        ssh_key: None,
+        host_key: None,
+        site: None,
+        profile: Some("kvm-x86-v3-virtio".into()),
+        boot_disk: Some("/dev/sda".into()),
+        no_boot_disk_data: false,
+        meta_disk: None,
+        plain_http: true,
+        no_offsite: true,
+        dry_run,
+        yes: true,
+        replacing: None,
+    }
+}
+
+fn no_write_reached_the_provider(api: &Api) {
+    let calls: Vec<String> = api
+        .calls()
+        .iter()
+        .map(|c| format!("{} {}", c.method, c.path))
+        .collect();
+    assert!(
+        calls.iter().all(|c| c.starts_with("GET ")),
+        "a boot into the rescue system, a reset or an order reached the provider: {calls:?}"
+    );
+}
+
+/// `node provision` onto the server n3 sits on, `--yes` given: the plan names n3 as a refusal (and
+/// the document's target says the server is somebody else's), and the run refuses with n3's name
+/// before it registers a node, asks, reboots the machine into the rescue system or formats a disk.
+#[test]
+fn c2_4_node_provision_onto_another_nodes_server_is_refused_in_the_plan_and_in_the_run() {
+    with_fleet(|ctl, cfg, api| async move {
+        let plan = fleet::provision(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            provision_of("2345003", "nprov", true),
+        )
+        .await
+        .expect("a plan is a document, refusals and all");
+        assert!(plan.dry_run && plan.destructive && !plan.done);
+        let refuses: Vec<&str> = plan.details["refuses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.as_str())
+            .collect();
+        assert!(
+            refuses.iter().any(|r| r.contains("node n3's")),
+            "{refuses:?}"
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("node n3's") && w.ends_with("the run refuses")),
+            "{:?}",
+            plan.warnings
+        );
+        assert_eq!(plan.details["server"]["held_by"], "n3");
+        assert!(
+            plan.summary.contains("node n3 sits on it"),
+            "{}",
+            plan.summary
+        );
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets[0].claim, Claim::Foreign);
+        assert!(plan.targets[0].words.contains("203.0.113.12"));
+
+        let e = fleet::provision(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            provision_of("2345003", "nprov", false),
+        )
+        .await
+        .expect_err("the run refuses");
+        assert_eq!(crate::ctl::out::kind_of(&e), crate::ctl::out::REFUSED);
+        assert!(format!("{e:#}").contains("node n3's"), "{e:#}");
+        assert!(
+            ctl.node_by_name("nprov").await.is_err(),
+            "a refused run registers no node"
+        );
+        no_write_reached_the_provider(&api);
+    });
+}
+
+/// The server nothing sits on is not refused for the sake of it: the plan has no refusal of the
+/// server, names it with its address and says nothing sits on it.
+#[test]
+fn c2_4_a_free_server_is_planned_with_its_address_and_no_refusal_of_the_server() {
+    with_fleet(|ctl, cfg, api| async move {
+        // 2345003 is listed with n3's address; the free number of the recorded list is none, so the
+        // registry loses n3 and the same server is free
+        let n3 = ctl.node_by_name("n3").await.unwrap();
+        ctl.client
+            .transaction(&fleet::remove_node_stmts(n3.id))
+            .await
+            .unwrap();
+        let plan = fleet::provision(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            provision_of("2345003", "n3r", true),
+        )
+        .await
+        .unwrap();
+        let refuses = plan.details["refuses"].to_string();
+        assert!(!refuses.contains("sits on"), "{refuses}");
+        assert!(!refuses.contains("node n3's"), "{refuses}");
+        assert_eq!(plan.details["server"]["held_by"], Value::Null);
+        assert_eq!(plan.targets[0].claim, Claim::Free);
+        assert!(plan.summary.contains("203.0.113.12"), "{}", plan.summary);
+        assert!(
+            plan.summary.contains("no node sits on it"),
+            "{}",
+            plan.summary
+        );
+    });
+}
+
+/// `node move n1 <n2's server>`: the plan carries the refusal as a warning and in `details.refuses`
+/// (as `node provision`'s does), names whose server it is in the summary, and the run refuses
+/// before it asks, drains or resets anything: the question was never reached.
+#[test]
+fn c2_4_node_move_onto_another_nodes_server_is_refused_before_the_question_and_the_drain() {
+    with_fleet(|ctl, cfg, api| async move {
+        let ops = crate::ctl::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: cfg.clone(),
+            http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
+            down_secs: azlin_proto::units::Secs::new(30),
+        };
+        let move_to = |dry_run: bool| sites::MoveOpts {
+            node: "n1".into(),
+            new_server: "2345002".into(),
+            provider: Some("dedicated".into()),
+            create: None,
+            location: None,
+            site: None,
+            profile: Some("kvm-x86-v3-virtio".into()),
+            ip: None,
+            ipv6: None,
+            data_disks: vec!["/dev/sdb".into()],
+            boot_disk: Some("/dev/sda".into()),
+            no_boot_disk_data: false,
+            meta_disk: None,
+            keep_data: false,
+            ssh_key: None,
+            host_key: None,
+            cancel_old: false,
+            dry_run,
+            // not answered: a run that reached the question would stop on it, not on the refusal
+            yes: false,
+        };
+        let plan = sites::node_move(&cfg, "trial", &ops, &api, move_to(true))
+            .await
+            .expect("a plan is a document");
+        assert!(plan.destructive && plan.dry_run);
+        assert!(
+            plan.summary.contains("node n2 sits on it"),
+            "{}",
+            plan.summary
+        );
+        assert!(
+            plan.details["refuses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r.as_str().is_some_and(|r| r.contains("node n2's"))),
+            "{}",
+            plan.details["refuses"]
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("node n2's") && w.ends_with("the run refuses")),
+            "{:?}",
+            plan.warnings
+        );
+        assert_eq!(plan.targets[0].claim, Claim::Foreign);
+
+        let e = sites::node_move(&cfg, "trial", &ops, &api, move_to(false))
+            .await
+            .expect_err("the run refuses");
+        assert_eq!(
+            crate::ctl::out::kind_of(&e),
+            crate::ctl::out::REFUSED,
+            "{e:#}"
+        );
+        assert!(format!("{e:#}").contains("node n2's"), "{e:#}");
+        no_write_reached_the_provider(&api);
+    });
+}
+
+/// LANE-1-1: the disks a move needs are named in the plan as refusals, as `node provision`'s plan
+/// does, not raised as an error before the plan exists.
+#[test]
+fn lane_1_1_node_move_dry_run_carries_missing_disks_as_refusals_not_as_an_error() {
+    with_fleet(|ctl, cfg, api| async move {
+        let ops = crate::ctl::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: cfg.clone(),
+            http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
+            down_secs: azlin_proto::units::Secs::new(30),
+        };
+        let o = sites::MoveOpts {
+            node: "n1".into(),
+            new_server: "2345001".into(),
+            provider: Some("dedicated".into()),
+            create: None,
+            location: None,
+            site: None,
+            profile: Some("kvm-x86-v3-virtio".into()),
+            ip: None,
+            ipv6: None,
+            data_disks: vec![],
+            // neither the boot disk nor a data disk named
+            boot_disk: None,
+            no_boot_disk_data: false,
+            meta_disk: None,
+            keep_data: true,
+            ssh_key: None,
+            host_key: None,
+            cancel_old: false,
+            dry_run: true,
+            yes: false,
+        };
+        let plan = sites::node_move(&cfg, "trial", &ops, &api, o)
+            .await
+            .expect("a dry run plans, whatever it will refuse");
+        let refuses = plan.details["refuses"].to_string();
+        assert!(refuses.contains("--boot-disk"), "{refuses}");
+        assert!(refuses.contains("--data-disk"), "{refuses}");
+        // the server is n1's own: not a refusal
+        assert!(!refuses.contains("sits on"), "{refuses}");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("--boot-disk") && w.ends_with("the run refuses")),
+            "{:?}",
+            plan.warnings
+        );
+    });
+}
+
 // ---- no flag set by hand ------------------------------------------------------------------------
 
 const BY_HAND: &str = ".destructive = ";
@@ -106,7 +712,6 @@ const SETTERS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/disklife.rs", BY_HAND, 2, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/image.rs", BY_HAND, 2, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/devsim.rs", BY_HAND, 1, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/fleet.rs", BY_HAND, 2, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", BY_HAND, 2, CONVERT),
     Allow::exactly(
         "iso/crates/azctl/src/ctl/node_admin.rs",
@@ -118,7 +723,6 @@ const SETTERS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/map.rs", BY_HAND, 1, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/archive.rs", BY_HAND, 1, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/prices.rs", BY_HAND, 2, CONVERT),
-    Allow::exactly("iso/crates/azctl/src/ctl/sites.rs", BY_HAND, 2, CONVERT),
     Allow::exactly("iso/crates/azctl/src/ctl/secrets.rs", BY_HAND, 1, CONVERT),
 ];
 
