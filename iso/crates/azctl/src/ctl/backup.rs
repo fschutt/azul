@@ -1032,8 +1032,8 @@ async fn node_export_of(
     Ok(NodeExport::NoneYet)
 }
 
-/// A server's export `bytes` opened with this computer's identity and loaded.
-fn open_node_made(name: &str, bytes: &[u8]) -> NodeExport {
+/// A server's export `file` opened with this computer's identity and loaded.
+fn open_node_made(name: &str, file: &[u8]) -> NodeExport {
     let not_opened = |why: String| NodeExport::NotOpened {
         name: name.to_string(),
         why,
@@ -1048,7 +1048,7 @@ fn open_node_made(name: &str, bytes: &[u8]) -> NodeExport {
             }
         }
     };
-    let plain = match super::secrets::decrypt_with(&id, bytes) {
+    let plain = match super::secrets::decrypt_with(&id, file) {
         Ok(p) => p,
         Err(e) => return not_opened(format!("{e:#}")),
     };

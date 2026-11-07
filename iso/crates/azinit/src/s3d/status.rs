@@ -1345,7 +1345,8 @@ async fn dispatch(
                 }
             };
             let knob = st.config(&azlin_proto::control::bucket_archive_key(&bucket));
-            if let Err(why) = purge_archived_allowed(st.bucket(&bucket), knob) {
+            if let Err(why) = purge_archived_allowed(st.bucket(&bucket), knob, UnixSecs::new(now()))
+            {
                 return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
             }
             // in pages once every node reads them (K7-2)
@@ -3425,14 +3426,17 @@ pub fn purge_moved_allowed(
     }
 }
 
-/// Whether `/admin/purge-archived` may drop a bucket's live copy here: only a locked bucket
-/// (unpaid past its read-only time), and only with the signed knob that says an operator
+/// Whether `/admin/purge-archived` may drop a bucket's live copy here at `now`: only a locked
+/// bucket (unpaid past its read-only time), and only with the signed knob that says an operator
 /// exported its files to offline storage and read every one of them back
-/// ([`azlin_proto::control::bucket_archive_key`]). The files live on the archive disk, so this is
-/// not a deletion of data.
+/// ([`azlin_proto::control::bucket_archive_key`]) - and not longer ago than the knob says it is
+/// good for (B4-16: a read-back of a disk that was moved since says nothing of the disk now; the
+/// off-site copy follows the purge within hours, so the offline disk is then the only copy). The
+/// files live on the archive disk, so this is not a deletion of data.
 pub fn purge_archived_allowed(
     bucket: Option<&azlin_proto::control::Bucket>,
     knob: Option<&str>,
+    now: UnixSecs<NodeClock>,
 ) -> Result<(), String> {
     let Some(b) = bucket else {
         return Err("no such bucket on this block".into());
@@ -3451,10 +3455,10 @@ pub fn purge_archived_allowed(
             "no verified export: `azctl archive verify`, then `azctl archive release-live`".into(),
         );
     };
-    if azlin_proto::control::parse_bucket_archive(v).is_none() {
+    let Some(k) = azlin_proto::control::parse_archive_knob(v) else {
         return Err(format!("the archive knob does not read: {v:?}"));
-    }
-    Ok(())
+    };
+    azlin_proto::control::archive_knob_current(&k, now)
 }
 
 /// How many events wait for Turso at most; past it the oldest go, counted.
@@ -5679,23 +5683,61 @@ mod tests {
         let mut locked = open.clone();
         locked.lock_archived();
         let knob = bucket_archive_value(1_800_000_000, &"cd".repeat(32));
-        assert!(purge_archived_allowed(Some(&locked), Some(&knob)).is_ok());
+        let now = UnixSecs::<NodeClock>::new(1_800_000_060);
+        assert!(purge_archived_allowed(Some(&locked), Some(&knob), now).is_ok());
         assert!(
-            purge_archived_allowed(Some(&locked), None).is_err(),
+            purge_archived_allowed(Some(&locked), None, now).is_err(),
             "no verified export, no purge"
         );
         assert!(
-            purge_archived_allowed(Some(&open), Some(&knob)).is_err(),
+            purge_archived_allowed(Some(&open), Some(&knob), now).is_err(),
             "an open drive's files are live data"
         );
         let mut unpaid = open.clone();
         unpaid.set_read_only(Some(ReadOnlyWhy::Unpaid));
         assert!(
-            purge_archived_allowed(Some(&unpaid), Some(&knob)).is_err(),
+            purge_archived_allowed(Some(&unpaid), Some(&knob), now).is_err(),
             "read-only is not locked"
         );
-        assert!(purge_archived_allowed(None, Some(&knob)).is_err());
-        assert!(purge_archived_allowed(Some(&locked), Some("v1:1:short")).is_err());
+        assert!(purge_archived_allowed(None, Some(&knob), now).is_err());
+        assert!(purge_archived_allowed(Some(&locked), Some("v1:1:short"), now).is_err());
+    }
+
+    /// B4-16: a verification is good for the window its knob names (48 hours from the read-back);
+    /// the node refuses a purge on an older one, and on one stamped ahead of its clock, and says to
+    /// verify again. A `v1` knob from before the end was written gets the default window.
+    #[test]
+    fn b4_16_a_purge_on_a_verification_that_is_too_old_or_from_the_future_is_refused() {
+        use azlin_proto::control::{bucket_archive_value, Bucket, ReadOnlyWhy};
+        let mut locked = Bucket {
+            name: "d-x".into(),
+            block_id: 1,
+            quota_bytes: azlin_proto::units::ByteSize::new(1),
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: azlin_proto::units::Days::new(14),
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: ReadOnlyWhy::Unpaid,
+        };
+        locked.lock_archived();
+        let hash = "cd".repeat(32);
+        let knob = bucket_archive_value(1_800_000_000, &hash);
+        let at = |secs: i64| UnixSecs::<NodeClock>::new(1_800_000_000 + secs);
+        let day = 86_400;
+        assert!(purge_archived_allowed(Some(&locked), Some(&knob), at(2 * day)).is_ok());
+        let late = purge_archived_allowed(Some(&locked), Some(&knob), at(3 * day))
+            .expect_err("a verification of three days ago");
+        assert!(late.contains("archive verify"), "{late}");
+        let future = purge_archived_allowed(Some(&locked), Some(&knob), at(-2 * 3_600))
+            .expect_err("a verification from the future");
+        assert!(future.contains("ahead of this node's clock"), "{future}");
+        // a v1 knob (written before the end was) is held to the same window
+        let v1 = format!("v1:1800000000:{hash}");
+        assert!(purge_archived_allowed(Some(&locked), Some(&v1), at(day)).is_ok());
+        assert!(purge_archived_allowed(Some(&locked), Some(&v1), at(3 * day)).is_err());
     }
 
     #[test]

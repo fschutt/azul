@@ -34,7 +34,9 @@ use azlin_proto::hrana::{Row, Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 use azlin_proto::s3req::{parse_list_v2, xml_text, ListedObject, S3Client};
-use azlin_proto::units::{deadline_for, ByteSize, PartPlan, Secs, Throughput};
+use azlin_proto::units::{
+    deadline_for, ByteSize, OperatorClock, PartPlan, Secs, Throughput, UnixSecs,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -557,13 +559,13 @@ pub fn export_msg(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerifiedExport {
     drive: String,
-    locked_at: i64,
+    locked_at: UnixSecs,
     disk_label: String,
     disk_path: String,
     manifest_blake3: String,
     objects: i64,
-    bytes: i64,
-    verified_at: i64,
+    bytes: ByteSize,
+    verified_at: UnixSecs<OperatorClock>,
 }
 
 impl VerifiedExport {
@@ -606,13 +608,13 @@ impl VerifiedExport {
         }
         Ok(VerifiedExport {
             drive: drive.to_string(),
-            locked_at: a.locked_at,
+            locked_at: UnixSecs::new(a.locked_at),
             disk_label: label,
             disk_path: path,
             manifest_blake3: hash,
             objects,
-            bytes,
-            verified_at,
+            bytes: ByteSize::from_i64(bytes).unwrap_or(ByteSize::ZERO),
+            verified_at: UnixSecs::new(verified_at),
         })
     }
 }
@@ -1270,14 +1272,14 @@ pub async fn export(
     record_export(
         ctl,
         drive,
-        a.locked_at,
+        UnixSecs::new(a.locked_at),
         &ExportRecord {
             label: &label,
             path: &path,
             day,
             by: &by,
             summary: &summary,
-            at: t,
+            at: UnixSecs::new(t),
             detail: &detail,
         },
     )
@@ -1300,7 +1302,7 @@ struct ExportRecord<'a> {
     day: i64,
     by: &'a str,
     summary: &'a Summary,
-    at: i64,
+    at: UnixSecs<OperatorClock>,
     detail: &'a str,
 }
 
@@ -1312,7 +1314,7 @@ struct ExportRecord<'a> {
 async fn record_export(
     ctl: &Ctl,
     drive: &str,
-    locked_at: i64,
+    locked_at: UnixSecs,
     e: &ExportRecord<'_>,
 ) -> anyhow::Result<()> {
     let mut tx = Tx::new();
@@ -1328,14 +1330,14 @@ async fn record_export(
                 i64::try_from(e.summary.bytes).unwrap_or(i64::MAX),
                 e.summary.manifest_blake3.clone(),
                 drive,
-                locked_at
+                locked_at.get()
             ],
         ),
         "the archive row of the drive changed meanwhile",
     );
     tx.push(azlin_proto::stmts::lockdown_log(
         drive,
-        e.at,
+        e.at.get(),
         "archive_exported",
         e.by,
         Some(e.detail),
@@ -1350,7 +1352,7 @@ struct VerifiedRecord<'a> {
     mac: &'a str,
     manifest_blake3: &'a str,
     by: &'a str,
-    at: i64,
+    at: UnixSecs<OperatorClock>,
     detail: &'a str,
 }
 
@@ -1359,20 +1361,20 @@ struct VerifiedRecord<'a> {
 async fn record_verified(
     ctl: &Ctl,
     drive: &str,
-    locked_at: i64,
+    locked_at: UnixSecs,
     v: &VerifiedRecord<'_>,
 ) -> anyhow::Result<()> {
     let mut tx = Tx::new();
     tx.cas(
         azlin_proto::hrana::Stmt::new(
             "update drive_archives set disk_path = ?, verified_at = ?, mac = ? where drive = ? and locked_at = ? and manifest_blake3 = ?",
-            args![v.path, v.day, v.mac, drive, locked_at, v.manifest_blake3],
+            args![v.path, v.day, v.mac, drive, locked_at.get(), v.manifest_blake3],
         ),
         "the archive row of the drive changed meanwhile",
     );
     tx.push(azlin_proto::stmts::lockdown_log(
         drive,
-        v.at,
+        v.at.get(),
         "archive_verified",
         v.by,
         Some(v.detail),
@@ -1509,14 +1511,14 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     record_verified(
         ctl,
         drive,
-        a.locked_at,
+        UnixSecs::new(a.locked_at),
         &VerifiedRecord {
             path: &path,
             day,
             mac: &mac,
             manifest_blake3: &c.summary.manifest_blake3,
             by: &by,
-            at: t,
+            at: UnixSecs::new(t),
             detail: &detail,
         },
     )
@@ -1541,6 +1543,50 @@ pub async fn release_live(
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
+    release_live_at(
+        ops,
+        drive,
+        yes,
+        dry_run,
+        UnixSecs::<OperatorClock>::new(now()),
+    )
+    .await
+}
+
+/// Whether a read-back made at `verified_at` may still be dropped on at `at` (B4-16): the
+/// verification is of the offline disk as it was then, and a disk that was moved since may be
+/// damaged, with the live copy and the off-site copy gone for good once the purge has run. Not
+/// older than [`azlin_proto::control::ARCHIVE_VERIFY_MAX_AGE`], and not stamped further ahead of
+/// this computer's clock than the tolerance the node applies too.
+pub(crate) fn verification_current(
+    drive: &str,
+    verified: UnixSecs<OperatorClock>,
+    at: UnixSecs<OperatorClock>,
+) -> Result<(), String> {
+    use azlin_proto::control::{ARCHIVE_STAMP_AHEAD_MAX, ARCHIVE_VERIFY_MAX_AGE};
+    match at.since(verified) {
+        Some(age) if age > ARCHIVE_VERIFY_MAX_AGE => Err(format!(
+            "the archive of drive {drive} was read back on {}, more than {} hours ago: `azctl archive verify {drive}` again, then `release-live`",
+            azlin_proto::time::rfc3339(verified.get()),
+            ARCHIVE_VERIFY_MAX_AGE.to_i64() / 3_600
+        )),
+        Some(_) => Ok(()),
+        None if verified.distance(at) > ARCHIVE_STAMP_AHEAD_MAX => Err(format!(
+            "the archive of drive {drive} says it was read back at {}, which is ahead of this computer's clock: `azctl archive verify {drive}` again once the clock is right",
+            azlin_proto::time::rfc3339(verified.get())
+        )),
+        None => Ok(()),
+    }
+}
+
+/// [`release_live`] at the time `at` (the age of the verification is judged against it).
+pub async fn release_live_at(
+    ops: &super::ops::Ops,
+    drive: &str,
+    yes: bool,
+    dry_run: bool,
+    at: UnixSecs<OperatorClock>,
+) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
     let f = facts(ctl, drive).await?;
     let a = locked_archive(&f, "release-live")?.clone();
@@ -1561,6 +1607,7 @@ pub async fn release_live(
     }
     let masters = ctl.token_masters()?;
     let moved = VerifiedExport::of(drive, &a, &masters).map_err(|e| out::err(out::REFUSED, e))?;
+    verification_current(drive, moved.verified_at, at).map_err(|e| out::err(out::REFUSED, e))?;
     if !f.bucket_locked {
         let why = format!(
             "the bucket of drive {drive} is not locked: the token server's next tick locks it"
@@ -1586,12 +1633,18 @@ pub async fn release_live(
         "the archive on disk {} ({}) holds every object, read back on {} against manifest {}",
         moved.disk_label,
         moved.disk_path,
-        day(moved.verified_at),
+        day(moved.verified_at.get()),
         moved.manifest_blake3
     ));
     action.steps.push(format!(
-        "the signed knob {} lets the block's leader purge the live copy through Raft; then it is removed",
-        azlin_proto::control::bucket_archive_key(&f.bucket)
+        "the signed knob {} lets the block's leader purge the live copy through Raft until {} (48 hours after the read-back; a node refuses it after); then it is removed",
+        azlin_proto::control::bucket_archive_key(&f.bucket),
+        azlin_proto::time::rfc3339(
+            moved
+                .verified_at
+                .plus(azlin_proto::control::ARCHIVE_VERIFY_MAX_AGE)
+                .get()
+        )
     ));
     action.steps.push(
         "the drive stays locked; its files come back with `azctl archive import` once its owner proves it and pays".into(),
@@ -1607,11 +1660,18 @@ pub async fn release_live(
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     if !claimed {
         let mac = a.mac.as_deref().unwrap_or_default();
-        claim_release(ctl, drive, a.locked_at, (moved.verified_at, mac), now()).await?;
+        claim_release(
+            ctl,
+            drive,
+            a.locked_at,
+            (moved.verified_at.get(), mac),
+            now(),
+        )
+        .await?;
     }
     let key = azlin_proto::control::bucket_archive_key(&f.bucket);
     let value =
-        azlin_proto::control::bucket_archive_value(moved.verified_at, &moved.manifest_blake3);
+        azlin_proto::control::bucket_archive_value(moved.verified_at.get(), &moved.manifest_blake3);
     ctl.node_config_set(&key, &value).await?;
     // the nodes poll the knob; the leader takes it at its next poll
     let mut last = String::from("no node in the block");
@@ -1649,7 +1709,7 @@ pub async fn release_live(
         "moved to offline storage: disk {}, {}, exported and read back {}; the live copy dropped ({})",
         moved.disk_label,
         moved.disk_path,
-        day(moved.verified_at),
+        day(moved.verified_at.get()),
         text.trim()
     );
     // the archive row says so since the claim; the log line marks the drop done

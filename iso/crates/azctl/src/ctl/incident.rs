@@ -13,6 +13,7 @@ use azlin_proto::master::MasterKey;
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::rowsig;
 use azlin_proto::time::rfc3339;
+use azlin_proto::units::{OperatorClock, UnixSecs};
 use serde::Serialize;
 use serde_json::json;
 
@@ -797,8 +798,9 @@ async fn plan_cut(
     drive: &str,
     member: Option<&str>,
     bucket: Option<&str>,
-    at: i64,
+    at: UnixSecs<OperatorClock>,
 ) -> anyhow::Result<Cut> {
+    let at = at.get();
     let mut tx = Tx::new();
     // the revocation the nodes poll, signed
     tx.push(rowsig::revocation_insert(
@@ -853,7 +855,7 @@ async fn cut_off(
 ) -> anyhow::Result<(usize, usize)> {
     let master = ctl.token_master()?;
     for _ in 0..rowsig::CAS_TRIES {
-        let planned = plan_cut(ctl, &master, drive, member, bucket, now()).await?;
+        let planned = plan_cut(ctl, &master, drive, member, bucket, UnixSecs::new(now())).await?;
         match ctl.client.commit(&planned.tx).await {
             Ok(_) => return Ok((planned.keys, planned.shares)),
             Err(TxError::Refused(why)) if why == KEYS_CHANGED => continue,
@@ -1471,9 +1473,16 @@ mod revoke_tests {
         with_db(|ctl| async move {
             seed(&ctl).await;
             let master = ctl.token_master().unwrap();
-            let planned = plan_cut(&ctl, &master, "d_x", None, Some("d-x"), now())
-                .await
-                .unwrap();
+            let planned = plan_cut(
+                &ctl,
+                &master,
+                "d_x",
+                None,
+                Some("d-x"),
+                UnixSecs::new(now()),
+            )
+            .await
+            .unwrap();
             assert_eq!(planned.keys, 2);
             let made = "insert into access_keys(id, bucket, secret_sealed, created_at, expires_at) values('AKTHREE', 'd-x', 'x', 0, 4102444800)";
             ctl.client.execute(made, vec![]).await.unwrap();

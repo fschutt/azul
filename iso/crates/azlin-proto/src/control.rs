@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::units::{ByteSize, Days, DbClock, Millis, NodeClock, Secs, UnixSecs};
+use crate::units::{ByteSize, Days, DbClock, Millis, NodeClock, OperatorClock, Secs, UnixSecs};
 
 /// Why a bucket takes no writes (the contract's): each reason has its node code.
 pub use azlin_contract::ReadOnlyWhy;
@@ -1101,25 +1101,97 @@ pub fn bucket_archive_key(bucket: &str) -> String {
     format!("bucket_archive:{bucket}")
 }
 
-/// The value of [`bucket_archive_key`]: `v1:<verified at>:<the archive manifest's BLAKE3>`,
-/// what the export was checked against.
+/// How long after `archive verify` a live copy may still be dropped on it (B4-16): the read-back
+/// is of the offline disk as it was then, and a disk that was moved since may be damaged, with the
+/// live copy and the off-site copy gone for good once the purge has run. Written into the knob as
+/// its end ([`ArchiveKnob::valid_until`]), which is what a node judges by; a knob from before the
+/// end was written (`v1`) is given this window from its verification.
+pub const ARCHIVE_VERIFY_MAX_AGE: Secs = Secs::hours(48);
+
+/// How far ahead of a node's clock a knob's verification may stand: past it, a clock runs ahead
+/// (the operator's or the node's), and the knob is not taken.
+pub const ARCHIVE_STAMP_AHEAD_MAX: Secs = Secs::hours(1);
+
+/// The signed knob [`bucket_archive_key`] holds, read: the operator's word that an export was
+/// read back whole from the offline disk, against which manifest, and until when a live copy may
+/// be dropped on it. The times are the operator's computer's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveKnob {
+    /// When the export was read back (`azctl archive verify`).
+    pub verified: UnixSecs<OperatorClock>,
+    /// The last moment a node takes the knob (a purge after it is refused: verify again).
+    pub valid_until: UnixSecs<OperatorClock>,
+    /// The BLAKE3 of the archive's manifest, lower-case hex.
+    pub manifest_blake3: String,
+}
+
+/// The value of [`bucket_archive_key`]: `v2:<verified at>:<valid until>:<the archive manifest's
+/// BLAKE3>`, what the export was checked against and until when a purge may rest on it (B4-16);
+/// the window is [`ARCHIVE_VERIFY_MAX_AGE`] from `verified_at`. A node that reads only `v1` -
+/// `v1:<verified at>:<manifest>` - refuses it: the purge waits for the node's upgrade, it never
+/// runs unbounded.
 pub fn bucket_archive_value(verified_at: i64, manifest_blake3: &str) -> String {
-    format!("v1:{verified_at}:{manifest_blake3}")
+    let until = UnixSecs::<OperatorClock>::new(verified_at).plus(ARCHIVE_VERIFY_MAX_AGE);
+    format!("v2:{verified_at}:{}:{manifest_blake3}", until.get())
 }
 
 /// `(verified at, manifest BLAKE3)` of a [`bucket_archive_value`]; `None` for anything else.
 pub fn parse_bucket_archive(v: &str) -> Option<(i64, String)> {
+    parse_archive_knob(v).map(|k| (k.verified.get(), k.manifest_blake3))
+}
+
+/// The knob `v` holds: `v2` as written ([`bucket_archive_value`]), or a `v1` from before the end
+/// was written, whose end is [`ARCHIVE_VERIFY_MAX_AGE`] after its verification. `None` for
+/// anything else, and for an end that is not after the verification.
+pub fn parse_archive_knob(v: &str) -> Option<ArchiveKnob> {
     let mut it = v.split(':');
-    if it.next()? != "v1" {
-        return None;
-    }
-    let at = it.next()?.parse::<i64>().ok().filter(|t| *t > 0)?;
+    let version = it.next()?;
+    let verified = it.next()?.parse::<i64>().ok().filter(|t| *t > 0)?;
+    let verified = UnixSecs::<OperatorClock>::new(verified);
+    let valid_until = match version {
+        "v1" => verified.plus(ARCHIVE_VERIFY_MAX_AGE),
+        "v2" => {
+            let until = it.next()?.parse::<i64>().ok()?;
+            UnixSecs::new(until)
+        }
+        _ => return None,
+    };
     let hash = it.next()?;
     let hex = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
-    if !hex || it.next().is_some() {
+    if !hex || it.next().is_some() || valid_until.get() <= verified.get() {
         return None;
     }
-    Some((at, hash.to_ascii_lowercase()))
+    Some(ArchiveKnob {
+        verified,
+        valid_until,
+        manifest_blake3: hash.to_ascii_lowercase(),
+    })
+}
+
+/// Whether a node whose clock reads `now` takes `knob` (B4-16): its end has not passed and its
+/// verification is not further ahead of the node's clock than [`ARCHIVE_STAMP_AHEAD_MAX`]. The
+/// operator's and the node's clocks are two clocks; the 48-hour window and the hour of tolerance
+/// are what makes the comparison honest. The error says what to do.
+pub fn archive_knob_current(knob: &ArchiveKnob, now: UnixSecs<NodeClock>) -> Result<(), String> {
+    let (verified, until) = (
+        knob.verified.on::<NodeClock>(),
+        knob.valid_until.on::<NodeClock>(),
+    );
+    if verified > now.plus(ARCHIVE_STAMP_AHEAD_MAX) {
+        return Err(format!(
+            "the archive knob says it was read back at {}, which is ahead of this node's clock ({}): a clock runs ahead; `azctl archive verify` again once the clocks agree",
+            crate::time::rfc3339(verified.get()),
+            crate::time::rfc3339(now.get())
+        ));
+    }
+    if now > until {
+        return Err(format!(
+            "the archive was read back on {} and the knob was good until {}: `azctl archive verify` again, then `release-live`",
+            crate::time::rfc3339(verified.get()),
+            crate::time::rfc3339(until.get())
+        ));
+    }
+    Ok(())
 }
 
 /// `(source, time, destination)` of a knob; a knob from before RC4 has no destination.
@@ -1380,6 +1452,80 @@ mod tests {
         assert_eq!(parse_bucket_archive(&format!("v2:1:{hash}")), None);
         assert_eq!(parse_bucket_archive(&format!("v1:1:{hash}:x")), None);
         assert_eq!(parse_bucket_archive("v1:1:not-hex"), None);
+    }
+
+    /// B4-16: the knob carries the end of its validity - `v2:<verified>:<valid until>:<manifest>` -
+    /// which a node of the old reader refuses (it reads `v1` only), and a `v1` knob from before the
+    /// end was written is read with the default window from its verification.
+    #[test]
+    fn b4_16_the_archive_knob_v2_names_the_end_of_its_validity_and_a_v1_reader_refuses_it() {
+        let hash = "ab".repeat(32);
+        let v = bucket_archive_value(1_800_000_000, &hash);
+        let end = 1_800_000_000 + ARCHIVE_VERIFY_MAX_AGE.to_i64();
+        assert_eq!(v, format!("v2:1800000000:{end}:{hash}"));
+        let k = parse_archive_knob(&v).expect("v2 reads");
+        assert_eq!(
+            (
+                k.verified.get(),
+                k.valid_until.get(),
+                k.manifest_blake3.as_str()
+            ),
+            (1_800_000_000, end, hash.as_str())
+        );
+        // the reader of the nodes already deployed - `v1:<verified>:<manifest>` and nothing else -
+        // does not take a v2 value (it is that reader's code, as it was)
+        let v1_reader = |s: &str| -> Option<(i64, String)> {
+            let mut it = s.split(':');
+            if it.next()? != "v1" {
+                return None;
+            }
+            let at = it.next()?.parse::<i64>().ok().filter(|t| *t > 0)?;
+            let hash = it.next()?;
+            let hex = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+            if !hex || it.next().is_some() {
+                return None;
+            }
+            Some((at, hash.to_ascii_lowercase()))
+        };
+        assert_eq!(v1_reader(&v), None, "a v1 reader took a v2 knob");
+        assert_eq!(
+            v1_reader(&format!("v1:1800000000:{hash}")),
+            Some((1_800_000_000, hash.clone())),
+            "and it still reads its own"
+        );
+        // a v1 knob reads, its end the default window after its verification
+        let old = parse_archive_knob(&format!("v1:1800000000:{hash}")).expect("v1 reads");
+        assert_eq!(old.valid_until.get(), end);
+        // an end that is not after the verification, a non-number and a missing field do not read
+        assert_eq!(parse_archive_knob(&format!("v2:5:5:{hash}")), None);
+        assert_eq!(parse_archive_knob(&format!("v2:5:4:{hash}")), None);
+        assert_eq!(parse_archive_knob(&format!("v2:5:x:{hash}")), None);
+        assert_eq!(parse_archive_knob(&format!("v2:5:{hash}")), None);
+        assert_eq!(parse_archive_knob(&format!("v3:5:9:{hash}")), None);
+        assert_eq!(parse_archive_knob(&format!("v2:5:9:{hash}:x")), None);
+    }
+
+    /// B4-16: a node takes the knob until its end and not after, and not one stamped further ahead
+    /// of its clock than the tolerance (a clock that runs ahead).
+    #[test]
+    fn b4_16_a_node_takes_the_archive_knob_until_its_end_and_not_one_from_the_future() {
+        let hash = "cd".repeat(32);
+        let knob = parse_archive_knob(&bucket_archive_value(1_800_000_000, &hash)).unwrap();
+        let at = |secs: i64| UnixSecs::<NodeClock>::new(1_800_000_000 + secs);
+        let end = ARCHIVE_VERIFY_MAX_AGE.to_i64();
+        assert!(archive_knob_current(&knob, at(60)).is_ok());
+        assert!(
+            archive_knob_current(&knob, at(end)).is_ok(),
+            "the last second"
+        );
+        let late = archive_knob_current(&knob, at(end + 1)).unwrap_err();
+        assert!(late.contains("`azctl archive verify` again"), "{late}");
+        let three_days = archive_knob_current(&knob, at(3 * 86_400)).unwrap_err();
+        assert!(three_days.contains("read back on"), "{three_days}");
+        // the node's clock behind the operator's by a little: taken; by more than the hour: not
+        assert!(archive_knob_current(&knob, at(-3_600)).is_ok());
+        let ahead = archive_knob_current(&knob, at(-3_601)).unwrap_err();
+        assert!(ahead.contains("ahead of this node's clock"), "{ahead}");
     }
 
     #[test]

@@ -7,6 +7,9 @@ use super::*;
 
 const DAY: i64 = 86_400;
 const LOCKED: i64 = 1_792_540_800;
+/// A day after the read-back the tests stamp (`LOCKED + 2 * DAY`): inside the 48 hours a verification
+/// is good for (B4-16).
+const AFTER_VERIFY: UnixSecs<OperatorClock> = UnixSecs::new(LOCKED + 3 * DAY);
 
 fn master() -> MasterKey {
     MasterKey::new(0, [7; 32])
@@ -495,8 +498,8 @@ fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verifie
         .collect();
     assert_eq!(purges.len(), 1, "one purge call");
     let release = code
-        .find("pub async fn release_live")
-        .expect("release_live");
+        .find("pub async fn release_live_at")
+        .expect("release_live_at");
     let after = code[release..]
         .find("\npub async fn ")
         .map_or(code.len(), |n| release + n);
@@ -514,7 +517,7 @@ fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verifie
         "release_live keeps its verified export"
     );
     let value = body
-        .find("bucket_archive_value(moved.verified_at, &moved.manifest_blake3)")
+        .find("bucket_archive_value(moved.verified_at.get(), &moved.manifest_blake3)")
         .expect("the knob's value is the verified export's");
     assert!(value < purges[0] - release, "made before the purge");
 }
@@ -841,7 +844,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
             Err(e) => assert_eq!(out::kind_of(&e), out::REFUSED, "{what}: {e:#}"),
         };
         refused(
-            release_live(&ops, "d_x", true, false).await,
+            release_live_at(&ops, "d_x", true, false, AFTER_VERIFY).await,
             "an export not MAC'd by us",
         );
         assert_eq!(
@@ -864,7 +867,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         .await
         .unwrap();
         refused(
-            release_live(&ops, "d_x", true, false).await,
+            release_live_at(&ops, "d_x", true, false, AFTER_VERIFY).await,
             "a bucket not locked",
         );
         assert_eq!(
@@ -886,7 +889,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         .await
         .unwrap();
         refused(
-            release_live(&ops, "d_x", true, false).await,
+            release_live_at(&ops, "d_x", true, false, AFTER_VERIFY).await,
             "a drive not locked",
         );
         assert_eq!(
@@ -915,7 +918,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         .await
         .unwrap();
         refused(
-            release_live(&ops, "d_x", true, false).await,
+            release_live_at(&ops, "d_x", true, false, AFTER_VERIFY).await,
             "a live copy dropped already",
         );
         assert_eq!(
@@ -928,12 +931,146 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         db.execute("delete from lockdown_log where drive = 'd_x'", vec![])
             .await
             .unwrap();
-        let dry = release_live(&ops, "d_x", true, true)
+        let dry = release_live_at(&ops, "d_x", true, true, AFTER_VERIFY)
             .await
             .expect("a claimed drop that did not finish is finished");
         assert!(dry.destructive, "{dry:?}");
         assert_eq!(knobs().await, Some(0), "a dry run sets no knob");
     });
+}
+
+/// A locked drive `d_x` in `ops`' database whose export was read back at `verified` and MAC'd by
+/// our master: everything `release_live` asks for but the age of the read-back.
+async fn locked_with_a_verified_export(ops: &super::super::ops::Ops, verified: i64) {
+    let db = &ops.ctl.client;
+    db.execute(
+        "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://127.0.0.1:1', 'k', 1)",
+        vec![],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('d_x', 'd-x', 1, '1TB', 1, 1, 'archived', ?)",
+        azlin_proto::args![LOCKED - 104 * DAY],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "insert into buckets(name, block_id, quota_bytes, created_at, read_only, read_only_reason) values('d-x', 1, 1, 1, 1, 'archived')",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let row = exported(Some(verified), Some(&master()));
+    db.execute(
+        "insert into drive_archives(drive, bucket, locked_at, state, disk_label, disk_path, exported_at, exported_by, objects, bytes, manifest_blake3, verified_at, mac) values('d_x', 'd-x', ?, 'locked', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        azlin_proto::args![
+            row.locked_at,
+            row.disk_label.clone(),
+            row.disk_path.clone(),
+            row.exported_at,
+            row.exported_by.clone(),
+            row.objects,
+            row.bytes,
+            row.manifest_blake3.clone(),
+            row.verified_at,
+            row.mac.clone()
+        ],
+    )
+    .await
+    .unwrap();
+}
+
+/// B4-16: `release-live` accepted a verification of any age: Monday's read-back, the disk moved,
+/// Friday's `--yes` - and a disk damaged in between left no copy anywhere, the off-site one
+/// following the purge within hours. A verification is good for 48 hours; older, the plan itself
+/// is refused (also under `--dry-run`), nothing is claimed and no knob is set.
+#[test]
+fn b4_16_release_live_refuses_a_verification_older_than_the_knob_lasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let ops = super::super::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: Default::default(),
+            http: crate::ctl::http::shared(),
+            down_secs: azlin_proto::units::Secs::new(60),
+        };
+        let verified = LOCKED + 2 * DAY;
+        locked_with_a_verified_export(&ops, verified).await;
+        let at = |secs: i64| UnixSecs::<OperatorClock>::new(verified + secs);
+        let hour = 3_600;
+        let dry = release_live_at(&ops, "d_x", true, true, at(47 * hour))
+            .await
+            .expect("47 hours after the read-back");
+        let knob_step = dry
+            .steps
+            .iter()
+            .find(|s| s.contains("signed knob"))
+            .expect("the plan names the knob");
+        assert!(knob_step.contains("48 hours"), "{knob_step}");
+        for dry_run in [true, false] {
+            let e = release_live_at(&ops, "d_x", true, dry_run, at(49 * hour))
+                .await
+                .expect_err("49 hours after the read-back");
+            assert_eq!(out::kind_of(&e), out::REFUSED, "{e:#}");
+            let text = format!("{e:#}");
+            assert!(
+                text.contains("archive verify d_x") && text.contains("more than 48 hours"),
+                "{text}"
+            );
+        }
+        let after = ops
+            .ctl
+            .client
+            .query(
+                "select released_at from drive_archives where drive = 'd_x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            after.first().unwrap().opt_i64("released_at"),
+            None,
+            "a drop was claimed on an old verification"
+        );
+        let knob = ops
+            .ctl
+            .client
+            .query(
+                "select 1 from node_config where key = ?",
+                azlin_proto::args![azlin_proto::control::bucket_archive_key("d-x")],
+            )
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "a purge knob on an old verification");
+        // a verification stamped ahead of this computer's clock is refused as well
+        let e = release_live_at(&ops, "d_x", true, true, at(-2 * hour))
+            .await
+            .expect_err("a read-back from the future");
+        assert!(
+            format!("{e:#}").contains("ahead of this computer's clock"),
+            "{e:#}"
+        );
+    });
+}
+
+/// B4-16: the age rule itself, to the second.
+#[test]
+fn b4_16_a_verification_is_good_for_48_hours_and_not_from_the_future() {
+    let verified = UnixSecs::<OperatorClock>::new(LOCKED);
+    let at = |secs: i64| UnixSecs::<OperatorClock>::new(LOCKED + secs);
+    let hour = 3_600;
+    assert!(verification_current("d_x", verified, at(0)).is_ok());
+    assert!(verification_current("d_x", verified, at(48 * hour)).is_ok());
+    let old = verification_current("d_x", verified, at(48 * hour + 1)).unwrap_err();
+    assert!(old.contains("archive verify d_x"), "{old}");
+    // a clock a little behind is no future; more than an hour is
+    assert!(verification_current("d_x", verified, at(-hour)).is_ok());
+    let ahead = verification_current("d_x", verified, at(-hour - 1)).unwrap_err();
+    assert!(ahead.contains("ahead of this computer's clock"), "{ahead}");
 }
 
 /// REVIEW28 X-AR1-19: `VerifiedExport` is the proof `release_live` drops a live copy with, and its
@@ -1024,7 +1161,7 @@ fn x_ar1_14_the_exports_index_row_and_its_log_line_are_one_transaction() {
             day: DAY,
             by: "ctl:test",
             summary: &summary,
-            at: 200,
+            at: UnixSecs::new(200),
             detail: "1 objects",
         };
         let label = |ctl: &Ctl| {
@@ -1048,7 +1185,7 @@ fn x_ar1_14_the_exports_index_row_and_its_log_line_are_one_transaction() {
             )
             .await
             .unwrap();
-        let e = record_export(&ctl, "d_x", 100, &record)
+        let e = record_export(&ctl, "d_x", UnixSecs::new(100), &record)
             .await
             .expect_err("the log line is refused");
         assert!(format!("{e:#}").contains("refused by the test"), "{e:#}");
@@ -1062,7 +1199,7 @@ fn x_ar1_14_the_exports_index_row_and_its_log_line_are_one_transaction() {
             .await
             .unwrap();
         // an archive row that moved (another locked_at): nothing is written, nothing is logged
-        let e = record_export(&ctl, "d_x", 999, &record)
+        let e = record_export(&ctl, "d_x", UnixSecs::new(999), &record)
             .await
             .expect_err("the row is not there");
         assert_eq!(
@@ -1076,7 +1213,7 @@ fn x_ar1_14_the_exports_index_row_and_its_log_line_are_one_transaction() {
             "a lie was logged"
         );
         // both land
-        record_export(&ctl, "d_x", 100, &record)
+        record_export(&ctl, "d_x", UnixSecs::new(100), &record)
             .await
             .expect("recorded");
         assert_eq!(label(&ctl).await.as_deref(), Some("AZCOLD1"));
@@ -1098,7 +1235,7 @@ fn x_ar1_14_the_verifications_mac_and_its_log_line_are_one_transaction() {
             mac: "the-mac",
             manifest_blake3: manifest,
             by: "ctl:test",
-            at: 300,
+            at: UnixSecs::new(300),
             detail: "1 objects read back whole",
         };
         let verified = |ctl: &Ctl| {
@@ -1121,7 +1258,7 @@ fn x_ar1_14_the_verifications_mac_and_its_log_line_are_one_transaction() {
             )
             .await
             .unwrap();
-        record_verified(&ctl, "d_x", 100, &record("the-manifest"))
+        record_verified(&ctl, "d_x", UnixSecs::new(100), &record("the-manifest"))
             .await
             .expect_err("the log line is refused");
         assert_eq!(
@@ -1134,11 +1271,11 @@ fn x_ar1_14_the_verifications_mac_and_its_log_line_are_one_transaction() {
             .await
             .unwrap();
         // another manifest than the one that was read back: nothing
-        record_verified(&ctl, "d_x", 100, &record("another-manifest"))
+        record_verified(&ctl, "d_x", UnixSecs::new(100), &record("another-manifest"))
             .await
             .expect_err("not the manifest read back");
         assert_eq!(count_log(&ctl, "archive_verified").await, "0");
-        record_verified(&ctl, "d_x", 100, &record("the-manifest"))
+        record_verified(&ctl, "d_x", UnixSecs::new(100), &record("the-manifest"))
             .await
             .expect("recorded");
         assert_eq!(verified(&ctl).await, Some(DAY));
@@ -1215,14 +1352,14 @@ fn c1_ts9_the_archive_writers_delete_nothing_of_the_customers() {
         record_export(
             &ctl,
             "d_x",
-            100,
+            UnixSecs::new(100),
             &ExportRecord {
                 label: "AZCOLD1",
                 path: "/mnt/cold1/d_x",
                 day: DAY,
                 by: "ctl:test",
                 summary: &summary,
-                at: 200,
+                at: UnixSecs::new(200),
                 detail: "1 objects",
             },
         )
@@ -1234,14 +1371,14 @@ fn c1_ts9_the_archive_writers_delete_nothing_of_the_customers() {
         record_verified(
             &ctl,
             "d_x",
-            100,
+            UnixSecs::new(100),
             &VerifiedRecord {
                 path: "/mnt/cold1/d_x",
                 day: DAY,
                 mac: "the-mac",
                 manifest_blake3: &summary.manifest_blake3,
                 by: "ctl:test",
-                at: 300,
+                at: UnixSecs::new(300),
                 detail: "read back whole",
             },
         )

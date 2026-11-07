@@ -658,7 +658,8 @@ struct Upload<'a> {
     image_slug: &'a str,
     version: &'a str,
     stage: &'a Path,
-    bytes: &'a [u8],
+    /// The manifest as signed.
+    manifest: &'a [u8],
     m: &'a ImageManifest,
     sig: &'a str,
     kid: &'a str,
@@ -678,7 +679,7 @@ pub async fn upload(
         image_slug,
         version,
         stage: &stage,
-        bytes: &bytes,
+        manifest: &bytes,
         m: &m,
         sig: &sig,
         kid: &kid,
@@ -804,7 +805,7 @@ async fn store(ctl: &Ctl, up: &Upload<'_>, dry_run: bool) -> anyhow::Result<Acti
 /// stored before stay for the next run. A transaction whose answer was lost may have landed: the
 /// error says so, and `image verify` goes on from the stored image.
 async fn store_rows(ctl: &Ctl, up: &Upload<'_>) -> anyhow::Result<()> {
-    let rows = upload_rows(up.m, up.bytes, up.sig, up.kid, azinit::util::now());
+    let rows = upload_rows(up.m, up.manifest, up.sig, up.kid, azinit::util::now());
     ctl.client.transaction(&rows).await.map(|_| ()).map_err(|e| {
         let (kind, then) = if e.may_have_applied() {
             (
@@ -1931,7 +1932,7 @@ mod tests {
                 image_slug: "generic-x86-v1",
                 version: "v1.2.0",
                 stage: self.dir.path(),
-                bytes: &self.bytes,
+                manifest: &self.bytes,
                 m: &self.m,
                 sig: "azlin-image-v1 kid sig",
                 kid: "kid",

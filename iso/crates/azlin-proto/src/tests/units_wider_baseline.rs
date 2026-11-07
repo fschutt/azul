@@ -13,7 +13,6 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/bookkeeping.rs", 1),
     ("azctl/src/ctl/cert.rs", 1),
     ("azctl/src/ctl/config.rs", 3),
-    ("azctl/src/ctl/control.rs", 2),
     ("azctl/src/ctl/dev.rs", 1),
     ("azctl/src/ctl/devsim.rs", 1),
     ("azctl/src/ctl/devworkers.rs", 1),
@@ -36,7 +35,7 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/rebalance.rs", 1),
     ("azctl/src/ctl/release.rs", 3),
     ("azctl/src/ctl/schema.rs", 1),
-    ("azctl/src/ctl/secrets.rs", 5),
+    ("azctl/src/ctl/secrets.rs", 4),
     ("azctl/src/ctl/servers.rs", 1),
     ("azctl/src/ctl/stack.rs", 2),
     ("azctl/src/ctl/testing/acme_mock.rs", 1),
@@ -178,4 +177,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 4),
 ];
-pub const WIDER_LEFT: usize = 579;
+pub const WIDER_LEFT: usize = 576;
