@@ -232,8 +232,10 @@ pub(crate) const SLICE_ROWS: i64 = 1000;
 /// The tick's period, in seconds: which slice is read follows from it, so the whole table is read
 /// over [`slices`] ticks with no state kept between them.
 pub(crate) const TICK: Secs = Secs::new(300);
-/// The alphabet of an id after `d_` (lowercase base32, RFC 4648).
-const ID_CHARS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+/// The alphabet of an id after `d_` (lowercase base32, RFC 4648), in the order a string sorts: the
+/// slices are the ranges between consecutive prefixes of it, so they cover every string whatever
+/// it holds (a legacy id, a test id) exactly once.
+const ID_CHARS: &[u8; 32] = b"234567abcdefghijklmnopqrstuvwxyz";
 
 /// How many slices a table of `rows` drives is read in when a slice holds `per` rows: one, then 32,
 /// then 1024 (the first one and two characters of the id).
@@ -248,24 +250,29 @@ pub(crate) fn slices(rows: i64, per: i64) -> i64 {
     }
 }
 
-/// The ids `[from, to)` of slice `n` of `of` (`n` taken modulo `of`): `of` is 1, 32 or 1024.
-pub(crate) fn slice_bounds(n: i64, of: i64) -> (String, String) {
-    let n = n.rem_euclid(of.max(1));
-    let prefix: String = match of {
-        32 => vec![ID_CHARS[n as usize % 32] as char]
-            .into_iter()
-            .collect(),
-        1024 => [
-            ID_CHARS[(n / 32) as usize % 32],
-            ID_CHARS[(n % 32) as usize],
-        ]
-        .iter()
-        .map(|c| *c as char)
-        .collect(),
-        _ => String::new(),
-    };
-    // '~' sorts after every character of an id
-    (format!("d_{prefix}"), format!("d_{prefix}~"))
+/// Where slice `n` (from 0) of `of` starts: the prefix `d_<c>` (`d_<c><c>` of 1024), none for the
+/// first - it starts at the beginning of the table.
+fn slice_start(n: i64, of: i64) -> Option<String> {
+    if n <= 0 {
+        return None;
+    }
+    let char_at = |i: i64| ID_CHARS[usize::try_from(i.rem_euclid(32)).unwrap_or(0)] as char;
+    Some(match of {
+        32 => format!("d_{}", char_at(n)),
+        1024 => format!("d_{}{}", char_at(n / 32), char_at(n)),
+        _ => return None,
+    })
+}
+
+/// The ids `[from, to)` of slice `n` of `of` (`n` taken modulo `of`): `of` is 1, 32 or 1024. The
+/// first slice has no lower end and the last no upper end, so the slices cover every string once.
+pub(crate) fn slice_bounds(n: i64, of: i64) -> (Option<String>, Option<String>) {
+    let of = of.max(1);
+    let n = n.rem_euclid(of);
+    (
+        slice_start(n, of),
+        slice_start(n + 1, of).filter(|_| n + 1 < of),
+    )
 }
 
 /// The tick's read of the drives' records (WO-1): the slice of the table that is this tick's, every
@@ -307,12 +314,11 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     let required = rowsig::drive_mac_required(&svc.db, &held)
         .await
         .map_err(db_err)?;
+    // the slice's bounds are arguments, an end that is none is no bound
+    let sql = "select * from drives where deleted_at is null and (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
     let rows = svc
         .db
-        .query(
-            "select * from drives where deleted_at is null and id >= ? and id < ? order by id limit 5000",
-            azlin_proto::args![from, to],
-        )
+        .query(sql, azlin_proto::args![from, to])
         .await
         .map_err(db_err)?;
     let mut unsigned = 0usize;
@@ -335,7 +341,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     }
     if unsigned > 0 {
         crate::log_err(&format!(
-            "{unsigned} drive record(s) of this slice have no MAC yet: `azctl secrets sign-rows` MACs them and requires MACs"
+            "{unsigned} drive record(s) of this slice have no MAC yet: `azctl secrets anchor` MACs them (AZLIN_ADOPT_ROWS=1 adopts rows from before) and then requires MACs"
         ));
     }
     Ok(())

@@ -393,7 +393,9 @@ fn wo_1_the_sweep_reads_one_slice_a_tick_and_every_slice_in_turn() {
             &format!("select read_only from buckets where name = '{bucket}'"),
         ) == Some("1".to_string())
     };
-    // the tick whose slice is `n` of 32 (a slice holds one row, so two rows are 32 slices)
+    // the tick whose slice is `n` of 32 (a slice holds one row, so two rows are 32 slices); the
+    // slices are the ranges between the prefixes `d_2`..`d_7`, `d_a`..`d_z` in the order they
+    // sort: `d_x` is the 30th (29), `d_y` the 31st (30)
     let tick = |n: i64| {
         let now = (T / 300 / 32) * 32 * 300 + n * 300;
         let mut out = crate::drives::Sweep::default();
@@ -406,18 +408,22 @@ fn wo_1_the_sweep_reads_one_slice_a_tick_and_every_slice_in_turn() {
         .expect("read");
         out.end()
     };
-    assert!(tick(0).is_ok(), "the slice of `a` holds neither");
+    assert!(
+        tick(0).is_ok(),
+        "the first slice (below `d_3`) holds neither"
+    );
     assert!(!held("d-x") && !held("d-y"));
-    assert!(tick(23).is_err(), "the slice of `x` holds d_x");
+    assert!(tick(29).is_err(), "the slice of `x` holds d_x");
     assert!(held("d-x") && !held("d-y"), "only d_x so far");
-    assert!(tick(24).is_err(), "the slice of `y` holds d_y");
+    assert!(tick(30).is_err(), "the slice of `y` holds d_y");
     assert!(held("d-x") && held("d-y"), "every slice was read");
 }
 
-/// The slices cut the id space: every id falls in exactly one slice of 1, 32 or 1024, the slice is
-/// taken modulo the number of slices, and the number grows with the table.
+/// The slices cut the id space: every string - an id of the server, a legacy or a test id, one that
+/// is none - falls in exactly one slice of 1, 32 or 1024, the slice is taken modulo the number of
+/// slices, and the number grows with the table.
 #[test]
-fn wo_1_the_slices_cover_every_id_once() {
+fn wo_1_the_slices_cover_every_string_once() {
     use entitlement::{slice_bounds, slices, SLICE_ROWS};
     assert_eq!(
         [
@@ -431,9 +437,15 @@ fn wo_1_the_slices_cover_every_id_once() {
         [1, 1, 32, 32, 1024, 32],
         "one slice, then 32, then 1024 (a slice of no rows is one row)"
     );
-    let mut ids = Vec::new();
-    for first in ["a", "b", "m", "z", "2", "7"] {
-        for second in ["a", "k", "z", "2", "7"] {
+    let mut ids: Vec<String> = [
+        "", "a", "d", "d_", "d_2", "d_7", "d_a", "d_z", "d_zz", "d_~", "e", "D_ABC", "d-x", "~",
+        "d_x",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for first in ["2", "7", "a", "b", "m", "z"] {
+        for second in ["2", "7", "a", "k", "z"] {
             ids.push(format!("d_{first}{second}rest"));
         }
     }
@@ -442,10 +454,11 @@ fn wo_1_the_slices_cover_every_id_once() {
             let hits = (0..of)
                 .filter(|n| {
                     let (from, to) = slice_bounds(*n, of);
-                    from.as_str() <= id.as_str() && id.as_str() < to.as_str()
+                    from.as_deref().is_none_or(|f| f <= id.as_str())
+                        && to.as_deref().is_none_or(|t| id.as_str() < t)
                 })
                 .count();
-            assert_eq!(hits, 1, "{id} in {of} slices");
+            assert_eq!(hits, 1, "{id:?} in {of} slices");
         }
     }
     assert_eq!(slice_bounds(33, 32), slice_bounds(1, 32), "modulo");
@@ -453,6 +466,11 @@ fn wo_1_the_slices_cover_every_id_once() {
         slice_bounds(-1, 32),
         slice_bounds(31, 32),
         "modulo, never negative"
+    );
+    assert_eq!(
+        slice_bounds(0, 1),
+        (None, None),
+        "one slice is the whole table"
     );
 }
 

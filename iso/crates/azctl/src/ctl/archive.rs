@@ -592,7 +592,7 @@ pub async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<Facts> {
         return Err(out::err(
             out::REFUSED,
             format!(
-                "drive {drive}: its record's MAC does not verify ({trust:?}); nothing is done on a record a database writer may have changed - find out who wrote it; `azctl secrets sign-rows` MACs the rows a held master vouched for"
+                "drive {drive}: its record's MAC does not verify ({trust:?}); nothing is done on a record a database writer may have changed - find out who wrote it; `azctl secrets anchor` MACs the rows a held master vouched for"
             ),
         ));
     }
