@@ -254,47 +254,61 @@ pub async fn unban_drive<H: HttpPost>(
 /// one transaction that holds only while the ban the query read is still there (ARCH27 K2-19):
 /// a ban lifted after the query is not acted on, so its bucket is never purged.
 pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null and d.deleted_at is null";
+    let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null and d.deleted_at is null order by d.id";
     // a database without the ban columns is behind the code: the sweep fails (and the tick says
     // so) rather than finding nobody to lock (REVIEW28 X-AR3-N6)
     let due = svc.db.query(sql, args![now]).await.map_err(db_err)?;
     // only a ban a generation that is not retired MAC'd marks a bucket deleted (RCONTROL17 RC3);
     // the answers' refusals (`load_drive`) take any held one: they only take access away
     let held = svc.verifying_masters(now).await?;
+    // one drive that cannot be locked does not hold the others back (MONEY-APPS-14)
+    let mut sweep = drives::Sweep::default();
     for r in due.iter() {
-        let id = r.str("id");
-        let Some(ban) = ban_of(&r, &id, &held) else {
-            continue;
-        };
-        let bucket = r.str("bucket");
-        let master = svc.current_master().await?;
-        let detail = format!(
-            "grace over; purged 30 days after {}",
-            azlin_proto::time::rfc3339(ban.until)
-        );
-        let mut with = Tx::new();
-        with.check(
-            Check::Exists(
-                "select 1 from drives where id = ? and ban_until = ? and ban_mac is ?".into(),
-                args![id.clone(), ban.until, r.opt_str("ban_mac")],
-            ),
-            "the ban was lifted meanwhile",
-        )
-        .extend([
-            drives::revocation(&master, &id, None, now),
-            azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
-        ]);
-        // the shares it received: their credentials end with its own
-        with.extend(
-            crate::shares::received_share_revocations(&svc.db, &master, &id, now)
-                .await
-                .map_err(db_err)?,
-        );
-        // the cancelled drives' rule (D48): the leader purges it 30 days after this
-        let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
-        // a ban lifted meanwhile: nothing written, nothing to do
-        drives::change_bucket_with(svc, &bucket, &with, mark).await?;
+        let done = lock_ban(svc, &r, &held, now).await;
+        sweep.note("a ban's lock failed", done);
     }
+    sweep.end()
+}
+
+/// One drive of [`lock_bans`]'s query.
+async fn lock_ban<H: HttpPost>(
+    svc: &Service<H>,
+    r: &azlin_proto::hrana::Row<'_>,
+    held: &[MasterKey],
+    now: i64,
+) -> Result<(), Response> {
+    let id = r.str("id");
+    let Some(ban) = ban_of(r, &id, held) else {
+        return Ok(());
+    };
+    let bucket = r.str("bucket");
+    let master = svc.current_master().await?;
+    let detail = format!(
+        "grace over; purged 30 days after {}",
+        azlin_proto::time::rfc3339(ban.until)
+    );
+    let mut with = Tx::new();
+    with.check(
+        Check::Exists(
+            "select 1 from drives where id = ? and ban_until = ? and ban_mac is ?".into(),
+            args![id.clone(), ban.until, r.opt_str("ban_mac")],
+        ),
+        "the ban was lifted meanwhile",
+    )
+    .extend([
+        drives::revocation(&master, &id, None, now),
+        azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
+    ]);
+    // the shares it received: their credentials end with its own
+    with.extend(
+        crate::shares::received_share_revocations(&svc.db, &master, &id, now)
+            .await
+            .map_err(db_err)?,
+    );
+    // the cancelled drives' rule (D48): the leader purges it 30 days after this
+    let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
+    // a ban lifted meanwhile: nothing written, nothing to do
+    drives::change_bucket_with(svc, &bucket, &with, mark).await?;
     Ok(())
 }
 

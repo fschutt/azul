@@ -162,29 +162,41 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 /// tick, a hundred at a time.
 pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - LOCK_AFTER_SECS;
-    let sql = "select d.id, d.bucket, d.status, d.period_until from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) limit 100";
+    let sql = "select d.id, d.bucket, d.status, d.period_until from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+    // one drive that cannot be locked does not hold the others back (MONEY-APPS-14)
+    let mut sweep = drives::Sweep::default();
     for r in due.iter() {
-        let (id, bucket) = (
-            r.text("id").map_err(crate::row_err)?,
-            r.text("bucket").map_err(crate::row_err)?,
-        );
-        if !is_locked(&r.text("status").map_err(crate::row_err)?) {
-            let period_until = r.int("period_until").map_err(crate::row_err)?;
-            let locked = lock_rows(&svc.db, &id, &bucket, period_until, now)
-                .await
-                .map_err(db_err)?;
-            if !locked {
-                continue;
-            }
-        }
-        // the lock's own hold (K1-1): an operator's freeze or a lockdown under it holds on
-        drives::change_bucket(svc, &bucket, |_, holds| {
-            holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)
-        })
-        .await?;
+        let done = lock_one(svc, &r, now).await;
+        sweep.note("an unpaid drive's lock failed", done);
     }
-    Ok(())
+    sweep.end()
+}
+
+/// One drive of [`lock_lapsed`]'s query.
+async fn lock_one<H: HttpPost>(
+    svc: &Service<H>,
+    r: &azlin_proto::hrana::Row<'_>,
+    now: i64,
+) -> Result<(), Response> {
+    let (id, bucket) = (
+        r.text("id").map_err(crate::row_err)?,
+        r.text("bucket").map_err(crate::row_err)?,
+    );
+    if !is_locked(&r.text("status").map_err(crate::row_err)?) {
+        let period_until = r.int("period_until").map_err(crate::row_err)?;
+        let locked = lock_rows(&svc.db, &id, &bucket, period_until, now)
+            .await
+            .map_err(db_err)?;
+        if !locked {
+            return Ok(());
+        }
+    }
+    // the lock's own hold (K1-1): an operator's freeze or a lockdown under it holds on
+    drives::change_bucket(svc, &bucket, |_, holds| {
+        holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)
+    })
+    .await
 }
 
 /// The drive row's lock, its archive row and its log line in one transaction: all of them, or

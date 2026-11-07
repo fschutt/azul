@@ -7,7 +7,7 @@ use azlin_proto::control::{
     rows, semver_key, Bucket, ControlSnapshot, Holds, Node, NodeStatus, ReadOnlyWhy, Revocation,
 };
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{Check, HttpPost, Stmt, Tx, TxError, Value};
+use azlin_proto::hrana::{Check, HttpPost, Row, Stmt, Tx, TxError, Value};
 use azlin_proto::master::{AccessKeyFields, MasterKey};
 use azlin_proto::rowsig::{FamilyRow, VerifiedFamily};
 use azlin_proto::{args, keys, rowsig};
@@ -2072,38 +2072,51 @@ const KEYS_FULL: &str = "the drive's long-lived keys are full";
 /// tick, a hundred at a time.
 pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - READ_ONLY_GRACE_SECS.to_i64();
-    let sql = "select d.id, d.bucket, d.status, d.period_until, b.read_only as bucket_read_only from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) limit 100";
+    let sql = "select d.id, d.bucket, d.status, d.period_until, b.read_only as bucket_read_only from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) order by d.id limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+    // one drive that cannot be written does not hold the others back (MONEY-APPS-14)
+    let mut sweep = Sweep::default();
     for r in due.iter() {
-        let (id, bucket, status) = (
-            r.text("id").map_err(row_err)?,
-            r.text("bucket").map_err(row_err)?,
-            r.text("status").map_err(row_err)?,
-        );
-        let mut with = Tx::new();
-        if status == "active" {
-            let period_until = r.int("period_until").map_err(row_err)?;
-            if !crate::policy::read_only_due(&status, Some(period_until), now) {
-                continue;
-            }
-            let detail = crate::policy::read_only_detail(period_until);
-            with.push(Stmt::new(
-                "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
-                args![id.clone(), period_until],
-            ))
-            .check(Check::Changed(1), "the drive was paid meanwhile")
-            .push(crate::archive::logged_if_changed(
-                &id, now, "read_only", &detail,
-            ));
-        } else if status != "read_only" {
-            continue;
-        }
-        // the unpaid hold, its own (K1-1): beside an operator's freeze too, which then names the
-        // row; written only with the drive's step and while the drive is still unpaid (K2-18)
-        with.check(still_unpaid(&id), "the drive was paid meanwhile");
-        let hold = |_: &mut Bucket, holds: &mut Holds| holds.hold(ReadOnlyWhy::Unpaid);
-        change_bucket_with(svc, &bucket, &with, hold).await?;
+        let done = read_only_one(svc, &r, now).await;
+        sweep.note("an unpaid drive's hold failed", done);
     }
+    sweep.end()
+}
+
+/// One drive of [`read_only_lapsed`]'s query.
+async fn read_only_one<H: HttpPost>(
+    svc: &Service<H>,
+    r: &Row<'_>,
+    now: i64,
+) -> Result<(), Response> {
+    let (id, bucket, status) = (
+        r.text("id").map_err(row_err)?,
+        r.text("bucket").map_err(row_err)?,
+        r.text("status").map_err(row_err)?,
+    );
+    let mut with = Tx::new();
+    if status == "active" {
+        let period_until = r.int("period_until").map_err(row_err)?;
+        if !crate::policy::read_only_due(&status, Some(period_until), now) {
+            return Ok(());
+        }
+        let detail = crate::policy::read_only_detail(period_until);
+        with.push(Stmt::new(
+            "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
+            args![id.clone(), period_until],
+        ))
+        .check(Check::Changed(1), "the drive was paid meanwhile")
+        .push(crate::archive::logged_if_changed(
+            &id, now, "read_only", &detail,
+        ));
+    } else if status != "read_only" {
+        return Ok(());
+    }
+    // the unpaid hold, its own (K1-1): beside an operator's freeze too, which then names the
+    // row; written only with the drive's step and while the drive is still unpaid (K2-18)
+    with.check(still_unpaid(&id), "the drive was paid meanwhile");
+    let hold = |_: &mut Bucket, holds: &mut Holds| holds.hold(ReadOnlyWhy::Unpaid);
+    change_bucket_with(svc, &bucket, &with, hold).await?;
     Ok(())
 }
 
@@ -2633,6 +2646,9 @@ const NOTICE_ENDED: &str = "the lockdown was handed over or called off meanwhile
 const PAID_MEANWHILE: &str = "the drive was paid meanwhile";
 /// Why a hand-over is planned again: a long-lived key was made after its read.
 const KEYS_CHANGED: &str = "the drive's keys changed meanwhile";
+/// Why a revocation of token families is planned again: a family was made, or rotated, after its
+/// read.
+const FAMILIES_CHANGED: &str = "the drive's token families changed meanwhile";
 
 pub async fn lockdown_cancel<H: HttpPost>(
     svc: &Service<H>,
@@ -2655,11 +2671,14 @@ pub async fn lockdown_cancel<H: HttpPost>(
         ));
     }
     // One transaction (REVIEW28 T1-3): the claim on the notice's marker first, then the pending
-    // family's revocation, the log line and the bucket's hold - the cancel is whole or nothing,
-    // and a hand-over that got there first is told apart from a failure. The claim holds until the
-    // hand-over commits, not only until the notice's 48 h are over: the cancel of a notice whose
-    // tick is late still wins, as the owner expects.
+    // family's revocation - MAC'd as revoked in the same statement (AZLINSEC17 F25; MONEY-APPS-13:
+    // the MAC was a call after the commit, and a failure or a cut there left it unmade with the
+    // marker gone and nothing to redo it) -, the log line and the bucket's hold - the cancel is
+    // whole or nothing, and a hand-over that got there first is told apart from a failure. The
+    // claim holds until the hand-over commits, not only until the notice's 48 h are over: the
+    // cancel of a notice whose tick is late still wins, as the owner expects.
     let pending = "drive = ? and member = 'recovery-pending'";
+    let master = svc.current_master().await?;
     let mut with = Tx::new();
     with.cas(
         Stmt::new(
@@ -2667,14 +2686,19 @@ pub async fn lockdown_cancel<H: HttpPost>(
             args![id],
         ),
         NOTICE_ENDED,
-    )
-    .push(rowsig::family_revoke(
+    );
+    revoke_families_in(
+        svc,
+        &master,
         pending,
         args![id],
         now,
         "lockdown_cancelled",
-    ))
-    .push(azlin_proto::stmts::lockdown_log(
+        &mut with,
+        FAMILIES_CHANGED,
+    )
+    .await?;
+    with.push(azlin_proto::stmts::lockdown_log(
         id,
         now,
         "lockdown_cancelled",
@@ -2697,16 +2721,10 @@ pub async fn lockdown_cancel<H: HttpPost>(
         // no bucket row to change: the cancel alone
         rowsig::BucketWrite::NoBucket => match svc.db.commit(&with).await {
             Ok(_) => {}
-            Err(TxError::Refused(_)) => return Err(gone()),
+            Err(TxError::Refused(why)) if why == NOTICE_ENDED => return Err(gone()),
             Err(e) => return Err(crate::tx_err(e)),
         },
     }
-    // MAC'd as revoked (AZLINSEC17 F25): outside the transaction on purpose - a revoked row grants
-    // nothing whatever its MAC says, this only gives it the MAC of its state
-    let master = svc.current_master().await?;
-    rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
-        .await
-        .map_err(db_err)?;
     Ok(Response::json(200, json!({"cancelled": true})))
 }
 
@@ -2717,24 +2735,44 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
     svc: &Service<H>,
     now: i64,
 ) -> Result<(), Response> {
-    let due = svc.db.query("select id, bucket, status from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
-    let mut first = None;
+    let due = svc.db.query("select id, bucket, status from drives where lockdown_pending_until is not null and lockdown_pending_until <= ? order by id", args![now]).await.map_err(db_err)?;
+    let mut sweep = Sweep::default();
     for r in due.iter() {
-        let (id, bucket, status) = (
-            r.text("id").map_err(row_err)?,
-            r.text("bucket").map_err(row_err)?,
-            r.text("status").map_err(row_err)?,
-        );
-        if let Err(e) = finish_lockdown(svc, &id, &bucket, &status, now).await {
-            // no drive id in the log (D37)
-            crate::log_err(&format!(
-                "a lockdown's hand-over failed: {}",
-                crate::error_code(&e)
-            ));
-            first.get_or_insert(e);
+        let done = async {
+            let (id, bucket, status) = (
+                r.text("id").map_err(row_err)?,
+                r.text("bucket").map_err(row_err)?,
+                r.text("status").map_err(row_err)?,
+            );
+            finish_lockdown(svc, &id, &bucket, &status, now).await
+        };
+        sweep.note("a lockdown's hand-over failed", done.await);
+    }
+    sweep.end()
+}
+
+/// A sweep over drives that goes on after a drive it cannot write (the tick's loops: the unpaid
+/// hold, the lock, the ban, the lockdown's hand-over): the first failure is kept for the tick and
+/// every one is logged by its code - no drive id, D37. One drive whose bucket row will not change
+/// must not leave the drives behind it unlocked, unheld or unbanned (REVIEW28 T1-3; MONEY-APPS-14).
+#[derive(Default)]
+pub(crate) struct Sweep {
+    first: Option<Response>,
+}
+
+impl Sweep {
+    /// How `what` went for one drive.
+    pub(crate) fn note(&mut self, what: &str, done: Result<(), Response>) {
+        if let Err(e) = done {
+            crate::log_err(&format!("{what}: {}", crate::error_code(&e)));
+            self.first.get_or_insert(e);
         }
     }
-    first.map_or(Ok(()), Err)
+
+    /// The sweep's result: its first failure, if there was one.
+    pub(crate) fn end(self) -> Result<(), Response> {
+        self.first.map_or(Ok(()), Err)
+    }
 }
 
 /// A recovery-key lockdown past its 48 h: the drive handed over (every other family revoked, the
@@ -2766,12 +2804,21 @@ async fn finish_lockdown<H: HttpPost>(
             ),
             NOTICE_ENDED,
         );
-        with.push(rowsig::family_revoke(
+        // every other family revoked WITH the MAC of its revoked state in the same statement
+        // (AZLINSEC17 F25; MONEY-APPS-13: a call after the commit, redone by nothing - the marker
+        // was gone - when it failed or the invocation was cut); one made or rotated after this
+        // read refuses the transaction and it is planned again
+        revoke_families_in(
+            svc,
+            &master,
             "drive = ? and member != 'recovery-pending'",
             args![id],
             now,
             "lockdown",
-        ));
+            &mut with,
+            FAMILIES_CHANGED,
+        )
+        .await?;
         // the pending device becomes the owner: only a family a token master MAC'd (AZLINSEC17
         // F25), MAC'd again as the owner's
         let sql = "select * from drive_tokens where drive = ? and member = 'recovery-pending' and revoked_at is null";
@@ -2816,7 +2863,9 @@ async fn finish_lockdown<H: HttpPost>(
             rowsig::BucketWrite::Written { .. } => {}
             // another finisher or a cancel got there: nothing more to do
             rowsig::BucketWrite::Refused(why) if why == NOTICE_ENDED => return Ok(()),
-            rowsig::BucketWrite::Refused(why) if why == KEYS_CHANGED => continue,
+            rowsig::BucketWrite::Refused(why) if why == KEYS_CHANGED || why == FAMILIES_CHANGED => {
+                continue
+            }
             rowsig::BucketWrite::Refused(why) => {
                 return Err(Response::error(503, "try_again", why))
             }
@@ -2828,11 +2877,6 @@ async fn finish_lockdown<H: HttpPost>(
                 Err(e) => return Err(crate::tx_err(e)),
             },
         }
-        // MAC'd as revoked (AZLINSEC17 F25), outside the transaction on purpose: a revoked row
-        // grants nothing whatever its MAC says, this only gives it the MAC of its state
-        rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
-            .await
-            .map_err(db_err)?;
         return Ok(());
     }
     Err(Response::error(
@@ -2840,6 +2884,50 @@ async fn finish_lockdown<H: HttpPost>(
         "try_again",
         "the hand-over changed under it; the next tick does it",
     ))
+}
+
+/// The revocation of every unrevoked family `filter` selects, each WITH the MAC of its revoked state
+/// in the revoking statement itself, as part of the transaction `with` (REVIEW28-delta
+/// MONEY-APPS-13), and the check that none is left unrevoked when `with` commits: a family made or
+/// rotated after this read refuses `with` with `why` and it is planned again. A revoked row grants
+/// nothing whatever its MAC says, but one still holding the MAC of its unrevoked state verifies
+/// again when a control-database writer clears `revoked_at` - the MAC covers it - so the revoked
+/// state's MAC goes in with the revocation, not in a call after the commit that a failure or a cut
+/// invocation leaves undone.
+#[allow(clippy::too_many_arguments)]
+async fn revoke_families_in<H: HttpPost>(
+    svc: &Service<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    now: i64,
+    reason: &str,
+    with: &mut Tx,
+    why: &str,
+) -> Result<(), Response> {
+    let unrevoked = format!("from drive_tokens where revoked_at is null and ({filter})");
+    let rows = svc
+        .db
+        .query(&format!("select * {unrevoked}"), filter_args.clone())
+        .await
+        .map_err(db_err)?;
+    for r in rows.iter() {
+        let f = rowsig::row_family(&r);
+        let revoked = FamilyRow {
+            revoked_at: Some(now),
+            ..f.clone()
+        };
+        let mac = rowsig::row_mac(master, &rowsig::family_msg(&revoked));
+        with.push(Stmt::new(
+            "update drive_tokens set revoked_at = ?, revoked_reason = ?, mac = ? where family = ? and current_hash = ? and generation = ? and revoked_at is null",
+            args![now, reason, mac, f.family, f.current_hash, f.generation],
+        ));
+    }
+    with.check(
+        Check::Absent(format!("select 1 {unrevoked}"), filter_args),
+        why,
+    );
+    Ok(())
 }
 
 /// The end of a recovery lockdown's notice in ONE transaction (called off, or handed over): `with`

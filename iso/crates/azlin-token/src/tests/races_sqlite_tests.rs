@@ -10,7 +10,10 @@ use serde_json::json;
 
 use crate::drives::pending_tests::{body_of, call, T};
 use crate::grant_tests::{keyed, KEY};
-use crate::sqlite_db::{change_bucket, priced_sqlite, seed_drive, sqlite_service, Sqlite};
+use crate::sqlite_db::{
+    change_bucket, priced_sqlite, seed_drive, seed_second_drive, sqlite_service, unwritable_bucket,
+    Sqlite,
+};
 use crate::tests::{post, ready};
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::master::MasterKey;
@@ -72,6 +75,44 @@ fn k2_19_a_ban_lifted_after_the_ticks_query_marks_nothing() {
     ready(crate::ban::lock_bans(&svc, T)).expect("locked");
     assert_eq!(deleted(&db), Some(until.to_string()));
     assert_eq!(db.count("from revocations"), 1);
+}
+
+/// MONEY-APPS-14, the ban (`lock_bans`): the tick returned at the first ban whose bucket would not
+/// change - here the row of a reason only a newer build knows - so the bans behind it were never
+/// locked: their buckets not marked deleted, their credentials not cut, while every tick met the
+/// same drive first. The failing ban is the tick's error and writes nothing; the one behind it is
+/// locked as in the control above.
+#[test]
+fn x_delta_money_apps_14_one_ban_whose_bucket_will_not_change_does_not_stop_the_others() {
+    let until = T - 60;
+    let (svc, db) = paid_drive();
+    seed_second_drive(&db, "active", T + 30 * DAY, T);
+    banned(&db, until);
+    let mac = rowsig::row_mac(&master(), &rowsig::ban_msg("d_y", "spam", until));
+    db.exec(&format!(
+        "update drives set ban_reason = 'spam', ban_until = {until}, ban_mac = '{mac}' where id = 'd_y'"
+    ));
+    unwritable_bucket(&db, "d-x");
+    let done = ready(crate::ban::lock_bans(&svc, T));
+    assert!(done.is_err(), "the failure is the tick's");
+    assert_eq!(
+        one(&db, "select deleted_at from buckets where name = 'd-y'"),
+        Some(until.to_string()),
+        "the ban behind the failing one is locked"
+    );
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_y' and action = 'ban_locked'"),
+        1
+    );
+    assert_eq!(
+        one(&db, "select deleted_at from buckets where name = 'd-x'"),
+        None,
+        "the failing one is left as it was"
+    );
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_x' and action = 'ban_locked'"),
+        0
+    );
 }
 
 // ---- K2-21: a locked drive opened at once ----------------------------------------------------

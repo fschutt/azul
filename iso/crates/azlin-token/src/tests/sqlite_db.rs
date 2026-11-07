@@ -672,6 +672,46 @@ pub(crate) fn seed_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
     ));
 }
 
+/// A second drive `d_y` (bucket `d-y` on block 1, the block [`seed_drive`] made) in `status`, paid
+/// until `period_until`, with its owner's member: the rows as the server writes them, signed by the
+/// test server's master, at `t`. For the tests of a sweep over several drives.
+pub(crate) fn seed_second_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
+    use azlin_proto::control::{Bucket, ReadOnlyWhy};
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let bucket = Bucket {
+        name: "d-y".into(),
+        block_id: 1,
+        quota_bytes: azlin_proto::units::ByteSize::gib(1),
+        read_only: false,
+        canary: false,
+        created_at: t - 86_400,
+        deleted_at: None,
+        retention_days: azlin_proto::units::Days::new(14),
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: ReadOnlyWhy::Unpaid,
+    };
+    db.stmt(&azlin_proto::rowsig::bucket_insert(&master, &bucket));
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_y', 'd-y', 1, '100GB', {}, '{status}', {period_until}, {})",
+        1i64 << 30,
+        t - 86_400
+    ));
+    db.exec(&format!(
+        "insert into drive_members(drive, member, role, added_at) values('d_y', 'owner', 'owner', {})",
+        t - 86_400
+    ));
+}
+
+/// Bucket `name` made read-only for a reason only a newer build knows: this build cannot change
+/// the row ([`azlin_proto::rowsig::BucketRow::change`] refuses it, it would lose the reason), so
+/// every write of that drive's bucket fails while the other drives' go on.
+pub(crate) fn unwritable_bucket(db: &Sqlite, name: &str) {
+    db.exec(&format!(
+        "update buckets set read_only = 1, read_only_reason = 'from_a_newer_build' where name = '{name}'"
+    ));
+}
+
 /// The bucket `d-x` changed by `change` as the server changes it (signed, its holds kept).
 pub(crate) fn change_bucket(
     svc: &Service<Sqlite>,

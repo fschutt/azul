@@ -6,7 +6,9 @@
 use serde_json::json;
 
 use crate::drives::pending_tests::{body_of, call, T};
-use crate::sqlite_db::{change_bucket, seed_drive, sqlite_service, Sqlite};
+use crate::sqlite_db::{
+    change_bucket, seed_drive, seed_second_drive, sqlite_service, unwritable_bucket, Sqlite,
+};
 use crate::tests::ready;
 use azlin_proto::control::ReadOnlyWhy;
 
@@ -998,4 +1000,87 @@ fn a_drive_paid_while_the_tick_ran_is_not_locked() {
     ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
     assert_eq!(drive_status(&db).as_deref(), Some("archived"));
     assert_eq!(db.count("from drive_archives"), 1);
+}
+
+// ---- one drive that cannot be written does not hold the others back (MONEY-APPS-14) ------------
+
+/// The status of drive `id`.
+fn status_of_drive(db: &Sqlite, id: &str) -> Option<String> {
+    db.column(&format!("select status from drives where id = '{id}'"))[0].clone()
+}
+
+/// `(read_only, read_only_reason)` of bucket `name`.
+fn bucket_of(db: &Sqlite, name: &str) -> (String, Option<String>) {
+    let ro = db.column(&format!(
+        "select read_only from buckets where name = '{name}'"
+    ))[0]
+        .clone()
+        .unwrap_or_default();
+    let why = db.column(&format!(
+        "select read_only_reason from buckets where name = '{name}'"
+    ))[0]
+        .clone();
+    (ro, why)
+}
+
+/// MONEY-APPS-14, the unpaid hold (`read_only_lapsed`): the tick returned at the first drive whose
+/// write failed - here the bucket row of a reason only a newer build knows, which this build
+/// refuses to change - so the unpaid hold was never put on the drives behind it (the query takes a
+/// hundred, in no order). The failing drive is the tick's error and is left as it was; the drive
+/// behind it is read-only with its bucket's unpaid hold and its log line.
+#[test]
+fn x_delta_money_apps_14_one_unpaid_drive_whose_bucket_will_not_change_does_not_stop_the_hold_of_the_others(
+) {
+    let lapsed = T - 20 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", lapsed, T);
+    seed_second_drive(&db, "active", lapsed, T);
+    unwritable_bucket(&db, "d-x");
+    let done = ready(crate::drives::read_only_lapsed(&svc, T));
+    assert!(done.is_err(), "the failure is the tick's");
+    assert_eq!(
+        status_of_drive(&db, "d_y").as_deref(),
+        Some("read_only"),
+        "the drive behind the failing one is held"
+    );
+    assert_eq!(
+        bucket_of(&db, "d-y"),
+        ("1".to_string(), Some("unpaid".to_string()))
+    );
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_y' and action = 'read_only'"),
+        1
+    );
+    assert_eq!(
+        status_of_drive(&db, "d_x").as_deref(),
+        Some("active"),
+        "the failing drive is left as it was"
+    );
+    assert_eq!(db.count("from lockdown_log where drive = 'd_x'"), 0);
+}
+
+/// MONEY-APPS-14, the lock (`lock_lapsed`): the same loop with the same `?`. The drive whose bucket
+/// would not take the lock stays as `lock_rows` left it (archived, its bucket found again by the
+/// next tick); the drive behind it is locked in full.
+#[test]
+fn x_delta_money_apps_14_one_unpaid_drive_that_cannot_be_locked_does_not_stop_the_lock_of_the_others(
+) {
+    let lapsed = T - 105 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", lapsed, T);
+    seed_second_drive(&db, "read_only", lapsed, T);
+    unwritable_bucket(&db, "d-x");
+    let done = ready(crate::archive::lock_lapsed(&svc, T));
+    assert!(done.is_err(), "the failure is the tick's");
+    assert_eq!(
+        status_of_drive(&db, "d_y").as_deref(),
+        Some("archived"),
+        "the drive behind the failing one is locked"
+    );
+    assert_eq!(
+        bucket_of(&db, "d-y"),
+        ("1".to_string(), Some("archived".to_string())),
+        "and its bucket"
+    );
+    assert_eq!(db.count("from drive_archives where drive = 'd_y'"), 1);
 }

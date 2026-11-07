@@ -1384,6 +1384,110 @@ fn t1_3_a_hand_over_revokes_the_long_lived_keys_with_it() {
     assert_eq!(marker(&db), None);
 }
 
+/// Whether the MAC family `id` holds is the MAC of the row as it stands, and whether it would
+/// also be the MAC of the row with `revoked_at` cleared - what a control-database writer makes of
+/// a revoked row to bring it back.
+fn mac_covers(db: &Sqlite, id: &str) -> (bool, bool) {
+    let f = family(db, id);
+    let mac = one(
+        db,
+        &format!("select mac from drive_tokens where family = '{id}'"),
+    );
+    let held = [master()];
+    let as_it_stands = rowsig::mac_ok(&held, &rowsig::family_msg(&f), mac.as_deref());
+    let revived = FamilyRow {
+        revoked_at: None,
+        ..f
+    };
+    let if_revived = rowsig::mac_ok(&held, &rowsig::family_msg(&revived), mac.as_deref());
+    (as_it_stands, if_revived)
+}
+
+/// The call that used to give the revoked families their MAC after the transaction
+/// (`mac_revoked_families`): one statement per family, which a fault can fail.
+const AFTER_THE_COMMIT: &str =
+    "update drive_tokens set mac = ? where family = ? and revoked_at = ?";
+
+/// REVIEW28-delta MONEY-APPS-13: T1-3 moved the MAC of the revoked families behind the hand-over's
+/// transaction, and when that call failed or the invocation was cut the marker was gone, the tick
+/// never selected the drive again and nothing redid it: the revoked families kept the MAC of their
+/// unrevoked state, which a control-database writer who clears `revoked_at` makes verify again (the
+/// MAC covers it). The revoking statement carries the MAC of the revoked state now. Here the old
+/// follow-up is made to fail; nothing is left to fail in the new code, and the row's MAC covers its
+/// revoked state and not the revived one.
+#[test]
+fn x_delta_money_apps_13_the_families_a_hand_over_revokes_carry_the_mac_of_their_revoked_state() {
+    let (svc, db, _) = lockdown_pending();
+    db.fail_once(AFTER_THE_COMMIT);
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over()))
+        .expect("the hand-over has no call after its transaction to fail");
+    assert_eq!(marker(&db), None, "handed over");
+    assert!(
+        family_revoked(&db, "f_p"),
+        "the owner's old device is cut off"
+    );
+    assert_eq!(
+        mac_covers(&db, "f_p"),
+        (true, false),
+        "the MAC is of the revoked state: clearing revoked_at breaks it"
+    );
+}
+
+/// MONEY-APPS-13, the cancel: the same call after the commit, the same hole. The cancel answered
+/// 503 when it failed - after the notice was called off - and the pending family kept the MAC of
+/// its unrevoked state.
+#[test]
+fn x_delta_money_apps_13_the_pending_family_a_cancel_revokes_carries_the_mac_of_its_revoked_state()
+{
+    let (svc, db, kit) = lockdown_pending();
+    let pending = granted(&db);
+    db.fail_once(AFTER_THE_COMMIT);
+    let r = ask(
+        &svc,
+        cancel_lockdown(&kit, "nonce-cancel-0123456789"),
+        T + 3600,
+    );
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(marker(&db), None);
+    assert!(family_revoked(&db, &pending));
+    assert_eq!(
+        mac_covers(&db, &pending),
+        (true, false),
+        "the MAC is of the revoked state"
+    );
+}
+
+/// MONEY-APPS-13: a family made after the hand-over read the families (a device signed in during
+/// the notice's last second) refuses the transaction - the check that none is left unrevoked - and
+/// the plan is made again: both families are revoked, each with the MAC of its revoked state, and
+/// the hand-over is logged once.
+#[test]
+fn x_delta_money_apps_13_a_family_made_after_the_read_is_revoked_at_the_replan() {
+    let (svc, db, _) = lockdown_pending();
+    db.interleave(
+        "update drives set lockdown_pending_until = null where id",
+        &format!(
+            "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac, current_used) values('f_late', 'd_x', 'laptop', 'h_late', 0, '', {T}, {T}, null, null, 1)"
+        ),
+    );
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    db.assert_spent();
+    assert_eq!(marker(&db), None);
+    for f in ["f_p", "f_late"] {
+        assert!(family_revoked(&db, f), "{f} is cut off");
+        assert_eq!(
+            mac_covers(&db, f),
+            (true, false),
+            "{f}: the revoked state's MAC"
+        );
+    }
+    assert_eq!(
+        logged(&db, "lockdown_completed"),
+        1,
+        "once, after the replan"
+    );
+}
+
 /// REVIEW28 T1-3: a cancel is one transaction as well. Before, its batch cleared the marker first
 /// and the bucket's hold was lifted after it: a failing bucket write left the drive frozen, the
 /// owner's repeat was a 409 `no_pending_lockdown` and the app read that as "cancelled".
