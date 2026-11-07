@@ -612,17 +612,16 @@ const G1_ROOTS: [Root; 4] = [
 /// Where `execute_many(` stands and where a write's result is dropped, per file, measured with the
 /// gate's own needles (2026-11-05, after the one-Tx conversions of cash reject, the pool slot and
 /// the refund's undo; 74 after the token-reuse revocation became one Tx, X-COORD-5; 69 after the
-/// archive's export and verify became one Tx each and its three single log lines `execute`, round 30
-/// B30-OPS-B): 69 calls in 31 files and 7 dropped results in 4. Each `why` begins with its
-/// group (safe, independent on purpose, convert); a conversion edits its file's count down in its
-/// own commit.
+/// archive's export and verify became one Tx each and its three single log lines `execute`; 68 after
+/// the incident revoke became one Tx, round 30 B30-OPS-B): 68 calls in 30 files and 7 dropped results
+/// in 4. Each `why` begins with its group (safe, independent on purpose, convert); a conversion
+/// edits its file's count down in its own commit.
 const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/alerts.rs", EXECUTE_MANY, 5, "safe: a batch of one statement (silence insert, silence expire, the test page); independent on purpose: a mute is its delete and its insert, and a lost insert un-mutes, which pages (fails safe)"),
     Allow::exactly("iso/crates/azctl/src/ctl/audit.rs", EXECUTE_MANY, 1, "safe: three reads in one pipeline"),
     Allow::exactly("iso/crates/azctl/src/ctl/control.rs", EXECUTE_MANY, 7, "safe: a batch of one (record_version, a new access key's row) and idempotent passes whose re-run finishes them (the target-column copy, sealing, signing and re-signing in chunks of 100)"),
     Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the delete-objects log line)"),
     Allow::exactly("iso/crates/azctl/src/ctl/image.rs", EXECUTE_MANY, 1, "convert: upload_rows (the manifest, its chunks, its signature) are one image: one Tx (image upload)"),
-    Allow::exactly("iso/crates/azctl/src/ctl/incident.rs", EXECUTE_MANY, 1, "convert: the share revocations of an incident revoke, with the steps before it: one Tx (incident revoke)"),
     Allow::exactly("iso/crates/azctl/src/ctl/payments.rs", EXECUTE_MANY, 1, "safe: the ensure-table statement and the refund request's insert or ignore (the intent, kept on an unknown outcome)"),
     Allow::exactly("iso/crates/azctl/src/ctl/prices.rs", EXECUTE_MANY, 2, "safe: the ensure-table statement and one insert (the draft; the signed row, refused on an existing version)"),
     Allow::exactly("iso/crates/azctl/src/ctl/profiles.rs", EXECUTE_MANY, 1, "safe: a batch of one statement"),
@@ -702,6 +701,7 @@ const CUT_COVERED: &[&str] = &[
     "finance_submit",
     "finance_yearend_post",
     "finish_lockdown",
+    "incident_revoke",
     "lockdown_cancel",
     "payments_refund_ask",
     "pool_retire",
@@ -722,7 +722,6 @@ const CUT_DUE: &[(&str, &str)] = &[
     ("coldexport_bundle", "RF23: the cold bundle's row and its uploaded mark are one Tx (coldexport.rs; the node's cut is a closure that answers MaybeApplied at call i)"),
     ("compaction_batch", "AR1-8: one compaction batch is one Tx (compaction.rs; a closure cut)"),
     ("image_upload", "AR1-8: an image upload cut at any request leaves no burned version (image.rs upload_rows, a `convert` row)"),
-    ("incident_revoke", "RF23: the share revocations of an incident revoke, with the steps before them, are one Tx (incident.rs, a `convert` row)"),
     ("lb_sync", "AR1-8: the redo of a cut `lb sync` creates the load balancer"),
     ("release_activate", "RF23: release.rs uploads the rows, then verifies and activates the image: one Tx with the upload (a `convert` row)"),
     ("rotate_resume", "AR1-8: every row verifies under the new generation after the redo of a cut rotation"),
@@ -821,7 +820,7 @@ fn ar1_gate_every_listed_operation_has_a_cut_test() {
     let done: Vec<&&str> = due.intersection(&called).collect();
     assert!(done.is_empty(), "due, but tested already: {done:?}");
     assert!(
-        CUT_DUE.len() <= 10,
-        "CUT_DUE only shrinks (10 at the start of round 30)"
+        CUT_DUE.len() <= 9,
+        "CUT_DUE only shrinks (10 at the start of round 30, 9 after incident revoke)"
     );
 }

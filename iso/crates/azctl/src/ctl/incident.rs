@@ -7,6 +7,10 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::args;
+use azlin_proto::control::Revocation;
+use azlin_proto::hrana::{Tx, TxError};
+use azlin_proto::master::MasterKey;
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::rowsig;
 use azlin_proto::time::rfc3339;
 use serde::Serialize;
@@ -774,6 +778,101 @@ pub fn list_text(doc: &ListDoc) -> String {
 
 // ---- revocations ------------------------------------------------------------------------------------------
 
+/// The refusal of the cut's transaction when a long-lived key of the bucket was made after the
+/// read that listed the keys: it would outlive the revocation, so the cut is planned again.
+const KEYS_CHANGED: &str = "a long-lived key of the drive's bucket was made meanwhile";
+
+/// What cutting a drive (or one member) off writes: the transaction and what it counts.
+struct Cut {
+    tx: Tx,
+    keys: usize,
+    shares: usize,
+}
+
+/// The cut of `drive` (one `member` of it, or the whole drive with its bucket's long-lived keys
+/// and the share credentials it holds for other drives' folders), planned at `at`.
+async fn plan_cut(
+    ctl: &Ctl,
+    master: &MasterKey,
+    drive: &str,
+    member: Option<&str>,
+    bucket: Option<&str>,
+    at: i64,
+) -> anyhow::Result<Cut> {
+    let mut tx = Tx::new();
+    // the revocation the nodes poll, signed
+    tx.push(rowsig::revocation_insert(
+        master,
+        &Revocation {
+            drive: drive.to_string(),
+            member: member.map(String::from),
+            not_before: at,
+            created_at: at,
+        },
+    ));
+    // the whole drive: its bucket's long-lived keys too, as a lockdown revokes them (n24), and
+    // the check that none is left unrevoked when the transaction commits
+    let keys = match bucket {
+        Some(b) => {
+            rowsig::revoke_keys_in(
+                &ctl.client,
+                master,
+                "bucket = ?",
+                args![b],
+                at,
+                &mut tx,
+                KEYS_CHANGED,
+            )
+            .await?
+        }
+        None => 0,
+    };
+    // the whole drive: the shares it received end with it (TESTREVIEW27 shares.rs:409)
+    let mut shares = 0;
+    if member.is_none() {
+        let cut =
+            azlin_token::shares::received_share_revocations(&ctl.client, master, drive, at).await?;
+        shares = cut.len();
+        tx.extend(cut);
+    }
+    Ok(Cut { tx, keys, shares })
+}
+
+/// The revocation of `drive` (X-AR1-11): the signed revocation row, the bucket's long-lived keys
+/// and the received shares' revocations are ONE transaction. They were three steps in a row, so a
+/// failure after the first - the revocation stood, the thief's long-lived keys did not end - left
+/// a drive that said revoked while its keys still opened the bucket. A key made between the read
+/// and the commit is refused by the transaction's own check and the cut is planned again; a
+/// failure whose answer was lost may have written, and is said so (a second revocation harms
+/// nothing). How many keys and shares it cut.
+async fn cut_off(
+    ctl: &Ctl,
+    drive: &str,
+    member: Option<&str>,
+    bucket: Option<&str>,
+) -> anyhow::Result<(usize, usize)> {
+    let master = ctl.token_master()?;
+    for _ in 0..rowsig::CAS_TRIES {
+        let planned = plan_cut(ctl, &master, drive, member, bucket, now()).await?;
+        match ctl.client.commit(&planned.tx).await {
+            Ok(_) => return Ok((planned.keys, planned.shares)),
+            Err(TxError::Refused(why)) if why == KEYS_CHANGED => continue,
+            Err(e) => {
+                let then = if e.may_have_applied() {
+                    "it may have been written: run it again, a second revocation harms nothing"
+                } else {
+                    "nothing was written: run it again"
+                };
+                return Err(out::err(
+                    out::FAILED,
+                    format!("revoke {drive}: {e}; {then}"),
+                ));
+            }
+        }
+    }
+    Err(rowsig::conflict(&format!("the revocation of drive {drive}")).into())
+}
+
 /// `revoke <drive> [--member m]`: the plan (`dry_run`), or the revocation the nodes poll.
 pub async fn revoke(
     ctl: &Ctl,
@@ -845,26 +944,7 @@ pub async fn revoke(
         );
     }
     if !dry_run {
-        ctl.revoke(drive, member).await?;
-        let mut keys = 0;
-        let mut shares = 0;
-        if let Some(b) = &bucket {
-            let master = ctl.token_master()?;
-            let filter = "bucket = ?";
-            keys =
-                rowsig::revoke_keys(&ctl.client, &master, filter, args![b.clone()], now()).await?;
-        }
-        if member.is_none() {
-            // the whole drive: the shares it received end with it (TESTREVIEW27 shares.rs:409)
-            let master = ctl.token_master()?;
-            let cut =
-                azlin_token::shares::received_share_revocations(&ctl.client, &master, drive, now())
-                    .await?;
-            shares = cut.len();
-            if !cut.is_empty() {
-                ctl.client.execute_many(&cut).await?;
-            }
-        }
+        let (keys, shares) = cut_off(ctl, drive, member, bucket.as_deref()).await?;
         ctl.log_done(
             "ctl",
             "revoke",
@@ -1312,5 +1392,228 @@ mod revoke_tests {
                 "the shares themselves stay"
             );
         });
+    }
+
+    /// Drive `d_y` and one share of its folder that `d_x` took, for the cuts that go to the owner.
+    async fn seed_share(ctl: &Ctl) {
+        for sql in [
+            "insert into drives(id, bucket, block_id, tier, quota_bytes, status, created_at) values('d_y', 'd-y', 1, '1TB', 1, 'active', 0)",
+            "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, created_at, accepted_at) values('s_1', 'd-y', 'shared/a/', 'd_y', 'd_x', 'rw', 1, 2)",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+    }
+
+    /// X-AR1-11: the revocation row, the bucket's long-lived keys and the received shares' revocations
+    /// are one transaction. A share revocation the database refuses leaves NO revocation of the
+    /// drive and no revoked key (they were three steps: the revocation stood, the keys were cut, the
+    /// shares were not, and the drive said revoked); the run again, the database willing, cuts it whole.
+    #[test]
+    fn x_ar1_11_a_share_cut_the_database_refuses_leaves_nothing_of_the_revocation() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            seed_share(&ctl).await;
+            let planted = "create trigger refuse_share_cut before insert on revocations when new.member like 'share:%' begin select raise(abort, 'planted'); end";
+            ctl.client.execute(planted, vec![]).await.unwrap();
+            let err = revoke(&ctl, "d_x", None, false)
+                .await
+                .expect_err("the share cut is refused");
+            assert!(format!("{err:#}").contains("revoke d_x"), "{err:#}");
+            assert_eq!(
+                count(&ctl, "from revocations").await,
+                0,
+                "no revocation of the drive stands"
+            );
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 2, "no key was revoked");
+            ctl.client
+                .execute("drop trigger refuse_share_cut", vec![])
+                .await
+                .unwrap();
+            let done = revoke(&ctl, "d_x", None, false).await.unwrap();
+            assert_eq!(done.result["keys_revoked"], json!(2), "{}", done.result);
+            assert_eq!(
+                count(&ctl, "from revocations").await,
+                2,
+                "the drive's and the share's"
+            );
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 0);
+        });
+    }
+
+    /// X-AR1-11: a long-lived key the database will not revoke (the second of two) leaves the first
+    /// unrevoked too and the revocation row unwritten - not a revocation with half the keys cut.
+    #[test]
+    fn x_ar1_11_a_key_the_database_will_not_revoke_leaves_the_revocation_unwritten() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let planted = "create trigger refuse_key_cut before update of revoked_at on access_keys when new.id = 'AKTWO' begin select raise(abort, 'planted'); end";
+            ctl.client.execute(planted, vec![]).await.unwrap();
+            revoke(&ctl, "d_x", None, false)
+                .await
+                .expect_err("the key cut is refused");
+            assert_eq!(count(&ctl, "from revocations").await, 0);
+            assert_eq!(
+                count(&ctl, LIVE_KEYS).await,
+                2,
+                "AKONE is not cut without AKTWO"
+            );
+            // a member's revocation touches no key: it goes in beside the refusing trigger
+            revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
+            assert_eq!(count(&ctl, "from revocations").await, 1);
+        });
+    }
+
+    /// X-AR1-11: a long-lived key made AFTER the read that listed the keys would outlive the
+    /// revocation; the transaction's own check refuses the plan (nothing is written) and the cut,
+    /// planned again from a new read, revokes all three.
+    #[test]
+    fn x_ar1_11_a_key_made_after_the_read_is_refused_and_the_cut_planned_again() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let master = ctl.token_master().unwrap();
+            let planned = plan_cut(&ctl, &master, "d_x", None, Some("d-x"), now())
+                .await
+                .unwrap();
+            assert_eq!(planned.keys, 2);
+            let made = "insert into access_keys(id, bucket, secret_sealed, created_at, expires_at) values('AKTHREE', 'd-x', 'x', 0, 4102444800)";
+            ctl.client.execute(made, vec![]).await.unwrap();
+            match ctl.client.commit(&planned.tx).await {
+                Err(TxError::Refused(why)) => assert_eq!(why, KEYS_CHANGED),
+                other => panic!("the plan of two keys must be refused: {other:?}"),
+            }
+            assert_eq!(
+                count(&ctl, "from revocations").await,
+                0,
+                "nothing of the refused plan was written"
+            );
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 3);
+            let (keys, shares) = cut_off(&ctl, "d_x", None, Some("d-x")).await.unwrap();
+            assert_eq!((keys, shares), (3, 0));
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 0);
+        });
+    }
+
+    // ---- the revocation through every cut (X-AR1-11; RF16, AR1-8) ----------------------------------
+
+    use super::super::testing::cuts::{every_cut, in_world, Rig};
+
+    /// The cut matrix's world: [`seed`]'s drive with its two keys and the share it took, behind
+    /// the cut plan, and the token master in the run's keychain.
+    async fn cut_world(rig: &Rig) -> Ctl {
+        let name = super::super::config::secret_name("trial", "token-master");
+        super::super::keychain::set(&name, &master().entry()).unwrap();
+        let ctl = Ctl::with_token(&rig.url, None, "trial");
+        seed(&ctl).await;
+        seed_share(&ctl).await;
+        ctl
+    }
+
+    async fn revoke_the_drive(_: &Rig, ctl: &Ctl) -> Result<(), String> {
+        revoke(ctl, "d_x", None, false)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    async fn scalar(ctl: &Ctl, sql: &str) -> Result<i64, String> {
+        let rows = ctl
+            .client
+            .query(sql, vec![])
+            .await
+            .map_err(|e| e.to_string())?;
+        let row = rows.first().ok_or("the count answered no row")?;
+        row.int("n").map_err(|e| e.to_string())
+    }
+
+    /// Whether the drive's own revocation stands, how many of its bucket's keys are live, and
+    /// whether the revocation of the share it took stands.
+    async fn cut_state(ctl: &Ctl) -> Result<(bool, i64, bool), String> {
+        let drive = "select count(*) as n from revocations where drive = 'd_x' and member is null";
+        let keys =
+            "select count(*) as n from access_keys where bucket = 'd-x' and revoked_at is null";
+        let share =
+            "select count(*) as n from revocations where drive = 'd_y' and member = 'share:s_1'";
+        Ok((
+            scalar(ctl, drive).await? > 0,
+            scalar(ctl, keys).await?,
+            scalar(ctl, share).await? > 0,
+        ))
+    }
+
+    /// The three halves of the cut stand together or none does: never the revocation with the
+    /// thief's keys still live, never the keys cut with no revocation.
+    async fn the_cut_is_whole_or_absent(_: &Rig, ctl: &Ctl) -> Result<(), String> {
+        match cut_state(ctl).await? {
+            (false, 2, false) | (true, 0, true) => Ok(()),
+            (drive, keys, share) => Err(format!(
+                "the drive's revocation {drive}, live keys {keys} of 2, the share's revocation {share}"
+            )),
+        }
+    }
+
+    async fn cut_summary(_: &Rig, ctl: &Ctl) -> String {
+        cut_state(ctl)
+            .await
+            .map_or_else(|e| format!("unread: {e}"), |s| format!("{s:?}"))
+    }
+
+    /// X-AR1-11 through every request: the revocation row, the bucket's keys and the received
+    /// shares' revocations are written together or not at all, whichever request is failed, lost
+    /// or never sent, and a run again ends with all three (the old three steps were caught half
+    /// way by the matrix: the revocation stood, the keys did not end).
+    #[test]
+    fn x_ar1_11_a_revocation_is_whole_after_every_cut() {
+        in_world(|| async {
+            let ran = every_cut(
+                "incident_revoke",
+                cut_world,
+                revoke_the_drive,
+                revoke_the_drive,
+                the_cut_is_whole_or_absent,
+                cut_summary,
+            )
+            .await;
+            assert!(ran.runs >= 6, "{ran:?}");
+        });
+    }
+
+    /// X-AR1-11: a commit whose answer was lost may have been written; the error says so and the
+    /// run again finishes (a second revocation row of the same drive harms nothing).
+    #[test]
+    fn x_ar1_11_a_cut_whose_answer_was_lost_says_it_may_have_been_written_and_runs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+        super::super::faulty_db_tests::with_db_faults(
+            dir.path(),
+            "trial",
+            &vars,
+            std::sync::Arc::new(|_: &str| false),
+            super::super::faulty_db_tests::lose_once("insert into revocations"),
+            None,
+            |ctl| async move {
+                seed(&ctl).await;
+                let err = revoke(&ctl, "d_x", None, false)
+                    .await
+                    .expect_err("the answer was lost");
+                let text = format!("{err:#}");
+                assert!(text.contains("may have been written"), "{text}");
+                assert_eq!(
+                    count(&ctl, LIVE_KEYS).await,
+                    0,
+                    "the stand-in did apply it, as the text says it may"
+                );
+                let done = revoke(&ctl, "d_x", None, false).await.unwrap();
+                assert_eq!(done.result["revoked"], json!(true));
+                assert_eq!(
+                    count(
+                        &ctl,
+                        "from revocations where drive = 'd_x' and member is null"
+                    )
+                    .await,
+                    2,
+                    "a second revocation row harms nothing"
+                );
+            },
+        );
     }
 }
