@@ -130,7 +130,7 @@ fn take_requests() -> Vec<HealthRequest> {
 }
 
 /// [`take_requests`] of the request directory `dir`.
-fn take_requests_in(dir: &Path) -> Vec<HealthRequest> {
+pub(crate) fn take_requests_in(dir: &Path) -> Vec<HealthRequest> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -166,7 +166,12 @@ fn take_requests_in(dir: &Path) -> Vec<HealthRequest> {
 /// Leaves the reading for s3d: written whole (a temporary file renamed), readable by all, in
 /// root's directory.
 fn write(label: &str, h: &azlin_proto::disklife::health::DiskHealth) {
-    let path = Path::new(HEALTH_DIR).join(format!("{label}.json"));
+    write_in(Path::new(HEALTH_DIR), label, h);
+}
+
+/// [`write`] into the readings directory `dir`.
+pub(crate) fn write_in(dir: &Path, label: &str, h: &azlin_proto::disklife::health::DiskHealth) {
+    let path = dir.join(format!("{label}.json"));
     let res = serde_json::to_vec(h)
         .map_err(std::io::Error::other)
         .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));

@@ -182,7 +182,16 @@ async fn start_format(
     })
     .await
     .ok_or((500, "the blank disks could not be listed".to_string()))?;
-    let used: Vec<String> = node.store.disks().iter().map(|d| d.label.clone()).collect();
+    // the labels of the disks s3d has open AND those init finds on the node: a disk whose format
+    // was cut off carries one and mounts as nothing (REVIEW28 B7-15)
+    let open: Vec<String> = node.store.disks().iter().map(|d| d.label.clone()).collect();
+    let used = super::health::labels_in_use(
+        &open,
+        blocking(super::inventory::labels_answer)
+            .await
+            .flatten()
+            .as_ref(),
+    );
     let (dev, label, tag) = format_plan(
         &blank,
         req,

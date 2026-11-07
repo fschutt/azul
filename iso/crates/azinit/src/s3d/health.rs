@@ -55,6 +55,56 @@ pub struct BlankList {
     pub rescan: String,
 }
 
+/// init's list of the data labels it finds on the node's disks, in [`HEALTH_DIR`]: every disk that
+/// carries one, mounted or not (REVIEW28 B7-15).
+pub const LABELS_FILE: &str = crate::contract::files::LABELS;
+
+/// [`LABELS_FILE`]'s content: a cut-off format leaves a disk with a superblock and no file system to
+/// mount, which s3d does not know (it opens only what init mounted) and which s3d would give the
+/// same label to every later format. init lists such a disk here, and s3d gives a new disk none of
+/// the labels listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LabelsAnswer {
+    /// When init looked.
+    pub at: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+    /// The disks that carry a data label.
+    pub disks: Vec<LabeledDisk>,
+}
+
+/// One disk that carries a data label.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LabeledDisk {
+    /// Its kernel name (`sdm`).
+    pub dev: String,
+    /// The XFS label it carries.
+    pub label: String,
+    pub state: LabelState,
+}
+
+/// What init made of a disk that carries a data label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LabelState {
+    /// Mounted at `/data/<label>`.
+    Mounted,
+    /// The only disk with the label, and not mounted: no file system to mount, or the mount failed.
+    Unmounted,
+    /// Another device carries the label too: neither is mounted.
+    Doubled,
+}
+
+/// The labels a new data disk may not take: those of the disks s3d has open and those init finds
+/// on the node (`init`: its list, none when init made none - an older init, or process mode).
+pub fn labels_in_use(open: &[String], init: Option<&LabelsAnswer>) -> Vec<String> {
+    let mut used: Vec<String> = open.to_vec();
+    for d in init.into_iter().flat_map(|a| a.disks.iter()) {
+        if !used.contains(&d.label) {
+            used.push(d.label.clone());
+        }
+    }
+    used
+}
+
 /// How init's format of a blank disk ended, as [`format_answer_path`] holds it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FormatAnswer {
@@ -76,7 +126,12 @@ pub fn next_data_label(used: &[String]) -> Option<String> {
 
 /// Where init answers s3d's request to format `disk`.
 pub fn format_answer_path(disk: &str) -> PathBuf {
-    Path::new(HEALTH_DIR).join(format!("format-{disk}.json"))
+    format_answer_path_in(Path::new(HEALTH_DIR), disk)
+}
+
+/// [`format_answer_path`] in the readings directory `dir`.
+pub fn format_answer_path_in(dir: &Path, disk: &str) -> PathBuf {
+    dir.join(format!("format-{disk}.json"))
 }
 
 /// What s3d asks init to do with one data disk.

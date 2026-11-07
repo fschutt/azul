@@ -261,7 +261,34 @@ pub(crate) fn data_disk(
 /// init's newest list of blank disks ([`super::health::BLANK_FILE`]); none in process mode or
 /// before init looked.
 pub fn blank_list() -> Option<super::health::BlankList> {
-    let path = Path::new(super::health::HEALTH_DIR).join(super::health::BLANK_FILE);
+    blank_list_in(Path::new(super::health::HEALTH_DIR))
+}
+
+/// [`blank_list`] in the readings directory `dir`.
+pub fn blank_list_in(dir: &Path) -> Option<super::health::BlankList> {
+    let path = dir.join(super::health::BLANK_FILE);
+    let raw = match crate::util::safe_fs::read_regular(&path, 64 * 1024) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            log::warn!(target: "azlin::inventory", "{}: {e}", path.display());
+            return None;
+        }
+    };
+    serde_json::from_slice(&raw)
+        .map_err(|e| log::warn!(target: "azlin::inventory", "{}: {e}", path.display()))
+        .ok()
+}
+
+/// init's newest list of the data labels on the node's disks ([`super::health::LABELS_FILE`]);
+/// none in process mode, before init looked and under an init that does not make one.
+pub fn labels_answer() -> Option<super::health::LabelsAnswer> {
+    labels_answer_in(Path::new(super::health::HEALTH_DIR))
+}
+
+/// [`labels_answer`] in the readings directory `dir`.
+pub fn labels_answer_in(dir: &Path) -> Option<super::health::LabelsAnswer> {
+    let path = dir.join(super::health::LABELS_FILE);
     let raw = match crate::util::safe_fs::read_regular(&path, 64 * 1024) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,

@@ -280,3 +280,73 @@ fn b7_16_no_code_of_init_flushes_every_disk_but_the_shutdown() {
     let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// REVIEW28 X-AR4-27: four full passes over every block device ran in one boot (the ESP, the data
+/// disks, the metadata SSD, the blank list), each with its own bounded calls. The devices are read
+/// in one place now, `Census::take_of` (one bounded call per device, keyed), and everything init
+/// wants to know comes out of its answer: the reader of a device's bytes (`read_at`) and of a
+/// disk's two ends (`ends_are_blank`) are called by `census.rs` alone, and no pass of the old kind
+/// (`probe_labels`, `find_fat_labels`, `probe_data_labels`) is left.
+#[test]
+fn x_ar4_27_the_devices_are_read_in_one_place() {
+    let needles = vec![
+        Needle::text(
+            "read_at(",
+            &["let s = disks::read_at(name, 0, 512)?;"],
+            &["let s = safe_fs::read_regular(p, 512)?;"],
+        ),
+        Needle::text(
+            "ends_are_blank(",
+            &["super::format::ends_are_blank(name)"],
+            &["parse::disk_is_blank(&h, &t)"],
+        ),
+        Needle::text(
+            "probe_labels(",
+            &["let all = probe_labels(&devs, xfs_label, limit);"],
+            &["let all = census.xfs_labels();"],
+        ),
+        Needle::text(
+            "find_fat_labels(",
+            &["let esps = find_fat_labels(\"AZLINESP\");"],
+            &["let esps = census.fat_volumes(\"AZLINESP\");"],
+        ),
+        Needle::text(
+            "probe_data_labels(",
+            &["let used = probe_data_labels();"],
+            &["let used = census.data_labels();"],
+        ),
+    ];
+    gate::self_test(&needles);
+    let files: Vec<_> = gate::files(&ROOTS)
+        .into_iter()
+        .filter(|f| f.rel.starts_with("iso/crates/azinit/src/init/"))
+        .collect();
+    let allows = [
+        Allow::exactly(
+            "iso/crates/azinit/src/init/disks.rs",
+            "read_at(",
+            1,
+            "the definition: a read of bytes of one device, called by the census only",
+        ),
+        Allow::exactly(
+            "iso/crates/azinit/src/init/census.rs",
+            "read_at(",
+            1,
+            "the census: the first sector of each device",
+        ),
+        Allow::exactly(
+            "iso/crates/azinit/src/init/format.rs",
+            "ends_are_blank(",
+            1,
+            "the definition: both ends of a whole disk, called by the census only",
+        ),
+        Allow::exactly(
+            "iso/crates/azinit/src/init/census.rs",
+            "ends_are_blank(",
+            1,
+            "the census: a whole disk whose first sector is zero",
+        ),
+    ];
+    let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

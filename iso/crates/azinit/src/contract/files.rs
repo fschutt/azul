@@ -25,6 +25,9 @@ pub const DISK_REQUESTS: &str = "/run/azlin/disks";
 pub const HEALTH_DIR: &str = "/run/azlin/health";
 /// The list of the whole disks that read blank, in [`HEALTH_DIR`].
 pub const BLANK_DISKS: &str = "blank-disks.json";
+/// The data labels init finds on the node's disks, mounted or not, in [`HEALTH_DIR`]: s3d gives a
+/// new disk none of them (REVIEW28 B7-15).
+pub const LABELS: &str = "labels.json";
 /// s3d's requests to change node.toml; init answers each with `<id>.done` or `<id>.failed`.
 pub const CONFIG_DIR: &str = "/run/azlin/config";
 /// The block's peers s3d leaves for the node firewall, and the file in it.

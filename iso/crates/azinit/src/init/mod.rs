@@ -26,6 +26,7 @@
     )
 )]
 
+pub mod census;
 pub mod config;
 pub mod disks;
 pub mod firewall;

@@ -648,6 +648,7 @@ async fn init_rescan() {
             .flatten()
             .is_some_and(|l| l.rescan == token);
         if answered {
+            report_unmountable().await;
             return;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -655,6 +656,34 @@ async fn init_rescan() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Says each disk init lists as carrying a data label and not mounted (REVIEW28 B7-15): a format
+/// that was cut off leaves one, with a superblock and no file system. An event the operator sees;
+/// its label is not given to a new disk ([`super::health::labels_in_use`]), and the disk is wiped
+/// outside the node to be used again.
+async fn report_unmountable() {
+    let Some(answer) = tokio::task::spawn_blocking(super::inventory::labels_answer)
+        .await
+        // policy: a reading that does not come back is no report; the next rescan looks again
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    for d in answer
+        .disks
+        .iter()
+        .filter(|d| d.state != super::health::LabelState::Mounted)
+    {
+        super::status::status_event(
+            azlin_proto::events::EventKind::Disk,
+            format!(
+                "/dev/{} carries the label {} and init does not mount it ({:?}): no file system to mount (a format that was cut off?) or a second device with the label; no new disk is given that label; wipe the disk outside the node to use it again",
+                d.dev, d.label, d.state
+            ),
+        );
     }
 }
 

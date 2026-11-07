@@ -12,6 +12,7 @@ use rustix::mount::MountFlags;
 
 use azlin_proto::node_toml::labels;
 
+use super::census::Census;
 use super::sys::Bounded;
 use super::{parse, sys};
 use crate::contract::requests::{InitRequest, Refused, CONTENT_MAX};
@@ -38,22 +39,13 @@ pub fn block_devices() -> Vec<String> {
     out
 }
 
-fn read_at(dev: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+/// `len` bytes of the device `dev` at `offset`; none when it does not open or does not read.
+pub(super) fn read_at(dev: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
     let mut f = std::fs::File::open(format!("/dev/{dev}")).ok()?;
     f.seek(SeekFrom::Start(offset)).ok()?;
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf).ok()?;
     Some(buf)
-}
-
-/// The XFS label (`sb_fname`, 12 bytes at offset 108 of the superblock) of a device, if it holds XFS.
-pub fn xfs_label(dev: &str) -> Option<String> {
-    parse::xfs_label(&read_at(dev, 0, 512)?)
-}
-
-/// The FAT volume label from the boot sector (FAT12/16 at 43, FAT32 at 71), trimmed.
-pub fn fat_label(dev: &str) -> Option<String> {
-    parse::fat_label(&read_at(dev, 0, 512)?)
 }
 
 /// The key of every bounded call that reads or writes the device `dev`: a device that hangs costs
@@ -67,58 +59,10 @@ fn mount_key(what: &str, target: &str) -> String {
     format!("{what}:{target}")
 }
 
-/// Runs `probe` on each device and returns `(device, label)` for those that have a label. A dying
-/// disk can block a read in the kernel for a long time, so a device that does not answer within
-/// `limit` is skipped with a warning.
-pub fn probe_labels(
-    devs: &[String],
-    probe: fn(&str) -> Option<String>,
-    limit: std::time::Duration,
-) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for d in devs {
-        super::watchdog::alive();
-        let dev = d.clone();
-        match sys::run_bounded(&device_key(d), "probe", limit, move || probe(&dev)) {
-            Bounded::Done(Some(label)) => out.push((d.clone(), label)),
-            Bounded::Done(None) => {}
-            other => {
-                if let Some(said) = other.unanswered(&format!("the read of /dev/{d}"), limit) {
-                    initwarn!("{said}; skipped");
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The data labels the disks carry now, mounted or not: a new disk's label must be none of them.
-pub fn probe_data_labels() -> Vec<String> {
-    probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
-        .into_iter()
-        .map(|(_, label)| label)
-        .filter(|l| parse::valid_data_label(l))
-        .collect()
-}
-
 /// How long one superblock read may take.
-const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+const PROBE_LIMIT: std::time::Duration = super::census::PROBE_LIMIT;
 /// How long one XFS mount (log recovery included) may take.
 const MOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
-
-pub fn find_fat_label(label: &str) -> Option<String> {
-    find_fat_labels(label).into_iter().next()
-}
-
-/// Every FAT volume labelled `label`, as `/dev/...` paths. There can be several, because the ESP is
-/// copied to every disk.
-pub fn find_fat_labels(label: &str) -> Vec<String> {
-    probe_labels(&block_devices(), fat_label, PROBE_LIMIT)
-        .into_iter()
-        .filter(|(_, l)| l == label)
-        .map(|(d, _)| format!("/dev/{d}"))
-        .collect()
-}
 
 /// The device mounted at `target`, from `/proc/self/mounts`.
 pub fn mounted_source(target: &str) -> Option<String> {
@@ -198,13 +142,20 @@ pub fn data_mount_options(returning: bool) -> &'static str {
 }
 
 /// [`mount_data`], with the labels in `returning` mounted as disks that come back
-/// ([`data_mount_options`]).
+/// ([`data_mount_options`]). It looks at the devices once ([`Census`]); a caller that has a census
+/// of its own mounts from it ([`mount_data_from`]).
 pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
+    mount_data_from(&Census::take(), uid, returning)
+}
+
+/// [`mount_data_returning`] from the devices `census` looked at.
+pub fn mount_data_from(census: &Census, uid: u32, returning: &[String]) -> Vec<String> {
     let mut mounts = Vec::new();
     if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {
         initwarn!("{DATA_ROOT}: {e}");
     }
-    let found: Vec<(String, String)> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
+    let found: Vec<(String, String)> = census
+        .xfs_labels()
         .into_iter()
         .filter_map(|(d, label)| {
             if !label.starts_with(labels::DATA_PREFIX) {
@@ -315,15 +266,16 @@ pub const META_LABEL: &str = azlin_proto::node_toml::META_LABEL;
 /// The mount point, or none (no SSD, or it did not mount: s3d then keeps the metadata on the
 /// data disks, mirrored, and says so).
 pub fn mount_meta(uid: u32) -> Option<String> {
+    mount_meta_from(&Census::take(), uid)
+}
+
+/// [`mount_meta`] from the devices `census` looked at.
+pub fn mount_meta_from(census: &Census, uid: u32) -> Option<String> {
     let target = azlin_proto::node_toml::META_MOUNT.to_string();
     if is_mounted(&target) == Some(true) {
         return Some(target);
     }
-    let found: Vec<String> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
-        .into_iter()
-        .filter(|(_, label)| label == META_LABEL)
-        .map(|(dev, _)| dev)
-        .collect();
+    let found = census.meta_devices();
     mount_meta_at(&target, &found, uid, |dev, at| {
         super::watchdog::alive();
         let key = mount_key("mount", at);
@@ -392,11 +344,14 @@ pub fn mounted_data_dirs() -> Option<Vec<String>> {
 /// The disk work of the boot, one job of the disk worker: mounts the data disks and the metadata
 /// SSD, lists the blank disks, and gives the log ring its disk. The data disks mounted afterwards.
 pub fn boot(uid: u32) -> Vec<String> {
-    mount_data(uid);
+    // one look at the devices serves every step below
+    let census = Census::take();
+    mount_data_from(&census, uid, &[]);
     // the metadata SSD by its label (R01): node.toml's [meta] dir, never a data disk
-    mount_meta(uid);
+    mount_meta_from(&census, uid);
     // what s3d may offer the operator to format: disks that arrived without a file system
-    super::format::publish_blank("");
+    super::format::publish_blank_from(&census, "");
+    publish_labels(&census);
     let Some(dirs) = mounted_data_dirs() else {
         initwarn!("/proc/self/mounts does not read: which data disks are mounted is not known");
         return Vec::new();
@@ -409,6 +364,56 @@ pub fn boot(uid: u32) -> Vec<String> {
         initwarn!("no azlin-data* filesystem found; s3d will run without disks");
     }
     dirs
+}
+
+/// Tells s3d which data labels the node carries ([`crate::s3d::health::LABELS_FILE`]): every label
+/// `census` found, mounted or not, so a new disk is never given the label of one that is there and
+/// does not mount (a format that was cut off, REVIEW28 B7-15). A disk that carries a label and does
+/// not mount is said. Mounted is judged from the kernel's table after the mounts.
+pub fn publish_labels(census: &Census) {
+    let Some(mounted) = mounted_data_dirs() else {
+        initwarn!("/proc/self/mounts does not read: the labels of the node are not listed");
+        return;
+    };
+    publish_labels_into(
+        Path::new(crate::s3d::health::HEALTH_DIR),
+        census,
+        &mounted,
+        azlin_proto::units::UnixSecs::new(crate::util::now()),
+    );
+}
+
+/// [`publish_labels`] into the readings directory `dir`, with `mounted` the data disks mounted
+/// and `at` the time init looked.
+pub(crate) fn publish_labels_into(
+    dir: &Path,
+    census: &Census,
+    mounted: &[String],
+    at: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+) {
+    let answer = census.labels_answer(mounted, at);
+    for d in &answer.disks {
+        match d.state {
+            crate::s3d::health::LabelState::Mounted => {}
+            crate::s3d::health::LabelState::Unmounted => initwarn!(
+                "/dev/{} carries {} and is not mounted: no file system to mount (a format that was cut off?); the label is not given to another disk",
+                d.dev,
+                d.label
+            ),
+            crate::s3d::health::LabelState::Doubled => initwarn!(
+                "/dev/{} carries {}, as does another device: neither is mounted",
+                d.dev,
+                d.label
+            ),
+        }
+    }
+    let path = dir.join(crate::s3d::health::LABELS_FILE);
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| serde_json::to_vec(&answer).map_err(std::io::Error::other))
+        .and_then(|body| crate::util::durable::DurableFile::new(&path).replace(&body));
+    if let Err(e) = written {
+        initwarn!("{}: {e}", path.display());
+    }
 }
 
 /// Whether s3d left a request init acts on in the request directory (tmpfs: the main loop may
@@ -537,12 +542,16 @@ fn handle_requests_in(
                     .filter_map(|t| t.strip_prefix(&format!("{DATA_ROOT}/")))
                     .map(String::from)
                     .collect();
-                let new = mount_data_returning(uid, &returning);
+                let census = Census::take();
+                let new = mount_data_from(&census, uid, &returning);
                 initlog!("rescan: {} new disk(s)", new.len());
                 mounts.extend(new.iter().cloned());
                 added.extend(new);
+                // a metadata SSD that enumerated late is mounted too (REVIEW28 B7-6)
+                mount_meta_from(&census, uid);
                 // after the mounts: the answer tells s3d the new data disks are there to pick up
-                super::format::publish_blank(token);
+                publish_labels(&census);
+                super::format::publish_blank_from(&census, token);
             }
             Ok(InitRequest::Format { disk, label }) => formats.request(disk, label),
             Ok(InitRequest::Umount { label }) => {
@@ -798,14 +807,6 @@ mod tests {
         assert!(!mount_answers("/nonexistent-azlin-k5-8"));
     }
 
-    fn slow(dev: &str) -> Option<String> {
-        if dev == "sdb" {
-            // A dying disk: the read sleeps in the kernel.
-            std::thread::sleep(Duration::from_secs(30));
-        }
-        (dev != "sdd").then(|| format!("label-{dev}"))
-    }
-
     /// Shard reads are random: a read takes one needle, and the needles around it belong to other
     /// placement groups. Read-ahead past a few pages only reads what nobody asked for.
     #[test]
@@ -896,28 +897,6 @@ mod tests {
         assert!(data_mount_options(true).split(',').any(|o| o == "nouuid"));
         assert!(!data_mount_options(false).contains("nouuid"));
         assert!(data_mount_options(false).contains("logbsize=256k"));
-    }
-
-    #[test]
-    fn a_device_that_never_answers_is_skipped_and_the_others_are_read() {
-        let devs: Vec<String> = ["sda", "sdb", "sdc", "sdd"]
-            .iter()
-            .map(|d| d.to_string())
-            .collect();
-        let start = Instant::now();
-        let got = probe_labels(&devs, slow, Duration::from_millis(300));
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "waited {:?} for a disk that never answers",
-            start.elapsed()
-        );
-        assert_eq!(
-            got,
-            vec![
-                ("sda".to_string(), "label-sda".to_string()),
-                ("sdc".to_string(), "label-sdc".to_string())
-            ]
-        );
     }
 
     /// TESTREVIEW27 (DURABLE27): s3d writes its requests through a staging file renamed once

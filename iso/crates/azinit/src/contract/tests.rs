@@ -241,6 +241,134 @@ async fn exit_classes_pair() {
     assert_eq!(code_of(&wrapped), EX_TEMPFAIL);
 }
 
+// ---- health-dir: init's readings and answers for s3d -----------------------------------------
+
+/// The interface `health-dir` (REVIEW28 B7-15, X-AR4-27): the REAL producers in init (the disk
+/// health reader's file, the blank list, the labels of the node, the answer to a format) against
+/// the REAL readers in s3d (`HealthFiles::read`, `blank_list_in`, `labels_answer_in`, the answer
+/// read as `after_format` reads it), each in a directory of the test's own, and the request that
+/// goes the other way (`HealthFiles::request` against the reader's `take_requests_in`). The
+/// scenario is B7-15: a format cut off leaves a disk with the label `azlin-data5` and no file
+/// system; init lists it, and s3d gives the next disk `azlin-data6` where it gave `azlin-data5`
+/// again, to be refused by init every time. Mutation checks, written down and run by hand: name a
+/// file differently in one half (`{label}.jsn` in `smartd::write_in`), or leave the labels out of
+/// `labels_in_use`, and the test fails.
+#[cfg(target_os = "linux")]
+#[test]
+fn health_dir_pair() {
+    use crate::init::census::{Census, Probed, Seen};
+    use crate::s3d::health::{
+        format_answer_path_in, labels_in_use, next_data_label, FormatAnswer, HealthFiles,
+        HealthRequest, LabelState,
+    };
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let requests = tempfile::tempdir().expect("a temp dir");
+    // a node: data disks 0 to 4 mounted, a disk whose format was cut off, a blank disk
+    let p = |name: &str, seen: Seen| Probed {
+        name: name.into(),
+        whole: true,
+        seen,
+    };
+    let data = |label: &str| Seen::Read {
+        xfs: Some(label.into()),
+        fat: None,
+        blank: Some(false),
+    };
+    let mut devices: Vec<Probed> = (0..5)
+        .map(|n| {
+            p(
+                &format!("sd{}", (b'a' + n as u8) as char),
+                data(&format!("azlin-data{n}")),
+            )
+        })
+        .collect();
+    devices.push(p("sdm", data("azlin-data5")));
+    devices.push(p(
+        "sdn",
+        Seen::Read {
+            xfs: None,
+            fat: None,
+            blank: Some(true),
+        },
+    ));
+    let census = Census { devices };
+    let mounted: Vec<String> = (0..5).map(|n| format!("/data/azlin-data{n}")).collect();
+    let at = azlin_proto::units::UnixSecs::new(1_790_000_000);
+
+    // the labels of the node: init writes, s3d reads
+    crate::init::disks::publish_labels_into(dir.path(), &census, &mounted, at);
+    let answer = crate::s3d::inventory::labels_answer_in(dir.path()).expect("s3d reads the labels");
+    assert_eq!(answer.at, at);
+    assert_eq!(answer.disks.len(), 6);
+    let cut_off = answer
+        .disks
+        .iter()
+        .find(|d| d.label == "azlin-data5")
+        .expect("the cut-off disk is listed");
+    assert_eq!(
+        (cut_off.dev.as_str(), cut_off.state),
+        ("sdm", LabelState::Unmounted)
+    );
+    // B7-15: the next label, from what s3d has open and from what init lists
+    let open: Vec<String> = (0..5).map(|n| format!("azlin-data{n}")).collect();
+    assert_eq!(
+        next_data_label(&open).as_deref(),
+        Some("azlin-data5"),
+        "from the open disks alone: the label init refuses every time"
+    );
+    assert_eq!(
+        next_data_label(&labels_in_use(&open, Some(&answer))).as_deref(),
+        Some("azlin-data6")
+    );
+    assert_eq!(
+        labels_in_use(&open, None),
+        open,
+        "an init that lists nothing changes nothing"
+    );
+
+    // the blank disks, answering a rescan
+    crate::init::format::publish_blank_into(dir.path(), &census, "1790000000-1");
+    let blank = crate::s3d::inventory::blank_list_in(dir.path()).expect("s3d reads the blank list");
+    assert_eq!(blank.disks, ["sdn"]);
+    assert_eq!(blank.rescan, "1790000000-1");
+
+    // the answer to a format
+    crate::init::format::answer_in(dir.path(), "sdn", "azlin-data6", Some("not blank".into()));
+    let raw = crate::util::safe_fs::read_regular(&format_answer_path_in(dir.path(), "sdn"), 65536)
+        .expect("s3d reads init's answer");
+    let said: FormatAnswer = serde_json::from_slice(&raw).expect("a FormatAnswer");
+    assert_eq!(
+        (
+            said.disk.as_str(),
+            said.label.as_str(),
+            said.ok,
+            said.error.as_deref()
+        ),
+        ("sdn", "azlin-data6", false, Some("not blank"))
+    );
+
+    // a disk's reading, and the request for a fresh one
+    let reading = azlin_proto::disklife::health::DiskHealth {
+        label: "azlin-data3".into(),
+        dev: "sdd".into(),
+        ..Default::default()
+    };
+    crate::init::smartd::write_in(dir.path(), "azlin-data3", &reading);
+    let files = HealthFiles::at(dir.path(), requests.path());
+    match files.read(&dir.path().join("azlin-data3")) {
+        azlin_proto::outcome::Read::Found(h) => assert_eq!(h.dev, "sdd"),
+        other => panic!("s3d does not read init's reading: {other:?}"),
+    }
+    let ask = HealthRequest::ReadNow {
+        label: "azlin-data3".into(),
+    };
+    files.request(&ask).expect("s3d leaves the request");
+    assert_eq!(
+        crate::init::smartd::take_requests_in(requests.path()),
+        [ask]
+    );
+}
+
 // ---- admin-from: the one rule of the admin port's ranges ---------------------------------------
 
 /// The interface `admin-from` (REVIEW28 B2-4, C2-6; ARCH28 RF21, AR4-1 step 6): the REAL producer
@@ -370,6 +498,7 @@ fn the_names_under_run_azlin_are_the_ones_the_image_has_always_used() {
         (files::NET_STATUS, "/run/azlin/netx.json"),
         (next::DIR, "/run/azlin/next"),
         (files::BLANK_DISKS, "blank-disks.json"),
+        (files::LABELS, "labels.json"),
         (next::READY, "ready"),
         (next::FAILED, "failed"),
         (next::KERNEL, "kernel"),

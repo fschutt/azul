@@ -16,16 +16,15 @@ use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::labels::{DataLabel, DiskName};
 
+use super::census::Census;
 use super::parse;
-use crate::s3d::health::{format_answer_path, BlankList, FormatAnswer, BLANK_FILE, HEALTH_DIR};
+use crate::s3d::health::{format_answer_path_in, BlankList, FormatAnswer, BLANK_FILE, HEALTH_DIR};
 use crate::{initlog, initwarn};
 
 /// The image's mkfs.xfs (static, in the initramfs).
 pub const MKFS: &str = "/sbin/mkfs.xfs";
 /// The longest one mkfs may run: a 24 TB disk formats in seconds without the discard (`-K`).
 const FORMAT_LIMIT: Duration = Duration::from_secs(600);
-/// How long reading one disk's head may take before the disk counts as not blank.
-const HEAD_LIMIT: Duration = Duration::from_secs(10);
 /// Formats running at once: the disks of one hot-swap, at most.
 const MAX_RUNNING: usize = 4;
 
@@ -51,17 +50,11 @@ fn blank_ends(dev: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((head, tail))
 }
 
-/// Whether the whole disk `dev` reads blank now: both its ends read within [`HEAD_LIMIT`], all
-/// zero ([`parse::disk_is_blank`]).
-fn reads_blank(dev: &str) -> bool {
-    let d = dev.to_string();
-    let ends = super::sys::run_bounded(
-        &super::disks::device_key(dev),
-        "blank",
-        HEAD_LIMIT,
-        move || blank_ends(&d),
-    );
-    matches!(ends, super::sys::Bounded::Done(Some((h, t))) if parse::disk_is_blank(&h, &t))
+/// Whether both ends of the whole disk `dev` read all zero ([`parse::disk_is_blank`]); none when an
+/// end does not read. The census calls it for a disk whose first sector is zero already.
+pub(super) fn ends_are_blank(dev: &str) -> Option<bool> {
+    let (head, tail) = blank_ends(dev)?;
+    Some(parse::disk_is_blank(&head, &tail))
 }
 
 /// The arguments of mkfs.xfs for `disk` as `label`: quiet, no discard (`-K`: a 24 TB disk formats in
@@ -76,26 +69,21 @@ pub fn mkfs_args(disk: &str, label: &str) -> Vec<String> {
         .collect()
 }
 
-/// The whole disks that read blank. A disk in use (mounted, partitioned, a file system) has a
-/// signature at its start, so its head is never all zero.
-pub fn blank_disks() -> Vec<String> {
-    super::disks::block_devices()
-        .into_iter()
-        .filter(|d| parse::whole_disk_name(d))
-        .filter(|d| reads_blank(d))
-        .collect()
+/// Writes [`BLANK_FILE`] for s3d: the whole disks `census` found blank, answering the rescan
+/// request `rescan` held (empty when no rescan asked for it).
+pub fn publish_blank_from(census: &Census, rescan: &str) {
+    publish_blank_into(Path::new(HEALTH_DIR), census, rescan);
 }
 
-/// Writes [`BLANK_FILE`] for s3d: what [`blank_disks`] finds now, answering the rescan request
-/// `rescan` held (empty when no rescan asked for it).
-pub fn publish_blank(rescan: &str) {
+/// [`publish_blank_from`] into the readings directory `dir`.
+pub(crate) fn publish_blank_into(dir: &Path, census: &Census, rescan: &str) {
     let list = BlankList {
         at: crate::util::now(),
-        disks: blank_disks(),
+        disks: census.blank_disks(),
         rescan: rescan.to_string(),
     };
-    let path = Path::new(HEALTH_DIR).join(BLANK_FILE);
-    let res = std::fs::create_dir_all(HEALTH_DIR)
+    let path = dir.join(BLANK_FILE);
+    let res = std::fs::create_dir_all(dir)
         .and_then(|_| serde_json::to_vec(&list).map_err(std::io::Error::other))
         .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
     if let Err(e) = res {
@@ -103,7 +91,17 @@ pub fn publish_blank(rescan: &str) {
     }
 }
 
+/// [`publish_blank_from`] a look at the devices now.
+pub fn publish_blank(rescan: &str) {
+    publish_blank_from(&Census::take(), rescan);
+}
+
 fn answer(disk: &str, label: &str, error: Option<String>) {
+    answer_in(Path::new(HEALTH_DIR), disk, label, error);
+}
+
+/// [`answer`] into the readings directory `dir`.
+pub(crate) fn answer_in(dir: &Path, disk: &str, label: &str, error: Option<String>) {
     let a = FormatAnswer {
         disk: disk.to_string(),
         label: label.to_string(),
@@ -111,7 +109,7 @@ fn answer(disk: &str, label: &str, error: Option<String>) {
         error,
         at: crate::util::now(),
     };
-    let path = format_answer_path(disk);
+    let path = format_answer_path_in(dir, disk);
     let res = serde_json::to_vec(&a)
         .map_err(std::io::Error::other)
         .and_then(|b| crate::util::durable::DurableFile::new(&path).replace(&b));
@@ -122,10 +120,9 @@ fn answer(disk: &str, label: &str, error: Option<String>) {
 
 /// What a format request reads and starts: the system's ([`System`]), a fake in the tests.
 trait Host {
-    /// The data labels the disks carry now.
-    fn data_labels(&self) -> Vec<String>;
-    /// The whole disks that read blank now.
-    fn blank_disks(&self) -> Vec<String>;
+    /// One look at the node's devices: the data labels the disks carry (mounted or not) and the
+    /// whole disks that read blank now.
+    fn look(&self) -> (Vec<String>, Vec<String>);
     /// Starts mkfs of `disk` as `label`: its pid.
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32>;
     /// The answer s3d waits for (`error` none: formatted).
@@ -136,12 +133,9 @@ trait Host {
 struct System;
 
 impl Host for System {
-    fn data_labels(&self) -> Vec<String> {
-        super::disks::probe_data_labels()
-    }
-
-    fn blank_disks(&self) -> Vec<String> {
-        blank_disks()
+    fn look(&self) -> (Vec<String>, Vec<String>) {
+        let census = Census::take();
+        (census.data_labels(), census.blank_disks())
     }
 
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
@@ -210,12 +204,13 @@ impl Formats {
                 return;
             }
         }
-        if host.data_labels().contains(&label) {
+        // one look at the devices, now: nothing written since the list was made is formatted
+        let (labelled, blank) = host.look();
+        if labelled.contains(&label) {
             refuse(format!("another disk is labelled {label}"));
             return;
         }
-        // blank right now, not only when the list was made: nothing written since is formatted
-        if !host.blank_disks().contains(&disk) {
+        if !blank.contains(&disk) {
             refuse(
                 "it is not blank (a partition table, a file system or data at its start)".into(),
             );
@@ -255,7 +250,9 @@ impl Formats {
             );
             return Vec::new();
         }
-        let mounts = super::disks::mount_data(uid);
+        // one look at the devices serves the mount, the labels and the blank list
+        let census = Census::take();
+        let mounts = super::disks::mount_data_from(&census, uid, &[]);
         let target = format!("{}/{}", super::disks::DATA_ROOT, r.label);
         if mounts.contains(&target) {
             initlog!("/dev/{} formatted as {} and mounted", r.disk, r.label);
@@ -267,7 +264,8 @@ impl Formats {
                 Some(format!("formatted, but {target} did not mount")),
             );
         }
-        publish_blank("");
+        super::disks::publish_labels(&census);
+        publish_blank_from(&census, "");
         mounts
     }
 
@@ -303,12 +301,8 @@ mod tests {
     }
 
     impl Host for Fake {
-        fn data_labels(&self) -> Vec<String> {
-            self.labels.clone()
-        }
-
-        fn blank_disks(&self) -> Vec<String> {
-            self.blank.clone()
+        fn look(&self) -> (Vec<String>, Vec<String>) {
+            (self.labels.clone(), self.blank.clone())
         }
 
         fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {

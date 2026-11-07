@@ -170,7 +170,6 @@ pub const INTERFACES: &[Interface] = &[
 /// a pair test that exists but is still listed here fails `every_interface_names_a_test_that_exists`.
 pub const PAIR_TESTS_TODO: &[(&str, &str)] = &[
     ("next-dir", "B30-N-INIT"),
-    ("health-dir", "B30-N-INIT"),
     ("config-dir", "B30-N-INIT"),
     ("firewall-peers", "B30-N-INIT"),
     ("node-toml", "B30-N-INIT"),
