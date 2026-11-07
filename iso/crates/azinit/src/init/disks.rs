@@ -380,19 +380,70 @@ fn mount_meta_at<E: std::fmt::Display>(
     }
 }
 
+/// The data disks mounted now at `/data/<label>`, from the kernel's mount table, in label order;
+/// none when the table does not read: a caller never takes that for "nothing is mounted".
+pub fn mounted_data_dirs() -> Option<Vec<String>> {
+    std::fs::read_to_string("/proc/self/mounts")
+        // policy: none says the table did not read; a caller never takes that for "nothing mounted"
+        .ok()
+        .map(|table| parse::data_mounts(&table))
+}
+
+/// The disk work of the boot, one job of the disk worker: mounts the data disks and the metadata
+/// SSD, lists the blank disks, and gives the log ring its disk. The data disks mounted afterwards.
+pub fn boot(uid: u32) -> Vec<String> {
+    mount_data(uid);
+    // the metadata SSD by its label (R01): node.toml's [meta] dir, never a data disk
+    mount_meta(uid);
+    // what s3d may offer the operator to format: disks that arrived without a file system
+    super::format::publish_blank("");
+    let Some(dirs) = mounted_data_dirs() else {
+        initwarn!("/proc/self/mounts does not read: which data disks are mounted is not known");
+        return Vec::new();
+    };
+    if let Some(first) = dirs.first() {
+        super::ring::attach(first);
+        // A panic of an earlier boot's init (the abort after its third run) sits in the disk ring.
+        super::ring::report_panics(&Path::new(first).join(super::ring::DISK_DIR));
+    } else {
+        initwarn!("no azlin-data* filesystem found; s3d will run without disks");
+    }
+    dirs
+}
+
+/// Whether s3d left a request init acts on in the request directory (tmpfs: the main loop may
+/// look): any file but the health reader's and a staged one. [`handle_requests`] acts on them.
+pub fn requests_waiting() -> bool {
+    requests_waiting_in(Path::new(crate::s3d::disks::REQUEST_DIR))
+}
+
+fn requests_waiting_in(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                !crate::s3d::health::is_health_request(&name)
+                    && !crate::util::durable::is_staging(&name)
+            })
+        })
+        // policy: a request directory that does not read has no request in it; the loop looks again
+        .unwrap_or(false)
+}
+
 /// Handles s3d's disk requests. s3d runs unprivileged and cannot mount, so it leaves a file in
 /// `/run/azlin/disks` named and filled as an [`InitRequest`] says (REVIEW28 X-AR4-2). `rescan`
 /// mounts disks that appeared since boot. `umount-<label>` unmounts a disk whose data s3d has moved
 /// away, so it can be pulled. `format-<disk>` starts a format. A file init has no request for, or
 /// one it cannot act on, is refused loudly (said, and in the boot status), never dropped silently.
 /// Returns the new mount points.
-pub fn handle_requests(
-    uid: u32,
-    mounts: &mut Vec<String>,
-    formats: &mut super::format::Formats,
-) -> Vec<String> {
+pub fn handle_requests(uid: u32, formats: &super::format::Formats) -> Vec<String> {
+    // the kernel's table says what is mounted; one that does not read is no reason to act
+    let Some(mut mounts) = mounted_data_dirs() else {
+        initwarn!("/proc/self/mounts does not read: s3d's disk requests wait");
+        return Vec::new();
+    };
     let dir = std::path::Path::new(crate::s3d::disks::REQUEST_DIR);
-    handle_requests_in(dir, uid, mounts, formats)
+    handle_requests_in(dir, uid, &mut mounts, formats)
 }
 
 /// The most request files one pass takes: s3d writes only a few at a time, and the bound keeps
@@ -468,7 +519,7 @@ fn handle_requests_in(
     dir: &std::path::Path,
     uid: u32,
     mounts: &mut Vec<String>,
-    formats: &mut super::format::Formats,
+    formats: &super::format::Formats,
 ) -> Vec<String> {
     let mut added = Vec::new();
     for pending in pending_in(dir) {
@@ -883,8 +934,8 @@ mod tests {
         let health = dir.path().join("health-azlin-data1");
         std::fs::write(&health, b"").unwrap();
         let mut mounts = vec![format!("{DATA_ROOT}/azlin-data3")];
-        let mut formats = super::super::format::Formats::default();
-        let added = handle_requests_in(dir.path(), 0, &mut mounts, &mut formats);
+        let formats = super::super::format::Formats::default();
+        let added = handle_requests_in(dir.path(), 0, &mut mounts, &formats);
         assert!(added.is_empty());
         assert!(staged.exists(), "a request still being written was taken");
         assert!(!whole.exists(), "a whole request was not taken");

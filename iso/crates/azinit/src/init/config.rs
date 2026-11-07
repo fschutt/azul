@@ -100,22 +100,36 @@ pub fn local() -> Option<(Source, String)> {
     }
 }
 
+/// Whether s3d asked for a node.toml change: a `.json` request in `/run/azlin/config` (tmpfs, so
+/// the main loop may look). The change itself is [`answer_node_toml_changes`], a job of the disk
+/// worker.
+pub fn changes_pending() -> bool {
+    changes_pending_in(std::path::Path::new(crate::s3d::admin::CONFIG_DIR))
+}
+
+/// [`changes_pending`] of the request directory `dir`.
+fn changes_pending_in(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "json"))
+        })
+        // policy: a request directory that does not read has no request in it; the loop looks again
+        .unwrap_or(false)
+}
+
 /// Applies the node.toml changes s3d asked for. s3d leaves each request as a JSON file in
 /// `/run/azlin/config/`. init writes the change into `azlin/node.toml` on every ESP, so all disks
 /// boot with the same file, and into `/run/azlin/node.toml`, which s3d reads. When node.toml did
 /// not come from an ESP there is nowhere to keep a change, so every request is refused.
 ///
 /// The booted ESP is read-write only while this runs. The ESPs of the other disks are mounted on
-/// the side and unmounted again.
+/// the side and unmounted again. It runs on the disk worker, never on init's main thread: the
+/// remount, the writes and the flush of the ESP can wait for a dying disk (REVIEW28 B7-16,
+/// X-AR4-26).
 pub fn answer_node_toml_changes(source: Option<Source>) {
     let dir = std::path::Path::new(crate::s3d::admin::CONFIG_DIR);
-    let pending = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .any(|e| e.path().extension().is_some_and(|x| x == "json"))
-        })
-        .unwrap_or(false);
-    if !pending {
+    if !changes_pending_in(dir) {
         return;
     }
     sweep_non_regular(dir);
@@ -186,8 +200,12 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
             super::NODE_TOML
         );
     }
-    super::sys::sync();
+    // each side ESP is flushed alone before it goes (the booted one is, when the hold is dropped):
+    // the files are fsynced already, and a flush of every disk waits for the dead one
     for at in side {
+        if let Err(e) = super::sys::syncfs(&at) {
+            crate::initwarn!("{at}: flush: {e}");
+        }
         if let Err(e) = super::sys::umount(&at) {
             crate::initwarn!("umount {at}: {e}");
         }

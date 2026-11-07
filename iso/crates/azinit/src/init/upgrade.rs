@@ -98,6 +98,8 @@ pub struct EspRw {
     /// Remounts the ESP read-write (`true`) or read-only (`false`): [`remount`] for [`ESP`], a fake
     /// in the tests.
     remount: fn(bool) -> std::io::Result<()>,
+    /// Flushes the ESP's file system when the last holder lets go: [`esp_flush`], a fake in the tests.
+    flush: fn() -> std::io::Result<()>,
 }
 
 /// A hold of the ESP read-write; dropping it lets go.
@@ -108,9 +110,18 @@ pub struct EspHold<'a> {
 
 impl EspRw {
     pub const fn new(remount: fn(bool) -> std::io::Result<()>) -> EspRw {
+        EspRw::with_flush(remount, esp_flush)
+    }
+
+    /// [`EspRw::new`] with the flush of its own.
+    pub const fn with_flush(
+        remount: fn(bool) -> std::io::Result<()>,
+        flush: fn() -> std::io::Result<()>,
+    ) -> EspRw {
         EspRw {
             state: std::sync::Mutex::new((0, false)),
             remount,
+            flush,
         }
     }
 
@@ -136,8 +147,11 @@ impl EspRw {
         if st.0 > 0 || !st.1 {
             return;
         }
-        // The last holder left: sync what was written, then go read-only.
-        sys::sync();
+        // The last holder left: flush the ESP's file system - not every disk's (a disk that cannot
+        // flush held PID 1 for good, REVIEW28 B7-16) - then go read-only.
+        if let Err(e) = (self.flush)() {
+            initwarn!("the ESP did not flush: {e}");
+        }
         match (self.remount)(false) {
             Ok(()) => st.1 = false,
             Err(e) => initwarn!("the ESP stays read-write (tried again at the next release): {e}"),
@@ -151,8 +165,18 @@ impl Drop for EspHold<'_> {
     }
 }
 
-/// The ESP of this node (`/boot/esp`): hold it to write it.
+/// The ESP of this node (`/boot/esp`): hold it to write it. The holders run on the disk worker
+/// (`init::worker`) or on the promotion thread, never on init's main thread.
 pub static ESP: EspRw = EspRw::new(remount);
+
+/// Flushes the file system of the ESP's mount, and only it ([`sys::syncfs`]). No ESP mounted (a
+/// direct kernel boot) is nothing to flush.
+fn esp_flush() -> std::io::Result<()> {
+    match sys::syncfs(ESP_MOUNT) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
 
 /// The mounted ESP read-write (`true`) or read-only again (`false`); only through [`ESP`].
 fn remount(rw: bool) -> std::io::Result<()> {
@@ -1342,6 +1366,41 @@ mod tests {
         drop(ESP_TEST.hold().unwrap());
         drop(ESP_TEST.hold().unwrap());
         assert_eq!(*CALLS.lock().unwrap(), vec![true, false, false]);
+    }
+
+    static FLUSHES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+    fn flush_and_remount(rw: bool) -> std::io::Result<()> {
+        FLUSHES
+            .lock()
+            .unwrap()
+            .push(if rw { "remount rw" } else { "remount ro" });
+        Ok(())
+    }
+
+    fn flush_esp_alone() -> std::io::Result<()> {
+        FLUSHES.lock().unwrap().push("flush the ESP");
+        Ok(())
+    }
+
+    /// REVIEW28 B7-16: the last holder of the ESP flushed with the global sync(2), which waits for
+    /// every mounted disk, and one that cannot flush held it for good. It flushes the ESP's file
+    /// system alone now, once, after the last holder and before the read-only remount - and not at
+    /// a holder that leaves while another writes. Mutation check, written down and run by hand: put
+    /// the global flush back in `release` and the flush of the ESP alone is not called.
+    #[test]
+    fn b7_16_the_last_holder_flushes_the_esp_alone_then_goes_read_only() {
+        static ESP_FLUSH: EspRw = EspRw::with_flush(flush_and_remount, flush_esp_alone);
+        FLUSHES.lock().unwrap().clear();
+        let a = ESP_FLUSH.hold().unwrap();
+        let b = ESP_FLUSH.hold().unwrap();
+        drop(a);
+        assert_eq!(*FLUSHES.lock().unwrap(), ["remount rw"], "a writer is left");
+        drop(b);
+        assert_eq!(
+            *FLUSHES.lock().unwrap(),
+            ["remount rw", "flush the ESP", "remount ro"]
+        );
     }
 
     fn key() -> (ed25519_dalek::SigningKey, String) {

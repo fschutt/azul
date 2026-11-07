@@ -45,9 +45,11 @@ pub fn umount(target: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Flushes every file system. Only the shutdown calls this (through [`run_unpooled`]): a flush of
-/// one mount is [`syncfs`].
-pub fn sync() {
+/// Flushes every file system. Only the shutdown calls this (through [`sync_all`] and
+/// [`run_unpooled`]): a flush of one mount is [`syncfs`]. It is not public: one disk that cannot
+/// flush holds this call for good, and every other caller of it held PID 1's main loop (REVIEW28
+/// B7-16).
+fn sync() {
     rustix::fs::sync();
 }
 

@@ -64,6 +64,18 @@ fn reads_blank(dev: &str) -> bool {
     matches!(ends, super::sys::Bounded::Done(Some((h, t))) if parse::disk_is_blank(&h, &t))
 }
 
+/// The arguments of mkfs.xfs for `disk` as `label`: quiet, no discard (`-K`: a 24 TB disk formats in
+/// seconds), the label, checksummed metadata and the free-inode btree, then the whole disk. There is
+/// no `-f`, and that is the point: with libblkid linked (`image/mkxfs.sh`) mkfs.xfs itself refuses a
+/// disk that already carries a signature, whatever init believed it read (REVIEW28 B7-TS2).
+pub fn mkfs_args(disk: &str, label: &str) -> Vec<String> {
+    ["-q", "-K", "-L", label, "-m", "crc=1,finobt=1"]
+        .iter()
+        .map(|a| a.to_string())
+        .chain(std::iter::once(format!("/dev/{disk}")))
+        .collect()
+}
+
 /// The whole disks that read blank. A disk in use (mounted, partitioned, a file system) has a
 /// signature at its start, so its head is never all zero.
 pub fn blank_disks() -> Vec<String> {
@@ -134,8 +146,7 @@ impl Host for System {
 
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
         let c = std::process::Command::new(MKFS)
-            .args(["-q", "-K", "-L", label, "-m", "crc=1,finobt=1"])
-            .arg(format!("/dev/{disk}"))
+            .args(mkfs_args(disk, label))
             .stdin(std::process::Stdio::null())
             .spawn()?;
         // the main loop's reaper takes the exit; the handle is not waited on
@@ -148,7 +159,7 @@ impl Host for System {
 }
 
 /// One mkfs running.
-struct Running {
+pub struct Running {
     /// The child's pid: the main loop's reaper reports its exit by it.
     pid: i32,
     disk: String,
@@ -156,40 +167,48 @@ struct Running {
     started: Instant,
 }
 
-/// The formats init runs.
-#[derive(Default)]
+/// The formats init runs: a handle the main loop and the disk worker share (the running list is
+/// locked for an instant at a time, never across a disk call).
+#[derive(Clone, Default)]
 pub struct Formats {
-    running: Vec<Running>,
+    running: std::sync::Arc<std::sync::Mutex<Vec<Running>>>,
 }
 
 impl Formats {
+    fn running(&self) -> std::sync::MutexGuard<'_, Vec<Running>> {
+        self.running.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Acts on s3d's request to format `disk` as `label` (an [`InitRequest::Format`], parsed by the
-    /// request loop). A request init refuses gets its answer at once.
-    pub fn request(&mut self, disk: &DiskName, label: &DataLabel) {
+    /// request loop). A request init refuses gets its answer at once. Runs on the disk worker.
+    pub fn request(&self, disk: &DiskName, label: &DataLabel) {
         self.request_on(&System, disk, label);
     }
 
     /// [`Formats::request`] on `host`.
-    fn request_on(&mut self, host: &dyn Host, disk: &DiskName, label: &DataLabel) {
+    fn request_on(&self, host: &dyn Host, disk: &DiskName, label: &DataLabel) {
         let (disk, label) = (disk.as_str().to_string(), label.as_str().to_string());
         let refuse = |why: String| {
             initwarn!("format of /dev/{disk} as {label} refused: {why}");
             host.answer(&disk, &label, Some(why));
         };
-        if self.running.iter().any(|r| r.disk == disk) {
-            refuse("a format of this disk runs already".into());
-            return;
-        }
-        // s3d picks the next label from the disks it has open: two quick formats both got the
-        // same one, and the second ran while the first's label was not on a disk yet
-        // (TESTREVIEW27 format.rs:104)
-        if self.running.iter().any(|r| r.label == label) {
-            refuse(format!("another disk is being formatted as {label}"));
-            return;
-        }
-        if self.running.len() >= MAX_RUNNING {
-            refuse(format!("{MAX_RUNNING} formats run already"));
-            return;
+        {
+            let running = self.running();
+            if running.iter().any(|r| r.disk == disk) {
+                refuse("a format of this disk runs already".into());
+                return;
+            }
+            // s3d picks the next label from the disks it has open: two quick formats both got the
+            // same one, and the second ran while the first's label was not on a disk yet
+            // (TESTREVIEW27 format.rs:104)
+            if running.iter().any(|r| r.label == label) {
+                refuse(format!("another disk is being formatted as {label}"));
+                return;
+            }
+            if running.len() >= MAX_RUNNING {
+                refuse(format!("{MAX_RUNNING} formats run already"));
+                return;
+            }
         }
         if host.data_labels().contains(&label) {
             refuse(format!("another disk is labelled {label}"));
@@ -205,7 +224,7 @@ impl Formats {
         match host.mkfs(&disk, &label) {
             Ok(pid) => {
                 initlog!("formatting /dev/{disk} as {label} (mkfs.xfs pid {pid})");
-                self.running.push(Running {
+                self.running().push(Running {
                     pid,
                     disk,
                     label,
@@ -216,13 +235,17 @@ impl Formats {
         }
     }
 
-    /// A child exited: when it was one of the formats, mounts the disk (`uid` owns the mount) and
-    /// answers. Returns the new mount points.
-    pub fn on_child_exit(&mut self, pid: i32, success: bool, uid: u32) -> Vec<String> {
-        let Some(i) = self.running.iter().position(|r| r.pid == pid) else {
-            return Vec::new();
-        };
-        let r = self.running.remove(i);
+    /// A child exited: the format it was, if it was one (the main loop's reaper calls this; it only
+    /// takes the format off the list). What follows is [`Formats::finish`], on the worker.
+    pub fn exited(&self, pid: i32) -> Option<Running> {
+        let mut running = self.running();
+        let i = running.iter().position(|r| r.pid == pid)?;
+        Some(running.remove(i))
+    }
+
+    /// The format `r` ended (`success`: mkfs exited 0): mounts the disk (`uid` owns the mount) and
+    /// answers s3d. Returns the new mount points. Runs on the disk worker.
+    pub fn finish(r: Running, success: bool, uid: u32) -> Vec<String> {
         if !success {
             initwarn!("mkfs.xfs of /dev/{} as {} failed", r.disk, r.label);
             answer(
@@ -249,8 +272,8 @@ impl Formats {
     }
 
     /// Kills the formats that ran past [`FORMAT_LIMIT`]; their exit reports them failed.
-    pub fn tick(&mut self) {
-        for r in &self.running {
+    pub fn tick(&self) {
+        for r in self.running().iter() {
             if r.started.elapsed() > FORMAT_LIMIT {
                 initwarn!(
                     "mkfs.xfs of /dev/{} ran past {} s: killed",
@@ -318,7 +341,7 @@ mod tests {
 
     /// Asks `f` to format `disk` as `label` on `host`, as the request loop does after it parsed
     /// the request file (`InitRequest::Format`).
-    fn ask(f: &mut Formats, host: &Fake, disk: &str, label: &str) {
+    fn ask(f: &Formats, host: &Fake, disk: &str, label: &str) {
         let disk = DiskName::parse(disk).expect("a whole disk's name");
         let label = DataLabel::parse(label).expect("a data label");
         f.request_on(host, &disk, &label);
@@ -333,12 +356,12 @@ mod tests {
     #[test]
     fn each_format_refusal_answers_and_starts_no_mkfs() {
         let host = blank(&["sdb", "sdc", "sdd", "sde", "sdf", "sdg"]);
-        let mut f = Formats::default();
+        let f = Formats::default();
         // a disk that is not blank now
-        ask(&mut f, &host, "sda", "azlin-data1");
+        ask(&f, &host, "sda", "azlin-data1");
         assert!(host.refused().unwrap_or_default().contains("not blank"));
         // a label another disk carries
-        ask(&mut f, &host, "sdb", "azlin-data0");
+        ask(&f, &host, "sdb", "azlin-data0");
         assert!(host
             .refused()
             .unwrap_or_default()
@@ -346,7 +369,7 @@ mod tests {
         assert!(host.started.borrow().is_empty(), "mkfs ran on a refusal");
         // the first format starts and answers nothing yet
         let answered = host.answers.borrow().len();
-        ask(&mut f, &host, "sdb", "azlin-data1");
+        ask(&f, &host, "sdb", "azlin-data1");
         assert_eq!(
             *host.started.borrow(),
             vec![("sdb".to_string(), "azlin-data1".to_string())]
@@ -357,10 +380,10 @@ mod tests {
             "no answer while it runs"
         );
         // the same disk again
-        ask(&mut f, &host, "sdb", "azlin-data2");
+        ask(&f, &host, "sdb", "azlin-data2");
         assert!(host.refused().unwrap_or_default().contains("runs already"));
         // another disk under the label being given: refused (the bug)
-        ask(&mut f, &host, "sdc", "azlin-data1");
+        ask(&f, &host, "sdc", "azlin-data1");
         let why = host.refused().unwrap_or_default();
         assert!(why.contains("being formatted as azlin-data1"), "{why}");
         assert_eq!(
@@ -374,19 +397,19 @@ mod tests {
             ("sdd", "azlin-data3"),
             ("sde", "azlin-data4"),
         ] {
-            ask(&mut f, &host, disk, label);
+            ask(&f, &host, disk, label);
         }
         assert_eq!(host.started.borrow().len(), MAX_RUNNING);
-        ask(&mut f, &host, "sdf", "azlin-data5");
+        ask(&f, &host, "sdf", "azlin-data5");
         assert!(host
             .refused()
             .unwrap_or_default()
             .contains("formats run already"));
         assert_eq!(host.started.borrow().len(), MAX_RUNNING);
         // one ends (it failed): its label and its slot are free again
-        let pid = f.running[0].pid;
-        f.running.retain(|r| r.pid != pid);
-        ask(&mut f, &host, "sdf", "azlin-data1");
+        let pid = f.running()[0].pid;
+        f.running().retain(|r| r.pid != pid);
+        ask(&f, &host, "sdf", "azlin-data1");
         assert_eq!(host.started.borrow().len(), MAX_RUNNING + 1);
     }
 }

@@ -1,0 +1,253 @@
+//! The work init's main loop hands to the disk worker ([`super::worker`]), one job at a time, and
+//! how the loop gets the answer back (REVIEW28 B7-16, X-AR4-26; ARCH28 RF33 stage 2).
+//!
+//! The main loop never opens a disk path itself. When something on a disk is to be done - a
+//! release handed over by s3d, a node.toml change, s3d's requests for mounts and formats, the end of
+//! a format, the rollback of a crash-looping release - it starts a [`Jobs`] method, which submits
+//! the job to the worker, and at its next pass it [`Jobs::poll`]s for the [`Reply`]. A worker that
+//! is busy refuses the next job at once; the loop asks again at its next pass, so a disk that hangs
+//! stalls the disk work and nothing else: init goes on reaping, restarting, killing a hung s3d and
+//! answering the power button.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use super::format::{Formats, Running};
+use super::sys::{Power, Refusal};
+use super::worker::{DiskWorker, Poll, Ticket};
+use crate::initwarn;
+
+/// What a job tells the main loop.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// The release `version` s3d handed over: staged in the other slot and loaded for kexec, or why
+    /// not.
+    Handoff(String, Result<(), String>),
+    /// The crash-loop rollback: how to go down, or `None` to stay.
+    Rollback(Option<Power>),
+    /// The node.toml changes s3d asked for were answered.
+    Changes,
+    /// s3d's requests for mounts, unmounts and formats were acted on.
+    Requests,
+    /// A format ended and its disk was mounted (or not).
+    Formatted,
+}
+
+/// How long a job may run before the loop says so (once).
+const SLOW: Duration = Duration::from_secs(300);
+
+/// The jobs of the main loop: at most one at a time.
+pub struct Jobs {
+    worker: &'static DiskWorker,
+    /// The job in flight and whether its slowness was said.
+    inflight: Option<(Ticket<Reply>, bool)>,
+    /// Formats that ended and still wait for their disk to be mounted and answered.
+    formatted: VecDeque<(Running, bool)>,
+    /// When the busy worker was last said to be busy.
+    busy_said: Option<Instant>,
+}
+
+impl Jobs {
+    /// The jobs of the loop, on `worker`.
+    pub fn new(worker: &'static DiskWorker) -> Jobs {
+        Jobs {
+            worker,
+            inflight: None,
+            formatted: VecDeque::new(),
+            busy_said: None,
+        }
+    }
+
+    /// Whether no job is in flight: the loop may start one.
+    pub fn idle(&self) -> bool {
+        self.inflight.is_none()
+    }
+
+    /// The answer of the job in flight if it is there. A job that panicked is said and gone.
+    pub fn poll(&mut self) -> Option<Reply> {
+        let (ticket, slow_said) = self.inflight.as_mut()?;
+        match ticket.poll() {
+            Poll::Ready(reply) => {
+                self.inflight = None;
+                Some(reply)
+            }
+            Poll::Lost => {
+                initwarn!("disk work: {} ended without an answer", ticket.what());
+                self.inflight = None;
+                None
+            }
+            Poll::Pending => {
+                if !*slow_said && ticket.age() > SLOW {
+                    *slow_said = true;
+                    initwarn!(
+                        "disk work: {} has run for {} s (a disk that hangs?); init goes on without it",
+                        ticket.what(),
+                        ticket.age().as_secs()
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    /// Hands `job` to the worker as `what`; whether it was taken. A refusal is said at most once a
+    /// minute (the loop asks again at its next pass).
+    fn submit(&mut self, what: &'static str, job: impl FnOnce() -> Reply + Send + 'static) -> bool {
+        if self.inflight.is_some() {
+            return false;
+        }
+        match self.worker.submit(what, job) {
+            Ok(ticket) => {
+                self.inflight = Some((ticket, false));
+                true
+            }
+            Err(why) => {
+                if self
+                    .busy_said
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+                {
+                    self.busy_said = Some(Instant::now());
+                    match (why, self.worker.busy_with()) {
+                        (Refusal::Busy, Some((doing, for_how_long))) => initwarn!(
+                            "disk work: {what} waits, the worker is busy with {doing} for {} s",
+                            for_how_long.as_secs()
+                        ),
+                        (why, _) => initwarn!("disk work: {what} was not started: {why}"),
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// The release s3d handed over: check it again, stage it in the other slot and load it for
+    /// kexec (`stage_and_load`).
+    pub fn handoff(&mut self, version: String, keys: Vec<String>) -> bool {
+        self.submit("the hand-over of a release", move || {
+            let done = super::upgrade::stage_and_load(&version, &keys);
+            Reply::Handoff(version, done)
+        })
+    }
+
+    /// The rollback of a release that crash-loops (`failures` failed starts).
+    pub fn rollback(&mut self, failures: usize) -> bool {
+        self.submit("the rollback of a release", move || {
+            Reply::Rollback(super::upgrade::crash_loop_rollback(failures))
+        })
+    }
+
+    /// The node.toml changes s3d asked for, answered.
+    pub fn changes(&mut self, source: Option<super::config::Source>) -> bool {
+        self.submit("node.toml changes", move || {
+            super::config::answer_node_toml_changes(source);
+            Reply::Changes
+        })
+    }
+
+    /// s3d's requests for mounts, unmounts and formats.
+    pub fn requests(&mut self, uid: u32, formats: Formats) -> bool {
+        self.submit("s3d's disk requests", move || {
+            super::disks::handle_requests(uid, &formats);
+            Reply::Requests
+        })
+    }
+
+    /// A format ended (`success`: mkfs exited 0): its disk is to be mounted and answered.
+    pub fn format_ended(&mut self, format: Running, success: bool) {
+        self.formatted.push_back((format, success));
+    }
+
+    /// Starts the mount and the answer of the oldest format that ended and waits for them. A busy
+    /// worker leaves it waiting for the next pass.
+    pub fn format_done(&mut self, uid: u32) -> bool {
+        if self.inflight.is_some() || self.worker.busy_with().is_some() {
+            return false;
+        }
+        let Some((format, success)) = self.formatted.pop_front() else {
+            return false;
+        };
+        self.submit("the end of a format", move || {
+            Formats::finish(format, success, uid);
+            Reply::Formatted
+        })
+    }
+
+    /// Whether a format that ended still waits for its disk.
+    pub fn formats_waiting(&self) -> bool {
+        !self.formatted.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker() -> &'static DiskWorker {
+        // a worker of the test's own, leaked: Jobs holds it for the life of the loop
+        Box::leak(Box::new(DiskWorker::start()))
+    }
+
+    fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(v) = f() {
+                return v;
+            }
+            assert!(Instant::now() < end, "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// One job at a time: while one is in flight a second is not started, and when its answer has
+    /// been read the loop may start the next.
+    #[test]
+    fn one_job_at_a_time_and_the_next_when_the_answer_is_read() {
+        let mut jobs = Jobs::new(worker());
+        assert!(jobs.idle());
+        assert!(jobs.submit("first", || Reply::Changes));
+        assert!(!jobs.idle());
+        assert!(!jobs.submit("second", || Reply::Requests), "one in flight");
+        assert_eq!(until(|| jobs.poll()), Reply::Changes);
+        assert!(jobs.idle());
+        assert!(jobs.submit("second", || Reply::Requests));
+        assert_eq!(until(|| jobs.poll()), Reply::Requests);
+    }
+
+    /// A job that hangs does not stall the loop: `poll` answers at once with nothing, and the next
+    /// job is refused at once, however often the loop asks. When the job returns, its answer comes.
+    #[test]
+    fn a_job_that_hangs_costs_the_loop_nothing() {
+        let w = worker();
+        let mut jobs = Jobs::new(w);
+        let (release, hang) = std::sync::mpsc::channel::<()>();
+        assert!(jobs.submit("hangs", move || {
+            let _ = hang.recv();
+            Reply::Changes
+        }));
+        let began = Instant::now();
+        for _ in 0..50 {
+            assert_eq!(jobs.poll(), None);
+            assert!(!jobs.submit("never", || Reply::Requests));
+        }
+        assert!(began.elapsed() < Duration::from_secs(1), "the loop waited");
+        release.send(()).unwrap();
+        assert_eq!(until(|| jobs.poll()), Reply::Changes);
+    }
+
+    /// A job that panics is said and gone: the loop is idle again.
+    #[test]
+    fn a_job_that_panics_leaves_the_loop_idle() {
+        let mut jobs = Jobs::new(worker());
+        assert!(jobs.submit("boom", || -> Reply { panic!("a job went wrong") }));
+        until(|| {
+            jobs.poll();
+            jobs.idle().then_some(())
+        });
+        let w = jobs.worker;
+        let end = Instant::now() + Duration::from_secs(5);
+        while w.busy_with().is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(jobs.submit("after", || Reply::Changes));
+    }
+}

@@ -31,6 +31,7 @@ pub mod disks;
 pub mod firewall;
 pub mod format;
 pub mod health;
+pub mod jobs;
 pub mod liveness;
 pub mod log;
 pub mod logship;
@@ -51,6 +52,7 @@ pub mod sys;
 pub mod upgrade;
 pub mod vlan;
 mod watchdog;
+pub mod worker;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -60,8 +62,10 @@ use rustix::mount::MountFlags;
 
 use azlin_proto::node_toml::NodeToml;
 
+use self::jobs::{Jobs, Reply};
 use self::power::Request;
-use self::sys::Power;
+use self::sys::{Bounded, Power};
+use self::worker::worker;
 use crate::{initlog, initwarn};
 
 /// init's runtime directory on tmpfs. It stays root's; s3d gets its own subdirectories
@@ -334,7 +338,7 @@ fn load_config() -> Config {
             None
         }
     };
-    if let Some((src, text)) = config::local() {
+    if let Some((src, text)) = local_config() {
         initlog!("node.toml from {src:?}");
         return Config {
             node: parsed(&text, "local"),
@@ -370,6 +374,43 @@ fn load_config() -> Config {
         source: None,
         leases,
         resolvers,
+    }
+}
+
+/// How long the boot waits for the disk worker's look for node.toml on the disks.
+const LOCAL_CONFIG_LIMIT: Duration = Duration::from_secs(120);
+/// How long the boot waits for the disk worker to mount the disks (the worker goes on after that).
+const BOOT_DISKS_LIMIT: Duration = Duration::from_secs(600);
+/// How long the boot waits for the upgrade's bookkeeping in the ESP.
+const AFTER_BOOT_LIMIT: Duration = Duration::from_secs(120);
+
+/// node.toml from fw_cfg or the ESP, looked for on the disk worker: this thread opens no disk path
+/// (REVIEW28 B7-16, X-AR4-26); a look that does not answer is no node.toml here.
+fn local_config() -> Option<(config::Source, String)> {
+    match worker().ask("the look for node.toml", LOCAL_CONFIG_LIMIT, config::local) {
+        Bounded::Done(found) => found,
+        other => {
+            if let Some(said) = other.unanswered("the look for node.toml", LOCAL_CONFIG_LIMIT) {
+                initwarn!("{said}");
+            }
+            None
+        }
+    }
+}
+
+/// Follows the kernel's table of mounts: the data disks mounted now are the ones s3d is started
+/// with, whichever job of the disk worker mounted them (and a job that finished after the boot
+/// stopped waiting for it). `known` is what s3d has been given.
+fn follow_mounts(known: &mut Vec<String>, s3d: Option<&mut supervisor::Supervisor>) {
+    let Some(now) = disks::mounted_data_dirs() else {
+        return;
+    };
+    if now != *known {
+        initlog!("data disks mounted: {} (were {})", now.len(), known.len());
+        *known = now;
+        if let Some(s) = s3d {
+            s.set_data_dirs(known);
+        }
     }
 }
 
@@ -553,23 +594,20 @@ pub fn main(args: &[String]) {
     }
     status::set_phase(status::TIME);
 
-    disks::mount_data(supervisor::S3D_UID);
-    // the metadata SSD by its label (R01): node.toml's [meta] dir, never a data disk
-    disks::mount_meta(supervisor::S3D_UID);
-    // what s3d may offer the operator to format: disks that arrived without a file system
-    format::publish_blank("");
-    let mut formats = format::Formats::default();
-    // Every data disk that is mounted now, including those an earlier run of init mounted.
-    let mut data_dirs = std::fs::read_to_string("/proc/self/mounts")
-        .map(|m| parse::data_mounts(&m))
-        .unwrap_or_default();
-    if let Some(first) = data_dirs.first() {
-        ring::attach(first);
-        // A panic of an earlier boot's init (the abort after its third run) sits in the disk ring.
-        ring::report_panics(&std::path::Path::new(first).join(ring::DISK_DIR));
-    } else {
-        initwarn!("no azlin-data* filesystem found; s3d will run without disks");
-    }
+    // the disks, on the disk worker, which this thread waits for (feeding the watchdog): it opens
+    // no disk path itself (REVIEW28 B7-16, X-AR4-26)
+    let formats = format::Formats::default();
+    let mut data_dirs = match worker().ask("the boot's disks", BOOT_DISKS_LIMIT, || {
+        disks::boot(supervisor::S3D_UID)
+    }) {
+        Bounded::Done(dirs) => dirs,
+        other => {
+            if let Some(said) = other.unanswered("the boot's disks", BOOT_DISKS_LIMIT) {
+                initwarn!("{said}; going on with what the kernel shows mounted");
+            }
+            disks::mounted_data_dirs().unwrap_or_default()
+        }
+    };
     status::set_phase(status::DISKS);
     // the data disks' SMART, for s3d (which may not talk to a disk's firmware)
     smartd::start();
@@ -590,7 +628,16 @@ pub fn main(args: &[String]) {
         s3d = Some(s);
         status::set_phase(status::S3D_STARTED);
         health::start(probe);
-        upgrade::after_boot();
+        if let Some(said) = worker()
+            .ask(
+                "the upgrade's bookkeeping",
+                AFTER_BOOT_LIMIT,
+                upgrade::after_boot,
+            )
+            .unanswered("the upgrade's bookkeeping in the ESP", AFTER_BOOT_LIMIT)
+        {
+            initwarn!("{said}");
+        }
     }
     initlog!(
         "ready: {} data dir(s), s3d {}",
@@ -608,9 +655,12 @@ pub fn main(args: &[String]) {
         node.map(|n| n.dev.release_pubkeys.as_slice())
             .unwrap_or(&[]),
     );
-    // The main loop: reap children, restart them, and act on shutdown requests.
+    // The main loop: reap children, restart them, and act on shutdown requests. What is to be done
+    // on a disk is a job of the disk worker (`jobs`), one at a time: the loop starts it and looks
+    // for its answer at the next pass, so a disk that hangs stalls the disk work and nothing else.
     let mut allow_read: Option<std::time::Instant> = None;
     let mut rolled_back = false;
+    let mut jobs = Jobs::new(worker());
     let power = 'main: loop {
         watchdog::alive();
         // The block's node addresses logship found: the scrubber keeps them (read every minute).
@@ -629,6 +679,12 @@ pub fn main(args: &[String]) {
             .map(|t| t.saturating_duration_since(now))
             .unwrap_or(Duration::from_secs(5))
             .min(Duration::from_secs(5));
+        // a job of the disk worker is looked for twice a second, the idle loop every 5 s
+        let timeout = if jobs.idle() {
+            timeout
+        } else {
+            timeout.min(Duration::from_millis(500))
+        };
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
             Ok(Request::KillHung) => {
@@ -637,59 +693,64 @@ pub fn main(args: &[String]) {
                 }
             }
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(version) = upgrade::pending_handoff() {
-                    match upgrade::stage_and_load(&version, &release_keys) {
-                        Ok(()) => {
-                            status::set_upgrade(Some(format!("handover:{version}")));
-                            // The old release's last lines reach Turso before the kexec.
-                            ring::sync();
-                            if !ring::wait_shipped(ring::counters().0, Duration::from_secs(20)) {
-                                initwarn!(
-                                    "upgrade: logship did not confirm the last lines within 20 s; kexec anyway"
-                                );
-                            }
-                            break Power::Kexec;
+                // the answer of the job on the disk worker, if it is there
+                match jobs.poll() {
+                    Some(Reply::Handoff(version, Ok(()))) => {
+                        status::set_upgrade(Some(format!("handover:{version}")));
+                        // The old release's last lines reach Turso before the kexec.
+                        ring::sync();
+                        if !ring::wait_shipped(ring::counters().0, Duration::from_secs(20)) {
+                            initwarn!(
+                                "upgrade: logship did not confirm the last lines within 20 s; kexec anyway"
+                            );
                         }
-                        Err(e) => {
-                            initwarn!("upgrade to {version}: {e}");
-                            upgrade::record_failure(&e);
-                        }
+                        break Power::Kexec;
                     }
+                    Some(Reply::Handoff(version, Err(e))) => {
+                        initwarn!("upgrade to {version}: {e}");
+                        upgrade::record_failure(&e);
+                    }
+                    Some(Reply::Rollback(Some(p))) => break 'main p,
+                    Some(
+                        Reply::Rollback(None) | Reply::Changes | Reply::Requests | Reply::Formatted,
+                    )
+                    | None => {}
                 }
-                config::answer_node_toml_changes(cfg.source);
+                // the data disks mounted now, whichever job mounted them
+                follow_mounts(&mut data_dirs, s3d.as_mut());
                 // The firewall's peers from s3d, and retries of the firewall and the VLAN.
                 extras.tick();
-                let mut new_disks =
-                    disks::handle_requests(supervisor::S3D_UID, &mut data_dirs, &mut formats);
                 formats.tick();
                 // Every exited child is reaped here: ours, and the orphans the kernel gives init.
                 for (pid, status) in sys::reap() {
                     for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
                         s.on_child_exit(pid, status);
                     }
-                    let formatted = formats.on_child_exit(
-                        pid,
-                        status.exit_status() == Some(0),
-                        supervisor::S3D_UID,
-                    );
-                    data_dirs.extend(formatted.iter().cloned());
-                    new_disks.extend(formatted);
-                }
-                if !new_disks.is_empty() {
-                    if let Some(s) = s3d.as_mut() {
-                        s.set_data_dirs(&data_dirs);
+                    if let Some(ended) = formats.exited(pid) {
+                        jobs.format_ended(ended, status.exit_status() == Some(0));
                     }
                 }
-                if let Some(s) = s3d.as_mut() {
-                    // A crash-looping release rolls back to the other slot.
-                    let failures = s
-                        .crashes
-                        .count(azlin_proto::units::Secs::new(liveness::mono()));
-                    if !rolled_back && failures >= supervisor::CRASH_LOOP_STARTS {
-                        rolled_back = true;
-                        if let Some(p) = upgrade::crash_loop_rollback(failures) {
-                            break 'main p;
-                        }
+                // A crash-looping release rolls back to the other slot.
+                let failures = s3d.as_ref().map_or(0, |s| {
+                    s.crashes
+                        .count(azlin_proto::units::Secs::new(liveness::mono()))
+                });
+                // the next job, when the worker is free: a release s3d handed over first, then
+                // what s3d asked for, the end of a format, and the rollback
+                if jobs.idle() {
+                    if let Some(version) = upgrade::pending_handoff() {
+                        jobs.handoff(version, release_keys.clone());
+                    } else if config::changes_pending() {
+                        jobs.changes(cfg.source);
+                    } else if disks::requests_waiting() {
+                        jobs.requests(supervisor::S3D_UID, formats.clone());
+                    } else if jobs.formats_waiting() {
+                        jobs.format_done(supervisor::S3D_UID);
+                    } else if !rolled_back
+                        && s3d.is_some()
+                        && failures >= supervisor::CRASH_LOOP_STARTS
+                    {
+                        rolled_back = jobs.rollback(failures);
                     }
                 }
                 for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
@@ -727,6 +788,18 @@ fn shutdown(
             initwarn!("shutdown: logship did not confirm the last lines within 10 s");
         }
         l.stop(Duration::from_secs(5));
+    }
+    // a job of the disk worker that still runs (a mount, a flush of the ESP) is waited for a
+    // moment, so the unmounts below do not run beside it
+    let idle_by = std::time::Instant::now() + Duration::from_secs(10);
+    while worker().busy_with().is_some() && std::time::Instant::now() < idle_by {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Some((doing, for_how_long)) = worker().busy_with() {
+        initwarn!(
+            "shutdown: the disk worker is still busy with {doing} ({} s); going on",
+            for_how_long.as_secs()
+        );
     }
     for d in data_dirs {
         ring::detach(d);
@@ -767,6 +840,9 @@ fn shutdown(
 fn time_servers(configured: &[String]) -> (Vec<String>, bool) {
     azlin_proto::node_toml::ntp_servers_for(configured, !crate::s3d::dev_build())
 }
+
+#[cfg(test)]
+mod init_gate_tests;
 
 #[cfg(test)]
 mod tests {
