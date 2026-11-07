@@ -472,16 +472,62 @@ fn mount_read_only(dev: &str, at: &str) -> Result<(), String> {
 /// This node's volumes.
 struct System;
 
+/// What is mounted at [`ESP_MOUNT`], and what is done to it: the real mount ([`RealEsp`]), a fake in
+/// the tests.
+trait EspMount {
+    /// The device mounted at [`ESP_MOUNT`] now; none: nothing is, or the mount table does not read.
+    fn mounted(&mut self) -> Option<String>;
+    /// Lets go of what is mounted there.
+    fn umount(&mut self) -> Result<(), String>;
+    /// Mounts `dev` there, read-only.
+    fn mount(&mut self, dev: &str) -> Result<(), String>;
+}
+
+/// The volume `dev` mounted at [`ESP_MOUNT`]. Something else may be there already: after a panic
+/// init runs again in the same boot and the earlier run mounted the volume it chose, and a look
+/// that saw fewer volumes than a later one mounted the one it knew (a medium that enumerates late;
+/// the later look chooses the booted one, or the first by device order). Reading what is mounted in
+/// the name of the chosen volume read another volume's file as its own and never looked at the
+/// chosen one (X-DELTA-NODE-INIT-6). What is there is let go of first - it is read-only, and
+/// nothing uses it before node.toml is found - and `dev` mounted in its place; a volume that cannot
+/// be let go of is an error, and the others are read as before.
+fn mount_main(m: &mut impl EspMount, dev: &str, notes: &mut Vec<String>) -> Result<(), String> {
+    match m.mounted() {
+        Some(held) if held == dev => return Ok(()),
+        Some(held) => {
+            m.umount()
+                .map_err(|e| format!("umount {ESP_MOUNT} ({held}) to read {dev}: {e}"))?;
+            notes.push(format!(
+                "{ESP_MOUNT} held {held}, which an earlier look chose; {dev} is the main volume now"
+            ));
+        }
+        None => {}
+    }
+    m.mount(dev)
+}
+
+/// This machine's mount at [`ESP_MOUNT`].
+struct RealEsp;
+
+impl EspMount for RealEsp {
+    fn mounted(&mut self) -> Option<String> {
+        disks::mounted_source(ESP_MOUNT)
+    }
+
+    fn umount(&mut self) -> Result<(), String> {
+        super::sys::umount(ESP_MOUNT).map_err(|e| e.to_string())
+    }
+
+    fn mount(&mut self, dev: &str) -> Result<(), String> {
+        std::fs::create_dir_all(ESP_MOUNT).map_err(|e| format!("{ESP_MOUNT}: {e}"))?;
+        mount_read_only(dev, ESP_MOUNT)
+    }
+}
+
 impl Volumes for System {
     fn read_main(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume {
-        // After a panic init runs again in the same boot, and the earlier run may have mounted it.
-        if disks::mounted_as(ESP_MOUNT, Some("vfat")) != Some(true) {
-            if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
-                notes.push(format!("{ESP_MOUNT}: {e}"));
-            }
-            if let Err(why) = mount_read_only(dev, ESP_MOUNT) {
-                return OnVolume::Unreadable(why);
-            }
+        if let Err(why) = mount_main(&mut RealEsp, dev, notes) {
+            return OnVolume::Unreadable(why);
         }
         read_node_toml(std::path::Path::new(ESP_MOUNT))
     }
@@ -942,6 +988,80 @@ admin = 9100
             Looked::Nothing(Vec::new())
         );
         assert!(none.calls.is_empty());
+    }
+
+    /// What is mounted at the ESP's mount point, and the calls made to change it.
+    struct FakeEsp {
+        held: Option<String>,
+        calls: Vec<String>,
+        umount_fails: bool,
+    }
+
+    impl FakeEsp {
+        fn holding(dev: Option<&str>) -> FakeEsp {
+            FakeEsp {
+                held: dev.map(String::from),
+                calls: Vec::new(),
+                umount_fails: false,
+            }
+        }
+    }
+
+    impl EspMount for FakeEsp {
+        fn mounted(&mut self) -> Option<String> {
+            self.held.clone()
+        }
+        fn umount(&mut self) -> Result<(), String> {
+            self.calls.push("umount".into());
+            if self.umount_fails {
+                return Err("EBUSY".into());
+            }
+            self.held = None;
+            Ok(())
+        }
+        fn mount(&mut self, dev: &str) -> Result<(), String> {
+            self.calls.push(format!("mount {dev}"));
+            self.held = Some(dev.into());
+            Ok(())
+        }
+    }
+
+    /// X-DELTA-NODE-INIT-6: `read_main` took "something vfat is mounted at /boot/esp" for "the chosen
+    /// volume is", so a look that chose B after an earlier look mounted A read A's node.toml in B's
+    /// name and never looked at B (the loop skips the main volume). The chosen volume is the one
+    /// mounted when it is read: what is there is let go of first, the same volume is left alone, and
+    /// a volume that cannot be let go of is an error that says so, with nothing mounted over it.
+    #[test]
+    fn x_delta_node_init_6_the_volume_the_look_chose_is_mounted_not_the_one_an_earlier_look_left() {
+        let mut notes = Vec::new();
+        // the earlier look saw one volume and mounted it; this one chose the booted nvme
+        let mut esp = FakeEsp::holding(Some("/dev/sda2"));
+        assert_eq!(mount_main(&mut esp, "/dev/nvme0n1p1", &mut notes), Ok(()));
+        assert_eq!(esp.calls, ["umount", "mount /dev/nvme0n1p1"]);
+        assert_eq!(esp.held.as_deref(), Some("/dev/nvme0n1p1"));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("/dev/sda2") && notes[0].contains("/dev/nvme0n1p1"),
+            "{notes:?}"
+        );
+        // the chosen volume is mounted already: nothing is done, nothing said
+        let mut notes = Vec::new();
+        let mut esp = FakeEsp::holding(Some("/dev/sda2"));
+        assert_eq!(mount_main(&mut esp, "/dev/sda2", &mut notes), Ok(()));
+        assert!(esp.calls.is_empty() && notes.is_empty(), "{:?}", esp.calls);
+        // nothing is mounted (or the mount table does not read): it is mounted
+        let mut esp = FakeEsp::holding(None);
+        assert_eq!(mount_main(&mut esp, "/dev/sda2", &mut Vec::new()), Ok(()));
+        assert_eq!(esp.calls, ["mount /dev/sda2"]);
+        // the wrong volume stays when it cannot be let go of: an error, and no mount over it
+        let mut stuck = FakeEsp::holding(Some("/dev/sda2"));
+        stuck.umount_fails = true;
+        let why = mount_main(&mut stuck, "/dev/nvme0n1p1", &mut Vec::new()).unwrap_err();
+        assert!(
+            why.contains("/dev/sda2") && why.contains("/dev/nvme0n1p1") && why.contains("EBUSY"),
+            "{why}"
+        );
+        assert_eq!(stuck.calls, ["umount"]);
     }
 
     fn geometry(number: u64, start_sectors: u64, sectors: u64, block: u64) -> Geometry {
