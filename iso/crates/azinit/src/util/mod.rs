@@ -5,6 +5,7 @@
 pub mod deadline_io;
 pub mod dns;
 pub mod durable;
+pub mod exclusive;
 pub mod http;
 pub mod ioclass;
 pub mod logging;

@@ -45,6 +45,7 @@ use crate::s3d::store::shard::volume::{
 };
 use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
 use crate::s3d::Node;
+use crate::util::exclusive::{Exclusive, Running};
 use crate::util::now;
 
 /// Where a disk's compaction keeps its place, in its shard directory.
@@ -260,28 +261,15 @@ pub struct Resumed {
 #[derive(Default)]
 pub struct Jobs {
     jobs: Mutex<HashMap<DiskId, Arc<Job>>>,
-    /// The disk a start holds the one place for, from before its slow checks until it launches
-    /// or gives up (REVIEW28 B6-3). Lock order everywhere: `starting`, then `jobs`.
-    starting: Mutex<Option<DiskId>>,
-}
-
-/// The one place a compaction has. Dropped on every way out of a start: an error, a panic, or the
-/// launch. Without it the check ("none runs") and the insert of the job were separated by the
-/// gate's work (up to seconds on a big map), a job's watch took the flag only when its task
-/// started, and two starts at once both passed: two disks detached at once, or on one disk two
-/// jobs over one window, the loser's cleanup attaching the disk under the winner's copy.
-pub(super) struct Place<'a> {
-    jobs: &'a Jobs,
-    disk: DiskId,
-}
-
-impl Drop for Place<'_> {
-    fn drop(&mut self) {
-        let mut s = self.jobs.starting.lock().unwrap_or_else(|p| p.into_inner());
-        if *s == Some(self.disk) {
-            *s = None;
-        }
-    }
+    /// The one compaction a node runs, held by the disk it is for from before a start's slow
+    /// checks until its job ends ([`Jobs::reserve`]; ARCH28 RF25, REVIEW28 B6-3). Without it the
+    /// check ("none runs") and the insert of the job were separated by the gate's work (up to
+    /// seconds on a big map), a job's watch took the flag only when its task started, and two
+    /// starts at once both passed: two disks detached at once, or on one disk two jobs over one
+    /// window, the loser's cleanup attaching the disk under the winner's copy. The guard is the
+    /// job task's, so a job that panics gives the place back (a status left `Running` held every
+    /// later start off for good).
+    one: Exclusive<(), DiskId>,
 }
 
 impl Jobs {
@@ -295,28 +283,16 @@ impl Jobs {
 
     /// The disk whose compaction runs or is about to start.
     fn running(&self) -> Option<DiskId> {
-        let starting = self.starting.lock().unwrap_or_else(|p| p.into_inner());
-        (*starting).or_else(|| self.running_job())
-    }
-
-    fn running_job(&self) -> Option<DiskId> {
-        self.jobs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .find(|(_, j)| j.status.lock().unwrap_or_else(|p| p.into_inner()).0 == Status::Running)
-            .map(|(d, _)| *d)
+        self.one.holder(&())
     }
 
     /// Takes the one place for `disk`, or names the disk that has it. The check and the take are
-    /// one step under one lock.
-    fn reserve(&self, disk: DiskId) -> Result<Place<'_>, String> {
-        let mut starting = self.starting.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(d) = (*starting).or_else(|| self.running_job()) {
-            return Err(format!("disk {d} is being compacted; one disk at a time"));
-        }
-        *starting = Some(disk);
-        Ok(Place { jobs: self, disk })
+    /// one step under one lock; the guard ends the run when it is dropped, on every way out of a
+    /// start (an error, a panic) and at the end of the job, to which a launch hands it.
+    fn reserve(&self, disk: DiskId) -> Result<Running<(), DiskId>, String> {
+        self.one
+            .begin((), disk)
+            .map_err(|held| format!("disk {} is being compacted; one disk at a time", held.who))
     }
 }
 
@@ -791,9 +767,9 @@ impl PgEngine {
         if !store.has_disk(disk) {
             return Err(format!("disk {disk} is not open on this server"));
         }
-        // the one place, taken before the slow checks and kept until the job is launched: two
-        // starts at once launch one job (REVIEW28 B6-3)
-        let place = self.compactions.reserve(disk)?;
+        // the one place, taken before the slow checks and kept by the job until it ends: two
+        // starts at once launch one job (REVIEW28 B6-3; RF25)
+        let run = self.compactions.reserve(disk)?;
         let partners = self.compaction_gate_reserved(&store, map, me, disk, now)?;
         let spec = store
             .spec(disk)
@@ -809,7 +785,7 @@ impl PgEngine {
             )
         })?;
         if let Some(file) = kept.filter(|f| f.status == Status::Running) {
-            return Ok(self.launch(place, store, spec, shard_dir, index_path, file, partners));
+            return Ok(self.launch(run, store, spec, shard_dir, index_path, file, partners));
         }
         let stop_at = volume_numbers(&shard_dir)
             .map_err(|e| e.to_string())?
@@ -830,7 +806,7 @@ impl PgEngine {
             why: None,
         };
         save(&shard_dir, &file).map_err(|e| e.to_string())?;
-        Ok(self.launch(place, store, spec, shard_dir, index_path, file, partners))
+        Ok(self.launch(run, store, spec, shard_dir, index_path, file, partners))
     }
 
     /// Resumes the compactions a restart interrupted (their file says running), each only once
@@ -862,7 +838,7 @@ impl PgEngine {
             };
             // the one place, as a start takes it: a disk whose job runs already is skipped (not
             // "waiting"), another's runs, and this one waits
-            let place = match self.compactions.reserve(disk) {
+            let run = match self.compactions.reserve(disk) {
                 Ok(p) => p,
                 Err(why) => {
                     if self.compactions.running() != Some(disk) {
@@ -879,7 +855,7 @@ impl PgEngine {
                         "disk {disk}: resuming the compaction a restart interrupted"
                     );
                     self.launch(
-                        place,
+                        run,
                         store.clone(),
                         spec,
                         shard_dir,
@@ -895,9 +871,10 @@ impl PgEngine {
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         self: &Arc<Self>,
-        place: Place<'_>,
+        run: Running<(), DiskId>,
         store: Arc<ShardStore>,
         spec: DiskSpec,
         shard_dir: PathBuf,
@@ -918,18 +895,19 @@ impl PgEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(disk, job.clone());
-        // the job is in the map: the place is no longer needed
-        drop(place);
         let progress = job.progress();
         let engine = self.clone();
+        // the place goes with the job into its task: held across all its awaits, given back when it
+        // ends however it ends
         tokio::spawn(async move {
             engine
-                .run_job(store, spec, shard_dir, index_path, file, job, partners)
+                .run_job(store, spec, shard_dir, index_path, file, job, partners, run)
                 .await
         });
         progress
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_job(
         self: Arc<Self>,
         store: Arc<ShardStore>,
@@ -939,6 +917,7 @@ impl PgEngine {
         mut file: JobFile,
         job: Arc<Job>,
         partners: Partners,
+        run: Running<(), DiskId>,
     ) {
         let disk = spec.id;
         self.overlay
@@ -1026,6 +1005,9 @@ impl PgEngine {
         .and_then(|r| r);
         self.overlay.clear_maintenance(disk);
         job.set(status, why.clone());
+        // the job is over for whoever looks: the place is free as its status turns, not after the
+        // events below
+        drop(run);
         match (&back, status) {
             (Err(e), _) => crate::event!(
                 log::Level::Error,

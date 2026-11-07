@@ -735,3 +735,46 @@ async fn b6_3_a_reserved_place_refuses_other_starts_and_a_refused_start_gives_it
     assert!(unsurveyed.contains("no survey"), "{unsurveyed}");
     assert_eq!(s.engine.compactions.running(), None);
 }
+
+/// ARCH28 RF25 (folds REVIEW28 B6-3's `Place`): the place is a guard the job's task holds, not a
+/// reservation that ends at the launch and leaves the job's status in a map to say "running". With
+/// the guard in a spawned task and nothing in the jobs map, the disk still counts as being
+/// compacted, another start is refused with the disk's name, and the place is free when the task
+/// ends - or when it panics, which a status left `Running` never was. RED by reasoning: the old
+/// `Place<'_>` borrowed the `Jobs` and could not move into a task, and `running()` read the map.
+#[tokio::test]
+async fn rf25_the_place_lives_as_long_as_the_task_that_holds_it() {
+    let jobs = std::sync::Arc::new(Jobs::default());
+    let run = jobs.reserve(3).unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let _run = run;
+        let _ = rx.await;
+    });
+    tokio::task::yield_now().await;
+    assert_eq!(
+        jobs.running(),
+        Some(3),
+        "held by the task, though no job is in the map"
+    );
+    let refused = jobs
+        .reserve(5)
+        .err()
+        .expect("refused while the job's task lives");
+    assert!(
+        refused.contains("disk 3 is being compacted; one disk at a time"),
+        "{refused}"
+    );
+    tx.send(()).unwrap();
+    task.await.unwrap();
+    assert_eq!(jobs.running(), None, "the task ended");
+    // a task that panics gives the place back
+    let run = jobs.reserve(4).unwrap();
+    let doomed = tokio::spawn(async move {
+        let _run = run;
+        panic!("the job failed");
+    });
+    assert!(doomed.await.is_err());
+    assert_eq!(jobs.running(), None, "a panicked job kept the place");
+    assert!(jobs.reserve(5).is_ok());
+}
