@@ -166,7 +166,13 @@ pub struct DiskRow {
 /// What a `disk_states` row's signature covers: the common layout of a node-signed row
 /// ([`crate::nodesig::keyed_message`], the disk's tag the key).
 pub fn row_msg(node_id: u64, tag: &str, updated_at: i64, body: &str) -> Vec<u8> {
-    crate::nodesig::keyed_message("disk_states", node_id, tag, updated_at, body)
+    crate::nodesig::keyed_message(
+        "disk_states",
+        node_id,
+        tag,
+        crate::units::UnixSecs::new(updated_at),
+        body,
+    )
 }
 
 /// A `disk_states` row's signed payload ([`NodeReport`]; the message is [`row_msg`]).

@@ -934,7 +934,7 @@ pub struct FrozenBytes {
     #[serde(default)]
     pub node_id: Option<i64>,
     #[serde(default)]
-    pub at: Option<i64>,
+    pub at: Option<crate::units::UnixSecs<crate::units::NodeClock>>,
     /// Its signature (base64), checked by [`crate::nodesig::judge_frozen`].
     #[serde(default)]
     pub sig: Option<String>,

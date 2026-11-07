@@ -14,7 +14,7 @@ fn frozen(node_id: u64) -> FrozenRecord {
         node_id,
         bucket: "d-abc".into(),
         sealed: "c2VhbGVk".into(),
-        at: 1_790_000_000,
+        at: crate::units::UnixSecs::new(1_790_000_000),
     }
 }
 
@@ -58,7 +58,7 @@ fn b2_6_a_frozen_record_is_covered_in_every_field() {
     let tamper: [(&str, Tamper); 3] = [
         ("bucket", |r| r.bucket = "d-other".into()),
         ("sealed", |r| r.sealed = "b3RoZXI=".into()),
-        ("at", |r| r.at += 1),
+        ("at", |r| r.at = crate::units::UnixSecs::new(r.at.get() + 1)),
     ];
     for (field, change) in tamper {
         let mut r = frozen(4);
@@ -257,7 +257,7 @@ fn row_of(stmt: &crate::hrana::Stmt) -> FrozenBytes {
     FrozenBytes {
         bucket: text(0),
         sealed: text(1),
-        at: Some(int(2)),
+        at: Some(crate::units::UnixSecs::new(int(2))),
         node_id: Some(int(3)),
         sig: Some(text(4)),
     }
@@ -269,7 +269,7 @@ fn leader_row(seed: &Seed, node_id: u64, bucket: &str) -> FrozenBytes {
         node_id,
         bucket,
         "c2VhbGVk",
-        1_790_000_000,
+        crate::units::UnixSecs::new(1_790_000_000),
     ))
 }
 
@@ -277,7 +277,13 @@ fn leader_row(seed: &Seed, node_id: u64, bucket: &str) -> FrozenBytes {
 #[test]
 fn b2_6_the_leader_records_a_freeze_with_its_node_and_its_signature() {
     let seed = Seed([3; 32]);
-    let stmt = frozen_insert(&seed, 3, "d-abc", "c2VhbGVk", 1_790_000_000);
+    let stmt = frozen_insert(
+        &seed,
+        3,
+        "d-abc",
+        "c2VhbGVk",
+        crate::units::UnixSecs::new(1_790_000_000),
+    );
     assert_eq!(
         stmt.sql,
         "insert or ignore into bucket_frozen(bucket, sealed, at, node_id, sig) values(?1, ?2, ?3, ?4, ?5)"
@@ -290,7 +296,12 @@ fn b2_6_the_leader_records_a_freeze_with_its_node_and_its_signature() {
             row.at,
             row.node_id
         ),
-        ("d-abc", "c2VhbGVk", Some(1_790_000_000), Some(3))
+        (
+            "d-abc",
+            "c2VhbGVk",
+            Some(crate::units::UnixSecs::new(1_790_000_000)),
+            Some(3)
+        )
     );
     let judged = judge_frozen(std::slice::from_ref(&row), |n| {
         (n == 3).then(|| pubkey(&seed))
@@ -340,7 +351,7 @@ fn b2_6_x_ar2_a9_a_reader_takes_only_the_rows_a_node_of_the_cluster_signed() {
     let mut swapped = leader_row(&three, 3, "d-swapped");
     swapped.sealed = "b3RoZXI=".into();
     let mut later = leader_row(&three, 3, "d-later");
-    later.at = Some(1_790_000_001);
+    later.at = Some(crate::units::UnixSecs::new(1_790_000_001));
     // node 3's name under another key's signature
     let forged = leader_row(&other, 3, "d-forged");
     let rows = vec![

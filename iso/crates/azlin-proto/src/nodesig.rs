@@ -18,6 +18,7 @@
 use crate::hrana::Stmt;
 use crate::keys::{ed, Seed};
 use crate::rowsig::Msg;
+use crate::units::{NodeClock, UnixSecs};
 
 /// What a node says in one row of one table.
 pub trait NodeReport {
@@ -117,11 +118,17 @@ impl<T: NodeReport> NodeSigned<T> {
 /// The message of the common layout of a node-signed row: the table's tag, the node, the row's key,
 /// the node's time of it and its body. `disk_states` is exactly this (`key` = the disk's tag, `body` =
 /// the JSON); [`FrozenRecord`] is.
-pub fn keyed_message(table: &str, node_id: u64, key: &str, at: i64, body: &str) -> Vec<u8> {
+pub fn keyed_message(
+    table: &str,
+    node_id: u64,
+    key: &str,
+    at: UnixSecs<NodeClock>,
+    body: &str,
+) -> Vec<u8> {
     Msg::new(table)
         .int(i64::try_from(node_id).unwrap_or(-1))
         .text(key)
-        .int(at)
+        .int(at.get())
         .text(body)
         .bytes()
 }
@@ -145,7 +152,7 @@ pub struct FrozenRecord {
     /// The sealed bytes, as stored.
     pub sealed: String,
     /// When it recorded them, on its clock.
-    pub at: i64,
+    pub at: UnixSecs<NodeClock>,
 }
 
 impl NodeReport for FrozenRecord {
@@ -171,7 +178,13 @@ impl NodeReport for FrozenRecord {
 /// [`FrozenRecord`]. Written once (`insert or ignore`): a row already there is judged by
 /// [`judge_frozen`], and the leader deletes one that does not verify and records again.
 #[must_use]
-pub fn frozen_insert(seed: &Seed, node_id: u64, bucket: &str, sealed: &str, at: i64) -> Stmt {
+pub fn frozen_insert(
+    seed: &Seed,
+    node_id: u64,
+    bucket: &str,
+    sealed: &str,
+    at: UnixSecs<NodeClock>,
+) -> Stmt {
     let record = FrozenRecord {
         node_id,
         bucket: bucket.to_string(),
@@ -184,7 +197,7 @@ pub fn frozen_insert(seed: &Seed, node_id: u64, bucket: &str, sealed: &str, at: 
         crate::args![
             bucket,
             sealed,
-            at,
+            at.get(),
             i64::try_from(node_id).unwrap_or(-1),
             sig
         ],

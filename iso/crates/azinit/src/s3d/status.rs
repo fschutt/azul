@@ -2230,7 +2230,7 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
             node.node_id,
             &bucket,
             &sealed,
-            t,
+            azlin_proto::units::UnixSecs::new(t),
         ));
     }
     for bucket in thawed {

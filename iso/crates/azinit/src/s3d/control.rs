@@ -1253,7 +1253,7 @@ impl Control {
                     sealed: r.str("sealed"),
                     // the leader's signature (B2-6): read here, judged where the rows are used
                     // (azlin_proto::nodesig::judge_frozen); none on a row from before the columns
-                    at: r.opt_i64("at"),
+                    at: r.opt_i64("at").map(azlin_proto::units::UnixSecs::new),
                     node_id: r.opt_i64("node_id"),
                     sig: r.opt_str("sig"),
                 })
