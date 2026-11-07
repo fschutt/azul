@@ -1651,6 +1651,52 @@ fn b4_8_the_servers_are_told_the_repos_recipients_in_a_signed_row() {
     });
 }
 
+/// B4-8: `add-recipient` and `remove-recipient` change the repo first and then tell the servers. With
+/// no control database set up there is no server to tell (a note, not a failure: the first recipient
+/// added at setup time must not fail the command); with one that cannot be reached the repo stays
+/// changed, the run fails, and the error document names what was done and the one command that
+/// writes the row.
+#[test]
+fn b4_8_telling_the_servers_fails_loudly_only_where_a_control_database_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = run_in(&store, dir.path());
+    let mut cfg = super::super::config::CtlConfig::default();
+    let init = super::super::secrets::init(&mut cfg, true).expect("secrets init --local");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // no Turso URL for the environment: nothing to tell, said
+    rt.block_on(super::super::tell_the_servers_the_recipients(&cfg, "trial"))
+        .expect("no control database: no server to tell");
+    // a control database nobody listens on: the repo is changed, the servers were not told
+    cfg.set("envs.trial.turso_url", "libsql://127.0.0.1:1?tls=0")
+        .expect("the URL");
+    let e = rt
+        .block_on(super::super::tell_the_servers_the_recipients(&cfg, "trial"))
+        .expect_err("a control database that does not answer");
+    let body = super::super::out::error_body(&e).error;
+    assert!(
+        body.completed
+            .iter()
+            .any(|c| c.contains("recipients are changed and committed")),
+        "{:?}",
+        body.completed
+    );
+    assert_eq!(
+        body.next,
+        Some(format!(
+            "azctl node-config backup_recipients {}",
+            init.public_key
+        ))
+    );
+    assert!(
+        format!("{e:#}").contains("the servers were not told"),
+        "{e:#}"
+    );
+}
+
 // ---- the creator gate -----------------------------------------------------------------------------
 
 use azlin_proto::pins::gate::{Gate, Needle, Root};

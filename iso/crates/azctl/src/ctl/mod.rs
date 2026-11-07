@@ -3859,15 +3859,27 @@ fn secrets_init_text(a: &Action, recovery: Option<&secrets::RecoveryKey>) -> Str
 /// servers are told through node_config's `backup_recipients` row, so their next daily export of
 /// the control database is encrypted to the repo's set (B4-8). The repo is changed and committed
 /// already; when the row cannot be written the run fails saying so, with the one command that
-/// writes it, and the servers' exports stay encrypted to the old set until it runs.
+/// writes it, and the servers' exports stay encrypted to the old set until it runs. An
+/// environment with no control database yet has no server to tell: said, not an error (a node
+/// provisioned later gets the repo's recipients in its node.toml).
 async fn tell_the_servers_the_recipients(cfg: &CtlConfig, env: &str) -> anyhow::Result<()> {
     let row = secrets::recipients_row(&secrets::repo(cfg, false)?)?;
-    let told = async {
-        let ctl = ctl_for(cfg, env).await?;
-        secrets::publish_recipients(cfg, &ctl).await
-    }
-    .await;
-    match told {
+    let not_told = |e: anyhow::Error| {
+        let mut p = out::Progress::new();
+        p.did("the repo's recipients are changed and committed");
+        p.next(format!("azctl node-config backup_recipients {row}"));
+        let why = format!("the servers were not told ({e:#}); their exports stay encrypted to the old recipients until the row is written");
+        p.fail(out::err(out::FAILED, why))
+    };
+    let ctl = match ctl_for(cfg, env).await {
+        Ok(ctl) => ctl,
+        Err(e) if out::kind_of(&e) == out::NOT_CONFIGURED => {
+            say!("no control database is set up for {env} yet, so no server reads the recipients: once there is one, `azctl secrets add-recipient` again - or `azctl node-config backup_recipients {row}` - writes the row");
+            return Ok(());
+        }
+        Err(e) => return Err(not_told(e)),
+    };
+    match secrets::publish_recipients(cfg, &ctl).await {
         Ok(row) => {
             say!(
                 "node_config backup_recipients: {} recipient(s); the servers' next export is encrypted to them",
@@ -3875,13 +3887,7 @@ async fn tell_the_servers_the_recipients(cfg: &CtlConfig, env: &str) -> anyhow::
             );
             Ok(())
         }
-        Err(e) => {
-            let mut p = out::Progress::new();
-            p.did("the repo's recipients are changed and committed");
-            p.next(format!("azctl node-config backup_recipients {row}"));
-            let why = format!("the servers were not told ({e:#}); their exports stay encrypted to the old recipients until the row is written");
-            Err(p.fail(out::err(out::FAILED, why)))
-        }
+        Err(e) => Err(not_told(e)),
     }
 }
 
