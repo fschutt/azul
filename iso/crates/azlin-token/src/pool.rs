@@ -524,7 +524,7 @@ async fn retire_one<H: HttpPost>(
             drives::entitlement::Checked::Verified(read) => Some(read),
             drives::entitlement::Checked::Gone => None,
             drives::entitlement::Checked::Unverified(trust) => {
-                let _ = drives::entitlement::unverified(id, trust);
+                drives::entitlement::log_unverified(id, trust);
                 return Ok(());
             }
         };

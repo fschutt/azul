@@ -25,15 +25,21 @@ use crate::{db_err, row_err, Response, Service};
 /// Why a transaction that changes a drive is refused when the drive changed after it was read.
 pub(crate) const MOVED: &str = "the drive changed meanwhile";
 
-/// The line and the answer for a drive whose record cannot be acted on. The drive is refused, not
-/// corrected: whoever left the row left it so.
-pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
+/// The line in the log for a drive whose record cannot be acted on, for a caller that answers with
+/// something else (the hold the drive's bucket takes, the retirement of a pool slot).
+pub(crate) fn log_unverified(id: &str, trust: DriveTrust) {
     let why = match trust {
         DriveTrust::Forged => "its record's MAC does not verify",
         DriveTrust::Unsigned => "its record has no MAC and MACs are required",
         DriveTrust::Signed => "its record verifies",
     };
     crate::log_err(&format!("drive {id}: {why}; refused"));
+}
+
+/// The line ([`log_unverified`]) and the answer for a drive whose record cannot be acted on. The
+/// drive is refused, not corrected: whoever left the row left it so.
+pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
+    log_unverified(id, trust);
     Response::error(500, "internal", "the drive's record is inconsistent")
 }
 
@@ -134,7 +140,7 @@ pub(crate) async fn standing<H: HttpPost>(
         },
         Checked::Unverified(trust) => {
             // said in the log; the hold stays and the sweep pages
-            let _ = unverified(id, trust);
+            log_unverified(id, trust);
             Standing {
                 unpaid: true,
                 unchanged: None,
@@ -244,12 +250,17 @@ fn slice_start(n: i64, of: i64) -> Option<String> {
     if n <= 0 {
         return None;
     }
-    let char_at = |i: i64| ID_CHARS[usize::try_from(i.rem_euclid(32)).unwrap_or(0)] as char;
-    Some(match of {
-        32 => format!("d_{}", char_at(n)),
-        1024 => format!("d_{}{}", char_at(n / 32), char_at(n)),
-        _ => return None,
-    })
+    let char_at = |i: i64| {
+        usize::try_from(i.rem_euclid(32))
+            .ok()
+            .and_then(|k| ID_CHARS.get(k))
+            .map(|&b| char::from(b))
+    };
+    match of {
+        32 => Some(format!("d_{}", char_at(n)?)),
+        1024 => Some(format!("d_{}{}", char_at(n / 32)?, char_at(n)?)),
+        _ => None,
+    }
 }
 
 /// The ids `[from, to)` of slice `n` of `of` (`n` taken modulo `of`): `of` is 1, 32 or 1024. The
