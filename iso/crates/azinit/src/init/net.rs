@@ -55,6 +55,25 @@ pub fn link_up(iface: &str) -> io::Result<()> {
     s.ifreq(IfreqOp::SetFlags, &mut req)
 }
 
+/// Whether `iface` is known to be down: its flags read and IFF_UP is not among them. A flags file
+/// that does not read says nothing, and a link that may be up is taken for up (X-DELTA-NODE-INIT-23:
+/// a link that is up has heard router advertisements already).
+pub fn link_known_down(iface: &str) -> bool {
+    link_known_down_in(std::path::Path::new(NET_CLASS), iface)
+}
+
+/// [`link_known_down`] from the net class `class` (a fake tree in the tests). The sysfs file holds
+/// the flags as hex with a `0x`, one line (`0x1003`), and is read by its line, not its size.
+pub(crate) fn link_known_down_in(class: &std::path::Path, iface: &str) -> bool {
+    let Ok(line) =
+        crate::util::safe_fs::read_attr_line(&class.join(iface).join("flags"), IFINDEX_LINE_MAX)
+    else {
+        return false;
+    };
+    i64::from_str_radix(line.trim().trim_start_matches("0x"), 16)
+        .is_ok_and(|flags| flags & i64::from(sys_raw::IFF_UP) == 0)
+}
+
 /// The interface's MAC address, for DHCP. When it cannot be read, QEMU's default MAC stands in.
 pub fn mac(iface: &str) -> [u8; 6] {
     std::fs::read_to_string(format!("/sys/class/net/{iface}/address"))
@@ -123,7 +142,8 @@ fn exists(e: &io::Error) -> bool {
     Errno::from_io_error(e) == Some(Errno::EXIST)
 }
 
-/// The most the `ifindex` of an interface is read for: its digits and the newline.
+/// The most a one-line attribute of an interface is read for (its `ifindex`, its `flags`): its
+/// digits and the newline.
 const IFINDEX_LINE_MAX: azlin_proto::units::ByteSize = azlin_proto::units::ByteSize::new(32);
 
 /// The index of the interface `iface`.
@@ -1319,6 +1339,38 @@ mod tests {
     /// of an interface is a sysfs text attribute, 4096 bytes long to `stat` and two bytes of text. The
     /// reader that refused a file over 32 bytes refused it. Through `ifindex_in`, which `ifindex` (and
     /// with it the VLAN's `Kernel::index` and `set_addr6`) calls, on a file of that shape.
+    /// X-DELTA-NODE-INIT-23: the interfaces a static IPv6 address sits on that are up already have
+    /// heard advertisements, and their learned state is dropped; the flags say which. Read from a
+    /// fake net class as sysfs shows it (`0x1003` is UP, BROADCAST and RUNNING: UP is bit 0), by the
+    /// line and not the size. A link that is down is known down; a flags file that is missing or
+    /// holds no number says nothing and the link is taken for up.
+    #[test]
+    fn x_delta_node_init_23_a_link_that_is_up_is_told_from_one_that_is_down() {
+        let class = tempfile::tempdir().unwrap();
+        for (iface, flags) in [
+            ("eth0", Some("0x1003\n")),
+            ("eth1", Some("0x1002\n")),
+            ("eth2", Some("0x0\n")),
+            ("eth3", Some("not a number\n")),
+            ("eth4", None),
+        ] {
+            std::fs::create_dir_all(class.path().join(iface)).unwrap();
+            if let Some(flags) = flags {
+                std::fs::write(class.path().join(iface).join("flags"), flags).unwrap();
+            }
+        }
+        let down = |i: &str| link_known_down_in(class.path(), i);
+        assert!(!down("eth0"), "UP is set");
+        assert!(down("eth1"), "BROADCAST and RUNNING but not UP");
+        assert!(down("eth2"), "no flags at all");
+        assert!(!down("eth3"), "no number: unknown, taken for up");
+        assert!(!down("eth4"), "no flags file: unknown, taken for up");
+        assert!(
+            !down("nonesuch"),
+            "no such interface: unknown, taken for up"
+        );
+    }
+
     #[test]
     fn x_delta_node_init_1_the_ifindex_of_an_interface_is_read_though_stat_says_a_page() {
         let class = tempfile::tempdir().unwrap();

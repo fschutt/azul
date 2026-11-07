@@ -544,6 +544,41 @@ fn x_delta_node_init_18_main_sets_the_reverse_path_filter_after_the_network_is_c
     assert_eq!(in_this_order(main, &order), Ok(()));
 }
 
+/// X-DELTA-NODE-INIT-23: `main` writes the per-interface settings of a static IPv6 interface before
+/// the network is configured (its link comes up there) and reads the settings back once it is, and
+/// each exactly once. Read from the code of `main`, as the order of the sysctls is.
+#[test]
+fn x_delta_node_init_23_main_writes_the_interface_settings_before_the_network_and_reads_them_back_after(
+) {
+    let order = [
+        "apply_per_interface(",
+        "net::configure(",
+        "readback_per_interface(",
+    ];
+    let files = gate::files(&ROOTS);
+    let init = files
+        .iter()
+        .find(|f| f.rel == "iso/crates/azinit/src/init/mod.rs")
+        .expect("init/mod.rs is compiled");
+    let main = function_body(&init.text, "pub fn main(").expect("init has a main");
+    assert_eq!(in_this_order(main, &order), Ok(()));
+    // the helper finds a read-back placed before the network, and one that is gone
+    for (planted, why) in [
+        (
+            "pub fn main() {\n    readback_per_interface(&v);\n    apply_per_interface(&p);\n    net::configure(n, &d);\n}\n",
+            "comes before",
+        ),
+        (
+            "pub fn main() {\n    apply_per_interface(&p);\n    net::configure(n, &d);\n}\n",
+            "never called",
+        ),
+    ] {
+        let err = in_this_order(function_body(planted, "pub fn main(").unwrap(), &order)
+            .expect_err(planted);
+        assert!(err.contains(why), "{err}");
+    }
+}
+
 /// X-DELTA-NODE-INIT-18: no test entered the wiring of the start gate in `main`: that the loop asks
 /// `may_start_s3d` with the firewall's verdict, the disks' readiness and the clock's state, and
 /// that s3d is started only in the arm that says Go. Read from the code of `main`.

@@ -79,7 +79,10 @@ pub fn check_config(target: &Target) -> Result<String, String> {
 /// The kernel settings init could not make, from the console: init logs `sysctl <key>: <why>` as a
 /// warning for every key the kernel refuses (`init::sysctls`), and a key whose kernel option is
 /// missing (`net.ipv4.tcp_syncookies` without `CONFIG_SYN_COOKIES`) is such a line at every boot
-/// (REVIEW28 B7-13: nothing noticed the image had no SYN cookies).
+/// (REVIEW28 B7-13: nothing noticed the image had no SYN cookies). Also `sysctl read-back
+/// <setting>: reads <v>, was set to <w>`: init reads back the per-interface settings it wrote
+/// (redirects off on each interface, router advertisements off on a static IPv6 one), because a
+/// write the kernel accepts can still reach nothing (X-DELTA-NODE-INIT-23; `init::readback`).
 pub fn sysctl_warnings(console: &str) -> Vec<String> {
     console
         .lines()
@@ -420,5 +423,18 @@ azlin-init: sysctl net.core.default_qdisc set\r\n\
             ]
         );
         assert!(sysctl_warnings("azlin-init: ready: 1 data dir(s)").is_empty());
+    }
+
+    /// X-DELTA-NODE-INIT-23: a per-interface setting init read back as something else (a write the
+    /// kernel accepted and did nothing with) is a `sysctl read-back` warning in init's own words, and
+    /// the boot test finds it like a refused write.
+    #[test]
+    fn x_delta_node_init_23_the_boot_test_finds_a_setting_that_read_back_as_something_else() {
+        let console = "\
+azlin-init: WARN sysctl read-back net.ipv6.conf.eth0.accept_redirects: reads \"1\", was set to \"0\"\r\n\
+azlin-init: WARN sysctl read-back net.ipv4.conf.eth0.accept_redirects: does not read (No such file or directory (os error 2))\r\n";
+        let found = sysctl_warnings(console);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("sysctl read-back net.ipv6.conf.eth0.accept_redirects"));
     }
 }

@@ -120,37 +120,57 @@ fn write_sysctl(path: &std::path::Path, value: &str) -> io::Result<()> {
     std::fs::write(path, format!("{value}\n"))
 }
 
-/// `echo value > /proc/sys/net/<family>/conf/<iface>/<key>`: a setting of one interface
-/// (`family` `ipv4` or `ipv6`). The interface's name is ONE path component whatever dots it has
-/// (`eth0.100` is a VLAN link; [`sysctl`] reads dots as slashes and would write `eth0/100`); a name
-/// with a slash, an empty one, `.` and `..` are refused.
-pub fn sysctl_iface(family: &str, iface: &str, key: &str, value: &str) -> io::Result<()> {
-    sysctl_iface_at(std::path::Path::new("/proc/sys"), family, iface, key, value)
-}
-
-/// [`sysctl_iface`] under `root` (the tests use a temporary directory).
-fn sysctl_iface_at(
+/// `echo value > <root>/net/<family>/conf/<iface>/<key>`: a setting of one interface (`family`
+/// `ipv4` or `ipv6`; `root` is `/proc/sys`, a temporary directory in the tests). The interface's name
+/// is ONE path component whatever dots it has (`eth0.100` is a VLAN link; [`sysctl`] reads dots as
+/// slashes and would write `eth0/100`); a name with a slash, an empty one, `.` and `..` are refused.
+pub(crate) fn sysctl_iface_at(
     root: &std::path::Path,
     family: &str,
     iface: &str,
     key: &str,
     value: &str,
 ) -> io::Result<()> {
+    write_sysctl(&iface_setting_path(root, family, iface, key)?, value)
+}
+
+/// `cat <root>/net/<family>/conf/<iface>/<key>`: the first line of one interface's setting, as the
+/// kernel SHOWS it. A write the kernel accepts can still reach nothing (the IPv6 `all` keys are read
+/// by no setting init writes, and a NIC whose driver is built in registered before init and kept the
+/// values it copied then), so init reads back what it meant to set (X-DELTA-NODE-INIT-23). procfs
+/// reports every file as empty to `stat`, so the line is read by its end and not by the size
+/// ([`crate::util::safe_fs::read_attr_line`]).
+pub(crate) fn sysctl_iface_read_at(
+    root: &std::path::Path,
+    family: &str,
+    iface: &str,
+    key: &str,
+) -> io::Result<String> {
+    crate::util::safe_fs::read_attr_line(
+        &iface_setting_path(root, family, iface, key)?,
+        azlin_proto::units::ByteSize::new(32),
+    )
+}
+
+/// The file of one interface's setting under `root`; the interface is one path component.
+fn iface_setting_path(
+    root: &std::path::Path,
+    family: &str,
+    iface: &str,
+    key: &str,
+) -> io::Result<std::path::PathBuf> {
     if iface.is_empty() || iface == "." || iface == ".." || iface.contains(['/', '\0']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{iface:?} is no interface name"),
         ));
     }
-    write_sysctl(
-        &root
-            .join("net")
-            .join(family)
-            .join("conf")
-            .join(iface)
-            .join(key),
-        value,
-    )
+    Ok(root
+        .join("net")
+        .join(family)
+        .join("conf")
+        .join(iface)
+        .join(key))
 }
 
 pub fn write_file(path: &str, value: &str) -> io::Result<()> {
@@ -652,6 +672,29 @@ mod tests {
         sysctl_at(dir.path(), "kernel.printk_devkmsg", "on").unwrap();
         let written = std::fs::read_to_string(dir.path().join("kernel/printk_devkmsg")).unwrap();
         assert_eq!(written, "on\n");
+    }
+
+    /// X-DELTA-NODE-INIT-23: the setting of an interface is read back from the same path it is written
+    /// to, by its line (procfs files are empty to `stat`), with the interface's dots kept and a name
+    /// that is a path refused.
+    #[test]
+    fn x_delta_node_init_23_an_interface_setting_is_read_back_from_where_it_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        for iface in ["eth0", "eth0.100"] {
+            std::fs::create_dir_all(dir.path().join("net/ipv6/conf").join(iface)).unwrap();
+            sysctl_iface_at(dir.path(), "ipv6", iface, "accept_ra", "0").unwrap();
+            assert_eq!(
+                sysctl_iface_read_at(dir.path(), "ipv6", iface, "accept_ra").unwrap(),
+                "0",
+                "{iface}"
+            );
+        }
+        let missing = sysctl_iface_read_at(dir.path(), "ipv4", "eth0", "accept_redirects");
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+        for bad in ["", ".", "..", "../x", "eth0/../../kernel"] {
+            let err = sysctl_iface_read_at(dir.path(), "ipv6", bad, "accept_ra").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
     }
 
     /// REVIEW28 X-DELTA-NODE-DATA-26: a setting of one interface goes to a path whose interface

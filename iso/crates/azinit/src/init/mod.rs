@@ -300,12 +300,13 @@ pub const SYSCTLS: [(&str, &str); 25] = [
     ("net.ipv4.tcp_syncookies", "1"),
     // A node is a host, not a router: a redirect or a router advertisement from the wire
     // (on-path or the same L2 segment) does not re-route it. Loose reverse-path filtering: strict
-    // would break the asymmetric routing over the vSwitch's VLAN. For IPv4 `default` reaches the
-    // interfaces that exist and those made later (the VLAN link). For IPv6 `all` and `default` reach
-    // only interfaces made AFTER the write (a NIC whose driver is built in registered before PID 1
-    // and copied its settings then): the interfaces that exist get their own writes
-    // ([`ipv6_per_interface`]). The rp_filter keys are written after the network is configured
-    // ([`SYSCTLS_AFTER_NETWORK`]).
+    // would break the asymmetric routing over the vSwitch's VLAN. `default` reaches the interfaces
+    // made later (the VLAN link), and for IPv4 the ones that exist too (a copy the kernel makes while
+    // an interface's own value was never written). The IPv6 `all` keys are read by neither setting
+    // in the kernels we know (their code reads the interface's own value): they are written in case
+    // a kernel does read them, and what the interfaces that exist must show is written to each of
+    // them and read back ([`per_interface_settings`], [`readback_per_interface`]). The rp_filter keys
+    // are written after the network is configured ([`SYSCTLS_AFTER_NETWORK`]).
     ("net.ipv4.conf.all.accept_redirects", "0"),
     ("net.ipv4.conf.default.accept_redirects", "0"),
     ("net.ipv6.conf.all.accept_redirects", "0"),
@@ -340,29 +341,160 @@ pub fn sysctl_phases() -> (
         .partition(|(k, _)| !SYSCTLS_AFTER_NETWORK.contains(k))
 }
 
-/// The IPv6 settings of the interfaces `ifaces` (those that exist): no redirects on any, and no
-/// router advertisements on `static_v6` (the interfaces node.toml gives an IPv6 address; the others
-/// keep them - a virtual server's IPv6 is the advertisement alone), as `(interface, key, value)`.
-pub fn ipv6_per_interface(
+/// One write the interfaces that exist get ([`per_interface_settings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IfaceWrite {
+    /// `net.<family>.conf.<iface>.<key> = <value>`.
+    Set {
+        family: &'static str,
+        iface: String,
+        key: &'static str,
+        value: &'static str,
+    },
+    /// IPv6 off and on again on a link: what it learned from advertisements is dropped
+    /// ([`flush_ipv6`]).
+    Flush { iface: String },
+}
+
+/// What init writes to the interfaces that exist: `ifaces` are those that exist now, `static_v6` the
+/// ones node.toml gives an IPv6 address, `up` those of them whose link is up already.
+/// - No redirects on any, IPv4 and IPv6. `default` does not reach a NIC whose driver is built in (it
+///   registered before PID 1: for IPv6 never, for IPv4 only by a copy the kernel makes while the
+///   interface's own value was never written), and `all` is read by neither IPv6 setting in the
+///   kernels we know. Each interface gets its own, whichever way a kernel does it, and the values
+///   are read back ([`readback_per_interface`]).
+/// - No router advertisements on `static_v6` (the others keep them - a virtual server's IPv6 is the
+///   advertisement alone). A link that is up has heard some already, and switching them off flushes
+///   nothing (from the kernel's code, not run): on those, what an advertisement taught the interface
+///   is dropped too ([`IfaceWrite::Flush`]), so a router heard in the seconds before the switch
+///   cannot keep a default route for the lifetime it announced (up to 18 hours).
+pub fn per_interface_settings(
     ifaces: &[String],
     static_v6: &[String],
-) -> Vec<(String, &'static str, &'static str)> {
+    up: &[String],
+) -> Vec<IfaceWrite> {
+    let set = |family, iface: &String, key, value| IfaceWrite::Set {
+        family,
+        iface: iface.clone(),
+        key,
+        value,
+    };
     let mut out = Vec::new();
     for i in ifaces {
-        out.push((i.clone(), "accept_redirects", "0"));
+        out.push(set("ipv4", i, "accept_redirects", "0"));
+        out.push(set("ipv6", i, "accept_redirects", "0"));
     }
     for i in static_v6 {
-        out.push((i.clone(), "accept_ra", "0"));
+        out.push(set("ipv6", i, "accept_ra", "0"));
+        if up.contains(i) {
+            out.push(IfaceWrite::Flush { iface: i.clone() });
+        }
     }
     out
 }
 
-/// Writes the IPv6 settings of [`ipv6_per_interface`].
-fn apply_ipv6_per_interface(plan: &[(String, &'static str, &'static str)]) {
-    for (iface, key, value) in plan {
-        if let Err(e) = sys::sysctl_iface("ipv6", iface, key, value) {
-            initwarn!("sysctl net.ipv6.conf.{iface}.{key}: {e}");
+/// The kernel's settings of one interface: the real ones ([`ProcSys`]), a recorder in the tests.
+trait IfaceSysctl {
+    /// The first line of `net/<family>/conf/<iface>/<key>`.
+    fn read(&mut self, family: &str, iface: &str, key: &str) -> std::io::Result<String>;
+    /// Writes `value` to it.
+    fn write(&mut self, family: &str, iface: &str, key: &str, value: &str) -> std::io::Result<()>;
+}
+
+/// `/proc/sys`, or a copy of its tree under `root`.
+struct ProcSys<'a>(&'a std::path::Path);
+
+impl IfaceSysctl for ProcSys<'_> {
+    fn read(&mut self, family: &str, iface: &str, key: &str) -> std::io::Result<String> {
+        sys::sysctl_iface_read_at(self.0, family, iface, key)
+    }
+    fn write(&mut self, family: &str, iface: &str, key: &str, value: &str) -> std::io::Result<()> {
+        sys::sysctl_iface_at(self.0, family, iface, key, value)
+    }
+}
+
+/// The real `/proc/sys`.
+fn proc_sys() -> ProcSys<'static> {
+    ProcSys(std::path::Path::new("/proc/sys"))
+}
+
+/// Writes the settings of [`per_interface_settings`].
+fn apply_per_interface(plan: &[IfaceWrite]) {
+    apply_per_interface_to(&mut proc_sys(), plan);
+}
+
+/// [`apply_per_interface`] on `kernel`.
+fn apply_per_interface_to(kernel: &mut dyn IfaceSysctl, plan: &[IfaceWrite]) {
+    for w in plan {
+        match w {
+            IfaceWrite::Set {
+                family,
+                iface,
+                key,
+                value,
+            } => {
+                if let Err(e) = kernel.write(family, iface, key, value) {
+                    initwarn!("sysctl net.{family}.conf.{iface}.{key}: {e}");
+                }
+            }
+            IfaceWrite::Flush { iface } => flush_ipv6(kernel, iface),
         }
+    }
+}
+
+/// Drops what the IPv6 stack of `iface` learned: IPv6 off and on again clears the interface's
+/// addresses, routes and neighbours (its link-local address comes back). An interface that has IPv6
+/// off stays off: the flush restores nothing it did not find.
+fn flush_ipv6(kernel: &mut dyn IfaceSysctl, iface: &str) {
+    match kernel.read("ipv6", iface, "disable_ipv6") {
+        Ok(on) if on.trim() == "0" => {
+            for value in ["1", "0"] {
+                if let Err(e) = kernel.write("ipv6", iface, "disable_ipv6", value) {
+                    initwarn!("sysctl net.ipv6.conf.{iface}.disable_ipv6: {e}");
+                    return;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(e) => initwarn!("sysctl net.ipv6.conf.{iface}.disable_ipv6: {e}"),
+    }
+}
+
+/// The lines for the settings of `plan` that `kernel` shows as something else, or does not show:
+/// each is a warning that starts with `sysctl `, which the kernel boot test fails on
+/// (`testing::kernel::sysctl_warnings`). A write the kernel accepted can still have reached nothing.
+fn readback(kernel: &mut dyn IfaceSysctl, plan: &[IfaceWrite]) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in plan {
+        let IfaceWrite::Set {
+            family,
+            iface,
+            key,
+            value,
+        } = w
+        else {
+            continue;
+        };
+        match kernel.read(family, iface, key) {
+            Ok(got) if got.trim() == *value => {}
+            Ok(got) => out.push(format!(
+                "sysctl read-back net.{family}.conf.{iface}.{key}: reads {:?}, was set to {value:?}",
+                got.trim()
+            )),
+            Err(e) => out.push(format!(
+                "sysctl read-back net.{family}.conf.{iface}.{key}: does not read ({e})"
+            )),
+        }
+    }
+    out
+}
+
+/// Reads back the per-interface settings of the interfaces that exist now, and warns of each that is
+/// not as set (X-DELTA-NODE-INIT-23: nothing noticed a write that reached nothing).
+fn readback_per_interface(static_v6: &[String]) {
+    let plan = per_interface_settings(&net::interfaces(), static_v6, &[]);
+    for line in readback(&mut proc_sys(), &plan) {
+        initwarn!("{line}");
     }
 }
 
@@ -381,8 +513,9 @@ fn sysctls() {
             initwarn!("sysctl {k}: {e}");
         }
     }
-    // the interfaces that exist now: IPv6 redirects off on each (`all` and `default` do not reach them)
-    apply_ipv6_per_interface(&ipv6_per_interface(&net::interfaces(), &[]));
+    // the interfaces that exist now: redirects off on each (`default` does not reach a NIC whose
+    // driver is built in, for IPv6, and `all` is read by no IPv6 setting)
+    apply_per_interface(&per_interface_settings(&net::interfaces(), &[], &[]));
     // the free-page floor, reclaim, the inode caches and writeback, scaled to the RAM
     let mem_total = crate::s3d::s3::limits::mem_total();
     for (k, v) in crate::s3d::memory::kernel::vm_settings(mem_total) {
@@ -664,13 +797,24 @@ pub fn main(args: &[String]) {
         .map(|n| (n.dns.clone(), n.ntp.clone()))
         .unwrap_or_default();
     let addressed;
+    // the interfaces node.toml gives an IPv6 address: none when the metadata path configured the
+    // network (its node.toml's `[[net]]` is not applied then)
+    let static_v6 = if cfg.net_done {
+        Vec::new()
+    } else {
+        net::static_ipv6_interfaces(node.map(|n| n.net.as_slice()).unwrap_or(&[]))
+    };
     let addresses = if !cfg.net_done {
         // an interface node.toml gives an IPv6 address takes it from there: router advertisements
-        // are switched off on it BEFORE its link comes up (an advertisement heard first would stay)
-        apply_ipv6_per_interface(&ipv6_per_interface(
-            &[],
-            &net::static_ipv6_interfaces(node.map(|n| n.net.as_slice()).unwrap_or(&[])),
-        ));
+        // are switched off on it BEFORE its link comes up (an advertisement heard first would stay);
+        // when the link is up already - a look for node.toml that went on to the network path
+        // brought every link up - what it heard is dropped too (X-DELTA-NODE-INIT-23)
+        let up: Vec<String> = static_v6
+            .iter()
+            .filter(|i| !net::link_known_down(i))
+            .cloned()
+            .collect();
+        apply_per_interface(&per_interface_settings(&[], &static_v6, &up));
         let net::Configured {
             resolvers,
             leases,
@@ -699,6 +843,8 @@ pub fn main(args: &[String]) {
     };
     log::keep_addresses(&addresses);
     status::set_phase(status::NET);
+    // what the per-interface writes were meant to reach, read back from the interfaces
+    readback_per_interface(&static_v6);
     // the network is configured (the lease applied): the reverse-path filter can hold now - once the
     // node has an address. With none (a DHCP server that was not ready) the filter would call the
     // offer of the retry a martian, as it did the first one; the retry thread writes it after the
@@ -1345,8 +1491,8 @@ admin = 9100
 
     /// REVIEW28 X-DELTA-NODE-DATA-26: the IPv6 writes of `all` and `default` do not reach a NIC that
     /// registered before PID 1, so the interfaces that exist get their own: no redirects on any of
-    /// them, no router advertisements on those node.toml gives an IPv6 address (a virtual server's
-    /// IPv6 is the advertisement alone and keeps it).
+    /// them (IPv4 and IPv6, X-DELTA-NODE-INIT-23), no router advertisements on those node.toml gives
+    /// an IPv6 address (a virtual server's IPv6 is the advertisement alone and keeps it).
     #[test]
     fn x_delta_node_data_26_the_ipv6_settings_reach_the_interfaces_that_exist() {
         let ifaces = vec![
@@ -1354,22 +1500,182 @@ admin = 9100
             "eth1".to_string(),
             "eth0.100".to_string(),
         ];
-        let plan = ipv6_per_interface(&ifaces, &["eth0".to_string()]);
-        let has = |i: &str, k: &str| {
-            plan.iter()
-                .any(|(pi, pk, v)| pi == i && *pk == k && *v == "0")
+        let plan = per_interface_settings(&ifaces, &["eth0".to_string()], &[]);
+        let has = |family: &str, i: &str, k: &str| {
+            plan.iter().any(|w| {
+                matches!(w, IfaceWrite::Set { family: f, iface, key, value }
+                    if *f == family && iface == i && *key == k && *value == "0")
+            })
         };
         for i in &ifaces {
-            assert!(has(i, "accept_redirects"), "{i}");
+            assert!(has("ipv6", i, "accept_redirects"), "{i}");
+            assert!(has("ipv4", i, "accept_redirects"), "{i}");
         }
         assert!(
-            has("eth0", "accept_ra"),
+            has("ipv6", "eth0", "accept_ra"),
             "a static IPv6 address: no advertisements"
         );
-        assert!(!has("eth1", "accept_ra"), "the others keep them");
-        assert!(!has("eth0.100", "accept_ra"));
-        assert_eq!(plan.len(), 4);
-        assert!(ipv6_per_interface(&[], &[]).is_empty());
+        assert!(!has("ipv6", "eth1", "accept_ra"), "the others keep them");
+        assert!(!has("ipv6", "eth0.100", "accept_ra"));
+        assert_eq!(plan.len(), 7);
+        assert!(plan.iter().all(|w| matches!(w, IfaceWrite::Set { .. })));
+        assert!(per_interface_settings(&[], &[], &[]).is_empty());
+    }
+
+    /// A kernel whose per-interface settings are a map of `family/iface/key` to a value, that records
+    /// the writes in order. A write sets the value, as the real one does - except for the keys in
+    /// `ignores`, which the kernel accepts and does nothing with.
+    #[derive(Default)]
+    struct FakeKernel {
+        values: std::collections::BTreeMap<String, String>,
+        writes: Vec<String>,
+        ignores: Vec<String>,
+    }
+
+    impl FakeKernel {
+        fn with(mut self, path: &str, value: &str) -> FakeKernel {
+            self.values.insert(path.to_string(), value.to_string());
+            self
+        }
+    }
+
+    impl IfaceSysctl for FakeKernel {
+        fn read(&mut self, family: &str, iface: &str, key: &str) -> std::io::Result<String> {
+            self.values
+                .get(&format!("{family}/{iface}/{key}"))
+                .cloned()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+        fn write(
+            &mut self,
+            family: &str,
+            iface: &str,
+            key: &str,
+            value: &str,
+        ) -> std::io::Result<()> {
+            let path = format!("{family}/{iface}/{key}");
+            self.writes.push(format!("{path}={value}"));
+            if !self.ignores.contains(&path) {
+                self.values.insert(path, value.to_string());
+            }
+            Ok(())
+        }
+    }
+
+    /// X-DELTA-NODE-INIT-23 (a): a node.toml with a static IPv6 address that is found late - the look
+    /// for it went on to the network path, which brought every link up - finds the interface up, with
+    /// the advertisements it heard. Switching them off flushes nothing, so on a link that is up the
+    /// IPv6 stack of the interface is switched off and on again right after, and a router heard in
+    /// those seconds cannot keep a default route for the lifetime it announced. A link that is down
+    /// (the normal path) is not touched beyond the switch; one with IPv6 switched off stays off.
+    #[test]
+    fn x_delta_node_init_23_a_link_that_is_up_already_has_what_it_heard_dropped() {
+        let v6 = vec!["eth0".to_string(), "eth3".to_string()];
+        let up = vec!["eth0".to_string(), "eth9".to_string()];
+        let plan = per_interface_settings(&[], &v6, &up);
+        let at = |w: &IfaceWrite| plan.iter().position(|x| x == w).expect("in the plan");
+        let ra = |i: &str| IfaceWrite::Set {
+            family: "ipv6",
+            iface: i.to_string(),
+            key: "accept_ra",
+            value: "0",
+        };
+        let flush = |i: &str| IfaceWrite::Flush {
+            iface: i.to_string(),
+        };
+        assert_eq!(
+            at(&flush("eth0")),
+            at(&ra("eth0")) + 1,
+            "the switch first, the flush right after it"
+        );
+        assert!(!plan.contains(&flush("eth3")), "a link that is down");
+        assert!(!plan.contains(&flush("eth9")), "no static IPv6 on it");
+        assert_eq!(plan.len(), 3);
+        // applied: accept_ra, then IPv6 off, then on
+        let mut kernel = FakeKernel::default()
+            .with("ipv6/eth0/disable_ipv6", "0")
+            .with("ipv6/eth0/accept_ra", "1")
+            .with("ipv6/eth3/accept_ra", "1");
+        apply_per_interface_to(&mut kernel, &plan);
+        assert_eq!(
+            kernel.writes,
+            [
+                "ipv6/eth0/accept_ra=0",
+                "ipv6/eth0/disable_ipv6=1",
+                "ipv6/eth0/disable_ipv6=0",
+                "ipv6/eth3/accept_ra=0",
+            ]
+        );
+        assert_eq!(kernel.values["ipv6/eth0/disable_ipv6"], "0");
+        // an interface the operator switched IPv6 off on stays off: no write to disable_ipv6 at all
+        let mut off = FakeKernel::default()
+            .with("ipv6/eth0/disable_ipv6", "1")
+            .with("ipv6/eth0/accept_ra", "1");
+        apply_per_interface_to(
+            &mut off,
+            &per_interface_settings(&[], &["eth0".into()], &["eth0".into()]),
+        );
+        assert_eq!(off.writes, ["ipv6/eth0/accept_ra=0"]);
+        assert_eq!(off.values["ipv6/eth0/disable_ipv6"], "1");
+    }
+
+    /// X-DELTA-NODE-INIT-23 (b, c): a write the kernel accepts can reach nothing - the IPv6 `all`
+    /// keys are read by no setting, and a NIC whose driver is built in keeps what it copied before
+    /// init - and nothing noticed, the boot test only caught a REFUSED write. init reads back what it
+    /// set on the interfaces that exist; a setting that reads as something else, or does not read, is a
+    /// warning that starts with `sysctl `, which the boot test already fails on.
+    #[test]
+    fn x_delta_node_init_23_a_write_the_kernel_accepts_and_ignores_is_found_by_the_read_back() {
+        let ifaces = vec!["eth0".to_string()];
+        let plan = per_interface_settings(&ifaces, &["eth0".to_string()], &[]);
+        let start = |kernel: FakeKernel| {
+            kernel
+                .with("ipv4/eth0/accept_redirects", "1")
+                .with("ipv6/eth0/accept_redirects", "1")
+                .with("ipv6/eth0/accept_ra", "1")
+        };
+        // a kernel that does as it is told: nothing to say
+        let mut honest = start(FakeKernel::default());
+        apply_per_interface_to(&mut honest, &plan);
+        assert_eq!(readback(&mut honest, &plan), Vec::<String>::new());
+        // one that takes the IPv6 write of the NIC's own redirects and drops it
+        let mut deaf = start(FakeKernel {
+            ignores: vec!["ipv6/eth0/accept_redirects".to_string()],
+            ..FakeKernel::default()
+        });
+        apply_per_interface_to(&mut deaf, &plan);
+        let said = readback(&mut deaf, &plan);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("sysctl "), "{said:?}");
+        assert!(
+            said[0].contains("net.ipv6.conf.eth0.accept_redirects") && said[0].contains("\"1\""),
+            "{said:?}"
+        );
+        // a setting that is not there (a kernel without IPv6) is said too, not taken for right
+        let mut bare = FakeKernel::default().with("ipv4/eth0/accept_redirects", "0");
+        let said = readback(&mut bare, &plan);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().all(|l| l.contains("does not read")), "{said:?}");
+        // the real files: written and read as the kernel's tree is (a copy of it under a temp dir)
+        let root = tempfile::tempdir().unwrap();
+        for (family, key) in [
+            ("ipv4", "accept_redirects"),
+            ("ipv6", "accept_redirects"),
+            ("ipv6", "accept_ra"),
+        ] {
+            let dir = root
+                .path()
+                .join("net")
+                .join(family)
+                .join("conf")
+                .join("eth0");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(key), "1\n").unwrap();
+        }
+        let mut files = ProcSys(root.path());
+        assert_eq!(readback(&mut files, &plan).len(), 3, "all three read 1");
+        apply_per_interface_to(&mut files, &plan);
+        assert_eq!(readback(&mut files, &plan), Vec::<String>::new());
     }
 
     #[test]
