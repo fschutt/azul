@@ -1874,11 +1874,19 @@ fn waiting_body(path: &str, step: &str, disks: usize) -> String {
 pub struct Waiting {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<tokio::net::TcpListener>>,
+    /// The hand-over happened (or the start failed): a connection the waiting server still serves
+    /// answers its next request with `Connection: close`, so its client comes back to the node.
+    over: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Waiting {
-    /// Stops answering and returns the listener, bound and not yet accepting for anyone else.
+    /// Stops answering and returns the listener, bound and not yet accepting for anyone else. The
+    /// connections the waiting server has open are not left to answer "building the node" for as
+    /// long as their client keeps asking: each is told `Connection: close` with its next answer
+    /// (X-DELTA-NODE-DATA-11: a poller on one keep-alive connection, faster than the header
+    /// timeout, read `ready: false` for as long as it did not pause, while the node was ready).
     pub async fn finish(mut self) -> std::io::Result<tokio::net::TcpListener> {
+        self.over.store(true, Ordering::SeqCst);
         if let Some(stop) = self.stop.take() {
             // the task may have ended already: then its join says so below
             let _ = stop.send(());
@@ -1895,6 +1903,7 @@ impl Waiting {
 impl Drop for Waiting {
     /// An early `?` out of the start frees the port.
     fn drop(&mut self) {
+        self.over.store(true, Ordering::SeqCst);
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -1923,6 +1932,8 @@ fn serve_waiting_with(
     head: Duration,
 ) -> Waiting {
     let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handed = over.clone();
     let task = tokio::spawn(async move {
         let permits = crate::util::serve::Permits::new(MAX_ADMIN_CONNECTIONS);
         loop {
@@ -1940,18 +1951,27 @@ fn serve_waiting_with(
                 continue;
             };
             let acceptor = acceptor.clone();
+            let over = handed.clone();
             tokio::spawn(crate::util::panics::guard(async move {
                 let _permit = permit;
                 let Some(tls) = admin_tls(&acceptor, stream).await else {
                     return;
                 };
-                let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
-                    let body = waiting_body(req.uri().path(), START.current(), disks);
-                    Ok::<_, std::convert::Infallible>(reply(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        body,
-                        "text/plain",
-                    ))
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let over = over.clone();
+                    async move {
+                        let body = waiting_body(req.uri().path(), START.current(), disks);
+                        let mut resp = reply(StatusCode::SERVICE_UNAVAILABLE, body, "text/plain");
+                        if over.load(Ordering::SeqCst) {
+                            // the node has taken over: this connection is the last of the old
+                            // server's, and its client opens the next one to the node
+                            resp.headers_mut().insert(
+                                http::header::CONNECTION,
+                                http::HeaderValue::from_static("close"),
+                            );
+                        }
+                        Ok::<_, std::convert::Infallible>(resp)
+                    }
                 });
                 // a connection's error is the client's (a reset, a head that never came)
                 if let Err(e) = admin_connection(tls, svc, head).await {
@@ -1963,6 +1983,7 @@ fn serve_waiting_with(
     Waiting {
         stop: Some(stop),
         task: Some(task),
+        over,
     }
 }
 
@@ -5172,6 +5193,74 @@ mod tests {
         assert!(
             matches!(accepted, Ok(Ok(_))),
             "and the handed socket accepts it"
+        );
+    }
+
+    /// X-DELTA-NODE-DATA-11: the waiting server stopped accepting at the hand-over, but a connection
+    /// it already held went on answering "building the node" (503, `ready: false`) for as long as its
+    /// client kept asking: a poller on one keep-alive connection that asked faster than the header
+    /// timeout (a `wait ready` loop, a monitor, a long-lived client) read a node that was ready as not
+    /// ready, and the old test used new connections for every request. After the hand-over the old
+    /// server's next answer on such a connection says `Connection: close` (hyper then closes it), so the
+    /// client's next connection is the node's: the handed socket accepts it. A mutation check: take
+    /// the header out of the waiting service and the second answer has none.
+    #[tokio::test]
+    async fn x_delta_node_data_11_a_connection_the_waiting_server_holds_is_told_to_close_at_the_hand_over(
+    ) {
+        use super::super::cluster::tls::{
+            admin_client_config, admin_server_config, node_identity, AdminClients,
+        };
+        crate::util::install_crypto_provider();
+        let node = azlin_proto::keys::Seed::generate().identity();
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(
+            admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let waiting = serve_waiting(listener, acceptor, 1);
+        // one client: its connection is kept alive between the requests
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(admin_client_config(node.verifying_key().to_bytes()).unwrap())
+            .pool_max_idle_per_host(1)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let url = format!("https://{addr}/admin/status");
+        let first = client.get(&url).send().await.unwrap();
+        assert_eq!(first.status().as_u16(), 503);
+        assert!(
+            first
+                .headers()
+                .get("connection")
+                .is_none_or(|v| v.as_bytes() != b"close"),
+            "while the start runs the connection is kept alive"
+        );
+        first.bytes().await.unwrap();
+        let handed = waiting.finish().await.unwrap();
+        // the node has taken over; the held connection answers once more and says it is the last
+        let second = client.get(&url).send().await.unwrap();
+        assert_eq!(second.status().as_u16(), 503, "the old server's answer");
+        assert_eq!(
+            second
+                .headers()
+                .get("connection")
+                .and_then(|v| v.to_str().ok()),
+            Some("close"),
+            "the old server's connection is told to close after the hand-over"
+        );
+        second.bytes().await.unwrap();
+        // the client's next request opens a connection of its own: the handed socket gets it
+        let accepted = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(3), handed.accept())
+                .await
+                .map(|accepted| accepted.is_ok())
+        });
+        let _ = client.get(&url).send().await;
+        assert_eq!(
+            accepted.await.unwrap().ok(),
+            Some(true),
+            "the next request reached the handed socket, not the old connection"
         );
     }
 
