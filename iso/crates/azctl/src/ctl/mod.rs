@@ -9133,9 +9133,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     disk,
                     limit,
                     after_pg,
+                    after_chunk,
+                    after_pos,
                     cluster,
                 } => {
-                    let d = locate::disk(&ops, &cluster, &node, &disk, limit, after_pg).await?;
+                    let after = locate::DiskAfter {
+                        pg: after_pg,
+                        chunk: after_chunk,
+                        pos: after_pos,
+                    };
+                    let d = locate::disk(&ops, &cluster, &node, &disk, limit, after).await?;
                     out::emit(&d, locate::disk_text)?;
                 }
             }
