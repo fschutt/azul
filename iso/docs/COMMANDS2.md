@@ -153,18 +153,19 @@ No line holds a customer's IP address or an account's content (R1).
 
 ---
 
-## 4. `azctl server`: servers and the stamp
+## 4. `azctl server`: servers and approval
 
 GUI: **Servers**.
 
 | Verb | Arguments and flags | What it does | R / W |
 |---|---|---|---|
-| `ticket` | `--dc <dc> --profile <profile> [--count <n>] [--name <id>] [--expires 14d] [--replaces <id>] [--provider <name>] [--public-ip <ip>] [--ipmi-addr <ip> --ipmi-user <user> --ipmi-password -] [--link-gbit <n>] [--rent <amount>] [--boot virtual-media\|user-data\|pxe\|rescue] [--net <iface=addr/len,gw>] [--dns <ip,...>] [--format text\|qr\|node-json\|esp] [--out <dir>]` | registers the expected server(s) and makes one-time enrollment secrets. Their hashes go into `ctl` with the profile, datacenter, expiry and, if given, the expected name, provider and addresses; the inventory and costs go into `ops`, the IPMI login into the secrets repo. It prints each server's ticket as text, a QR code, a full `node.json` (with `net` and `dns`), or an `AZLINESP` volume image (`esp`) for servers without a metadata service, plus `boot.txt` (how to boot it for the chosen `--boot`). `--replaces` marks the ticket as the replacement for a server | W `ctl`, `ops`, secrets repo |
-| `list` | `[--pending] [--dc <dc>] [--role storage\|voter]` | every server: pending ones first (join requests with fingerprint, inventory, claimed datacenter, burn-in progress), then stamped ones with roles, disks by state, last report, release | R `ctl`, `fleet`, `tele` |
+| `join-code` | `--dc <dc> --profile <profile> [--count <n>] [--name <id>] [--expires 14d] [--replaces <id>] [--provider <name>] [--public-ip <ip>] [--ipmi-addr <ip> --ipmi-user <user> --ipmi-password -] [--link-gbit <n>] [--rent <amount>] [--boot virtual-media\|user-data\|pxe\|rescue] [--net <iface=addr/len,gw>] [--dns <ip,...>] [--format text\|qr\|node-json\|esp] [--out <dir>]` | registers the expected server(s) and makes one-time enrollment secrets. Their hashes go into `ctl` with the profile, datacenter, expiry and, if given, the expected name, provider and addresses; the inventory and costs go into `ops`, the IPMI login into the secrets repo. It prints each server's ticket as text, a QR code, a full `node.json` (with `net` and `dns`), or an `AZLINESP` volume image (`esp`) for servers without a metadata service, plus `boot.txt` (how to boot it for the chosen `--boot`). `--replaces` marks the ticket as the replacement for a server | W `ctl`, `ops`, secrets repo |
+| `list` | `[--pending] [--dc <dc>] [--role storage\|voter]` | every server: pending ones first (join requests with fingerprint, inventory, claimed datacenter, burn-in progress), then approved ones with roles, disks by state, last report, release | R `ctl`, `fleet`, `tele` |
 | `show` | `<id>` | one server: hardware report, configuration check, key fingerprint, connection string, burn-in records, roles, disks | R `ctl`, `fleet`, `tele` |
-| `stamp` | `<pending id> --role storage\|voter\|storage,voter [--fingerprint <fp>] [--replaces <id>] [--weight <w>]` | **the trust step**. AzCtl shows the fingerprint the server printed on its console and the one in its join request; they must match (typed, or `--fingerprint`). It then signs a map epoch adding the server with the map key (Touch ID). The node receives its database tokens sealed to its key through the endpoints document, opens WireGuard peering and gets shards; rebalancing follows | R `fleet`; W `ctl` (epoch) |
-| | on a stamped server: `--role <roles>` | changes its roles: adds or drops the voter role (Raft membership changes one voter at a time) | W `ctl` |
+| `approve` | `<pending id> --role storage\|voter\|storage,voter [--fingerprint <fp>] [--replaces <id>] [--weight <w>]` | **the trust step**. AzCtl shows the fingerprint the server printed on its console and the one in its join request; they must match (typed, or `--fingerprint`). It then signs a map epoch adding the server with the map key (Touch ID). The node receives its database tokens sealed to its key through the endpoints document, opens WireGuard peering and gets shards; rebalancing follows | R `fleet`; W `ctl` (epoch) |
+| | on an approved server: `--role <roles>` | changes its roles: adds or drops the voter role (Raft membership changes one voter at a time) | W `ctl` |
 | | `--replaces <old>` | the new server takes the old one's slot. AzCtl asks whether to adopt the old data disks (if they are in it) or wipe them | W `ctl` |
+| `reject` | `<pending id>` | refuses a pending server (a failed burn-in, an unknown machine): its join code is spent, it is never offered again, and the node shows "rejected" on its console and powers its disks down | W `ctl` |
 | `drain` | `<id>` | every disk of the server drains: its shards move away while it still serves reads (a signed epoch) | W `ctl` |
 | `retire` | `<id> [--force]` | after a drain, the server leaves the map (signed). `--force` for a dead server: its shards are rebuilt from the others | W `ctl` |
 | `maintenance` | `<id> --for <duration>`, `<id> --end` | planned downtime: the server is `maintenance`, not `down`, so no repair starts for its shards (a signed config row) | W `ctl` |
@@ -172,9 +173,9 @@ GUI: **Servers**.
 | `rescue` | `<id>` | boots the server into the provider's rescue system | provider API |
 | `profile` | `list`, `capture <capture.sh output>`, `register [<slug>]` | hardware profiles: list them with their servers, make one from the capture script's output, register checked-in ones | R/W `rel` |
 
-- **Before the stamp** a server has nothing: no peering, no shards, no vote, no secrets, no database tokens.
-- A disk added to a stamped server joins automatically after burn-in; it needs no stamp.
-- Exit 1 when the fingerprints differ, the ticket is unknown or expired, or the server is not pending.
+- **Before approval** a server has nothing: no peering, no shards, no vote, no secrets, no database tokens.
+- A disk added to a approved server joins automatically after burn-in; it needs no approval.
+- Exit 1 when the fingerprints differ, the join code is unknown or expired, or the server is not pending.
 
 ---
 
@@ -185,7 +186,7 @@ GUI: **Servers › Disks**.
 | Verb | Arguments and flags | What it does | R / W |
 |---|---|---|---|
 | `list` | `[--server <id>] [--state <state>] [--smart] [--worst-first]` | every disk: state (`new`, `burn-in`, `in`, `draining`, `out`, `failed`), fill, SMART, the monitoring verdict, burn-in and drain progress, "safe to pull" | R `fleet`, `tele` |
-| `burnin` | `<disk> [--abort]` | runs burn-in again (new disks of stamped servers start it themselves); `--abort` stops it and the disk stays untested | W `fleet` |
+| `burnin` | `<disk> [--abort]` | runs burn-in again (new disks of approved servers start it themselves); `--abort` stops it and the disk stays untested | W `fleet` |
 | `drain` | `<disk>` | moves every shard off a disk so it can be pulled; the metadata group changes its state, no map key needed | W metadata group |
 | `return` | `<disk>` | a drained, healthy disk goes back `in` | W metadata group |
 | `replace` | `<serial> [--dead]` | the disk drains (`--dead`: out at once) and the new disk in the server's newest report is enrolled (burn-in follows) | W metadata group |
@@ -247,7 +248,7 @@ GUI: **Servers › Map**.
   `azctl map set classes.standard "4+2 6/6"` works.
 - **Datacenter states**: `in`; `out` (its shards are rebuilt elsewhere, as during a datacenter outage); `maintenance`.
 - **Region links** need both operators: each side's `map apply` signs the other's anchors.
-- **Disk states** of stamped servers are not in the desired state. The metadata group keeps them (section 5).
+- **Disk states** of approved servers are not in the desired state. The metadata group keeps them (section 5).
 
 ---
 
@@ -444,11 +445,11 @@ it over its admin interface.
 | `config` | `config local` (this computer); cluster settings are `config set` |
 | `schema` | `db create`, `db migrate` |
 | `block` | gone: blocks no longer exist (one metadata group) |
-| `node` (`add`, `list`) | `server ticket`, `server list` |
+| `node` (`add`, `list`) | `server join-code`, `server list` |
 | `node logs` | `logs --node`, `logs boot` |
-| `node token` | gone: tokens arrive sealed after the stamp; `db rotate` |
-| `node provision`, `node replace`, `node move` | `server ticket --replaces`, then `server stamp --replaces` |
-| `node set-site`, `node sync-datacenters` | the datacenter in the ticket; `map set` |
+| `node token` | gone: tokens arrive sealed after approval; `db rotate` |
+| `node provision`, `node replace`, `node move` | `server join-code --replaces`, then `server approve --replaces` |
+| `node set-site`, `node sync-datacenters` | the datacenter in the join code; `map set` |
 | `node reset`, `node rescue` | `server reset`, `server rescue` |
 | `bucket` (`create`, `list`, `set`, `delete`) | gone as an operator task: buckets belong to accounts and regions in the metadata group |
 | `bucket move`, `bucket sweep` | `account replica add`, then `account promote`, then `account replica drop` |
@@ -465,10 +466,10 @@ it over its admin interface.
 | `disks` (SMART table) | `disk list --smart --worst-first` |
 | `site` | `map set datacenters...` and `map apply`; the image per site is the server's profile |
 | `disk` (`status`, `life`, `burnin`, `evacuate`, `rebalance`, `rescan`, `replace`, `compact`) | `disk list`, `disk burnin`, `disk drain`, automatic rebalancing, `disk rescan`, `disk replace`, `disk compact` |
-| `disk add`, `disk state`, `disk weight` | disks of stamped servers join after burn-in; `disk drain` / `disk return`; weights in `map set servers.<id>.weight` |
+| `disk add`, `disk state`, `disk weight` | disks of approved servers join after burn-in; `disk drain` / `disk return`; weights in `map set servers.<id>.weight` |
 | `map` (`show`, `init`, `rule`, `dc-add`, `plan`, `apply`, `progress`, `draft`) | `map show`, `map edit` / `map set` / `map import`, `map plan`, `map apply`, `map progress`, `map draft` |
 | `map key` | `keys rotate map`; created by `config init` |
-| `server` (`add`, `status`, `confirm`, `drain`, `remove`, `list`, `adopt`) | `server ticket`, `server show`, `server stamp`, `server drain`, `server retire`, `server list` |
+| `server` (`add`, `status`, `confirm`, `drain`, `remove`, `list`, `adopt`) | `server join-code`, `server show`, `server approve`, `server drain`, `server retire`, `server list` |
 | `profile` | `server profile` |
 | `repair` | `disk repair` |
 | `check` | `ping --check` |

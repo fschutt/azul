@@ -1,7 +1,7 @@
 # Runbooks
 
 How to operate the storage layer as planning/architecture.md designs it: storage nodes that speak only `azlin/1`
-over UDP, a metadata group per cluster, eight control databases, servers that join only after the operator's stamp.
+over UDP, a metadata group per cluster, eight control databases, servers that join only after the operator's approval.
 
 - **(after unit Sn)** marks a procedure whose commands come with build unit Sn of architecture.md section 11. Until
   then the procedure is the target, not today's command.
@@ -145,16 +145,16 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    azctl --env trial db create             # the eight databases, their schemas, the first endpoints document
    azctl --env trial config provider add dc1 --type manual   # where the T640 is rented: no API
    azctl --env trial map set classes.standard "4+2 6/6"      # stage 0: one server, never two shards on one disk
-   azctl --env trial map apply             # the first epoch (Touch ID); its map-key anchor goes into every ticket
+   azctl --env trial map apply             # the first epoch (Touch ID); its map-key anchor goes into every join code
    ```
 2. **A release** with the server's image (RELEASES.md): the hardware profile registered (a draft until the capture
    of step 5 confirms it), `azctl release prepare`, CI's unsigned image, then `release import`, `release reproduce`,
    `release sign`, `release upload`, `release verify` and `release activate` with the phone's approval.
-3. **Register the server and make its ticket:**
-   `azctl server ticket --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider dc1 --public-ip <ip>
+3. **Register the server and make its join code:**
+   `azctl server join-code --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider dc1 --public-ip <ip>
    --ipmi-addr <idrac> --ipmi-user <user> --ipmi-password - --link-gbit 10 --rent 514.00 --boot virtual-media
    --format esp`. It keeps the IPMI login in the secrets repo and the inventory and costs in `ops`, makes a one-time
-   ticket (its hash goes into `ctl`), and writes `node.json`, the `AZLINESP` image and `boot.txt` into
+   join code (its hash goes into `ctl`), and writes `node.json`, the `AZLINESP` image and `boot.txt` into
    `<config>/trial/servers/s1/`.
 4. **The configuration volume**: the T640 has no metadata service, so `node.json` goes onto a small FAT image
    labelled `AZLINESP` (made by `--format esp`), attached through iDRAC as a USB disk. Servers at a provider with a
@@ -167,17 +167,17 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    (iDRAC's virtual console, or serial-over-LAN on COM2) shows the status line:
 
    ```text
-   2026-11-07T09:10:02Z azlin eu1 node 8b20d417 dc ams1 pending ticket ok burn-in 0% | databases after the stamp | disks 12/12 | connect azlin://<ip>:12611/pk-...?map=h-...
+   2026-11-07T09:10:02Z azlin eu1 node 8b20d417 dc ams1 pending, join code ok burn-in 0% | databases after approval | disks 12/12 | connect azlin://<ip>:12611/pk-...?map=h-...
    ```
 
    The burn-in of every disk starts by itself (3-4 days of writes, reads and self-tests). `azctl server list
    --pending` shows the server with its key fingerprint, inventory, hardware check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
    RAM, clock) and burn-in progress. Before the first data, run `iso/kernel/probes/capture.sh` on the server
    through the console, correct the draft profile (`azctl server profile capture`), and register it confirmed.
-6. **Stamp it**: compare the fingerprint `azctl server list --pending` shows with the one in the console's status line.
-   Equal: `azctl server stamp s1 --role storage,voter` (Touch ID). At stage 0 the one server is also the only voter.
+6. **Approve it**: compare the fingerprint `azctl server list --pending` shows with the one in the console's status line.
+   Equal: `azctl server approve s1 --role storage,voter` (Touch ID). At stage 0 the one server is also the only voter.
    AzCtl signs a map epoch that adds it; the node receives its database tokens sealed to its key, its signed
-   configuration and the off-site login; its status line turns to `stamped` with every database `ok`. Its disks go
+   configuration and the off-site login; its status line turns to `approved` with every database `ok`. Its disks go
    `In` by themselves as their burn-in passes.
 7. **Admin access**: AzCtl now reaches the node over WireGuard (`wg0`), with no other door. `azctl server show s1`
    answers through it.
@@ -215,15 +215,15 @@ ordering. Steps 3-12 need units S4, S8 and S12.
     ```
 
     d. The scratch server takes s1's place, exactly as after a real loss. Power s1 off first (iDRAC: Power Control,
-       Power Off System). Then make a ticket for the scratch server as s1's replacement and boot it:
+       Power Off System). Then make a join code for the scratch server as s1's replacement and boot it:
 
     ```sh
-    azctl --env trial server ticket --name s1b --replaces s1 --dc <dc> --provider <provider> --public-ip <scratch ip> --boot rescue --dry-run
-    azctl --env trial server ticket --name s1b --replaces s1 --dc <dc> --provider <provider> --public-ip <scratch ip> --boot rescue
+    azctl --env trial server join-code --name s1b --replaces s1 --dc <dc> --provider <provider> --public-ip <scratch ip> --boot rescue --dry-run
+    azctl --env trial server join-code --name s1b --replaces s1 --dc <dc> --provider <provider> --public-ip <scratch ip> --boot rescue
     ```
 
-       Boot it as `boot.txt` says, compare its fingerprint, then `azctl server stamp s1b --role storage,voter
-       --replaces s1`. The stamp removes s1 from the map (its WireGuard peering ends, its key is refused) and makes
+       Boot it as `boot.txt` says, compare its fingerprint, then `azctl server approve s1b --role storage,voter
+       --replaces s1`. Approval removes s1 from the map (its WireGuard peering ends, its key is refused) and makes
        s1b the new metadata group. The new group copies into a directory of its own in the copy
        (`groups/<generation>-<id>/`), so it never touches the lost group's files. `azctl map apply` points the seed
        records at s1b.
@@ -246,8 +246,8 @@ ordering. Steps 3-12 need units S4, S8 and S12.
        put d2.bin d4.bin`): `azctl backup status` shows the copied count grow within a minute, into the new group's
        directory.
 
-    f. Back onto the stage-0 server, the same way: a ticket for the T640 as the scratch server's replacement, boot,
-       stamp with `--replaces s1b`, `dns sync`, then step e again: the second restore and read-back on the real
+    f. Back onto the stage-0 server, the same way: a join code for the T640 as the scratch server's replacement, boot,
+       approve with `--replaces s1b`, `dns sync`, then step e again: the second restore and read-back on the real
        hardware (it reads the root and the scratch group's directory, the newer group first, so d4 comes back too).
        Clean up: cancel the scratch server, `azctl account delete <drill account id>`, the local *.bin files. Write the date and
        the outputs of c and of both e runs into the operator log.
@@ -258,11 +258,11 @@ When AzCtl cannot reach a node over `wg0` (the overlay is broken, the node's key
 damaged) there is no other door: storage nodes have no SSH and no public admin port.
 
 1. **Reach the console**: the provider's web console, iDRAC or iLO, serial-over-LAN, or the provider's rescue boot.
-2. **Reinstall**: boot the ISO again with a fresh ticket (`azctl server ticket --replaces <node>`), on the
+2. **Reinstall**: boot the ISO again with a fresh join code (`azctl server join-code --replaces <node>`), on the
    `AZLINESP` volume, as user-data, or on the kernel line.
-3. The server comes up **pending, with a new key**. Compare the fingerprint, then `azctl server stamp <new>
+3. The server comes up **pending, with a new key**. Compare the fingerprint, then `azctl server approve <new>
    --replaces <node>` (after unit S12): the old node's key is refused everywhere at once.
-4. **Its data disks**: the new node finds the disks the old one wrote. At the stamp AzCtl asks whether to adopt
+4. **Its data disks**: the new node finds the disks the old one wrote. At approval AzCtl asks whether to adopt
    them (their shards are checked against the metadata group, and what does not match is rebuilt from parity) or to
    wipe them (burn-in, then backfill). Adopting is faster; wiping is the choice when the old node may have been
    tampered with.
@@ -279,7 +279,7 @@ azctl disk replace <serial> --dry-run       # drain the disk (--dead: out at onc
   disk.
 - **To swap it physically**: `disk replace <serial>` (or `--dead`), wait until `disk life` says "safe to remove:
   <slot>, serial <serial>", pull it, insert the new disk, `azctl disk rescan s1`. The new disk burns in and goes
-  `In` by itself: a disk added to a stamped server needs no new stamp. `azctl map plan` shows what moves.
+  `In` by itself: a disk added to a approved server needs no new approval. `azctl map plan` shows what moves.
 - **A disk pulled by mistake** (or whose cable came loose) and plugged back is the disk it was: plug it back and run
   `azctl disk rescan s1`.
   - init lets go of the dead mount and mounts the disk again.
@@ -414,9 +414,9 @@ AzCtl: Runbooks / A control database is lost or damaged.
 ## Losing the server
 
 1. Power the lost server off if it still runs.
-2. Order a new one and make its ticket as the replacement: `azctl server ticket --name <new> --replaces <lost> --dc
+2. Order a new one and make its join code as the replacement: `azctl server join-code --name <new> --replaces <lost> --dc
    <dc> --provider <provider> --public-ip <ip> --boot <virtual-media|rescue>` (`--dry-run` first).
-3. Boot it, compare the fingerprint, `azctl server stamp <new> --role storage,voter --replaces <lost>`. The lost
+3. Boot it, compare the fingerprint, `azctl server approve <new> --role storage,voter --replaces <lost>`. The lost
    server's key is refused everywhere and its disks leave the map.
 4. `azctl map apply` (DNS), then `azctl backup restore-server --node <new> --wait`: every live object of the copy goes through the
    new server's normal write path.
@@ -449,9 +449,9 @@ AzCtl: Runbooks / A control database is lost or damaged.
 The order: 1 server -> 3 servers in 3 datacenters -> 3 × 2 -> 3 × 3. Datacenters grow in step, because each holds a
 third of everything. Three buildings are better than three servers in one building.
 
-1. For each new server: `azctl server ticket --dc <dc>`, boot, compare, `azctl server stamp <id>
+1. For each new server: `azctl server join-code --dc <dc>`, boot, compare, `azctl server approve <id>
    --storage`.
-2. **Voters**: one per datacenter. `azctl server stamp <id> --role storage,voter` on one server in each datacenter, then `azctl
+2. **Voters**: one per datacenter. `azctl server approve <id> --role storage,voter` on one server in each datacenter, then `azctl
    server unvote <old>` where the old layout had more than one voter in a datacenter.
 3. **The rule**: `azctl map set classes.standard.rule 2/2` (one server per datacenter) or `--rule 2/1` (two or more),
    `azctl map plan` (what moves, how long), then apply. AzCtl and the nodes refuse a rule the layout cannot survive.
