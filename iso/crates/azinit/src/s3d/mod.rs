@@ -1836,17 +1836,39 @@ fn data_dirs_at_start(cfg: &NodeToml, a: &Args, process_mode: bool) -> Vec<PathB
     dirs
 }
 
+/// `dirs`, or the environment's fault when there is none. init starts s3d without a `--data-dir`
+/// when no disk was mounted at its first pass (a disk that comes later is picked up by a restart),
+/// so this is the node's disks not being there yet - exit 75, restarted with the backoff and never
+/// counted toward a rollback - and no sign that node.toml is wrong, which exit 78 told the operator
+/// (X-DELTA-NODE-INIT-14).
+fn require_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
+    if dirs.is_empty() {
+        return Err(Fault::environment(
+            "no data directories (node.toml data_dirs or --data-dir)",
+        ));
+    }
+    Ok(dirs)
+}
+
+/// The raft log's purge point as the start takes it: a purge point that does not read is the
+/// disk's, an environment fault - not "never purged", which would keep a meta.db behind it, and not
+/// the release's, which a rollback would not mend.
+fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
+    match read {
+        Read::Found(i) => Ok(Some(i)),
+        Read::Absent => Ok(None),
+        Read::Failed(e) => Err(Fault::environment(format!(
+            "raft.db: the log's purge point does not read: {e}"
+        ))),
+    }
+}
+
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // where this node runs, decided once for the whole run (ARCH27 RF7)
     let platform = platform::Platform::init(cfg.dev.virtual_disks);
     log::info!(target: "azlin::platform", "platform: {platform:?}");
-    let dirs = data_dirs_at_start(&cfg, &a, platform.is_process());
-    if dirs.is_empty() {
-        return Err(Fault::config(
-            "no data directories (node.toml data_dirs or --data-dir)",
-        ));
-    }
+    let dirs = require_data_dirs(data_dirs_at_start(&cfg, &a, platform.is_process()))?;
     let node_id = cfg.node_id;
     let name = format!("n{node_id}");
     // a data directory that is missing or not this node's is the environment's fault (EX_TEMPFAIL):
@@ -2054,11 +2076,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
     // an unread purge point is not "never purged": a meta.db behind it would be kept, and an
     // empty start called a restore from the log with the purged entries gone
-    let purged = match log.purged_index() {
-        Read::Found(i) => Some(i),
-        Read::Absent => None,
-        Read::Failed(e) => anyhow::bail!("raft.db: the log's purge point does not read: {e}"),
-    };
+    let purged = purge_point(log.purged_index())?;
     // the snapshots go to the mirror device too, so a lost SSD comes back from there
     let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
     status::start_step("checking meta.db");
@@ -2457,7 +2475,11 @@ fn settle_disks(
             "meta_corrupt",
             "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
         );
-        anyhow::anyhow!("{}: the newcomer's audit mark: {e}", audit_path.display())
+        // the disk's or the operator's to mend, not the release's (X-DELTA-NODE-INIT-14)
+        Fault::environment(format!(
+            "{}: the newcomer's audit mark: {e}",
+            audit_path.display()
+        ))
     })
 }
 
@@ -2501,10 +2523,12 @@ fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) -> anyhow::Resul
             "the node does not start: a state-home marker does not read ({}); which disk holds the node's newest state is not known. Check them, then repair or remove the damaged marker",
             s.damaged.join("; ")
         );
-        anyhow::bail!(
+        // the disks' damage, which an operator repairs: the release that meets it again after a
+        // rollback fails the same way, so it is not a crash of the release (X-DELTA-NODE-INIT-14)
+        return Err(Fault::environment(format!(
             "a state-home marker does not read: {}",
             s.damaged.join("; ")
-        );
+        )));
     }
     if let Some(from) = &s.took_from {
         log::warn!(target: "azlin::meta", "the node's state moved from {} to {} (a newer home than this one's)", from.display(), home.dir().display());
@@ -4848,6 +4872,68 @@ mod tests {
         assert_eq!(kept.start_delay_secs, None);
         // a dev build keeps both
         assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
+    }
+
+    /// X-DELTA-NODE-INIT-14: a start that fails because a marker, a mark or a purge point on the
+    /// disks does not read was exit 1, a fault of the release: one dying disk that returned EIO for
+    /// its 4 KiB marker made s3d exit 1 at every start, five in about a minute, and a pending slot
+    /// rebooted into the old slot - the old release meets the same disk. These are the disks' damage,
+    /// which an operator repairs ("an operator must repair" is in the event itself): the
+    /// environment's fault (75), restarted with the backoff and never counted. The three sites run
+    /// through the functions the start calls.
+    #[test]
+    fn x_delta_node_init_14_a_marker_a_mark_or_a_purge_point_that_does_not_read_is_exit_75() {
+        use crate::contract::exit::{code_of, EX_TEMPFAIL};
+        // (a) a state-home marker that does not read: settle_state_home
+        let home_dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join(state::MARKER), b"{torn").unwrap();
+        let home = state::StateHome::at(home_dir.path());
+        let err = settle_state_home(&home, &[data.path().to_path_buf()])
+            .expect_err("a damaged marker refuses the start");
+        assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
+        assert!(format!("{err:#}").contains(state::MARKER), "{err:#}");
+        // (a') one that cannot be read at all (a directory where the file should be) is the same
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir(data.path().join(state::MARKER)).unwrap();
+        let err = settle_state_home(&home, &[data.path().to_path_buf()])
+            .expect_err("an unreadable marker refuses the start");
+        assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
+        // (b) the newcomer's audit mark: settle_disks, through the metadata and data directories
+        let meta = tempfile::tempdir().unwrap();
+        let disk = tempfile::tempdir().unwrap();
+        let paths = placed::MetaPaths {
+            dir: meta.path().join("meta"),
+            mirror: None,
+            indexes: None,
+        };
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(paths.dir.join("raft.db"), b"").unwrap();
+        let home = state::StateHome::at(meta.path());
+        std::fs::write(meta.path().join(repair::AUDIT_FILE), b"{torn").unwrap();
+        let err = settle_disks(&home, &paths, &[disk.path().to_path_buf()])
+            .expect_err("a damaged audit mark refuses the start");
+        assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
+        assert!(format!("{err:#}").contains("audit mark"), "{err:#}");
+        // (c) the raft log's purge point: purge_point
+        let err = purge_point(Read::Failed("EIO".into())).expect_err("an unread purge point");
+        assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
+        assert_eq!(purge_point(Read::Found(7)).unwrap(), Some(7));
+        assert_eq!(purge_point(Read::Absent).unwrap(), None);
+    }
+
+    /// X-DELTA-NODE-INIT-14: no data directory is the disks not being there - init starts s3d with no
+    /// `--data-dir` when no disk was mounted at its first pass - so it is exit 75, which the
+    /// supervisor says as "the environment is not ready", and not 78, "its node.toml is wrong".
+    #[test]
+    fn x_delta_node_init_14_no_data_directory_is_the_environments_fault() {
+        let err = require_data_dirs(Vec::new()).expect_err("no directory, no start");
+        assert_eq!(
+            crate::contract::exit::code_of(&err),
+            crate::contract::exit::EX_TEMPFAIL
+        );
+        let dirs = vec![PathBuf::from("/data/azlin-data0")];
+        assert_eq!(require_data_dirs(dirs.clone()).unwrap(), dirs);
     }
 
     /// The variable that makes [`b7_2_start_watch_child`] act.

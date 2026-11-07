@@ -150,26 +150,39 @@ pub use crate::contract::exit::{
 /// How often an exit of the environment is said: once per this long, however often s3d restarts.
 const ENVIRONMENT_TOLD_EVERY: Duration = Duration::from_secs(600);
 
-/// Says `s3d-environment-exit` when s3d ended with an exit of the environment or the configuration
-/// (75, 78): a log line and the boot status' last error, once per [`ENVIRONMENT_TOLD_EVERY`]. It
-/// is not a crash of the release, so it is said apart from the exits that count toward a rollback.
-fn say_environment_exit(name: &str, how: &str, exit: Option<i32>, told: &mut Option<Instant>) {
-    if ExitClass::of(exit) != ExitClass::Environment {
-        return;
+/// What the supervisor tells of an exit of its child, in the order it is told, each with whether it
+/// goes to the log (otherwise only to the boot status). Every warning is also the boot status' last
+/// error ([`super::log::warn`]), so the LAST thing told is what a status reader sees: the restart
+/// line came after the explanation of an environment exit and hid it, and the status said
+/// "s3d exit 75; restart 3 in 8 s" with no word of why (X-DELTA-NODE-INIT-14). Now the restart line
+/// comes first and the explanation, when the exit was the environment's or the configuration's (75,
+/// 78: not a crash of the release, so said apart from the exits that count toward a rollback), last:
+/// at every exit to the status, to the log once per [`ENVIRONMENT_TOLD_EVERY`].
+fn exit_words(
+    name: &str,
+    how: &str,
+    exit: Option<i32>,
+    restart: &str,
+    told: &mut Option<Instant>,
+) -> Vec<(String, bool)> {
+    let mut words = vec![(restart.to_string(), true)];
+    if ExitClass::of(exit) == ExitClass::Environment {
+        let log = told.is_none_or(|t| t.elapsed() >= ENVIRONMENT_TOLD_EVERY);
+        if log {
+            *told = Some(Instant::now());
+        }
+        let why = match exit {
+            Some(crate::contract::exit::EX_CONFIG) => "its node.toml is wrong",
+            _ => "the environment is not ready (the control plane did not answer, or its disks are not this node's)",
+        };
+        words.push((
+            format!(
+                "s3d-environment-exit: {name} {how}: {why}; it restarts with its backoff and this is not counted toward a rollback of the release"
+            ),
+            log,
+        ));
     }
-    if told.is_some_and(|t| t.elapsed() < ENVIRONMENT_TOLD_EVERY) {
-        return;
-    }
-    *told = Some(Instant::now());
-    let why = match exit {
-        Some(crate::contract::exit::EX_CONFIG) => "its node.toml is wrong",
-        _ => "the environment is not ready (the control plane did not answer, or its disks are not this node's)",
-    };
-    let msg = format!(
-        "s3d-environment-exit: {name} {how}: {why}; it restarts with its backoff and this is not counted toward a rollback of the release"
-    );
-    initwarn!("{msg}");
-    super::status::note_error(&msg);
+    words
 }
 
 /// One supervised child: how to start it, and its restart state.
@@ -200,7 +213,8 @@ pub struct Supervisor {
     /// init's liveness probe killed the running child ([`Supervisor::kill_hung`]): its exit is a
     /// start that hung, counted in [`CrashWindow::record_hang`].
     hung_kill: bool,
-    /// When `s3d-environment-exit` was last said (it is said once per [`ENVIRONMENT_TOLD_EVERY`]).
+    /// When `s3d-environment-exit` was last logged (it is logged once per [`ENVIRONMENT_TOLD_EVERY`];
+    /// the boot status gets it at every exit).
     environment_told: Option<Instant>,
     /// The running child's start in [`super::liveness::mono`] seconds plus 1, or 0 when none runs.
     /// Shared with the liveness probe, which gives a fresh s3d its grace from here.
@@ -397,19 +411,29 @@ impl Supervisor {
             // waitpid runs without WUNTRACED, so a child that did not exit was killed by a signal.
             None => format!("signal {}", status.terminating_signal().unwrap_or(0)),
         };
-        if !counted && self.name == roles::S3D {
-            // an exit of the environment or the configuration, or a clean one: restarted with the
-            // backoff below, never a step toward the rollback of the release (REVIEW28 B5-4)
-            say_environment_exit(self.name, &code, exit, &mut self.environment_told);
-        }
         let wait = self.backoff();
         self.restart_at = Some(Instant::now() + wait);
-        initwarn!(
+        let restart = format!(
             "{} {code}; restart {} in {} s",
             self.name,
             self.failures,
             wait.as_secs()
         );
+        // an exit of the environment or the configuration, or a clean one, is restarted with the
+        // backoff and never a step toward the rollback of the release (REVIEW28 B5-4); it is told
+        // after the restart line, which is what the status keeps
+        let words = if !counted && self.name == roles::S3D {
+            exit_words(self.name, &code, exit, &restart, &mut self.environment_told)
+        } else {
+            vec![(restart, true)]
+        };
+        for (text, to_log) in words {
+            if to_log {
+                initwarn!("{text}");
+            } else {
+                super::status::note_error(&text);
+            }
+        }
         true
     }
 
@@ -589,6 +613,43 @@ mod tests {
         let out = cmd.output().expect("runs");
         let creds = proc_creds(&String::from_utf8_lossy(&out.stdout)).expect("reads");
         assert_eq!(privilege_problem(&creds, S3D_UID, true), None, "{creds:?}");
+    }
+
+    /// X-DELTA-NODE-INIT-14: `say_environment_exit` noted the explanation of an exit 75/78 and the
+    /// restart line followed it - and every warning is the boot status' last error, so the status
+    /// ended with "s3d exit 75; restart 3 in 8 s" and no word of why. The words `on_child_exit` tells
+    /// are in the order they are told: the restart line first, the explanation last, to the status at
+    /// every exit and to the log once per [`ENVIRONMENT_TOLD_EVERY`]; a crash of the release has the
+    /// restart line alone; and an exit 78 says that node.toml is wrong, where 75 says the environment.
+    #[test]
+    fn x_delta_node_init_14_the_explanation_of_an_environment_exit_is_told_last() {
+        let restart = "s3d exit 75; restart 3 in 8 s";
+        let mut told = None;
+        let words = exit_words("s3d", "exit 75", Some(75), restart, &mut told);
+        assert_eq!(words.len(), 2, "{words:?}");
+        assert_eq!(words[0], (restart.to_string(), true));
+        assert!(
+            words[1].0.starts_with("s3d-environment-exit: s3d exit 75:")
+                && words[1].0.contains("the environment is not ready"),
+            "{words:?}"
+        );
+        assert!(words[1].1, "the first one is logged too");
+        // the next exit within the time: the status still ends with the explanation, the log does not
+        let again = exit_words("s3d", "exit 75", Some(75), restart, &mut told);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[1].0, words[1].0);
+        assert!(!again[1].1, "logged once per ENVIRONMENT_TOLD_EVERY");
+        // after the time it is logged again
+        told = Some(Instant::now() - ENVIRONMENT_TOLD_EVERY - Duration::from_secs(1));
+        assert!(exit_words("s3d", "exit 75", Some(75), restart, &mut told)[1].1);
+        // 78 is the configuration's
+        let config = exit_words("s3d", "exit 78", Some(78), restart, &mut None);
+        assert!(config[1].0.contains("its node.toml is wrong"), "{config:?}");
+        // the release's crashes and a clean exit say the restart line only
+        for exit in [Some(1), Some(70), None, Some(0)] {
+            let words = exit_words("s3d", "exit", exit, restart, &mut None);
+            assert_eq!(words, [(restart.to_string(), true)], "{exit:?}");
+        }
     }
 
     /// Reaps `child` (the test's own wait, so the status is the kernel's) and hands its exit to the

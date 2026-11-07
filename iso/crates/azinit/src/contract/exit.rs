@@ -19,7 +19,10 @@ use azlin_proto::units::Secs;
 /// the release's fault and has to reach the rollback (AR4 corrects verify-B7-2's 75).
 pub const EX_SOFTWARE: i32 = 70;
 /// The environment is not ready: the control plane never answered, the data directories are not
-/// this node's or do not open. Restarting later may work; the release is not at fault.
+/// there (init starts s3d without one while no disk is mounted), not this node's or do not open, or
+/// state the disks keep does not read (a marker, the audit mark, the Raft log's purge point, a state
+/// file: an operator repairs it, and the release that meets it again fails the same way).
+/// Restarting later may work; the release is not at fault.
 pub const EX_TEMPFAIL: i32 = 75;
 /// node.toml is wrong: it does not read or does not parse. (A wrong command line is a fault of
 /// the release that built it, [`EX_FAILED`]: init makes the arguments.)

@@ -139,9 +139,9 @@ fn node_toml(extra: &str) -> String {
 
 /// REVIEW28 B5-4 / X-AR4-1: what `s3d::main` and `s3d::start` return for each cause the work
 /// order names, as the code `finish` turns it into. A node.toml that is missing or does not parse
-/// is the configuration's (78); a data directory that cannot be used is the environment's (75); no
-/// data directory named at all is the configuration's; anything else (a bad command line, an
-/// unclassified error) is the release's (1). Mutation check (run by hand): return 1 instead of 75
+/// is the configuration's (78); a data directory that cannot be used is the environment's (75), and
+/// so is none named at all (init starts s3d without one while no disk is mounted); anything else (a
+/// bad command line, an unclassified error) is the release's (1). Mutation check (run by hand): return 1 instead of 75
 /// from `finish` for a `Fault::Environment` and the third assertion fails.
 #[tokio::test]
 async fn s3d_main_maps_each_known_error_to_its_code() {
@@ -181,12 +181,12 @@ async fn s3d_main_maps_each_known_error_to_its_code() {
         .expect("a start without a usable data directory fails");
     assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
     assert_eq!(finish(Err(err)), EX_TEMPFAIL);
-    // none named at all: node.toml is wrong (it has no data_dirs and none was given)
+    // none named at all: the disks are not there yet (X-DELTA-NODE-INIT-14), not a wrong node.toml
     let err = crate::s3d::start(cfg(), args(Vec::new()))
         .await
         .err()
         .expect("a start without data directories fails");
-    assert_eq!(code_of(&err), EX_CONFIG, "{err:#}");
+    assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
 }
 
 /// A node of id 7 with no data directories of its own.
