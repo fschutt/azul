@@ -173,7 +173,6 @@ pub const PAIR_TESTS_TODO: &[(&str, &str)] = &[
     ("health-dir", "B30-N-INIT"),
     ("config-dir", "B30-N-INIT"),
     ("firewall-peers", "B30-N-INIT"),
-    ("admin-from", "B30-N-INIT"),
     ("node-toml", "B30-N-INIT"),
     ("log-ring", "B30-N-INIT"),
     ("dhcp", "B30-N-INIT"),

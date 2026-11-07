@@ -439,6 +439,12 @@ impl AdminFrom {
             .any(|(net, len)| u32::from(ip) & mask_of(*len) == u32::from(*net))
     }
 
+    /// The ranges as (network, prefix length), what the firewall's rules are made of.
+    #[must_use]
+    pub fn ranges(&self) -> &[(std::net::Ipv4Addr, u8)] {
+        &self.ranges
+    }
+
     /// The ranges as `network/len`, the form node.toml and the firewall rules take.
     #[must_use]
     pub fn to_strings(&self) -> Vec<String> {

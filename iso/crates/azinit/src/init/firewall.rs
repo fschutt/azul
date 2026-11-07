@@ -23,7 +23,7 @@
 use std::net::Ipv4Addr;
 
 use azlin_proto::admin_doc::{FirewallState, FirewallStatus};
-use azlin_proto::netops::parse_cidr4;
+use azlin_proto::netops::{AdminFrom, Build, Refusal};
 use azlin_proto::node_toml::NodeToml;
 
 /// The nf_tables table (family inet: IPv4 and IPv6 in one).
@@ -96,30 +96,45 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
         ),
         p => udp_any.push(p),
     }
-    let mut admin_from = Vec::new();
-    for c in node.firewall.admin_from.iter().take(MAX_ADMIN_FROM) {
-        match parse_cidr4(c) {
-            Some(net) if !admin_from.contains(&net) => admin_from.push(net),
-            Some(_) => {}
-            None => warnings.push(format!(
-                "[firewall] admin_from {c:?} is no IPv4 range: left out"
-            )),
+    // the admin port's ranges, by the one rule (`AdminFrom::parse`, which s3d and azctl apply to a
+    // list before they write it): an entry that is no IPv4 range is left out with the rule's words,
+    // so the others still open what the operator named; the list as it stands is then read for this
+    // build, and a list the rule refuses opens the admin port to nobody
+    let mut named: Vec<(Ipv4Addr, u8)> = Vec::new();
+    for entry in &node.firewall.admin_from {
+        match AdminFrom::parse(std::slice::from_ref(entry), Build::Dev) {
+            Ok(one) => {
+                for range in one.ranges() {
+                    if !named.contains(range) {
+                        named.push(*range);
+                    }
+                }
+            }
+            Err(why) => warnings.push(format!("[firewall] admin_from {entry:?}: {why}: left out")),
         }
     }
-    // the addresses the ranges cover together (overlaps counted twice: an upper bound)
-    if release && azlin_proto::netops::covers_half(&admin_from) {
-        warnings.push(format!(
-            "[firewall] admin_from {:?} covers half the internet or more: a release build opens the \
-             admin port to none of it (name the operator's own ranges)",
-            node.firewall.admin_from
-        ));
-        admin_from.clear();
-    }
-    if node.firewall.admin_from.len() > MAX_ADMIN_FROM {
+    if named.len() > MAX_ADMIN_FROM {
+        named.truncate(MAX_ADMIN_FROM);
         warnings.push(format!(
             "[firewall] admin_from: only the first {MAX_ADMIN_FROM} ranges are used"
         ));
     }
+    let named: Vec<String> = named
+        .iter()
+        .map(|(net, len)| format!("{net}/{len}"))
+        .collect();
+    let admin_from = match AdminFrom::parse(&named, Build::of(!release)) {
+        Ok(list) => list.ranges().to_vec(),
+        // an empty list in a release build: the policy below says so
+        Err(Refusal::Empty) => Vec::new(),
+        Err(why) => {
+            warnings.push(format!(
+                "[firewall] admin_from {:?}: {why}",
+                node.firewall.admin_from
+            ));
+            Vec::new()
+        }
+    };
     let mut peers = Vec::new();
     for p in node.firewall.peers.iter().take(MAX_PEERS) {
         match p.trim().parse::<Ipv4Addr>() {
@@ -899,6 +914,14 @@ mod tests {
             p.warnings.len(),
             2,
             "the bad CIDR and the IPv6 peer: {:?}",
+            p.warnings
+        );
+        // the entry the one rule refuses is left out in the rule's words
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("\"bogus\"") && w.contains("no IPv4 range")),
+            "{:?}",
             p.warnings
         );
         let mut random = node(on());
