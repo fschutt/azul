@@ -1024,6 +1024,190 @@ fn t1_n1_a_retried_stripe_switch_with_a_later_expiry_uses_another_idempotency_ke
     assert_eq!(key_for(90), key_for(90), "the same request keeps its key");
 }
 
+/// Stripe's documented Checkout Session id (https://docs.stripe.com/api/checkout/sessions/object,
+/// read 2026-11-07, `cs_test_` and 58 characters), as a live account's: 66 characters. The longest
+/// id any other test of this crate uses is 21.
+const SESSION_66: &str = "cs_live_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u";
+/// A second one, the session a switch replaced.
+const SESSION_66_OLD: &str = "cs_live_b22ZZvgXRaOZ74aqR7RTSORiLvVqWi5XSnaX1aXKP3aoALeWvkA1O1T33v";
+
+/// REVIEW28-delta MONEY-APPS-2, the `create` site: Stripe answers `POST /v1/checkout/sessions` with
+/// an id of 66 characters and `clean_id` kept 64, so the adapter said "a session without an id" and
+/// no Stripe checkout could start (the route expired the checkout and answered 502). The session
+/// is made under its whole id, and the object linked to the checkout is that id.
+#[test]
+fn x_delta_money_apps_2_create_takes_a_66_character_stripe_session_id() {
+    assert_eq!(SESSION_66.len(), 66, "the length Stripe documents");
+    assert_eq!(SESSION_66_OLD.len(), 66);
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": SESSION_66, "object": "checkout.session",
+               "url": format!("https://checkout.stripe.com/c/pay/{SESSION_66}"),
+               "status": "open", "expires_at": T + 3600}),
+    )]);
+    let req = session_request("card", SurfaceKind::Page, false);
+    let s = ready(stripe().create_session(&http, &stripe_keys(), &req))
+        .expect("a 66-character session id is a session id");
+    assert_eq!(s.session_id, SESSION_66);
+    assert_eq!(s.objects, vec![SESSION_66.to_string()]);
+}
+
+/// MONEY-APPS-2, the `expire` site: `Stripe::expire` refused a 66-character id as "not a session
+/// id", so an abandon, a surface switch and the T1-1 expiry of the replaced session all failed.
+#[test]
+fn x_delta_money_apps_2_expire_takes_a_66_character_stripe_session_id() {
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": SESSION_66, "object": "checkout.session", "status": "expired"}),
+    )]);
+    ready(stripe().expire_session(&http, &stripe_keys(), SESSION_66, T))
+        .expect("a 66-character session id is a session id");
+    let sent = http.seen();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        format!("https://api.stripe.com/v1/checkout/sessions/{SESSION_66}/expire")
+    );
+}
+
+/// MONEY-APPS-2, the `fetch` site: the hourly reconcile reads a pending checkout back by its
+/// session id; `fetch` refused a 66-character one as "not an object id", so a lost webhook was
+/// never found. The read goes to the session's own URL and the event names the session.
+#[test]
+fn x_delta_money_apps_2_fetch_reads_a_66_character_stripe_session_id() {
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": SESSION_66, "object": "checkout.session", "status": "expired",
+               "client_reference_id": REF, "created": T - 60}),
+    )]);
+    let ev = ready(stripe().fetch(&http, &stripe_keys(), SESSION_66, T))
+        .expect("a 66-character session id is an object id");
+    assert_eq!(ev.object_id.as_deref(), Some(SESSION_66));
+    let sent = http.seen();
+    assert_eq!(
+        sent[0].url,
+        format!("https://api.stripe.com/v1/checkout/sessions/{SESSION_66}")
+    );
+}
+
+/// MONEY-APPS-2, the `map` site (the one T1-1 stands on): an event about a session of 66
+/// characters carried no `object_id`, so the outcome named no session and the route's expiry
+/// closed the checkout whatever session it was on. A live and a test-mode id are named alike.
+#[test]
+fn x_delta_money_apps_2_a_session_event_with_a_66_character_id_names_its_session() {
+    let test_mode = SESSION_66.replacen("cs_live_", "cs_test_", 1);
+    for id in [SESSION_66, SESSION_66_OLD, test_mode.as_str()] {
+        let expired = json!({"id": id, "object": "checkout.session",
+                             "client_reference_id": REF, "status": "expired"});
+        let o = stripe_outcome("checkout.session.expired", expired).expect("expired");
+        assert_eq!(o.kind, OutcomeKind::Expired);
+        assert_eq!(
+            o.session.as_deref(),
+            Some(id),
+            "the outcome names the session that ran out, whatever its length"
+        );
+        let completed = json!({"id": id, "object": "checkout.session",
+                               "client_reference_id": REF, "payment_status": "paid",
+                               "status": "complete", "amount_total": 4990});
+        let o = stripe_outcome("checkout.session.completed", completed).expect("completed");
+        assert_eq!(o.session.as_deref(), Some(id));
+        assert!(o.objects.contains(&id.to_string()), "linked: {:?}", o.objects);
+    }
+}
+
+/// MONEY-APPS-2, the cap itself: one cap of 255 for a provider's id, the most Stripe documents; a
+/// character outside the alphabet still drops the id, and our own references (`pr_`, 29 characters
+/// made here) stay at the 64 they always had.
+#[test]
+fn x_delta_money_apps_2_clean_id_keeps_an_id_up_to_255_characters_and_clean_ref_stays_short() {
+    use crate::providers::{clean_id, clean_ref, MAX_ID_LEN, MAX_REF_LEN};
+    assert_eq!((MAX_ID_LEN, MAX_REF_LEN), (255, 64));
+    let id = |n: usize| "a".repeat(n);
+    assert_eq!(clean_id(Some(&id(64))), Some(id(64)));
+    assert_eq!(clean_id(Some(&id(66))), Some(id(66)), "Stripe's session id");
+    assert_eq!(clean_id(Some(&id(255))), Some(id(255)));
+    assert_eq!(clean_id(Some(&id(256))), None, "one more is dropped");
+    assert_eq!(clean_id(Some(&format!("{}/", id(65)))), None, "the alphabet is unchanged");
+    assert_eq!(clean_id(Some("")), None);
+    let reference = |n: usize| format!("pr_{}", "a".repeat(n - 3));
+    assert_eq!(clean_ref(Some(&reference(29))), Some(reference(29)));
+    assert_eq!(clean_ref(Some(&reference(64))), Some(reference(64)));
+    assert_eq!(
+        clean_ref(Some(&reference(65))),
+        None,
+        "a reference of ours is never longer than it was made"
+    );
+}
+
+/// MONEY-APPS-2, what the cap lets into a request: a Stripe idempotency key is at most 255
+/// characters, and the keys that name an object (a refund's PaymentIntent, a switch's replaced
+/// session) could pass it with an id the cap admits. Over the limit the key is our reference and a
+/// digest of the whole: still one key per request. Short ids keep the keys Stripe has seen.
+#[test]
+fn x_delta_money_apps_2_a_stripe_idempotency_key_never_passes_255_characters() {
+    let long_pi = format!("pi_{}", "a".repeat(252));
+    let long_cs = format!("cs_live_{}", "b".repeat(247));
+    assert_eq!((long_pi.len(), long_cs.len()), (255, 255));
+    let refund_key = |pi: &str, cents: i64| {
+        let http = Recorder::answering(vec![(200, json!({"id": "re_1", "status": "succeeded"}))]);
+        let c = Checkout {
+            provider_ref: REF.into(),
+            currency: "EUR".into(),
+            session_id: Some(SESSION_66.into()),
+            mandate_ref: None,
+            objects: vec![],
+            recurring: false,
+        };
+        ready(stripe().refund(&http, &stripe_keys(), &c, pi, cents, T)).expect("refunded");
+        http.seen()[0]
+            .header("Idempotency-Key")
+            .map(String::from)
+            .expect("a key")
+    };
+    let (a, b) = (refund_key(&long_pi, 1000), refund_key(&long_pi, 1001));
+    assert!(a.len() <= 255 && b.len() <= 255, "{} and {}", a.len(), b.len());
+    assert_ne!(a, b, "another amount is another request");
+    assert_eq!(a, refund_key(&long_pi, 1000), "the same request keeps its key");
+    assert!(a.starts_with(&format!("{REF}/")), "{a}");
+    assert_eq!(
+        refund_key("pi_3Q1", 1000),
+        format!("{REF}/refund/pi_3Q1/1000"),
+        "a short id keeps the key it always had"
+    );
+    let switch_key = |old: &str, later: i64| {
+        let http = Recorder::answering(vec![(
+            200,
+            json!({"id": SESSION_66, "url": format!("https://checkout.stripe.com/c/pay/{SESSION_66}")}),
+        )]);
+        let c = Checkout {
+            provider_ref: REF.into(),
+            currency: "EUR".into(),
+            session_id: Some(old.into()),
+            mandate_ref: None,
+            objects: vec![],
+            recurring: false,
+        };
+        let mut req = session_request("card", SurfaceKind::Page, false);
+        req.expires_at += later;
+        ready(stripe().switch_surface(&http, &stripe_keys(), &c, &req)).expect("switched");
+        http.seen()[0]
+            .header("Idempotency-Key")
+            .map(String::from)
+            .expect("a key")
+    };
+    let (a, b) = (switch_key(&long_cs, 0), switch_key(&long_cs, 90));
+    assert!(a.len() <= 255 && b.len() <= 255, "{} and {}", a.len(), b.len());
+    assert_ne!(a, b, "another expiry is another request");
+    let other = format!("cs_live_{}", "c".repeat(247));
+    assert_ne!(a, switch_key(&other, 0), "another replaced session is another request");
+    assert_eq!(a, switch_key(&long_cs, 0), "the same request keeps its key");
+    assert_eq!(
+        switch_key(SESSION_66_OLD, 0),
+        format!("{REF}/after/{SESSION_66_OLD}/{}", T + 3600),
+        "a real session id keeps the key T1-N1 made"
+    );
+}
+
 #[test]
 fn stripe_refunds_name_the_payment_intent_and_cancelling_deletes_the_subscription() {
     let http = Recorder::answering(vec![

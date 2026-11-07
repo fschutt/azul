@@ -62,8 +62,15 @@ use azlin_proto::Secret;
 /// What every provider call says it is; no person and no address in it.
 pub const USER_AGENT: &str = "azlin-token";
 
-/// The longest provider reference, error code or object id an adapter keeps from a body.
-pub const MAX_ID_LEN: usize = 64;
+/// The longest provider reference, error code or object id an adapter keeps from a body: 255, the
+/// most Stripe documents for an object id (https://docs.stripe.com/api/checkout/sessions/object,
+/// read 2026-11-07, whose Checkout Session id is `cs_test_` and 58 characters: 66). One cap for
+/// every provider; with 64 no Stripe session could be created, and an event naming one lost its
+/// session (REVIEW28-delta MONEY-APPS-2).
+pub const MAX_ID_LEN: usize = 255;
+/// The longest reference of ours an event may name (`pr_` and 26 base32 characters are 29): our own
+/// ids stay as short as they were made, whatever [`MAX_ID_LEN`] lets a provider's through.
+pub const MAX_REF_LEN: usize = 64;
 
 pub use azul_pay_methods::{Amount, Registry};
 pub use offer::{ladder_method, offers, ordered};
@@ -1722,10 +1729,12 @@ pub fn clean_id(v: Option<&str>) -> Option<String> {
     ok.then(|| v.to_string())
 }
 
-/// Our reference (`pr_` and base32), or none.
+/// Our reference (`pr_` and base32, at most [`MAX_REF_LEN`]), or none.
 pub fn clean_ref(v: Option<&str>) -> Option<String> {
     clean_id(v).filter(|r| {
-        r.starts_with("pr_") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        r.len() <= MAX_REF_LEN
+            && r.starts_with("pr_")
+            && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
 }
 

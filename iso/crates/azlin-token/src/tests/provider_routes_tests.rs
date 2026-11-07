@@ -3750,22 +3750,34 @@ fn switched_to_cs_b() -> (
     crate::sqlite_db::Sqlite,
     [u8; 32],
 ) {
+    switched_between("cs_a", "cs_b")
+}
+
+/// [`switched_to_cs_b`] for any two session ids: the checkout is on `old`, the app switches it to
+/// its page, Stripe makes `new` and expires `old` (REVIEW28-delta MONEY-APPS-2 runs it with the 66
+/// characters Stripe's session ids have).
+fn switched_between(
+    old: &'static str,
+    new: &'static str,
+) -> (
+    Service<crate::sqlite_db::Sqlite>,
+    crate::sqlite_db::Sqlite,
+    [u8; 32],
+) {
     let db = crate::sqlite_db::Sqlite::new();
     let secret = checkout_at(&db, "stripe", "card", "pending", false);
-    db.exec("update checkouts set provider_session = 'cs_a' where id = 'ck_routes'");
+    db.exec(&format!(
+        "update checkouts set provider_session = '{old}' where id = 'ck_routes'"
+    ));
     pool_slot(&db);
     let svc = sqlite_server_on(
         &db,
         vec![
-            (
-                "cs_a/expire",
-                200,
-                json!({"id": "cs_a", "status": "expired"}),
-            ),
+            ("/expire", 200, json!({"id": old, "status": "expired"})),
             (
                 "checkout/sessions",
                 200,
-                json!({"id": "cs_b", "url": "https://checkout.stripe.com/c/pay/cs_b"}),
+                json!({"id": new, "url": format!("https://checkout.stripe.com/c/pay/{new}")}),
             ),
         ],
     );
@@ -3774,7 +3786,7 @@ fn switched_to_cs_b() -> (
         T0,
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert_eq!(session_of(&db).as_deref(), Some("cs_b"));
+    assert_eq!(session_of(&db).as_deref(), Some(new));
     (svc, db, secret)
 }
 
@@ -4037,6 +4049,180 @@ fn t1_1_a_switched_checkout_whose_old_session_was_paid_goes_back_to_it() {
     assert!(
         urls.iter().any(|u| u.ends_with("/v1/checkout/sessions")),
         "the new session was made first: {urls:?}"
+    );
+}
+
+// ---- REVIEW28-delta MONEY-APPS-2: Stripe's session ids are 66 characters ------------------------
+
+/// Stripe's documented Checkout Session id (https://docs.stripe.com/api/checkout/sessions/object,
+/// read 2026-11-07, `cs_test_` and 58 characters) as a live account's: 66. The longest session id
+/// any other test here uses is 9 characters.
+const LIVE_66: &str = "cs_live_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u";
+/// The session a switch replaced.
+const LIVE_66_OLD: &str = "cs_live_b22ZZvgXRaOZ74aqR7RTSORiLvVqWi5XSnaX1aXKP3aoALeWvkA1O1T33v";
+
+/// `r` on provider session `session`.
+fn on_session(mut r: Row, session: &str) -> Row {
+    for (k, v) in r.iter_mut() {
+        if *k == "provider_session" {
+            *v = json!(session);
+        }
+    }
+    r
+}
+
+/// MONEY-APPS-2, the checkout: Stripe makes a session with a 66-character id, the route stores it
+/// and links it. With `clean_id` at 64 the adapter said "a session without an id", the route
+/// expired the new checkout and answered 502 `provider_unavailable`: no Stripe checkout could start.
+#[test]
+fn x_delta_money_apps_2_a_checkout_opens_on_a_66_character_stripe_session() {
+    assert_eq!(LIVE_66.len(), 66);
+    let session = json!({"id": LIVE_66, "object": "checkout.session", "status": "open",
+                         "url": format!("https://checkout.stripe.com/c/pay/{LIVE_66}"),
+                         "expires_at": T0 + 3600});
+    let (svc, sent, _) = server(vec![], vec![("checkout/sessions", 200, session)]);
+    let r = ready(svc.handle(
+        checkout(json!({"provider": "stripe", "method": "card", "surface": "page"})),
+        T0,
+    ));
+    let body = body_of(&r);
+    assert_eq!(
+        (r.status, body["error"].as_str()),
+        (201, None),
+        "a Stripe checkout starts: {body}"
+    );
+    let stored = args_of(&sent, "update checkouts set provider_session");
+    assert_eq!(
+        stored.first().map(String::as_str),
+        Some(LIVE_66),
+        "{stored:?}"
+    );
+    let linked = args_of(&sent, "insert or ignore into provider_objects");
+    assert!(
+        linked.iter().any(|a| a == LIVE_66),
+        "the session is linked: {linked:?}"
+    );
+    assert!(
+        !sqls(&sent)
+            .iter()
+            .any(|s| s.starts_with("update checkouts set status = 'expired'")),
+        "the checkout stays open"
+    );
+}
+
+/// MONEY-APPS-2, the T1-1 guard on real ids (the `t1_1_*` tests with 66-character sessions): a
+/// switch makes the new session and expires the old one through the route; Stripe's event for the
+/// old session's expiry names a session the checkout is no longer on and closes nothing; the
+/// payment on the new session approves it; the new session's own expiry closes an unpaid one.
+/// With the ids dropped at 64 the switch itself failed, and an expiry event carried no session, so
+/// the guard compared nothing and closed the checkout that was being paid.
+#[test]
+fn x_delta_money_apps_2_the_t1_1_guard_holds_on_66_character_session_ids() {
+    let (svc, db, secret) = switched_between(LIVE_66_OLD, LIVE_66);
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_exp_a",
+            "checkout.session.expired",
+            session_expired(LIVE_66_OLD),
+        ),
+        T0 + 2,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "the checkout lives on the new session"
+    );
+    let mut paid = completed();
+    paid["id"] = json!(LIVE_66);
+    let r = ready(svc.handle(
+        stripe_event("evt_paid_b", "checkout.session.completed", paid),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
+    // the control: nobody pays, the new session runs out, and that closes the checkout
+    let (svc, db, _) = switched_between(LIVE_66_OLD, LIVE_66);
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_exp_b",
+            "checkout.session.expired",
+            session_expired(LIVE_66),
+        ),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("expired"));
+}
+
+/// MONEY-APPS-2, the abandon: the popover closed, the route expires the session by its id. A
+/// 66-character one was refused as "not a session id" (502), so a forgotten tab stayed payable.
+#[test]
+fn x_delta_money_apps_2_an_abandon_expires_a_66_character_stripe_session() {
+    let pending = on_session(row("pending", "stripe", "card", false), LIVE_66);
+    let (svc, sent, seen) = server(
+        vec![("select * from checkouts where id", vec![pending])],
+        vec![("/expire", 200, json!({"id": LIVE_66, "status": "expired"}))],
+    );
+    let r = ready(svc.handle(post("/v1/checkout/ck_routes/abandon", "{}"), T0));
+    let body = body_of(&r);
+    assert_eq!(
+        (r.status, body["status"].as_str()),
+        (200, Some("expired")),
+        "{body}"
+    );
+    let urls: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, u, _)| u.clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [format!(
+            "https://api.stripe.com/v1/checkout/sessions/{LIVE_66}/expire"
+        )]
+    );
+    assert!(sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("update checkouts set status = 'expired'")));
+}
+
+/// MONEY-APPS-2, the reconcile: a pending checkout on a 66-character session is read back by that
+/// id. `fetch` refused it ("not an object id"), so a payment whose webhook was lost was never found
+/// and the checkout expired after eight days with the money taken.
+#[test]
+fn x_delta_money_apps_2_the_reconcile_reads_back_a_66_character_stripe_session() {
+    let pending = on_session(row("pending", "stripe", "card", false), LIVE_66);
+    let (svc, sent, seen) = server(
+        vec![
+            (
+                "where status = 'pending' and provider is not null and provider_session",
+                vec![pending.clone()],
+            ),
+            ("where provider = ? and provider_ref", vec![pending.clone()]),
+            ("select * from checkouts where id", vec![pending]),
+        ],
+        vec![(
+            "checkout/sessions/",
+            200,
+            json!({"id": LIVE_66, "object": "checkout.session", "status": "complete",
+                   "payment_status": "paid", "client_reference_id": REF, "amount_total": 5999}),
+        )],
+    );
+    ready(svc.tick(T0, &crate::SchedulerToken::scheduler()));
+    assert!(
+        seen.lock().unwrap().iter().any(|(m, u, _)| m == "GET"
+            && u.ends_with(&format!("/v1/checkout/sessions/{LIVE_66}"))),
+        "the session was read back: {:?}",
+        seen.lock().unwrap()
+    );
+    let all = sqls(&sent);
+    assert!(
+        all.iter()
+            .any(|s| s.starts_with("update checkouts set status = 'approved'")),
+        "{all:#?}"
     );
 }
 

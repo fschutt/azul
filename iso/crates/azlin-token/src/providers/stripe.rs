@@ -34,6 +34,29 @@ pub const VERSION: &str = "2026-09-30.endive";
 pub const TOLERANCE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 /// The most `v1` signatures a header is read for (one per active secret in practice).
 const MAX_SIGNATURES: usize = 8;
+/// The longest idempotency key Stripe takes: 255 characters
+/// (https://docs.stripe.com/api/idempotent_requests, read 2026-11-07). A key that names a Stripe
+/// object can pass it now that an object id may be as long as [`super::MAX_ID_LEN`].
+const MAX_KEY_LEN: usize = 255;
+
+/// The idempotency key of a request: `parts` joined by `/` while Stripe takes it; one that is too
+/// long is its first part (our reference) and the SHA-256 of the whole, so the key stays one per
+/// request and Stripe never refuses it for its length.
+fn bounded_key(parts: &[&str]) -> String {
+    let whole = parts.join("/");
+    if whole.len() <= MAX_KEY_LEN {
+        return whole;
+    }
+    let first: String = parts
+        .first()
+        .map(|p| p.chars().take(super::MAX_REF_LEN).collect())
+        .unwrap_or_default();
+    format!(
+        "{first}/{}",
+        azlin_proto::hex(&azlin_proto::sha256(whole.as_bytes()))
+    )
+}
+
 /// Where the hosted pages and the Payment Element live (the app's registry has its own list).
 /// The signature header Stripe would send for `body` at `t` under `secret` (the fakes sign with it).
 pub fn sign(secret: &str, t: i64, body: &[u8]) -> String {
@@ -765,7 +788,9 @@ impl ProviderAdapter for Stripe {
             // session is NOT expired here: the route expires it once the checkout names the new
             // one, so its expiry event finds the checkout on the new session (REVIEW28 T1-1)
             let key = match &c.session_id {
-                Some(old) => format!("{}/after/{old}/{}", req.provider_ref, req.expires_at),
+                Some(old) => {
+                    bounded_key(&[req.provider_ref, "after", old, &req.expires_at.to_string()])
+                }
                 None => req.provider_ref.to_string(),
             };
             self.create(http, s, req, key).await
@@ -1017,7 +1042,7 @@ impl ProviderAdapter for Stripe {
                 ("amount".to_string(), amount.to_string()),
                 ("metadata[provider_ref]".to_string(), c.provider_ref.clone()),
             ];
-            let key = format!("{}/refund/{pi}/{cents}", c.provider_ref);
+            let key = bounded_key(&[&c.provider_ref, "refund", &pi, &cents.to_string()]);
             self.send(http, s, "POST", "/v1/refunds", Some(form), Some(key))
                 .await
                 .map(|_| ())
