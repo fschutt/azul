@@ -677,3 +677,142 @@ fn only_a_nodes_own_labels_stop_the_script() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "passed");
 }
+
+/// REVIEW28 X-DELTA-NODE-DATA-27: under KEEP_DATA=1 the boot disk is looked at, and a probe that
+/// fails (blkid exited 4) is a refusal, no "nothing found": the image would go over a data disk
+/// that is sick. A fresh provision (KEEP_DATA=0) overwrites the boot disk by contract and does not
+/// look. On the old script the `error` state fell through the guard's `case`.
+#[test]
+fn x_delta_node_data_27_a_boot_disk_blkid_cannot_read_stops_a_run_that_keeps_data() {
+    let r = Rescue::new();
+    let sick = r.disk("sick", b"", b"");
+    r.blkid(&sick, 4, "");
+    let guard = |keep: &str| {
+        r.run(
+            "",
+            &format!(
+                "KEEP_DATA={keep} BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+                d = sick.display()
+            ),
+        )
+    };
+    let (code, _, err) = guard("1");
+    assert_ne!(
+        code, 0,
+        "the image would be written over a disk nobody looked at"
+    );
+    assert!(
+        err.contains("blkid exited 4") && err.contains("cannot be looked at"),
+        "{err}"
+    );
+    assert_eq!(guard("0").0, 0, "a fresh provision overwrites by contract");
+}
+
+/// REVIEW28 X-DELTA-NODE-DATA-28 (the refusal): a GPT disk prints type none to blkid; the old
+/// boot disk of a moved server holds a node's data in partition 3. The refusal names the partition
+/// table and the node's labels it carries and says not to wipe it; a disk with a partition table and
+/// no azlin label gets advice that says wipe only what is yours. On the old script both got
+/// "type 'none', label ''" and "xfs_repair or wipefs -a it".
+#[test]
+fn x_delta_node_data_28_the_refusal_for_a_disk_with_a_partition_table_names_it_and_its_labels() {
+    let r = Rescue::new();
+    let old = r.disk("old", b"", b"");
+    r.blkid(&old, 0, "PTTYPE=gpt");
+    r.labels(&old, 0, "AZLINESP AZLINESP\\n azlin-data0");
+    let (code, out, err) = plan(&r, "1", "", &[&old]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(err.contains("partition table 'gpt'"), "{err}");
+    assert!(
+        err.contains("it carries azlin-data0") && err.contains("do not wipe it"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("wipefs -a it"),
+        "no advice to wipe a disk that holds a node's data: {err}"
+    );
+    assert!(
+        !err.contains("AZLINESP"),
+        "the ESP's label is no data: {err}"
+    );
+    // a partition table with nothing of a node's on it: look first, wipe only what is yours
+    let plain = r.disk("plain", b"", b"");
+    r.blkid(&plain, 0, "PTTYPE=gpt");
+    r.labels(&plain, 0, "backup\\n");
+    let (code, _, err) = plan(&r, "1", "", &[&plain]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("partition table 'gpt'") && err.contains("yours to erase"),
+        "{err}"
+    );
+    // a disk lsblk cannot list is not guessed at
+    let unlisted = r.disk("unlisted", b"", b"");
+    r.blkid(&unlisted, 0, "PTTYPE=gpt");
+    r.labels(&unlisted, 32, "");
+    let (code, _, err) = plan(&r, "1", "", &[&unlisted]);
+    assert_ne!(code, 0);
+    assert!(err.contains("not guessing what it holds"), "{err}");
+}
+
+/// REVIEW28 X-DELTA-NODE-DATA-28 (the boot disk): KEEP_DATA=1 with BOOT_DATA=0 and an existing
+/// azlin data partition on the boot disk - the image's partition table drops its entry and the XFS
+/// is orphaned. The guard stops the run and says BOOT_DATA=1 keeps it; the ESP's own label is no
+/// data; with BOOT_DATA=1 the data partition is `plan_boot_data`'s business.
+#[test]
+fn x_delta_node_data_28_keep_data_without_boot_data_stops_for_an_azlin_partition_on_the_boot_disk()
+{
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    r.blkid(&boot, 0, "PTTYPE=gpt");
+    r.labels(&boot, 0, "AZLINESP AZLINESP\\n azlin-data0");
+    let guard = |boot_data: &str| {
+        r.run(
+            "",
+            &format!(
+                "KEEP_DATA=1 BOOT_DATA={boot_data} BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+                d = boot.display()
+            ),
+        )
+    };
+    let (code, _, err) = guard("0");
+    assert_ne!(code, 0, "the data partition would be orphaned");
+    assert!(
+        err.contains("azlin-data0") && err.contains("BOOT_DATA=1") && err.contains("orphaned"),
+        "{err}"
+    );
+    assert!(!err.contains("AZLINESP"), "{err}");
+    assert_eq!(guard("1").0, 0, "BOOT_DATA=1: plan_boot_data decides");
+    // an old image's boot disk: the ESP only
+    let esp_only = r.disk("esp-only", b"", b"");
+    r.blkid(&esp_only, 0, "PTTYPE=gpt");
+    r.labels(&esp_only, 0, "AZLINESP AZLINESP\\n");
+    let (code, _, err) = r.run(
+        "",
+        &format!(
+            "KEEP_DATA=1 BOOT_DATA=0 BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+            d = esp_only.display()
+        ),
+    );
+    assert_eq!(code, 0, "{err}");
+    // a boot disk lsblk cannot list is not taken for one without data
+    let unlisted = r.disk("unlisted", b"", b"");
+    r.blkid(&unlisted, 0, "PTTYPE=gpt");
+    r.labels(&unlisted, 32, "");
+    let (code, _, err) = r.run(
+        "",
+        &format!(
+            "KEEP_DATA=1 BOOT_DATA=0 BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+            d = unlisted.display()
+        ),
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("lsblk could not list"), "{err}");
+    // a fresh provision overwrites the boot disk by contract
+    let (code, _, _) = r.run(
+        "",
+        &format!(
+            "KEEP_DATA=0 BOOT_DATA=0 BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+            d = boot.display()
+        ),
+    );
+    assert_eq!(code, 0);
+}

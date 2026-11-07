@@ -17,12 +17,22 @@
 #                          azlin-data* label is kept (the node's volumes, meta.db and Raft log are on it),
 #                          and so is the metadata SSD's azlin-meta. Only a disk that is positively blank is
 #                          formatted; one blkid cannot read, one with a damaged superblock or anybody else's
-#                          data stops the run before anything is written (xfs_repair it, or wipefs -a it).
+#                          data stops the run before anything is written, with what the disk holds in the
+#                          message (xfs_repair brings a damaged XFS back; wipefs -a only a disk that is yours
+#                          to erase - a disk with a partition table may hold a node's data in a partition).
+#                          The boot disk is looked at too: one blkid cannot read stops the run, and so does an
+#                          azlin data partition on it when BOOT_DATA is not 1 (the image's partition table
+#                          would drop it and leave the data orphaned).
 #   WIPE_LABELLED=1        the server held an azlin node before (azctl sets it for a node's own server, and
 #                          for `--wipe-labelled`): a disk that carries an azlin label is formatted. Without
 #                          it, and without KEEP_DATA=1, such a disk belongs to a node and stops the run before
 #                          anything is written: the registry cannot see another environment's node, a node
 #                          nobody registered, or a script run by hand, and this is the script's own wall.
+#   FOREIGN_SERIALS="n2|SER1 n3|SER2"
+#                          disk serials azctl knows of OTHER nodes (node|serial, spaces between pairs; from the
+#                          nodes' sealed hardware reports): a disk this script would write, whose serial is one of
+#                          these, belongs to a live node and stops the run before anything is written, whatever
+#                          KEEP_DATA and WIPE_LABELLED say. Unset: azctl could not compare (it says why).
 #   META_DISK=/dev/X       the server's SSD for the metadata group (`--meta-disk`, REVIEW27 R01): XFS
 #                          azlin-meta, which init mounts at /data/azlin-meta (node.toml [meta] dir).
 #                          Unset: the metadata stays on the data disks.
@@ -61,7 +71,7 @@ all_zero() { # dev which
 
 # What DEV holds, one line: "label NAME" (an XFS with that label) | "blank" | "other WHY" | "error WHY".
 disk_state() { # dev
-  local dev="$1" rc=0 info="" try type label z
+  local dev="$1" rc=0 info="" try type label pttype z
   for try in 1 2 3; do
     rc=0
     info="$(blkid -p -o export "$dev" 2>/dev/null)" || rc=$?
@@ -72,8 +82,9 @@ disk_state() { # dev
     0)
       type="$(printf '%s\n' "$info" | sed -n 's/^TYPE=//p' | head -n 1)"
       label="$(printf '%s\n' "$info" | sed -n 's/^LABEL=//p' | head -n 1)"
+      pttype="$(printf '%s\n' "$info" | sed -n 's/^PTTYPE=//p' | head -n 1)"
       if [ "$type" = xfs ] && [ -n "$label" ]; then echo "label $label"
-      else echo "other blkid sees type '${type:-none}', label '$label'"; fi ;;
+      else echo "other blkid sees type '${type:-none}', label '$label', partition table '${pttype:-none}'"; fi ;;
     2)
       z=0
       all_zero "$dev" first || z=$?
@@ -126,12 +137,21 @@ plan_boot_data() {
   fi
 }
 
-# KEEP_DATA=1: BOOT_DISK must not be an azlin data disk (the image goes over the whole disk).
+# KEEP_DATA=1: BOOT_DISK must not be an azlin data disk (the image goes over the whole disk), must be one blkid can look at (a disk it
+# cannot read may be a sick data disk: a failed probe refuses, it is no "nothing found"), and without BOOT_DATA=1 must hold no azlin data
+# partition (the image's partition table would drop its entry and leave the data orphaned; REVIEW28 X-DELTA-NODE-DATA-27, -28).
 guard_boot_disk() {
-  local st
+  local st l
   [ "$KEEP_DATA" = 1 ] || return 0
   st="$(disk_state "$BOOT_REAL")"
-  case "$st" in "label $DATA_PREFIX"*|"label $META_LABEL") die "BOOT_DISK $BOOT_DISK carries the file system ${st#label }: that is a data disk; the image would be written over it" ;; esac
+  case "$st" in
+    "label $DATA_PREFIX"*|"label $META_LABEL") die "BOOT_DISK $BOOT_DISK carries the file system ${st#label }: that is a data disk; the image would be written over it" ;;
+    error*) die "BOOT_DISK $BOOT_DISK: ${st#* }: it cannot be looked at and may be a data disk; not writing the image over it" ;;
+  esac
+  if [ "${BOOT_DATA:-0}" != 1 ]; then
+    l="$(data_labels_on "$BOOT_REAL")" || die "lsblk could not list the partitions of $BOOT_DISK: not guessing whether it holds a node's data"
+    [ -z "$l" ] || die "BOOT_DISK $BOOT_DISK carries $l: the image's partition table would drop it and leave the data orphaned; run again with BOOT_DATA=1 to keep it on the boot disk (azctl --boot-data)"
+  fi
 }
 
 PLAN_DEV=(); PLAN_ACT=(); PLAN_LABEL=()
@@ -152,7 +172,7 @@ plan_data_disks() {
         PLAN_DEV+=("$d"); PLAN_ACT+=(keep); PLAN_LABEL+=("$name") ;;
       "label "*) die "$d carries the label ${st#label }, not an azlin data disk: not formatting it" ;;
       blank) PLAN_DEV+=("$d"); PLAN_ACT+=(format); PLAN_LABEL+=("") ;;
-      *) die "$d: ${st#* } (KEEP_DATA=1 formats only blank disks; look at it, xfs_repair or wipefs -a it, then run again)" ;;
+      *) die "$d: ${st#* }$(refusal_note "$d") (KEEP_DATA=1 formats only blank disks)" ;;
     esac
   done
   n=0; k=0
@@ -188,6 +208,27 @@ azlin_labels() { # dev
   printf '%s\n' "$out" | tr ' ' '\n' | { grep -E "^(${DATA_PREFIX}[0-9]*|${META_LABEL}|${ESP_LABEL})\$" || true; } | LC_ALL=C sort -u | paste -sd, -
 }
 
+# The node's data labels DEV and its partitions carry (the ESP's AZLINESP is not one: an image's boot disk has it), comma separated; nothing
+# when there are none; fails when lsblk does.
+data_labels_on() { # dev
+  local l
+  l="$(azlin_labels "$1")" || return 1
+  printf '%s\n' "$l" | tr ',' '\n' | { grep -Ev "^(${ESP_LABEL})?\$" || true; } | paste -sd, -
+}
+
+# What to say of DEV in a refusal (a sentence, a leading space): the node's labels it carries, or how to treat it. A disk that blkid
+# calls type none may have a partition table, and one partition of it may be a node's data (an old boot disk of a moved server): it is not
+# to be wiped on the word of a refusal that does not say so.
+refusal_note() { # dev
+  local l
+  l="$(data_labels_on "$1")" || { printf ' (lsblk could not list it: not guessing what it holds)'; return 0; }
+  if [ -n "$l" ]; then
+    printf ' (it carries %s: a node'"'"'s data, not blank - do not wipe it)' "$l"
+  else
+    printf ' (look at it first: a partition table or a file system on it is somebody'"'"'s data; xfs_repair brings a damaged XFS back, wipefs -a it only if it is yours to erase)'
+  fi
+}
+
 # The script's own wall, before anything is written. A disk that carries an azlin label belongs to a node: it is formatted only
 # when KEEP_DATA=1 (the disks of the node being moved are kept, and the plans above stop for any other) or WIPE_LABELLED=1.
 guard_labelled() {
@@ -200,6 +241,38 @@ guard_labelled() {
   [ "${#seen[@]}" -eq 0 ] || die "these disks carry a node's labels and would be formatted: ${seen[*]}. They are another node's unless this server held an azlin node that is gone: stop if it is not the server meant; otherwise run again with WIPE_LABELLED=1 (azctl --wipe-labelled)"
 }
 
+# A serial as azctl writes it into FOREIGN_SERIALS: lower case, no white space (what lsblk prints is padded or
+# spaced differently from what a node's sysfs reports).
+normal_serial() { # serial
+  printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'
+}
+
+# The node a serial belongs to, from FOREIGN_SERIALS; nothing when it is no other node's. A serial under four
+# characters is no identity (a stand-in disk's "0", "none").
+node_of_serial() { # serial
+  local want pair pairs=()
+  want="$(normal_serial "$1")"
+  [ "${#want}" -ge 4 ] || return 0
+  read -r -a pairs <<<"${FOREIGN_SERIALS:-}" || true       # words, never globs
+  for pair in ${pairs[@]+"${pairs[@]}"}; do
+    if [ "$(normal_serial "${pair#*|}")" = "$want" ]; then printf '%s' "${pair%%|*}"; return 0; fi
+  done
+}
+
+# The script's wall against another node's disk, before anything is written: a disk to be written whose serial
+# azctl knows as another live node's stops the run, whatever KEEP_DATA and WIPE_LABELLED say (a label can be
+# gone or wiped; a serial is the disk). A disk lsblk cannot read the serial of is not an identity either way.
+guard_foreign_serials() {
+  local d serial node seen=()
+  [ -n "${FOREIGN_SERIALS:-}" ] || return 0
+  for d in "$BOOT_REAL" ${DATA_DISKS[@]+"${DATA_DISKS[@]}"} ${META_REAL:+"$META_REAL"}; do
+    serial="$(lsblk -dno SERIAL "$d")" || die "lsblk could not read the serial of $d: not guessing whether it belongs to another node"
+    node="$(node_of_serial "$serial")"
+    [ -z "$node" ] || seen+=("$d (serial $(normal_serial "$serial"), node $node's)")
+  done
+  [ "${#seen[@]}" -eq 0 ] || die "these disks belong to other nodes and would be written: ${seen[*]}. Nothing passes this: stop, the server named is not the one meant (a disk moved on purpose is the node's own when the move is of that node)"
+}
+
 # the tests source this file for the functions above and nothing else; run as a file or piped to `bash -s` it goes on
 [ "${BASH_SOURCE[0]:-$0}" = "$0" ] || return 0
 
@@ -209,6 +282,7 @@ BOOT_DISK="${BOOT_DISK:?BOOT_DISK is required: the disk the image goes to (azctl
 BOOT_DATA="${BOOT_DATA:-0}"
 KEEP_DATA="${KEEP_DATA:-0}"
 WIPE_LABELLED="${WIPE_LABELLED:-0}"
+FOREIGN_SERIALS="${FOREIGN_SERIALS:-}"
 IMAGE_SHA256="${IMAGE_SHA256:?IMAGE_SHA256 is required: the disk image is checked against its signed hash}"
 BOOT_ARGS="${BOOT_ARGS:-}"
 META_DISK="${META_DISK:-}"
@@ -248,6 +322,7 @@ echo "== boot disk $BOOT_DISK ($BOOT_REAL), data partition on it: $BOOT_DATA; da
 [ -d /sys/firmware/efi ] && echo "== firmware: UEFI" || echo "== firmware: legacy BIOS (Limine handles both)"
 
 # a disk that belongs to a node stops the run here, before the image is even looked at
+guard_foreign_serials
 guard_labelled
 
 # the image azctl copied here, checked before anything is written
