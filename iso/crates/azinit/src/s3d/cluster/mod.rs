@@ -113,6 +113,12 @@ pub trait RpcHandler: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>>;
 }
 
+/// What `POST /rpc/piece/get` answers when the peer's copy of the piece failed its check: the
+/// status and the body the node's handler sends ([`crate::s3d::piece_get_answer`]) and the reader
+/// takes for a damaged piece to repair ([`crate::s3d::datapath::piece_fetch_error`]). One constant
+/// for both halves: each side used to write the literal (REVIEW28 X-AR6-cbb52257-1).
+pub const PIECE_CORRUPT: (StatusCode, &str) = (StatusCode::UNPROCESSABLE_ENTITY, "corrupt");
+
 /// The largest RPC body either way, so a peer cannot make a node run out of memory. It fits an
 /// append of at most 64 entries of at most 2048 chunk refs each, a 3 MiB snapshot chunk, and one
 /// piece.

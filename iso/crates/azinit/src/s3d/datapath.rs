@@ -163,7 +163,10 @@ async fn fetch_piece(node: &Node, chunk: &ChunkRef, slot: usize) -> Result<Bytes
 /// a node other than the one holding it (TESTROUND29 corrupt-needle).
 pub fn piece_fetch_error(e: super::cluster::ClusterError) -> NodeError {
     match e {
-        super::cluster::ClusterError::Remote(422, ref what) if what == "corrupt" => {
+        super::cluster::ClusterError::Remote(status, ref what)
+            if status == super::cluster::PIECE_CORRUPT.0.as_u16()
+                && what == super::cluster::PIECE_CORRUPT.1 =>
+        {
             NodeError::PieceCorrupt
         }
         super::cluster::ClusterError::Remote(..) => NodeError::Internal(e.to_string()),
@@ -729,12 +732,40 @@ mod tests {
         // the peer's other answers and links that did not answer say nothing of the piece
         for e in [
             ClusterError::Remote(500, "io".into()),
+        use http::StatusCode;
             ClusterError::Remote(422, "something else".into()),
             ClusterError::Unreachable("reset".into()),
             ClusterError::Timeout("rpc".into()),
             ClusterError::Unsent("refused".into()),
         ] {
             let failed = vec![(0usize, piece_fetch_error(e))];
+        // and the two halves agree: what the node's handler answers for a copy that failed its
+        // check is what the reader takes for a damaged piece (REVIEW28 X-AR6-cbb52257-1)
+        let corrupt = StoreError::Corrupt {
+            disk: "azlin-data1".into(),
+            volume: 1,
+            offset: 4096,
+        };
+        let Err((status, body)) = crate::s3d::piece_get_answer(Err(corrupt)) else {
+            panic!("a copy that failed its check was answered with bytes");
+        };
+        assert!(matches!(
+            piece_fetch_error(ClusterError::Remote(status.as_u16(), body)),
+            NodeError::PieceCorrupt
+        ));
+        // any other store error is an internal one on the node, and not a damaged piece to the reader
+        let Err((status, body)) = crate::s3d::piece_get_answer(Err(StoreError::NoDisk)) else {
+            panic!("a failed read was answered with bytes");
+        };
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(matches!(
+            piece_fetch_error(ClusterError::Remote(status.as_u16(), body)),
+            NodeError::Internal(_)
+        ));
+        assert_eq!(
+            crate::s3d::piece_get_answer(Ok(Bytes::from_static(b"piece"))),
+            Ok(Bytes::from_static(b"piece"))
+        );
             assert!(slots_to_repair(&failed).is_empty(), "{failed:?}");
         }
         // a piece damaged or gone on the reader's own disk still queues

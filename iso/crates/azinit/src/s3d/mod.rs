@@ -1374,6 +1374,20 @@ where
     Ok(Bytes::from(rpc::encode(&reply)))
 }
 
+/// The answer of `POST /rpc/piece/get` for what the store said about the piece: its bytes, the
+/// peers' agreed "corrupt" ([`cluster::PIECE_CORRUPT`]) when the copy failed its check, an
+/// internal error for anything else.
+pub(crate) fn piece_get_answer(read: Result<Bytes, StoreError>) -> RpcResult {
+    match read {
+        Ok(b) => Ok(b),
+        Err(StoreError::Corrupt { .. }) => Err((
+            cluster::PIECE_CORRUPT.0,
+            cluster::PIECE_CORRUPT.1.to_string(),
+        )),
+        Err(e) => Err(internal(e)),
+    }
+}
+
 fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.to_string())
 }
@@ -1462,13 +1476,7 @@ impl Node {
             }
             ("POST", "/rpc/piece/get") => {
                 let loc: Locator = rpc::decode(&body).map_err(bad)?;
-                match self.store.get_piece(&loc).await {
-                    Ok(b) => Ok(b),
-                    Err(StoreError::Corrupt { .. }) => {
-                        Err((StatusCode::UNPROCESSABLE_ENTITY, "corrupt".into()))
-                    }
-                    Err(e) => Err(internal(e)),
-                }
+                piece_get_answer(self.store.get_piece(&loc).await)
             }
             ("POST", "/rpc/piece/garbage") => {
                 // garbage notes steer the block store's compaction: only a node of the block
