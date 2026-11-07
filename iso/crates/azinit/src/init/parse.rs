@@ -498,17 +498,30 @@ mod tests {
     /// tests the file names no `crate::` or `super::` path (its tests import what they need).
     #[test]
     fn t2_n1_the_file_the_fuzz_target_includes_uses_no_crate_path() {
-        let src = include_str!("parse.rs");
-        let code: String = src
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let before_tests = code.split("#[cfg(test)]").next().unwrap_or("");
+        use azlin_proto::pins::source::Tok;
+        // read through the lexer (comments and test items blanked, a string is no path), not as text
+        let code = azlin_proto::pins::gate::code(include_str!("parse.rs"));
+        let toks = azlin_proto::pins::source::lex(&code);
+        let crate_paths: Vec<&str> = toks
+            .windows(3)
+            .filter_map(|w| match (&w[0], &w[1], &w[2]) {
+                (Tok::Ident(first), Tok::Punct(':'), Tok::Punct(':'))
+                    if first == "crate" || first == "super" =>
+                {
+                    Some(first.as_str())
+                }
+                _ => None,
+            })
+            .collect();
         assert!(
-            !before_tests.contains("crate::") && !before_tests.contains("super::"),
-            "parse.rs is included by the fuzz crate: std and azlin_proto only"
+            crate_paths.is_empty(),
+            "parse.rs is included by the fuzz crate: std and azlin_proto only ({crate_paths:?})"
         );
+        // the reader finds what it is there to find
+        let planted = azlin_proto::pins::gate::code("fn a() { let _ = crate::s3d::x(); }");
+        assert!(azlin_proto::pins::source::lex(&planted)
+            .windows(3)
+            .any(|w| w[0].is_ident("crate") && w[1].is_punct(':') && w[2].is_punct(':')));
     }
 
     /// xorshift64*: the property tests' inputs, the same on every run.
