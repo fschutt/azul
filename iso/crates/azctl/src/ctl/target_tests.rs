@@ -358,6 +358,7 @@ fn fake_configured() -> Configured {
 use azlin_proto::node_toml::{Dev, Ports};
 
 use crate::ctl::config::CtlConfig;
+use crate::ctl::operation::{OpKind, Operation};
 use crate::ctl::providers::{ProviderConfig, Transport};
 use crate::ctl::{fleet, sites};
 
@@ -812,6 +813,83 @@ fn c2_13_node_move_to_another_server_tells_the_operator_to_power_the_old_one_off
             own.steps
         );
         assert_eq!(own.details["old_server"], Value::Null);
+    });
+}
+
+/// REVIEW28 X-AR1-7, `node provision`: two runs for one node name are refused before the second
+/// registers a node, asks a question, or touches the provider - the lease `node-provision:<node>`
+/// is taken before the plan's reads that the run depends on. A plan holds no lease and is not
+/// refused by the run that holds it.
+#[test]
+fn x_ar1_7_a_second_node_provision_of_one_node_is_refused_before_it_changes_anything() {
+    with_fleet(|ctl, cfg, api| async move {
+        let first = Operation::begin(&ctl, OpKind::NodeProvision, "nprov")
+            .await
+            .expect("the first run");
+        let e = fleet::provision(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            provision_of("2345003", "nprov", false),
+        )
+        .await
+        .expect_err("a second run of the same node");
+        assert_eq!(crate::ctl::out::kind_of(&e), crate::ctl::out::REFUSED);
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        assert!(
+            ctl.node_by_name("nprov").await.is_err(),
+            "a refused run registers no node"
+        );
+        no_write_reached_the_provider(&api);
+        // a plan is not a run
+        fleet::provision(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            provision_of("2345003", "nprov", true),
+        )
+        .await
+        .expect("a plan holds no lease and is not refused by one");
+        first.end().await;
+    });
+}
+
+/// The same lease is `node move`'s (`node-provision:<node>`, shared with `node provision`): a move
+/// of a node that a provision of it holds is refused before the node is drained or any server is
+/// read for it.
+#[test]
+fn x_ar1_7_a_node_move_is_refused_while_a_provision_of_the_node_holds_its_lease() {
+    with_fleet(|ctl, cfg, api| async move {
+        let first = Operation::begin(&ctl, OpKind::NodeProvision, "n1")
+            .await
+            .expect("the provision's lease");
+        let ops = ops_of(ctl, &cfg);
+        let e = sites::node_move(
+            &cfg,
+            "trial",
+            &ops,
+            &api,
+            move_of("n1", "2345001", false, false, false),
+        )
+        .await
+        .expect_err("a move of the node a run holds");
+        assert_eq!(crate::ctl::out::kind_of(&e), crate::ctl::out::REFUSED);
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        no_write_reached_the_provider(&api);
+        first.end().await;
+        // the lease free again: the plan of the move is a document
+        let plan = sites::node_move(
+            &cfg,
+            "trial",
+            &ops,
+            &api,
+            move_of("n1", "2345001", false, false, true),
+        )
+        .await
+        .expect("a plan");
+        assert!(plan.dry_run);
     });
 }
 
