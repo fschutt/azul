@@ -1376,6 +1376,20 @@ fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
             a_block_and_a_node(&ctl).await;
             an_active_image(&ctl, "v2").await;
             ctl.ensure_generations(&master()).await.unwrap();
+            // n1's heartbeat: ready, nothing to repair. The rollout's gate waits for it (two minutes,
+            // then "stopping here" with nothing set), and a node nobody heard keeps it closed
+            let n1 = ctl.node_by_name("n1").await.unwrap();
+            let now = azlin_proto::control::DB_NOW_SQL;
+            ctl.client
+                .execute(
+                    &format!(
+                        "insert into node_status (node_id, ready, missing_pieces, received_at, reported_at) values ({}, 1, 0, {now}, {now})",
+                        n1.id
+                    ),
+                    vec![],
+                )
+                .await
+                .unwrap();
             ctl.client
                 .execute(
                     "insert into node_config(key, value, version) values('planted', 'x', 1)",
