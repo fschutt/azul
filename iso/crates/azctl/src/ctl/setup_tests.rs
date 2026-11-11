@@ -882,6 +882,16 @@ impl PlatformApi {
     }
 }
 
+/// The store `secrets init --local` made, named as the local stack names its own (the run's
+/// variable: nothing is pulled from it, it has no remote) and configured: `turso_create` keeps
+/// secrets in a store the configuration names, and says "not set up yet" for any other.
+fn a_configured_local_store(cfg: &mut CtlConfig) {
+    let store = super::super::secrets::clone_dir(cfg);
+    crate::ctx::set_var(super::super::secrets::REPO_ENV, &store);
+    cfg.set("secrets.repo", &store.display().to_string())
+        .expect("the store's path");
+}
+
 /// How often the stand-in was asked `method path`.
 fn asked(server: &StubServer, method: &str, path: &str) -> usize {
     server
@@ -905,6 +915,7 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
     let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
     let mut cfg = CtlConfig::default();
     secrets::init(&mut cfg, true).expect("secrets init");
+    a_configured_local_store(&mut cfg);
     let api = Arc::new(PlatformApi::default());
     api.watcher_refusals.store(1, SeqCst);
     let server = api.serve();
@@ -970,8 +981,11 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
             "C2-18: {key} was not kept before the watcher's token was asked"
         );
     }
+    // the store's template holds the key empty: "never made" is empty, whether the key is there or not
     assert!(
-        secrets::get(&cfg, "trial/watcher.control_token").is_err(),
+        secrets::get(&cfg, "trial/watcher.control_token")
+            .unwrap_or_default()
+            .is_empty(),
         "the watcher's token was never made"
     );
 
@@ -1021,6 +1035,7 @@ async fn c2_18_a_turso_create_that_stopped_before_the_token_picks_the_database_u
     let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
     let mut cfg = CtlConfig::default();
     secrets::init(&mut cfg, true).expect("secrets init");
+    a_configured_local_store(&mut cfg);
     let api = Arc::new(PlatformApi::default());
     api.ctl_refusals.store(1, SeqCst);
     let server = api.serve();
