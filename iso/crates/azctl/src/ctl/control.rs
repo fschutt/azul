@@ -488,7 +488,8 @@ impl Ctl {
     }
 
     pub fn block_key(&self, name: &str) -> anyhow::Result<BoxKey> {
-        let s = keychain::get(&secret_name(&self.env, &format!("block/{name}/box-secret")))
+        // gate:keychain::get_lenient( allow: read to use: none, or a key store that cannot be read (said), is the error that names the block, and nothing is made or written from it [X-DELTA-STRUCT-KIT-9]
+        let s = keychain::get_lenient(&secret_name(&self.env, &format!("block/{name}/box-secret")))
             .ok_or_else(|| anyhow::anyhow!("no box secret for block {name} in the keychain"))?;
         BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{e}"))
     }
@@ -1499,7 +1500,8 @@ impl Ctl {
     }
 
     pub fn node_admin_token(&self, name: &str) -> Option<String> {
-        keychain::get(&secret_name(&self.env, &format!("node/{name}/admin-token")))
+        // gate:keychain::get_lenient( allow: read to use: the token goes with a call, and none (or a key store that cannot be read, said) is a call the node refuses; a rotation that makes a token reads pending_token_read, never this [X-DELTA-STRUCT-KIT-9]
+        keychain::get_lenient(&secret_name(&self.env, &format!("node/{name}/admin-token")))
     }
 
     pub async fn bucket_create(
