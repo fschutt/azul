@@ -568,7 +568,7 @@ fn no_state_file_is_written_outside_durable_file() {
 
 /// The modules that own a file of the state home (the registry's rows name their constants), and
 /// the removes in them that are no registry file's, each with its reason.
-const REGISTRY_OWNERS: [&str; 13] = [
+const REGISTRY_OWNERS: [&str; 14] = [
     "s3d/mod.rs",
     "s3d/control.rs",
     "s3d/map.rs",
@@ -582,8 +582,10 @@ const REGISTRY_OWNERS: [&str; 13] = [
     "s3d/gc.rs",
     "s3d/leader_jobs.rs",
     "s3d/state.rs",
+    // the hand-over memory (`Handovers`: handovers.json)
+    "s3d/upgrade.rs",
 ];
-const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 2] = [
+const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 3] = [
     (
         "s3d/offsite.rs",
         4,
@@ -594,6 +596,12 @@ const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 2] = [
         "s3d/state.rs",
         1,
         "the staging files a crash left in the home, removed at the start",
+    ),
+    (
+        "s3d/upgrade.rs",
+        2,
+        "the files of the hand-over folder (/run/azlin/next, a tmpfs nothing of which outlives a boot): \
+         the downgrade permission a hand-over leaves out, and init's refusal taken away once read",
     ),
 ];
 
