@@ -1669,6 +1669,7 @@ fn tr27_r2_node_add_at_carries_its_own_doc_and_allow() {
 fn b4_8_the_servers_are_told_the_repos_recipients_in_a_signed_row() {
     use azinit::s3d::turso_export::{recipients_of, Source, RECIPIENTS_KEY};
     with_keys_db(never(), |ctl, _store| async move {
+        ctl.apply_schema().await.unwrap();
         let mut cfg = super::super::config::CtlConfig::default();
         let init = super::super::secrets::init(&mut cfg, true).expect("secrets init --local");
         let own = init.public_key.clone();
@@ -1683,7 +1684,6 @@ fn b4_8_the_servers_are_told_the_repos_recipients_in_a_signed_row() {
                 .unwrap();
             let r = rows.first().expect("the row is there");
             (r.str("value"), r.i64("version"), r.opt_str("sig"))
-        ctl.apply_schema().await.unwrap();
         };
         let row = super::super::secrets::publish_recipients(&cfg, &ctl)
             .await
