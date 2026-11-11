@@ -18,12 +18,17 @@
 //!   allowance whose count is not the code's and an allowance nothing uses fail.
 //!
 //! [`Gate::run`] does all of it in that order.
+//!
+//! [`kit`] is the second way to judge (ARCH29 C3a), beside the allowances: the exception is a
+//! comment at the hit, the debt a generated baseline that only falls, and the ratchet is git.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub use super::source::code;
 use super::source::module_files;
+
+pub mod kit;
 
 /// The repository's root (azlin-proto is `iso/crates/azlin-proto`).
 pub fn repo() -> PathBuf {

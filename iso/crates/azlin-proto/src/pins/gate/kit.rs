@@ -1,0 +1,19 @@
+//! The gate kit (ARCH29 C3a; the owner's instruction of 2026-11-07): the exceptions of a gate live
+//! at their sites, its debts are generated, and the ratchet is git and not a number a lane types.
+//! A hand-counted [`Allow::exactly`](super::Allow::exactly) row is what lanes fitted to each
+//! other's uncommitted hunks (OC-11: the units gate red in 22 files, the AR3 tables off by two or
+//! three).
+//!
+//! The kit is additive: `Allow` and [`judge`](super::judge) stay for the gates that have not
+//! moved, and every gate file written against them compiles unchanged.
+//!
+//! - [`annotation`]: `// gate:<needle> allow: <one sentence> [<register-id>]` at the hit, read by
+//!   [`read`], which gives each hit its [`Site`] and lists the comments that are no annotation or
+//!   take no hit.
+
+pub mod annotation;
+
+pub use annotation::{
+    id_is_valid, notes_of, parse_annotation, read, Annotation, Note, Reading, Site, GRAMMAR,
+    ID_GRAMMAR,
+};
