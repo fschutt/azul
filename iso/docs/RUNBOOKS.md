@@ -125,7 +125,8 @@ status line, then `control-stale` and `node-down`. Nodes keep serving from their
 1. Check the new chain (`openssl s_client -connect <db>.turso.io:443 -showcerts`) against what Turso announced.
 2. **Fast**: `azctl db rotate <db> --roots <file.pem>` (after unit S4). AzCtl signs a new endpoints document and
    pushes it over the admin port on `wg0`, which works while the nodes cannot read Turso. Nodes pass it on to their
-   peers.
+   peers. Each node tests the new roots and tokens against the database before it switches, so a wrong
+   file leaves it on the old settings and says so in its status line.
 3. **Lasting**: add the root to `iso/crates/azinit/roots/`, release, roll out.
 
 ## The first server (stage 0)
