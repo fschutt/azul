@@ -254,6 +254,37 @@ state file names) reads it one way: `azlin_proto::pins::gate` (the feature `pins
   allowance takes, a count that moved and an allowance nothing uses fail.
 - `Gate { name, roots, needles, allows }.run()` does all of it.
 
+### The gate kit: exceptions at the site, debts generated, the ratchet is git (ARCH29 C3a)
+
+`azlin_proto::pins::gate::kit` is the second way to judge, beside `Allow` (which stays until a gate's table is
+converted). A hand-counted `Allow::exactly` is what lanes fitted to each other's uncommitted hunks, so the kit
+keeps no count a lane types:
+
+- **An exception is a comment at the hit**: `// gate:<needle> allow: <one sentence> [<register-id>]` on the
+  hit's line or alone on the line above (`<needle>` is the needle's name; the id is a register row, grammar
+  `^[A-Z][A-Z0-9]*(-[A-Za-z0-9]+)+$`, optional). A plain `//` comment only: a doc comment, a block comment, a
+  string and `gate::path` in prose are none. A `gate:` comment that is no annotation (no reason, no needle, a
+  bad id) and one that takes no hit (the violation is gone, or the comment moved) fail the gate. `kit::read`
+  gives every hit with its annotation (`Hit` itself is unchanged).
+- **A debt is a generated baseline**: `Debt::Baseline("iso/gates/<gate>.baseline.tsv")`, rows
+  `file<TAB>needle<TAB>count` of the hits that no annotation and no allowance took. The gate holds while no
+  count is above its row; a count below it passes and prints "lower the baseline". A file or needle with no
+  row is a rise. Annotating or fixing a site is how a debt burns down; nobody edits the file.
+- **Writing a baseline** (`kit::Mode`): `GATE_BASELINE=write` lowers the rows that fell and refuses a rise or a
+  new file; `GATE_BASELINE=init` creates a baseline that does not exist (the commit says how many hits and why).
+  Both refuse unless every file the gate read, and the baseline, equal the last commit, where CI runs
+  (`CI`/`AZ_CI`) and outside a git work tree: a baseline records committed code, never a neighbour's half-edit.
+  The coordinator's refresh after a run is `GATE_BASELINE=write cargo test ...` on a clean tree, one commit.
+- **The ratchet is git**: `python3 scripts/gates_ratchet.py <last-green-tag>` (from `iso/`) compares every
+  tracked `*.baseline.tsv` with its copy at the tag and fails on a row that rose or a row that is new in a
+  baseline that existed (`--deny-new` also fails a new baseline file, `--worktree` reads the files on disk).
+  There is no global sum, so two lanes never edit the same number.
+- **A gate never reads an uncommitted register or table**: `kit::committed::read(path)` is the file as the
+  last commit holds it (`git show HEAD:<path>`), with a documented fallback to the disk for a tree that is not
+  a git work tree, a repository with no commit and a file that is new in this commit (`Source` says which).
+  The kit's baseline reads go through it.
+- `kit::Gate { name, roots, needles, allows, debt }.run()` is `gate::Gate` with all of it.
+
 ## CI
 
 azul-apps runs no CI: every suite runs locally, and the repository is pushed only as a backup. The
