@@ -10,10 +10,15 @@
 //! - [`annotation`]: `// gate:<needle> allow: <one sentence> [<register-id>]` at the hit, read by
 //!   [`read`], which gives each hit its [`Site`] and lists the comments that are no annotation or
 //!   take no hit.
+//! - [`committed`]: a gate never reads an uncommitted register or table (SCHEMA-MONEY2-26): the
+//!   last commit's copy of a file, with a documented fallback to the disk for a tree that is not a
+//!   git work tree, and the list of files that differ from the last commit.
 
 pub mod annotation;
+pub mod committed;
 
 pub use annotation::{
     id_is_valid, notes_of, parse_annotation, read, Annotation, Note, Reading, Site, GRAMMAR,
     ID_GRAMMAR,
 };
+pub use committed::{changed, lookup, lookup_in, Committed, Lookup, Source};
