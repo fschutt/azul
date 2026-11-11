@@ -91,6 +91,9 @@ async fn sites(
     };
     let mut out = Vec::new();
     for b in blocks {
+        // a Stop is looked at between blocks: the run is a change (it makes a test bucket), so the
+        // driver does not drop it at an await (X-DELTA-OPS-CMD-21)
+        crate::ctx::checkpoint()?;
         let name = match (bucket, &dev_env) {
             (Some(x), _) => x.to_string(),
             (None, Some(d)) if d.block_id == b.id => d.test_bucket.clone(),
@@ -113,9 +116,16 @@ async fn sites(
                         )
                         .await?;
                     say!("created the test bucket {name} on {}", b.name);
-                    // the nodes learn the new bucket on their next poll
-                    tokio::time::sleep(Duration::from_secs(if dev_env.is_some() { 3 } else { 20 }))
-                        .await;
+                    // the nodes learn the new bucket on their next poll (a Stop ends the wait)
+                    if crate::ctx::sleep(Duration::from_secs(if dev_env.is_some() {
+                        3
+                    } else {
+                        20
+                    }))
+                    .await
+                    {
+                        crate::ctx::checkpoint()?;
+                    }
                 }
                 name
             }
@@ -230,6 +240,7 @@ pub async fn speed(ops: &Ops, o: &SpeedOpts) -> anyhow::Result<SpeedDoc> {
     for site in &sites {
         buckets.push(site.bucket.clone());
         for p in &site.places {
+            crate::ctx::checkpoint()?;
             say!("speed: {} ({}) ...", p.target, p.url);
             let c = client_for(&site.client, &p.url);
             let mut r = SpeedResult {
@@ -410,6 +421,7 @@ pub async fn selftest(ops: &Ops, o: &SelftestOpts) -> anyhow::Result<SelftestDoc
         let Some(endpoint) = site.places.iter().find(|p| p.kind == "endpoint") else {
             continue;
         };
+        crate::ctx::checkpoint()?;
         say!("selftest: {} ({}) ...", endpoint.target, endpoint.url);
         let c = client_for(&site.client, &endpoint.url);
         let mut steps = Vec::new();

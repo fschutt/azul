@@ -327,8 +327,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("capacity"),
     read("connections"),
     read("net"),
-    read("speed"),
-    read("selftest"),
+    // both make a test bucket (a control-database row) and issue a read-write credential: changes,
+    // asked in live (X-DELTA-OPS-CMD-21; they were `read` rows)
+    change("speed").on(BUCKET).asks(),
+    change("selftest").on(BUCKET).asks(),
     read("reports"),
     read("reports all"),
     read("reports show"),
@@ -419,7 +421,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("alerts silence list"),
     change("alerts silence expire").on(ALERTS),
     local("secrets init").on(SECRETS).plan(),
-    local("secrets edit").on(SECRETS),
+    // re-encrypts a file of the shared store and pushes it: a change of the environment the
+    // file's folder names, asked in live (X-DELTA-OPS-CMD-21; it was a `local` row)
+    change("secrets edit").on(SECRETS).asks(),
     read("secrets get"),
     change("secrets set").on(SECRETS).asks(),
     read("secrets list"),
@@ -687,12 +691,41 @@ fn plan_asked(matches: &clap::ArgMatches) -> bool {
     matches!(cur.try_get_one::<bool>("dry_run"), Ok(Some(true)))
 }
 
+/// The environment a secret's path names: the shared store keeps one folder per environment
+/// (`live/token-server.control_token`, `trial/cloudflare`). `None` for a path with no folder.
+fn path_env(path: &str) -> Option<&str> {
+    path.split_once('/')
+        .map(|(env, _)| env)
+        .filter(|env| !env.is_empty())
+}
+
+/// The environment the ARGUMENT of `command` names, for the two commands whose argument is a path of
+/// the shared secrets store: `secrets set <path>` and `secrets edit <file>`. They took the
+/// environment from `--env` (the default: trial) and the path from the argument, so
+/// `secrets set live/token-server.control_token X` asked nothing and wrote no row, and
+/// `secrets edit live/..` re-encrypted and pushed with no gate (X-DELTA-OPS-CMD-21).
+fn named_env(command: &str, matches: &clap::ArgMatches) -> Option<String> {
+    let arg = match command {
+        "secrets set" => "path",
+        "secrets edit" => "file",
+        _ => return None,
+    };
+    let mut cur = matches;
+    while let Some((_, sub)) = cur.subcommand() {
+        cur = sub;
+    }
+    let value = cur.try_get_one::<String>(arg).ok().flatten()?;
+    path_env(value).map(str::to_string)
+}
+
 /// The gate of the command line `matches` parsed, before its arm runs (RF26): the table decides
 /// whether live asks and writes the audit row, for every command that changes something, not for
-/// the ones whose arm remembered to. A command with no row does not run.
+/// the ones whose arm remembered to. A command with no row does not run. A secret's path decides
+/// the environment of its gate ([`named_env`]): a `--env` that names another one is refused.
 ///
 /// # Errors
-/// As [`admit`]; or the command has no row.
+/// As [`admit`]; or the command has no row; or `--env` and the secret's path name two
+/// environments.
 pub(super) async fn admit_cli(
     matches: &clap::ArgMatches,
     env: &Option<String>,
@@ -715,7 +748,22 @@ pub(super) async fn admit_cli(
         return Ok(());
     }
     let cfg = CtlConfig::load()?;
-    let env = super::env_of(&cfg, env)?;
+    let env = match named_env(&path, matches) {
+        // the folder of the path is the environment: its gate, whatever `--env` defaults to; a
+        // spelling that is no environment (`Live`, `prod`) is refused like `--env`'s
+        Some(named) => {
+            if let Some(given) = env.as_deref().filter(|given| *given != named) {
+                return Err(out::err(
+                    out::USAGE,
+                    format!(
+                        "`{path}` works on a secret of the {named} environment (its folder), but --env is {given}: pass --env {named}, or the secret of {given}"
+                    ),
+                ));
+            }
+            super::checked_env(named)?
+        }
+        None => super::env_of(&cfg, env)?,
+    };
     admit(&cfg, &env, spec, yes, plan).await.map(|_| ())
 }
 

@@ -101,14 +101,25 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
             assert_eq!(c.lease, None, "{}: a read holds no lease", c.path);
         }
     }
-    // the ones that ask without an audit row first are the two that bootstrap an environment and
-    // the restore of a database, whose row comes after it (X-DELTA-OPS-CMD-7)
+    // the ones that ask without an audit row first are the two that bootstrap an environment, the
+    // restore of a database, whose row comes after it (X-DELTA-OPS-CMD-7), the edit of the shared
+    // store and the two probes that make a test bucket (X-DELTA-OPS-CMD-21)
     let asks: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| c.live == Live::Ask)
         .map(|c| c.path)
         .collect();
-    assert_eq!(asks, ["schema apply", "secrets set", "backup restore"]);
+    assert_eq!(
+        asks,
+        [
+            "schema apply",
+            "speed",
+            "selftest",
+            "secrets edit",
+            "secrets set",
+            "backup restore"
+        ]
+    );
 }
 
 /// The arms that ask by themselves are named, and are few: a new command is central by default.
@@ -324,6 +335,9 @@ struct Typed {
     helper_rows: BTreeSet<String>,
     /// The functions the scan saw that make a typed call.
     functions: usize,
+    /// Per function that makes a typed call: its row (none when a helper chooses it) and the
+    /// library functions it calls as `super::<path>(..)`.
+    callees: Vec<(String, Option<String>, BTreeSet<String>)>,
 }
 
 /// Reads the typed sources as the lexer sees them, not as text, and checks the shape every typed
@@ -337,6 +351,7 @@ fn scan_typed(sources: &[(&str, &str)]) -> Typed {
         calls: Vec::new(),
         helper_rows: BTreeSet::new(),
         functions: 0,
+        callees: Vec::new(),
     };
     for (file, src) in sources {
         let toks = without_tests(&lex(src));
@@ -373,13 +388,39 @@ fn scan_typed(sources: &[(&str, &str)]) -> Typed {
             }
             seen.functions += own;
             // `call(io, env, "<row>", ..)`: the row is the third argument
+            let mut row = None;
             for w in t.windows(8) {
                 if w[0].is_ident(CALL) && w[1].is_punct('(') {
                     if let Tok::Str(a) = &w[6] {
+                        row = Some(a.clone());
                         seen.calls
                             .push((file.to_string(), item.name.clone(), a.clone()));
                     }
                 }
+            }
+            if own == 1 {
+                // the library functions it calls: `super::<module>::<function>(`
+                let mut callees = BTreeSet::new();
+                let mut i = 0;
+                while i < t.len() {
+                    if !t[i].is_ident("super") {
+                        i += 1;
+                        continue;
+                    }
+                    let (mut path, mut j) = (Vec::new(), i + 1);
+                    while j + 2 < t.len() && t[j].is_punct(':') && t[j + 1].is_punct(':') {
+                        match t[j + 2].ident() {
+                            Some(name) => path.push(name.to_string()),
+                            None => break,
+                        }
+                        j += 3;
+                    }
+                    if !path.is_empty() && t.get(j).is_some_and(|x| x.is_punct('(')) {
+                        callees.insert(path.join("::"));
+                    }
+                    i = j.max(i + 1);
+                }
+                seen.callees.push((item.name.clone(), row, callees));
             }
             // the rows the approver helpers return
             if item.name.starts_with("approver_") && item.name.ends_with("_action") {
@@ -432,6 +473,97 @@ fn every_typed_function_names_a_row_of_the_table() {
             "the approver helper names `{a}`: no changing row"
         );
     }
+}
+
+/// The library functions a typed function of a read or a local row may share with a changing one:
+/// they only read (a database handle, the newest export on this computer, an error value).
+const SHARED_READ_HELPERS: [&str; 5] = [
+    "backup::newest_here",
+    "ctl_for",
+    "env::Env::of",
+    "ops_for",
+    "out::err",
+];
+
+/// The library functions that a typed function of a read or a local row calls and a typed function
+/// of a changing row calls as well, except the shared read helpers: a changing function behind a row
+/// that says it changes nothing (the 30 `call_local` sites declared their own class, and
+/// `golive_cash_key` made a key in the shared store). A row chosen by a helper is a change.
+fn misfiled(seen: &Typed) -> Vec<String> {
+    let changes = |row: &Option<String>| {
+        row.as_deref()
+            .and_then(spec_of)
+            .is_none_or(|spec| spec.effect.changes())
+    };
+    let mut wrong = Vec::new();
+    for (changer, row, callees) in seen.callees.iter().filter(|c| changes(&c.1)) {
+        let _ = row;
+        for (light, light_row, light_callees) in seen.callees.iter().filter(|c| !changes(&c.1)) {
+            for shared in callees.intersection(light_callees) {
+                if !SHARED_READ_HELPERS.contains(&shared.as_str()) {
+                    wrong.push(format!(
+                        "`{shared}` is called by `{changer}` (a change) and by `{light}` (row {light_row:?}): a changing library function behind a row that says it changes nothing, or a read helper to list in SHARED_READ_HELPERS"
+                    ));
+                }
+            }
+        }
+    }
+    wrong
+}
+
+/// X-DELTA-OPS-CMD-21: the class of a typed call is the row's, and the row is checked against what
+/// the function does. No function of a read or a local row calls a library function that a changing
+/// row's function calls too, but the shared read helpers; the gate is derived from the sources, so
+/// a new function behind a wrong row is found without a list of changing functions to keep.
+#[test]
+fn x_delta_ops_cmd_21_a_read_or_local_typed_call_calls_no_function_a_changing_one_calls() {
+    let seen = scan_typed(&[
+        ("api.rs", include_str!("api.rs")),
+        ("api_golive.rs", include_str!("api_golive.rs")),
+    ]);
+    assert!(
+        seen.callees.len() > 70,
+        "the scan saw only {} functions",
+        seen.callees.len()
+    );
+    let wrong = misfiled(&seen);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // the helpers are called by both kinds today: a stale entry would let a changer through
+    for helper in SHARED_READ_HELPERS {
+        let by = |changing: bool| {
+            seen.callees.iter().any(|(_, row, callees)| {
+                let is_change = row
+                    .as_deref()
+                    .and_then(spec_of)
+                    .is_none_or(|spec| spec.effect.changes());
+                is_change == changing && callees.contains(helper)
+            })
+        };
+        assert!(
+            by(true) && by(false),
+            "`{helper}` is not shared by a changing and a light function any more: delete it from SHARED_READ_HELPERS"
+        );
+    }
+}
+
+/// The gate's own proof (a planted violation): a function of a read row that calls the library
+/// function a changing row's function calls is found, and a shared read helper is not.
+#[test]
+fn x_delta_ops_cmd_21_the_misfiled_gate_finds_a_planted_change_behind_a_read_row() {
+    let src = "\
+        pub fn status(io: Io, env: Option<&str>) -> R { call(io, env, \"status\", false, |c, e, _| async move { let ctl = super::ctl_for(&c, &e).await?; super::alerts::silence_add(&ctl).await }) }\n\
+        pub fn silence_add(io: Io, env: Option<&str>) -> R { call(io, env, \"alerts silence add\", false, |c, e, _| async move { let ctl = super::ctl_for(&c, &e).await?; super::alerts::silence_add(&ctl).await }) }\n\
+        fn call() { call_unaudited(a) }\n";
+    let seen = scan_typed(&[("x.rs", src)]);
+    let wrong = misfiled(&seen);
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert!(
+        wrong[0].contains("alerts::silence_add") && wrong[0].contains("`status`"),
+        "{wrong:?}"
+    );
+    // the same function behind its own row is fine
+    let honest = src.replace("\"status\"", "\"alerts silence add\"");
+    assert!(misfiled(&scan_typed(&[("x.rs", &honest)])).is_empty());
 }
 
 /// OPS-CMD-21, the scanner's own proof: a function that calls the unaudited call, makes two typed
@@ -527,6 +659,129 @@ fn ops_cmd_21_a_typed_call_takes_its_effect_from_the_row() {
             !row.effect.droppable(),
             "{action} is never dropped by a Stop"
         );
+    }
+}
+
+// ---- X-DELTA-OPS-CMD-21: the rows say what the commands do ---------------------------------------------
+
+/// `speed` and `selftest` make a test bucket (a control-database row) and issue a read-write
+/// credential, and they were `read` rows: in live they asked nothing and wrote nothing. They are
+/// changes now, asked in live, and (as changes) not dropped by a Stop at an await.
+#[test]
+fn x_delta_ops_cmd_21_speed_and_selftest_are_changes_that_live_asks_for() {
+    for command in ["speed", "selftest"] {
+        let row = spec(command);
+        assert_eq!(row.effect, Effect::Change, "{command}");
+        assert_eq!(row.live, Live::Ask, "{command}");
+    }
+    assert_eq!(spec("secrets edit").effect, Effect::Change);
+    assert_eq!(spec("secrets edit").live, Live::Ask);
+}
+
+/// The CLI's gate with the arguments a person typed: `args` after the program name, `env` as
+/// `--env` gave it, in a run whose configuration is in a folder of its own.
+async fn gate_of(args: &[&str], env: Option<&str>, yes: bool) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    // a debug build refuses live's secrets in the test keychain file unless it has a passphrase
+    // of its own (`keychain::backend_for`): the run is given one, as api_tests' runs are
+    let (_run, _entered) = crate::ctx::begin(
+        Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+            .with_var("AZLIN_KEYCHAIN", "file")
+            .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test"),
+    );
+    out::set_json(true);
+    let mut argv = vec!["azctl"];
+    argv.extend(args);
+    let matches = crate::ctl::Cli::command()
+        .try_get_matches_from(argv)
+        .expect("parses");
+    admit_cli(&matches, &env.map(str::to_string), yes).await
+}
+
+/// X-DELTA-OPS-CMD-21: `secrets set live/token-server.control_token X` under the default
+/// environment (trial) asked nothing and wrote no row, and `secrets edit live/..` re-encrypted and
+/// pushed with no gate: the environment came from `--env` and the path from the argument. The
+/// folder of the path is the environment now: live asks (nobody can answer under --json), `--yes`
+/// answers it, a `--env` that names another environment is refused, a spelling that is no
+/// environment is refused (`Live/` is the live folder on a case-insensitive disk), and a trial
+/// secret under the default environment asks nothing.
+#[tokio::test]
+async fn x_delta_ops_cmd_21_a_secret_path_decides_the_environment_of_its_gate() {
+    for (command, path) in [
+        ("set", "live/token-server.control_token"),
+        ("edit", "live/token-server"),
+    ] {
+        let args: Vec<&str> = if command == "set" {
+            vec!["secrets", "set", path, "x"]
+        } else {
+            vec!["secrets", "edit", path]
+        };
+        let e = gate_of(&args, None, false)
+            .await
+            .expect_err("a live secret under the default environment asks");
+        assert_eq!(
+            out::kind_of(&e),
+            out::NEEDS_CONFIRMATION,
+            "{command}: {e:#}"
+        );
+        gate_of(&args, None, true)
+            .await
+            .unwrap_or_else(|e| panic!("{command}: --yes answers the question: {e:#}"));
+        gate_of(&args, Some("live"), true)
+            .await
+            .unwrap_or_else(|e| panic!("{command}: --env live agrees with the path: {e:#}"));
+        let e = gate_of(&args, Some("trial"), true)
+            .await
+            .expect_err("--env trial against a live path");
+        assert_eq!(out::kind_of(&e), out::USAGE, "{command}: {e:#}");
+        assert!(
+            format!("{e:#}").contains("live") && format!("{e:#}").contains("--env"),
+            "{command}: {e:#}"
+        );
+    }
+    let e = gate_of(
+        &["secrets", "set", "Live/token-server.control_token", "x"],
+        None,
+        true,
+    )
+    .await
+    .expect_err("a spelling of live that is no environment");
+    assert_eq!(out::kind_of(&e), out::USAGE, "{e:#}");
+    gate_of(
+        &["secrets", "set", "trial/cloudflare.token", "x"],
+        None,
+        false,
+    )
+    .await
+    .expect("a trial secret under the default environment asks nothing");
+    // a path with no folder keeps the environment of `--env`
+    let e = gate_of(
+        &["secrets", "set", "cloudflare.token", "x"],
+        Some("live"),
+        false,
+    )
+    .await
+    .expect_err("--env live asks");
+    assert_eq!(out::kind_of(&e), out::NEEDS_CONFIRMATION, "{e:#}");
+}
+
+/// X-DELTA-OPS-CMD-21: `speed` and `selftest` in live ask (the GUI's Network and Self-test pages run
+/// them as fetches: in live they need the page's own confirmation and `--yes` now).
+#[tokio::test]
+async fn x_delta_ops_cmd_21_speed_and_selftest_ask_in_live_and_nothing_elsewhere() {
+    for command in ["speed", "selftest"] {
+        let e = gate_of(&[command], Some("live"), false)
+            .await
+            .expect_err("live asks");
+        assert_eq!(
+            out::kind_of(&e),
+            out::NEEDS_CONFIRMATION,
+            "{command}: {e:#}"
+        );
+        gate_of(&[command], Some("trial"), false)
+            .await
+            .unwrap_or_else(|e| panic!("{command} in trial asks nothing: {e:#}"));
     }
 }
 
