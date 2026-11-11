@@ -376,9 +376,11 @@ async fn restore_held(
         op.checkpoint()?;
         Ok::<RestoreState, anyhow::Error>(status_of(ops, n).await?.restore)
     };
+    // the node's name goes in front as context: the stop of the poll's checkpoint stays the typed
+    // stop it is (a string made of it would be sorted by its text, X-DELTA-STRUCT-KIT-3)
     wait_restore(poll, RESTORE_POLL, RESTORE_STALL)
         .await
-        .map_err(|e| anyhow::anyhow!("{node}: {e}"))
+        .map_err(|e| e.context(node.to_string()))
 }
 
 /// How often `offsite restore --wait` asks the node.
@@ -392,7 +394,10 @@ const RESTORE_STALL: Duration = Duration::from_secs(30 * 60);
 /// 2: the wait asked forever for a restore the node no longer knew of (a restart before it kept
 /// it) and for a node that stopped answering. A restore gone from the node (idle again) and one
 /// without a change for `stall` end the wait with an error; a node that does not answer counts
-/// toward `stall`.
+/// toward `stall`. A run that was told to stop is none of these: the poll ends with the checkpoint's
+/// [`crate::ctx::Cancelled`] and the wait ends with it at once (X-DELTA-STRUCT-KIT-3: it was kept as
+/// "the last answer" of a node that did not answer, and the wait went on, holding the lease, for up
+/// to `stall`).
 pub async fn wait_restore<F, Fut>(
     mut poll: F,
     every: Duration,
@@ -421,6 +426,7 @@ where
                     since = std::time::Instant::now();
                 }
             }
+            Err(e) if crate::ctx::was_cancelled(&e) => return Err(e),
             Err(e) => problem = Some(e.to_string()),
         }
         if since.elapsed() >= stall {
@@ -1042,6 +1048,34 @@ mod tests {
             st.report(),
             None,
             "a failed restore has no buckets to announce"
+        );
+    }
+
+    /// X-DELTA-STRUCT-KIT-3: `offsite restore --wait` polls through `op.checkpoint()?`, and once the run
+    /// is stopped that poll answers the checkpoint's error. The wait took it for "the node did not
+    /// answer", kept its text as the last answer and polled again every five seconds - each poll
+    /// failing at once - until the stall time (30 minutes) ran out, holding the lease, and ended with
+    /// "the restore did not move ... the last answer: cancelled": a typed stop sorted by its text. It
+    /// ends with the stop, typed, at the first poll.
+    #[tokio::test]
+    async fn x_delta_struct_kit_3_a_stop_ends_the_restore_wait_as_the_stop_not_as_a_silent_node() {
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        io.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (_run, _entered) = crate::ctx::begin(io);
+        // the poll of `restore_held`: the checkpoint first, then the node's answer
+        let poll = || async {
+            crate::ctx::checkpoint()?;
+            Ok::<RestoreState, anyhow::Error>(writing(3, 9))
+        };
+        let began = std::time::Instant::now();
+        let e = wait_restore(poll, FAST, STALL)
+            .await
+            .expect_err("a stopped run waited on");
+        assert!(crate::ctx::was_cancelled(&e), "{e:#}");
+        assert!(
+            began.elapsed() < STALL,
+            "it waited for the stall time: {:?}",
+            began.elapsed()
         );
     }
 
