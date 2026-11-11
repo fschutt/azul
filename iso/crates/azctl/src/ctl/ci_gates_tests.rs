@@ -1531,6 +1531,32 @@ fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
     out
 }
 
+/// Commits that moved a recorded answer without the trailer, made on the day the rule began, before
+/// their lane had read it. History is not amended, so each is named here by its first ten digits
+/// with why nothing else moved. The table is closed: a commit made after it carries the trailer.
+const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
+    (
+        "285a27631a",
+        "REVIEW28 C2-5, the pager: the Cloud servers' recorded answer was renamed to the file name of the paged request (`servers_per_page=50`) and carries the whole `meta.pagination` the pager reads; no golden, digest or contract moved",
+    ),
+    (
+        "0e7d89c11b",
+        "REVIEW28 C2-2, C2-TS3: Cloudflare's recorded pool list gained the `description` stamp the new `lb sync` writes and reads; no golden, digest or contract moved",
+    ),
+];
+
+/// `bad` (the "<hash>: <file>" lines of [`pins_moved_without_a_reason`]) without the commits of
+/// `exempt`.
+fn not_exempt(bad: Vec<String>, exempt: &[(&str, &str)]) -> Vec<String> {
+    bad.into_iter()
+        .filter(|line| {
+            !exempt
+                .iter()
+                .any(|(hash, _)| line.starts_with(&format!("{hash}: ")))
+        })
+        .collect()
+}
+
 fn git_out(args: &[&str]) -> Option<String> {
     Command::new("git")
         .args(args)
@@ -1590,9 +1616,38 @@ fn g7_the_pin_change_check_finds_a_pin_moved_without_a_reason() {
     );
 }
 
+/// G7: the exemptions excuse the commits they name and no other, each says why, and a commit that
+/// is named by its hash and a file of a path that merely starts alike is not excused.
+#[test]
+fn g7_an_exempt_commit_is_excused_and_no_other_is() {
+    let bad = vec![
+        "285a27631a: iso/fixtures/a-type/GET servers_per_page=50.json".to_string(),
+        "285a27631b: iso/fixtures/a-type/GET servers.json".to_string(),
+        "0e7d89c11b: iso/fixtures/cloudflare/GET pools.json".to_string(),
+        "ffffffffff: iso/AZUL_CONTRACT".to_string(),
+    ];
+    assert_eq!(
+        not_exempt(bad, PIN_CHANGE_EXEMPT),
+        vec![
+            "285a27631b: iso/fixtures/a-type/GET servers.json".to_string(),
+            "ffffffffff: iso/AZUL_CONTRACT".to_string(),
+        ],
+        "an exempt commit is excused, a commit of another hash is not"
+    );
+    for (hash, why) in PIN_CHANGE_EXEMPT {
+        assert_eq!(hash.len(), 10, "{hash}: the first ten digits");
+        assert!(
+            hash.chars().all(|c| c.is_ascii_hexdigit()),
+            "{hash} is no hash"
+        );
+        assert!(why.len() > 40, "{hash} says no reason: {why:?}");
+    }
+}
+
 /// G7: since PIN_CHANGE_FROM no commit of this checkout moved a pin, golden or fixture without a
-/// `Pin-Change:` trailer, nor changed the schema's pinned hash (`SCHEMA_SHA256`) without one. (In a
-/// shallow clone the log is what the clone has; where there is no git it says SKIP.)
+/// `Pin-Change:` trailer ([`PIN_CHANGE_EXEMPT`] excepted), nor changed the schema's pinned hash
+/// (`SCHEMA_SHA256`) without one. (In a shallow clone the log is what the clone has; where there is
+/// no git it says SKIP.)
 #[test]
 fn g7_no_commit_moved_a_pin_without_a_reason() {
     let since = format!("--since={PIN_CHANGE_FROM}");
@@ -1606,7 +1661,7 @@ fn g7_no_commit_moved_a_pin_without_a_reason() {
         eprintln!("SKIP: no git history to read");
         return;
     };
-    let bad = pins_moved_without_a_reason(&log);
+    let bad = not_exempt(pins_moved_without_a_reason(&log), PIN_CHANGE_EXEMPT);
     assert!(
         bad.is_empty(),
         "commits that moved a pin, golden or fixture without a `Pin-Change: <why nothing else moved>` trailer: {bad:#?}"
