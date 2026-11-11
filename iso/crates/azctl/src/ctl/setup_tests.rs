@@ -1009,10 +1009,13 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
         "azctl's token is the first run's"
     );
     assert_eq!(asked(&server, "POST", MAKE), 2);
+    // trial is connected when it is run again, so the run asks Turso before it makes anything (a
+    // database made for a connected environment would replace the connection: X-DELTA-OPS-CMD-22),
+    // and again for the address after the 409
     assert_eq!(
         asked(&server, "GET", DESCRIBE),
-        2,
-        "the plan's, and the re-run's after the 409"
+        3,
+        "the plan's, the re-run's before it makes anything, and the re-run's after the 409"
     );
     assert_eq!(
         asked(&server, "POST", CTL_TOKEN),
