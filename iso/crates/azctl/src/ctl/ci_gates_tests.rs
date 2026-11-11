@@ -1531,8 +1531,8 @@ fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
     out
 }
 
-/// Commits that moved a recorded answer without the trailer, made on the day the rule began, before
-/// their lane had read it. History is not amended, so each is named here by its first ten digits
+/// Commits that moved a recorded answer without the trailer, made on the day the rule began (and one re-pin
+/// of the same day by the coordinator), before their author had read it. History is not amended, so each is named here by its first ten digits
 /// with why nothing else moved. The table is closed: a commit made after it carries the trailer.
 const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
@@ -1542,6 +1542,10 @@ const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
         "0e7d89c11b",
         "REVIEW28 C2-2, C2-TS3: Cloudflare's recorded pool list gained the `description` stamp the new `lb sync` writes and reads; no golden, digest or contract moved",
+    ),
+    (
+        "07738ff748",
+        "X-DELTA-AZDRIVE-MONEY-12, the coordinator's re-pin of iso/AZUL_CONTRACT to the pushed azul 0.0.17 tip (32dd4011b), written by rf12_pin_azul_contract under UPDATE_PINS=1 before the coordinator had read this rule; the commit message names the contract version, the digest and the pushed commit; nothing else moved",
     ),
 ];
 
