@@ -358,7 +358,7 @@ const DYNAMIC_ALLOWS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/backup.rs",
         DYNAMIC,
-        2,
+        1,
         "a restore drill's or an operator's restore: every table of the export, into a database \
          being rebuilt",
     ),
