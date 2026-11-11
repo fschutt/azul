@@ -1808,14 +1808,16 @@ fn method_call(t: &[Tok], name: &str) -> bool {
 
 /// The line (from 1) of each function in `code` that MAKES a secret (`generate(`, `random_vec(`,
 /// `random_bytes(`, `new_token(`), STORES one (the keychain's or the secrets repo's `set`,
-/// `set_if_absent`, `update_required`, the rotation's `keep`, a node's `set_pending`) and reads
-/// what is stored LENIENTLY - `keychain::get`,
-/// `keychain::public`, `secrets::get`, a bare `get(`, the wrappers that fold a failed read into
-/// none (`map_key`, `own_anchor`, `jwt_seed`, `pending_token`, `.token_master_next()`): the shape
-/// of every creator that made a key over one it could not read (X-DELTA-OPS-CMD-25; the admin
-/// token a node rotation mints is one, WO-8). A creator reads with `keychain::read` /
-/// `secrets::read` / `pending_token_read` and matches Absent, Failed and Found, or goes through
-/// `keychain::kept_or_made`, which stores nothing a lenient function can see.
+/// `set_if_absent`, `update_required`, the seal's `put`, `create` and `replace`, the rotation's
+/// `keep`, a node's `set_pending`) and reads what is stored LENIENTLY - `keychain::get`, its new
+/// name `keychain::get_lenient`, `keychain::public`, `secrets::get`, a bare `get(`, the wrappers
+/// that fold a failed read into none (`map_key`, `own_anchor`, `jwt_seed`, `pending_token`,
+/// `.token_master_next()`): the shape of every creator that made a key over one it could not read
+/// (X-DELTA-OPS-CMD-25; the admin token a node rotation mints is one, WO-8). A creator reads with
+/// `keychain::read` / `keychain::seen` / `secrets::read` / `pending_token_read` and matches Absent,
+/// Failed and Found, or goes through `keychain::kept_or_made`, which stores nothing a lenient
+/// function can see. (X-DELTA-STRUCT-KIT-9: the gate knew only the old writers and the old name,
+/// so a creator that read with `get_lenient` and wrote with `put` or `create` was no creator here.)
 fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
     let (spans, _) = lex_spans(code);
     let toks: Vec<Tok> = spans.iter().map(|(t, _)| t.clone()).collect();
@@ -1830,6 +1832,9 @@ fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
             || calls(body, "random_bytes")
             || calls(body, "new_token");
         let stores = path_call(body, "keychain", "set")
+            || path_call(body, "keychain", "put")
+            || path_call(body, "keychain", "create")
+            || path_call(body, "keychain", "replace")
             || path_call(body, "secrets", "set")
             || path_call(body, "secrets", "set_if_absent")
             || path_call(body, "secrets", "update_required")
@@ -1838,6 +1843,7 @@ fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
                 .iter()
                 .any(|f| free_call(body, f));
         let lenient = path_call(body, "keychain", "get")
+            || path_call(body, "keychain", "get_lenient")
             || path_call(body, "keychain", "public")
             || path_call(body, "secrets", "get")
             || free_call(body, "get")
@@ -1866,6 +1872,13 @@ fn creator_needle() -> Needle {
             // an admin token minted over a pending one that did not read (WO-8)
             "let new = new_token();\nif pending_token(env, n).is_none() {\n    set_pending(env, n, Some(&new))?;\n}"
                 .to_string(),
+            // the seal's writers are stores too, and the lenient read has a new name (KIT-9)
+            "let k = BoxKey::generate();\nif keychain::get_lenient(\"n\").is_none() {\n    keychain::put(\"n\", \"the n\", &k.to_b64()).unwrap();\n}"
+                .to_string(),
+            "let k = Seed::generate();\nlet had = keychain::get(\"n\");\nkeychain::create(none, \"n\", &k.to_b64())?;"
+                .to_string(),
+            "let k = BoxKey::generate();\nlet old = keychain::get_lenient(\"n\");\nkeychain::replace(&there, \"n\", &k.to_b64())?;"
+                .to_string(),
         ],
         &[
             // the strict creator: its store is inside kept_or_made
@@ -1880,6 +1893,12 @@ fn creator_needle() -> Needle {
                 .to_string(),
             // the pending admin token read three ways before another is made (WO-8)
             "let new = new_token();\nif pending_token_read(env, n)?.is_none() {\n    set_pending(env, n, Some(&new))?;\n}"
+                .to_string(),
+            // the seal's own creator: a strict read, then `create` through its Absent
+            "match keychain::seen(\"n\", \"the n\")? {\n    Seen::Absent(none) => {\n        keychain::create(none, \"n\", &Seed::generate().to_b64())?;\n    }\n    Seen::Found(..) => {}\n}"
+                .to_string(),
+            // a lenient read beside a `put` that makes nothing is a display with a chosen value
+            "let shown = keychain::get_lenient(\"n\");\nkeychain::put(\"n\", \"the n\", &typed)?;"
                 .to_string(),
         ],
     )
