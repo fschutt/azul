@@ -867,8 +867,12 @@ fn x_delta_ops_cmd_32_the_plans_of_a_draft_delete_and_a_rates_reset_name_what_go
             .await
             .expect("a plan");
         assert!(del.is_destructive() && del.dry_run, "{del:?}");
-        assert_eq!(del.targets.len(), 1, "{:?}", del.targets);
-        assert!(del.targets[0].words.contains("spring"), "{:?}", del.targets);
+        assert_eq!(del.targets().len(), 1, "{:?}", del.targets());
+        assert!(
+            del.targets()[0].words.contains("spring"),
+            "{:?}",
+            del.targets()
+        );
         let reset = RatesUpdate {
             reset: true,
             ..Default::default()
@@ -877,11 +881,11 @@ fn x_delta_ops_cmd_32_the_plans_of_a_draft_delete_and_a_rates_reset_name_what_go
             .await
             .expect("a plan");
         assert!(plan.is_destructive(), "{plan:?}");
-        assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
+        assert_eq!(plan.targets().len(), 1, "{:?}", plan.targets());
         assert!(
-            plan.targets[0].words.contains("exchange rate"),
+            plan.targets()[0].words.contains("exchange rate"),
             "{:?}",
-            plan.targets
+            plan.targets()
         );
         let store = RatesUpdate {
             set: vec!["PLN=4.37".to_string()],
@@ -891,7 +895,7 @@ fn x_delta_ops_cmd_32_the_plans_of_a_draft_delete_and_a_rates_reset_name_what_go
             .await
             .expect("a plan");
         assert!(
-            !plan.is_destructive() && plan.targets.is_empty(),
+            !plan.is_destructive() && plan.targets().is_empty(),
             "{plan:?}"
         );
     });

@@ -22,9 +22,9 @@ fn m9_a_finished_bucket_move_names_its_bucket_blocks_and_counts() {
         },
     );
     assert!(a.is_destructive() && a.done && !a.dry_run);
-    assert_eq!(a.targets.len(), 1);
-    assert_eq!(a.targets[0].kind, TargetKind::Bucket);
-    assert!(a.targets[0].words.contains("b1") && a.targets[0].words.contains("b2"));
+    assert_eq!(a.targets().len(), 1);
+    assert_eq!(a.targets()[0].kind, TargetKind::Bucket);
+    assert!(a.targets()[0].words.contains("b1") && a.targets()[0].words.contains("b2"));
     assert_eq!(
         a.result,
         json!({"bucket": "d-x", "from": "b1", "to": "b2", "objects": 12, "bytes": 3_456, "deleted": 1})
@@ -48,8 +48,8 @@ fn m9_a_bucket_move_that_only_ran_a_pending_sweep_says_so() {
 fn m9_a_bucket_move_finish_names_the_old_copy_it_acts_on() {
     let plan = finish_action("d-x", "b2", true);
     assert!(plan.dry_run && plan.is_destructive() && !plan.done);
-    assert_eq!(plan.targets[0].kind, TargetKind::Bucket);
-    assert!(plan.targets[0].words.contains("old copy") && plan.targets[0].words.contains("b2"));
+    assert_eq!(plan.targets()[0].kind, TargetKind::Bucket);
+    assert!(plan.targets()[0].words.contains("old copy") && plan.targets()[0].words.contains("b2"));
     let mut run = finish_action("d-x", "b2", false);
     run.finish(json!({"bucket": "d-x", "old_block": "b2", "deleted_objects": 5}));
     assert!(run.done);

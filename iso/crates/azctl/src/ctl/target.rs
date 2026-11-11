@@ -117,6 +117,15 @@ impl Targets {
         Targets(vec![target])
     }
 
+    /// `first`, then `more`: never empty, whatever `more` holds (a replace names the node that
+    /// leaves and then what its provisioning acts on).
+    #[must_use]
+    pub fn first_and(first: Target, more: impl IntoIterator<Item = Target>) -> Targets {
+        let mut list = vec![first];
+        list.extend(more);
+        Targets(list)
+    }
+
     /// The list of `items`, none for an empty one: a command that finds nothing to destroy is not
     /// destructive.
     pub fn of(items: impl IntoIterator<Item = Target>) -> Option<Targets> {

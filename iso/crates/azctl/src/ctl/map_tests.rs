@@ -403,14 +403,18 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
         let plan = apply().await.expect("a settled drain goes out");
         // and it names what it publishes (X-AR4-25): the map of the cluster, a database record
         assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
-        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets().len(), 1);
         assert_eq!(
-            plan.targets[0].kind,
+            plan.targets()[0].kind,
             super::target::TargetKind::Database,
             "{:?}",
-            plan.targets
+            plan.targets()
         );
-        assert!(plan.targets[0].words.contains("eu1"), "{:?}", plan.targets);
+        assert!(
+            plan.targets()[0].words.contains("eu1"),
+            "{:?}",
+            plan.targets()
+        );
         // the same report, but stale: nobody vouches for it any more
         beat(now - 3_600, drain_epoch).await;
         let why = apply().await.expect_err("a stale report let the disk out");

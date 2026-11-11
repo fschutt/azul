@@ -1664,22 +1664,26 @@ mod revoke_tests {
                 ("a drive the registry lacks", &unknown, Claim::Unknown),
             ] {
                 assert!(plan.is_destructive() && plan.dry_run, "{what}: {plan:?}");
-                assert_eq!(plan.targets.len(), 1, "{what}: {:?}", plan.targets);
-                assert_eq!(plan.targets[0].kind, TargetKind::Drive, "{what}");
-                assert_eq!(plan.targets[0].claim, claim, "{what}");
+                assert_eq!(plan.targets().len(), 1, "{what}: {:?}", plan.targets());
+                assert_eq!(plan.targets()[0].kind, TargetKind::Drive, "{what}");
+                assert_eq!(plan.targets()[0].claim, claim, "{what}");
             }
             assert!(
-                member.targets[0].words.contains("laptop"),
+                member.targets()[0].words.contains("laptop"),
                 "{:?}",
-                member.targets
+                member.targets()
             );
             let link = "insert into public_links(id, bucket, object_key, created_at) values('l1', 'd-x', 'k', 1)";
             ctl.client.execute(link, vec![]).await.unwrap();
             let block = link_block(&ctl, "l1", "abuse", None, true).await.unwrap();
             assert!(block.is_destructive() && block.dry_run, "{block:?}");
-            assert_eq!(block.targets.len(), 1, "{:?}", block.targets);
-            assert_eq!(block.targets[0].kind, TargetKind::Link);
-            assert!(block.targets[0].words.contains("l1"), "{:?}", block.targets);
+            assert_eq!(block.targets().len(), 1, "{:?}", block.targets());
+            assert_eq!(block.targets()[0].kind, TargetKind::Link);
+            assert!(
+                block.targets()[0].words.contains("l1"),
+                "{:?}",
+                block.targets()
+            );
         });
     }
 }

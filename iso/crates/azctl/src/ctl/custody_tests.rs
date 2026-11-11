@@ -1943,8 +1943,8 @@ fn x_delta_ops_cmd_32_the_rollback_plan_names_each_node_it_rolls_back() {
             .await
             .expect("a plan");
         assert!(plan.dry_run && plan.is_destructive(), "{plan:?}");
-        assert!(!plan.targets.is_empty(), "{plan:?}");
-        for t in &plan.targets {
+        assert!(!plan.targets().is_empty(), "{plan:?}");
+        for t in plan.targets() {
             assert_eq!(t.kind, super::super::target::TargetKind::Node);
             assert!(t.words.contains("n1") && t.words.contains("v1"), "{t:?}");
         }

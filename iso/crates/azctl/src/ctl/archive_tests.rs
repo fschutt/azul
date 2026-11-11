@@ -98,7 +98,10 @@ fn a_changed_byte_a_missing_object_or_another_manifest_is_named() {
     std::fs::write(&path, &bytes).unwrap();
     // another object's file gone
     std::fs::remove_file(dir.path().join(object_file(3))).unwrap();
-    let problems = check_archive(dir.path(), &trusted()).expect_err("not whole");
+    let problems = check_archive(dir.path(), &trusted())
+        .expect_err("not whole")
+        .problems()
+        .to_vec();
     assert!(
         problems.iter().any(|p| p.contains("data/ab/ab12")),
         "{problems:?}"
@@ -115,7 +118,10 @@ fn a_changed_byte_a_missing_object_or_another_manifest_is_named() {
         .unwrap()
         .replace("ctl:op", "ctl:someone");
     std::fs::write(&m, text).unwrap();
-    let problems = check_archive(dir.path(), &trusted()).expect_err("another manifest");
+    let problems = check_archive(dir.path(), &trusted())
+        .expect_err("another manifest")
+        .problems()
+        .to_vec();
     assert!(
         problems
             .iter()
@@ -129,7 +135,10 @@ fn a_summary_not_signed_by_one_of_our_generations_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), OBJECTS);
     let other = MasterKey::new(1, [9; 32]).public_b64();
-    let problems = check_archive(dir.path(), &[other]).expect_err("not ours");
+    let problems = check_archive(dir.path(), &[other])
+        .expect_err("not ours")
+        .problems()
+        .to_vec();
     assert!(
         problems.iter().any(|p| p.contains("not ours")),
         "{problems:?}"
@@ -141,7 +150,10 @@ fn a_summary_not_signed_by_one_of_our_generations_is_refused() {
     let mut summary: Summary = serde_json::from_slice(&std::fs::read(&s).unwrap()).unwrap();
     summary.objects = 2;
     std::fs::write(&s, serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
-    let problems = check_archive(dir.path(), &trusted()).expect_err("edited");
+    let problems = check_archive(dir.path(), &trusted())
+        .expect_err("edited")
+        .problems()
+        .to_vec();
     assert!(
         problems
             .iter()
@@ -936,9 +948,13 @@ fn release_live_without_a_verified_export_sends_no_purge() {
             .expect("a claimed drop that did not finish is finished");
         assert!(dry.is_destructive(), "{dry:?}");
         // X-DELTA-OPS-CMD-32: the drop names the live copy it drops (the old flag was set by hand)
-        assert_eq!(dry.targets.len(), 1, "{:?}", dry.targets);
-        assert_eq!(dry.targets[0].kind, TargetKind::Drive);
-        assert!(dry.targets[0].words.contains("d_x"), "{:?}", dry.targets);
+        assert_eq!(dry.targets().len(), 1, "{:?}", dry.targets());
+        assert_eq!(dry.targets()[0].kind, TargetKind::Drive);
+        assert!(
+            dry.targets()[0].words.contains("d_x"),
+            "{:?}",
+            dry.targets()
+        );
         assert_eq!(knobs().await, Some(0), "a dry run sets no knob");
     });
 }
@@ -1398,4 +1414,296 @@ fn c1_ts9_the_archive_writers_delete_nothing_of_the_customers() {
             .unwrap();
         assert_eq!(kept[0]["n"], "1");
     });
+}
+
+// ---- X-DELTA-STRUCT-KIT-1: a Stop ends an archive command between two objects ---------------------------------
+
+use super::super::fleet::stop_tests::{fill_with, stand_in, stop_at};
+
+/// A run for the test's thread: its own cancel flag, the file keychain and the token master the test
+/// database's own run has.
+fn stoppable_run(dir: &Path) -> (crate::Io, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_var("AZLIN_DEV_STATE", dir)
+        .with_var("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry());
+    let cancel = io.cancel.clone();
+    (io, cancel)
+}
+
+/// Drive `d_x` with its bucket `d-x` on block `b1` (served at `endpoint`), locked, in the state
+/// `status` ('archived': before an export; 'restore_pending': before an import), and its index row
+/// (`disk_path`: where its export is, when it has one).
+async fn locked_drive(ctl: &Ctl, endpoint: &str, status: &str, disk_path: Option<&str>) {
+    let (block, _) = ctl
+        .block_create("b1", endpoint, 2, 1, "local")
+        .await
+        .unwrap();
+    ctl.bucket_create(
+        "d-x",
+        &block,
+        azlin_proto::units::ByteSize::gib(1),
+        false,
+        azlin_proto::units::Days::new(14),
+    )
+    .await
+    .unwrap();
+    let lock = |_: &mut azlin_proto::control::Bucket, h: &mut azlin_proto::control::Holds| {
+        h.hold(azlin_proto::control::ReadOnlyWhy::Archived)
+    };
+    azlin_proto::rowsig::update_bucket(&ctl.client, &master(), "d-x", lock)
+        .await
+        .unwrap();
+    ctl.client
+        .execute(
+            &format!("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_x', 'd-x', {}, 'personal', 1, '{status}', 100, 1)", block.id),
+            vec![],
+        )
+        .await
+        .unwrap();
+    ctl.client
+        .execute(
+            "insert into drive_archives(drive, bucket, locked_at, period_until, state, disk_label, disk_path) values('d_x', 'd-x', ?, 100, 'locked', 'AZ-COLD-07', ?)",
+            args![LOCKED, disk_path.map(String::from)],
+        )
+        .await
+        .unwrap();
+}
+
+/// `check_archive` is run in a loop over every object file of a drive: a Stop ends it between two of
+/// them and says so ([`NotChecked::Stopped`]), where it read every file to the end first.
+#[test]
+fn x_delta_struct_kit_1_check_archive_ends_between_two_object_files_when_the_run_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), OBJECTS);
+    let io = crate::Io::new(std::io::sink(), std::io::sink());
+    io.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (_run, entered) = crate::ctx::begin(io);
+    let stopped = check_archive(dir.path(), &trusted());
+    drop(entered);
+    assert_eq!(
+        stopped.expect_err("a stopped run read on"),
+        NotChecked::Stopped
+    );
+    // a run that goes on reads it whole
+    let (_run, _entered) = crate::ctx::begin(crate::Io::new(std::io::sink(), std::io::sink()));
+    check_archive(dir.path(), &trusted()).expect("whole");
+}
+
+/// `archive verify` through the function the command calls: a stop while the archive is read back
+/// is the typed stop, not a failed read-back - the drive's log has no `archive_verify_failed`, the
+/// row stays unverified (`verify` unverifies it before it reads), and the old code read the whole
+/// disk and went on to the live bucket.
+#[test]
+fn x_delta_struct_kit_1_a_stopped_verify_is_a_stop_and_not_a_failed_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    let disk = tempfile::tempdir().unwrap();
+    write(disk.path(), OBJECTS);
+    let path = disk.path().display().to_string();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        locked_drive(&ctl, "http://b1.test", "archived", Some(&path)).await;
+        let (io, cancel) = stoppable_run(&state);
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (_run, _entered) = crate::ctx::begin(io);
+        let e = verify(&ctl, "d_x", None)
+            .await
+            .expect_err("a stopped verify went on");
+        assert!(crate::ctx::was_cancelled(&e), "{e:#}");
+        assert!(format!("{e:#}").contains("stays unverified"), "{e:#}");
+        assert_eq!(count_log(&ctl, "archive_verify_failed").await, "0");
+        let row = facts(&ctl, "d_x").await.unwrap().archive.unwrap();
+        assert_eq!(
+            (row.verified_at, row.mac.as_deref()),
+            (None, None),
+            "{row:?}"
+        );
+    });
+}
+
+/// `archive export` through the function the command calls, over a stand-in block that holds five
+/// objects: the Stop comes when the second is read, and the third is never asked for. The export is
+/// not recorded, no manifest is written, the folder holds the two files copied and the error says
+/// to delete it (`export` never writes over a folder).
+#[test]
+fn x_delta_struct_kit_1_a_stopped_export_ends_between_two_objects_and_names_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    let to = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (url, s3) = stand_in().await;
+        fill_with(&s3, "d-x", 5, b"x");
+        locked_drive(&ctl, &url, "archived", None).await;
+        let (io, cancel) = stoppable_run(&state);
+        let (_run, _entered) = crate::ctx::begin(io);
+        stop_at(&s3, "GET /d-x/k", 2, &cancel);
+        let e = export(&ctl, "d_x", to.path(), Some("AZ-COLD-07"), true, false)
+            .await
+            .expect_err("a stopped export went on");
+        assert!(crate::ctx::was_cancelled(&e), "{e:#}");
+        let said = format!("{e:#}");
+        assert!(said.contains("delete it before exporting again"), "{said}");
+        assert_eq!(
+            s3.lock().unwrap().asked("GET /d-x/k"),
+            2,
+            "no third object was read"
+        );
+        let row = facts(&ctl, "d_x").await.unwrap().archive.unwrap();
+        assert_eq!(
+            row.exported_at, None,
+            "a stopped export is not recorded: {row:?}"
+        );
+        let folder = std::fs::read_dir(to.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(
+            !folder.join(MANIFEST).exists(),
+            "no manifest for a partial copy"
+        );
+        assert!(folder.join(object_file(2)).exists() && !folder.join(object_file(3)).exists());
+    });
+}
+
+/// `archive import` through the function the command calls: the Stop comes when the second object is
+/// written (between two uploads), then, in another run, when the first is read back (between two
+/// read-backs). Both leave the drive locked and the files written, and say to run it again; neither
+/// reaches the step that opens the drive.
+#[test]
+fn x_delta_struct_kit_1_a_stopped_import_ends_between_two_objects_in_both_loops() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    let disk = tempfile::tempdir().unwrap();
+    write(disk.path(), OBJECTS);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (url, s3) = stand_in().await;
+        locked_drive(&ctl, &url, "restore_pending", None).await;
+        for (when, asked, held) in [
+            ("a stop between two uploads", ("PUT /d-x/", 2), (2, 0)),
+            ("a stop between two read-backs", ("GET /d-x/", 1), (3, 1)),
+        ] {
+            {
+                let mut s = s3.lock().unwrap();
+                s.objects.clear();
+                s.log.clear();
+                s.matched = 0;
+            }
+            let (io, cancel) = stoppable_run(&state);
+            let (_run, entered) = crate::ctx::begin(io);
+            stop_at(&s3, asked.0, asked.1, &cancel);
+            let e = import(&ctl, "d_x", disk.path(), true, false)
+                .await
+                .expect_err("a stopped import went on");
+            drop(entered);
+            assert!(crate::ctx::was_cancelled(&e), "{when}: {e:#}");
+            assert!(
+                format!("{e:#}").contains("run the import again"),
+                "{when}: {e:#}"
+            );
+            let s = s3.lock().unwrap();
+            assert_eq!(
+                (s.asked("PUT /d-x/"), s.asked("GET /d-x/")),
+                held,
+                "{when}: {:?}",
+                s.log
+            );
+            drop(s);
+            let status = ctl
+                .client
+                .query("select status from drives where id = 'd_x'", vec![])
+                .await
+                .unwrap();
+            assert_eq!(
+                status.first().map(|r| r.str("status")).as_deref(),
+                Some("restore_pending"),
+                "{when}: the drive was opened"
+            );
+        }
+    });
+}
+
+/// The loops over a drive's files of this file ask for the stop, each in its own loop: `check_archive`
+/// and the per-object loops of `export` and `import` run in the tests above; the range loops of
+/// `download`, `upload` and `read_back` need an object over 64 MiB (`PART`), which no stand-in here
+/// holds, so their questions are read through the lexer (tests and comments out), with the proof
+/// that the reader finds a loop that does not ask.
+#[test]
+fn x_delta_struct_kit_1_every_loop_over_a_drives_files_asks_for_the_stop() {
+    use azlin_proto::pins::source::{items, lex, without_tests, Tok};
+
+    /// The functions of `src` named `names` that hold a loop whose body asks no question
+    /// (`checkpoint` or `cancelled`), as `function: n-th loop`.
+    fn unasked(src: &str, names: &[&str]) -> Vec<String> {
+        let toks = without_tests(&lex(src));
+        let mut out = Vec::new();
+        for name in names {
+            let item = items(&toks)
+                .into_iter()
+                .find(|i| i.owner.is_none() && i.name == *name)
+                .unwrap_or_else(|| panic!("no function {name}"));
+            let t: &[Tok] = &item.toks;
+            let mut n = 0;
+            for i in 0..t.len() {
+                if !(t[i].is_ident("for") || t[i].is_ident("while")) {
+                    continue;
+                }
+                // the loop's body: the first block after the keyword, to its closing brace
+                let Some(open) = (i..t.len()).find(|&j| t[j].is_punct('{')) else {
+                    continue;
+                };
+                let mut depth = 0;
+                let mut close = open;
+                for (j, tok) in t.iter().enumerate().skip(open) {
+                    if tok.is_punct('{') {
+                        depth += 1;
+                    } else if tok.is_punct('}') {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = j;
+                            break;
+                        }
+                    }
+                }
+                n += 1;
+                if !t[open..close]
+                    .iter()
+                    .any(|x| x.is_ident("checkpoint") || x.is_ident("cancelled"))
+                {
+                    out.push(format!("{name}: loop {n}"));
+                }
+            }
+            assert!(
+                n > 0,
+                "{name} holds no loop any more: drop it from the list"
+            );
+        }
+        out
+    }
+
+    let names = [
+        "check_archive",
+        "download",
+        "upload",
+        "read_back",
+        "export",
+        "import",
+    ];
+    let silent = unasked(include_str!("archive.rs"), &names);
+    assert!(
+        silent.is_empty(),
+        "loops that never ask for the stop: {silent:?}"
+    );
+    // the reader finds a loop that does not ask, and one that does
+    let planted = "fn a() { for x in y { work(x); } while z { ctx::checkpoint()?; } }";
+    assert_eq!(unasked(planted, &["a"]), ["a: loop 1"]);
 }

@@ -649,17 +649,17 @@ fn x_delta_ops_cmd_32_the_plans_of_a_ban_and_a_delete_name_the_drive() {
         .expect("a plan");
         for (what, plan) in [("ban", &banned), ("delete-objects", &deleted)] {
             assert!(plan.is_destructive() && plan.dry_run, "{what}: {plan:?}");
-            assert_eq!(plan.targets.len(), 1, "{what}: {:?}", plan.targets);
-            assert_eq!(plan.targets[0].kind, TargetKind::Drive, "{what}");
+            assert_eq!(plan.targets().len(), 1, "{what}: {:?}", plan.targets());
+            assert_eq!(plan.targets()[0].kind, TargetKind::Drive, "{what}");
             assert_eq!(
-                plan.targets[0].claim,
+                plan.targets()[0].claim,
                 super::super::target::Claim::Own,
                 "{what}: the drive was read from the registry"
             );
             assert!(
-                plan.targets[0].words.contains("d-x"),
+                plan.targets()[0].words.contains("d-x"),
                 "{what}: {:?}",
-                plan.targets
+                plan.targets()
             );
         }
     });

@@ -1714,15 +1714,15 @@ fn m9_bucket_move_plans_under_dry_run_and_names_what_the_run_refuses() {
             "{plan:?}"
         );
         assert_eq!(plan.action, "bucket move");
-        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets().len(), 1);
         assert_eq!(
-            plan.targets[0].kind,
+            plan.targets()[0].kind,
             super::super::target::TargetKind::Bucket
         );
         assert!(
-            plan.targets[0].words.contains("b1") && plan.targets[0].words.contains("b2"),
+            plan.targets()[0].words.contains("b1") && plan.targets()[0].words.contains("b2"),
             "{:?}",
-            plan.targets
+            plan.targets()
         );
         assert_eq!(plan.steps.len(), 6, "{:?}", plan.steps);
         assert!(plan.steps.iter().any(|s| s.contains("pause writes")));
@@ -1884,7 +1884,8 @@ fn m9_bucket_move_finish_plans_the_refusal_and_names_the_deleted_copy() {
         let forced = plan(true).await;
         assert_eq!(forced.details["refuses"], serde_json::json!([]));
         assert!(
-            forced.targets[0].words.contains("old copy") && forced.targets[0].words.contains("b2")
+            forced.targets()[0].words.contains("old copy")
+                && forced.targets()[0].words.contains("b2")
         );
         assert!(
             old_block.seen.lock().unwrap().is_empty(),

@@ -524,9 +524,12 @@ pub struct Action {
     /// destructive action always names what it destroys; read it with [`Action::is_destructive`].
     destructive: bool,
     /// What a destructive action acts on, as the confirm shows it (X-AR4-25); absent from the
-    /// document of any other.
+    /// document of any other. Private like `destructive` (X-DELTA-STRUCT-KIT-13): the constructor
+    /// guarantees that a destructive action has targets, and a public field let one be emptied
+    /// after it was built (`a.targets = vec![]`, `.clear()`, `.retain(..)`), the state the
+    /// constructor forbids; read it with [`Action::targets`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub targets: Vec<Target>,
+    targets: Vec<Target>,
     /// The command ran but not whole (a partial delete, a test message no channel took): the run
     /// exits 1, and the document says so; absent from the document of any other (RF34).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -572,6 +575,13 @@ impl Action {
     #[must_use]
     pub fn is_destructive(&self) -> bool {
         self.destructive
+    }
+
+    /// What the action acts on, as the confirm shows it: at least one for a destructive action
+    /// ([`Action::destructive`]), none for any other.
+    #[must_use]
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
     }
 
     /// The plan (`dry_run`) or the run of a destructive `action`: it names what it acts on. The

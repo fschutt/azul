@@ -1112,12 +1112,12 @@ fn x_delta_ops_cmd_32_the_stop_mandate_plan_names_the_mandate() {
         seed_mandate(&ctl, &[(1, "paid", None), (2, "sepa_return", None)]).await;
         let plan = stop_mandate(&ctl, 2, true, true).await.unwrap();
         assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
-        assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
-        assert_eq!(plan.targets[0].kind, TargetKind::Database);
+        assert_eq!(plan.targets().len(), 1, "{:?}", plan.targets());
+        assert_eq!(plan.targets()[0].kind, TargetKind::Database);
         assert!(
-            plan.targets[0].words.contains("mandate"),
+            plan.targets()[0].words.contains("mandate"),
             "{:?}",
-            plan.targets
+            plan.targets()
         );
     });
 }

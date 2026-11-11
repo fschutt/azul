@@ -1628,9 +1628,8 @@ pub fn replace_plan(
         format!(
             "Replace {old} (block {block}, slot {slot}) with {words}: the new node rebuilds every piece of the slot from its peers"
         ),
-        Targets::one(leaving),
+        Targets::first_and(leaving, prov.targets().iter().cloned()),
     );
-    a.targets.extend(prov.targets.iter().cloned());
     a.costs_money = prov.costs_money;
     a.steps.push(format!(
         "remove {old} from block {block} slot {slot}: its nodes and block_keys rows in one transaction (the peers drop it from Raft on their next poll)"
@@ -5838,4 +5837,4 @@ mod commands_tests;
 
 #[cfg(test)]
 #[path = "fleet_stop_tests.rs"]
-mod stop_tests;
+pub(crate) mod stop_tests;

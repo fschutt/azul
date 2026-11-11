@@ -560,8 +560,12 @@ fn x_delta_ops_cmd_32_the_reject_plan_names_the_checkout() {
         .await
         .expect("a plan");
         assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
-        assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
-        assert_eq!(plan.targets[0].kind, TargetKind::Database);
-        assert!(plan.targets[0].words.contains(&id), "{:?}", plan.targets);
+        assert_eq!(plan.targets().len(), 1, "{:?}", plan.targets());
+        assert_eq!(plan.targets()[0].kind, TargetKind::Database);
+        assert!(
+            plan.targets()[0].words.contains(&id),
+            "{:?}",
+            plan.targets()
+        );
     });
 }

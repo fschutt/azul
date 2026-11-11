@@ -207,8 +207,10 @@ fn m9_site_drain_plans_under_dry_run_and_names_its_result() {
             );
             assert_eq!(plan.action, "site drain");
             assert!(plan.is_destructive(), "a bucket moves: {plan:?}");
-            assert_eq!(plan.targets[0].kind, target::TargetKind::Bucket);
-            assert!(plan.targets[0].words.contains("d-x") && plan.targets[0].words.contains("b2"));
+            assert_eq!(plan.targets()[0].kind, target::TargetKind::Bucket);
+            assert!(
+                plan.targets()[0].words.contains("d-x") && plan.targets()[0].words.contains("b2")
+            );
             assert_eq!(plan.details["site"], "dc-a");
             assert_eq!(plan.details["blocks"], json!(["b1"]));
             assert_eq!(plan.details["moves"][0]["bucket"], "d-x");
@@ -244,13 +246,13 @@ fn m9_site_drain_plans_under_dry_run_and_names_its_result() {
             finish.steps
         );
         assert!(
-            !finish.is_destructive() && finish.targets.is_empty(),
+            !finish.is_destructive() && finish.targets().is_empty(),
             "{finish:?}"
         );
         // a site no bucket is on: nothing to move, a plan that is no destruction
         let empty = drain(&ops, "dc-b", true, false, true, false).await.unwrap();
         assert!(
-            !empty.is_destructive() && empty.targets.is_empty(),
+            !empty.is_destructive() && empty.targets().is_empty(),
             "{empty:?}"
         );
         assert_eq!(empty.details["moves"], json!([]));

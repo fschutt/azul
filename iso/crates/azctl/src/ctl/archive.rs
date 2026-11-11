@@ -361,10 +361,36 @@ pub struct Checked {
     pub from_the_medium: bool,
 }
 
+/// Why [`check_archive`] has no [`Checked`] to give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotChecked {
+    /// The archive is not whole: every problem found.
+    Problems(Vec<String>),
+    /// The run was told to stop between two object files: the rest was not read, so nothing is
+    /// known of it (X-DELTA-STRUCT-KIT-1: a read-back of a full disk had no place to stop at).
+    Stopped,
+}
+
+impl NotChecked {
+    /// The problems found; none for a stop.
+    #[must_use]
+    pub fn problems(&self) -> &[String] {
+        match self {
+            NotChecked::Problems(p) => p,
+            NotChecked::Stopped => &[],
+        }
+    }
+}
+
 /// Reads the archive at `root` back: its summary signed by one of `trusted` (Ed25519 public keys,
 /// base64), its manifest the one the summary names, every object file the size and BLAKE3 the
-/// manifest says, the counts the summary's. Every problem found, not only the first.
-pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<String>> {
+/// manifest says, the counts the summary's. Every problem found, not only the first. A run that
+/// was told to stop ends between two object files ([`NotChecked::Stopped`]): the files of a locked
+/// drive take hours to read back, and the stop must not wait for the last.
+///
+/// # Errors
+/// [`NotChecked`].
+pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, NotChecked> {
     let mut problems = Vec::new();
     let medium = std::cell::Cell::new(true);
     let read = |name: &str| -> Result<Vec<u8>, String> {
@@ -377,11 +403,11 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
         serde_json::from_slice(&b).map_err(|e| format!("{SUMMARY} does not read: {e}"))
     }) {
         Ok(s) => s,
-        Err(e) => return Err(vec![e]),
+        Err(e) => return Err(NotChecked::Problems(vec![e])),
     };
     let manifest_bytes = match read(MANIFEST) {
         Ok(b) => b,
-        Err(e) => return Err(vec![e]),
+        Err(e) => return Err(NotChecked::Problems(vec![e])),
     };
     if summary.format != FORMAT {
         problems.push(format!(
@@ -414,7 +440,7 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
         Ok(m) => m,
         Err(e) => {
             problems.push(format!("{MANIFEST} does not read: {e}"));
-            return Err(problems);
+            return Err(NotChecked::Problems(problems));
         }
     };
     if manifest.drive != summary.drive || manifest.bucket != summary.bucket {
@@ -430,6 +456,10 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
         ));
     }
     for (i, o) in manifest.objects.iter().enumerate() {
+        // between two object files, as every loop of this file that takes hours
+        if crate::ctx::cancelled() {
+            return Err(NotChecked::Stopped);
+        }
         if o.n != i as u64 + 1 {
             problems.push(format!("object {} is numbered {}", i + 1, o.n));
             continue;
@@ -456,7 +486,18 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
             from_the_medium: medium.get(),
         })
     } else {
-        Err(problems)
+        Err(NotChecked::Problems(problems))
+    }
+}
+
+/// The error of a stop between two steps of an archive command: the typed stop
+/// ([`crate::ctx::Cancelled`], so a caller and the window know it is one), with `left`, what the
+/// command left behind, in words. `e` unchanged when it is no stop.
+fn noting_a_stop(e: anyhow::Error, left: impl FnOnce() -> String) -> anyhow::Error {
+    if crate::ctx::was_cancelled(&e) {
+        e.context(left())
+    } else {
+        e
     }
 }
 
@@ -986,6 +1027,8 @@ async fn download(
     let version = header(&h, "etag").unwrap_or("").to_string();
     let mut off = 0u64;
     while off < o.size {
+        // a big object is hundreds of ranges: the stop is seen at the next one
+        crate::ctx::checkpoint()?;
         let end = off.saturating_add(PART.get()).min(o.size) - 1;
         let same = vec![("if-match".to_string(), version.clone())];
         let get = b
@@ -1074,6 +1117,8 @@ async fn upload(
     let parts: anyhow::Result<Vec<(u32, String)>> = async {
         let mut parts = Vec::new();
         for i in 0..plan.parts {
+            // a stop ends the upload here, and the failure arm below aborts the multipart upload
+            crate::ctx::checkpoint()?;
             let Some((off, len)) = plan.range(i) else {
                 break;
             };
@@ -1116,6 +1161,7 @@ async fn read_back(
     let mut size = 0u64;
     let mut off = 0u64;
     while off < o.size || (o.size == 0 && off == 0) {
+        crate::ctx::checkpoint()?;
         let range =
             (o.size > 0).then(|| (off, Some(off.saturating_add(PART.get()).min(o.size) - 1)));
         let (st, _, data) = send(http, b.get()?.get_object(now(), &o.key, range, vec![])).await?;
@@ -1226,10 +1272,22 @@ pub async fn export(
     let mut bucket = LiveBucket::open(ctl, &f, Perms::Ro)?;
     let listed = list_all(&http, &mut bucket).await?;
     let mut objects = Vec::with_capacity(listed.len());
+    // what a stop leaves: a folder with the files copied so far and no manifest, which no command
+    // takes for an archive and which `export` never writes over
+    let left = || {
+        format!(
+            "archive export of drive {drive} stopped: {} holds the files copied so far and no manifest; delete it before exporting again",
+            root.display()
+        )
+    };
     for (i, o) in listed.iter().enumerate() {
+        // between two objects: the files of a locked drive take hours to copy
+        crate::ctx::checkpoint().map_err(|e| noting_a_stop(e, left))?;
         let n = i as u64 + 1;
         let mut w = ObjectWriter::create(&root, n)?;
-        let (content_type, headers) = download(&http, &mut bucket, o, &mut w).await?;
+        let (content_type, headers) = download(&http, &mut bucket, o, &mut w)
+            .await
+            .map_err(|e| noting_a_stop(e, left))?;
         let (size, blake3) = w.finish()?;
         anyhow::ensure!(
             size == o.size,
@@ -1426,9 +1484,19 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     unverify(ctl, drive, a.locked_at).await?;
     let trusted = trusted_keys(ctl).await?;
     let checked = check_archive(&root, &trusted);
+    // a stop is no failed read-back: the drive's log says nothing, the row is unverified already
+    // and stays so, and the typed stop goes to the caller
+    if checked == Err(NotChecked::Stopped) {
+        return Err(noting_a_stop(
+            anyhow::Error::new(crate::ctx::Cancelled),
+            || {
+                format!("archive verify of drive {drive} stopped: its row stays unverified, run it again")
+            },
+        ));
+    }
     let mut problems = match &checked {
         Ok(_) => Vec::new(),
-        Err(p) => p.clone(),
+        Err(p) => p.problems().to_vec(),
     };
     if let Ok(c) = &checked {
         if !c.from_the_medium {
@@ -1819,12 +1887,17 @@ pub async fn import(
         return Err(out::err(out::REFUSED, why));
     }
     let trusted = trusted_keys(ctl).await?;
-    let c = check_archive(from, &trusted).map_err(|p| {
-        let shown: Vec<&String> = p.iter().take(50).collect();
-        out::err(
-            out::FAILED,
-            format!("the archive at {} is not whole: {shown:?}", from.display()),
-        )
+    let c = check_archive(from, &trusted).map_err(|not| match not {
+        NotChecked::Stopped => noting_a_stop(anyhow::Error::new(crate::ctx::Cancelled), || {
+            format!("archive import of drive {drive} stopped while it read the archive: nothing was written")
+        }),
+        NotChecked::Problems(p) => {
+            let shown: Vec<&String> = p.iter().take(50).collect();
+            out::err(
+                out::FAILED,
+                format!("the archive at {} is not whole: {shown:?}", from.display()),
+            )
+        }
     })?;
     if c.manifest.drive != f.drive
         || c.manifest.bucket != f.bucket
@@ -1862,15 +1935,30 @@ pub async fn import(
     );
     let http = http();
     let mut bucket = LiveBucket::open(ctl, &f, Perms::Rw)?;
+    // what a stop leaves: the drive stays locked, the files written stay, and the next import
+    // writes them again (a write of an object is idempotent)
+    let left = || {
+        format!(
+            "archive import of drive {drive} stopped: the drive stays locked and the files written stay; run the import again"
+        )
+    };
     for o in &c.manifest.objects {
-        upload(&http, &mut bucket, o, &from.join(object_file(o.n))).await?;
+        // between two objects: the files of a locked drive take hours to write
+        crate::ctx::checkpoint().map_err(|e| noting_a_stop(e, left))?;
+        upload(&http, &mut bucket, o, &from.join(object_file(o.n)))
+            .await
+            .map_err(|e| noting_a_stop(e, left))?;
         if o.n % 1000 == 0 {
             say!("  {} of {} objects written", o.n, c.manifest.objects.len());
         }
     }
     let mut wrong = Vec::new();
     for o in &c.manifest.objects {
-        if !read_back(&http, &mut bucket, o).await? {
+        crate::ctx::checkpoint().map_err(|e| noting_a_stop(e, left))?;
+        if !read_back(&http, &mut bucket, o)
+            .await
+            .map_err(|e| noting_a_stop(e, left))?
+        {
             wrong.push(o.key.clone());
         }
     }

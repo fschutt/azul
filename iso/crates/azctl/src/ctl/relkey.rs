@@ -997,18 +997,18 @@ mod tests {
         };
         let none = key_new(dir.path(), new(dir.path())).unwrap();
         assert!(
-            !none.is_destructive() && none.targets.is_empty(),
+            !none.is_destructive() && none.targets().is_empty(),
             "{none:?}"
         );
         std::fs::write(dir.path().join(DEV_SEALED), b"sealed").unwrap();
         let replaced = key_new(dir.path(), new(dir.path())).unwrap();
         assert!(replaced.is_destructive(), "{replaced:?}");
-        assert_eq!(replaced.targets.len(), 1, "{:?}", replaced.targets);
-        assert_eq!(replaced.targets[0].kind, TargetKind::Key);
+        assert_eq!(replaced.targets().len(), 1, "{:?}", replaced.targets());
+        assert_eq!(replaced.targets()[0].kind, TargetKind::Key);
         assert!(
-            replaced.targets[0].words.contains(DEV_SEALED),
+            replaced.targets()[0].words.contains(DEV_SEALED),
             "{:?}",
-            replaced.targets
+            replaced.targets()
         );
         let import = key_import(
             dir.path(),
@@ -1021,12 +1021,12 @@ mod tests {
         )
         .unwrap();
         assert!(import.is_destructive() && import.dry_run, "{import:?}");
-        assert_eq!(import.targets.len(), 1, "{:?}", import.targets);
-        assert_eq!(import.targets[0].kind, TargetKind::Key);
+        assert_eq!(import.targets().len(), 1, "{:?}", import.targets());
+        assert_eq!(import.targets()[0].kind, TargetKind::Key);
         assert!(
-            import.targets[0].words.contains(DEV_SEALED),
+            import.targets()[0].words.contains(DEV_SEALED),
             "{:?}",
-            import.targets
+            import.targets()
         );
     }
 }

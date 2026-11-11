@@ -2159,13 +2159,13 @@ mod tests {
             let swept = gc(&ctl, false).await.expect("a plan");
             for (what, plan) in [("retire", &retired), ("gc", &swept)] {
                 assert!(plan.is_destructive() && plan.dry_run, "{what}: {plan:?}");
-                assert_eq!(plan.targets.len(), 1, "{what}: {:?}", plan.targets);
-                assert_eq!(plan.targets[0].kind, TargetKind::Database, "{what}");
+                assert_eq!(plan.targets().len(), 1, "{what}: {:?}", plan.targets());
+                assert_eq!(plan.targets()[0].kind, TargetKind::Database, "{what}");
             }
             assert!(
-                retired.targets[0].words.contains("v1.0.0"),
+                retired.targets()[0].words.contains("v1.0.0"),
                 "{:?}",
-                retired.targets
+                retired.targets()
             );
         });
     }

@@ -22,13 +22,13 @@ fn x_ar4_25_a_destructive_action_cannot_be_built_without_targets() {
 
     let a = Action::destructive("node wipe", true, "Wipe two servers", two);
     assert!(a.is_destructive());
-    assert_eq!(a.targets.len(), 2);
-    assert_eq!(a.targets[1].words, "server #2");
+    assert_eq!(a.targets().len(), 2);
+    assert_eq!(a.targets()[1].words, "server #2");
 
     // none found: a plain action, not destructive, with no targets
     let plain = Action::destroying("lb sync", true, "Nothing to delete", None);
     assert!(!plain.is_destructive());
-    assert!(plain.targets.is_empty());
+    assert!(plain.targets().is_empty());
     // something found: the same call makes the destructive one
     let some = Action::destroying(
         "lb sync",
@@ -37,7 +37,11 @@ fn x_ar4_25_a_destructive_action_cannot_be_built_without_targets() {
         Targets::of([Target::new(TargetKind::Record, "n1.s3.example A")]),
     );
     assert!(some.is_destructive());
-    assert_eq!(some.targets[0].claim, Claim::Unknown, "named, not checked");
+    assert_eq!(
+        some.targets()[0].claim,
+        Claim::Unknown,
+        "named, not checked"
+    );
 }
 
 /// The document lists the targets as the confirm shows them: kind, words, whose.
@@ -510,9 +514,9 @@ fn c2_4_node_provision_onto_another_nodes_server_is_refused_in_the_plan_and_in_t
             "{}",
             plan.summary
         );
-        assert_eq!(plan.targets.len(), 1);
-        assert_eq!(plan.targets[0].claim, Claim::Foreign);
-        assert!(plan.targets[0].words.contains("203.0.113.12"));
+        assert_eq!(plan.targets().len(), 1);
+        assert_eq!(plan.targets()[0].claim, Claim::Foreign);
+        assert!(plan.targets()[0].words.contains("203.0.113.12"));
 
         let e = fleet::provision(
             &cfg,
@@ -558,7 +562,7 @@ fn c2_4_a_free_server_is_planned_with_its_address_and_no_refusal_of_the_server()
         assert!(!refuses.contains("sits on"), "{refuses}");
         assert!(!refuses.contains("node n3's"), "{refuses}");
         assert_eq!(plan.details["server"]["held_by"], Value::Null);
-        assert_eq!(plan.targets[0].claim, Claim::Free);
+        assert_eq!(plan.targets()[0].claim, Claim::Free);
         assert!(plan.summary.contains("203.0.113.12"), "{}", plan.summary);
         assert!(
             plan.summary.contains("no node sits on it"),
@@ -629,7 +633,7 @@ fn c2_4_node_move_onto_another_nodes_server_is_refused_before_the_question_and_t
             "{:?}",
             plan.warnings
         );
-        assert_eq!(plan.targets[0].claim, Claim::Foreign);
+        assert_eq!(plan.targets()[0].claim, Claim::Foreign);
 
         let e = sites::node_move(&cfg, "trial", &ops, &api, move_to(false))
             .await
@@ -1162,12 +1166,12 @@ fn m9_node_reset_plans_under_dry_run_and_names_its_result() {
             "{plan:?}"
         );
         assert_eq!(plan.action, "node reset");
-        assert_eq!(plan.targets.len(), 1);
-        assert_eq!(plan.targets[0].kind, TargetKind::Server);
-        assert_eq!(plan.targets[0].claim, Claim::Own);
+        assert_eq!(plan.targets().len(), 1);
+        assert_eq!(plan.targets()[0].kind, TargetKind::Server);
+        assert_eq!(plan.targets()[0].claim, Claim::Own);
         assert!(
-            plan.targets[0].words.contains("203.0.113.10")
-                || plan.targets[0].words.contains("2345001")
+            plan.targets()[0].words.contains("203.0.113.10")
+                || plan.targets()[0].words.contains("2345001")
         );
         assert!(
             plan.summary.starts_with("Hardware reset of n1"),
@@ -1218,7 +1222,7 @@ fn m9_node_rescue_plans_under_dry_run_and_names_its_result() {
             "{plan:?}"
         );
         assert_eq!(plan.action, "node rescue");
-        assert_eq!(plan.targets[0].claim, Claim::Own);
+        assert_eq!(plan.targets()[0].claim, Claim::Own);
         assert!(
             plan.steps.iter().any(|s| s.contains("leaves the block")),
             "{:?}",
@@ -1437,6 +1441,12 @@ const BY_HAND: &str = ".destructive = ";
 /// The field read in a struct pattern or declared public: the way to set it without a constructor.
 const PUBLIC_FIELD: &str = "pub destructive:";
 
+/// The targets' field declared public: a destructive action could be emptied after it was built
+/// (`a.targets = vec![]`, `.clear()`, `.retain(..)`), the state its constructor forbids
+/// (X-DELTA-STRUCT-KIT-13). It is read through `Action::targets()`. By its type: other structs have
+/// a public `targets` of their own (a release plan's slugs, the self-test's targets).
+const PUBLIC_TARGETS: &str = "pub targets: Vec<Target>";
+
 /// Where `.destructive = ` stands: the constructor itself and nowhere else. The 20 plans of other
 /// files that set it by hand were converted to `Action::destructive` / `Action::destroying` with
 /// the targets they name when the field became private (X-DELTA-OPS-CMD-32, ARCH29 C5a).
@@ -1482,6 +1492,33 @@ fn x_ar4_25_no_new_destructive_flag_is_set_by_hand() {
             ),
         ],
         allows: SETTERS,
+    }
+    .run();
+}
+
+/// X-DELTA-STRUCT-KIT-13: `Action.targets` was `pub` after `destructive` became private, so a
+/// destructive action could be emptied after its constructor guaranteed it a target (`a.targets =
+/// vec![]`, `.clear()`, `.retain(..)`), and the confirm showed "this destroys something" with nothing
+/// named. The field is private to `out` and read through `Action::targets()`; no file declares it
+/// public again.
+#[test]
+fn x_delta_struct_kit_13_no_action_declares_its_targets_public() {
+    Gate {
+        name: "Action.targets public",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: vec![Needle::text(
+            PUBLIC_TARGETS,
+            &["    pub targets: Vec<Target>,"],
+            &[
+                "    targets: Vec<Target>,",
+                "    pub targets: Vec<String>,",
+                "    pub fn targets(&self) -> &[Target] {",
+            ],
+        )],
+        allows: &[],
     }
     .run();
 }

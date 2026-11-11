@@ -455,9 +455,9 @@ fn x_delta_ops_cmd_32_the_rotation_plan_names_the_master_it_retires() {
         dry_run: true,
     });
     assert!(plan.is_destructive(), "{plan:?}");
-    assert_eq!(plan.targets.len(), 1, "{:?}", plan.targets);
-    assert_eq!(plan.targets[0].kind, TargetKind::Key);
-    let words = &plan.targets[0].words;
+    assert_eq!(plan.targets().len(), 1, "{:?}", plan.targets());
+    assert_eq!(plan.targets()[0].kind, TargetKind::Key);
+    let words = &plan.targets()[0].words;
     assert!(
         words.contains("trial") && words.contains("generation 4") && words.contains("generation 5"),
         "{words}"

@@ -16,29 +16,31 @@ use hyper::{Request, Response};
 use super::*;
 use crate::ctx::{self, Io};
 
-type Hook = Box<dyn FnOnce() + Send>;
+pub(crate) type Hook = Box<dyn FnOnce() + Send>;
 
 /// What the stand-in holds and saw.
 #[derive(Default)]
-struct S3 {
+pub(crate) struct S3 {
     /// (bucket, key) to bytes.
-    objects: BTreeMap<(String, String), Vec<u8>>,
+    pub(crate) objects: BTreeMap<(String, String), Vec<u8>>,
     /// Every request, as `METHOD /path?query`.
-    log: Vec<String>,
+    pub(crate) log: Vec<String>,
     /// Runs once, before the stand-in answers the `n`-th request whose line starts with the prefix.
     hook: Option<(String, usize, Hook)>,
     /// Requests seen so far that match the hook's prefix.
-    matched: usize,
+    pub(crate) matched: usize,
 }
 
-type Shared = Arc<Mutex<S3>>;
+pub(crate) type Shared = Arc<Mutex<S3>>;
 
 impl S3 {
-    fn holds(&self, bucket: &str) -> usize {
+    /// The objects of `bucket`.
+    pub(crate) fn holds(&self, bucket: &str) -> usize {
         self.objects.keys().filter(|(b, _)| b == bucket).count()
     }
 
-    fn asked(&self, prefix: &str) -> usize {
+    /// The requests so far that start with `prefix` (`GET /bucket/k`).
+    pub(crate) fn asked(&self, prefix: &str) -> usize {
         self.log.iter().filter(|l| l.starts_with(prefix)).count()
     }
 }
@@ -144,7 +146,7 @@ async fn serve(s3: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes
 }
 
 /// A stand-in on a port of the current runtime: its URL and what it holds and saw.
-async fn stand_in() -> (String, Shared) {
+pub(crate) async fn stand_in() -> (String, Shared) {
     let s3: Shared = Arc::new(Mutex::new(S3::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -168,15 +170,20 @@ async fn stand_in() -> (String, Shared) {
 
 /// `n` objects of one byte, `k000`..., in `bucket`.
 fn fill(s3: &Shared, bucket: &str, n: usize) {
+    fill_with(s3, bucket, n, &[1]);
+}
+
+/// `n` objects `k000`... of `body` in `bucket`.
+pub(crate) fn fill_with(s3: &Shared, bucket: &str, n: usize, body: &[u8]) {
     let mut s = s3.lock().unwrap();
     for i in 0..n {
         s.objects
-            .insert((bucket.to_string(), format!("k{i:03}")), vec![1]);
+            .insert((bucket.to_string(), format!("k{i:03}")), body.to_vec());
     }
 }
 
 /// From the `n`-th request that starts with `prefix`, the run is told to stop (the window's Stop).
-fn stop_at(s3: &Shared, prefix: &str, n: usize, cancel: &Arc<AtomicBool>) {
+pub(crate) fn stop_at(s3: &Shared, prefix: &str, n: usize, cancel: &Arc<AtomicBool>) {
     let cancel = cancel.clone();
     s3.lock().unwrap().hook = Some((
         prefix.to_string(),
