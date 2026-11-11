@@ -1171,6 +1171,11 @@ pub enum OutcomeKind {
     /// The session ran out.
     Expired,
     Reversal(Reversal),
+    /// A reversal the provider told us about did not stand (MONEY2-9): a refund that failed, a
+    /// dispute the merchant won. `key` names the refund or the dispute the reversal was booked
+    /// under; the payment side books the correction and approves the checkout again when no other
+    /// reversal of it stands ([`crate::payments::restore_reversal`]).
+    Restore,
     /// The recurring plan ended at the provider; the months paid stay.
     RecurringCancelled,
     /// The provider paid out (or accounted) the money of an earlier payment: its euros are known

@@ -66,6 +66,21 @@ pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
 pub const LATE_SECOND_PAYMENT: &str =
     "a second payment of a checkout that was paid already: refund it";
 
+/// The action of the `paid` event [`restore_reversal`] books for a REFUND that did not stand (it
+/// failed at the provider, or was booked by mistake): the books' correction of the reversal. Like a
+/// second payment ([`LATE_SECOND_PAYMENT`]) it raises the amount the checkout's refunds must reach
+/// before it is reversed again.
+pub const RESTORED_REFUND: &str = "restored: a refund that did not stand";
+
+/// The action of the `paid` event [`restore_reversal`] books for a SEPA return or a chargeback that
+/// did not stand (a dispute the merchant won, a return that was a failure event of an earlier
+/// attempt).
+pub const RESTORED_RETURN: &str = "restored: a return or a chargeback that did not stand";
+
+/// What [`restore_reversal`] writes on the reversal it undid, when that has no decision on it yet:
+/// it is handled (no page waits for an accept of it), and the compensating sale names it.
+pub const RESTORED_MARK: &str = "restored: it did not stand; a sale of the same amount is booked";
+
 /// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
 pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
 
@@ -1671,8 +1686,10 @@ pub async fn record_reversal<H: HttpPost>(
     note: Option<Stmt>,
 ) -> Result<(), Response> {
     // the reversals before this one on its mandate (or checkout): the second stops the mandate
+    // (a reversal that was restored never stood: the second one is the first, not a repeat)
     let earlier_sql = "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
          where pe.kind in ('sepa_return', 'chargeback', 'refund') and coalesce(pe.action, '') != ? \
+         and not exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = pe.checkout_id and x.provider_ref = 'restore:' || pe.id) \
          and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)";
     let earlier_args = args![REFUNDED_ON_REQUEST, checkout, checkout];
     // a refund the operator asked for is the operator's own decision: handled, never a repeat;
@@ -1724,10 +1741,19 @@ pub async fn record_reversal<H: HttpPost>(
             // reach its amount (this one counted); every other reversal reverses it. A second
             // payment booked for the checkout (LATE_SECOND_PAYMENT) raises that amount by its own:
             // refunding the payment the payer made twice leaves the checkout, and the months the
-            // payer paid once, as they were (MONEY-APPS-6)
+            // payer paid once, as they were (MONEY-APPS-6); a refund that was restored (it did
+            // not stand) raises it by its own amount the same way, so the refunds that follow
+            // are counted against what the payer paid
             .push(Stmt::new(
-                "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'refund') >= amount_cents + (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'paid' and action = ?))",
-                args![checkout, kind, checkout, checkout, LATE_SECOND_PAYMENT],
+                "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'refund') >= amount_cents + (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'paid' and action in (?, ?)))",
+                args![
+                    checkout,
+                    kind,
+                    checkout,
+                    checkout,
+                    LATE_SECOND_PAYMENT,
+                    RESTORED_REFUND
+                ],
             ));
         match svc.db.commit(&tx).await {
             Ok(_) => return Ok(()),
@@ -1736,6 +1762,95 @@ pub async fn record_reversal<H: HttpPost>(
         }
     }
     Err(Response::error(503, "try_again", "try the request again"))
+}
+
+/// Why [`restore_reversal`]'s transaction is refused: the event is no reversal, or it was restored
+/// before.
+const NOT_RESTORABLE: &str = "the event is no reversal, or it was restored already";
+
+/// The provider reference of the compensating `paid` event of reversal `event`: what ties the two.
+pub fn restore_ref(event: i64) -> String {
+    format!("restore:{event}")
+}
+
+/// What [`restore_reversal`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restored {
+    /// The compensating sale is booked. `approved`: the checkout is approved again - every
+    /// reversal of it is restored now; false: another reversal of it stands and it stays reversed.
+    Booked { approved: bool },
+    /// Nothing was written: the event is no reversal, or it was restored before (or the event's
+    /// own note was written first by another delivery).
+    Nothing,
+}
+
+/// Undoes reversal `event` (a SEPA return, a chargeback or a refund that did not stand: MONEY2-1's
+/// wrong reversal of a paid card checkout, a refund that failed at the provider, a dispute the
+/// merchant won) in ONE transaction, with `note` (a provider event's) where one caused it:
+/// - the books' correction: a `paid` event of the same amount (and, for a payment in another
+///   currency, its `payment_fx` row copied: the euros that went back) naming the reversal in its
+///   provider reference ([`restore_ref`]) and its kind in its action ([`RESTORED_REFUND`],
+///   [`RESTORED_RETURN`]). The journal is append-only: the reversal's entry stays and the tick books
+///   the correction as a sale of the day it is made, which later reversals take back like any sale;
+/// - the reversal itself is marked handled when it has no decision on it yet ([`RESTORED_MARK`]);
+/// - the checkout is approved again (`reversed` -> `approved`, a compare-and-set) once EVERY reversal
+///   of it has such a correction. A stopped mandate stays stopped: that is `payments stop-mandate`'s
+///   record, not this one's.
+/// Once per reversal: a second restore finds the correction and writes nothing.
+pub async fn restore_reversal<H: HttpPost>(
+    db: &Client<H>,
+    event: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    note: Option<Stmt>,
+) -> Result<Restored, HranaError> {
+    let day = azlin_proto::time::day_start(now.get());
+    const CORRECTION_OF: &str =
+        "x.kind = 'paid' and x.checkout_id = r.checkout_id and x.provider_ref = 'restore:' || r.id";
+    let booked = format!(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref, action) \
+         select ?, r.checkout_id, 'paid', r.amount_cents, c.vat_country, 'restore:' || r.id, case r.kind when 'refund' then ? else ? end \
+         from payment_events r join checkouts c on c.id = r.checkout_id \
+         where r.id = ? and r.kind in ('sepa_return', 'chargeback', 'refund') \
+         and not exists (select 1 from payment_events x where {correction})",
+        correction = CORRECTION_OF
+    );
+    let approved = format!(
+        "update checkouts set status = 'approved' where id = (select checkout_id from payment_events where id = ?) and status = 'reversed' \
+         and not exists (select 1 from payment_events r where r.checkout_id = checkouts.id and r.kind in ('sepa_return', 'chargeback', 'refund') \
+         and not exists (select 1 from payment_events x where {correction}))",
+        correction = CORRECTION_OF
+    );
+    let mut tx = Tx::new();
+    tx.extend(note)
+        .push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
+        .push(Stmt::new(
+            &booked,
+            args![day, RESTORED_REFUND, RESTORED_RETURN, event],
+        ))
+        .check(Check::Changed(1), NOT_RESTORABLE)
+        // the euros that went back, for a payment in another currency (none for a euro one: the
+        // select finds no row)
+        .push(Stmt::new(
+            "insert into payment_fx(event_id, currency, charged_cents, eur_cents, settled_day) \
+             select last_insert_rowid(), f.currency, f.charged_cents, f.eur_cents, f.settled_day from payment_fx f where f.event_id = ?",
+            args![event],
+        ))
+        .push(Stmt::new(
+            "update payment_events set action = ? where id = ? and (action is null or action = '')",
+            args![RESTORED_MARK, event],
+        ))
+        .push(Stmt::new(&approved, args![event]));
+    match db.commit(&tx).await {
+        Ok(rows) => {
+            // the last statement: whether the checkout is approved again
+            let back = rows.last().is_some_and(|r| r.affected_rows == 1);
+            Ok(Restored::Booked { approved: back })
+        }
+        Err(TxError::Refused(_)) => Ok(Restored::Nothing),
+        // another delivery of the event that caused this wrote its note first: its effect stands
+        Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => Ok(Restored::Nothing),
+        Err(TxError::Failed(e)) => Err(e),
+    }
 }
 
 /// A voucher not redeemed yet: its code hash (`None` for the dev test codes), tier, months and

@@ -2230,8 +2230,14 @@ They are on the operator's list in notes/USER-TODO.md.
   (live), API version `2026-09-30.endive`, events `checkout.session.completed`,
   `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
   `payment_intent.processing`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.succeeded`,
-  `charge.dispute.created`, `refund.created`, `invoice.paid`, `invoice.payment_failed`,
-  `customer.subscription.deleted`. Its signing secret (`whsec_...`) is `stripe.webhook_secret`; while Stripe rolls it,
+  `charge.dispute.created`, `charge.dispute.closed`, `refund.created`, `refund.updated`, `refund.failed`,
+  `invoice.paid`, `invoice.payment_failed`, `customer.subscription.deleted`. Three of them undo a booking
+  (MONEY2-9): a refund that came to `failed` or `canceled` (`refund.updated`, `refund.failed`) and a dispute
+  closed `won` (`charge.dispute.closed`) restore the reversal they were booked
+  under - the books' correction and the checkout approved again once no other reversal of it stands
+  (`azctl payments restore <event>` does the same by hand); a dispute lost, a refund that succeeded
+  and every other status change are ignored. An endpoint made before this lists none of the three:
+  add them in the Stripe dashboard. Its signing secret (`whsec_...`) is `stripe.webhook_secret`; while Stripe rolls it,
   both the old and the new one, comma-separated (Stripe signs with both until the old one ends).
 - **Local tests against Stripe's test mode**: a local payments service with the test keys, and the Stripe CLI
   forwarding Stripe's test events to it (no public URL needed):

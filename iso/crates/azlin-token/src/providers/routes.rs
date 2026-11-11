@@ -1538,6 +1538,16 @@ pub(crate) async fn apply<H: HttpPost>(
         OutcomeKind::Reversal(r) => {
             reverse(svc, &c, *r, amount, o.key.clone(), eur, now, note).await
         }
+        OutcomeKind::Restore => {
+            restore_booked(
+                svc,
+                &c,
+                o.key.as_deref(),
+                azlin_proto::units::UnixSecs::new(now),
+                note,
+            )
+            .await
+        }
         OutcomeKind::RecurringCancelled => {
             if c.recurring && !c.recurring_ended {
                 end_recurring(svc, &c.id, "ended at the provider", now, Some(note.clone())).await?;
@@ -1970,6 +1980,45 @@ async fn reverse<H: HttpPost>(
     let noted = Some(note.clone());
     payments::record_reversal(svc, &c.id, r.kind(), amount, key, fx, now, noted).await?;
     Ok("reversed")
+}
+
+/// A reversal of `c` that did not stand (MONEY2-9: a refund that failed at the provider, a dispute
+/// the merchant won): the reversal this server booked under the provider's `key` is undone - the
+/// books' correction and the checkout approved again once no other reversal of it stands
+/// ([`payments::restore_reversal`]), in one transaction with the event's note. A key that names no
+/// reversal of this checkout (the event that booked it was never taken, or the key is another's)
+/// leaves everything as it is: nothing is undone that was never done, and the operator's list
+/// shows what the provider said.
+async fn restore_booked<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    key: Option<&str>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    note: &Stmt,
+) -> Result<&'static str, Response> {
+    let Some(key) = key else {
+        log_err("a reversal was undone at the provider without naming it: nothing is restored");
+        return Ok("nothing to restore");
+    };
+    let sql = "select id from payment_events where checkout_id = ? and kind in ('refund', 'chargeback') and provider_ref = ? order by id limit 1";
+    let found = svc
+        .db
+        .query(sql, args![c.id.clone(), key])
+        .await
+        .map_err(db_err)?;
+    let Some(event) = found.first().map(|r| r.i64("id")) else {
+        log_err(&format!(
+            "{key} undoes a reversal this server never booked: nothing is restored"
+        ));
+        return Ok("nothing to restore");
+    };
+    match payments::restore_reversal(&svc.db, event, now, Some(note.clone()))
+        .await
+        .map_err(db_err)?
+    {
+        payments::Restored::Booked { .. } => Ok("restored"),
+        payments::Restored::Nothing => Ok("restored before"),
+    }
 }
 
 /// Ends again the sessions of the pending checkout `c` that a surface switch replaced

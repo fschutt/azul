@@ -186,6 +186,20 @@ fn euros_of(b: Option<&BalanceRef>) -> Option<i64> {
     }
 }
 
+/// The kind an event is mapped by (MONEY2-9): two of Stripe's events mean something only by the
+/// status their object came to. A refund that was updated to `failed` or `canceled` is the refund
+/// that did not happen (`refund.failed`); a dispute that was closed `won` is the chargeback that did
+/// not stand (`charge.dispute.won`). Every other status of those events - and every other event -
+/// keeps its own kind.
+fn status_kind(kind: &str, status: Option<&str>) -> String {
+    match (kind, status) {
+        ("refund.updated", Some("failed" | "canceled")) => "refund.failed",
+        ("charge.dispute.closed", Some("won")) => "charge.dispute.won",
+        _ => kind,
+    }
+    .to_string()
+}
+
 /// An event as we read it: the envelope and [`Object`].
 #[derive(Debug, Deserialize)]
 struct Event {
@@ -845,8 +859,9 @@ impl ProviderAdapter for Stripe {
         let ev: Event = serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;
         let id =
             clean_id(Some(&ev.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
+        let kind = status_kind(&ev.kind, ev.data.object.status.as_deref());
         Ok(Verified {
-            events: vec![event_of(&id, ev.created, &ev.kind, &ev.data.object)],
+            events: vec![event_of(&id, ev.created, &kind, &ev.data.object)],
             hints: Vec::new(),
         })
     }
@@ -947,6 +962,9 @@ impl ProviderAdapter for Stripe {
                 OutcomeKind::Reversal(Reversal::Refund),
                 ev.object_id.clone(),
             ),
+            // a reversal that did not stand (MONEY2-9): the refund that failed, the dispute the
+            // merchant won - keyed by the object the reversal was booked under
+            "refund.failed" | "charge.dispute.won" => (OutcomeKind::Restore, ev.object_id.clone()),
             // the free month's invoice pays nothing; a renewal's pays one month
             "invoice.paid" if ev.amount_cents.unwrap_or(0) > 0 => (
                 OutcomeKind::Paid {
