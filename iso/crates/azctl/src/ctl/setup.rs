@@ -497,19 +497,23 @@ pub fn connect(
     }
     cfg.set(&format!("envs.{env}.turso_url"), url)?;
     if let Some(t) = token {
-        keychain::set(&secret_name(env, "turso-token"), t).map_err(|m| anyhow::anyhow!(m))?;
+        keychain::put(&secret_name(env, "turso-token"), "the Turso token", t)?;
     }
+    // each key is read again where it is made (the public half: nobody is asked to unlock it): one
+    // another run made since the plan stays, and a key store that cannot say stops the step
     if seed {
-        let seed = azlin_proto::keys::Seed::generate();
-        keychain::set(&secret_name(env, "jwt-seed"), &seed.to_b64())
-            .map_err(|m| anyhow::anyhow!(m))?;
+        let name = secret_name(env, "jwt-seed");
+        if let keychain::Seen::Absent(none) = keychain::seen_public(&name, "the JWT seed")? {
+            let seed = azlin_proto::keys::Seed::generate();
+            keychain::create(none, &name, &seed.to_b64()).map_err(|m| anyhow::anyhow!(m))?;
+        }
     }
     if master {
-        keychain::set(
-            &secret_name(env, "token-master"),
-            &azlin_proto::b64(&azlin_proto::random_vec(32)),
-        )
-        .map_err(|m| anyhow::anyhow!(m))?;
+        let name = secret_name(env, "token-master");
+        if let keychain::Seen::Absent(none) = keychain::seen_public(&name, "the token master")? {
+            keychain::create(none, &name, &azlin_proto::b64(&azlin_proto::random_vec(32)))
+                .map_err(|m| anyhow::anyhow!(m))?;
+        }
     }
     cfg.save()?;
     a.finish(json!({ "env": env, "url": url }));
@@ -1429,7 +1433,7 @@ pub fn ci_token_set(token: &str) -> anyhow::Result<Action> {
     if token.is_empty() {
         return Err(out::err(out::USAGE, "the GitHub token is empty"));
     }
-    keychain::set(super::github::TOKEN_SECRET, token).map_err(|m| anyhow::anyhow!(m))?;
+    keychain::put(super::github::TOKEN_SECRET, "the GitHub token", token)?;
     let mut a = Action::new(
         "setup ci-token",
         false,

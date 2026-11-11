@@ -4,5 +4,4 @@ iso/crates/azctl/src/ctl/cert_setup.rs	secrets::set(	1
 iso/crates/azctl/src/ctl/mod.rs	secrets::set(	1
 iso/crates/azctl/src/ctl/providers/configured.rs	secrets::set(	2
 iso/crates/azctl/src/ctl/servers.rs	secrets::set(	2
-iso/crates/azctl/src/ctl/setup.rs	keychain::set(	4
 iso/crates/azctl/src/ctl/setup.rs	secrets::set(	4

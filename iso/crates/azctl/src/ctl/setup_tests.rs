@@ -1306,3 +1306,23 @@ async fn x_delta_ops_cmd_22_a_kept_token_that_did_not_read_is_not_made_again() {
         "the kept token is kept"
     );
 }
+
+/// ARCH29 C4 (W4b): the GitHub token is kept after a strict read of its entry: a keychain that
+/// cannot read it keeps the token it holds (the blind `set` wrote over it).
+#[test]
+fn arch29_c4_the_github_token_is_kept_only_after_the_keychain_read_its_entry() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::keychain::KeyStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let name = super::super::github::TOKEN_SECRET;
+    store.set(name, "the-old-token").unwrap();
+    store.lock_up_item(Some(name));
+    let e = ci_token_set("a-new-token").expect_err("the entry did not read");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(store.held(name).as_deref(), Some("the-old-token"));
+    store.lock_up_item(None);
+    ci_token_set("a-new-token").unwrap();
+    assert_eq!(store.held(name).as_deref(), Some("a-new-token"));
+}

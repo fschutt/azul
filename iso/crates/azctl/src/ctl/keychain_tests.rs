@@ -820,3 +820,33 @@ fn arch29_c4_a_seen_never_prints_the_secret() {
         "the proof names the secret: {said}"
     );
 }
+
+/// `seen_public` is `seen` for the creators of the signing keys: it reads the public half, so it
+/// asks nobody to unlock the key, mints an `Absent` only where no key is kept, and a read that
+/// failed is the error.
+#[test]
+fn arch29_c4_seen_public_asks_nobody_to_unlock_and_mints_an_absent_only_where_no_key_is_kept() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    let name = "trial/jwt-seed";
+    let Seen::Absent(none) = seen_public(name, "the JWT seed").unwrap() else {
+        panic!("no key is kept");
+    };
+    create(
+        none,
+        name,
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .unwrap();
+    assert!(store.held(name).is_some() && store.held("trial/jwt-seed.pub").is_some());
+    store.lock_up_item(None);
+    match seen_public(name, "the JWT seed").unwrap() {
+        Seen::Found(public, _) => assert!(!public.is_empty(), "the public half"),
+        other => panic!("a key is kept: {other:?}"),
+    }
+    assert_eq!(store.confirms(), 0, "nobody was asked to unlock the key");
+    store.lock_up_item(Some("trial/jwt-seed.pub"));
+    let e = seen_public(name, "the JWT seed").unwrap_err();
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(super::super::out::kind_of(&e), super::super::out::FAILED);
+}

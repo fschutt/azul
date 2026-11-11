@@ -608,6 +608,27 @@ pub fn seen(name: &str, what: &str) -> anyhow::Result<Seen> {
     }
 }
 
+/// [`seen`] for a signing key read by its public half ([`read_public`]): the existence check that
+/// asks nobody to unlock the key, which is what a step that plans or makes the token master or the
+/// JWT seed reads. `Seen::Found` holds the public half; the proofs are for `name` all the same.
+///
+/// # Errors
+/// The key store could not be read.
+pub fn seen_public(name: &str, what: &str) -> anyhow::Result<Seen> {
+    match read_public(name) {
+        Read::Found(public) => Ok(Seen::Found(
+            public,
+            Found {
+                name: name.to_string(),
+            },
+        )),
+        Read::Absent => Ok(Seen::Absent(Absent {
+            name: name.to_string(),
+        })),
+        Read::Failed(why) => Err(not_read(what, &why)),
+    }
+}
+
 /// The words of a witness that was read for another secret than the one it is used on.
 fn wrong_witness(read_for: &str, used_on: &str) -> String {
     format!("the key store was read for {read_for}, not for {used_on}: nothing was changed")
