@@ -8,7 +8,7 @@ use azlin_proto::args;
 use azlin_proto::control::{Block, Bucket, Node};
 use azlin_proto::hrana::{Check, Stmt, Tx};
 use azlin_proto::node_toml::{Dev, Ports, Tls};
-use azlin_proto::outcome::{Classified, Failure};
+use azlin_proto::outcome::{Classified, Failure, MayHaveApplied};
 use azlin_proto::s3req::{xml_all, xml_text, xml_unescape, S3Client};
 use azlin_proto::units::{ByteSize, Days, OperatorClock, PartPlan, Secs, UnixSecs};
 use serde::{Deserialize, Serialize};
@@ -1418,6 +1418,36 @@ pub struct Fence {
     pub others: Vec<Block>,
 }
 
+/// The error of a removal whose COMMIT's answer was lost: the node's rows may be gone
+/// (X-DELTA-OPS-CMD-18). It is the root of the error ([`removal_unknown`] asks); a refusal (the
+/// lease check of the removal's own transaction) or any failure that surely rolled back is not
+/// this, and carries the database's own error.
+#[derive(Debug)]
+pub struct RemovalUnknown(azlin_proto::hrana::TxError);
+
+impl std::fmt::Display for RemovalUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the answer of the removal's commit was lost, so the node's rows may be gone: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for RemovalUnknown {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Whether `e` ended a removal whose outcome is unknown ([`RemovalUnknown`]), whatever context the
+/// run put around it.
+#[must_use]
+pub fn removal_unknown(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<RemovalUnknown>())
+}
+
 impl Fence {
     /// Before anything changes: the blocks `node` holds the key of, and every key checked.
     pub async fn read(ctl: &Ctl, node: &Node, block: &Block) -> anyhow::Result<Fence> {
@@ -1460,7 +1490,9 @@ impl Fence {
 
     /// The node's rows gone in one transaction. The removal is the replace's point of no return:
     /// it is written only while the replace's lease is this run's, checked in the removal's own
-    /// transaction. An error here means the rows are still there.
+    /// transaction. An error here means the rows are still there, except a [`RemovalUnknown`]: the
+    /// COMMIT was sent and its answer did not come back, so they may be gone, and nothing that
+    /// puts the node back may run (X-DELTA-OPS-CMD-18).
     pub async fn remove_under(
         &self,
         ctl: &Ctl,
@@ -1472,7 +1504,13 @@ impl Fence {
             removal.check(op.held(), "the replace's lease is not this run's any more");
         }
         removal.extend(remove_node_stmts(self.node.id));
-        ctl.client.commit(&removal).await?;
+        if let Err(e) = ctl.client.commit(&removal).await {
+            return Err(if e.may_have_applied() {
+                anyhow::Error::new(RemovalUnknown(e))
+            } else {
+                e.into()
+            });
+        }
         p.did(format!(
             "fenced {}: removed from block {} slot {}, its rows are gone (it refuses S3 and stops copying; the peers drop it from Raft on their next poll)",
             self.node.name, self.block.name, self.node.slot
@@ -2570,7 +2608,14 @@ async fn replace_held(
         Err(e) => Err(e),
     };
     if let Err(e) = removed {
-        if let (true, Ok(ops)) = (drained, &ops) {
+        if removal_unknown(&e) {
+            // the COMMIT's answer was lost: the rows may be gone, and a node told to serve again
+            // would be a node with no row. It stays drained until the registry says (OPS-CMD-18)
+            p.maybe(format!(
+                "removed {old} from block {} slot {} (the answer of the removal's commit was lost: `azctl node list` shows whether its rows are gone; {old} stays drained meanwhile - if it is still listed, run the replace again)",
+                block.name, o.slot
+            ));
+        } else if let (true, Ok(ops)) = (drained, &ops) {
             // only a run whose lease is still its own puts the node back: one that lost it leaves
             // the node to the run that has the replace now
             let mine = match op {
@@ -4923,6 +4968,7 @@ mod move_tests {
         let read = at("Fence::read(ctl, &o, &block)");
         let drain = at("/admin/drain");
         let removal = at("fence.remove_under(ctl, &mut p, op)");
+        let unknown = at("removal_unknown(&e)");
         let own = at("op.own(ctl, Vec::new())");
         let undo = at("/admin/undrain");
         assert!(
@@ -4936,6 +4982,10 @@ mod move_tests {
         assert!(
             removal < own && own < undo,
             "a failed removal undoes the drain, once the lease is proved to be this run's"
+        );
+        assert!(
+            removal < unknown && unknown < undo,
+            "a removal whose commit answer was lost is told apart before anything puts the node back (X-DELTA-OPS-CMD-18)"
         );
     }
 

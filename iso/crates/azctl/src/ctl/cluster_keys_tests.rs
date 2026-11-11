@@ -487,3 +487,100 @@ fn a_fence_missing_a_key_it_needs_removes_nothing() {
         }
     });
 }
+
+/// X-DELTA-OPS-CMD-18: `node replace` read ANY error of the removal as "the rows are still there",
+/// posted `/admin/undrain` and wrote "undid the drain: .. serves again". A COMMIT whose answer was
+/// lost may have landed: here the database applies the removal and the caller is told HTTP 500. The
+/// removal says so (`RemovalUnknown`, asked by `removal_unknown`, which `replace` asks before it puts
+/// the node back), and the rows ARE gone - the node the old code told to serve again had none.
+#[test]
+fn x_delta_ops_cmd_18_a_removal_whose_commit_answer_was_lost_is_unknown_and_did_land() {
+    use super::super::faulty_db_tests::{lose_once, with_db_faults};
+    use super::super::fleet::{removal_unknown, Fence};
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    with_db_faults(
+        dir.path(),
+        "trial",
+        &vars,
+        Arc::new(|_: &str| false),
+        lose_once("delete from nodes where id"),
+        None,
+        |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let (b1, k1) = ctl
+                .block_create("b1", "http://b1.test", 2, 1, "local")
+                .await
+                .unwrap();
+            let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
+            let fence = Fence {
+                node: n1.clone(),
+                block: b1.clone(),
+                others: Vec::new(),
+            };
+            let mut p = super::super::out::Progress::new();
+            let e = fence
+                .remove_under(&ctl, &mut p, None)
+                .await
+                .expect_err("the answer of the commit was lost");
+            assert!(removal_unknown(&e), "{e:#}");
+            // through the context a run puts around its error (`Progress::fail`)
+            p.did("a step");
+            assert!(removal_unknown(&p.fail(e)));
+            let nodes = ctl.nodes(None).await.unwrap();
+            assert!(
+                nodes.iter().all(|n| n.id != n1.id),
+                "the removal landed: its rows are gone, whatever the answer said"
+            );
+        },
+    );
+}
+
+/// The other direction: a removal the database refused (its own transaction's lease check - the
+/// run does not hold the replace any more) surely rolled back, so it is no unknown outcome and the
+/// node's rows are still there: the drain may be undone.
+#[test]
+fn x_delta_ops_cmd_18_a_removal_the_database_refused_is_no_unknown_outcome() {
+    use super::super::fleet::{removal_unknown, Fence};
+    use super::super::operation::{OpKind, Operation};
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
+        let fence = Fence {
+            node: n1.clone(),
+            block: b1.clone(),
+            others: Vec::new(),
+        };
+        let op = Operation::begin(&ctl, OpKind::NodeReplace, "n1")
+            .await
+            .unwrap();
+        // another run took the replace over
+        ctl.client
+            .execute(
+                "update leases set holder = 'another run' where name = ?",
+                args![op.name()],
+            )
+            .await
+            .unwrap();
+        let mut p = super::super::out::Progress::new();
+        let e = fence
+            .remove_under(&ctl, &mut p, Some(&op))
+            .await
+            .expect_err("the lease is not this run's");
+        assert!(
+            !removal_unknown(&e),
+            "a refusal is no unknown outcome: {e:#}"
+        );
+        let nodes = ctl.nodes(None).await.unwrap();
+        assert!(nodes.iter().any(|n| n.id == n1.id), "nothing was removed");
+        op.end().await;
+    });
+}
