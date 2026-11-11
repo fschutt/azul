@@ -1362,7 +1362,15 @@ pub struct StatusDoc {
     pub block_secrets: Vec<BlockSecrets>,
     pub issuer_keys: Vec<IssuerKey>,
     pub issuer_year: i64,
+    /// Whether every tier has an issuer key for `issuer_year`; false when the tiers could not be
+    /// told ([`StatusDoc::issuer_tiers_error`]): unknown is not complete.
     pub issuer_year_complete: bool,
+    /// Why the tiers that need an issuer key could not be told: the signed price ladders do not
+    /// verify with this environment's key chain (`refused`). The rest of the status stands: it is
+    /// the diagnostic that shows why (the generations, the node tokens, the chain); only
+    /// `secrets issuer-keys` fails on it (SCHEMA-MONEY2-19).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_tiers_error: Option<String>,
     pub access_keys: AccessKeys,
     pub repo_files: Vec<RepoFile>,
     /// Every node's Turso token: when the one in use ends, and the renewal sealed for it (§4.9).
@@ -1600,8 +1608,14 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .iter()
         .map(|k| (k.tier.clone(), k.year))
         .collect();
-    // the tiers of the signed ladders: each needs an issuer key for the year
-    let tier_ids = super::prices::ladder_tier_ids(ctl, env).await?;
+    // the tiers of the signed ladders: each needs an issuer key for the year. A refusal (the
+    // ladders do not verify with this environment's key chain) is a field of the status, not the
+    // end of it; a book that could not be read stops it, as every other read does
+    let (tier_ids, issuer_tiers_error) = match super::prices::ladder_tier_ids(ctl, env).await {
+        Ok(ids) => (ids, None),
+        Err(e) if out::kind_of(&e) == out::REFUSED => (Vec::new(), Some(format!("{e:#}"))),
+        Err(e) => return Err(e),
+    };
     let tiers: Vec<&str> = tier_ids.iter().map(String::as_str).collect();
     let active = ctl
         .rows(
@@ -1652,7 +1666,9 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         node_tokens,
         node_trust,
         block_secrets,
-        issuer_year_complete: issuer_year_complete(&pairs, &tiers, year),
+        issuer_year_complete: issuer_tiers_error.is_none()
+            && issuer_year_complete(&pairs, &tiers, year),
+        issuer_tiers_error,
         issuer_keys,
         issuer_year: year,
         access_keys: AccessKeys {
@@ -1748,12 +1764,15 @@ pub fn status_text(d: &StatusDoc) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         d.issuer_year,
-        if d.issuer_year_complete {
-            "complete"
-        } else {
-            "INCOMPLETE: `azctl secrets issuer-keys`"
+        match (&d.issuer_tiers_error, d.issuer_year_complete) {
+            (Some(_), _) => "UNKNOWN: the tiers cannot be told",
+            (None, true) => "complete",
+            (None, false) => "INCOMPLETE: `azctl secrets issuer-keys`",
         }
     ));
+    if let Some(why) = &d.issuer_tiers_error {
+        out.push_str(&format!("  {why}\n"));
+    }
     out.push_str(&format!(
         "long-lived S3 keys: {} active, {} expiring within 14 days\n",
         d.access_keys.active,

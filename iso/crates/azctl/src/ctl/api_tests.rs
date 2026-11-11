@@ -588,3 +588,69 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
             .await;
     });
 }
+
+/// SCHEMA-MONEY2-19: when the keychain's map key is not the database's root, every signed price
+/// ladder is refused, `ladder_tier_ids` answers a refusal, and `?` carried it out of `secrets
+/// status` - the one diagnostic that would show why (the generations, the node tokens, the chain)
+/// was gone. Only `secrets issuer-keys` needs the tiers: the status says it as a field, shows
+/// the issuer year as not complete (unknown is not complete), and the rest stands.
+#[test]
+fn x_delta_schema_money2_19_secrets_status_reports_refused_ladders_as_a_field_not_a_failure() {
+    use super::super::control::Ctl;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    });
+    rt.block_on(async {
+        let ctl = Ctl::with_token(&url, None, "trial");
+        ctl.apply_schema().await.unwrap();
+        // a signed row nothing vouches for: this environment's key chain refuses it
+        let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
+        ctl.client.execute(row, vec![]).await.unwrap();
+    });
+    let status = |extra: &[&str]| {
+        let (io, out, err) = io_in(dir.path());
+        let io = io.with_var("AZLIN_TURSO_URL", url.clone());
+        let mut args = vec!["ctl", "--env", "trial", "--json", "secrets"];
+        args.extend(extra);
+        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
+        (code, out.text(), err.text())
+    };
+    // a store of this computer's own, so `issuer-keys` reaches the tiers (no stored keys yet)
+    let (code, out, err) = status(&["init", "--local"]);
+    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
+    let (code, out, err) = status(&["status"]);
+    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
+    let doc: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
+    assert_eq!(doc["issuer_year_complete"], false, "{doc}");
+    let why = doc["issuer_tiers_error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal is a field of the status: {doc}"));
+    assert!(
+        why.contains("1 signed price ladder row(s) do not verify") && why.contains("version 7"),
+        "{why}"
+    );
+    // the rest of the status stands: the diagnostic is there
+    assert!(doc["generations"].is_array(), "{doc}");
+    assert!(doc["token_master"].is_object(), "{doc}");
+    // and `issuer-keys`, which needs the tiers, still refuses (a plan: it changes nothing)
+    let (code, out, err) = status(&["issuer-keys", "--dry-run"]);
+    assert_eq!(
+        code, 1,
+        "the keys of unknown tiers are not made: {out:?} {err:?}"
+    );
+    assert!(
+        format!("{out}{err}").contains("do not verify with this environment's key chain"),
+        "{out} {err}"
+    );
+}
