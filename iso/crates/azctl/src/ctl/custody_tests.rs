@@ -126,6 +126,17 @@ fn never() -> Fail {
     fail_from("a statement that is never sent", 0)
 }
 
+/// What the key store holds besides the public halves the keyring keeps beside a signing key
+/// (`<name>.pub`): a key stored without its half (a test's `store.set`, or one from before the
+/// halves) gets it written the first time the keyring reads the key, which is no change of a secret.
+fn held_secrets(store: &Counting) -> std::collections::BTreeMap<String, String> {
+    store
+        .items()
+        .into_iter()
+        .filter(|(name, _)| !name.ends_with(".pub"))
+        .collect()
+}
+
 async fn count(ctl: &Ctl, table: &str) -> i64 {
     ctl.client
         .query(&format!("select count(*) as n from {table}"), vec![])
@@ -985,7 +996,7 @@ fn c1_2_a_resumed_rotation_refuses_when_turso_has_a_newer_generation() {
                 .unwrap();
         }
         store.set("trial/token-master-next", &g1.entry()).unwrap();
-        let writes = store.writes();
+        let before = held_secrets(&store);
         let cfg = super::super::config::CtlConfig::default();
         let e = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false)
             .await
@@ -995,7 +1006,7 @@ fn c1_2_a_resumed_rotation_refuses_when_turso_has_a_newer_generation() {
             format!("{e:#}").contains("another machine rotated"),
             "{e:#}"
         );
-        assert_eq!(store.writes(), writes, "nothing was stored");
+        assert_eq!(held_secrets(&store), before, "nothing was stored");
         assert!(signed_by(&ctl, &[g0]).await, "nothing was signed");
     });
 }
@@ -1019,7 +1030,7 @@ fn c1_2_the_plan_of_a_resumed_rotation_names_the_signing() {
             .await
             .unwrap();
         store.set("trial/token-master-next", &g1.entry()).unwrap();
-        let writes = store.writes();
+        let before = held_secrets(&store);
         let cfg = super::super::config::CtlConfig::default();
         let plan = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, false, true)
             .await
@@ -1032,7 +1043,7 @@ fn c1_2_the_plan_of_a_resumed_rotation_names_the_signing() {
             "{:?}",
             plan.steps
         );
-        assert_eq!(store.writes(), writes, "a plan stores nothing");
+        assert_eq!(held_secrets(&store), before, "a plan stores nothing");
         assert!(!signed_by(&ctl, &[g1]).await, "a plan signs nothing");
     });
 }

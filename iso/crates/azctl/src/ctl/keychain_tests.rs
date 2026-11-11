@@ -75,6 +75,11 @@ impl Counting {
     pub(crate) fn held(&self, name: &str) -> Option<String> {
         self.items.lock().unwrap().get(name).cloned()
     }
+
+    /// Every item it holds, looked at without a read that counts or fails.
+    pub(crate) fn items(&self) -> BTreeMap<String, String> {
+        self.items.lock().unwrap().clone()
+    }
 }
 
 impl KeyStore for Counting {
