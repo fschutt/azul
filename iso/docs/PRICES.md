@@ -3730,8 +3730,12 @@ lines):
 - The `paid` webhook: writes the `instrument` evidence from the event's typed `instrument_country`
   (§9.2; the fake provider derives it from the test IBAN).
 - `tick`: posts every `paid` and reversal event not yet in the journal (gapless `seq`, the chain), so the
-  books are at most a tick behind (GoBD's "zeitgerecht").
-- `GET /v1/checkout/{id}` of an approved checkout returns the receipt's fields (§23) from the journal.
+  books are at most a tick behind (GoBD's "zeitgerecht"). An approval posts right after its own sale
+  (`tax::post_booked`, the same posting, MONEY2-3): the app polls every three seconds and records its
+  paid record from the answer of the first poll that says `approved`, long before the next 5-minute tick.
+- `GET /v1/checkout/{id}` of an approved checkout returns the receipt's fields (§23) from the journal;
+  `receipt` is absent only for a sale not booked yet - one in another currency whose euros the provider
+  has not told, or one whose posting failed (the tick posts it) - and the app asks again.
 
 **4. `azctl money finance`** (`ctl/finance.rs`; every command with `--json`, AZCTL-JSON.md):
 

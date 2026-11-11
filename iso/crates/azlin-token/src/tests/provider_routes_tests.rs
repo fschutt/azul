@@ -5496,3 +5496,63 @@ fn x_delta_money2_2_a_paid_cash_buyer_s_signup_is_kept_past_the_card_payer_s_thi
         "card, day 31"
     );
 }
+
+// ---- MONEY2-3: the receipt is there when the first poll sees the approval --------------------------
+
+/// MONEY2-3 (the old code: the approval booked no sale in the journal, the 5-minute tick did, and
+/// the receipt a poll answers is read from the journal): a card payer pays, the webhook approves
+/// the checkout within a second, and the app - polling every three seconds - sees `approved`, claims
+/// the drive and records its paid record from that one answer. The chance that a tick ran inside
+/// those seconds is about one in a hundred, so the answer's receipt was `None` and the record said
+/// "no sale was booked". Entered through the webhook route and the poll route: the first poll
+/// after the approval, before any tick, names the amount, the VAT rate and the country; the tick
+/// that runs after finds the sale booked and books nothing twice - the journal holds the one entry
+/// and the receipt is the same.
+#[test]
+fn x_delta_money2_3_the_first_poll_after_an_approval_names_the_sale_before_any_tick() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    db.exec(&format!(
+        "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {})",
+        T0.div_euclid(86_400)
+    ));
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    // the app's first poll, three seconds later: no tick has run
+    let first = body_of(&ready(
+        svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 3),
+    ));
+    assert_eq!(first["status"], "approved", "{first}");
+    let receipt = first["receipt"].clone();
+    assert!(
+        receipt.is_object(),
+        "the sale is not booked yet, so the receipt is None and the app records no sale: {first}"
+    );
+    assert_eq!(receipt["gross_cents"], 5999, "{receipt}");
+    assert_eq!(receipt["rate_permille"], 190, "{receipt}");
+    assert_eq!(receipt["country"], "DE", "{receipt}");
+    assert_eq!(receipt["currency"], "EUR", "{receipt}");
+    assert_eq!(receipt["checkout_id"], "ck_routes", "{receipt}");
+    // the tick: the sale is booked already, once
+    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(db.count("from tax_journal"), 1, "one sale, booked once");
+    let after = body_of(&ready(
+        svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 301),
+    ));
+    assert_eq!(after["receipt"], receipt, "the same entry the tick found");
+    // a second approval event of the same payment books nothing more
+    let pi = json!({"id": "pi_w1", "object": "payment_intent", "status": "succeeded",
+                    "amount": 5999, "amount_received": 5999, "currency": "eur",
+                    "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(
+        stripe_event("evt_pi", "payment_intent.succeeded", pi),
+        T0 + 250,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(db.count("from tax_journal"), 1, "no double booking");
+}

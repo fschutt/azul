@@ -1096,7 +1096,14 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
         // X-AR3-N6
         match svc.db.commit(&stmts).await {
-            Ok(_) => return Ok(()),
+            Ok(_) => {
+                // the sale this approval wrote reaches the journal now, so the receipt of the
+                // very next poll names it (MONEY2-3)
+                if book {
+                    crate::tax::post_booked(&svc.db, now).await;
+                }
+                return Ok(());
+            }
             // another approval or a voucher took the slot between the pick and this commit
             Err(TxError::Refused(why)) if why == pool::SLOT_TAKEN => continue,
             // another approval of this checkout came first (its status moved): nothing of this

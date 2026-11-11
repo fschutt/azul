@@ -716,6 +716,23 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
     Ok(rows.first().map_or(0, |r| r.i64("n")))
 }
 
+/// [`post`] right after an approval booked its sale (MONEY2-3): the sale reaches the journal in the
+/// approval's own request, so the receipt a poll answers ([`receipt`] reads the journal) is there
+/// when the app's first poll sees `approved` - it polls every three seconds, claims the drive and
+/// records its paid record from that one answer, while the tick that used to post the sale runs
+/// every five minutes. It is the tick's own posting (one derivation: the same events, the same
+/// order, the same chain); the tick finds nothing left to book, and an event is booked once
+/// whoever posts it (`tax_journal_event` is unique, the `seq` gapless: two runs at once make the
+/// loser fail on the key). A failure is logged and never the approval's: the tick posts it later,
+/// and the approval stands.
+pub async fn post_booked<H: HttpPost>(db: &Client<H>, now: i64) {
+    if let Err(e) = post(db, now).await {
+        log_err(&format!(
+            "tax journal: the sale of an approval was not posted at once (the tick posts it): {e}"
+        ));
+    }
+}
+
 /// The tick's part of the books: [`post`], and the check that nothing was left behind. What is
 /// wrong, in words for the watcher (no checkout, no SQL: D37), is returned; the detail is logged.
 /// A run that keeps failing stops the books, and the Worker keeps no log: before this the failure
