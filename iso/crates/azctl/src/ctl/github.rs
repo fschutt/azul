@@ -189,7 +189,8 @@ impl GitHub {
                  (a checkout of the source whose origin is on GitHub names it too)",
             )
         })?;
-        let token = keychain::get(TOKEN_SECRET)
+        // gate:keychain::get_lenient( allow: read to use: none, or a key store that cannot be read (said), is the not_configured error that names where to put the token, and nothing is made or written from it [X-DELTA-STRUCT-KIT-9]
+        let token = keychain::get_lenient(TOKEN_SECRET)
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .ok_or_else(|| {
