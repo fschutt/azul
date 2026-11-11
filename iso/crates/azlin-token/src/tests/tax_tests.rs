@@ -141,8 +141,15 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
     let created = |what: &str| stmts.iter().filter(|s| s.starts_with(what)).count();
     // the sales' tables and the books' journal
     assert_eq!(created("create table if not exists"), 5);
-    assert_eq!(created("create trigger if not exists"), 5);
-    assert_eq!(stmts.len(), 5 + 5 + 4, "and four indexes");
+    // six triggers: the two append-only ones of tax_journal and of books_journal, and the two of
+    // tax_filings (kept for 10 years; a recorded filing is only ever filled in, a multi-line one
+    // with `;` inside its body - bde960f7b), five indexes (tax_filings_once came with it)
+    assert_eq!(created("create trigger if not exists"), 6);
+    assert_eq!(stmts.len(), 5 + 6 + 5, "and five indexes");
+    // the same count from the file's own lines, which no splitter is in: a trigger cut at the `;`
+    // inside its body leaves pieces that start no line with `create`
+    let starts = TAX_SQL.lines().filter(|l| l.starts_with("create ")).count();
+    assert_eq!(stmts.len(), starts, "every statement is one `create`: none is cut");
     for s in stmts.iter().filter(|s| s.starts_with("create trigger")) {
         assert!(s.ends_with("end"), "{s}");
         assert!(s.contains("raise(abort"), "{s}");
