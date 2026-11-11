@@ -1261,16 +1261,21 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
     {
         Ok(azlin_proto::rowsig::NodeWrite::Written(_)) => Cleared::Done,
         Ok(azlin_proto::rowsig::NodeWrite::Refused(_)) => {
-            let held = ctl
+            // the check found another value; a failed read of it says so, it is not "no release"
+            let held = match ctl
                 .rows(
                     "select desired_release from nodes where id = ?",
                     azlin_proto::args![node_id],
                 )
                 .await
-                .ok()
-                .and_then(|r| r.first().and_then(|r| r.get("desired_release").cloned()))
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "no release".to_string());
+            {
+                Ok(rows) => rows
+                    .first()
+                    .and_then(|r| r.get("desired_release").cloned())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "no release".to_string()),
+                Err(e) => format!("a release that could not be read ({e:#})"),
+            };
             Cleared::Left(held)
         }
         Ok(azlin_proto::rowsig::NodeWrite::NoNode) => {
@@ -1697,6 +1702,65 @@ mod tests {
                 Cleared::Left(_) | Cleared::Failed(_)
             ));
         });
+    }
+
+    /// AR3-2 (`ar3_2_no_decision_read_is_defaulted`): after a refused clear, the stop read what the
+    /// row holds with `.ok()` and said "no release" when that read failed - the operator was told
+    /// the node asks for nothing when it was not known what it asks for. The read of the row fails
+    /// here (the compare-and-set before it works): the stop says so.
+    #[test]
+    fn ar3_2_a_stop_that_cannot_read_what_the_row_holds_says_so_and_not_no_release() {
+        use super::{clear_release, Cleared};
+        use azlin_proto::node_toml::{Dev, Ports};
+        let dir = tempfile::tempdir().unwrap();
+        let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+        let fail = super::super::faulty_db_tests::fail_from(
+            "select desired_release from nodes where id = ?",
+            0,
+        );
+        super::super::faulty_db_tests::with_faulty_db(
+            dir.path(),
+            "trial",
+            &vars,
+            fail,
+            |ctl| async move {
+                ctl.apply_schema().await.unwrap();
+                let (block, key) = ctl
+                    .block_create("b1", "http://b1.test", 2, 1, "local")
+                    .await
+                    .unwrap();
+                let (node, _) = ctl
+                    .node_add(
+                        &block,
+                        &key,
+                        0,
+                        "n1",
+                        "10.0.0.1:7000",
+                        "http://n1.test",
+                        None,
+                        None,
+                        Some("a token".into()),
+                        Ports::default(),
+                        Vec::new(),
+                        None,
+                        Dev::default(),
+                    )
+                    .await
+                    .unwrap();
+                // a rollback set the row to v1 meanwhile: the clear of v2 is refused
+                ctl.node_change(node.id, |n| n.desired_release = Some("v1".into()))
+                    .await
+                    .unwrap();
+                match clear_release(&ctl, node.id, "v2").await {
+                    Cleared::Left(held) => {
+                        assert!(held.contains("could not be read"), "{held}");
+                        assert!(!held.contains("no release"), "{held}");
+                    }
+                    other => panic!("the refused clear was not left as it is: {other:?}"),
+                }
+            },
+        );
     }
 
     /// REVIEW28 C1-14: `release prepare` committed with no pathspec, so anything else staged in the
