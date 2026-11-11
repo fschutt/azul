@@ -166,7 +166,8 @@ fn rescue_env_pair() {
     fn is_name(s: &str) -> bool {
         !s.is_empty()
             && s.starts_with(|c: char| c.is_ascii_uppercase())
-            && s.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+            && s.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
     }
     // azctl's half: the names of `NAME=value` words
     let names = |env: &str| -> BTreeSet<String> {
