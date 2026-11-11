@@ -1867,3 +1867,165 @@ fn x_delta_ops_cmd_32_the_rollback_plan_names_each_node_it_rolls_back() {
         }
     });
 }
+
+// ---- ARCH29 C4 (W4b, control.rs): every write of a key goes through the witness of a strict read ----
+
+/// A block row naming `key`, for the tests that start from a stopped run.
+async fn block_row_naming(ctl: &Ctl, key: &BoxKey) -> Block {
+    ctl.client
+        .execute(
+            "insert into blocks(name, endpoint, box_pubkey, k, m, backend, created_at) values('b1', 'http://b1.test', ?, 2, 1, 'local', 1)",
+            args![key.public_b64()],
+        )
+        .await
+        .unwrap();
+    ctl.block_by_name("b1").await.unwrap()
+}
+
+/// `block create` writes the box secret of the new block through `keychain::put`: a keychain that
+/// cannot read that entry stops the run after its row (the key stays kept as
+/// `box-secret-pending`, and the run again finishes the block), where the blind `set` wrote the
+/// key, deleted the pending one and went on over an entry nobody had read.
+#[test]
+fn arch29_c4_block_create_stops_when_the_box_secret_cannot_be_read_and_keeps_the_pending_key() {
+    with_keys_db(never(), |ctl, store| async move {
+        ctl.apply_schema().await.unwrap();
+        let secret = |leaf: &str| secret_name("trial", &format!("block/b1/{leaf}"));
+        store.lock_up_item(Some(&secret("box-secret")));
+        let e = failed(
+            ctl.block_create("b1", "http://b1.test", 2, 1, "local")
+                .await,
+            "the box secret cannot be read",
+        );
+        let said = format!("{e:#}");
+        assert!(
+            said.contains(LOCKED) && said.contains("box-secret-pending"),
+            "{said}"
+        );
+        assert_eq!(count(&ctl, "blocks").await, 1, "the row is in");
+        let pending = store
+            .held(&secret("box-secret-pending"))
+            .expect("the key is still kept as pending");
+        assert!(
+            store.held(&secret("box-secret")).is_none(),
+            "nothing was written over an entry that did not read"
+        );
+        // the entry reads again: the run finishes the block with the key the row names
+        store.lock_up_item(None);
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .expect("finished");
+        assert_eq!(key.to_b64(), pending);
+        assert_eq!(block.box_pubkey, key.public_b64());
+        assert!(
+            store.held(&secret("box-secret-pending")).is_none(),
+            "promoted"
+        );
+        assert_eq!(
+            store.held(&secret("box-secret")).as_deref(),
+            Some(pending.as_str())
+        );
+    });
+}
+
+/// `finish_rekey` promotes a kept key through `put` and removes it through the proof of what it
+/// read: a box secret that cannot be read leaves the next key where it is (the old code wrote the
+/// next key over it and deleted it, blind), and the read that works finishes it.
+#[test]
+fn arch29_c4_finish_rekey_keeps_the_next_key_when_the_box_secret_cannot_be_read() {
+    with_keys_db(never(), |ctl, store| async move {
+        ctl.apply_schema().await.unwrap();
+        let old = BoxKey::generate();
+        let next = BoxKey::generate();
+        let secret = |leaf: &str| secret_name("trial", &format!("block/b1/{leaf}"));
+        store.set(&secret("box-secret"), &old.to_b64()).unwrap();
+        store
+            .set(&secret("box-secret-next"), &next.to_b64())
+            .unwrap();
+        let block = block_row_naming(&ctl, &next).await;
+        store.lock_up_item(Some(&secret("box-secret")));
+        let e = ctl
+            .finish_rekey(&block)
+            .expect_err("the box secret cannot be read");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        assert_eq!(
+            store.held(&secret("box-secret-next")).as_deref(),
+            Some(next.to_b64().as_str()),
+            "the run's key is still kept as next"
+        );
+        assert_eq!(
+            store.held(&secret("box-secret")).as_deref(),
+            Some(old.to_b64().as_str()),
+            "nothing was written over what did not read"
+        );
+        store.lock_up_item(None);
+        ctl.finish_rekey(&block).expect("finished");
+        assert_eq!(
+            store.held(&secret("box-secret")).as_deref(),
+            Some(next.to_b64().as_str())
+        );
+        assert!(store.held(&secret("box-secret-next")).is_none());
+    });
+}
+
+/// `node add` keeps the node's admin token through `put` too: a keychain that cannot read that
+/// entry stops the run after the row, the seed stays kept, and the run again finishes the node
+/// with that seed and writes the token (the blind `set` went on over an entry nobody read).
+#[test]
+fn arch29_c4_node_add_stops_when_the_admin_token_cannot_be_read_and_the_run_again_finishes() {
+    with_keys_db(never(), |ctl, store| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let token = secret_name("trial", "node/n1/admin-token");
+        let pending = secret_name("trial", "node/n1/seed-pending");
+        store.lock_up_item(Some(&token));
+        let e = failed(
+            add_n1(&ctl, &block, &key).await,
+            "the admin token cannot be read",
+        );
+        let said = format!("{e:#}");
+        assert!(
+            said.contains(LOCKED) && said.contains("admin token"),
+            "{said}"
+        );
+        assert_eq!(count(&ctl, "nodes").await, 1, "the row is in");
+        let seed = store.held(&pending).expect("the seed stays kept");
+        assert!(
+            store.held(&token).is_none(),
+            "no token over an entry that did not read"
+        );
+        store.lock_up_item(None);
+        let (node, toml) = add_n1(&ctl, &block, &key).await.expect("finished");
+        assert_eq!(toml.seed.to_b64(), seed);
+        assert_eq!(toml.seed.public_keys().0, node.sign_pubkey);
+        assert!(store.held(&token).is_some(), "the token is kept now");
+    });
+}
+
+/// `node_toml_written` removes the kept seed through the proof of what it read: a keychain that
+/// cannot read it leaves the seed in place (said), where the blind delete removed it though nothing
+/// had said it was there; the read that works removes it.
+#[test]
+fn arch29_c4_node_toml_written_removes_the_kept_seed_only_after_reading_it() {
+    with_keys_db(never(), |ctl, store| async move {
+        let pending = secret_name("trial", "node/n1/seed-pending");
+        store.set(&pending, &Seed::generate().to_b64()).unwrap();
+        store.lock_up_item(Some(&pending));
+        ctl.node_toml_written("n1");
+        assert!(
+            store.held(&pending).is_some(),
+            "a seed that could not be read is not removed"
+        );
+        store.lock_up_item(None);
+        ctl.node_toml_written("n1");
+        assert!(store.held(&pending).is_none(), "the kept seed goes");
+        // none kept: nothing to remove, nothing written
+        let writes = store.writes();
+        ctl.node_toml_written("n1");
+        assert_eq!(store.writes(), writes);
+    });
+}

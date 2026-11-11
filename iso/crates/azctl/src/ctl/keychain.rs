@@ -568,10 +568,7 @@ pub struct Found {
     name: String,
 }
 
-/// What the strict read of one secret found ([`seen`]). The proof in `Found` is read by the writers
-/// that move to the seal (the migration of `keychain::set` and `keychain::delete`, one file at a
-/// time); until the first of them does, only the tests read it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// What the strict read of one secret found ([`seen`]).
 pub enum Seen {
     /// There: its value, and the proof that it was read.
     Found(String, Found),
@@ -631,11 +628,9 @@ pub fn create(absent: Absent, name: &str, value: &str) -> Result<Found, String> 
 }
 
 /// Writes `value` over `name`, which `prev` says was read: an overwrite shows what it overwrites.
-/// No caller outside the tests until the writers move to the seal (one file per commit).
 ///
 /// # Errors
 /// `prev` was read for another name; the key store did not take the value.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn replace(prev: &Found, name: &str, value: &str) -> Result<(), String> {
     if prev.name != name {
         return Err(wrong_witness(&prev.name, name));
@@ -643,12 +638,10 @@ pub fn replace(prev: &Found, name: &str, value: &str) -> Result<(), String> {
     set(name, value)
 }
 
-/// Removes what `prev` says was read (or made): a removal shows what it removes. No caller outside
-/// the tests until the writers move to the seal.
+/// Removes what `prev` says was read (or made): a removal shows what it removes.
 ///
 /// # Errors
 /// The key store did not take the removal.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn remove(prev: &Found) -> Result<(), String> {
     delete(&prev.name)
 }
@@ -658,12 +651,10 @@ pub fn remove(prev: &Found) -> Result<(), String> {
 /// be read stops the step ([`not_read`]) with nothing written. For a value a person or a run
 /// chose, not one a step makes only when there is none ([`kept_or_made`]). `what` names the secret
 /// in both refusals (it could not be read; the key store did not take it). The proof that `name`
-/// is there now comes back (a cleanup of it names it). No caller outside the tests until the
-/// writers move to the seal.
+/// is there now comes back (a cleanup of it names it).
 ///
 /// # Errors
 /// The key store could not be read or did not take the value.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn put(name: &str, what: &str, value: &str) -> anyhow::Result<Found> {
     let made = match seen(name, what)? {
         Seen::Absent(none) => create(none, name, value),

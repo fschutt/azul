@@ -408,27 +408,25 @@ impl Ctl {
             return Ok((self.block_by_name(name).await?, key));
         }
         let pending = secret_name(&self.env, &format!("block/{name}/box-secret-pending"));
-        let (key, fresh) = match keychain::read(&pending) {
-            // no row names it (just read): a stopped run's key, published now
-            keychain::Read::Found(kept) => (
-                BoxKey::from_b64(&kept).map_err(|e| {
-                    anyhow::anyhow!("the pending box secret of block {name} is no key: {e}")
-                })?,
-                false,
-            ),
-            keychain::Read::Absent => {
-                let key = BoxKey::generate();
-                keychain::set(&pending, &key.to_b64())
-                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-                (key, true)
-            }
-            keychain::Read::Failed(why) => {
-                return Err(keychain::not_read(
-                    &format!("the pending box secret of block {name}"),
-                    &why,
-                ))
-            }
-        };
+        // the strict read: a read that failed stops here (`seen`), and only an `Absent` makes a key.
+        // `kept` is the proof that the pending key is there, from the read or from `create`.
+        let (key, kept, fresh) =
+            match keychain::seen(&pending, &format!("the pending box secret of block {name}"))? {
+                // no row names it (just read): a stopped run's key, published now
+                keychain::Seen::Found(held, kept) => (
+                    BoxKey::from_b64(&held).map_err(|e| {
+                        anyhow::anyhow!("the pending box secret of block {name} is no key: {e}")
+                    })?,
+                    kept,
+                    false,
+                ),
+                keychain::Seen::Absent(none) => {
+                    let key = BoxKey::generate();
+                    let kept = keychain::create(none, &pending, &key.to_b64())
+                        .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+                    (key, kept, true)
+                }
+            };
         let inserted = self
             .client
             .execute("insert into blocks(name, endpoint, box_pubkey, k, m, backend, created_at) values(?,?,?,?,?,?,?)", args![name, endpoint, key.public_b64(), k, m, backend, now()])
@@ -437,16 +435,24 @@ impl Ctl {
             // no row names it: the pending key this run made goes (the error said nothing went
             // in); a key a stopped run kept stays for the run after this one
             if fresh && !e.may_have_applied() {
-                let _ = keychain::delete(&pending);
+                if let Err(gone) = keychain::remove(&kept) {
+                    say!("block {name}: the pending box secret stays in the keychain ({gone}); the next run publishes it");
+                }
             }
             return Err(e.into());
         }
-        keychain::set(
+        // the box secret is made (or written over a stale one of a block of this name that is
+        // gone) after a strict read of it: a keychain that cannot say stops here, with the key
+        // still kept as box-secret-pending
+        keychain::put(
             &secret_name(&self.env, &format!("block/{name}/box-secret")),
+            &format!("the box secret of block {name}"),
             &key.to_b64(),
         )
-        .map_err(|e| anyhow::anyhow!("keychain (the key is kept as box-secret-pending): {e}"))?;
-        let _ = keychain::delete(&pending);
+        .map_err(|e| e.context("the key is kept as box-secret-pending"))?;
+        if let Err(gone) = keychain::remove(&kept) {
+            say!("block {name}: the pending box secret stays in the keychain ({gone}); it is the box secret too");
+        }
         let block = self.block_by_name(name).await?;
         // signed (AZLINSEC17 fix 5): nodes refuse a block row no generation signed
         rowsig::sign_block(&self.client, &master, block.id).await?;
@@ -804,18 +810,28 @@ impl Ctl {
         let master = self.token_master()?;
         let new = BoxKey::generate();
         let secret = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
-        keychain::set(&secret("box-secret-next"), &new.to_b64())
-            .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        // the next key is kept before the transaction: made, or written over the next key of a
+        // rekey that never committed (the next one replaces it), after a strict read of it
+        let next_kept = keychain::put(
+            &secret("box-secret-next"),
+            &format!("the next box secret of block {}", block.name),
+            &new.to_b64(),
+        )?;
         for _ in 0..rowsig::CAS_TRIES {
             op.checkpoint()?;
             let (mut tx, done) = self.rekey_plan(block, &old, &new, &master).await?;
             tx.check(op.held(), "the rekey's lease is not this run's any more");
             match self.client.commit(&tx).await {
                 Ok(_) => {
-                    keychain::set(&secret("box-secret"), &new.to_b64()).map_err(|e| {
-                        anyhow::anyhow!("keychain (the new key is kept as box-secret-next): {e}")
-                    })?;
-                    let _ = keychain::delete(&secret("box-secret-next"));
+                    keychain::put(
+                        &secret("box-secret"),
+                        &format!("the box secret of block {}", block.name),
+                        &new.to_b64(),
+                    )
+                    .map_err(|e| e.context("the new key is kept as box-secret-next"))?;
+                    if let Err(gone) = keychain::remove(&next_kept) {
+                        say!("block {}: box-secret-next stays in the keychain ({gone}); it is the box secret too", block.name);
+                    }
                     return Ok(done);
                 }
                 Err(TxError::Refused(why)) if why == REKEY_KEYS_CHANGED => continue,
@@ -842,22 +858,27 @@ impl Ctl {
         for leaf in ["box-secret-next", "box-secret-pending"] {
             // a read that failed is no key that is not there: this is the function that keeps the
             // run's key, and skipping it leaves the next seal refused (X-AR3-N4b)
-            let next = match keychain::read(&name(leaf)) {
-                keychain::Read::Found(v) => v,
-                keychain::Read::Absent => continue,
-                keychain::Read::Failed(why) => {
-                    return Err(keychain::not_read(
-                        &format!("the {leaf} of block {}", block.name),
-                        &why,
-                    ))
-                }
+            let (next, kept) = match keychain::seen(
+                &name(leaf),
+                &format!("the {leaf} of block {}", block.name),
+            )? {
+                keychain::Seen::Found(v, kept) => (v, kept),
+                keychain::Seen::Absent(_) => continue,
             };
             let key = BoxKey::from_b64(&next)
                 .map_err(|e| anyhow::anyhow!("{leaf} of block {}: {e}", block.name))?;
             if key.public_b64() == block.box_pubkey.trim() {
-                keychain::set(&name("box-secret"), &next)
-                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-                let _ = keychain::delete(&name(leaf));
+                keychain::put(
+                    &name("box-secret"),
+                    &format!("the box secret of block {}", block.name),
+                    &next,
+                )?;
+                if let Err(gone) = keychain::remove(&kept) {
+                    say!(
+                        "block {}: {leaf} stays in the keychain ({gone}); it is the box secret too",
+                        block.name
+                    );
+                }
             }
         }
         Ok(())
@@ -1350,21 +1371,16 @@ impl Ctl {
             None => {
                 // no row (just read): a seed a stopped run kept is the one this run publishes, and
                 // a new one is made only where none is kept
-                let seed = match keychain::read(&pending) {
-                    keychain::Read::Found(kept) => Seed::from_b64(&kept).map_err(|e| {
+                let seed = match keychain::seen(&pending, &format!("the kept seed of node {name}"))?
+                {
+                    keychain::Seen::Found(kept, _) => Seed::from_b64(&kept).map_err(|e| {
                         anyhow::anyhow!("the kept seed of node {name} is no seed: {e}")
                     })?,
-                    keychain::Read::Absent => {
+                    keychain::Seen::Absent(none) => {
                         let seed = Seed::generate();
-                        keychain::set(&pending, &seed.to_b64())
+                        keychain::create(none, &pending, &seed.to_b64())
                             .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
                         seed
-                    }
-                    keychain::Read::Failed(why) => {
-                        return Err(keychain::not_read(
-                            &format!("the kept seed of node {name}"),
-                            &why,
-                        ))
                     }
                 };
                 let (sign_pub, box_pub) = seed.public_keys();
@@ -1397,11 +1413,11 @@ impl Ctl {
                 .unwrap_or_default(),
         };
         let admin_token = azlin_proto::b64url(&azlin_proto::random_vec(24));
-        keychain::set(
+        keychain::put(
             &secret_name(&self.env, &format!("node/{name}/admin-token")),
+            &format!("the admin token of node {name}"),
             &admin_token,
-        )
-        .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        )?;
         let toml = NodeToml {
             node_id: node.id as u64,
             seed,
@@ -1449,8 +1465,20 @@ impl Ctl {
     /// work, and a run stopped there left a row whose seed existed nowhere).
     pub fn node_toml_written(&self, name: &str) {
         let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
-        if let Err(e) = keychain::delete(&pending) {
-            say!("node {name}: its kept seed stays in the keychain ({e}); node.toml holds it");
+        // a removal names what it removes: the kept seed is read first, and a keychain that cannot
+        // say, or will not take the removal, leaves the seed where it is (said)
+        match keychain::seen(&pending, &format!("the kept seed of node {name}")) {
+            Ok(keychain::Seen::Found(_, kept)) => {
+                if let Err(e) = keychain::remove(&kept) {
+                    say!("node {name}: its kept seed stays in the keychain ({e}); node.toml holds it");
+                }
+            }
+            Ok(keychain::Seen::Absent(_)) => {}
+            Err(e) => {
+                say!(
+                    "node {name}: its kept seed stays in the keychain ({e:#}); node.toml holds it"
+                );
+            }
         }
     }
 
