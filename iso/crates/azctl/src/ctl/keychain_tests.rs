@@ -138,7 +138,20 @@ fn keyring() -> (Arc<Counting>, Keyring) {
 /// A run whose key store is `store` and whose configuration lives in `dir`; a stray read of a
 /// keychain lands in an encrypted file there, never in the computer's.
 pub(crate) fn run_with(store: &Arc<Counting>, dir: &std::path::Path) -> crate::Io {
-    let ring = Arc::new(Keyring::new(store.clone()));
+    run_with_ring(Arc::new(Keyring::new(store.clone())), dir)
+}
+
+/// [`run_with`] whose signing keys stay unlocked for no time (`unlock_for` of zero): a key read once
+/// and then locked up is a read that fails, as it is once the burst of signatures is over. With the
+/// burst a second read is answered from memory and the store is not asked.
+pub(crate) fn run_with_no_burst(store: &Arc<Counting>, dir: &std::path::Path) -> crate::Io {
+    run_with_ring(
+        Arc::new(Keyring::new(store.clone()).with_unlock_for(Duration::ZERO)),
+        dir,
+    )
+}
+
+fn run_with_ring(ring: Arc<Keyring>, dir: &std::path::Path) -> crate::Io {
     crate::Io::new(std::io::sink(), std::io::sink())
         .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
         .with_var("AZLIN_DEV_STATE", dir.join("dev"))

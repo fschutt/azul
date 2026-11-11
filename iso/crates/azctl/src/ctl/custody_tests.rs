@@ -40,6 +40,25 @@ where
     });
 }
 
+/// [`with_keys_db`] whose key store keeps no signing key unlocked between two reads: a key read once
+/// and then locked up (`store.lock_up_item`) is a read that fails, as it is once the burst of
+/// signatures is over. The keyring answers a second read of a signing key from memory for the length
+/// of the burst, so a test of "the keychain could not be read" after a read that worked needs this.
+fn with_keys_db_no_burst<F, Fut>(fail: Fail, f: F)
+where
+    F: FnOnce(Ctl, Arc<Counting>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let store = Arc::new(Counting::default());
+    let keys = Arc::new(Keyring::new(store.clone()).with_unlock_for(std::time::Duration::ZERO));
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    let held = store.clone();
+    with_faulty_db_keys(dir.path(), "trial", &vars, fail, Some(keys), move |ctl| {
+        f(ctl, held)
+    });
+}
+
 /// The error of a run that must have failed (`BoxKey` is no `Debug`, so `expect_err` is out).
 fn failed<T>(r: anyhow::Result<T>, what: &str) -> anyhow::Error {
     match r {
@@ -77,6 +96,25 @@ where
         .set("trial/token-master", &MasterKey::new(0, [3; 32]).entry())
         .unwrap();
     let keys = Arc::new(Keyring::new(store.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let held = store.clone();
+    with_faulty_db_keys(dir.path(), "trial", &[], never(), Some(keys), move |ctl| {
+        f(ctl, held)
+    });
+}
+
+/// [`with_masters_in_store`] whose key store keeps no signing key unlocked between two reads (see
+/// [`with_keys_db_no_burst`]).
+fn with_masters_in_store_no_burst<F, Fut>(f: F)
+where
+    F: FnOnce(Ctl, Arc<Counting>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let store = Arc::new(Counting::default());
+    store
+        .set("trial/token-master", &MasterKey::new(0, [3; 32]).entry())
+        .unwrap();
+    let keys = Arc::new(Keyring::new(store.clone()).with_unlock_for(std::time::Duration::ZERO));
     let dir = tempfile::tempdir().unwrap();
     let held = store.clone();
     with_faulty_db_keys(dir.path(), "trial", &[], never(), Some(keys), move |ctl| {
@@ -663,7 +701,7 @@ fn x_delta_ops_cmd_25_a_key_kept_and_never_announced_is_announced_by_the_next_ru
 /// makes the first key where there is none.
 #[test]
 fn x_delta_ops_cmd_25_the_map_key_is_not_made_over_one_that_did_not_read() {
-    with_keys_db(never(), |ctl, store| async move {
+    with_keys_db_no_burst(never(), |ctl, store| async move {
         ctl.apply_schema().await.unwrap();
         let name = secret_name("trial", "map-key");
         let (first, made) = super::super::map::key_init(&ctl, "trial").await.unwrap();
@@ -694,7 +732,7 @@ fn x_delta_ops_cmd_25_a_jwt_seed_that_did_not_read_is_not_no_seed() {
     use super::super::control::jwt_seed_read;
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Counting::default());
-    let io = super::super::keychain::tests::run_with(&store, dir.path())
+    let io = super::super::keychain::tests::run_with_no_burst(&store, dir.path())
         .with_var("AZLIN_TURSO_URL", "libsql://127.0.0.1:1?tls=0");
     let (_run, _entered) = crate::ctx::begin(io);
     let name = secret_name("trial", "jwt-seed");
@@ -1509,7 +1547,7 @@ fn wo_7_an_attempt_the_database_refused_is_tried_again() {
 /// makes no key now, and says why.
 #[test]
 fn c1_8_a_long_lived_key_is_signed_or_not_made() {
-    with_masters_in_store(|ctl, store| async move {
+    with_masters_in_store_no_burst(|ctl, store| async move {
         use azlin_proto::units::{ByteSize, Days, Secs};
         a_block_and_a_node(&ctl).await;
         let block = ctl.block_by_name("b1").await.unwrap();
@@ -1552,7 +1590,7 @@ fn c1_8_a_long_lived_key_is_signed_or_not_made() {
 /// could not be read.
 #[test]
 fn c1_8_the_token_masters_tell_not_held_from_not_read() {
-    with_masters_in_store(|ctl, store| async move {
+    with_masters_in_store_no_burst(|ctl, store| async move {
         assert_eq!(ctl.token_masters().unwrap().len(), 1);
         store.lock_up_item(Some("trial/token-master"));
         let e = ctl.token_masters().expect_err("not read");
