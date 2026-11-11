@@ -161,6 +161,8 @@ pub fn notes_of(file: &Code) -> Vec<Note> {
         if after.starts_with(':') {
             continue;
         }
+        // collapse-ok: the ranges are the lexer's, char boundaries of this very source, so a miss
+        // cannot happen; were it to, the comment reads as no note, never as an annotation
         let before = file.source.get(..range.start).unwrap_or_default();
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);
         out.push(Note {
