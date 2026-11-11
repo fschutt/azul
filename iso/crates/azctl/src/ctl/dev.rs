@@ -2642,16 +2642,10 @@ fn keep_logs(root: &Path, dir: &Path, to: &Path) {
 }
 
 pub async fn down(wipe: bool) -> anyhow::Result<()> {
-    // no folder found: nothing runs here to stop, and a wipe has nothing it may delete (it used to
-    // delete `.`, REVIEW28 C2-21)
-    let state = match super::statedir::StateDir::locate() {
-        Ok(s) => s,
-        Err(e) if wipe => return Err(e),
-        Err(_) => {
-            say!("nothing to stop");
-            return Ok(());
-        }
-    };
+    // no folder found: a wipe has nothing it may delete (it used to delete `.`, REVIEW28 C2-21),
+    // and nothing can be looked at to stop either - a stack started elsewhere may be running, so
+    // this is not "nothing to stop" with an exit status of success (X-DELTA-OPS-CMD-20)
+    let state = super::statedir::StateDir::locate()?;
     let dir = state.path().to_path_buf();
     if !dir.exists() {
         say!("nothing to stop");

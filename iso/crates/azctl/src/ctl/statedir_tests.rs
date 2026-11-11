@@ -28,16 +28,19 @@ fn c2_21_a_wipe_never_deletes_the_current_directory_or_home_or_a_folder_that_is_
     assert!(format!("{e:#}").contains("no state folder"), "{e:#}");
     assert!(state.exists(), "nothing was deleted");
 
-    // with the marker, or with a file or folder an older build left
+    // with the marker, or with a file an older build left (only names no other program writes:
+    // X-DELTA-OPS-CMD-20)
     StateDir(state.clone()).make().unwrap();
     check_wipeable(&state).expect("the marker");
     let old = tmp.path().join("older");
-    std::fs::create_dir_all(old.join("sqld")).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("dev.json"), b"{}").unwrap();
     check_wipeable(&old).expect("a folder an older build made");
 
     // the home folder, and a folder that holds it
     let home = tmp.path().join("home");
-    std::fs::create_dir_all(home.join("sqld")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("dev.json"), b"{}").unwrap();
     {
         let (_run, _entered) = run_with_home(&home);
         let e = check_wipeable(&home).unwrap_err();
@@ -98,6 +101,97 @@ fn x_ar4_22_no_state_folder_is_an_error_and_never_the_current_directory() {
     let found = StateDir::locate().expect("the variable names a folder");
     assert_eq!(found.path(), tmp.path());
     assert!(found.path().is_absolute());
+}
+
+// ---- X-DELTA-OPS-CMD-20: what proves a state folder ------------------------------------------------
+
+/// `config`, `nodes`, `token`, `sqld` and `lb` are the names of a folder of any project, and a
+/// folder holding one of them was a state folder: `AZLIN_DEV_STATE=/Users/me/Documents/project` (with
+/// a `config` folder) was stamped by `dev up`, which removed its `sqld nodes token lb config`, and
+/// `dev down --wipe` removed the folder. Only the marker and the files only azctl writes prove one.
+#[test]
+fn x_delta_ops_cmd_20_a_folder_with_a_generic_name_in_it_is_no_state_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["config", "nodes", "token", "sqld", "lb"] {
+        let project = tmp.path().join(format!("project-{name}"));
+        std::fs::create_dir_all(project.join(name)).unwrap();
+        std::fs::write(project.join("notes.txt"), b"mine").unwrap();
+        let e = check_wipeable(&project).expect_err(name);
+        assert!(
+            format!("{e:#}").contains("no state folder"),
+            "{name}: {e:#}"
+        );
+        assert!(project.join(name).exists(), "{name}: nothing was deleted");
+    }
+    // each file only azctl writes proves one
+    for file in ["dev.json", "plan.json", "up.json", "drives.json"] {
+        let made = tmp.path().join(format!("made-{file}"));
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join(file), b"{}").unwrap();
+        check_wipeable(&made).unwrap_or_else(|e| panic!("{file}: {e:#}"));
+    }
+}
+
+/// `dev up` made the folder with its marker first and checked it was a state folder second, so
+/// the check proved its own stamp. `make` (the first thing `dev up` does) stamps only what is
+/// empty, absent or already the stack's: a folder of other things is refused untouched, and a
+/// wipe of it stays refused.
+#[test]
+fn x_delta_ops_cmd_20_dev_up_does_not_stamp_a_folder_of_other_things() {
+    let tmp = tempfile::tempdir().unwrap();
+    // a project folder with a `config` folder in it
+    let project = StateDir(tmp.path().join("project"));
+    std::fs::create_dir_all(project.path().join("config")).unwrap();
+    std::fs::write(project.path().join("notes.txt"), b"mine").unwrap();
+    let e = project.make().expect_err("a folder of other things");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{e:#}");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains("nothing was changed") && said.contains(MARKER),
+        "{said}"
+    );
+    assert!(
+        !project.path().join(MARKER).exists(),
+        "the marker was not written"
+    );
+    assert!(project.path().join("config").exists());
+    assert!(
+        project.wipeable().is_err(),
+        "the old order proved its own stamp"
+    );
+    // empty or absent: made and stamped
+    let fresh = StateDir(tmp.path().join("fresh"));
+    fresh.make().expect("an absent folder");
+    assert!(fresh.path().join(MARKER).is_file());
+    let empty = StateDir(tmp.path().join("empty"));
+    std::fs::create_dir_all(empty.path()).unwrap();
+    empty.make().expect("an empty folder");
+    assert!(empty.path().join(MARKER).is_file());
+    // one the stack made (a file only azctl writes, no marker yet): stamped, and the second `up` too
+    let older = StateDir(tmp.path().join("older"));
+    std::fs::create_dir_all(older.path().join("sqld")).unwrap();
+    std::fs::write(older.path().join("dev.json"), b"{}").unwrap();
+    older.make().expect("a folder an older build made");
+    older.make().expect("and again");
+    assert!(older.path().join(MARKER).is_file());
+    let _proof = older.wipeable().expect("it is a state folder");
+}
+
+/// `dev down` found no state folder (an empty `HOME`: a relative one) and said "nothing to stop"
+/// with an exit status of success, while a stack started elsewhere may be running. It is the error
+/// now, in the words of `locate`.
+#[tokio::test]
+async fn x_delta_ops_cmd_20_dev_down_with_no_state_folder_is_an_error_not_nothing_to_stop() {
+    let (_run, _entered) = crate::ctx::begin(
+        Io::new(std::io::sink(), std::io::sink()).with_var("AZLIN_DEV_STATE", "state-here"),
+    );
+    for wipe in [false, true] {
+        let e = crate::ctl::dev::down(wipe)
+            .await
+            .expect_err("no state folder can be found");
+        assert_eq!(out::kind_of(&e), out::NOT_CONFIGURED, "wipe {wipe}: {e:#}");
+        assert!(format!("{e:#}").contains("AZLIN_DEV_STATE"), "{e:#}");
+    }
 }
 
 // ---- no other removal of a folder -----------------------------------------------------------------

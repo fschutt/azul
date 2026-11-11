@@ -16,19 +16,11 @@ use super::out;
 /// A file `dev up` leaves in the state folder it makes: the proof that a folder is one.
 pub const MARKER: &str = ".azlin-dev-state";
 
-/// What an environment of an older build left (it wrote no marker): any one of these names a
-/// state folder.
-const KNOWN: [&str; 9] = [
-    "dev.json",
-    "plan.json",
-    "up.json",
-    "sqld",
-    "nodes",
-    "token",
-    "lb",
-    "config",
-    "drives.json",
-];
+/// What an environment of an older build left (it wrote no marker): any one of these files names a
+/// state folder. Only names that no other program writes: `config`, `nodes`, `token`, `sqld` and `lb`
+/// are the names of a folder of any project, and a folder holding one of them proved nothing
+/// (X-DELTA-OPS-CMD-20).
+const KNOWN: [&str; 4] = ["dev.json", "plan.json", "up.json", "drives.json"];
 
 /// The parts of a previous environment `dev up` starts clean from (its database and its nodes'
 /// directories would clash with the fresh block row).
@@ -76,11 +68,26 @@ impl StateDir {
         &self.0
     }
 
-    /// The folder made, with its marker: what `dev up` does first.
+    /// The folder made, with its marker: what `dev up` does first. A folder that exists and holds
+    /// something is stamped only when it is one the stack made (its marker, or a file only azctl
+    /// writes): the marker is the proof a later wipe rests on, so stamping a folder of other things
+    /// first made every proof after it true (`dev up` stamped, then checked its own stamp:
+    /// X-DELTA-OPS-CMD-20).
     ///
     /// # Errors
-    /// The folder or the marker cannot be written.
-    pub fn make(&self) -> std::io::Result<()> {
+    /// The folder holds other things (`refused`, nothing was changed), cannot be read, or the
+    /// folder or the marker cannot be written.
+    pub fn make(&self) -> anyhow::Result<()> {
+        if !is_empty_or_absent(&self.0)? && !proves(&std::fs::canonicalize(&self.0)?) {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "{}: it holds files that are not the local environment's (neither its marker {MARKER} nor one of {}): set AZLIN_DEV_STATE to a folder of its own or an empty one (a folder an older build made: create the file {MARKER} in it); nothing was changed",
+                    self.0.display(),
+                    KNOWN.join(", ")
+                ),
+            ));
+        }
         std::fs::create_dir_all(&self.0)?;
         let marker = self.0.join(MARKER);
         if !marker.exists() {
@@ -102,8 +109,27 @@ impl StateDir {
     }
 }
 
+/// Whether the folder `canon` holds the stack's marker or one of the files only azctl writes.
+fn proves(canon: &Path) -> bool {
+    canon.join(MARKER).is_file() || KNOWN.iter().any(|k| canon.join(k).is_file())
+}
+
+/// Whether `dir` is not there or holds nothing. A folder that cannot be read is neither: the
+/// error, never "empty".
+fn is_empty_or_absent(dir: &Path) -> anyhow::Result<bool> {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => match entries.next() {
+            None => Ok(true),
+            Some(Ok(_)) => Ok(false),
+            Some(Err(e)) => Err(anyhow::anyhow!("{}: cannot be read ({e})", dir.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(anyhow::anyhow!("{}: cannot be read ({e})", dir.display())),
+    }
+}
+
 /// Whether `dir` is a state folder that may be removed: it holds the stack's marker or one of the
-/// files an older build left, and it is not the root, the current directory (change out of it
+/// files only azctl writes, and it is not the root, the current directory (change out of it
 /// first; a folder that holds the current directory may go), the home folder or a folder that
 /// holds it.
 ///
@@ -140,12 +166,13 @@ pub fn check_wipeable(dir: &Path) -> anyhow::Result<()> {
     if home.as_ref().is_some_and(|h| h.starts_with(&canon)) {
         return Err(refuse("it is the home folder, or holds it"));
     }
-    if canon.join(MARKER).is_file() || KNOWN.iter().any(|k| canon.join(k).exists()) {
+    if proves(&canon) {
         Ok(())
     } else {
-        Err(refuse(
-            "it is no state folder of the local environment (it holds neither its marker nor its files)",
-        ))
+        Err(refuse(&format!(
+            "it is no state folder of the local environment (it holds neither its marker {MARKER} nor one of {})",
+            KNOWN.join(", ")
+        )))
     }
 }
 
