@@ -3413,12 +3413,18 @@ mod tests {
         ]
     }
 
+    /// A `node_status` row as [`node_status_sql`] returns it for a node whose heartbeat the
+    /// database took just now: the node's stamp, the database's own (`received_at`) and its clock
+    /// at the read (`db_now`) - a node is "heard" by those two, never by its stamp against the
+    /// Worker's clock (REVIEW28 X-AR2-C2: a row without them is a node nobody heard).
     fn status_row(id: i64, ready: bool) -> Row {
         vec![
             ("node_id", json!(id)),
             ("release", json!("v1")),
             ("ready", json!(ready as i64)),
             ("reported_at", json!(1_791_255_600)),
+            ("received_at", json!(1_791_255_600)),
+            ("db_now", json!(1_791_255_600)),
         ]
     }
 
@@ -3528,6 +3534,25 @@ mod tests {
         assert!(by_name("n1")["iroh_id"].is_string());
         assert_eq!(by_name("n2")["iroh_addrs"], json!([]), "not ready: none");
         assert_eq!(by_name("n3")["iroh_addrs"], json!([]), "no IPv4: none");
+    }
+
+    /// The control for the test above: the same node whose row says ready, but whose heartbeat the
+    /// database took an hour before its read (the pager's bound is 2 minutes) is not ready and
+    /// gets no address a client would dial - what makes the other test's `ready` the database's
+    /// word and not the row's.
+    #[test]
+    fn a_node_the_database_last_heard_an_hour_ago_names_no_iroh_address_whatever_its_row_says() {
+        let n1 = node_of(1, "203.0.113.10");
+        let mut quiet = status_row(1, true);
+        quiet.retain(|(c, _)| !matches!(*c, "received_at" | "reported_at"));
+        quiet.push(("received_at", json!(1_791_255_600 - 3_600)));
+        quiet.push(("reported_at", json!(1_791_255_600 - 3_600)));
+        let (list, _) = list(vec![
+            ("from nodes where block_id", vec![node_row(&n1, false)]),
+            ("from node_status", vec![quiet]),
+        ]);
+        assert_eq!(list[0]["ready"], json!(false), "{list:?}");
+        assert_eq!(list[0]["iroh_addrs"], json!([]), "{list:?}");
     }
 
     #[test]
