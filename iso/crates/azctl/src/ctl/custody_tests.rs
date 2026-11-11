@@ -1669,6 +1669,7 @@ fn b4_8_the_servers_are_told_the_repos_recipients_in_a_signed_row() {
                 .unwrap();
             let r = rows.first().expect("the row is there");
             (r.str("value"), r.i64("version"), r.opt_str("sig"))
+        ctl.apply_schema().await.unwrap();
         };
         let row = super::super::secrets::publish_recipients(&cfg, &ctl)
             .await
