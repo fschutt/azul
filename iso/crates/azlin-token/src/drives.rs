@@ -141,8 +141,11 @@ pub(crate) async fn find_drive<H: HttpPost>(
         return Err(Response::error(500, "internal", why));
     }
     // the entitlement (tier, quota, status, period) is read only as its MAC vouches for it (WO-1,
-    // RC5): a row a control-database writer changed is refused, never read as what it says
-    entitlement::verified(svc, &row, id)?;
+    // RC5): a row a control-database writer changed is refused, never read as what it says. The
+    // row's version and MAC are the ones that check read (`DriveRow::of`: a row from before the
+    // columns is version 0 with no MAC), as the share peer's loader takes them - never read a
+    // second time here by another rule
+    let entitled = entitlement::verified(svc, &row, id)?;
     // the columns the schema says are not null are read as what they are: a drive whose status or
     // quota does not read is an error, never an empty status or a quota of 0 (REVIEW28 X-AR3-N7)
     Ok(Some(Drive {
@@ -162,8 +165,8 @@ pub(crate) async fn find_drive<H: HttpPost>(
         period_until: row.opt_i64("period_until"),
         lockdown_pending_until: row.opt_i64("lockdown_pending_until"),
         ban: crate::ban::ban_of(&row, id, &svc.config().masters()),
-        version: row.opt_int("version").map_err(row_err)?.unwrap_or(0),
-        mac: row.opt_str("mac"),
+        version: entitled.version,
+        mac: entitled.mac,
     }))
 }
 

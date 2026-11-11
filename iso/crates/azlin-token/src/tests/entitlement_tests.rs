@@ -12,12 +12,12 @@ use azlin_proto::rowsig::{self, DriveFields, DriveRow, DriveTrust};
 use serde_json::json;
 
 use super::entitlement;
-use crate::drives::pending_tests::{body_of, call, T};
+use crate::drives::pending_tests::{body_of, call, rows, T};
 use crate::races_sqlite_tests::{master, one};
 use crate::sqlite_db::{
     seed_drive, seed_second_drive, seeded, signed_drive_sql, sqlite_service, Sqlite,
 };
-use crate::tests::ready;
+use crate::tests::{ready, scripted, Row};
 use crate::{Response, Service};
 
 const DAY: i64 = 86_400;
@@ -246,6 +246,76 @@ fn wo_1_a_version_without_a_mac_is_a_writers() {
     assert_eq!(trust(&db), DriveTrust::Forged);
     let r = info(&svc);
     assert_eq!(r.status, 500, "{}", body_of(&r));
+}
+
+/// The scripted answers of a drive `d_x` of the owner (`pending_tests::rows`: active, paid for 30
+/// days) whose `select d.*` row carries `more` beside the columns the canned row has - the version
+/// and the MAC, or garbage in their place, or nothing at all.
+fn answers_with(more: Row) -> Vec<(&'static str, Vec<Row>)> {
+    let mut answers = rows("owner", false);
+    assert_eq!(answers[0].0, "from drives d", "setup: the drive's read");
+    answers[0].1[0].extend(more);
+    answers
+}
+
+/// `GET /v1/drives/d_x` (what loads the drive through `find_drive`) on a scripted database whose
+/// drive row carries `more`: the answer's status, and what `find_drive` made of the row - its
+/// version and MAC, or the status it refused with.
+fn read_scripted(more: Row) -> (u16, Result<(i64, Option<String>), u16>) {
+    let (svc, _) = scripted(answers_with(more.clone()));
+    let status = ready(svc.handle(call("GET", "/v1/drives/d_x", ""), T)).status;
+    let (svc, _) = scripted(answers_with(more));
+    let loaded = match ready(crate::drives::find_drive(&svc, "d_x")) {
+        Ok(Some(drive)) => Ok((drive.version, drive.mac)),
+        Ok(None) => Err(404),
+        Err(refused) => Err(refused.status),
+    };
+    (status, loaded)
+}
+
+/// `find_drive` takes the row's version and MAC from the read its MAC check made
+/// (`DriveRow::of`), as the share peer's loader does, and not from a second read by another rule: a
+/// row with neither column - one from before the columns, as a scripted `select d.*` gives it - is
+/// version 0 with no MAC and is served while MACs are not required (it answered 500, "a record of
+/// the account database does not read", because `opt_int` of a column that is not in the row is an
+/// error where `DriveRow::of` reads it as version 0: 115 scripted tests of the token server met it).
+/// A column that IS there reads as it is: a signed row at version 3 is version 3 with its MAC, and a
+/// version that is there but no number is an error and never version 0 (a failed read is not an
+/// absent value).
+#[test]
+fn wo_1_find_drive_reads_the_version_and_mac_as_the_check_read_them() {
+    // neither column in the row: from before the columns
+    assert_eq!(
+        read_scripted(vec![]),
+        (200, Ok((0, None))),
+        "version 0, no MAC, served"
+    );
+    // both columns, as a signed row has them
+    let fields = DriveFields {
+        id: "d_x".into(),
+        bucket: "d-x".into(),
+        tier: "100GB".into(),
+        quota_bytes: azlin_proto::units::ByteSize::from_i64(1).unwrap_or_default(),
+        status: "active".into(),
+        period_until: Some(entitlement::day(T + 30 * DAY)),
+    };
+    let mac = rowsig::row_mac(&master(), &rowsig::drive_msg(&fields, 3));
+    let signed: Row = vec![("version", json!(3)), ("mac", json!(mac))];
+    assert_eq!(
+        read_scripted(signed),
+        (200, Ok((3, Some(mac)))),
+        "the version and MAC the row has"
+    );
+    // a column that is there and does not read: never version 0
+    for (what, garbage) in [
+        ("a version of text", vec![("version", json!("x"))]),
+        (
+            "a version of text beside a MAC",
+            vec![("version", json!("x")), ("mac", json!("m"))],
+        ),
+    ] {
+        assert_eq!(read_scripted(garbage), (500, Err(500)), "{what}");
+    }
 }
 
 /// A share is made with a peer drive read the same way: a peer whose row a writer changed takes no
