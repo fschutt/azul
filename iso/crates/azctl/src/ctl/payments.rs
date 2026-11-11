@@ -7,7 +7,7 @@ use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, Row, Stmt};
 use azlin_proto::outcome::{Outcome, Undoable};
 use azlin_tax::money::{totals, Money};
-use azlin_token::payments::{ACCEPTED, REVERSALS, STOP_MANDATE};
+use azlin_token::payments::{restore_ref, Restored, ACCEPTED, REVERSALS, STOP_MANDATE};
 use azlin_token::providers::{Checkout, Http, Provider, Providers};
 use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
 use azul_pay_methods::Amount;
@@ -612,6 +612,130 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
     ctl.log_done("ctl", "payments-stop-mandate", Some(&detail))
         .await;
     a.finish(json!({"action": STOP_MANDATE, "mandate_ref": m.reference, "carrier": carrier}));
+    Ok(a)
+}
+
+/// The reversals of checkout `?` other than event `?` that no correction answers yet: they still
+/// stand ([`restore`]).
+const STANDING_SQL: &str = "select r.id from payment_events r where r.checkout_id = ? and r.id != ? \
+    and r.kind in ('sepa_return', 'chargeback', 'refund') \
+    and not exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = r.checkout_id and x.provider_ref = 'restore:' || r.id) \
+    order by r.id";
+
+/// `payments restore <id> [--note ..]`: a reversal that did not stand is undone (MONEY2-1): a paid
+/// checkout a failure event of an earlier attempt reversed before the token server stopped doing
+/// that, a refund that failed at the provider, a dispute the merchant won. ONE transaction in the
+/// token server's own function ([`azlin_token::payments::restore_reversal`], which the webhook of a
+/// failed refund or a won dispute uses too): the books' correction (a `paid` event of the same
+/// amount naming the reversal, booked by the next tax run as a sale after the reversal's entry),
+/// the reversal marked handled, and the checkout approved again once no other reversal of it
+/// stands. A stopped mandate stays stopped. The command row is a `money` one: live asks and writes
+/// its audit row first.
+pub async fn restore(
+    ctl: &Ctl,
+    id: i64,
+    note: Option<&str>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let doc = show_doc(ctl, id).await?;
+    let e = &doc.event;
+    if !REVERSALS.contains(&e.kind.as_str()) {
+        let why = format!(
+            "payment event {id} is a {}, not a reversal: only a reversal is restored",
+            e.kind
+        );
+        return Err(out::err(out::REFUSED, why));
+    }
+    let corrections = ctl
+        .client
+        .query(
+            "select id from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ?",
+            args![e.checkout_id.clone(), restore_ref(id)],
+        )
+        .await?;
+    if let Some(done) = corrections.first() {
+        let why = format!(
+            "payment event {id} was restored already: its correction is payment event #{}",
+            done.i64("id")
+        );
+        return Err(out::err(out::REFUSED, why));
+    }
+    let standing: Vec<i64> = ctl
+        .client
+        .query(STANDING_SQL, args![e.checkout_id.clone(), id])
+        .await?
+        .iter()
+        .map(|r| r.i64("id"))
+        .collect();
+    let status = doc.checkout.as_ref().map(|c| c.status.clone());
+    let amount = money(e.amount_cents, &e.currency);
+    let summary = format!(
+        "Restore {} #{id} ({amount}, checkout {}): it did not stand",
+        e.kind, e.checkout_id
+    );
+    let mut a = Action::new("payments restore", dry_run, summary);
+    a.steps.push(format!(
+        "book the correction on checkout {}: a `paid` event of {amount} naming #{id} - the journal is append-only, so the reversal's entry stays and the next tax run books a sale of the same amount after it, on the day it is made",
+        e.checkout_id
+    ));
+    if e.action.as_deref().is_none_or(|x| x.trim().is_empty()) {
+        a.steps.push(format!(
+            "mark payment event #{id} handled (restored): no `payment-reversal` page waits for it"
+        ));
+    }
+    match (status.as_deref(), standing.is_empty()) {
+        (Some("reversed"), true) => a.steps.push(format!(
+            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again",
+            e.checkout_id
+        )),
+        (Some("reversed"), false) => a.warnings.push(format!(
+            "checkout {} stays reversed: other reversal(s) of it still stand ({}): restore them too",
+            e.checkout_id,
+            standing
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        (other, _) => a.steps.push(format!(
+            "checkout {} is {}: only the books' correction is written",
+            e.checkout_id,
+            other.unwrap_or("not on record")
+        )),
+    }
+    if let Some(m) = doc.mandate.as_ref().filter(|m| m.stopped) {
+        a.warnings.push(format!(
+            "mandate {} stays stopped: restore does not undo a stop (`payments stop-mandate` is its own record)",
+            m.reference
+        ));
+    }
+    a.details = json!({
+        "id": id,
+        "checkout_id": e.checkout_id,
+        "kind": e.kind,
+        "amount_cents": e.amount_cents,
+        "currency": e.currency,
+        "checkout_status": status,
+        "standing": standing,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("restore {} #{id} ({amount}): it did not stand?", e.kind);
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let at = azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now());
+    let done = azlin_token::payments::restore_reversal(&ctl.client, id, at, None).await?;
+    let Restored::Booked { approved } = done else {
+        let why = format!("payment event {id} was restored meanwhile (or is no reversal)");
+        return Err(out::err(out::REFUSED, why));
+    };
+    let detail = match note.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => format!("#{id} {}: {n}", e.kind),
+        None => format!("#{id} {}", e.kind),
+    };
+    ctl.log_done("ctl", "payments-restore", Some(&detail)).await;
+    a.finish(json!({"booked": true, "approved": approved}));
     Ok(a)
 }
 
@@ -1376,16 +1500,12 @@ async fn forget_request(ctl: &Ctl, _licence: Undoable, ask: &Ask<'_>) -> Result<
         .await
 }
 
-/// `payments import-settlement <ebanx|dlocal> <file>`: the euros of the report's rows into the
-/// books' `payment_fx`, each event once (super::settlement says how a report is read).
-pub async fn import_settlement(
-    ctl: &Ctl,
+/// A settlement report read, and the provider it is of (`ebanx` or `dlocal`, lower case).
+fn read_report(
     provider: &str,
     file: &std::path::Path,
-    yes: bool,
-    dry_run: bool,
-) -> anyhow::Result<Action> {
-    use super::settlement::{parse_dlocal, parse_ebanx, plan, EventFx};
+) -> anyhow::Result<(String, Vec<super::settlement::SettlementRow>)> {
+    use super::settlement::{parse_dlocal, parse_ebanx};
     let text = std::fs::read_to_string(file)
         .map_err(|e| out::err(out::USAGE, format!("{}: {e}", file.display())))?;
     let id = provider.trim().to_ascii_lowercase();
@@ -1395,23 +1515,38 @@ pub async fn import_settlement(
         other => return Err(out::err(out::USAGE, format!("{other}: the reports read are ebanx and dlocal (Stripe and GoCardless tell the euros themselves)"))),
     }
     .map_err(|why| out::err(out::REFUSED, format!("{}: {why}", file.display())))?;
+    Ok((id, rows))
+}
+
+/// What a payment event was charged: its currency and its minor units, by the event's id.
+type Charged = std::collections::HashMap<i64, (String, i64)>;
+
+/// The payment events of provider `id` (and of the local stand-in's) in another currency, as the
+/// settlement plan sees them, and what each was charged ([`vet_settlement`] judges the report's
+/// euros against it).
+async fn settlement_events(
+    ctl: &Ctl,
+    id: &str,
+) -> anyhow::Result<(Vec<super::settlement::EventFx>, Charged)> {
+    use super::settlement::EventFx;
     // the provider's checkouts (and the local stand-in's) with their reference and objects
     let fake = format!("fake-{id}");
     let sql =
-        "select e.id, e.kind, e.provider_ref as own, f.eur_cents, c.id as checkout, c.provider_ref from payment_fx f \
+        "select e.id, e.kind, e.provider_ref as own, f.eur_cents, f.currency, f.charged_cents, c.id as checkout, c.provider_ref from payment_fx f \
                join payment_events e on e.id = f.event_id join checkouts c on c.id = e.checkout_id \
                where c.provider in (?, ?) order by e.id";
-    let found = ctl
-        .client
-        .query(sql, args![id.clone(), fake.clone()])
-        .await?;
+    let found = ctl.client.query(sql, args![id, fake.clone()]).await?;
     let objects = ctl
         .client
         .query(
             "select checkout_id, object_id from provider_objects where provider in (?, ?)",
-            args![id.clone(), fake],
+            args![id, fake],
         )
         .await?;
+    let charged: Charged = found
+        .iter()
+        .map(|r| (r.i64("id"), (r.str("currency"), r.i64("charged_cents"))))
+        .collect();
     let events: Vec<EventFx> = found
         .iter()
         .map(|r| {
@@ -1432,39 +1567,87 @@ pub async fn import_settlement(
             }
         })
         .collect();
+    Ok((events, charged))
+}
+
+/// The rows of an import whose euros the reference rate bears out against what the event was
+/// charged, and the rows it refuses with the reason (MONEY2-7): the same check `payments settle`
+/// makes of a typed amount ([`settle_warning`]), made of EVERY row of a report - a layout change or
+/// a row of another kind whose `amount_gross` is the payer's local amount would book a BRL 300 sale
+/// as EUR 300 and `finance journal --verify` would stay green. A refused row is listed and never
+/// written; so is one whose charge is not on record.
+pub fn vet_settlement(
+    settle: &[(i64, i64)],
+    charged: &Charged,
+    conv: &CurrencyConverter,
+) -> (Vec<(i64, i64)>, Vec<String>) {
+    let (mut ok, mut refused) = (Vec::new(), Vec::new());
+    for (event, cents) in settle {
+        match charged.get(event) {
+            Some((currency, amount)) => match settle_warning(conv, currency, *amount, *cents) {
+                Some(why) => refused.push(format!("payment event #{event}: {why}")),
+                None => ok.push((*event, *cents)),
+            },
+            None => refused.push(format!(
+                "payment event #{event}: its charge is not on record, so the report's {} cannot be checked",
+                euros(*cents)
+            )),
+        }
+    }
+    (ok, refused)
+}
+
+/// `payments import-settlement <ebanx|dlocal> <file>`: the euros of the report's rows into the
+/// books' `payment_fx`, each event once (super::settlement says how a report is read). A row whose
+/// euros are not plausible against the event's charge is refused and listed, never written
+/// ([`vet_settlement`]).
+pub async fn import_settlement(
+    ctl: &Ctl,
+    provider: &str,
+    file: &std::path::Path,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    use super::settlement::plan;
+    let (id, rows) = read_report(provider, file)?;
+    let (events, charged) = settlement_events(ctl, &id).await?;
     let p = plan(&rows, &events);
+    let (settle, refused) = vet_settlement(&p.settle, &charged, &CurrencyConverter::default());
     let summary = format!(
-        "{id}'s settlement report {}: {} event(s) get their euros, {} had them already, {} row(s) name no event of ours",
+        "{id}'s settlement report {}: {} event(s) get their euros, {} had them already, {} row(s) refused as implausible, {} row(s) name no event of ours",
         file.display(),
-        p.settle.len(),
+        settle.len(),
         p.already,
+        refused.len(),
         p.unmatched.len()
     );
     let mut a = Action::new("payments import-settlement", dry_run, summary);
-    for (event, cents) in &p.settle {
+    for (event, cents) in &settle {
         a.steps
             .push(format!("payment event #{event}: {}", euros(*cents)));
     }
+    a.warnings
+        .extend(refused.iter().map(|r| format!("refused, not written: {r}")));
     a.warnings.extend(p.differing.iter().cloned());
     a.warnings.extend(
         p.unmatched
             .iter()
             .map(|u| format!("no payment event of ours: {u}")),
     );
-    a.details = json!({"settle": p.settle, "already": p.already, "unmatched": p.unmatched, "differing": p.differing});
-    if dry_run || p.settle.is_empty() {
+    a.details = json!({"settle": settle, "refused": refused, "already": p.already, "unmatched": p.unmatched, "differing": p.differing});
+    if dry_run || settle.is_empty() {
         return Ok(a);
     }
     anyhow::ensure!(
         config::confirm(
-            &format!("record the euros of {} payment event(s)?", p.settle.len()),
+            &format!("record the euros of {} payment event(s)?", settle.len()),
             yes
         )?,
         "cancelled"
     );
     let day = azlin_proto::time::day_start(now());
     let mut recorded = 0;
-    for (event, cents) in &p.settle {
+    for (event, cents) in &settle {
         recorded += ctl
             .client
             .execute("update payment_fx set eur_cents = ?, settled_day = ? where event_id = ? and eur_cents is null", args![*cents, day, *event])
@@ -1476,10 +1659,81 @@ pub async fn import_settlement(
         Some(&format!("{id}: {recorded} event(s)")),
     )
     .await;
-    a.finish(json!({"recorded": recorded}));
+    a.finish(json!({"recorded": recorded, "refused": refused.len()}));
     Ok(a)
+}
+
+/// `payments reconcile <ebanx|dlocal> <file>`: what the provider's settlement report says against
+/// what the books hold, offline like the import and writing nothing (MONEY2-7). A chargeback or a
+/// refund whose webhook was stale or never mapped is in no `payment_events` row, and nothing else
+/// compared a provider's payouts with the books: the rows the report lists that no event of ours
+/// stands for are the ones to look at in the provider's dashboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReconcileDoc {
+    pub provider: String,
+    pub file: String,
+    /// The report's rows of a payment, a refund or a chargeback.
+    pub rows: usize,
+    /// Rows whose event has the report's euros already.
+    pub settled: usize,
+    /// Rows whose event waits for its euros (`import-settlement` books them).
+    pub to_import: usize,
+    /// Rows whose event has other euros already.
+    pub differing: Vec<String>,
+    /// Rows the provider reports and the books lack: no payment event of ours stands for them.
+    pub missing: Vec<String>,
+}
+
+/// `payments reconcile`.
+pub async fn reconcile_doc(
+    ctl: &Ctl,
+    provider: &str,
+    file: &std::path::Path,
+) -> anyhow::Result<ReconcileDoc> {
+    use super::settlement::plan;
+    let (id, rows) = read_report(provider, file)?;
+    let (events, _) = settlement_events(ctl, &id).await?;
+    let p = plan(&rows, &events);
+    Ok(ReconcileDoc {
+        provider: id,
+        file: file.display().to_string(),
+        rows: rows
+            .iter()
+            .filter(|r| r.kind.event_kind().is_some())
+            .count(),
+        settled: p.already,
+        to_import: p.settle.len(),
+        differing: p.differing,
+        missing: p.unmatched,
+    })
+}
+
+pub fn reconcile_text(d: &ReconcileDoc) -> String {
+    let mut out = format!(
+        "{}'s report {}: {} row(s) of payments, refunds and chargebacks - {} have their euros, {} wait for `import-settlement`, {} differ, {} are in no payment event of ours\n",
+        d.provider,
+        d.file,
+        d.rows,
+        d.settled,
+        d.to_import,
+        d.differing.len(),
+        d.missing.len()
+    );
+    for m in &d.missing {
+        out.push_str(&format!(
+            "  the provider reports, the books lack: {m} (look at the provider's dashboard: a refund or a dispute whose webhook never booked)\n"
+        ));
+    }
+    for w in &d.differing {
+        out.push_str(&format!("  differs: {w}\n"));
+    }
+    out
 }
 
 #[cfg(test)]
 #[path = "payments_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "payments_restore_tests.rs"]
+mod restore_tests;

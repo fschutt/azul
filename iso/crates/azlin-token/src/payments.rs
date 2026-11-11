@@ -1872,11 +1872,13 @@ pub enum Restored {
 /// - the checkout is approved again (`reversed` -> `approved`, a compare-and-set) once EVERY reversal
 ///   of it has such a correction. A stopped mandate stays stopped: that is `payments stop-mandate`'s
 ///   record, not this one's.
-/// Once per reversal: a second restore finds the correction and writes nothing.
-pub async fn restore_reversal<H: HttpPost>(
+/// Once per reversal: a second restore finds the correction and writes nothing. `now` is the
+/// caller's own clock (the Worker's for a webhook, the operator's for `azctl payments restore`):
+/// only its day is written, as `at` of the correction.
+pub async fn restore_reversal<H: HttpPost, C: azlin_proto::units::Clock>(
     db: &Client<H>,
     event: i64,
-    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    now: azlin_proto::units::UnixSecs<C>,
     note: Option<Stmt>,
 ) -> Result<Restored, HranaError> {
     let day = azlin_proto::time::day_start(now.get());

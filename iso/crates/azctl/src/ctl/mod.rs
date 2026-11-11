@@ -1817,6 +1817,18 @@ pub enum PaymentsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Undo a reversal that did not stand (a refund that failed, a dispute the merchant won, a
+    /// failure event of an earlier attempt that reversed a paid checkout): books the correction and
+    /// approves the checkout again once no other reversal of it stands.
+    Restore {
+        id: i64,
+        /// Why (kept in the audit row).
+        #[arg(long)]
+        note: Option<String>,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code.
     Cash {
         #[command(subcommand)]
@@ -1855,6 +1867,16 @@ pub enum PaymentsCmd {
         /// Show what it would record; record nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// What a dLocal or EBANX settlement report says against the books, offline and read-only: the
+    /// rows the provider reports that no payment event of ours stands for (a refund or a dispute
+    /// whose webhook never booked), the rows that wait for `import-settlement` and the ones that
+    /// differ.
+    Reconcile {
+        /// ebanx | dlocal
+        provider: String,
+        /// The report (CSV) as the provider sends it.
+        file: std::path::PathBuf,
     },
     /// The euros a payment in another currency became, from the provider's settlement report
     /// (dLocal, EBANX: their APIs do not say); the books post it with them.
@@ -8538,6 +8560,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
+                // the command table asks and writes the audit row first (a `money` row): no arm of
+                // its own guard (`no_new_arm_guards_itself_by_hand`)
+                PaymentsCmd::Restore { id, note, dry_run } => {
+                    let a = payments::restore(&ctl, id, note.as_deref(), yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
+                }
                 PaymentsCmd::Unsettled => {
                     let d = payments::unsettled_doc(&ctl).await?;
                     out::emit(&d, payments::unsettled_text)?;
@@ -8556,6 +8584,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a =
                         payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;
+                }
+                PaymentsCmd::Reconcile { provider, file } => {
+                    let d = payments::reconcile_doc(&ctl, &provider, &file).await?;
+                    out::emit(&d, payments::reconcile_text)?;
                 }
                 PaymentsCmd::Refund {
                     id,

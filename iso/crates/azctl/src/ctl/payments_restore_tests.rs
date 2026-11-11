@@ -1,0 +1,233 @@
+//! `azctl payments restore`, the plausibility of `import-settlement` and `payments reconcile`
+//! (MONEY2-1, MONEY2-7), run through the commands themselves on a stand-in database with the real
+//! schema.
+
+use super::*;
+
+const DAY: i64 = 86_400;
+const EBANX: &str = include_str!("../../../../fixtures/settlement/ebanx-settlement-eur.csv");
+const HASH1: &str = "5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807";
+const HASH2: &str = "6af7319dd1bf95dff1b4961259f2528b1b3f81506d7c3918";
+
+/// A paid card checkout `ck_1` that a wrong reversal of kind `kind` (`sepa_return`: the failure
+/// event of an earlier attempt) left `reversed`: its sale is event 1, the reversal event 2.
+async fn seed_wrongly_reversed(ctl: &Ctl, kind: &str) {
+    ctl.apply_schema().await.unwrap();
+    azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+    let checkout = "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_method) \
+                    values('ck_1', '100GB', 'card', 12, 5999, 'DE', 190, 'reversed', 0, 'EUR', 'stripe', 'card')";
+    ctl.client.execute(checkout, vec![]).await.unwrap();
+    let insert =
+        "insert into payment_events(id, at, checkout_id, kind, amount_cents, vat_country) \
+                  values(?, ?, 'ck_1', ?, 5999, 'DE')";
+    for (id, at, kind) in [(1i64, DAY, "paid"), (2i64, 2 * DAY, kind)] {
+        ctl.client
+            .execute(insert, args![id, at, kind])
+            .await
+            .unwrap();
+    }
+}
+
+/// The euros payment event `event` has in `payment_fx`.
+async fn eur_of(ctl: &Ctl, event: i64) -> Option<i64> {
+    let rows = ctl
+        .client
+        .query(
+            "select eur_cents from payment_fx where event_id = ?",
+            args![event],
+        )
+        .await
+        .unwrap();
+    rows.first().and_then(|r| r.opt_i64("eur_cents"))
+}
+
+async fn status_of(ctl: &Ctl, id: &str) -> String {
+    let rows = ctl
+        .client
+        .query("select status from checkouts where id = ?", args![id])
+        .await
+        .unwrap();
+    rows.first().map(|r| r.str("status")).unwrap_or_default()
+}
+
+/// MONEY2-1: a wrong reversal is undone by the command - the checkout is approved again, the books
+/// hold the correction (the journal: the sale, the reversal, then a sale of the same amount, netting
+/// to the sale), the reversal is marked handled - once; and a payment event, or a reversal restored
+/// before, is refused.
+#[test]
+fn x_delta_money2_1_restore_undoes_a_wrong_reversal_through_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seed_wrongly_reversed(&ctl, "sepa_return").await;
+        // the plan writes nothing
+        let plan = restore(&ctl, 2, None, true, true).await.unwrap();
+        assert!(plan.dry_run, "{plan:?}");
+        assert_eq!(
+            status_of(&ctl, "ck_1").await,
+            "reversed",
+            "a plan changes nothing"
+        );
+        // a payment is no reversal
+        let refused = restore(&ctl, 1, None, true, false).await.unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("not a reversal"),
+            "{refused:#}"
+        );
+        let done = restore(
+            &ctl,
+            2,
+            Some("a failure event of an earlier attempt"),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.result["approved"], true, "{done:?}");
+        assert_eq!(status_of(&ctl, "ck_1").await, "approved");
+        let rows = ctl
+            .client
+            .query(
+                "select amount_cents, action, vat_country from payment_events where kind = 'paid' and provider_ref = ?",
+                args![restore_ref(2)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the correction is booked once");
+        let row = rows.first().expect("the correction");
+        assert_eq!(row.i64("amount_cents"), 5999);
+        assert_eq!(
+            row.opt_str("action").as_deref(),
+            Some(azlin_token::payments::RESTORED_RETURN)
+        );
+        assert_eq!(row.opt_str("vat_country").as_deref(), Some("DE"));
+        // the books: sale, reversal, sale - the net is the money that never went back
+        azlin_token::tax::post(&ctl.client, 5 * DAY).await.unwrap();
+        let journal = ctl
+            .client
+            .query(
+                "select kind, gross_cents from tax_journal order by seq",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let kinds: Vec<(String, i64)> = journal
+            .iter()
+            .map(|r| (r.str("kind"), r.i64("gross_cents")))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("sale".to_string(), 5999),
+                ("reversal".to_string(), -5999),
+                ("sale".to_string(), 5999)
+            ]
+        );
+        // once
+        let again = restore(&ctl, 2, None, true, false).await.unwrap_err();
+        assert!(
+            format!("{again:#}").contains("restored already"),
+            "{again:#}"
+        );
+    });
+}
+
+/// MONEY2-7 (the old code: `payments settle` checked a typed amount against the reference rate and
+/// `import-settlement` wrote every row's euros unchecked): a report whose `amount_gross` is far from
+/// what the event was charged is refused row by row - listed with its reason, never written - and
+/// the plausible row beside it is written.
+#[test]
+fn x_delta_money2_7_an_import_refuses_the_row_whose_euros_the_rate_does_not_bear_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("settlement.csv");
+    std::fs::write(&report, EBANX).unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        // ck_a was charged BRL 50.00 (about EUR 8): the report's EUR 60.05 is the payer's local
+        // amount of another row, or a layout that changed; ck_b BRL 300.00 (about EUR 48): its EUR
+        // 54.00 is plausible
+        for (n, (checkout, hash, charged)) in [("ck_a", HASH1, 5000i64), ("ck_b", HASH2, 30000i64)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = n as i64 + 1;
+            ctl.client
+                .execute(
+                    "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, provider, provider_ref) values(?, '100GB', 'card', 12, ?, 'approved', 0, 'BRL', 'ebanx', ?)",
+                    args![checkout, charged, format!("pr_{checkout}")],
+                )
+                .await
+                .unwrap();
+            ctl.client
+                .execute(
+                    "insert into payment_events(id, at, checkout_id, kind, amount_cents) values(?, ?, ?, 'paid', ?)",
+                    args![id, DAY, checkout, charged],
+                )
+                .await
+                .unwrap();
+            ctl.client
+                .execute(
+                    "insert into payment_fx(event_id, currency, charged_cents) values(?, 'BRL', ?)",
+                    args![id, charged],
+                )
+                .await
+                .unwrap();
+            ctl.client
+                .execute(
+                    "insert into provider_objects(provider, object_id, checkout_id, day) values('ebanx', ?, ?, 0)",
+                    args![hash, checkout],
+                )
+                .await
+                .unwrap();
+        }
+        let a = import_settlement(&ctl, "ebanx", &report, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            eur_of(&ctl, 1).await,
+            None,
+            "the implausible row was written: {a:?}"
+        );
+        assert_eq!(
+            eur_of(&ctl, 2).await,
+            Some(5400),
+            "the plausible row is written"
+        );
+        assert!(
+            a.warnings
+                .iter()
+                .any(|w| w.contains("refused, not written") && w.contains("#1")),
+            "{:?}",
+            a.warnings
+        );
+        assert_eq!(a.result["refused"], 1, "{a:?}");
+        // the report against the books: the refund and the chargeback rows have no event of ours
+        let d = reconcile_doc(&ctl, "ebanx", &report).await.unwrap();
+        assert_eq!(d.rows, 4, "{d:?}");
+        assert_eq!(d.settled, 1, "the plausible row has its euros now: {d:?}");
+        assert_eq!(d.to_import, 1, "the refused row still waits: {d:?}");
+        assert_eq!(d.missing.len(), 2, "{d:?}");
+        assert!(
+            reconcile_text(&d).contains("the books lack"),
+            "{}",
+            reconcile_text(&d)
+        );
+    });
+}
+
+/// The vetting itself: a row far from the rate is refused, a near one passes, an event whose
+/// charge is not on record is refused too (never written unchecked).
+#[test]
+fn vet_settlement_judges_every_row_against_the_events_charge() {
+    let conv = CurrencyConverter::default();
+    let mut charged = Charged::new();
+    charged.insert(1, ("BRL".to_string(), 30_000));
+    let (ok, refused) = vet_settlement(&[(1, 5_400)], &charged, &conv);
+    assert_eq!((ok, refused.len()), (vec![(1, 5_400)], 0));
+    let (ok, refused) = vet_settlement(&[(1, 30_000)], &charged, &conv);
+    assert!(ok.is_empty() && refused.len() == 1, "{ok:?} {refused:?}");
+    let (ok, refused) = vet_settlement(&[(9, 100)], &charged, &conv);
+    assert!(
+        ok.is_empty() && refused[0].contains("not on record"),
+        "{refused:?}"
+    );
+}
