@@ -850,6 +850,8 @@ fn x_ar4_34_the_lint_and_manifest_scripts_pass_their_own_tests() {
         "test_workflow_lint.py",
         "test_manifests_built.py",
         "test_wrangler_deploy_config.py",
+        // the ratchet of the source gates' baselines (X-DELTA-STRUCT-KIT-2): git on small repositories
+        "test_gates_ratchet.py",
     ] {
         let out = Command::new("python3")
             .args(["-m", "unittest"])
