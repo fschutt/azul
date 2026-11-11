@@ -4988,11 +4988,11 @@ mod move_tests {
                 .unwrap_or_else(|| panic!("replace_held no longer has {needle}"))
         };
         let read = at("Fence::read(ctl, &o, &block)");
-        let drain = at("/admin/drain");
+        let drain = at("Route::Drain.path()");
         let removal = at("fence.remove_under(ctl, &mut p, op)");
         let unknown = at("removal_unknown(&e)");
         let own = at("op.own(ctl, Vec::new())");
-        let undo = at("/admin/undrain");
+        let undo = at("Route::Undrain.path()");
         assert!(
             read < drain,
             "the old node is drained before its fence is read"
