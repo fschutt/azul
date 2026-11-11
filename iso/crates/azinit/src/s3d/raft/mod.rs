@@ -369,7 +369,7 @@ pub(crate) const META_FREE_MIN: u64 = 8 << 20;
 /// filesystem counts them (REVIEW28 B5-3: a snapshot is a new file of the size of meta.db).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Room {
-    pub bytes: u64,
+    pub bytes: azlin_proto::units::ByteSize,
     /// None where the filesystem reports no inode count (it makes them as it needs them).
     pub inodes: Option<u64>,
 }
@@ -380,7 +380,7 @@ pub(crate) fn room(dir: &std::path::Path) -> Option<Room> {
     {
         let st = rustix::fs::statvfs(dir).ok()?;
         Some(Room {
-            bytes: st.f_bavail.saturating_mul(st.f_frsize),
+            bytes: azlin_proto::units::ByteSize::new(st.f_bavail.saturating_mul(st.f_frsize)),
             inodes: (st.f_files > 0).then_some(st.f_favail),
         })
     }
@@ -393,7 +393,7 @@ pub(crate) fn room(dir: &std::path::Path) -> Option<Room> {
 
 /// The free bytes of the filesystem `dir` is on; none where that cannot be told.
 fn free_bytes(dir: &std::path::Path) -> Option<u64> {
-    room(dir).map(|r| r.bytes)
+    room(dir).map(|r| r.bytes.get())
 }
 
 /// The most chunk refs one entry may carry: 8 GiB of object at 4 MiB a chunk, about 1 MB encoded.

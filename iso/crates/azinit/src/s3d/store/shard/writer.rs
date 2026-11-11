@@ -763,7 +763,7 @@ fn forget(
     key: &ShardKey,
     blake3: Option<[u8; 32]>,
     moved: bool,
-    at: Option<(u32, u64)>,
+    needle: Option<(u32, u64)>,
     voided: &mut Vec<Voided>,
 ) -> io::Result<Option<Change>> {
     if live.contains_key(key) || killed.contains(key) {
@@ -775,9 +775,9 @@ fn forget(
     if blake3.is_some_and(|b| b != e.blake3) {
         return Ok(None);
     }
-    // the shard the caller found bad lay at `at`; one live elsewhere is a later write of the same
-    // bytes (a rebuild after the bad one was taken out), and is the good copy
-    if at.is_some_and(|place| place != (e.volume, e.offset)) {
+    // the shard the caller found bad lay at `needle`; one live elsewhere is a later write of the
+    // same bytes (a rebuild after the bad one was taken out), and is the good copy
+    if needle.is_some_and(|place| place != (e.volume, e.offset)) {
         return Ok(None);
     }
     // a bad shard voided is gone for good: only so many a window (a copy moved home is the

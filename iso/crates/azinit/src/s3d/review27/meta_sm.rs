@@ -427,7 +427,12 @@ fn review28_b1_6_with_every_connection_held_a_read_gives_up_after_its_budget() {
 /// bytes from meta.db and the Raft log. Nothing is written when the room is short.
 #[test]
 fn review28_b5_3_a_snapshot_that_cannot_fit_waits_without_writing() {
-    let room = |bytes: u64, inodes: Option<u64>| Some(Room { bytes, inodes });
+    let room = |bytes: u64, inodes: Option<u64>| {
+        Some(Room {
+            bytes: azlin_proto::units::ByteSize::new(bytes),
+            inodes,
+        })
+    };
     let e = snapshot_room(30 << 30, room(20 << 30, Some(1000))).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::StorageFull);
     assert!(snapshot_room(30 << 30, room(40 << 30, Some(1000))).is_ok());
@@ -456,7 +461,7 @@ fn review28_b5_3_cannot_open_on_a_filesystem_without_room_is_storage_full() {
     use std::io::ErrorKind;
     let cannot_open = || std::io::Error::other("unable to open database file");
     let no_bytes = Some(Room {
-        bytes: 0,
+        bytes: azlin_proto::units::ByteSize::new(0),
         inodes: Some(5),
     });
     assert_eq!(
@@ -464,7 +469,7 @@ fn review28_b5_3_cannot_open_on_a_filesystem_without_room_is_storage_full() {
         ErrorKind::StorageFull
     );
     let no_inodes = Some(Room {
-        bytes: 100 << 30,
+        bytes: azlin_proto::units::ByteSize::new(100 << 30),
         inodes: Some(0),
     });
     assert_eq!(
@@ -472,7 +477,7 @@ fn review28_b5_3_cannot_open_on_a_filesystem_without_room_is_storage_full() {
         ErrorKind::StorageFull
     );
     let roomy = Some(Room {
-        bytes: 100 << 30,
+        bytes: azlin_proto::units::ByteSize::new(100 << 30),
         inodes: Some(1_000_000),
     });
     assert_eq!(

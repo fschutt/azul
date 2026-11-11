@@ -1328,8 +1328,8 @@ impl ShardStore {
         self.take_shard_out(disk, key, blake3, false, None).await
     }
 
-    /// [`ShardStore::forget`] for a shard found bad at a place: `at` is its needle's (volume,
-    /// offset), as the scrub's finding and the read that failed know them. Only the needle there
+    /// [`ShardStore::forget`] for a shard found bad at a place: `needle` is its (volume, offset),
+    /// as the scrub's finding and the read that failed know them. Only the needle there
     /// is voided. A late forget used to find a live row under the same key and hash and void it,
     /// though it was the good copy a rebuild had written meanwhile (REVIEW28 B6-5); it finds the
     /// row has moved now and answers false.
@@ -1338,9 +1338,9 @@ impl ShardStore {
         disk: u32,
         key: &ShardKey,
         blake3: Option<[u8; 32]>,
-        at: (u32, u64),
+        needle: (u32, u64),
     ) -> io::Result<bool> {
-        self.take_shard_out(disk, key, blake3, false, Some(at))
+        self.take_shard_out(disk, key, blake3, false, Some(needle))
             .await
     }
 
@@ -1363,7 +1363,7 @@ impl ShardStore {
         key: &ShardKey,
         blake3: Option<[u8; 32]>,
         moved: bool,
-        at: Option<(u32, u64)>,
+        needle: Option<(u32, u64)>,
     ) -> io::Result<bool> {
         let d = self
             .disk(disk)
@@ -1377,7 +1377,7 @@ impl ShardStore {
             key: *key,
             blake3,
             moved,
-            at,
+            at: needle,
             permit,
             reply,
         })

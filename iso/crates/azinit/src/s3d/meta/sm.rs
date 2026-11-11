@@ -897,12 +897,12 @@ fn snapshot_room(db_len: u64, room: Option<Room>) -> std::io::Result<()> {
         return Ok(());
     };
     let need = db_len.saturating_add(META_FREE_MIN);
-    if r.bytes < need || r.inodes.is_some_and(|i| i < 16) {
+    if r.bytes.get() < need || r.inodes.is_some_and(|i| i < 16) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::StorageFull,
             format!(
                 "{} bytes and {} inodes free where the snapshots go, a snapshot of {db_len} bytes needs {need}",
-                r.bytes,
+                r.bytes.get(),
                 r.inodes.map_or_else(|| "unknown".to_string(), |i| i.to_string())
             ),
         ));
@@ -920,11 +920,11 @@ fn classify(e: std::io::Error, room: Option<Room>) -> std::io::Error {
         return e;
     }
     match room {
-        Some(r) if r.bytes < META_FREE_MIN || r.inodes == Some(0) => std::io::Error::new(
+        Some(r) if r.bytes.get() < META_FREE_MIN || r.inodes == Some(0) => std::io::Error::new(
             std::io::ErrorKind::StorageFull,
             format!(
                 "{e} ({} bytes and {} inodes free where the snapshots go)",
-                r.bytes,
+                r.bytes.get(),
                 r.inodes
                     .map_or_else(|| "unknown".to_string(), |i| i.to_string())
             ),
@@ -1549,7 +1549,14 @@ mod tests {
         sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
             .await
             .unwrap();
-        let none = |bytes: u64, inodes: Option<u64>| move |_: &Path| Some(Room { bytes, inodes });
+        let none = |bytes: u64, inodes: Option<u64>| {
+            move |_: &Path| {
+                Some(Room {
+                    bytes: azlin_proto::units::ByteSize::new(bytes),
+                    inodes,
+                })
+            }
+        };
         for (what, room_of) in [
             ("no bytes", none(0, Some(1000))),
             ("no inodes", none(100 << 30, Some(0))),
@@ -1575,12 +1582,12 @@ mod tests {
             calls.set(calls.get() + 1);
             Some(if calls.get() == 1 {
                 Room {
-                    bytes: 100 << 30,
+                    bytes: azlin_proto::units::ByteSize::new(100 << 30),
                     inodes: Some(1_000_000),
                 }
             } else {
                 Room {
-                    bytes: 0,
+                    bytes: azlin_proto::units::ByteSize::new(0),
                     inodes: Some(1_000_000),
                 }
             })
@@ -1594,7 +1601,7 @@ mod tests {
         // the same failure with room left stays an error that stops the core
         let roomy = |_: &Path| {
             Some(Room {
-                bytes: 100 << 30,
+                bytes: azlin_proto::units::ByteSize::new(100 << 30),
                 inodes: Some(1_000_000),
             })
         };
