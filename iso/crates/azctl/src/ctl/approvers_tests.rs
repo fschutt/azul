@@ -576,3 +576,24 @@ fn c1_12_a_pairing_joins_the_stored_ones_or_is_refused_never_replacing_them() {
     assert_eq!(store.held(PHONES).as_deref(), Some("{not json"));
     assert_eq!(store.writes(), writes);
 }
+
+/// ARCH29 C4 (W4b): this computer's name is written after a strict read of its entry: a keychain
+/// that cannot read it keeps the name it holds (the blind `set` wrote over it).
+#[test]
+fn arch29_c4_a_name_is_written_only_after_the_keychain_read_its_entry() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    use super::super::keychain::KeyStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    store.set(NAME, "Old name").unwrap();
+    store.lock_up_item(Some(NAME));
+    let writes = store.writes();
+    let e = set_name("New name").expect_err("the entry did not read");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(store.held(NAME).as_deref(), Some("Old name"));
+    assert_eq!(store.writes(), writes);
+    store.lock_up_item(None);
+    set_name("New name").unwrap();
+    assert_eq!(store.held(NAME).as_deref(), Some("New name"));
+}

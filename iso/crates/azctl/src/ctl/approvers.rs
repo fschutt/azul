@@ -200,23 +200,19 @@ pub enum ApproverOutcome {
 /// stored would leave every paired phone dialling a key this computer no longer has (C1-12). A
 /// stored value that does not read as a key is kept as it is.
 pub fn endpoint_key() -> anyhow::Result<Secret32> {
-    match super::keychain::read(ENDPOINT_KEY) {
-        Read::Found(v) => Secret32::from_b64url(v.trim()).ok_or_else(|| {
+    match super::keychain::seen(ENDPOINT_KEY, "this computer's pairing key")? {
+        super::keychain::Seen::Found(v, _) => Secret32::from_b64url(v.trim()).ok_or_else(|| {
             anyhow::anyhow!(
                 "this computer's pairing key in the keychain does not read as a key: it is kept as it is, nothing was changed"
             )
         }),
-        Read::Absent => {
+        super::keychain::Seen::Absent(none) => {
             let k = Secret32::random();
-            super::keychain::set(ENDPOINT_KEY, &k.to_b64url()).map_err(|e| {
+            super::keychain::create(none, ENDPOINT_KEY, &k.to_b64url()).map_err(|e| {
                 anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}")
             })?;
             Ok(k)
         }
-        Read::Failed(why) => Err(super::keychain::not_read(
-            "this computer's pairing key",
-            &why,
-        )),
     }
 }
 
@@ -281,8 +277,7 @@ pub fn paired() -> Vec<PairedPhone> {
 }
 
 fn save_paired(phones: &[PairedPhone]) -> anyhow::Result<()> {
-    super::keychain::set(PHONES, &serde_json::to_string(phones)?)
-        .map_err(|e| anyhow::anyhow!("the keychain did not take the paired phones: {e}"))
+    super::keychain::put(PHONES, "the paired phones", &serde_json::to_string(phones)?).map(|_| ())
 }
 
 /// Keeps `phone`, in place of an earlier pairing of the same device.
@@ -311,8 +306,7 @@ pub fn set_name(name: &str) -> anyhow::Result<()> {
     DeviceInfo::asker(name, this_platform())
         .check(false)
         .map_err(|e| out::err(out::USAGE, e.to_string()))?;
-    super::keychain::set(NAME, name)
-        .map_err(|e| anyhow::anyhow!("the keychain did not take this computer's name: {e}"))
+    super::keychain::put(NAME, "this computer's name", name).map(|_| ())
 }
 
 /// `azctl pair`: the code on the terminal, the phone's six digits compared by the person at
