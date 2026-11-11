@@ -1131,7 +1131,8 @@ impl Ops {
             .await?;
         let key_material = r.get("key_material").filter(|k| !k.is_empty());
         // opened only with this keychain's moderation key (RCONTROL17 RC14); never made here
-        let moderation = keychain::get(&secret_name(&self.env, "moderation-key"))
+        // gate:keychain::get_lenient( allow: a display: without the moderation key the report shows no link key, and the key is never made here [X-DELTA-STRUCT-KIT-9]
+        let moderation = keychain::get_lenient(&secret_name(&self.env, "moderation-key"))
             .and_then(|s| azlin_proto::keys::BoxKey::from_b64(&s).ok());
         let link_key = match (key_material, &moderation) {
             (Some(k), Some(m)) => open_link_key(m, k).map(Into::into),

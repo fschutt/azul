@@ -25,19 +25,16 @@
 //! The lenient read has a gate of its own (X-DELTA-STRUCT-KIT-9): `keychain::get(` is `get_lenient`
 //! under its old name, so a caller that has not moved is no annotated exception, and a new creator
 //! that reads with `get` and writes with `put` would have been seen only by the older gate of
-//! custody_tests.rs. Its callers are counted in `iso/gates/keychain_lenient.baseline.tsv` and move
-//! to `get_lenient`, one file per commit, each stating why a failed read may read as none there;
-//! when the last has moved the baseline goes and the gate holds no debt.
+//! custody_tests.rs. Its nine callers were counted in a baseline and moved to `get_lenient`, one
+//! file per commit, each stating why a failed read may read as none there; the baseline is gone
+//! and the gate holds no debt: a new `keychain::get(` fails with its file and line, and the way to
+//! an exception is a `get_lenient` annotation (which the first gate counts).
 
 use azlin_proto::pins::gate::kit::{Debt, Gate};
 use azlin_proto::pins::gate::{Needle, Root};
 
 /// The debt of this gate: a path from the repository's root, one baseline per gate.
 const WRITERS: &str = "iso/gates/keychain_writers.baseline.tsv";
-
-/// The debt of the lenient-read gate: the callers of `keychain::get(` that have not moved to
-/// `get_lenient` yet.
-const LENIENT: &str = "iso/gates/keychain_lenient.baseline.tsv";
 
 /// What the gate looks for, each with a case it must find and one it must not (the kit runs them
 /// through the lexer first: a hit in a comment or a test module is no hit).
@@ -125,11 +122,12 @@ fn lenient_needles() -> Vec<Needle> {
 }
 
 /// X-DELTA-STRUCT-KIT-9: `keychain::get(` is the lenient read under its old name. The gate above
-/// finds only `get_lenient(`, so while `get(` has callers the seal's third leg (a lenient read says
-/// why) is vacuous: the callers are counted here, each moves to `get_lenient` with its reason in the
-/// commit of its file, and a new one fails with its file and line.
+/// finds only `get_lenient(`, so while `get(` had callers the seal's third leg (a lenient read says
+/// why) was vacuous: the nine callers moved to `get_lenient`, each with its reason at the site, and
+/// a new one fails with its file and line. `get` itself stays as the old name until nothing in the
+/// tests calls it either.
 #[test]
-fn x_delta_struct_kit_9_no_lenient_read_of_a_secret_goes_by_its_old_name_or_is_a_baselined_debt() {
+fn x_delta_struct_kit_9_no_lenient_read_of_a_secret_goes_by_its_old_name() {
     Gate {
         name: "a lenient read of a secret by its old name",
         roots: &[Root {
@@ -138,7 +136,7 @@ fn x_delta_struct_kit_9_no_lenient_read_of_a_secret_goes_by_its_old_name_or_is_a
         }],
         needles: lenient_needles(),
         allows: &[],
-        debt: Debt::Baseline(LENIENT),
+        debt: Debt::None,
     }
     .run();
 }
