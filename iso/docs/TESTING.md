@@ -316,6 +316,19 @@ keeps no count a lane types:
   The kit's baseline reads go through it.
 - `kit::Gate { name, roots, needles, allows, debt }.run()` is `gate::Gate` with all of it.
 
+### Fact tests: the reality ledger (ARCH29 C2a)
+
+`facts/REALITY.tsv` is the ledger of claims about systems outside the code (a kernel, a filesystem, a library, a
+provider) that a decision relies on: one row per claim with where the code relies on it, the one command or test
+that asks the real thing, its cost and its status. A fake of an outside system is never the pin of a row (the
+reviewers stated six kernel facts "from memory", and a fake written from the same memory cannot contradict them).
+The rows a plain `cargo test` can ask with the standard library alone are fact tests in
+`azlin-proto/src/tests/facts_tests.rs`: they ask the real `/sys` and `/proc`, fail where the system says no, and are
+asked only on the OS that has it (the rest are listed as not asked there, never counted as passing). The ledger and the
+tests cannot drift apart: `every_fact_names_its_row_and_the_row_names_it` reads the committed ledger and checks that each
+fact is a row and that the row's `pinned_by` names `every_fact_of_this_os_holds`. The Linux facts run in the colima VM
+(`tools/state/tr29/linuxtests.sh`); the rows that need a namespace, root, an account or hardware stay the ledger's `verify` command.
+
 ## CI
 
 azul-apps runs no CI: every suite runs locally, and the repository is pushed only as a backup. The

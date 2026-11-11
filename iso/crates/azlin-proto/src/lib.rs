@@ -114,6 +114,9 @@ mod boundary_tests;
 #[path = "tests/contract_tests.rs"]
 mod contract_tests;
 #[cfg(test)]
+#[path = "tests/facts_tests.rs"]
+mod facts_tests;
+#[cfg(test)]
 #[path = "tests/ingest_tests.rs"]
 mod ingest_tests;
 #[cfg(test)]
