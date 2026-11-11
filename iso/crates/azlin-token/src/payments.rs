@@ -27,8 +27,26 @@ use crate::{
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
 /// read, so an app that crashed before it saved the drive gets it again; purged this many days
-/// after its `day`.
+/// after its `day`. A cash buyer's stays [`CASH_HANDOFF_KEPT_DAYS`] ([`purge_handoffs`]).
 pub const HANDOFF_KEPT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
+
+/// How many times as long a CASH buyer's sealed signup stays as a card payer's (MONEY2-2). A cash
+/// buyer posted the money and went away: the operator activates the checkout when the post is
+/// opened - up to [`cash::EXPIRES_SECS`] (60 days) after the order, whenever that is - and the
+/// buyer's app asks once a day, only while it runs (a holiday, a replaced computer). The approval
+/// nulls the claim key, so the server cannot seal a signup again: a hand-over purged before the app
+/// came for it is a paid drive nobody can open.
+pub const CASH_HANDOFF_FACTOR: u32 = 4;
+
+/// How long a cash buyer's sealed signup stays, from the day of the approval: 120 days.
+pub const CASH_HANDOFF_KEPT_DAYS: azlin_proto::units::Days =
+    azlin_proto::units::Days::new(HANDOFF_KEPT_DAYS.get() * CASH_HANDOFF_FACTOR);
+
+// the hand-over of a cash buyer outlives the order's own wait twice over
+const _: () = assert!(
+    CASH_HANDOFF_KEPT_DAYS.secs().to_i64() >= 2 * cash::EXPIRES_SECS.to_i64(),
+    "a cash buyer's sealed signup must outlive the order's 60 days at least twice"
+);
 
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
@@ -1175,13 +1193,22 @@ pub async fn migrate_handoff<H: HttpPost>(db: &Client<H>) -> Result<bool, HranaE
     Ok(old)
 }
 
-/// Purges the sealed signups older than [`HANDOFF_KEPT_DAYS`] (from `tick`).
+/// Purges the sealed signups older than [`HANDOFF_KEPT_DAYS`], and those of a cash checkout older
+/// than [`CASH_HANDOFF_KEPT_DAYS`] (from `tick`; MONEY2-2: the 30 days of a card payer, whose app
+/// polls within seconds, took a paid cash buyer's drive away).
 pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
     let day = now.div_euclid(86_400);
-    let sql = "delete from signup_handoff where day < ?";
+    let sql = "delete from signup_handoff where day < ? or (day < ? and checkout_id not in (select id from checkouts where method = ?))";
     match svc
         .db
-        .execute(sql, args![day - HANDOFF_KEPT_DAYS.to_i64()])
+        .execute(
+            sql,
+            args![
+                day - CASH_HANDOFF_KEPT_DAYS.to_i64(),
+                day - HANDOFF_KEPT_DAYS.to_i64(),
+                cash::METHOD
+            ],
+        )
         .await
     {
         Ok(_) => {}

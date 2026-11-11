@@ -239,8 +239,13 @@ What the app must know besides the format:
   restart after the refresh, use the saved token, never the polled one or a second claim.
 - **The first credentials are issued for a coarse window** (D37, see REVIEW-2026-10.md F3): they may
   expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
-- **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
-  from before this contract): the app cannot get that drive; say so and offer support.
+- **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, after 120 for
+  a cash checkout - the post and the operator's activation come before the buyer's app does, MONEY2-2 -
+  or a checkout from before this contract): the app cannot get that drive, and nothing on the server
+  can seal it again (the claim key was dropped at the approval). Say so plainly and say what can
+  really be done, since "support can help" names no tool: the operator can refund the payment
+  (`azctl payments refund`, or `azctl payments cash refund` for cash) or hand the buyer a voucher for a
+  new drive (`azctl voucher`).
 - **A refresh without an answer is retried with the same token.** The rotation is the refresh's
   last write: until the token it answered is presented, the token it rotated from refreshes again
   (the answer was lost: no network, a timeout, a 5xx after the rotation) - any number of times.

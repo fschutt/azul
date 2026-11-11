@@ -5396,3 +5396,103 @@ fn x_delta_money2_1_a_failed_debit_whose_read_does_not_answer_is_retried_not_dec
     assert_eq!(status_of(&db).as_deref(), Some("reversed"));
     assert_eq!(reversals_of(&db), [Some("sepa_return".to_string())], "once");
 }
+
+// ---- MONEY2-2: a paid cash buyer's hand-over outlives a card payer's --------------------------------
+
+/// A checkout `ck_routes` paid and approved at `T0` through the production path of its method, on
+/// a database of its own with one pool drive: a card (Stripe's `checkout.session.completed`) or
+/// cash by post (the operator's signed `paid` event on `/v1/webhook/provider`, as `azctl payments
+/// cash activate` posts it, ten days after the order).
+fn approved_at_t0(method: &str) -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
+    let (svc, db) = sqlite_server();
+    pool_slot(&db);
+    if method == "cash" {
+        let (_, public) = azlin_proto::claim::generate();
+        db.exec(&format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_routes', '1TB', 'cash', 12, 5999, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}')",
+            T0 - 10 * 86_400,
+            azlin_proto::b64(&public)
+        ));
+        svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
+        let body = json!({"event": "paid", "event_id": "cash-ck_routes", "created_at": T0,
+                          "checkout_id": "ck_routes", "amount_cents": 5999, "provider_ref": "cash"})
+        .to_string();
+        let sig = crate::payments::webhook_signature("whsec_cash", body.as_bytes());
+        let event = Request {
+            headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+            ..post("/v1/webhook/provider", &body)
+        };
+        let r = ready(svc.handle(event, T0));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+    } else {
+        checkout_row(&db, "pending", false);
+        let r = ready(svc.handle(
+            stripe_event("evt_paid", "checkout.session.completed", completed()),
+            T0,
+        ));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+    }
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "{method}: setup"
+    );
+    (svc, db)
+}
+
+/// What a poll of `ck_routes` `days` days after the approval answers: its status and whether the
+/// sealed signup is still there.
+fn poll_after(svc: &Service<crate::sqlite_db::Sqlite>, days: i64) -> (String, bool) {
+    let at = T0 + days * 86_400;
+    ready(crate::payments::purge_handoffs(svc, at));
+    let r = ready(svc.handle(get("/v1/checkout/ck_routes", ""), at));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let body = body_of(&r);
+    (
+        body["status"].as_str().unwrap_or("").to_string(),
+        body["sealed_signup"].is_string(),
+    )
+}
+
+/// MONEY2-2 (the old code: every sealed signup was purged 30 days after the approval's day): a
+/// buyer posts cash and goes away, the operator opens the post and activates the checkout, and the
+/// buyer's app is not run for a month (a holiday, a replaced computer). The approval nulled the
+/// claim key, so nothing can seal the signup again: purged on day 31 the drive was orphaned. The
+/// tick's `purge_handoffs` keeps a cash buyer's signup for 120 days from the approval, and a card
+/// payer's - whose app polls within seconds - still goes after 30.
+#[test]
+fn x_delta_money2_2_a_paid_cash_buyer_s_signup_is_kept_past_the_card_payer_s_thirty_days() {
+    let (svc, _) = approved_at_t0("cash");
+    assert_eq!(
+        poll_after(&svc, 30),
+        ("approved".to_string(), true),
+        "day 30"
+    );
+    assert_eq!(
+        poll_after(&svc, 31),
+        ("approved".to_string(), true),
+        "day 31: a paid cash buyer's drive was purged"
+    );
+    assert_eq!(
+        poll_after(&svc, 120),
+        ("approved".to_string(), true),
+        "day 120"
+    );
+    assert_eq!(
+        poll_after(&svc, 121),
+        ("approved".to_string(), false),
+        "past its own period the signup goes too"
+    );
+    // the control: a card payer's signup is purged after 30 days, as before
+    let (svc, _) = approved_at_t0("card");
+    assert_eq!(
+        poll_after(&svc, 30),
+        ("approved".to_string(), true),
+        "card, day 30"
+    );
+    assert_eq!(
+        poll_after(&svc, 31),
+        ("approved".to_string(), false),
+        "card, day 31"
+    );
+}
