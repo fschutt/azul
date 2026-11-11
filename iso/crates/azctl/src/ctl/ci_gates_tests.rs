@@ -575,6 +575,16 @@ const ALL_UNCHECKED: &[(&str, &str, &str)] = &[
         "EventKind",
         "the macro writes the enum and its ALL from one table: complete by construction",
     ),
+    (
+        "iso/crates/azlin-proto/src/admin_doc.rs",
+        "Route",
+        "the macro writes the enum and its ALL from one table: complete by construction",
+    ),
+    (
+        "iso/crates/azlin-proto/src/authority.rs",
+        "Verb",
+        "the set of all four verbs as one bit set (Verb::ALL = READ | ADD | UPDATE | DELETE), no enum",
+    ),
 ];
 
 /// The lines of `code` (a file's `gate::code`) where an `ALL` leaves out a variant of that file's
