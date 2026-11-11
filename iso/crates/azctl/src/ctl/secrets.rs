@@ -275,19 +275,23 @@ pub struct SecretsInit {
     pub recovery: Option<RecoveryKey>,
 }
 
+/// The age identity a keychain entry holds.
+///
+/// # Errors
+/// The entry does not read as an age identity.
+fn parse_identity(s: &str) -> anyhow::Result<age::x25519::Identity> {
+    s.trim()
+        .parse::<age::x25519::Identity>()
+        .map_err(|e| anyhow::anyhow!("the age identity in the keychain: {e}"))
+}
+
 /// The identity in the keychain: none when the keychain holds none (and only then is a new one
 /// made).
 ///
 /// # Errors
 /// A keychain that could not be read; one that does not read as an age identity.
 fn stored_identity() -> anyhow::Result<Option<age::x25519::Identity>> {
-    read_identity()?
-        .map(|s| {
-            s.trim()
-                .parse::<age::x25519::Identity>()
-                .map_err(|e| anyhow::anyhow!("the age identity in the keychain: {e}"))
-        })
-        .transpose()
+    read_identity()?.map(|s| parse_identity(&s)).transpose()
 }
 
 /// `azctl secrets init [--local] --dry-run`: which identity and which repo, nothing made.
@@ -355,13 +359,21 @@ fn recovery_key(id: &age::x25519::Identity) -> RecoveryKey {
 /// confirmed): the next `secrets init` does not hand it out again.
 ///
 /// # Errors
-/// The keychain did not take the removal: the key is handed out once more by the next run.
+/// The keychain could not be read, or did not take the removal: the note stays and the key is
+/// handed out once more by the next run.
 pub fn recovery_handed_over() -> anyhow::Result<()> {
-    keychain::delete(RECOVERY_PENDING).map_err(|e| {
-        anyhow::anyhow!(
-            "keychain: the note that the recovery key was not handed over stays ({e}): the next `secrets init` shows the key again"
-        )
-    })
+    // a removal names what it removes: the note is read first
+    match keychain::seen(
+        RECOVERY_PENDING,
+        "the note that the recovery key was not handed over",
+    )? {
+        keychain::Seen::Found(_, note) => keychain::remove(&note).map_err(|e| {
+            anyhow::anyhow!(
+                "keychain: the note that the recovery key was not handed over stays ({e}): the next `secrets init` shows the key again"
+            )
+        }),
+        keychain::Seen::Absent(_) => Ok(()),
+    }
 }
 
 /// `azctl secrets init [--local]`: the age identity (in the keychain; a new one's private key
@@ -375,19 +387,26 @@ pub fn recovery_handed_over() -> anyhow::Result<()> {
 /// store threw away).
 pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
     let mut progress = out::Progress::new();
-    let id = match stored_identity()? {
-        Some(id) => {
+    let id = match keychain::seen(IDENTITY_SECRET, "the age identity")? {
+        keychain::Seen::Found(stored, _) => {
+            let id = parse_identity(&stored)?;
             say!(
                 "age identity already in the keychain (public key {})",
                 id.to_public()
             );
             id
         }
-        None => {
+        keychain::Seen::Absent(none) => {
             let id = age::x25519::Identity::generate();
             let secret = id.to_string();
-            keychain::set(RECOVERY_PENDING, "1").map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-            keychain::set(IDENTITY_SECRET, secret.expose_secret())
+            // the note first (a stop between the two leaves a note and no identity), each of the
+            // two written after a strict read of its own entry
+            keychain::put(
+                RECOVERY_PENDING,
+                "the note that the recovery key was not handed over",
+                "1",
+            )?;
+            keychain::create(none, IDENTITY_SECRET, secret.expose_secret())
                 .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
             say!("new age identity stored in the keychain");
             id
@@ -2129,7 +2148,7 @@ async fn rotate_held(
             &config::secret_name(env, "token-master"),
             &masters_after(&next, current),
         )?;
-        let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
+        drop_pending_master(env);
     }
     if let Some(w) = ctl
         .log_done("ctl", "secrets-rotate", Some("token-master"))
@@ -2165,9 +2184,25 @@ fn masters_after(next: &MasterKey, current: &MasterKey) -> String {
     }
 }
 
-/// `value` into the keychain as `name`.
+/// `value` into the keychain as `name`, after a strict read of it: a keychain that cannot say
+/// stops the step with nothing written.
 fn keep(name: &str, value: &str) -> anyhow::Result<()> {
-    keychain::set(name, value).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    keychain::put(name, &format!("the secret {name}"), value).map(|_| ())
+}
+
+/// The note of a rotation that is over goes (`<env>/token-master-next`): the pending master is read
+/// first, and a keychain that cannot say, or will not take the removal, leaves it (said).
+fn drop_pending_master(env: &str) {
+    let name = config::secret_name(env, "token-master-next");
+    match keychain::seen(&name, "the pending token master") {
+        Ok(keychain::Seen::Found(_, pending)) => {
+            if let Err(e) = keychain::remove(&pending) {
+                say!("the pending token master stays in the keychain ({e})");
+            }
+        }
+        Ok(keychain::Seen::Absent(_)) => {}
+        Err(e) => say!("the pending token master stays in the keychain ({e:#})"),
+    }
 }
 
 /// Whether `m` is a generation `master_generations` names, with its key.
@@ -2286,7 +2321,7 @@ async fn finish_held(
         &config::secret_name(env, "token-master"),
         &masters_after(next, current),
     )?;
-    let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
+    drop_pending_master(env);
     Ok(late.left + late.token_rows.left)
 }
 
@@ -3798,5 +3833,29 @@ mod tests {
             "{doc}"
         );
         assert!(!out.contains("whsec_1"), "never a value: {out}");
+    }
+
+    /// ARCH29 C4 (W4b): `recovery_handed_over` removes the note through the proof of what it read: a
+    /// keychain that cannot read it keeps the note (the key is handed out again), where the blind
+    /// delete removed it whatever the keychain said.
+    #[test]
+    fn arch29_c4_the_recovery_note_is_removed_only_after_it_was_read() {
+        use super::super::keychain::tests::{run_with, Counting, LOCKED};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Counting::default());
+        let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("a new identity and its note");
+        assert!(store.held(RECOVERY_PENDING).is_some(), "the note is kept");
+        store.lock_up_item(Some(RECOVERY_PENDING));
+        let e = recovery_handed_over().expect_err("the note did not read");
+        assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+        assert!(
+            store.held(RECOVERY_PENDING).is_some(),
+            "the note stays, so the key is handed out again"
+        );
+        store.lock_up_item(None);
+        recovery_handed_over().expect("handed over");
+        assert!(store.held(RECOVERY_PENDING).is_none());
     }
 }
