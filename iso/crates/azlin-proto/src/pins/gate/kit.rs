@@ -17,7 +17,8 @@
 //!   needle, which the kit can lower and cannot raise; git is the ratchet.
 //! - [`judgement`]: [`judge`] takes the hits with their annotations, the old API's allowances and
 //!   the [`Debt`], and answers with the findings; [`Gate::run`] is the whole gate. `GATE_BASELINE=
-//!   write` lowers the baselines that fell, `=init` creates one, both on a clean tree only.
+//!   write` lowers the baselines that fell, `=init` creates one, both on a clean tree only;
+//!   `GATE_SLACK=fail` makes a baseline row above the code a finding ([`Slack`]).
 
 pub mod annotation;
 pub mod baseline;
@@ -30,4 +31,6 @@ pub use annotation::{
 };
 pub use baseline::{Delta, Table};
 pub use committed::{changed, lookup, lookup_in, Committed, Lookup, Source};
-pub use judgement::{judge, judge_in, verdict, Debt, Gate, Mode, Verdict, ENV};
+pub use judgement::{
+    judge, judge_in, judge_with, verdict, Debt, Gate, Mode, Slack, Verdict, ENV, SLACK_ENV,
+};

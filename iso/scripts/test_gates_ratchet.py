@@ -340,6 +340,14 @@ class Wiring(unittest.TestCase):
         ratchet = sh.index("python3 scripts/gates_ratchet.py")
         self.assertFalse("\nfi\n" in sh[guard:ratchet], "the ratchet is after the end of the --tests block")
 
+    def test_ci_local_tests_sets_gate_slack_fail_for_the_cargo_tests(self):
+        """X-DELTA-STRUCT-KIT-10: a row above the code is a finding only where this is set."""
+        sh = CI_LOCAL.read_text()
+        export = 'if [ "$tests" = 1 ]; then export GATE_SLACK="${GATE_SLACK:-fail}"; fi'
+        self.assertTrue(export in sh, "ci-local.sh --tests does not export GATE_SLACK=fail")
+        # before the first cargo test it runs
+        self.assertLess(sh.index(export), sh.index("test -p"), "GATE_SLACK is set after the tests start")
+
     def test_ci_local_says_not_run_and_not_ok_when_no_green_tag_exists_yet(self):
         sh = CI_LOCAL.read_text()
         self.assertTrue("gates-green-" in sh, "ci-local.sh names no gates-green tag")

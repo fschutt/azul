@@ -13,6 +13,8 @@
 #                                            tag gates-green-<date> (the coordinator tags a green run of the suites; no tag
 #                                            yet: the work tree against HEAD). A new baseline file fails unless
 #                                            --allow-new-baseline names it (the commit that made it says why).
+#                                            GATE_SLACK=fail is set for those tests: a baseline row above the code is a
+#                                            finding that names the command that lowers it, not a note on stderr.
 #   iso/scripts/ci-local.sh --allow-new-baseline PATH   the baseline file PATH (from the repository's root) is new since
 #                                            the tag and may stand; repeatable
 #   iso/scripts/ci-local.sh --supply-chain   also the supply-chain gates (AZ_SC_REQUIRE=1 run_all.sh; needs the tools)
@@ -47,11 +49,16 @@ while [ $# -gt 0 ]; do
     --allow-new-baseline) allow_new+=("${2:?--allow-new-baseline PATH}"); shift ;;
     --supply-chain) supply=1 ;;
     --fuzz) fuzz=1 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
+
+# a baseline row above what the code holds is a finding in a run of the tests (X-DELTA-STRUCT-KIT-10: it is a note on
+# stderr that a passing test never shows, and the headroom takes the next site of that file); the kit names the command
+# that lowers the row. Locally, without --tests, it stays a note.
+if [ "$tests" = 1 ]; then export GATE_SLACK="${GATE_SLACK:-fail}"; fi
 
 ok=()
 failed=()

@@ -276,6 +276,12 @@ keeps no count a lane types:
   Both refuse unless every file the gate read, and the baseline, equal the last commit, where CI runs
   (`CI`/`AZ_CI`) and outside a git work tree: a baseline records committed code, never a neighbour's half-edit.
   The coordinator's refresh after a run is `GATE_BASELINE=write cargo test ...` on a clean tree, one commit.
+- **A row above the code** (a site was fixed and its baseline not lowered) is a note on stderr that a passing
+  test never shows, and its headroom would take the next site of the same file and needle unseen.
+  `GATE_SLACK=fail` (set by `ci-local.sh --tests` and by the coordinator's RUN) makes each such row a finding
+  that names the command that lowers it (`GATE_BASELINE=write cargo test -p <crate> --lib <the gate's test>` on
+  a clean tree, then commit the baseline); without it, locally, it stays a note, so a lane is not stopped by a
+  neighbour's fix. Any other word is an error. `Slack`, `judge_with`.
 - **The ratchet is git**: `python3 scripts/gates_ratchet.py <last-green-tag>` (from `iso/`) compares every
   tracked `*.baseline.tsv` with its copy at the tag and fails on
   - a row that rose (`ROSE`) or a row that is new in a baseline that existed (`NEW ROW`);

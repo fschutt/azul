@@ -19,6 +19,12 @@
 //! the gate read, or the baseline, differs from the last commit ([`changed`]), where CI runs (`CI`
 //! or `AZ_CI`), and outside a git work tree. The judgement reads the baseline as the last commit
 //! holds it ([`lookup_in`]), so a half-edited baseline of another lane never moves a verdict.
+//!
+//! A row that is above what the code holds (a site was fixed and the baseline not lowered) is a
+//! note on stderr, which a passing `cargo test` never shows, and leaves headroom that a new site
+//! in the same file and needle then fills unseen. `GATE_SLACK=fail` ([`Slack`]; `ci-local.sh
+//! --tests` and the coordinator's RUN set it) makes each such row a finding that names the command
+//! that lowers it; locally it stays a note, so a lane is not stopped by a neighbour's fix.
 
 use std::path::Path;
 
@@ -30,6 +36,9 @@ use crate::pins::in_ci;
 
 /// The environment switch that writes baselines: `write` or `init`.
 pub const ENV: &str = "GATE_BASELINE";
+
+/// The environment switch that makes a baseline row above the code a finding: `fail`.
+pub const SLACK_ENV: &str = "GATE_SLACK";
 
 /// The debt a gate carries beside its annotations and allowances.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +96,41 @@ impl Mode {
         let ci = get("CI")?;
         let az_ci = get("AZ_CI")?;
         Mode::parse(var.as_deref(), ci.as_deref(), az_ci.as_deref())
+    }
+}
+
+/// What a baseline row that is above what the code holds means to this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slack {
+    /// A note on stderr (the local default: a lane that is not the one that fixed the site is not
+    /// stopped by it).
+    Note,
+    /// A finding that names the command that lowers the row (`GATE_SLACK=fail`).
+    Fail,
+}
+
+impl Slack {
+    /// The mode of the variable `GATE_SLACK`: unset or empty is a note, `fail` is a finding, any
+    /// other word is an error (a misspelt switch must not read as the default).
+    pub fn parse(var: Option<&str>) -> Result<Slack, String> {
+        match var {
+            None | Some("") => Ok(Slack::Note),
+            Some("fail") => Ok(Slack::Fail),
+            Some(other) => Err(format!(
+                "{SLACK_ENV}={other}: the word is `fail` (a baseline row above the code is a finding); unset it for a note"
+            )),
+        }
+    }
+
+    /// [`Slack::parse`] of this process's environment.
+    pub fn from_env() -> Result<Slack, String> {
+        match std::env::var(SLACK_ENV) {
+            Ok(v) => Slack::parse(Some(&v)),
+            Err(std::env::VarError::NotPresent) => Slack::parse(None),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err(format!("{SLACK_ENV} is not valid Unicode"))
+            }
+        }
     }
 }
 
@@ -185,13 +229,54 @@ fn write_file(root: &Path, rel: &str, table: &Table) -> Result<(), String> {
     std::fs::write(&path, table.render()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The verdict of a gate that holds a baseline: its notes are printed, its findings returned.
-fn finish(reading: &Reading, allows: &[Allow], table: Option<&Table>) -> Vec<String> {
+/// The command that lowers the baseline `path` for the gate that is running: its test, in its
+/// crate (cargo sets `CARGO_PKG_NAME`, and libtest names a test's thread by its path), with the
+/// switch that writes it. What is not known is said in angle brackets.
+fn lowering_command(path: &str) -> String {
+    let pkg = match std::env::var("CARGO_PKG_NAME") {
+        Ok(name) if !name.is_empty() => name,
+        // not run by cargo: the words say what goes there
+        Ok(_) | Err(_) => "<the gate's crate>".to_string(),
+    };
+    let test = match std::thread::current().name() {
+        Some(name) if name != "main" => name.to_string(),
+        // `--test-threads=1` runs on the main thread: no name to filter by
+        Some(_) | None => "<this gate's test>".to_string(),
+    };
+    format!(
+        "{ENV}=write cargo test -p {pkg} --lib {test} (on a clean tree; it rewrites {path}, then commit it)"
+    )
+}
+
+/// The finding for a baseline row above the code under `GATE_SLACK=fail`: the note, why it is
+/// one, and the command that lowers it.
+fn slack_finding(note: &str, path: &str) -> String {
+    format!(
+        "{note}; {SLACK_ENV}=fail: the row is above the code, so the next site added to that file and needle fits in the headroom unseen. Lower it: {}",
+        lowering_command(path)
+    )
+}
+
+/// The verdict of a gate that holds a baseline (`path`): its slack rows are notes on stderr, or
+/// findings under `GATE_SLACK=fail`; its findings returned.
+fn finish(
+    reading: &Reading,
+    allows: &[Allow],
+    table: Option<&Table>,
+    path: &str,
+    slack: Slack,
+) -> Vec<String> {
     let v = verdict(reading, allows, table);
-    for note in &v.slack {
-        eprintln!("note: {note}");
+    let mut findings = v.findings;
+    match slack {
+        Slack::Note => {
+            for note in &v.slack {
+                eprintln!("note: {note}");
+            }
+        }
+        Slack::Fail => findings.extend(v.slack.iter().map(|note| slack_finding(note, path))),
     }
-    v.findings
+    findings
 }
 
 /// `GATE_BASELINE=write`: the rows that fell, lowered, in the file.
@@ -267,13 +352,27 @@ fn create(root: &Path, reading: &Reading, allows: &[Allow], path: &str) -> Vec<S
     }
 }
 
-/// [`judge`] with its surroundings given: the repository's `root` and the `mode` of the run.
+/// [`judge`] with its surroundings given: the repository's `root` and the `mode` of the run; a
+/// baseline row above the code is a note ([`Slack::Note`]).
 pub fn judge_in(
     root: &Path,
     reading: &Reading,
     allows: &[Allow],
     debt: Debt,
     mode: Result<Mode, String>,
+) -> Vec<String> {
+    judge_with(root, reading, allows, debt, mode, Ok(Slack::Note))
+}
+
+/// [`judge_in`] with the `slack` of the run given too (`Err`: `GATE_SLACK` named a word that is
+/// none, which fails a gate that holds a baseline, as a bad `mode` does).
+pub fn judge_with(
+    root: &Path,
+    reading: &Reading,
+    allows: &[Allow],
+    debt: Debt,
+    mode: Result<Mode, String>,
+    slack: Result<Slack, String>,
 ) -> Vec<String> {
     let Debt::Baseline(path) = debt else {
         return verdict(reading, allows, None).findings;
@@ -285,6 +384,10 @@ pub fn judge_in(
         Ok(mode) => mode,
         Err(why) => return vec![why],
     };
+    let slack = match slack {
+        Ok(slack) => slack,
+        Err(why) => return vec![why],
+    };
     let stored = match lookup_in(root, path) {
         Lookup::Found(Committed { text, .. }) => match Table::parse(&text) {
             Ok(table) => Some(table),
@@ -294,7 +397,7 @@ pub fn judge_in(
         Lookup::Failed(why) => return vec![format!("{path}: cannot be read: {why}")],
     };
     match (mode, stored) {
-        (Mode::Judge, Some(table)) => finish(reading, allows, Some(&table)),
+        (Mode::Judge, Some(table)) => finish(reading, allows, Some(&table), path, slack),
         (Mode::Judge, None) => {
             let mut out = vec![format!(
                 "{path}: the baseline does not exist; `{ENV}=init` creates it from the code as it stands (on a clean tree; the commit says how many hits and why)"
@@ -314,9 +417,17 @@ pub fn judge_in(
 }
 
 /// The findings of a gate of the kit: empty, it holds. The repository's root is
-/// [`repo`], the mode that of the environment ([`Mode::from_env`]).
+/// [`repo`], the mode and the slack are those of the environment ([`Mode::from_env`],
+/// [`Slack::from_env`]).
 pub fn judge(reading: &Reading, allows: &[Allow], debt: Debt) -> Vec<String> {
-    judge_in(&repo(), reading, allows, debt, Mode::from_env())
+    judge_with(
+        &repo(),
+        reading,
+        allows,
+        debt,
+        Mode::from_env(),
+        Slack::from_env(),
+    )
 }
 
 /// A gate of the kit: where it reads, what it looks for, where that may stand and what debt it
@@ -829,5 +940,98 @@ mod tests {
         // a gate with no debt ignores the switch
         let out = judge_in(&repo.root, &r, &[], Debt::None, Err("bogus".to_string()));
         assert_eq!(out.len(), 1, "the bare hit only: {out:?}");
+    }
+
+    #[test]
+    fn the_slack_of_the_environment_is_a_truth_table() {
+        assert_eq!(Slack::parse(None), Ok(Slack::Note));
+        assert_eq!(Slack::parse(Some("")), Ok(Slack::Note));
+        assert_eq!(Slack::parse(Some("fail")), Ok(Slack::Fail));
+        // a misspelt switch is no note: it names the word that is
+        for word in ["1", "true", "Fail", "fail "] {
+            let err = Slack::parse(Some(word)).unwrap_err();
+            assert!(
+                err.contains("`fail`") && err.contains(SLACK_ENV),
+                "{word:?}: {err}"
+            );
+        }
+    }
+
+    /// X-DELTA-STRUCT-KIT-10. With `Allow::exactly` one site fewer than the count was a failure, so
+    /// the commit that fixed a site lowered the number; with a baseline the same fall was a line on
+    /// stderr that a passing `cargo test` never shows, and the headroom took the next site of the
+    /// same file and needle. The code before this had no finding here at all, whatever the switch.
+    #[test]
+    fn x_delta_struct_kit_10_a_row_above_the_code_is_a_note_locally_and_a_finding_under_gate_slack_fail(
+    ) {
+        let repo = repo_with(&[("setup.rs", "secrets::set(", 4)]);
+        let sites = |n: usize| {
+            reading(
+                (1..=n)
+                    .map(|line| bare_site("setup.rs", line, "secrets::set("))
+                    .collect(),
+            )
+        };
+        let run = |r: &Reading, slack: Result<Slack, String>| {
+            judge_with(
+                &repo.root,
+                r,
+                &[],
+                Debt::Baseline(BASELINE),
+                Ok(Mode::Judge),
+                slack,
+            )
+        };
+        // one of the four sites was fixed and nobody ran GATE_BASELINE=write: locally a note ...
+        assert!(run(&sites(3), Ok(Slack::Note)).is_empty(), "locally a note");
+        // ... and a finding under GATE_SLACK=fail, with the row, the command and the file it rewrites
+        let out = run(&sites(3), Ok(Slack::Fail));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(
+            out[0].contains("setup.rs: 3 x secrets::set( where the baseline holds 4"),
+            "{out:?}"
+        );
+        assert!(
+            out[0].contains("GATE_BASELINE=write cargo test -p") && out[0].contains(BASELINE),
+            "{out:?}"
+        );
+        // a count at its row is no slack, and a rise is the finding it always was
+        assert!(run(&sites(4), Ok(Slack::Fail)).is_empty());
+        let out = run(&sites(5), Ok(Slack::Fail));
+        assert!(
+            out.iter()
+                .any(|f| f.contains("5 x secrets::set( where the baseline holds 4")),
+            "{out:?}"
+        );
+        // a word that is none fails a gate that holds a baseline, and a gate with no debt ignores it
+        let out = run(&sites(4), Err("GATE_SLACK=bogus".to_string()));
+        assert_eq!(out, vec!["GATE_SLACK=bogus".to_string()]);
+        let out = judge_with(
+            &repo.root,
+            &sites(1),
+            &[],
+            Debt::None,
+            Ok(Mode::Judge),
+            Err("GATE_SLACK=bogus".to_string()),
+        );
+        assert_eq!(out.len(), 1, "the bare hit only: {out:?}");
+    }
+
+    /// `GATE_SLACK=fail` does not touch the writer: `GATE_BASELINE=write` is how a row is lowered
+    /// and must still lower it under the switch.
+    #[test]
+    fn write_still_lowers_a_row_under_gate_slack_fail() {
+        let repo = repo_with(&[("a.rs", "x(", 3)]);
+        let r = reading(vec![bare_site("a.rs", 1, "x("), bare_site("a.rs", 2, "x(")]);
+        let out = judge_with(
+            &repo.root,
+            &r,
+            &[],
+            Debt::Baseline(BASELINE),
+            Ok(Mode::Write),
+            Ok(Slack::Fail),
+        );
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(on_disk(&repo), table(&[("a.rs", "x(", 2)]).render());
     }
 }
