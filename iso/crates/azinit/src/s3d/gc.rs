@@ -594,9 +594,18 @@ pub async fn gc_loop(node: Arc<Node>) {
     // the file can be 40 MB: read off the runtime's workers
     let mut done = {
         let path = done_file.clone();
-        tokio::task::spawn_blocking(move || load_done(&path))
-            .await
-            .unwrap_or_default()
+        match tokio::task::spawn_blocking(move || load_done(&path)).await {
+            Ok(done) => done,
+            // the read panicked: looking at every queued chunk again drops nothing twice, but the
+            // operator's log says it happened
+            Err(e) => {
+                log::warn!(
+                    target: "azlin::gc",
+                    "the file of dropped chunks could not be read ({e}): every queued chunk is looked at again"
+                );
+                Dropped::default()
+            }
+        }
     };
     let mut saved_generation = done.generation();
     let mut saved_at = 0i64;
