@@ -73,7 +73,9 @@ pub fn observed() -> Observed {
 #[derive(Debug, Clone, Copy)]
 pub struct Probe {
     pub addr: std::net::SocketAddr,
-    pub node_key: [u8; 32],
+    /// The node's identity PUBLIC key (the verifying half of its seed): the key the admin
+    /// certificate must carry. It is no secret, so it is no `Secret`.
+    pub public_key: [u8; 32],
 }
 
 impl Probe {
@@ -88,7 +90,7 @@ impl Probe {
             .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
         Probe {
             addr: (ip, n.ports.admin).into(),
-            node_key: n.seed.identity().verifying_key().to_bytes(),
+            public_key: n.seed.identity().verifying_key().to_bytes(),
         }
     }
 }
@@ -97,7 +99,7 @@ impl Probe {
 /// there is no HTTP answer (3 s to connect, 5 s per read or write). The liveness probe counts any
 /// answer as alive; the health poller needs a 200.
 pub fn http_status(p: Probe) -> Option<u16> {
-    crate::s3d::cluster::tls::probe_admin_status(p.addr, p.node_key)
+    crate::s3d::cluster::tls::probe_admin_status(p.addr, p.public_key)
 }
 
 pub fn health_ok(p: Probe) -> bool {
@@ -191,7 +193,7 @@ mod tests {
         let key = node("").seed.identity().verifying_key().to_bytes();
         let p = Probe::of(&node(""));
         assert_eq!(p.addr, "127.0.0.1:9100".parse().unwrap());
-        assert_eq!(p.node_key, key);
+        assert_eq!(p.public_key, key);
         assert_eq!(
             Probe::of(&node("bind = \"10.0.0.5\"\n")).addr,
             "10.0.0.5:9100".parse().unwrap()
@@ -225,7 +227,7 @@ mod tests {
         });
         let probe = Probe {
             addr,
-            node_key: id.verifying_key().to_bytes(),
+            public_key: id.verifying_key().to_bytes(),
         };
         (rt, waiting, probe)
     }

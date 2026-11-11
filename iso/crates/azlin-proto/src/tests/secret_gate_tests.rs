@@ -117,6 +117,12 @@ const NOT_SECRETS: &[(&str, &str, &str, &str)] = &[
         "the pinned public key of a node's admin certificate",
     ),
     (
+        "iso/crates/azinit/src/contract/requests.rs",
+        "InitRequest::Rescan",
+        "token",
+        "the number s3d makes for one rescan request and init writes back into the blank list that answers it: it names the request and opens nothing",
+    ),
+    (
         "iso/crates/azinit/src/s3d/pg/plan.rs",
         "View",
         "key",
