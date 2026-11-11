@@ -752,9 +752,10 @@ pub async fn push_secrets(
         "the secrets store holds no secret for {}",
         worker.name()
     );
-    secrets::push(cfg, env, worker.target(), false).await?;
+    let pushed = secrets::push(cfg, env, worker.target(), false).await?;
     a.finish(json!({ "sent": a.steps.len() }));
-    Ok(a)
+    // a push that skipped a secret finished, but not whole: the same decision as `secrets push`
+    Ok(if pushed.whole() { a } else { a.degraded() })
 }
 
 /// Uploads the build in `bundle` (else the checkout's own) as `worker` of `env` with its settings,

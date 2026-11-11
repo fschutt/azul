@@ -1077,7 +1077,9 @@ pub fn turso_platform(cfg: &CtlConfig, env: &str) -> Option<azlin_token::upkeep:
 pub async fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::Result<()> {
     let target = push_target("token-server")
         .ok_or_else(|| anyhow::anyhow!("no push target token-server"))?;
-    push(cfg, env, target, dry_run).await
+    // the rotation needs its own secret sent, not every optional one of the Worker: what was
+    // skipped is said by `push`
+    push(cfg, env, target, dry_run).await.map(|_| ())
 }
 
 /// The `wrangler.toml` of the Worker in `iso/azworker/<worker>/`, built into azctl so a push
@@ -1113,18 +1115,74 @@ pub fn worker_script(worker: &str, env: &str) -> anyhow::Result<String> {
         })
 }
 
+/// What a push of one Worker's secrets did (X-DELTA-OPS-CMD-23): which it sent, and which the
+/// store holds no value for. Names only, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pushed {
+    /// The Worker script the secrets went to.
+    pub script: String,
+    /// The secrets file of the push (`token-server`), under `<env>/`.
+    pub file: String,
+    /// The Worker secrets sent (a plan: the ones it would send).
+    pub sent: Vec<String>,
+    /// The Worker secrets the store holds no value for: not sent.
+    pub skipped: Vec<String>,
+}
+
+impl Pushed {
+    /// Whether the push covered every secret of its target. A run that skipped one finished, but
+    /// not whole: it exits 1 ([`Action::degraded`]). The one decision for the command line's
+    /// `secrets push` and the window's `golive worker push`.
+    #[must_use]
+    pub fn whole(&self) -> bool {
+        self.skipped.is_empty()
+    }
+
+    /// The document `secrets push` answers with: what it sends as its steps, what it skipped as
+    /// one warning. A plan stays a plan (exit 0, what it would skip is a warning); a run that
+    /// skipped a secret is degraded.
+    #[must_use]
+    pub fn action(&self, env: &str, dry_run: bool) -> Action {
+        let mut a = Action::new(
+            "secrets push",
+            dry_run,
+            format!(
+                "send {} secret(s) of {env}/{}.yaml to the Worker {}",
+                self.sent.len(),
+                self.file,
+                self.script
+            ),
+        );
+        a.steps = self.sent.iter().map(|v| format!("send {v}")).collect();
+        if !self.whole() {
+            a.warnings.push(format!(
+                "not set in {env}/{}.yaml, not sent: {}",
+                self.file,
+                self.skipped.join(", ")
+            ));
+        }
+        a.details = json!({ "script": self.script, "sent": self.sent, "skipped": self.skipped });
+        a.finish(json!({ "sent": self.sent.len(), "skipped": self.skipped.len() }));
+        if self.whole() || dry_run {
+            a
+        } else {
+            a.degraded()
+        }
+    }
+}
+
 /// `azctl secrets push <target> --env <env>`: each secret of `target` from `<env>/<file>.yaml`
 /// sent to the environment's Worker through Cloudflare's API (`PUT .../secrets`, one request
 /// each, the value only in the request's body), with the environment's Cloudflare token and
 /// account id from the secrets repo. `--dry-run` names the secrets and their sizes, never a
 /// value. The watcher's Discord webhook may still sit in the older `<env>/discord.yaml`
-/// (`webhook`).
+/// (`webhook`). A secret the store holds no value for is skipped and said ([`Pushed`]).
 pub async fn push(
     cfg: &CtlConfig,
     env: &str,
     target: PushTarget,
     dry_run: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Pushed> {
     if super::env::Env::of(env).is_dev() {
         return Err(out::err(
             out::REFUSED,
@@ -1148,6 +1206,7 @@ pub async fn push(
         None
     };
     let mut values: Vec<(&str, String)> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     for &(key, var) in target.secrets {
         let value = yaml_get(&plain, key).filter(|v| !v.is_empty()).or_else(|| {
             (var == "DISCORD_WEBHOOK")
@@ -1156,14 +1215,23 @@ pub async fn push(
         });
         match value {
             Some(v) => values.push((var, v)),
-            None => say!("{var}: not set in {env}/{}.yaml (skipped)", target.file),
+            None => {
+                say!("{var}: not set in {env}/{}.yaml (skipped)", target.file);
+                skipped.push(var.to_string());
+            }
         }
     }
+    let pushed = Pushed {
+        script: script.clone(),
+        file: target.file.to_string(),
+        sent: values.iter().map(|(var, _)| (*var).to_string()).collect(),
+        skipped,
+    };
     if dry_run {
         for (var, v) in &values {
             say!("send {var} to the Worker {script}   ({} bytes)", v.len());
         }
-        return Ok(());
+        return Ok(pushed);
     }
     let account = provider(cfg, env, "cloudflare", "account_id").ok_or_else(|| {
         out::err(
@@ -1172,7 +1240,8 @@ pub async fn push(
         )
     })?;
     let api = super::providers::Api::new(cfg.clone(), env.to_string(), false);
-    send_secrets(&api, &account, &script, &values).await
+    send_secrets(&api, &account, &script, &values).await?;
+    Ok(pushed)
 }
 
 /// Sends each of `values` (Worker secret, value) to the Worker `script` of `account`, one
@@ -3587,5 +3656,128 @@ mod tests {
         assert_eq!(recipients_row(repo.path()).unwrap(), id);
         std::fs::write(&rec, format!("{id}\nage1notakey\n")).unwrap();
         assert!(recipients_row(repo.path()).is_err());
+    }
+
+    // ---- X-DELTA-OPS-CMD-23: a push that skipped a secret is not a whole run -------------------------
+
+    /// `secrets push` said "(skipped)" for each secret the store holds no value for and ended
+    /// `Ok(())` with no document and exit 0. The shared helper returns what it sent and what it
+    /// skipped; the document says so, a plan only warns (exit 0), a run that skipped a secret is
+    /// degraded (exit 1), and one that sent them all is not. Through `push` itself, on a store with
+    /// two of the token server's secrets in it.
+    #[tokio::test]
+    async fn x_delta_ops_cmd_23_a_push_says_what_it_sent_and_what_it_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_run, _entered) = crate::ctx::begin(run_without_programs(dir.path()));
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("secrets init --local");
+        set(&cfg, "trial/token-server.control_token", "ct_1").unwrap();
+        set(&cfg, "trial/token-server.webhook_secret", "whsec_1").unwrap();
+        let target = push_target("token-server").unwrap();
+        let pushed = push(&cfg, "trial", target, true).await.expect("a plan");
+        assert_eq!(pushed.sent, ["CONTROL_TOKEN", "WEBHOOK_SECRET"]);
+        assert_eq!(pushed.file, "token-server");
+        for var in ["TOKEN_MASTER", "CONTROL_URL", "PROVIDER_STRIPE_SECRET_KEY"] {
+            assert!(
+                pushed.skipped.iter().any(|v| v == var),
+                "{var}: {:?}",
+                pushed.skipped
+            );
+        }
+        assert!(!pushed.whole());
+        assert_eq!(
+            pushed.sent.len() + pushed.skipped.len(),
+            TOKEN_SERVER_SECRETS.len(),
+            "every secret of the target is sent or skipped"
+        );
+        // a push that covered everything is whole, and exits 0
+        let all = Pushed {
+            skipped: Vec::new(),
+            ..pushed.clone()
+        };
+        assert!(all.whole());
+        let a = all.action("trial", false);
+        assert!(a.done && a.warnings.is_empty(), "{a:?}");
+        assert!(!crate::ctl::out::degraded());
+        assert_eq!(crate::ctl::out::exit_for(0), 0);
+        // the plan of one that skips warns, once, with the names, and exits 0
+        let plan = pushed.action("trial", true);
+        assert!(plan.dry_run && !plan.done, "{plan:?}");
+        assert_eq!(plan.steps, ["send CONTROL_TOKEN", "send WEBHOOK_SECRET"]);
+        assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+        assert!(
+            plan.warnings[0].contains("TOKEN_MASTER") && plan.warnings[0].contains("not sent"),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(
+            !crate::ctl::out::degraded(),
+            "a plan that skips is no failure"
+        );
+        // the run that skipped them finished, not whole: exit 1
+        let run = pushed.action("trial", false);
+        assert!(run.done && run.degraded, "{run:?}");
+        assert_eq!(run.warnings, plan.warnings);
+        assert!(crate::ctl::out::degraded());
+        assert_eq!(crate::ctl::out::exit_for(0), 1);
+    }
+
+    /// The command line: `secrets push --json --dry-run` answers with the action document (the
+    /// row said it does and the arm printed `{"exit":0}`), its steps the secrets it would send and
+    /// its warning the ones the store holds no value for; the plan exits 0.
+    #[test]
+    fn x_delta_ops_cmd_23_secrets_push_answers_with_an_action_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let (stdout, stderr) = (Captured::default(), Captured::default());
+            let empty = dir.path().join("no-programs");
+            std::fs::create_dir_all(&empty).unwrap();
+            let io = crate::Io::new(stdout.clone(), stderr.clone())
+                .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+                .with_var("AZLIN_KEYCHAIN", "file")
+                .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+                .with_var("PATH", empty);
+            let argv: Vec<String> = std::iter::once("ctl")
+                .chain(args.iter().copied())
+                .map(String::from)
+                .collect();
+            (crate::run(argv, io), stdout.text(), stderr.text())
+        };
+        let (code, out, err) = run(&["--env", "trial", "secrets", "init", "--local"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let (code, out, err) = run(&[
+            "--env",
+            "trial",
+            "secrets",
+            "set",
+            "trial/token-server.webhook_secret",
+            "whsec_1",
+        ]);
+        assert_eq!(code, 0, "{out} {err}");
+        let (code, out, err) = run(&[
+            "--env",
+            "trial",
+            "--json",
+            "secrets",
+            "push",
+            "token-server",
+            "--dry-run",
+        ]);
+        assert_eq!(code, 0, "a plan exits 0: {out} {err}");
+        let doc: serde_json::Value = serde_json::from_str(out.trim())
+            .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
+        assert_eq!(doc["action"], "secrets push", "{doc}");
+        assert_eq!(doc["dry_run"], true, "{doc}");
+        assert_eq!(
+            doc["steps"],
+            serde_json::json!(["send WEBHOOK_SECRET"]),
+            "{doc}"
+        );
+        let warning = doc["warnings"][0].as_str().unwrap_or_default();
+        assert!(
+            warning.contains("TOKEN_MASTER") && warning.contains("not sent"),
+            "{doc}"
+        );
+        assert!(!out.contains("whsec_1"), "never a value: {out}");
     }
 }
