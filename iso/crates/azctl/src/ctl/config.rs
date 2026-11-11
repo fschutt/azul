@@ -264,7 +264,8 @@ impl CtlConfig {
 
     pub fn turso_token(&self, env: &str) -> Option<String> {
         super::env::var(Env::of(env), "AZLIN_TURSO_TOKEN")
-            .or_else(|| keychain::get(&secret_name(env, "turso-token")))
+            // gate:keychain::get_lenient( allow: the environment's first and the key store's second: one that cannot be read is said by the store and reads as no token, which every caller turns into not_configured or a refusal, and nothing is made or written from it [X-DELTA-STRUCT-KIT-9]
+            .or_else(|| keychain::get_lenient(&secret_name(env, "turso-token")))
     }
 
     /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`):
