@@ -2168,6 +2168,23 @@ mod tests {
             let svc = service_on(db).with_prices(prices_cfg());
             (ready(approve(&svc, "ck_1", T0)), probe)
         };
+        // what changed the pool: a write of it. The pick READS the pool (`select ... from
+        // drive_pool`, which `applied` lists as it lists every statement that ran on its own) and
+        // writes nothing - the slot is taken by the transaction (pool::pick) - so a statement that
+        // only names the table is no take and no give-back
+        let pool_writes = |applied: &[String]| -> Vec<String> {
+            applied
+                .iter()
+                .filter(|s| s.contains("drive_pool"))
+                .filter(|s| {
+                    let verb = s.trim_start().to_ascii_lowercase();
+                    ["insert", "update", "delete", "replace"]
+                        .iter()
+                        .any(|w| verb.starts_with(w))
+                })
+                .cloned()
+                .collect()
+        };
         let (r, lost) = run(Fail::LostAnswer);
         assert!(r.is_err(), "setup: the approval heard an error");
         let applied = lost.applied();
@@ -2185,6 +2202,12 @@ mod tests {
             !applied.iter().any(|s| s.contains("insert into drive_pool")),
             "K2-16: a drive whose commit may have landed went back to the pool: {applied:#?}"
         );
+        // the control of the check below: it sees the take when the commit landed
+        assert_eq!(
+            pool_writes(&applied),
+            vec!["delete from drive_pool where slot = ?".to_string()],
+            "the write filter finds the one take"
+        );
         let (r, refused) = run(Fail::Stmt);
         assert!(r.is_err(), "setup: refused");
         let applied = refused.applied();
@@ -2193,7 +2216,12 @@ mod tests {
             "setup: nothing of the transaction was written: {applied:#?}"
         );
         assert!(
-            !applied.iter().any(|s| s.contains("drive_pool")),
+            applied.iter().any(|s| s.starts_with("select slot, gen, sealed from drive_pool")),
+            "setup: the pick read the pool (a read that names the table, and no write): {applied:#?}"
+        );
+        assert_eq!(
+            pool_writes(&applied),
+            Vec::<String>::new(),
             "RF24: a refused transaction takes no slot and gives none back: {applied:#?}"
         );
     }
