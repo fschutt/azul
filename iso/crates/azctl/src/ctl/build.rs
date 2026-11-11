@@ -323,10 +323,12 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
         .or_else(|| crate::ctx::var("AZLIN_CACHE_ENDPOINT").ok())
         .ok_or_else(|| anyhow::anyhow!("build.cache_endpoint"))?;
     let akid = crate::ctx::var("AZLIN_CACHE_ACCESS_KEY").or_else(|_| {
-        super::keychain::get("build/cache-access-key").ok_or(std::env::VarError::NotPresent)
+        // gate:keychain::get_lenient( allow: the key store is the fallback after the variable: none, or a key store that cannot be read (said), is the missing-key error of this line, and nothing is made from it [X-DELTA-STRUCT-KIT-9]
+        super::keychain::get_lenient("build/cache-access-key").ok_or(std::env::VarError::NotPresent)
     })?;
     let secret = crate::ctx::var("AZLIN_CACHE_SECRET_KEY").or_else(|_| {
-        super::keychain::get("build/cache-secret-key").ok_or(std::env::VarError::NotPresent)
+        // gate:keychain::get_lenient( allow: the key store is the fallback after the variable: none, or a key store that cannot be read (said), is the missing-key error of this line, and nothing is made from it [X-DELTA-STRUCT-KIT-9]
+        super::keychain::get_lenient("build/cache-secret-key").ok_or(std::env::VarError::NotPresent)
     })?;
     let s3 = azlin_proto::s3req::S3Client::with_static_keys(&endpoint, &bucket, &akid, &secret);
     let http = super::http::client(std::time::Duration::from_secs(1800))?;
