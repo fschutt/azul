@@ -1451,7 +1451,15 @@ pub(crate) async fn apply<H: HttpPost>(
             // then the payer paid with another in the same session; a debit that was submitted
             // again - is no return: it reversed the paying customer's checkout for good, and the
             // months not yet issued were refused. What it is, is the attempt's record.
-            if let Some(why) = failure_keeps_money(svc, p, &c, key.as_deref(), now).await? {
+            if let Some(why) = failure_keeps_money(
+                svc,
+                p,
+                &c,
+                key.as_deref(),
+                azlin_proto::units::UnixSecs::new(now),
+            )
+            .await?
+            {
                 log_err(&format!(
                     "{provider}: a failed payment of an approved checkout reverses nothing: {why}"
                 ));
@@ -1635,7 +1643,7 @@ async fn failure_keeps_money<H: HttpPost>(
     p: &Provider,
     c: &Stored,
     payment: Option<&str>,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) -> Result<Option<&'static str>, Response> {
     if !pays_by_debit(svc, c) {
         return Ok(Some("only a debit comes back by a failure event"));
@@ -1645,7 +1653,7 @@ async fn failure_keeps_money<H: HttpPost>(
             "the failed payment cannot be read back from the provider",
         ));
     };
-    match p.adapter.fetch(http, &p.keys, payment, now).await {
+    match p.adapter.fetch(http, &p.keys, payment, now.get()).await {
         Ok(read) => {
             let on_its_way = matches!(
                 p.adapter.map(&read),

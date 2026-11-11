@@ -1119,7 +1119,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                 // the sale this approval wrote reaches the journal now, so the receipt of the
                 // very next poll names it (MONEY2-3)
                 if book {
-                    crate::tax::post_booked(&svc.db, now).await;
+                    crate::tax::post_booked(&svc.db, azlin_proto::units::UnixSecs::new(now)).await;
                 }
                 return Ok(());
             }
@@ -1135,7 +1135,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             // another renewal of this lock was approved first: this payment is money for a
             // checkout that is closed now (late money, refunded), and nothing was written
             Err(TxError::Refused(why)) if why == LOCK_TAKEN => {
-                return lock_taken(svc, id, now).await;
+                return lock_taken(svc, id, azlin_proto::units::UnixSecs::new(now)).await;
             }
             // anything else a check refuses (the block's box key changed under a long-lived key):
             // nothing was written, the provider sends it again
@@ -1170,8 +1170,12 @@ pub(crate) async fn approve_noted<H: HttpPost>(
 /// - the refund the operator makes ([`crate::providers::routes::LATE_PAYMENT`]) - by the arm of
 /// the webhook that sees the payment. The event's note is the caller's: written here, the booking
 /// of that late money would meet it. Nothing is handed out.
-async fn lock_taken<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
-    let day = azlin_proto::time::day_start(now);
+async fn lock_taken<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<(), Response> {
+    let day = azlin_proto::time::day_start(now.get());
     let mut declined = Tx::new();
     declined.extend([
         Stmt::new(

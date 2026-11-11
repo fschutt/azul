@@ -725,8 +725,11 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
 /// whoever posts it (`tax_journal_event` is unique, the `seq` gapless: two runs at once make the
 /// loser fail on the key). A failure is logged and never the approval's: the tick posts it later,
 /// and the approval stands.
-pub async fn post_booked<H: HttpPost>(db: &Client<H>, now: i64) {
-    if let Err(e) = post(db, now).await {
+pub async fn post_booked<H: HttpPost>(
+    db: &Client<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) {
+    if let Err(e) = post(db, now.get()).await {
         log_err(&format!(
             "tax journal: the sale of an approval was not posted at once (the tick posts it): {e}"
         ));
