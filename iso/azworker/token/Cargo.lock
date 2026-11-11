@@ -121,6 +121,7 @@ dependencies = [
 name = "azul-pay-methods"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "serde",
  "toml",
 ]
