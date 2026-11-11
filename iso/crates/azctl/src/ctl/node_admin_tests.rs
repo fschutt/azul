@@ -194,7 +194,12 @@ fn x_delta_ops_cmd_24_an_unreadable_copy_of_a_nodes_toml_is_an_error_not_no_copy
     // no copy: nothing to do
     copy_set("n1", "admin_token_sha256", toml::Value::String("aa".into())).expect("no copy");
     // a copy that reads is updated
-    std::fs::write(nodes.join("n2.toml"), "name = \"n2\"\n").unwrap();
+    // a node.toml as a node has it (the rewrite must still parse as one: `node_toml::set_key`)
+    std::fs::write(
+        nodes.join("n2.toml"),
+        "node_id = 2\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"t\"\n",
+    )
+    .unwrap();
     copy_set("n2", "admin_token_sha256", toml::Value::String("bb".into())).expect("a copy");
     let text = std::fs::read_to_string(nodes.join("n2.toml")).unwrap();
     assert!(

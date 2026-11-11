@@ -919,7 +919,12 @@ mod tests {
         let nodes = dir.path().join("nodes");
         std::fs::create_dir_all(&nodes).unwrap();
         let p = nodes.join("n3.toml");
-        std::fs::write(&p, "seed = \"s\"\n").unwrap();
+        // a node.toml as a node has it (the rewrite must still parse as one: `node_toml::set_key`)
+        std::fs::write(
+            &p,
+            "node_id = 3\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"t\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         copy_key("n3", "note", Some(toml::Value::String("x".into()))).expect("written");
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
