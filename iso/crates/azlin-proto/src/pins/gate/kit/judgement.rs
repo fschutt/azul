@@ -244,7 +244,7 @@ fn lowering_command(path: &str) -> String {
         Some(_) | None => "<this gate's test>".to_string(),
     };
     format!(
-        "{ENV}=write cargo test -p {pkg} --lib {test} (on a clean tree; it rewrites {path}, then commit it)"
+        "{ENV}=write cargo test -p {pkg} --lib {test} (on a clean tree, with `--features dev` for azctl and azinit; it rewrites {path}, then commit it)"
     )
 }
 
