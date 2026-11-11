@@ -9,7 +9,9 @@
 //! ```
 //!
 //! A gate holds while every count it finds is at most its row ([`Table::excess`] is empty); a
-//! count below its row asks for a lower baseline ([`Table::slack`]) and does not fail. The file is
+//! count below its row asks for a lower baseline ([`Table::slack`]): a note on stderr locally and
+//! a finding under `GATE_SLACK=fail` (`ci-local.sh --tests`, the coordinator's RUN), because a row
+//! above the code is headroom that a new site in the same file and needle fills unseen. The file is
 //! written only by the kit (`GATE_BASELINE=write` and `=init`, see the judgement), which can lower
 //! a row and cannot raise one or add one ([`Table::lowered_to`]); the other half of the ratchet is
 //! git: `iso/scripts/gates_ratchet.py` compares every baseline with the last green tag and fails
@@ -71,7 +73,8 @@ impl Delta {
         }
     }
 
-    /// The note for a count under its baseline: not a failure, a baseline to lower.
+    /// The note for a count under its baseline: a baseline to lower. A failure only under
+    /// `GATE_SLACK=fail` (see the judgement), where it also names the command that lowers it.
     pub fn under(&self) -> String {
         format!(
             "{}: {} x {} where the baseline holds {}: lower the baseline (GATE_BASELINE=write on a clean tree)",
