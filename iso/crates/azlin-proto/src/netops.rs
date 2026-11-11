@@ -610,6 +610,8 @@ mod tests {
             &["128.0.0.0/1"],
             &["0.0.0.0/1"],
             &["0.0.0.0/1", "128.0.0.0/1"],
+            // two quarters are exactly half: the sum of the sizes reaches 2^31
+            &["0.0.0.0/2", "64.0.0.0/2"],
         ] {
             assert!(covers_half(&ranges(yes)), "{yes:?}");
         }
@@ -617,7 +619,8 @@ mod tests {
             &["10.0.0.0/8"][..],
             &["198.51.100.7/32"],
             &["192.0.2.0/24", "198.51.100.0/24"],
-            &["0.0.0.0/2", "64.0.0.0/2"],
+            // a quarter, an eighth, a sixteenth and a thirty-second: 15/16 of half, one /5 short
+            &["0.0.0.0/2", "64.0.0.0/3", "96.0.0.0/4", "112.0.0.0/5"],
         ] {
             assert!(!covers_half(&ranges(no)), "{no:?}");
         }
