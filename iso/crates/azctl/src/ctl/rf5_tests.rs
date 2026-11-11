@@ -988,7 +988,7 @@ fn wo_1_the_operators_lift_keeps_the_unpaid_hold_when_the_drives_record_was_chan
         // a writer makes the drive look paid
         exec(
             &ctl,
-            "update drives set status = 'active', period_until = 9999999999 where id = 'd_x'",
+            "update drives set status = 'active', period_until = 9000000000 where id = 'd_x'",
         )
         .await;
         ctl.bucket_set("d-x", Some(false), None, None, None)
@@ -2211,8 +2211,15 @@ fn c1_5_a_finish_gives_up_on_a_node_that_refuses_every_key_and_keeps_the_knob() 
         )
         .await
         .unwrap();
-        let value =
-            azlin_proto::control::bucket_move_value(b2.id, azinit::util::now() - 8 * 86_400, b1.id);
+        // a day past the old copy's hold: the bucket keeps 14 days of versions, so the copy is kept
+        // for 14 days (`old_copy_kept`; it was 7 for every bucket when these two tests were written)
+        let past_the_hold =
+            super::super::fleet::old_copy_kept(azlin_proto::units::Days::new(14)).to_i64() + 86_400;
+        let value = azlin_proto::control::bucket_move_value(
+            b2.id,
+            azinit::util::now() - past_the_hold,
+            b1.id,
+        );
         ctl.node_config_set("bucket_move:d-x", &value)
             .await
             .unwrap();
@@ -2302,8 +2309,15 @@ fn c1_1_a_finish_that_loses_its_lease_between_two_batches_deletes_no_further_bat
         )
         .await
         .unwrap();
-        let value =
-            azlin_proto::control::bucket_move_value(b2.id, azinit::util::now() - 8 * 86_400, b1.id);
+        // a day past the old copy's hold: the bucket keeps 14 days of versions, so the copy is kept
+        // for 14 days (`old_copy_kept`; it was 7 for every bucket when these two tests were written)
+        let past_the_hold =
+            super::super::fleet::old_copy_kept(azlin_proto::units::Days::new(14)).to_i64() + 86_400;
+        let value = azlin_proto::control::bucket_move_value(
+            b2.id,
+            azinit::util::now() - past_the_hold,
+            b1.id,
+        );
         ctl.node_config_set("bucket_move:d-x", &value)
             .await
             .unwrap();
