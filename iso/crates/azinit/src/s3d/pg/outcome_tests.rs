@@ -293,22 +293,34 @@ async fn b6_4_a_stray_of_a_chunk_the_metadata_holds_is_dropped_once_its_home_hol
     super::tests::put_on(&s, &c, 5, sub, &c.shards[5]).await;
     s.engine.set_catalog(Arc::new(Holds(c.id)));
     let r = s.pass(NOW).await;
-    // the metadata holds the chunk: the group is repaired at home from its five others, and the
-    // stray, whose home holds the same bytes now, is only dropped (the negative control of the
-    // purged chunk's test above, at the same size)
+    // the metadata holds the chunk. The position is present on a substitute, so the group does not
+    // rebuild it from its five others (heal.rs: "another disk holds that very shard: its own server
+    // pushes it home, one read instead of four"): it waits for the push. The push copies the stray
+    // home (the negative control of the purged chunk's test above, at the same size: there the
+    // metadata does not hold the chunk and nothing is copied) and drops its own copy once the home
+    // holds the same bytes.
     let h = r
         .healed
         .iter()
         .find(|(pg, _)| *pg == c.pg)
         .map(|(_, h)| h.clone())
         .expect("the degraded chunk's group was healed");
-    assert_eq!((h.rebuilt, h.orphans), (1, 0), "{h:?}");
     assert_eq!(
-        read(&s, p.disks[5], &c, 5).await.as_deref(),
-        Some(&c.shards[5][..])
+        (h.rebuilt, h.orphans, h.waiting),
+        (0, 0, 1),
+        "the stray's position is left to its push: {h:?}"
     );
     let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
-    assert_eq!((pushed.copied, pushed.deleted), (0, 1), "{pushed:?}");
+    assert_eq!((pushed.copied, pushed.deleted), (1, 1), "{pushed:?}");
+    assert_eq!(
+        read(&s, p.disks[5], &c, 5).await.as_deref(),
+        Some(&c.shards[5][..]),
+        "the home holds the shard the stray carried"
+    );
+    assert!(
+        read(&s, sub, &c, 5).await.is_none(),
+        "the stray is dropped once its home holds the bytes"
+    );
 }
 
 /// A metadata group that holds one chunk.
