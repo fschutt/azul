@@ -1724,7 +1724,16 @@ fn a_damaged_metadata_copy_and_a_late_off_site_copy_reach_the_operator() {
     assert_eq!(keys(&f), strings(&["meta-corrupt:n1", "offsite-lag:n2"]));
     assert_eq!(Class::MetaCorrupt.rule().severity, Severity::Critical);
     assert_eq!(Class::OffsiteLag.rule().severity, Severity::Warning);
-    assert!(Class::MetaCorrupt.rule().todo.contains("8.7"));
+    // the recovery steps' home: the doc merge of 2026-11-07 moved them from "8.7" of a deleted
+    // document to section 2.16 of the architecture document (written in ASCII: the texts are)
+    assert!(
+        Class::MetaCorrupt
+            .rule()
+            .todo
+            .contains("planning/architecture.md section 2.16"),
+        "{}",
+        Class::MetaCorrupt.rule().todo
+    );
     f.nodes[0].meta_corrupt_at = Some(NOW - 25 * HOUR);
     f.nodes[1].offsite_lag_at = Some(NOW - 25 * HOUR);
     assert!(keys(&f).is_empty(), "events: they close after their window");
