@@ -4014,7 +4014,18 @@ mod tests {
         let said = crate::util::http::text_capped(r, crate::util::http::ANSWER_MAX)
             .await
             .unwrap();
-        assert!(said.contains("waiting for the control plane"), "{said}");
+        // the answer to a POST of a waiting node is the step the start is at, one line (not a
+        // document): FIRST_START_STEP before any step is named, but the step is process-wide and
+        // other tests of the process name theirs ("recovering meta.db: ..."), so the words are not
+        // asserted here; b7_2_the_waiting_answer_names_the_step holds them for the first step
+        assert!(
+            said.ends_with('\n') && said.trim_end().lines().count() == 1,
+            "a line naming the step: {said:?}"
+        );
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&said).is_err(),
+            "a POST is answered with text, not a document: {said:?}"
+        );
         let stranger = azlin_proto::keys::Seed::generate().identity();
         let refused = pinned(stranger.verifying_key().to_bytes())
             .get(format!("https://{addr}/admin/status"))
