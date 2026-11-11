@@ -255,14 +255,35 @@ fn this_platform() -> Platform {
 /// list: a pairing added to it would be written over the phones that are stored (C1-12).
 pub fn read_paired() -> anyhow::Result<Vec<PairedPhone>> {
     match super::keychain::read(PHONES) {
-        Read::Found(s) => serde_json::from_str(&s).map_err(|e| {
-            anyhow::anyhow!(
-                "the paired phones in the keychain do not read ({e}): they are kept as they are, nothing was changed"
-            )
-        }),
+        Read::Found(s) => parse_paired(&s),
         Read::Absent => Ok(Vec::new()),
         Read::Failed(why) => Err(super::keychain::not_read("the paired phones", &why)),
     }
+}
+
+/// The paired phones as the keychain stores them, or why they do not read.
+fn parse_paired(stored: &str) -> anyhow::Result<Vec<PairedPhone>> {
+    serde_json::from_str(stored).map_err(|e| {
+        anyhow::anyhow!(
+            "the paired phones in the keychain do not read ({e}): they are kept as they are, nothing was changed"
+        )
+    })
+}
+
+/// [`read_paired`] for a change of the list: the phones, and the witness of the read that found
+/// them (or found none), which [`save_paired`] writes the changed list through. A second azctl
+/// that changed the list since (the window's job and a terminal) makes the write refuse, so a
+/// pairing is never lost by a list written back over it (X-DELTA-STRUCT-KIT-8).
+///
+/// # Errors
+/// As [`read_paired`].
+fn read_paired_to_change() -> anyhow::Result<(Vec<PairedPhone>, super::keychain::Witness)> {
+    let (stored, witness) = super::keychain::seen(PHONES, "the paired phones")?.split();
+    let phones = match stored {
+        Some(s) => parse_paired(&s)?,
+        None => Vec::new(),
+    };
+    Ok((phones, witness))
 }
 
 /// [`read_paired`] for a lookup that goes no further than telling a person: none when they could
@@ -276,28 +297,30 @@ pub fn paired() -> Vec<PairedPhone> {
     })
 }
 
-fn save_paired(phones: &[PairedPhone]) -> anyhow::Result<()> {
-    super::keychain::put(PHONES, "the paired phones", &serde_json::to_string(phones)?).map(|_| ())
+/// Writes the changed list through the witness of the read it was changed from.
+fn save_paired(phones: &[PairedPhone], read: super::keychain::Witness) -> anyhow::Result<()> {
+    read.write(PHONES, &serde_json::to_string(phones)?)
+        .map_err(|e| anyhow::anyhow!("the keychain did not take the paired phones: {e}"))
 }
 
 /// Keeps `phone`, in place of an earlier pairing of the same device.
 pub fn keep_paired(phone: PairedPhone) -> anyhow::Result<()> {
-    let mut all = read_paired()?;
+    let (mut all, read) = read_paired_to_change()?;
     all.retain(|p| p.record.device_id != phone.record.device_id);
     all.push(phone);
-    save_paired(&all)
+    save_paired(&all, read)
 }
 
 /// Forgets the pairing of `device_id`: this computer no longer lets it in. Whether it approves
 /// is the approver list's matter (`approvers remove`). False when it was not paired.
 pub fn forget(device_id: &str) -> anyhow::Result<bool> {
-    let mut all = read_paired()?;
+    let (mut all, read) = read_paired_to_change()?;
     let n = all.len();
     all.retain(|p| p.record.device_id != device_id);
     if all.len() == n {
         return Ok(false);
     }
-    save_paired(&all)?;
+    save_paired(&all, read)?;
     Ok(true)
 }
 

@@ -1012,17 +1012,22 @@ pub fn map_key(env: &str) -> Option<MapKey> {
 /// `map_keys`. A key that exists is kept.
 pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
     let rows = key_rows(ctl).await?;
-    // a key is made only where the keychain says it holds none: one that did not read stops here
-    match map_key_read(env) {
-        keychain::Read::Found(k) => {
+    // a key is made only where the keychain says it holds none: one that did not read stops here,
+    // and the `Absent` of this read is the licence `create` writes through (a key another azctl
+    // made since is refused there, never written over: X-DELTA-STRUCT-KIT-8)
+    let none = match keychain::seen(&key_name(env), "the map key")? {
+        keychain::Seen::Found(entry, _) => {
+            // an entry that is no map key is no absent one: it is kept as it is
+            let k = MapKey::from_entry(&entry).map_err(|e| {
+                keychain::not_read("the map key", &format!("{}: {e}", key_name(env)))
+            })?;
             if !rows.iter().any(|r| r.gen == k.gen) {
                 insert_key_row(ctl, &k.root_row(now())).await?;
             }
             return Ok((k, false));
         }
-        keychain::Read::Failed(why) => return Err(keychain::not_read("the map key", &why)),
-        keychain::Read::Absent => {}
-    }
+        keychain::Seen::Absent(none) => none,
+    };
     if let Some(r) = rows.first() {
         return Err(out::err(
             out::REFUSED,
@@ -1034,7 +1039,8 @@ pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
         ));
     }
     let k = MapKey::generate(0);
-    keychain::put(&key_name(env), "the map key", &k.entry())?;
+    keychain::create(none, &key_name(env), &k.entry())
+        .map_err(|e| anyhow::anyhow!("the keychain did not take the map key: {e}"))?;
     insert_key_row(ctl, &k.root_row(now())).await?;
     Ok((k, true))
 }

@@ -549,23 +549,90 @@ pub fn kept_or_made(
 // secret) and [`create`] (which hands back the `Found` of what it made). The old [`set`] and
 // [`delete`] stay while their callers move over, one file at a time; the gate in
 // `keychain_writers_tests.rs` lists the ones that have not.
+//
+// A key store has NO atomic create and no compare-and-set: the OS keychains, the Secret Service
+// and the encrypted file offer a read, a write and a removal, each alone. What the seal does about
+// that is look again, and say what it cannot do (X-DELTA-STRUCT-KIT-8):
+//
+// - a [`Found`] holds a DIGEST of what was read (never the value), and [`replace`] reads the
+//   secret again and refuses when it is not what was read: a read-modify-write that lost the race
+//   (two azctl, the window's job and a terminal, both adding a phone) is refused with nothing
+//   written, where the write that follows a read blindly kept the last writer's list only;
+// - [`create`] reads once more just before it writes and refuses when the secret has appeared
+//   since the read that decided to create. This narrows the window from the length of the step that
+//   decided (the keys it generated, the questions it asked) to the gap between that last read and
+//   the write; it does not close it. Two runs that both read none, both look again at the same
+//   instant and both write, leave the later write, and only a lease (one run at a time) closes
+//   that. A creator whose loss would hurt takes one;
+// - [`put`] is make-or-overwrite and NOT compare-and-set: it reads and writes in one call, for a
+//   value a person or a run CHOSE whatever was there (a token the person typed). A step that
+//   decides from what it read (makes a secret when there was none, changes what it read) keeps the
+//   witness of ITS read and calls [`create`] or [`replace`] ([`Witness`]).
+
+/// How a witness was read: the secret itself, or the public half of a signing key, which asks
+/// nobody to unlock the key ([`seen_public`]). A witness looks again the way it looked first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    Secret,
+    Public,
+}
+
+impl Via {
+    fn read(self, name: &str) -> Read<String> {
+        match self {
+            Via::Secret => read(name),
+            Via::Public => read_public(name),
+        }
+    }
+}
+
+/// What was read, as a digest: the witness must never hold the secret. The digest says "it was
+/// this" to a second read; it is kept in memory for the length of one step and is printed nowhere.
+fn digest_of(value: &str) -> [u8; 32] {
+    *blake3::hash(value.as_bytes()).as_bytes()
+}
 
 /// The proof that the key store was read and held nothing under `name`: the licence to make it.
 /// Minted only by [`seen`], bound to the name it was read under, and consumed by [`create`]. It has
 /// no other constructor and no `Clone`, `Default` or `Deserialize`: a creator that holds one read
-/// first, and what it read says there is nothing to write over.
+/// first, and what it read says there is nothing to write over. It proves that a READ found
+/// nothing, not that nobody is writing: [`create`] looks once more, and a key store has no atomic
+/// create (see the seal's notes above).
 #[must_use = "an Absent is the licence to make the secret: pass it to create"]
 #[derive(Debug)]
 pub struct Absent {
     name: String,
+    via: Via,
 }
 
 /// The proof that the key store held `name` when it was read ([`seen`]) or made ([`create`]): what
-/// a replacement or a removal names, so an overwrite shows what it overwrites. It holds the name,
-/// never the secret, and has no constructor beyond those two.
-#[derive(Debug)]
+/// a replacement or a removal names, so an overwrite shows what it overwrites. It holds the name
+/// and a digest of the value, never the secret, and has no constructor beyond those two.
+/// [`replace`] reads the secret again and refuses when its digest differs.
 pub struct Found {
     name: String,
+    via: Via,
+    digest: [u8; 32],
+}
+
+impl Found {
+    /// The proof of a secret that holds `value` now: made by [`create`] or written by [`put`].
+    fn of(name: &str, value: &str) -> Found {
+        Found {
+            name: name.to_string(),
+            via: Via::Secret,
+            digest: digest_of(value),
+        }
+    }
+}
+
+/// What a `Found` says never includes the secret, nor the digest that stands for it.
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Found")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the strict read of one secret found ([`seen`]).
@@ -586,6 +653,43 @@ impl std::fmt::Debug for Seen {
     }
 }
 
+/// What a read-modify-write holds to write its result: the witness of the read that found the
+/// secret (written over only while it is still what was read) or of the one that found none
+/// (made only while it is still not there). [`Seen::split`] makes one, [`Witness::write`] spends
+/// it.
+#[must_use = "a Witness is the licence to write: spend it with write"]
+#[derive(Debug)]
+pub enum Witness {
+    Found(Found),
+    Absent(Absent),
+}
+
+impl Seen {
+    /// The value that was read (none when the key store held none) and the witness of the read,
+    /// for a step that changes what it read and writes the result back ([`Witness::write`]).
+    #[must_use]
+    pub fn split(self) -> (Option<String>, Witness) {
+        match self {
+            Seen::Found(value, there) => (Some(value), Witness::Found(there)),
+            Seen::Absent(none) => (None, Witness::Absent(none)),
+        }
+    }
+}
+
+impl Witness {
+    /// Writes `value` as `name`: [`replace`] over what was read, or [`create`] where none was.
+    ///
+    /// # Errors
+    /// As [`replace`] and [`create`]: the secret changed (or appeared, or went) since the read, it
+    /// could not be read again, or the key store did not take the value.
+    pub fn write(self, name: &str, value: &str) -> Result<(), String> {
+        match self {
+            Witness::Found(there) => replace(&there, name, value),
+            Witness::Absent(none) => create(none, name, value).map(|_made| ()),
+        }
+    }
+}
+
 /// The strict read: the secret `name` ([`read`]) with the witness of what it found. A key store
 /// that could not be read stops the step with the key store's reason ([`not_read`], kind
 /// `failed`; `what` names the secret): nothing was changed, and no witness exists for a secret
@@ -595,14 +699,20 @@ impl std::fmt::Debug for Seen {
 /// The key store could not be read.
 pub fn seen(name: &str, what: &str) -> anyhow::Result<Seen> {
     match read(name) {
-        Read::Found(value) => Ok(Seen::Found(
-            value,
-            Found {
-                name: name.to_string(),
-            },
-        )),
+        Read::Found(value) => {
+            let digest = digest_of(&value);
+            Ok(Seen::Found(
+                value,
+                Found {
+                    name: name.to_string(),
+                    via: Via::Secret,
+                    digest,
+                },
+            ))
+        }
         Read::Absent => Ok(Seen::Absent(Absent {
             name: name.to_string(),
+            via: Via::Secret,
         })),
         Read::Failed(why) => Err(not_read(what, &why)),
     }
@@ -610,20 +720,27 @@ pub fn seen(name: &str, what: &str) -> anyhow::Result<Seen> {
 
 /// [`seen`] for a signing key read by its public half ([`read_public`]): the existence check that
 /// asks nobody to unlock the key, which is what a step that plans or makes the token master or the
-/// JWT seed reads. `Seen::Found` holds the public half; the proofs are for `name` all the same.
+/// JWT seed reads. `Seen::Found` holds the public half; the proofs are for `name` all the same, and
+/// look again at the public half ([`replace`] and [`create`] ask nobody either).
 ///
 /// # Errors
 /// The key store could not be read.
 pub fn seen_public(name: &str, what: &str) -> anyhow::Result<Seen> {
     match read_public(name) {
-        Read::Found(public) => Ok(Seen::Found(
-            public,
-            Found {
-                name: name.to_string(),
-            },
-        )),
+        Read::Found(public) => {
+            let digest = digest_of(&public);
+            Ok(Seen::Found(
+                public,
+                Found {
+                    name: name.to_string(),
+                    via: Via::Public,
+                    digest,
+                },
+            ))
+        }
         Read::Absent => Ok(Seen::Absent(Absent {
             name: name.to_string(),
+            via: Via::Public,
         })),
         Read::Failed(why) => Err(not_read(what, &why)),
     }
@@ -634,27 +751,67 @@ fn wrong_witness(read_for: &str, used_on: &str) -> String {
     format!("the key store was read for {read_for}, not for {used_on}: nothing was changed")
 }
 
+/// The words of a secret that could not be read again just before it was written.
+fn unread_again(name: &str, why: &str) -> String {
+    format!("{name} could not be read again before it was written ({why}): nothing was changed")
+}
+
 /// Makes `name`: the only creator. The key store held none when `absent` was read, and the new
 /// value is written, and the write checked, before this returns; what it hands back is the proof
 /// that `name` is there now (a cleanup of what a step made names it).
 ///
+/// A key store has no atomic create, so this reads `name` once more just before it writes: a
+/// secret that another run made since the read that decided to create is refused with nothing
+/// written (the window is the gap between that look and the write, not the whole step that decided;
+/// see the seal's notes above for what only a lease closes).
+///
 /// # Errors
-/// `absent` was read for another name; the key store did not take the value.
+/// `absent` was read for another name; `name` is there now, or could not be read again; the key
+/// store did not take the value.
 pub fn create(absent: Absent, name: &str, value: &str) -> Result<Found, String> {
     if absent.name != name {
         return Err(wrong_witness(&absent.name, name));
     }
+    match absent.via.read(name) {
+        Read::Absent => {}
+        Read::Found(_) => {
+            return Err(format!(
+                "{name} was made by another run since the key store was read for it: nothing was written (a key store has no atomic create; read it again and decide again)"
+            ))
+        }
+        Read::Failed(why) => return Err(unread_again(name, &why)),
+    }
     set(name, value)?;
-    Ok(Found { name: absent.name })
+    Ok(Found::of(name, value))
 }
 
-/// Writes `value` over `name`, which `prev` says was read: an overwrite shows what it overwrites.
+/// Writes `value` over `name`, which `prev` says was read, and only while it is still what was
+/// read: an overwrite shows what it overwrites, and one that would lose another writer's change is
+/// refused. `name` is read again, the way `prev` read it, and its digest must be the digest `prev`
+/// holds; a secret that changed, that was removed or that cannot be read now is an error with
+/// nothing written (a key store has no compare-and-set, so a write in the gap after this look
+/// stays possible; see the seal's notes above).
 ///
 /// # Errors
-/// `prev` was read for another name; the key store did not take the value.
+/// `prev` was read for another name; `name` changed, went or could not be read again since; the
+/// key store did not take the value.
 pub fn replace(prev: &Found, name: &str, value: &str) -> Result<(), String> {
     if prev.name != name {
         return Err(wrong_witness(&prev.name, name));
+    }
+    match prev.via.read(name) {
+        Read::Found(now) if digest_of(&now) == prev.digest => {}
+        Read::Found(_) => {
+            return Err(format!(
+                "{name} changed in the key store since it was read for this change: nothing was overwritten (read it again and decide again)"
+            ))
+        }
+        Read::Absent => {
+            return Err(format!(
+                "{name} was removed from the key store since it was read for this change: nothing was written (read it again and decide again)"
+            ))
+        }
+        Read::Failed(why) => return Err(unread_again(name, &why)),
     }
     set(name, value)
 }
@@ -670,16 +827,18 @@ pub fn remove(prev: &Found) -> Result<(), String> {
 /// Makes `name` hold `value` whatever it held, after a strict read ([`seen`]): made when there was
 /// none ([`create`]), written over when there was one ([`replace`]), and a key store that could not
 /// be read stops the step ([`not_read`]) with nothing written. For a value a person or a run
-/// chose, not one a step makes only when there is none ([`kept_or_made`]). `what` names the secret
-/// in both refusals (it could not be read; the key store did not take it). The proof that `name`
-/// is there now comes back (a cleanup of it names it).
+/// chose, not one a step makes only when there is none ([`kept_or_made`]) or one it computes from
+/// what it read ([`Seen::split`] and [`Witness::write`]): this is NOT compare-and-set, it reads
+/// and writes in one call, and what changed between the caller's own earlier read and this call
+/// is overwritten. `what` names the secret in both refusals (it could not be read; the key store
+/// did not take it). The proof that `name` is there now comes back (a cleanup of it names it).
 ///
 /// # Errors
 /// The key store could not be read or did not take the value.
 pub fn put(name: &str, what: &str, value: &str) -> anyhow::Result<Found> {
     let made = match seen(name, what)? {
         Seen::Absent(none) => create(none, name, value),
-        Seen::Found(_, there) => replace(&there, name, value).map(|()| there),
+        Seen::Found(_, there) => replace(&there, name, value).map(|()| Found::of(name, value)),
     };
     made.map_err(|e| anyhow::anyhow!("the keychain did not take {what}: {e}"))
 }
@@ -1124,3 +1283,9 @@ mod file {
 #[cfg(test)]
 #[path = "keychain_tests.rs"]
 pub(crate) mod tests;
+
+/// X-DELTA-STRUCT-KIT-8: a witness looks again before it writes ([`replace`], [`create`]), and the
+/// second azctl the tests of the sites race against.
+#[cfg(test)]
+#[path = "keychain_seal_tests.rs"]
+pub(crate) mod seal_tests;

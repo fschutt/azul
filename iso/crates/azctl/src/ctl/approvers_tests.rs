@@ -597,3 +597,55 @@ fn arch29_c4_a_name_is_written_only_after_the_keychain_read_its_entry() {
     set_name("New name").unwrap();
     assert_eq!(store.held(NAME).as_deref(), Some("New name"));
 }
+
+/// X-DELTA-STRUCT-KIT-8 at the paired phones. `keep_paired` read the list, added a phone and wrote
+/// the whole list back after a second read it threw away: a phone that another azctl (the window's
+/// job and a terminal) paired in between was lost. The write goes through the witness of the read
+/// now, so a list that changed since is refused with the other run's phones in place; `forget`
+/// is the same read-modify-write.
+#[test]
+fn x_delta_struct_kit_8_a_phone_another_azctl_paired_meanwhile_is_not_lost_by_keep_paired_or_forget(
+) {
+    use super::super::keychain::seal_tests::Racing;
+    let store = Racing::new();
+    let (_run, _entered) = crate::ctx::begin(store.io());
+    keep_paired(paired_phone(7, "Phone")).unwrap();
+    // the other azctl pairs its phone right after this run read the list
+    let theirs =
+        serde_json::to_string(&[paired_phone(7, "Phone"), paired_phone(11, "Theirs")]).unwrap();
+    store.then_another_run_sets(PHONES, PHONES, &theirs);
+    let e = keep_paired(paired_phone(9, "iPad")).expect_err("the list changed since it was read");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains("did not take the paired phones")
+            && said.contains("changed in the key store since"),
+        "{said}"
+    );
+    assert_eq!(
+        store.held(PHONES).as_deref(),
+        Some(theirs.as_str()),
+        "the other azctl's phone is not lost"
+    );
+    // the run again joins the stored ones
+    keep_paired(paired_phone(9, "iPad")).unwrap();
+    assert_eq!(paired().len(), 3);
+    // forgetting reads and writes the list the same way
+    let with_another = serde_json::to_string(&[
+        paired_phone(7, "Phone"),
+        paired_phone(11, "Theirs"),
+        paired_phone(9, "iPad"),
+        paired_phone(13, "Another"),
+    ])
+    .unwrap();
+    store.then_another_run_sets(PHONES, PHONES, &with_another);
+    let e = forget(&paired_phone(9, "iPad").record.device_id)
+        .expect_err("the list changed since it was read");
+    assert!(
+        format!("{e:#}").contains("changed in the key store since"),
+        "{e:#}"
+    );
+    assert_eq!(store.held(PHONES).as_deref(), Some(with_another.as_str()));
+    // and with nobody racing the same calls work as they always did
+    assert!(forget(&paired_phone(9, "iPad").record.device_id).unwrap());
+    assert_eq!(paired().len(), 3, "7, 11 and 13 are left");
+}
