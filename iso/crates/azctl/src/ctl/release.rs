@@ -1791,13 +1791,16 @@ mod tests {
         std::fs::write(iso.join("base.txt"), "base").unwrap();
         run(&["add", "base.txt"]);
         run(&["commit", "-q", "-m", "base"]);
-        for (tag, window) in [("v1.3.0", false), ("v1.4.0", true)] {
+        // v1.3.0 is the first release of the Raft protocol this source speaks (the release file
+        // writes protocol = 7), and no floor goes below the release that raised the protocol (C06):
+        // its own floor is v1.3.0, and so is v1.4.0's, which comes after it
+        for (tag, floor, window) in [("v1.3.0", "v1.3.0", false), ("v1.4.0", "v1.3.0", true)] {
             std::fs::write(iso.join(format!("staged-{tag}.txt")), "half done").unwrap();
             run(&["add", &format!("staged-{tag}.txt")]);
             if window {
-                super::prepare_action_at(iso, tag, "v1.1.0", "v1.0.0", 1, false).unwrap();
+                super::prepare_action_at(iso, tag, floor, "v1.0.0", 1, false).unwrap();
             } else {
-                super::prepare_at(iso, tag, "v1.1.0", "v1.0.0", 1, true).unwrap();
+                super::prepare_at(iso, tag, floor, "v1.0.0", 1, true).unwrap();
             }
             let shown = run(&["show", "--stat", "--format=", "HEAD"]);
             assert!(
