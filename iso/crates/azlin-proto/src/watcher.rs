@@ -106,9 +106,15 @@ pub fn paged_event_kinds() -> Vec<&'static str> {
 /// column. A node stamps `at` with its own clock, and a clock hours ahead kept a paged event
 /// "recent" for the skew and a day beyond the fault, one hours behind hid it; the receipt is on the
 /// database's clock whatever the node's says.
-const SEEN_AT: &str = "coalesce(received_at, at)";
+///
+/// Public, so the readers that age or order what a node reported (azctl's events feed, daily report,
+/// disks and trace, the token server's fill trend and its retention) say it the same way, and not by
+/// the node's `at` (X-DELTA-SCHEMA-MONEY2-22).
+pub const SEEN_AT: &str = "coalesce(received_at, at)";
 /// [`SEEN_AT`] of a `node_boot` row, whose node stamp is `updated_at`.
-const SEEN_UPDATED: &str = "coalesce(received_at, updated_at)";
+pub const SEEN_UPDATED: &str = "coalesce(received_at, updated_at)";
+/// [`SEEN_AT`] of a `node_logs` chunk, whose node stamp is `last_at` (its last line).
+pub const SEEN_LAST: &str = "coalesce(received_at, last_at)";
 
 /// The newest event of each [`paged_event_kinds`] kind per node in the window `? < seen <= ?` ([`SEEN_AT`]),
 /// and the kinds paged at error level only (the metadata disk's `disk_full`; a data disk's is a

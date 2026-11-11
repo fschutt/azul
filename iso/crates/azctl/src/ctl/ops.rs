@@ -594,7 +594,8 @@ impl Ops {
         level: Option<&str>,
         node_id: Option<i64>,
     ) -> anyhow::Result<(Vec<LogEvent>, i64, bool)> {
-        let rows = self.ctl.rows(&format!("select id, node_id, at, level, kind, message, count from node_events where at >= ? and id > ? order by at, id limit {EVENTS_LIMIT}"), args![since, last_id]).await?;
+        let seen = azlin_proto::watcher::SEEN_AT;
+        let rows = self.ctl.rows(&format!("select id, node_id, at, level, kind, message, count from node_events where {seen} >= ? and id > ? order by {seen}, id limit {EVENTS_LIMIT}"), args![since, last_id]).await?;
         let truncated = rows.len() >= EVENTS_LIMIT;
         let mut max_id = last_id;
         let mut events = Vec::new();
@@ -738,7 +739,8 @@ impl Ops {
             .collect();
         // errors by kind (yesterday's rollups + raw)
         let rows = self.ctl.rows("select level, kind, sum(count) as n from event_rollups where day = ? and level in ('error','warn') group by level, kind order by n desc", args![yesterday.clone()]).await?;
-        let raw = self.ctl.rows("select level, kind, sum(count) as n from node_events where at >= ? and at < ? and level in ('error','warn') group by level, kind order by n desc", args![t - DAY - (t % DAY), t - (t % DAY)]).await?;
+        let seen = azlin_proto::watcher::SEEN_AT;
+        let raw = self.ctl.rows(&format!("select level, kind, sum(count) as n from node_events where {seen} >= ? and {seen} < ? and level in ('error','warn') group by level, kind order by n desc"), args![t - DAY - (t % DAY), t - (t % DAY)]).await?;
         let mut by_kind: BTreeMap<(String, String), i64> = BTreeMap::new();
         for r in rows.iter().chain(raw.iter()) {
             *by_kind
@@ -753,7 +755,7 @@ impl Ops {
         let repairs = self
             .ctl
             .rows(
-                "select count(*) as n from node_events where kind = 'repair_finished' and at >= ?",
+                &format!("select count(*) as n from node_events where kind = 'repair_finished' and {seen} >= ?"),
                 args![t - DAY],
             )
             .await?;
@@ -885,7 +887,10 @@ impl Ops {
 
     async fn worsening_disks(&self) -> anyhow::Result<Vec<WorseningDisk>> {
         let rows = self.ctl.rows("select node_id, disk, day, pending, reallocated, healthy from disk_health_daily where day >= ? order by node_id, disk, day", args![ymd(now() - 7 * DAY)]).await?;
-        let raw = self.ctl.rows("select node_id, disk, at, pending, reallocated, healthy from disk_health order by node_id, disk, at", vec![]).await?;
+        // in the order the control database received the rows, not the node's own stamps: a node
+        // whose clock steps back would show its counters falling (X-DELTA-SCHEMA-MONEY2-22)
+        let seen = azlin_proto::watcher::SEEN_AT;
+        let raw = self.ctl.rows(&format!("select node_id, disk, at, pending, reallocated, healthy from disk_health order by node_id, disk, {seen}"), vec![]).await?;
         let nodes = self.ctl.nodes(None).await?;
         let mut series: BTreeMap<(i64, String), Vec<(i64, i64, bool)>> = BTreeMap::new();
         for r in rows.iter().chain(raw.iter()) {
@@ -964,7 +969,10 @@ impl Ops {
     pub async fn disks_doc(&self) -> anyhow::Result<DisksDoc> {
         let nodes = self.ctl.nodes(None).await?;
         let statuses = self.ctl.statuses().await?;
-        let rows = self.ctl.rows("select d.node_id, d.disk, d.at, d.healthy, d.reallocated, d.pending, d.temp_c, d.power_on_hours, d.io_errors from disk_health d join (select node_id, disk, max(at) as at from disk_health group by node_id, disk) m on d.node_id = m.node_id and d.disk = m.disk and d.at = m.at", vec![]).await?;
+        // the newest row of a disk is the one the control database received last, not the one its
+        // node stamped latest (a node whose clock is hours off shows a stale or future row)
+        let seen = azlin_proto::watcher::SEEN_AT;
+        let rows = self.ctl.rows(&format!("select d.node_id, d.disk, d.at, d.healthy, d.reallocated, d.pending, d.temp_c, d.power_on_hours, d.io_errors from (select *, {seen} as seen from disk_health) d join (select node_id, disk, max({seen}) as seen from disk_health group by node_id, disk) m on d.node_id = m.node_id and d.disk = m.disk and d.seen = m.seen"), vec![]).await?;
         let mut disks: Vec<DiskRow> = rows
             .iter()
             .map(|r| disk_row(r, &nodes, &statuses))
@@ -1321,7 +1329,8 @@ impl Ops {
     pub async fn trace_doc(&self, request_id: &str) -> anyhow::Result<TraceDoc> {
         let nodes = self.ctl.nodes(None).await?;
         let node_name = request_id.split('-').next().unwrap_or("");
-        let rows = self.ctl.rows("select node_id, at, level, kind, message from node_events where message like ? order by at", args![format!("%{request_id}%")]).await?;
+        let seen = azlin_proto::watcher::SEEN_AT;
+        let rows = self.ctl.rows(&format!("select node_id, at, level, kind, message from node_events where message like ? order by {seen}, id"), args![format!("%{request_id}%")]).await?;
         let events = rows
             .iter()
             .map(|r| TraceEvent {
@@ -3048,6 +3057,10 @@ mod admin_row_tests {
 #[cfg(test)]
 #[path = "ops_reports_tests.rs"]
 mod report_decision_tests;
+
+#[cfg(test)]
+#[path = "ops_seen_tests.rs"]
+mod seen_tests;
 
 #[cfg(test)]
 mod report_key_tests {

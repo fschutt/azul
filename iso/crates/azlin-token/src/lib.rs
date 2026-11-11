@@ -397,8 +397,14 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from idempotent_answers where day < ?",
             args![now.div_euclid(86_400) - crate::idempotent::ANSWERS_KEPT_DAYS.to_i64()],
         ),
+        // by the control database's receipt of the row, not the node's own stamp: a node whose clock
+        // is far ahead kept its rows for ever and one far behind lost them at once
+        // (X-DELTA-SCHEMA-MONEY2-22)
         Stmt::new(
-            "delete from quota_usage where at < ?",
+            format!(
+                "delete from quota_usage where {} < ?",
+                azlin_proto::watcher::SEEN_AT
+            ),
             args![now - kept::CAPACITY_HISTORY_SECS.to_i64()],
         ),
         Stmt::new(

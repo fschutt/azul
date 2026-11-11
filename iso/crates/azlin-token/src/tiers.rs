@@ -733,16 +733,19 @@ pub struct FillReport {
 
 /// The fill of every watched tier from the nodes' daily `quota_usage` (the midnight hour of the
 /// last 35 days), the pool's empty slots left out.
-async fn fills<H: HttpPost>(
+pub(crate) async fn fills<H: HttpPost>(
     svc: &Service<H>,
     ladder: &Ladder,
     slots: &BTreeMap<String, u64>,
     now: i64,
 ) -> Result<Vec<FillReport>, HranaError> {
     let since = now - (prices::TREND_DAYS.to_i64() + 5) * 86_400;
+    // the window is the control database's receipt of the sample (a node whose clock is hours off
+    // would show a stale or future one); the sample is still the node's midnight hour, which is
+    // how a daily one is told from the others (X-DELTA-SCHEMA-MONEY2-22)
     let rows = rows_or_empty(
         svc,
-        "select at, quota_bytes, sum(buckets) as buckets, sum(stored_bytes) as stored from quota_usage where at > ? and at % 86400 = 0 group by at, quota_bytes order by at",
+        &format!("select at, quota_bytes, sum(buckets) as buckets, sum(stored_bytes) as stored from quota_usage where {} > ? and at % 86400 = 0 group by at, quota_bytes order by at", azlin_proto::watcher::SEEN_AT),
         args![since],
     )
     .await?;

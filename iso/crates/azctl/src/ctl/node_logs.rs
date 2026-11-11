@@ -110,11 +110,17 @@ async fn boots(ctl: &Ctl, node_id: i64, limit: usize) -> anyhow::Result<Vec<serd
         .collect())
 }
 
-/// The boot the node reported last (its `node_boot` row, else its newest chunk).
+/// The boot the node reported last (its `node_boot` row, else its newest chunk): the one the
+/// control database received last ([`azlin_proto::watcher::SEEN_UPDATED`], as the watcher's
+/// newest boot is), the one that started last when two share their receipt. Not the one the node
+/// stamped latest: a node whose clock is off showed its previous boot (X-DELTA-SCHEMA-MONEY2-22).
 async fn newest_boot(ctl: &Ctl, node_id: i64) -> anyhow::Result<Option<String>> {
     let rows = ctl
         .rows(
-            "select boot_id from node_boot where node_id = ? order by updated_at desc limit 1",
+            &format!(
+                "select boot_id from node_boot where node_id = ? order by {} desc, started_at desc limit 1",
+                azlin_proto::watcher::SEEN_UPDATED
+            ),
             args![node_id],
         )
         .await?;
@@ -123,7 +129,10 @@ async fn newest_boot(ctl: &Ctl, node_id: i64) -> anyhow::Result<Option<String>> 
     }
     let rows = ctl
         .rows(
-            "select boot_id from node_logs where node_id = ? order by at desc limit 1",
+            &format!(
+                "select boot_id from node_logs where node_id = ? order by {} desc limit 1",
+                azlin_proto::watcher::SEEN_LAST
+            ),
             args![node_id],
         )
         .await?;
@@ -150,7 +159,8 @@ async fn chunks_after<H: HttpPost>(
 ) -> anyhow::Result<Vec<(u64, String)>> {
     let window = match since {
         Some(_) => format!(
-            " and coalesce(received_at, last_at) >= {} - ?",
+            " and {} >= {} - ?",
+            azlin_proto::watcher::SEEN_LAST,
             azlin_proto::control::DB_NOW_SQL
         ),
         None => String::new(),
@@ -604,5 +614,44 @@ mod tests {
             [1, 2, 3],
             "the chunk the database took a minute ago, whatever its node's clock says"
         );
+    }
+
+    /// X-DELTA-SCHEMA-MONEY2-22: `node logs` named the boot with the latest `updated_at` - the
+    /// node's own stamp - so a node whose clock runs ahead kept showing its previous boot, and
+    /// the current one (which the node stamped earlier) was never the newest. The newest is the
+    /// boot the control database received last, as the watcher's newest boot is; two received at
+    /// the same moment: the one that started last.
+    #[test]
+    fn x_delta_schema_money2_22_the_newest_boot_is_the_one_received_last() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::ctl::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let t = azinit::util::now();
+            let row = "insert into node_boot(node_id, boot_id, started_at, updated_at, phase, release, received_at) values(1, ?, ?, ?, 'serving', 'v1', ?)";
+            // the previous boot: its node's clock was a day ahead, it was stamped latest
+            ctl.client
+                .execute(row, args!["old", t + 86_300, t + 86_400, t - 7200])
+                .await
+                .unwrap();
+            // the current boot: stamped a day earlier, received a minute ago (`clock_ok` false)
+            ctl.client
+                .execute(row, args!["current", t - 90_000, t - 86_400, t - 60])
+                .await
+                .unwrap();
+            assert_eq!(
+                newest_boot(&ctl, 1).await.unwrap().as_deref(),
+                Some("current"),
+                "the boot received last, not the one stamped latest"
+            );
+            // two received at the same moment: the one that started last
+            ctl.client
+                .execute(row, args!["later", t - 80_000, t - 60_000, t - 60])
+                .await
+                .unwrap();
+            assert_eq!(
+                newest_boot(&ctl, 1).await.unwrap().as_deref(),
+                Some("later")
+            );
+        });
     }
 }
