@@ -1384,7 +1384,32 @@ pub fn keep_record(env: &str, row: &MapRow) -> anyhow::Result<()> {
 /// earlier, comes back); one whose answer did not come may have been published, so its copy stays.
 pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Result<Option<String>> {
     let path = record_path(env, &row.cluster, row.epoch);
-    let previous = std::fs::read(&path).ok();
+    // what stands in the record's place, to bring back when the publish is refused: no file is
+    // nothing to bring back, a file that cannot be read is not - the copy about to be kept would
+    // replace it, and a refusal would then delete what it could not give back, so nothing is kept
+    // and nothing is published
+    let previous = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        // no file, or nowhere for one (a path below a file): no record to bring back
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(e) => {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "the record of epoch {} on this computer ({}) exists and cannot be read: {e}; nothing was kept or published (a refused publish brings that record back)",
+                    row.epoch,
+                    path.display()
+                ),
+            ))
+        }
+    };
     let kept = keep_record(env, row);
     match publish_raw(ctl, row).await {
         Ok(()) => Ok(kept.err().map(|e| {

@@ -1631,6 +1631,40 @@ fn x_delta_ops_cmd_19_a_refused_publish_drops_its_copy_and_brings_back_the_earli
     });
 }
 
+/// AR3-2 (`ar3_2_no_decision_read_is_defaulted`): `publish_keeping` read the record that stood in
+/// its place with `.ok()`, so a record that EXISTED and could not be read was "no record before":
+/// the copy it kept first replaced it, and a refused publish then deleted what it could not give
+/// back. A directory stands where the record's file belongs, so reading it fails and is no missing
+/// file: the publish stops before it keeps or publishes anything.
+#[test]
+fn ar3_2_a_record_that_exists_and_cannot_be_read_stops_the_publish_before_it_keeps_or_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").expect("the map key");
+        let next = key.sign(&first.successor(1_790_000_000)).unwrap();
+        let record = map::records_dir("trial").join(format!("eu1-{:010}.json", next.epoch));
+        std::fs::create_dir_all(&record).unwrap();
+        let e = map::publish_keeping(&ctl, "trial", &next)
+            .await
+            .expect_err("a record that cannot be read cannot be brought back");
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("cannot be read") && said.contains("nothing was kept or published"),
+            "{said}"
+        );
+        // nothing was published: the database's newest epoch is still the first
+        let (published, _) = map::published(&ctl, "trial", "eu1")
+            .await
+            .unwrap()
+            .expect("published");
+        assert_eq!(
+            published.epoch, first.epoch,
+            "the epoch was published anyway"
+        );
+        assert!(record.is_dir(), "the record's place was touched");
+    });
+}
+
 /// A publish that works keeps its copy (the epoch it published, not an earlier stale one).
 #[test]
 fn x_delta_ops_cmd_19_a_publish_that_works_keeps_the_row_it_published() {
