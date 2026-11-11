@@ -132,39 +132,6 @@ fn x_delta_money_apps_10_a_cut_tail_and_a_rehashed_rewrite_verify() {
     assert_eq!(verify(&rewritten), Ok(3));
 }
 
-/// The first block of `//!` lines of a source file, as one line of text.
-fn module_docs(source: &str) -> String {
-    source
-        .lines()
-        .take_while(|l| l.starts_with("//!"))
-        .map(|l| l.trim_start_matches("//!").trim())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// X-DELTA-MONEY-APPS-10: the docs of the sales journal and of the books journal did not claim less
-/// than the test above shows (T2-15 reworded the plan only). Fails on the text they had: "proves no
-/// entry was changed, removed, inserted or reordered" and "no field can change unseen".
-#[test]
-fn x_delta_money_apps_10_the_docs_of_the_two_chains_do_not_claim_what_verify_cannot_prove() {
-    let sources = [
-        ("journal.rs", include_str!("../journal.rs")),
-        ("books.rs", include_str!("../books.rs")),
-    ];
-    for (file, source) in sources {
-        let docs = module_docs(source);
-        for claim in ["proves no entry was changed", "can change unseen"] {
-            assert!(!docs.contains(claim), "{file} claims {claim:?}: {docs}");
-        }
-        for said in ["tail", "T2-15"] {
-            assert!(
-                docs.contains(said),
-                "{file} says nothing of {said:?}, the limit of the chain: {docs}"
-            );
-        }
-    }
-}
-
 #[test]
 fn kinds_and_schemes_round_trip_through_their_names() {
     for k in [Kind::Sale, Kind::Reversal, Kind::VoucherSale] {

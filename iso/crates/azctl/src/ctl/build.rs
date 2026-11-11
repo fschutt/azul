@@ -1944,29 +1944,8 @@ mod tests {
             }
         }
         // the node's code does not call them either
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../azinit/src");
-        let mut stack = vec![src];
-        while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    let text = std::fs::read_to_string(&p).unwrap();
-                    for call in [
-                        "AF_PACKET",
-                        "io_submit",
-                        "io_uring_setup",
-                        "open_by_handle_at",
-                        "inotify_init",
-                        "signalfd(",
-                        "timerfd_create",
-                    ] {
-                        assert!(!text.contains(call), "{} calls {call}", p.display());
-                    }
-                }
-            }
-        }
+        let calls = super::ci_gates_tests::the_node_s_calls_of_unused_interfaces();
+        assert!(calls.is_empty(), "{calls:#?}");
     }
 
     /// build.sh writes the initramfs list it builds with; a second, hand-kept copy only drifts.

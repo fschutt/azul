@@ -1695,6 +1695,131 @@ fn g7_no_commit_moved_a_pin_without_a_reason() {
     );
 }
 
+// --- the kernel leaves out the interfaces the node never calls ---
+
+/// The system interfaces the kernel's fragments leave out, named in `source`'s code: its comments and
+/// its test items are not calls (a doc that says why the DHCP client is no AF_PACKET one is no raw
+/// socket).
+fn calls_of_an_unused_interface(source: &str) -> Vec<&'static str> {
+    let code = azlin_proto::pins::gate::code(source);
+    [
+        "AF_PACKET",
+        "io_submit",
+        "io_uring_setup",
+        "open_by_handle_at",
+        "inotify_init",
+        "signalfd(",
+        "timerfd_create",
+    ]
+    .into_iter()
+    .filter(|call| code.contains(call))
+    .collect()
+}
+
+/// `file: [calls]` for every file of azinit's code that calls one of those interfaces (none today).
+/// Read as a source gate reads, through `pins::gate`: the first reader walked the files and read
+/// their text, and failed on the sentence of a doc.
+pub(super) fn the_node_s_calls_of_unused_interfaces() -> Vec<String> {
+    azlin_proto::pins::gate::files(&[azlin_proto::pins::gate::Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    }])
+    .iter()
+    .filter_map(|f| {
+        let calls = calls_of_an_unused_interface(&f.source);
+        (!calls.is_empty()).then(|| format!("{} calls {calls:?}", f.rel))
+    })
+    .collect()
+}
+
+/// The reader finds a call and not a mention: the doc of `SYSCTLS_AFTER_NETWORK` says "an AF_PACKET
+/// client would not see the check" and the gate failed on that sentence.
+#[test]
+fn the_unused_interface_gate_finds_a_call_and_not_a_comment_or_a_test() {
+    let call = "fn open() { let s = unsafe { libc::socket(libc::AF_PACKET, 3, 0) }; }";
+    assert_eq!(calls_of_an_unused_interface(call), ["AF_PACKET"]);
+    let said = "/// init's client receives on a plain UDP socket (an AF_PACKET client would not see it)\n// io_uring_setup is not called either\nfn open() {}\n";
+    assert!(calls_of_an_unused_interface(said).is_empty());
+    let test = "#[cfg(test)]\nmod tests { fn t() { let _ = libc::AF_PACKET; } }\nfn open() {}\n";
+    assert!(calls_of_an_unused_interface(test).is_empty());
+}
+
+// --- X-DELTA-MONEY-APPS-10: what the docs of the two hash chains may claim ---
+
+/// The first block of `//!` lines of a source file, as one line of text.
+fn module_docs(source: &str) -> String {
+    source
+        .lines()
+        .take_while(|l| l.starts_with("//!"))
+        .map(|l| l.trim_start_matches("//!").trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a journal's module docs claim that `verify` cannot prove, and the limits they must name: it
+/// finds an entry changed, removed, inserted or reordered in the middle of the chain; a cut tail
+/// and a rewrite with every hash after it recomputed pass (T2-15).
+fn chain_doc_faults(file: &str, source: &str) -> Vec<String> {
+    let docs = module_docs(source);
+    let mut out = Vec::new();
+    for claim in ["proves no entry was changed", "can change unseen"] {
+        if docs.contains(claim) {
+            out.push(format!("{file} claims {claim:?}"));
+        }
+    }
+    for said in ["tail", "T2-15"] {
+        if !docs.contains(said) {
+            out.push(format!(
+                "{file} says nothing of {said:?}, the limit of the chain"
+            ));
+        }
+    }
+    out
+}
+
+/// The reader of the docs finds what they claimed (the text they had) and what they leave out.
+#[test]
+fn x_delta_money_apps_10_the_reader_of_the_chain_docs_finds_a_claim_and_a_missing_limit() {
+    let old = "//! The journal. verify proves no entry was changed, removed, inserted or reordered, so no field can change unseen.\nuse x;\n";
+    assert_eq!(
+        chain_doc_faults("journal.rs", old),
+        vec![
+            "journal.rs claims \"proves no entry was changed\"".to_string(),
+            "journal.rs claims \"can change unseen\"".to_string(),
+            "journal.rs says nothing of \"tail\", the limit of the chain".to_string(),
+            "journal.rs says nothing of \"T2-15\", the limit of the chain".to_string(),
+        ]
+    );
+    let new = "//! The journal. verify finds a change in the middle of the chain;\n//! a cut tail passes it (T2-15).\nuse x;\n";
+    assert!(chain_doc_faults("journal.rs", new).is_empty());
+    // the docs are the first block only: a claim further down is a comment on code
+    let below = "//! A tail passes (T2-15).\nuse x;\n//! proves no entry was changed\n";
+    assert!(chain_doc_faults("journal.rs", below).is_empty());
+}
+
+/// X-DELTA-MONEY-APPS-10: the docs of the sales journal and of the books journal do not claim less
+/// than azlin-tax's journal tests show (T2-15 reworded the plan only). Fails on the text they had:
+/// "proves no entry was changed, removed, inserted or reordered" and "no field can change unseen".
+/// A doc is words and no behaviour to call, so it is read as a source gate reads, through
+/// `pins::gate` (azlin-tax is pure and holds no gate kit: its test used to `include_str!` them).
+#[test]
+fn x_delta_money_apps_10_the_docs_of_the_two_chains_do_not_claim_what_verify_cannot_prove() {
+    let files = azlin_proto::pins::gate::files(&[azlin_proto::pins::gate::Root {
+        dir: "iso/crates/azlin-tax/src",
+        min_files: 10,
+    }]);
+    let mut faults = Vec::new();
+    for name in ["journal.rs", "books.rs"] {
+        let rel = format!("iso/crates/azlin-tax/src/{name}");
+        let file = files
+            .iter()
+            .find(|f| f.rel == rel)
+            .unwrap_or_else(|| panic!("{rel} is not among the files the gate reads"));
+        faults.extend(chain_doc_faults(name, &file.source));
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 // --- the security regressions' oracles (T2-7, T2-8, T2-TS3..5) ---
 
 /// T2-7: the oracles of local/security tell a cut handshake from a dead port, an HTTP 404 and a
