@@ -517,8 +517,6 @@ impl Ran {
         match self {
             Ran::Done(o) => Ok(o),
             Ran::Killed(why, o) => {
-                let said = String::from_utf8_lossy(&o.stderr);
-                let said = said.trim();
                 let how = match why {
                     KillWhy::Overall => format!("did not end within {}", span(l.overall)),
                     KillWhy::Quiet => {
@@ -526,14 +524,12 @@ impl Ran {
                     }
                     KillWhy::Cancelled => "was stopped: the run was cancelled".to_string(),
                 };
+                // the end of its stderr, as every other error of this file quotes it: not the 4 MiB
+                // a chatty program may have written (X-DELTA-OPS-CMD-24)
                 Err(anyhow::anyhow!(
                     "{} {what} {how} and was ended{}",
                     p.name(),
-                    if said.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {said}")
-                    }
+                    said(&o)
                 ))
             }
         }
@@ -591,12 +587,11 @@ const SAID_MAX: usize = 1000;
 
 /// The text of a failed run of `p`: its stderr, else its exit status.
 pub fn failure(p: Program, what: &str, o: &Output) -> anyhow::Error {
-    let err = String::from_utf8_lossy(&o.stderr);
-    let err = err.trim();
-    if err.is_empty() {
+    if String::from_utf8_lossy(&o.stderr).trim().is_empty() {
         anyhow::anyhow!("{} {what}: {}", p.name(), o.status)
     } else {
-        anyhow::anyhow!("{} {what}: {err}", p.name())
+        // the end of it (`said`), never the whole of a 4 MiB stderr
+        anyhow::anyhow!("{} {what}{}", p.name(), said(o))
     }
 }
 

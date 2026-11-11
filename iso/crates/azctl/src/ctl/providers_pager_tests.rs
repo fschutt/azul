@@ -208,3 +208,60 @@ fn x_ar4_19_a_monitor_on_page_two_is_found_and_not_made_again() {
         );
     });
 }
+
+/// X-DELTA-OPS-CMD-24: an answer that carries no pagination at all (a proxy stripped it, an API that
+/// changed) was read as "this is the last page", whatever its size: a full page of `per_page=2` with
+/// no `result_info` ended the list at two items. A page of the size asked for with no word on
+/// whether it is the last is an error naming it; a short page without pagination is the whole list
+/// (the control), and so is a path that names no `per_page` (the page size is the API's own).
+#[tokio::test]
+async fn x_delta_ops_cmd_24_a_full_page_that_carries_no_pagination_is_an_error_not_the_whole_list()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = "/zones/z1/dns_records?per_page=2";
+    recorded(
+        dir.path(),
+        path,
+        json!({"success": true, "result": [record("r1"), record("r2")]}),
+    );
+    let api = api_over(dir.path());
+    let e = cf_list(&api, path)
+        .await
+        .expect_err("a full page that does not say it is the last");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains("carries no pagination") && said.contains("2 items"),
+        "{said}"
+    );
+    // a short page without pagination: the whole list
+    let short = tempfile::tempdir().unwrap();
+    recorded(
+        short.path(),
+        path,
+        json!({"success": true, "result": [record("r1")]}),
+    );
+    let got = cf_list(&api_over(short.path()), path)
+        .await
+        .expect("a page under per_page is the last one");
+    assert_eq!(got.len(), 1);
+    // no per_page in the path: nothing to call full
+    let bare = tempfile::tempdir().unwrap();
+    let bare_path = "/zones/z1/dns_records";
+    recorded(
+        bare.path(),
+        bare_path,
+        json!({"success": true, "result": [record("r1"), record("r2")]}),
+    );
+    let got = cf_list(&api_over(bare.path()), bare_path)
+        .await
+        .expect("the API's own page size is unknown");
+    assert_eq!(got.len(), 2);
+    // and a full page that does carry its pagination is read as before
+    let ok = tempfile::tempdir().unwrap();
+    recorded(
+        ok.path(),
+        path,
+        page(vec![record("r1"), record("r2")], 1, 1),
+    );
+    assert_eq!(cf_list(&api_over(ok.path()), path).await.unwrap().len(), 2);
+}

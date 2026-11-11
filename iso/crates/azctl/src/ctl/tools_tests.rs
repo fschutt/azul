@@ -319,3 +319,44 @@ mod x_ar4_18 {
         }
     }
 }
+
+/// X-DELTA-OPS-CMD-24: a program that was ended (overall limit, silence, a cancel) put the whole of
+/// its stderr - up to the 4 MiB `run` keeps - into the error, where `said` quotes the last 1000
+/// characters everywhere else; a failed run's text did the same. Both quote the end now, and a
+/// short stderr reads as before.
+#[test]
+fn x_delta_ops_cmd_24_a_long_stderr_is_quoted_by_its_end_not_whole() {
+    let mut out = std::process::Command::new("true").output().unwrap();
+    // 3 MiB of filler, the cause last
+    out.stderr = [
+        vec![b'x'; 3 << 20],
+        b"\nthe real cause: Permission denied\n".to_vec(),
+    ]
+    .concat();
+    let limits = Limits::overall(Duration::from_secs(60));
+    let e = Ran::Killed(KillWhy::Overall, out.clone())
+        .finished(Program::Git, "git clone", limits)
+        .expect_err("ended");
+    let said = format!("{e:#}");
+    assert!(
+        said.len() < 2_000,
+        "the whole stderr was quoted: {} bytes",
+        said.len()
+    );
+    assert!(said.contains("the real cause: Permission denied"), "{said}");
+    let e = failure(Program::Git, "git clone", &out);
+    let said = format!("{e:#}");
+    assert!(
+        said.len() < 2_000,
+        "the whole stderr was quoted: {} bytes",
+        said.len()
+    );
+    assert!(said.contains("the real cause: Permission denied"), "{said}");
+    // a short one as before
+    out.stderr = b"fatal: could not read from remote\n".to_vec();
+    let e = failure(Program::Git, "git clone", &out);
+    assert_eq!(
+        format!("{e:#}"),
+        "git git clone: fatal: could not read from remote"
+    );
+}

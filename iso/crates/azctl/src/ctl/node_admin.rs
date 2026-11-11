@@ -204,10 +204,7 @@ pub fn promote(env: &str, node: &str, token: &str) -> anyhow::Result<()> {
 
 /// The operator's copy of a node's node.toml with `key` set (none there: nothing to do).
 pub fn copy_set(node: &str, key: &str, value: toml::Value) -> anyhow::Result<()> {
-    let path = config::config_dir()
-        .join("nodes")
-        .join(format!("{node}.toml"));
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some((path, text)) = config::node_copy(node)? else {
         return Ok(());
     };
     let out = azlin_proto::node_toml::set_key(&text, key, value)

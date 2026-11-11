@@ -66,6 +66,26 @@ pub fn config_path() -> PathBuf {
     config_dir().join("ctl.toml")
 }
 
+/// The operator's copy of node `name`'s node.toml (`<config dir>/nodes/<name>.toml`): its path and
+/// its text; `None` when there is no copy (the callers that keep a copy in step have nothing to
+/// do then). A copy that exists and cannot be read - a root-owned one a `sudo azctl node
+/// provision` left, a folder in its place - is the error, never "no copy": it was, and a later
+/// `node move` wrote the node's stale settings (X-DELTA-OPS-CMD-24).
+///
+/// # Errors
+/// The copy is there and does not read.
+pub fn node_copy(name: &str) -> anyhow::Result<Option<(PathBuf, String)>> {
+    let path = config_dir().join("nodes").join(format!("{name}.toml"));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some((path, text))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::anyhow!(
+            "{}: the copy of {name}'s node.toml cannot be read ({e}): it is not taken for no copy",
+            path.display()
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CtlConfig {
     /// The default environment (`trial` unless set otherwise).

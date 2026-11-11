@@ -178,3 +178,40 @@ fn arch29_c4_set_pending_writes_and_removes_only_after_reading_the_entry() {
     set_pending("trial", "n1", None).unwrap();
     assert_eq!(store.writes(), writes);
 }
+
+/// X-DELTA-OPS-CMD-24: the operator's copy of a node's node.toml that exists and cannot be read (a
+/// root-owned copy a `sudo azctl node provision` left, here a folder in its place) was "nothing to
+/// do", so the copy kept the old admin-token hash and a later `node move` wrote the stale one
+/// back. Only a copy that is not there is "no copy": the error says it could not be read, a copy
+/// that reads is updated, and none at all is nothing to do.
+#[test]
+fn x_delta_ops_cmd_24_an_unreadable_copy_of_a_nodes_toml_is_an_error_not_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = run_in(&store, dir.path());
+    let nodes = super::super::config::config_dir().join("nodes");
+    std::fs::create_dir_all(&nodes).unwrap();
+    // no copy: nothing to do
+    copy_set("n1", "admin_token_sha256", toml::Value::String("aa".into())).expect("no copy");
+    // a copy that reads is updated
+    std::fs::write(nodes.join("n2.toml"), "name = \"n2\"\n").unwrap();
+    copy_set("n2", "admin_token_sha256", toml::Value::String("bb".into())).expect("a copy");
+    let text = std::fs::read_to_string(nodes.join("n2.toml")).unwrap();
+    assert!(
+        text.contains("admin_token_sha256") && text.contains("bb"),
+        "{text}"
+    );
+    // a folder where the copy should be: it exists and does not read
+    std::fs::create_dir(nodes.join("n3.toml")).unwrap();
+    let e = copy_set("n3", "admin_token_sha256", toml::Value::String("cc".into()))
+        .expect_err("a copy that cannot be read is not no copy");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains("cannot be read") && said.contains("n3"),
+        "{said}"
+    );
+    // the same for the other writer of the copy (`firewall`/`vswitch` settings)
+    let e = super::super::netops::copy_key("n3", "vswitch", None)
+        .expect_err("the same copy through the same reader");
+    assert!(format!("{e:#}").contains("cannot be read"), "{e:#}");
+}

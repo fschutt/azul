@@ -178,6 +178,19 @@ pub enum Pager {
 }
 
 impl Pager {
+    /// Whether the answer carries the pagination its pager reads at all (`meta.pagination`,
+    /// `result_info`). An answer with none says nothing about whether it is the last page
+    /// (X-DELTA-OPS-CMD-24): [`super::Api::list`] takes it for the last only when the page is not
+    /// full.
+    #[must_use]
+    pub fn names_pages(self, answer: &Value) -> bool {
+        match self {
+            Pager::None => true,
+            Pager::Meta => answer["meta"]["pagination"].is_object(),
+            Pager::ResultInfo => answer["result_info"].is_object(),
+        }
+    }
+
     /// The page after `page` (the first is 1) of a list the API answered as `answer`; none at the
     /// last one. `Err` when the answer is of another page than the one asked for: an API that
     /// ignores `page` answers the first for ever, and a reader that took it would read one page

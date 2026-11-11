@@ -725,10 +725,7 @@ fn copy_vswitch(name: &str, v: Option<&azlin_proto::node_toml::Vswitch>) -> anyh
 /// top-level `key` set to `value`, or removed for none. Without a copy there is nothing to do:
 /// `firewall status` and the plans then say they do not know the node's settings.
 pub fn copy_key(name: &str, key: &str, value: Option<toml::Value>) -> anyhow::Result<()> {
-    let p = super::config::config_dir()
-        .join("nodes")
-        .join(format!("{name}.toml"));
-    let Ok(text) = std::fs::read_to_string(&p) else {
+    let Some((p, text)) = super::config::node_copy(name)? else {
         return Ok(());
     };
     let out = match value {

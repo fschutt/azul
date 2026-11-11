@@ -601,11 +601,23 @@ impl Api {
         loop {
             let at = page_path(path, page);
             let answer = self.call(ep, "GET", &at, None).await?;
-            items.extend(self.items_of(&answer, key, &at)?);
+            let here = self.items_of(&answer, key, &at)?;
+            let held = here.len();
+            items.extend(here);
             match pager
                 .next(&answer, page)
                 .map_err(|why| anyhow::anyhow!("GET {path}: {why}"))?
             {
+                // the last page, as far as the answer says: an answer that carries no pagination
+                // says nothing, and a page of the size asked for may be followed by another - the
+                // list is not taken for the whole (X-DELTA-OPS-CMD-24)
+                None if !pager.names_pages(&answer)
+                    && per_page_of(path).is_some_and(|per| held >= per) =>
+                {
+                    anyhow::bail!(
+                        "GET {at}: the page holds {held} items, a full page, and the answer carries no pagination: the list may go on, so it is not taken for the whole"
+                    )
+                }
                 None => return Ok(items),
                 Some(n) if n <= LIST_PAGES_MAX => page = n,
                 Some(_) => anyhow::bail!(
@@ -632,6 +644,13 @@ impl Api {
 
 /// The most pages [`Api::list`] reads: a list of more pages is an error, never a shorter list.
 pub const LIST_PAGES_MAX: u32 = 100;
+
+/// The `per_page` a list path asks for, when it names one.
+fn per_page_of(path: &str) -> Option<usize> {
+    path.split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("per_page="))
+        .and_then(|v| v.parse().ok())
+}
 
 /// The path of page `page` of the list `path`: the first as it is, the later ones with `page=N`.
 pub(crate) fn page_path(path: &str, page: u32) -> String {
