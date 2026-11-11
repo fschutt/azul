@@ -27,7 +27,7 @@
 //! environment as before.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -107,6 +107,9 @@ pub struct Io {
     pub self_command: SelfCommand,
     /// Variables the run sees on top of the process's environment (a test's config dir).
     pub vars: Vec<(OsString, OsString)>,
+    /// Variables of the process's environment the run does not see, though the process has them
+    /// (a test of what a run does where one is not set; one the run sets itself shows again).
+    pub hidden: Vec<OsString>,
     /// The local environment's settings a GUI keeps: the whole truth for the dev commands of
     /// the run (the process's variables do not reach them). None: the CLI, whose variables are
     /// its settings.
@@ -131,6 +134,7 @@ impl Io {
             owns_process: true,
             self_command: SelfCommand::current_exe(),
             vars: Vec::new(),
+            hidden: Vec::new(),
             local: None,
             #[cfg(feature = "host")]
             keyring: None,
@@ -150,6 +154,7 @@ impl Io {
             owns_process: false,
             self_command: SelfCommand::current_exe(),
             vars: Vec::new(),
+            hidden: Vec::new(),
             local: None,
             #[cfg(feature = "host")]
             keyring: None,
@@ -181,6 +186,14 @@ impl Io {
     #[must_use]
     pub fn with_var(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Io {
         self.vars.push((name.into(), value.into()));
+        self
+    }
+
+    /// A variable of the process the run does not see: [`var`] says it is not set and a child of
+    /// the run does not get it (the run's own [`Io::with_var`] of the name still shows).
+    #[must_use]
+    pub fn without_var(mut self, name: impl Into<OsString>) -> Io {
+        self.hidden.push(name.into());
         self
     }
 
@@ -246,6 +259,8 @@ pub(crate) struct Run {
     self_command: SelfCommand,
     /// The variables this run set or was handed, on top of the process's environment.
     vars: Mutex<BTreeMap<OsString, OsString>>,
+    /// [`Io::hidden`]: the process's variables this run does not see.
+    hidden: BTreeSet<OsString>,
     /// [`Io::local`]: the settings the dev commands take (`ctl::localrun`).
     local: Option<Arc<crate::localcfg::LocalConfig>>,
     /// [`Io::keyring`].
@@ -284,6 +299,7 @@ impl Run {
             owns_process: io.owns_process,
             self_command: io.self_command,
             vars: Mutex::new(io.vars.into_iter().collect()),
+            hidden: io.hidden.into_iter().collect(),
             local: io.local.map(Arc::new),
             #[cfg(feature = "host")]
             keyring: io.keyring,
@@ -495,12 +511,16 @@ pub fn owns_process() -> bool {
 
 // ---- variables ---------------------------------------------------------------------------------
 
-/// The variable `name` as this run sees it: its own value, else the process's.
+/// The variable `name` as this run sees it: its own value, else the process's unless the run
+/// does not see that one ([`Io::without_var`]).
 pub fn var_os(name: impl AsRef<OsStr>) -> Option<OsString> {
     let name = name.as_ref();
     let run = current();
     if let Some(v) = run.vars.lock().ok().and_then(|m| m.get(name).cloned()) {
         return Some(v);
+    }
+    if run.hidden.contains(name) {
+        return None;
     }
     std::env::var_os(name)
 }
@@ -541,6 +561,9 @@ pub fn vars() -> Vec<(OsString, OsString)> {
 /// A child process of this run: `program` with the run's variables in its environment.
 pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     let mut c = std::process::Command::new(program);
+    for name in &current().hidden {
+        c.env_remove(name);
+    }
     c.envs(vars());
     if let Some(path) = path_with_homebrew() {
         c.env("PATH", path);

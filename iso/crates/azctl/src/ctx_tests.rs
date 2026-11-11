@@ -425,3 +425,41 @@ fn ops_cmd_2_only_a_read_is_droppable() {
         assert!(!e.droppable(), "{e:?}");
     }
 }
+
+/// A variable of the process that a run does not see (a test of a run where it is not set, which
+/// the process's own environment would hide): `var` says none and a child does not get it; the
+/// run's own value of the name still shows, and another run sees the process's.
+#[cfg(unix)]
+#[test]
+fn a_run_can_leave_a_variable_of_the_process_unseen() {
+    const NAME: &str = "AZCTL_CTX_TEST_UNSEEN_VARIABLE";
+    std::env::set_var(NAME, "the process's");
+    let (hiding, _out, _err) = io();
+    {
+        let (_run, entered) = begin(hiding.without_var(NAME));
+        assert_eq!(var_os(NAME), None, "the run sees the process's variable");
+        assert!(var(NAME).is_err());
+        let seen = command("sh")
+            .args(["-c", &format!("printf '%s' \"${{{NAME}-unset}}\"")])
+            .output()
+            .expect("sh");
+        assert_eq!(
+            String::from_utf8_lossy(&seen.stdout),
+            "unset",
+            "a child got it"
+        );
+        // the run's own value shows over the hidden one
+        set_var(NAME, "the run's");
+        assert_eq!(var_os(NAME), Some(OsString::from("the run's")));
+        drop(entered);
+    }
+    let (seeing, _out, _err) = io();
+    let (_run, entered) = begin(seeing);
+    assert_eq!(
+        var_os(NAME),
+        Some(OsString::from("the process's")),
+        "another run sees the process's variable"
+    );
+    drop(entered);
+    std::env::remove_var(NAME);
+}

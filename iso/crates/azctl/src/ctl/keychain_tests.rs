@@ -653,7 +653,10 @@ fn rf14_a_step_that_makes_a_secret_when_there_is_none_makes_it_only_on_absent() 
 fn c1_11_a_live_run_refuses_a_debug_builds_test_file_keychain() {
     use super::super::env::Env;
     let run = |vars: &[(&str, &str)]| {
-        let mut io = crate::Io::new(std::io::sink(), std::io::sink());
+        // a run without a passphrase of its own is one that does not see the process's (ci-local.sh
+        // and the test lanes export AZLIN_KEYCHAIN_PASSPHRASE: the refusal must not depend on it)
+        let mut io = crate::Io::new(std::io::sink(), std::io::sink())
+            .without_var("AZLIN_KEYCHAIN_PASSPHRASE");
         for (k, v) in vars {
             io = io.with_var(*k, *v);
         }
