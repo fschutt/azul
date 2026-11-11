@@ -232,7 +232,8 @@ pub fn device_id_of(key: &Secret32) -> String {
 /// default one: a name is a label, and nothing is made or written from it.
 pub fn this_name() -> String {
     // policy: a label; the default shows when the keychain says nothing
-    super::keychain::get(NAME)
+    // gate:keychain::get_lenient( allow: a label for the phones: a key store that cannot be read is said by the store and the default name shows, and nothing is made or written from it [X-DELTA-STRUCT-KIT-9]
+    super::keychain::get_lenient(NAME)
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| DEFAULT_NAME.to_string())
